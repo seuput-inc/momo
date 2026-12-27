@@ -231,6 +231,20 @@ async fn run(ctx: &Ctx, tab: &str, item: &Value) -> R<Value> {
     let command = &item["command"];
     let kind = command["type"].as_str().unwrap_or_default();
     let disconnected = || Fault::new("sidecar_not_connected", "The session is not connected");
+    if (super::routes::changes_session(kind)
+        || matches!(kind, "fork_from" | "import_foreign_session"))
+        && let Some(cwd) = ctx.with(|pool| {
+            let entry = pool.entry(tab)?;
+            entry.device.is_none().then(|| entry.cwd.clone()).flatten()
+        })
+    {
+        let target = command["sessionPath"]
+            .as_str()
+            .filter(|_| kind == "switch_session");
+        if let Some(reason) = super::windows::AcquireRefusal::for_bot(&cwd, target).await {
+            return Err(reason.fault());
+        }
+    }
     if matches!(
         kind,
         "new_session"

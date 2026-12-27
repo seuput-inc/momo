@@ -52,8 +52,8 @@ export function registeredBotPath(
 }
 
 /**
- * Which rows belong to a computer's bots (Orca keeps a bot's chats under the bot, never in its computer's projects or
- * chats): a chat file a bot lists, else a session working in a bot's folder. Paths compare by the host's spelling rules
+ * Keep Home and older bot records out of sidebar lists. Look for a registered file or view,
+ * then a session working in a bot's folder. Paths compare by the host's spelling rules
  * (`normalizeSessionPathKey`), so a Windows host's `C:\…` and `c:/…` are one folder on every viewer.
  */
 export interface BotRowOwners {
@@ -92,7 +92,7 @@ export function botRowOwners(
 		folders.set(key(bot.folder), bot.folder);
 		for (const file of [bot.home, bot.chatHome, ...bot.sessions]) if (file) chats.set(key(file), bot.folder);
 		// A stale file can still name an ordinary project as its cwd. Its owner and
-		// the single row in the bot tree must use the same confirmed replacement.
+		// the bot row must use the same confirmed replacement.
 		for (const old of Object.keys(bot.sessionAliases ?? {})) {
 			const current = replacementChat(bot, old, options);
 			if (!current) continue;
@@ -146,10 +146,11 @@ export function botFolderNamed(owners: BotRowOwners | undefined, folder: string)
 /** The bot folder a row belongs to: its listed chat file's, else the bot folder it works in. */
 export function botFolderOf(
 	owners: BotRowOwners | undefined,
-	session: { path: string; cwd: string },
+	session: { path: string; cwd: string; viewPath?: string },
 	root?: string,
 ): string | undefined {
-	const chat = botChatFolder(owners, session.path);
+	const chat =
+		botChatFolder(owners, session.path) ?? (session.viewPath ? botChatFolder(owners, session.viewPath) : undefined);
 	if (chat || !owners?.folders.size) return chat;
 	let cwd = normalizeSessionPathKey(session.cwd, owners.options);
 	const boundary = botRootOf(cwd, root, owners.options)?.length ?? cwd.length;

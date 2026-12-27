@@ -218,7 +218,7 @@
 	"app-lifetime.e2e.ts": 4,
 	"boot-shell-drawer.e2e.ts": 1,
 	"app-auto-update.e2e.ts": 0,
-	"bot-new-chat-captures.e2e.ts": 0,
+	"bot-home-captures.e2e.ts": 0,
 	"bot-questions-captures.e2e.ts": 0,
 	"card-flows.e2e.ts": 0,
 	"control-cli.e2e.ts": 0,

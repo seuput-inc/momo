@@ -11,6 +11,7 @@ import { I18nProvider, translate } from "../../lib/i18n";
 import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useSessionStore } from "../../stores/session";
 import { SessionRuntimeProvider } from "../../stores/session-runtime-context";
+import { useTabsStore } from "../../stores/tabs";
 import { useToolsStore } from "../../stores/tools";
 
 import { CustomMessageCard } from "./CustomMessageCard";
@@ -889,6 +890,53 @@ describe("MessageBubble noise filtering", () => {
 		expect(html).toContain("py-3");
 	});
 
+	it("keeps quote and copy on both bot messages and offers branching only in the worker pane", async () => {
+		const container = document.createElement("div");
+		document.body.appendChild(container);
+		const root = createRoot(container);
+		useTabsStore.setState({
+			tabs: [
+				{
+					id: "home",
+					botChatId: "maple",
+					device: "paired",
+					cwd: "/bot",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+				},
+				{ id: "worker", device: "paired", cwd: "/repo", status: "ready", kind: "agent", unreadDone: false },
+			],
+			activeTabId: "worker",
+		});
+		try {
+			await act(async () => {
+				root.render(
+					<I18nProvider>
+						{["home", "worker"].map(tabId => (
+							<SessionRuntimeProvider key={tabId} runtime={{ tabId, command: vi.fn(), stores: new Map() }}>
+								<div id={tabId}>
+									<MessageBubble message={{ role: "user", content: "a prompt", timestamp: 1 }} />
+									<MessageBubble message={{ role: "assistant", content: "an answer", timestamp: 2 }} />
+								</div>
+							</SessionRuntimeProvider>
+						))}
+					</I18nProvider>,
+				);
+			});
+			const buttons = (id: string, label: string) =>
+				container.querySelectorAll(`#${id} button[aria-label="${label}"]`);
+			expect(buttons("home", translate("chat.branchFromHere"))).toHaveLength(0);
+			expect(buttons("home", translate("chat.copyMessage"))).toHaveLength(2);
+			expect(buttons("home", translate("addToChat.label"))).toHaveLength(2);
+			expect(buttons("worker", translate("chat.branchFromHere"))).toHaveLength(2);
+		} finally {
+			await act(async () => root.unmount());
+			container.remove();
+			useTabsStore.setState({ tabs: [], activeTabId: null });
+		}
+	});
+
 	it("offers branch-to-new-tab on user and assistant messages even before legacy ids are resolved", () => {
 		const user: AgentMessage = {
 			role: "user",
@@ -1070,7 +1118,7 @@ describe("MessageBubble on a touch screen", () => {
 
 	// Reported on v0.35.1: a scroll-stop tap under a tapped prompt hit its revealed Branch button and opened a
 	// branch tab nobody asked for. On touch Branch sits in the row's ⋯ menu, never directly under a tap.
-	it("puts Branch in the ⋯ menu instead of a direct button", async () => {
+	it.each([false, true])("offers Branch only in the ⋯ menu and only outside bot Home (bot: %s)", async bot => {
 		document.documentElement.dataset.platform = "web";
 		Object.assign(window, {
 			matchMedia: (query: string) => ({
@@ -1083,20 +1131,40 @@ describe("MessageBubble on a touch screen", () => {
 		const container = document.createElement("div");
 		document.body.appendChild(container);
 		const root = createRoot(container);
+		useTabsStore.setState({
+			activeTabId: "touch",
+			tabs: [
+				{
+					id: "touch",
+					botChatId: bot ? "maple" : undefined,
+					cwd: "/repo",
+					status: "ready",
+					kind: "agent",
+					unreadDone: false,
+				},
+			],
+		});
 		try {
 			await act(async () => {
 				root.render(
 					<I18nProvider>
-						<MessageBubble message={{ role: "user", content: "a prompt", timestamp: 1 }} />
+						<SessionRuntimeProvider runtime={{ tabId: "touch", command: vi.fn(), stores: new Map() }}>
+							<MessageBubble message={{ role: "user", content: "a prompt", timestamp: 1 }} />
+						</SessionRuntimeProvider>
 					</I18nProvider>,
 				);
 			});
 			expect(container.querySelector("button[aria-label='Branch to a new tab from here']")).toBeNull();
-			const more = container.querySelector(".omp-message-actions button[aria-haspopup='menu']");
+			const more = container.querySelector<HTMLButtonElement>(".omp-message-actions button[aria-haspopup='menu']");
 			expect(more?.getAttribute("aria-label")).toBe("More");
+			await act(async () => more?.click());
+			const labels = [...document.querySelectorAll("[data-menu-item]")].map(item => item.textContent);
+			expect(labels).toContain(translate("addToChat.label"));
+			expect(labels.includes(translate("chat.branchFromHere"))).toBe(!bot);
 		} finally {
 			await act(async () => root.unmount());
 			container.remove();
+			useTabsStore.setState({ tabs: [], activeTabId: null });
 		}
 	});
 });

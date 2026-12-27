@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ElectronApplication, Page } from "playwright";
 import { BOTS_FOLDER } from "../src/shared/momo-paths";
-import { openBotTab } from "./bot-tab";
+import { openBotTab, seedBotJournal, spawnBotHome } from "./bot-tab";
 import { exitApp, launchApp, untilAnswered } from "./harness";
 
 // A bot's rename reaches more than its prompt (the owner's report, Nov 2026: the folder stayed under the old name, its
@@ -29,11 +29,12 @@ test.beforeEach(async () => {
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	folder = path.join(profile, BOTS_FOLDER, "rex");
 	await fs.mkdir(folder, { recursive: true });
-	closed = path.join(agent, "sessions", "fixture", "2026-11-01_closed-chat.jsonl");
-	await fs.mkdir(path.dirname(closed), { recursive: true });
+	// An existing Home and an earlier chat must both follow a rename. Neither may replace the other.
+	const home = await seedBotJournal(agent, folder, "rex-home");
+	closed = await seedBotJournal(agent, folder, "closed-chat", "Second chat");
 	await fs.writeFile(
 		path.join(desktop, "bots.json"),
-		JSON.stringify([{ id: "bot-rex", name: "Rex", folder, sessions: [closed] }]),
+		JSON.stringify([{ id: "bot-rex", name: "Rex", folder, home, sessions: [home, closed] }]),
 	);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
 	app = await launchApp({
@@ -85,23 +86,6 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 	await fs.copyFile(original, path.join(folder, "picture.png"));
 	const before = await digest(original);
 	await fs.writeFile(path.join(folder, "notes.md"), "kept");
-	// A second chat of the bot, closed: a folder moves only when every chat of its bot can move along.
-	const timestamp = "2026-11-01T00:00:00Z";
-	await fs.writeFile(
-		closed,
-		[
-			{ type: "session", version: 3, id: "closed-chat", timestamp, cwd: folder },
-			{
-				type: "message",
-				id: "first",
-				parentId: null,
-				timestamp,
-				message: { role: "user", content: "Second chat", timestamp: Date.parse(timestamp) },
-			},
-		]
-			.map(entry => `${JSON.stringify(entry)}\n`)
-			.join(""),
-	);
 	const saved = await page.evaluate(
 		cwd =>
 			window.omp.schedules.command({
@@ -121,8 +105,7 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 	const routineId = saved.schedules.find(row => row.name === "Rex: nightly")?.id;
 	expect(routineId).toBeTruthy();
 	// Its home chat is open and idle in its folder: the rename stops its omp, moves its session and starts it again there.
-	const chat = (await page.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder))?.tabId ?? "";
-	expect(chat).not.toBe("");
+	const chat = await spawnBotHome(page, "bot-rex");
 	const tabOf = () => page.evaluate(async id => (await window.omp.tabs.list()).find(tab => tab.tabId === id), chat);
 	const ask = (message: string) =>
 		page.evaluate(([id, text]) => window.omp.rpc.commandForTab(id, { type: "prompt", message: text }), [
@@ -138,12 +121,8 @@ test("a renamed bot's folder, files, routine and open chat follow its new name w
 		);
 		return field(reply.data, "text");
 	};
-	await expect.poll(async () => (await tabOf())?.status).toBe("ready");
 	await ask("Who are you?");
-	await expect
-		.poll(() => page.evaluate(async () => (await window.omp.bots.command({ action: "get" })).bots[0]?.home ?? null))
-		.not.toBeNull();
-	await expect.poll(async () => (await tabOf())?.status).toBe("ready");
+	await untilAnswered(page, chat, { after: "Who are you?" });
 	const beforeState = await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), chat);
 	const originalId = field(beforeState.data, "sessionId");
 	expect(originalId).toBeTruthy();
@@ -262,8 +241,7 @@ test(renameOnReopen, { tag: "@smoke" }, async () => {
 	expect(renamed.home).toBeNull();
 	expect(await fs.readFile(path.join(renamed.folder, "SOUL.md"), "utf8")).toBe("# Bea\n\nAsk Ada.\n");
 
-	const sender = (await page.evaluate(cwd => window.omp.tabs.spawn({ cwd }), renamed.folder))?.tabId ?? "";
-	await expect.poll(async () => (await tabs()).find(tab => tab.tabId === sender)?.status).toBe("ready");
+	const sender = await spawnBotHome(page, renamed.id);
 	const start = "Start the sender chat.";
 	expect(await prompt(sender, start)).toMatchObject({ success: true });
 	// The bot's kickoff can add another assistant message after its answer to this prompt.

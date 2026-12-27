@@ -7,7 +7,9 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AvailableCommand } from "../../shared/rpc-types";
+import { useForkHandoffStore } from "../stores/fork-handoff";
 import { useTabsStore } from "../stores/tabs";
+import { useUiStore } from "../stores/ui";
 import { buildCurrentCommandMenu, type CommandMenuItem, commandArgPrefill } from "./command-registry";
 import { translate } from "./i18n";
 
@@ -55,6 +57,33 @@ describe("chat-tab availability", () => {
 			expect(menuItem("model").affordance.kind, kind).toBe("picker");
 		}
 	});
+
+	it.each([undefined, "studio"])(
+		"blocks new conversations on a bot lane on %s while keeping worker commands",
+		device => {
+			const tab = {
+				id: "tab",
+				device,
+				cwd: "/bot",
+				status: "ready" as const,
+				kind: "agent" as const,
+				unreadDone: false,
+			};
+			useTabsStore.setState({ activeTabId: tab.id, tabs: [{ ...tab, botChatId: "ada" }] });
+			const commands = ["new", "branch", "fork", "handoff", "import"];
+			for (const name of commands)
+				expect(menuItem(name).affordance).toEqual({ kind: "unavailable", reason: translate("bots.homeOnly") });
+			expect(menuItem("tree").affordance.kind).toBe("window");
+			const ui = useUiStore.getState();
+			ui.openImportDialog();
+			ui.openBranchPicker();
+			useForkHandoffStore.getState().openHandoffDialog();
+			expect(useUiStore.getState()).toMatchObject({ branchPickerOpen: false, importDialogOpen: false });
+			expect(useForkHandoffStore.getState().handoffDialogOpen).toBe(false);
+			useTabsStore.setState({ tabs: [{ ...tab, cwd: "/repo", agentOpened: true }] });
+			for (const name of commands) expect(menuItem(name).affordance.kind).not.toBe("unavailable");
+		},
+	);
 
 	it("keeps a sidecar-advertised tool command executable in a chat tab", () => {
 		seedTab("chat");

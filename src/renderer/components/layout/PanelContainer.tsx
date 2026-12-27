@@ -7,7 +7,6 @@ import {
 	Globe,
 	ListChecks,
 	ListTodo,
-	MessagesSquare,
 	PanelRight,
 	PanelsTopLeft,
 	Puzzle,
@@ -118,10 +117,9 @@ const PROJECT_VIEWS = [
 	{ id: "diff", labelKey: "panel.inspector.sourceControl", icon: GitBranch },
 	{ id: "checks", labelKey: "chat.work.copy.checks", icon: ListChecks },
 ] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
-/** A bot chat's views: its Items, Chats and Settings (`PanelStrip`), each with the mark the phone's thumb bar draws. */
+/** Items and Settings (`PanelStrip`) with the icons for the phone's thumb bar. */
 const BOT_VIEWS = [
 	{ id: "bot-home", labelKey: "bots.pane.items", icon: ClipboardList },
-	{ id: "bot-chats", labelKey: "bots.pane.chats", icon: MessagesSquare },
 	{ id: "bot-settings", labelKey: "bots.pane.settings", icon: Settings2 },
 ] satisfies { id: InspectorTab; labelKey: string; icon: typeof Files }[];
 /** A bot group's views, beside its room: the members' items in one list, and the members with what the group is set to. */

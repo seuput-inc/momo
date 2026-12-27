@@ -116,10 +116,12 @@ fn change_project(ctx: IpcContext, requested: Option<String>) -> Handled {
             }
         };
         let cwd = if let Some(host) = device.as_deref() {
+            // The mirror would publish the new folder before the peer answers tab.restart.
+            // Check it on the host as part of the existing directory validation.
             if crate::remote::devices::host_call::request(
                 host,
                 "fs.listDirs",
-                json!({"path":cwd}),
+                json!({"path":cwd,"forProject":true}),
                 None,
             )
             .await

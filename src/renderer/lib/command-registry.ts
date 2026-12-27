@@ -5,7 +5,7 @@ import type { TerminalCommand } from "../../shared/terminal-commands";
 import { botHomeName } from "../hooks/use-bot-home-name";
 import { hydrateSession, hydrateTabSession } from "../hooks/use-rpc-events";
 import { newSessionNow } from "../hooks/use-session-switch";
-import { useBotsStore } from "../stores/bots";
+import { createsBotChat, isBotTab, useBotsStore } from "../stores/bots";
 import { openHandoffDialog } from "../stores/fork-handoff";
 import { useModelStore } from "../stores/model";
 import { useOutputStyleStore } from "../stores/output-style";
@@ -134,6 +134,7 @@ export interface CommandRegistryContext {
 	 */
 	t: (key: string, params?: Record<string, string | number>) => string;
 	fixedTitle?: boolean;
+	botSession?: boolean;
 	isStreaming: boolean;
 	fastModeEnabled: boolean;
 	autoCompaction: boolean;
@@ -245,7 +246,8 @@ export function buildCommandMenu(ctx: CommandRegistryContext): CommandMenuItem[]
 			category,
 			...(meta?.aliases ? { aliases: meta.aliases } : {}),
 			...(meta?.shortcut ? { shortcut: meta.shortcut } : {}),
-			affordance,
+			affordance:
+				ctx.botSession && createsBotChat(name) ? { kind: "unavailable", reason: t("bots.homeOnly") } : affordance,
 			...(meta?.guard ? { guard: meta.guard } : {}),
 		});
 	};
@@ -1271,6 +1273,7 @@ type CommandContextSnapshot = Pick<
 	CommandRegistryContext,
 	| "isStreaming"
 	| "fixedTitle"
+	| "botSession"
 	| "fastModeEnabled"
 	| "autoCompaction"
 	| "autoRetry"
@@ -1347,6 +1350,7 @@ export function buildCurrentCommandMenu(availableCommands: AvailableCommand[]): 
 			{
 				isStreaming: session.isStreaming,
 				fixedTitle: Boolean(botHomeName(tab, useBotsStore.getState().state.bots)),
+				botSession: isBotTab(tab, useBotsStore.getState().state.bots),
 				fastModeEnabled: model.fastModeEnabled,
 				autoCompaction: settings.autoCompaction,
 				autoRetry: settings.autoRetry,

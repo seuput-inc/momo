@@ -60,7 +60,7 @@ pub(super) fn system_spelling(path: &str) -> &str {
 
 /// Compare lexical path components without following links. Match case and Unicode
 /// aliases conservatively on the two platforms that normally accept them.
-fn folder_key(path: &str) -> String {
+pub(super) fn folder_key(path: &str) -> String {
     let resolved = super::service::host::node_resolve(if path.is_empty() { "." } else { path });
     #[cfg(windows)]
     let resolved = super::service::host::windows_session_path(&resolved).unwrap_or(resolved);

@@ -1730,9 +1730,7 @@ impl AgentControl {
             }
             "list" => Ok(self.bots_text()),
             "home_chat" | "new_chat" => {
-                let home = self
-                    .open_home_chat(&wanted()?.id, args.action == "new_chat")
-                    .await?;
+                let home = self.open_home_chat(&wanted()?.id).await?;
                 Ok(home["path"].as_str().unwrap_or_default().to_owned())
             }
             "workers" => {
@@ -2377,6 +2375,10 @@ impl AgentControl {
     /// The owner's `BotsRequest` (Settings, the Bots page): the state after it. A change to a paired host's bot or item
     /// (one its copy holds, `bots_share`) goes to that host, which makes it; nothing of it is written here.
     pub async fn bots_command(&self, mut request: Value) -> R<Value> {
+        // Old clients can still ask for a new chat. Never forward that flag to an older host.
+        if request["action"] == "homeChat" {
+            request["newChat"] = json!(false);
+        }
         if request["action"] == "createModels" {
             let Some(caller) = request["callerTabId"].as_str() else {
                 return fail("Select an open session to read the bot's models.");
@@ -2695,7 +2697,7 @@ impl AgentControl {
             "homeChat" if request["session"].is_string() => {
                 return self.saved_native_bot_chat(&id, request["session"].as_str().unwrap());
             }
-            "homeChat" => return self.open_home_chat(&id, request["newChat"] == true).await,
+            "homeChat" => return self.open_home_chat(&id).await,
             "stopWorker" => {
                 let bot = self.bot_named(&id)?;
                 let Some(session) = request

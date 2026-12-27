@@ -33,6 +33,27 @@ function recording() {
 }
 
 describe("createOmpApi", () => {
+	it("sends Home for legacy bot creation requests and preserves saved sessions and workers (#1096)", async () => {
+		const { api, invoked } = recording();
+		const botId = "maple";
+		const tabId = "0123456789abcdef";
+		const device = "studio";
+		// A page left open during an update can still pass the old arguments to the preload.
+		await Reflect.apply(api.tabs.openBotChat, api.tabs, [botId, null, "new", tabId]);
+		await api.tabs.openBotChat(botId, null);
+		await api.tabs.openBotChat(botId, "/saved/old.jsonl");
+		await Reflect.apply(api.tabs.spawn, api.tabs, [{ device, botHome: { id: botId, rotate: true } }]);
+		const worker = { cwd: "/project/tree", device, sessionPath: "thread_worker" };
+		await api.tabs.spawn(worker);
+		expect(invoked).toEqual([
+			{ channel: IPC_COMMANDS.OPEN_BOT_CHAT, args: [{ botId, sessionPath: null, home: "home", tabId }] },
+			{ channel: IPC_COMMANDS.OPEN_BOT_CHAT, args: [{ botId, sessionPath: null, home: "home" }] },
+			{ channel: IPC_COMMANDS.OPEN_BOT_CHAT, args: [{ botId, sessionPath: "/saved/old.jsonl" }] },
+			{ channel: IPC_COMMANDS.SPAWN_TAB, args: [{ device, botHome: { id: botId, rotate: false } }] },
+			{ channel: IPC_COMMANDS.SPAWN_TAB, args: [worker] },
+		]);
+	});
+
 	describe("a file attached to a prompt", () => {
 		const sent = (args: unknown[]) => args[0] as { data: Uint8Array; part?: { index: number; last: boolean } };
 

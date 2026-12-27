@@ -6,7 +6,7 @@ import { roomByKey } from "../../lib/rooms";
 import type { TitleParts } from "../../lib/session-title";
 import { useBotsStore } from "../../stores/bots";
 import { type PageTab, usePageTabs } from "../../stores/page-tabs";
-import { botPageView } from "../bots/bot-page";
+import { botPageTab } from "../bots/bot-page";
 
 const botOf = (tab: PageTab, state: ListedBotsState) => {
 	const [id, device] = tab.key.split("\0").reverse();
@@ -16,14 +16,11 @@ const botOf = (tab: PageTab, state: ListedBotsState) => {
 const ownName = (tab: PageTab, state: ListedBotsState): string | undefined =>
 	tab.kind === "room" ? roomByKey(state.rooms, tab.key)?.name : botOf(tab, state)?.name;
 
-const VIEW_LABEL: Record<string, string> = { chats: "bots.pane.chats", settings: "bots.pane.settings" };
-
 /** Every page tab's title by its id: the bot's view stands where a session's automatic title does. */
 export function usePageTabTitles(): ReadonlyMap<string, TitleParts> {
 	const t = useT();
 	const tabs = usePageTabs(s => s.tabs);
 	const names = useBotsStore(useShallow(s => tabs.map(tab => ownName(tab, s.state))));
-	const views = useBotsStore(useShallow(s => tabs.map(tab => botPageView(botOf(tab, s.state), tab.view))));
 	// Another computer's group says whose it is, as its bots do: it can be called what one here is.
 	const owners = useBotsStore(
 		useShallow(s =>
@@ -38,7 +35,10 @@ export function usePageTabTitles(): ReadonlyMap<string, TitleParts> {
 			tab.id,
 			tab.kind === "room"
 				? { title: names[index] ?? t("bots.groups.section"), auto: owners[index] }
-				: { title: names[index] ?? t("destination.bots"), auto: t(VIEW_LABEL[views[index]] ?? "bots.pane.items") },
+				: {
+						title: names[index] ?? t("destination.bots"),
+						auto: t(botPageTab(tab.view) === "settings" ? "bots.pane.settings" : "bots.pane.items"),
+					},
 		]),
 	);
 }

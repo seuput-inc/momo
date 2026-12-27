@@ -417,6 +417,9 @@ async fn peer_directories(events: Events, params: &Value, cwd: &str, locale: &st
         return Err(Fault::new("not_absolute_path", "Not an absolute path"));
     }
     let dir = path::resolve(cfg!(windows), &dir, cwd);
+    if params["forProject"] == true {
+        crate::pool::check_project_folder(&dir, None).await?;
+    }
     let listing = dispatch(
         "fs.listDirs",
         json!({"dir":dir,"query":query,"locale":locale}),

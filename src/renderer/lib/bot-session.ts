@@ -1,13 +1,7 @@
 import { type BotChatRegistry, registeredBotPath, replacementChat } from "../../shared/bot-row-owners";
 import type { Bot } from "../../shared/bots";
 import { isNativeSessionId } from "../../shared/native-session";
-import {
-	findSessionTab,
-	indexBySessionPath,
-	indexSessionTabs,
-	type SessionPathMatchOptions,
-	sameSessionPath,
-} from "../../shared/session-path-match";
+import { findSessionTab, type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
 import type { SessionTab } from "../stores/tabs";
 
 export type BotIdentity = Pick<Bot, "id" | "device"> & BotChatRegistry;
@@ -44,13 +38,6 @@ export function findBotChatTab(
 		findSessionTab(tabs, path, bot.device, options) ??
 		tabs.find(tab => sameSessionPath(botTabPath(bot, tab, options), path, options))
 	);
-}
-
-/** findBotChatTab for a full list. Direct matches still take precedence over aliases. */
-export function indexBotChatTabs(tabs: readonly SessionTab[], bot: BotIdentity, options?: SessionPathMatchOptions) {
-	const direct = indexSessionTabs(tabs, bot.device, options);
-	const resolved = indexBySessionPath(tabs, tab => botTabPath(bot, tab, options), options);
-	return (path: string | null) => (path ? (direct(path) ?? resolved(path)) : undefined);
 }
 
 export function botChatTarget(

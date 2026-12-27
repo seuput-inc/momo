@@ -2,7 +2,7 @@
  * One bot's page, the body of its tab (Orca's bot panel, `BotActivityPanel.tsx:52-100`, `BotPanelHeader.tsx:143-276`, `BotPausedBanner`):
  * its header (face with its exception mark, name renamed in place, its now line, Open home chat, the gear for its
  * settings and More: pause or resume, copy its folder) and two tabs: Items (its count of what needs the person;
- * FK-B35) and Settings (FK-B12, B08), with Chats between them only while the bot has no home chat to open.
+ * FK-B35) and Settings (FK-B12, B08).
  * A paused bot says so across the top with Resume (FK-B25).
  */
 import { House, Settings2 } from "lucide-react";
@@ -17,7 +17,6 @@ import { toastError } from "../../stores/toast";
 import { Banner, Button, IconButton, Input, LinkButton } from "../common";
 import { BotActionsMenu, setBotPaused } from "./BotActionsMenu";
 import { BotAvatar } from "./BotAvatar";
-import { BotChats } from "./BotChats";
 import { BotOwner, useBotHostName, useOfflineBotHosts } from "./BotOwner";
 import { BotFirstScreen, NeedsYou, Workers } from "./BotSections";
 import { BotSettings } from "./BotSettings";
@@ -140,21 +139,16 @@ export function BotPane({
 			<BotTabs
 				activeId={tab}
 				bot={bot}
-				chats={!bot.home}
 				className="border-b border-(--sc-line) px-4 pt-1"
 				data-bot-pane-tabs
 				onChange={onTab}
 			/>
 			<div className="flex min-h-0 flex-1 flex-col" role="tabpanel">
-				{tab === "items" && <BotPageItems bot={bot} />}
-				{/* Items scrolls its own list; these two are as tall as they are, as in the side panel. */}
-				{tab !== "items" && (
-					<div className="min-h-0 flex-1 overflow-y-auto" data-bot-pane-scroll key={tab}>
-						{tab === "chats" ? (
-							<BotChats bot={bot} />
-						) : (
-							<BotSettings bot={bot} onDeleted={onDeleted} page={botPageKey(bot.id, bot.device)} />
-						)}
+				{tab === "items" ? (
+					<BotPageItems bot={bot} />
+				) : (
+					<div className="min-h-0 flex-1 overflow-y-auto" data-bot-pane-scroll>
+						<BotSettings bot={bot} onDeleted={onDeleted} page={botPageKey(bot.id, bot.device)} />
 					</div>
 				)}
 			</div>

@@ -1,11 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { botRowOwners } from "../../../shared/bot-row-owners";
 import type { Bot, BotWorker, Item } from "../../../shared/bots";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import type { ListedItem } from "../../../shared/items-v2";
 import type { SessionSummary } from "../../../shared/session-summary";
 import { botTemplateWords } from "../../locales/bot-templates";
-import { withoutBotFolders } from "./bot-projection";
 import { BOT_TEMPLATES } from "./bot-templates";
 import {
 	type BotChatFacts,
@@ -14,10 +12,7 @@ import {
 	botFacts,
 	botMatches,
 	botOrderKey,
-	botTree,
-	botTreeFacts,
 	botWorkCounts,
-	botWorkerChildren,
 	botWorkRuns,
 	freeBotName,
 	itemWork,
@@ -29,6 +24,7 @@ import {
 	rowSession,
 	sortBots,
 } from "./bot-view";
+import { botWorkersOf } from "./bot-workers";
 
 const bot = (id: string, over: Partial<Bot> = {}): Bot => ({
 	id,
@@ -265,15 +261,11 @@ it("restores the last confirmed worker owner on the first frame without live tab
 		(await import("../../lib/snapshot-cache")).snapshots().flush();
 		vi.resetModules();
 		const { useBotsStore: restored } = await import("../../stores/bots");
-		const available = new Map([[row.path, row]]);
-		const owners = restored.getState().state.bots.flatMap(bot => {
-			const chats = [{ ...row, path: bot.home!, cwd: bot.folder }];
-			return (
-				botWorkerChildren(bot, chats, available, undefined)
-					.get(bot.home!)
-					?.map(worker => [bot.id, worker.path]) ?? []
-			);
-		});
+		const owners = restored.getState().state.bots.flatMap(bot =>
+			botWorkersOf(bot)
+				.filter(worker => worker.openedBySession === bot.home)
+				.map(worker => [bot.id, worker.session]),
+		);
 		expect(owners).toEqual([["a", row.path]]);
 	} finally {
 		vi.unstubAllGlobals();
@@ -291,235 +283,6 @@ describe("template words", () => {
 				expect(ko[part], `${template.id}.${part}`).not.toBe(en[part]);
 			}
 		}
-	});
-});
-
-describe("a paired host's bot's chats", () => {
-	const row = (path: string, cwd: string, over: Partial<SessionInfo> = {}): SessionInfo => ({
-		path,
-		id: path,
-		title: path,
-		cwd,
-		created: "2026-11-20T00:00:00.000Z",
-		modified: "2026-11-20T00:00:00.000Z",
-		messageCount: 2,
-		size: 10,
-		status: "complete",
-		firstMessage: "hi",
-		device: "desk",
-		...over,
-	});
-	const projects = { projects: [], removed: [], worktrees: {} };
-
-	it.each([
-		["C:\\Chats\\A.jsonl", "c:/chats/a.jsonl", true],
-		["/private/tmp/a.jsonl", "/tmp/a.jsonl", false],
-	])("matches path aliases from %s on the owning computer (#881)", (previous, actual, windows) => {
-		const ada = bot("ada", {
-			device: "desk",
-			folder: "/bots/ada",
-			home: "thread_home",
-			sessions: ["thread_home", "thread_current"],
-			sessionAliases: { [previous]: "thread_current" },
-		});
-		const tab = {
-			id: "t",
-			device: ada.device,
-			cwd: ada.folder,
-			kind: "agent",
-			status: "ready",
-			unreadDone: false,
-			sessionPath: actual,
-		} as const;
-		expect(botTree(ada, [], { tabs: [tab] }, { windows }).chats.map(s => s.path)).toEqual(["thread_current"]);
-		expect(
-			botTree(
-				{ ...ada, sessionAliases: { thread_old: "thread_current" } },
-				[],
-				{ tabs: [{ ...tab, sessionPath: "THREAD_OLD" }] },
-				{ windows },
-			).chats,
-		).toHaveLength(2);
-	});
-
-	it("keeps only display information from an aliased file while the current file is missing (d9 #881)", () => {
-		const current = "/s/current.jsonl";
-		const old = {
-			...row("/s/old.jsonl", "/repo", { title: "Earlier", id: "old", sessionRef: "/s/old.jsonl" }),
-			viewPath: "/s/old.jsonl",
-			ownerTabId: "old-owner",
-			liveTabId: "old-tab",
-			liveRef: "momo-live:old",
-			backendKind: "codex",
-			historyOnly: true,
-		};
-		const ada = bot("ada", {
-			device: "desk",
-			folder: "/bots/ada",
-			sessions: [current],
-			sessionAliases: { [old.path]: current },
-		});
-		const [chat] = botTree(ada, [old], {}).chats;
-		expect(chat).toMatchObject({ path: current, id: current, cwd: ada.folder, device: ada.device, title: old.title });
-		for (const field of [
-			"sessionRef",
-			"viewPath",
-			"ownerTabId",
-			"liveTabId",
-			"liveRef",
-			"backendKind",
-			"historyOnly",
-		])
-			expect(chat).not.toHaveProperty(field);
-	});
-
-	it("keeps the live tab on a grouped row when the previous file is still indexed (#881)", () => {
-		const old = row("/s/older.jsonl", "/bots/ada", { title: "Earlier" });
-		const ada = bot("ada", {
-			device: "desk",
-			folder: old.cwd,
-			home: "thread_home",
-			sessions: ["thread_home", old.path],
-		});
-		const tab = {
-			id: "t",
-			device: ada.device,
-			cwd: ada.folder,
-			kind: "agent",
-			status: "ready",
-			unreadDone: false,
-			sessionPath: "thread_new",
-			title: "Now",
-		} as const;
-		expect(botTree(ada, [old], { tabs: [tab] }).chats).toHaveLength(2);
-		const moved = { ...ada, sessions: [ada.home!, tab.sessionPath], sessionAliases: { [old.path]: tab.sessionPath } };
-		expect(botTree(moved, [old], { tabs: [tab] }).chats).toMatchObject([
-			{ path: tab.sessionPath, liveTabId: tab.id, title: tab.title },
-		]);
-	});
-
-	it("draws a proven worker in the bot folder once and keeps an independent chat there (#881)", () => {
-		const home = "thread_home";
-		const worker = row("thread_worker", "/bots/ada", { openedBySession: home, title: "Checks" });
-		const other = row("thread_other", worker.cwd, { title: worker.title });
-		const link = { session: worker.path, openedBySession: home };
-		const ada = bot("ada", {
-			device: "desk",
-			folder: worker.cwd,
-			home,
-			sessions: [home, other.path],
-			workerLinks: [link, link],
-		});
-		const rows = [row(home, worker.cwd, { title: "Checks home" }), worker, other];
-		const tree = botTree(ada, rows, {});
-		expect(tree.chats.map(chat => chat.path)).toEqual([home, other.path]);
-		expect(tree.children.get(home)).toEqual([worker]);
-		expect(tree.all.filter(chat => chat.path === worker.path)).toHaveLength(1);
-		expect(botTree(ada, rows, {}, undefined, "Checks").chats).toContain(worker);
-	});
-
-	it("keeps registered native side chats when the host catalog omits bots, and merges a journal by its view path", () => {
-		const ada = bot("ada", {
-			device: "desk",
-			folder: "/bots/ada",
-			home: "thread_home",
-			sessions: ["thread_home", "thread_first", "thread_second"],
-		});
-		const facts = botTreeFacts(projects);
-		const paths = (rows: SessionInfo[]) => botTree(ada, rows, facts).chats.map(chat => chat.path);
-		expect(paths([])).toEqual(["thread_first", "thread_second"]);
-		const journal = (id: string) =>
-			row(`momo-journal:codex:hash-${id}`, ada.folder, {
-				viewPath: id,
-				catalogHistory: true,
-				messageCount: 0,
-				firstMessage: "",
-				title: null,
-			});
-		expect(paths([journal("thread_home"), journal("thread_first")])).toEqual([
-			"thread_home",
-			"thread_first",
-			"thread_second",
-		]);
-		const first = journal("thread_first");
-		expect(botTree(ada, [{ ...first, device: "other", title: "Private" }], facts).chats[0]?.title).toBeNull();
-		expect(botTree(ada, [first], { archived: [first.id] }).chats.map(chat => chat.path)).toEqual(["thread_second"]);
-		expect(botTree(ada, [], { archived: ["thread_first"] }).chats.map(chat => chat.path)).toEqual(["thread_second"]);
-	});
-
-	it("shows a paired empty stock chat only while open and replaces its live row when indexed", () => {
-		const ada = bot("ada", { device: "desk", sessions: ["/s/new.jsonl"] });
-		const tab = {
-			id: "new",
-			cwd: ada.folder,
-			kind: "agent",
-			status: "ready",
-			unreadDone: false,
-			sessionPath: "/s/new.jsonl",
-		} as const;
-		const stock = row(tab.sessionPath, ada.folder, { messageCount: 0, title: null, firstMessage: "" });
-		expect(botTree(ada, [stock], { tabs: [tab] }).chats).toEqual([]);
-		const tabs = [{ ...tab, device: "desk" }];
-		expect(botTree(ada, [stock], { tabs }).chats).toMatchObject([{ liveTabId: "new" }]);
-		const saved = { ...stock, title: "First message" };
-		expect(botTree(ada, [saved], { tabs }).chats).toEqual([saved]);
-	});
-
-	it("nests no row under a chat for a worker that runs on another computer (#762)", () => {
-		const home = "/s/home.jsonl";
-		const twin = row("/s/worker.jsonl", "/repo", { device: undefined, openedBySession: home });
-		const worker: BotWorker = {
-			session: twin.path,
-			title: "Build",
-			cwd: "/repo",
-			branch: null,
-			since: "2026-11-24T09:00:00Z",
-			state: "working",
-			openedBySession: home,
-		};
-		const under = (over: Partial<BotWorker>) => {
-			const ada = bot("a", { home, workers: [{ ...worker, ...over }] });
-			return botWorkerChildren(ada, [{ path: home }], new Map([[twin.path, twin]]), undefined).get(home);
-		};
-		expect(under({})).toEqual([twin]);
-		expect(under({ device: "mini" })).toBeUndefined();
-	});
-
-	it("lists, by the Windows host's spelling rules, every row its section leaves out", () => {
-		const ada = bot("ada", {
-			device: "desk",
-			folder: "C:\\Users\\Kim\\.omp\\bots\\ada",
-			home: "c:/users/kim/.omp/agent/sessions/home.jsonl",
-			sessions: ["C:/Users/Kim/.omp/agent/sessions/drift.jsonl"],
-		});
-		const home = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\home.jsonl", ada.folder, {
-			modified: "2026-11-19T00:00:00.000Z",
-		});
-		const drift = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\drift.jsonl", "C:\\code\\app", {
-			created: "2026-11-18T00:00:00.000Z",
-		});
-		const loose = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\loose.jsonl", "c:/users/kim/.omp/bots/ada", {
-			kind: "chat",
-			created: "2026-11-21T00:00:00.000Z",
-			modified: "2026-11-22T00:00:00.000Z",
-		});
-		const other = row("C:\\Users\\Kim\\.omp\\agent\\sessions\\work.jsonl", "C:\\code\\app");
-		const options = { windows: true };
-		const { chats } = botTree(ada, [other, loose, drift, home], botTreeFacts(projects), options);
-		// The home chat first, then the rest oldest first: a newer chat lands at the bottom, however recently an older
-		// one was active (#257).
-		expect(chats.map(chat => chat.path)).toEqual([home.path, drift.path, loose.path]);
-		const owners = botRowOwners([ada], options);
-		expect(withoutBotFolders([{ cwd: "c:/Users/kim/.omp/bots/ada/" }, { cwd: "C:\\code\\app" }], owners)).toEqual([
-			{ cwd: "C:\\code\\app" },
-		]);
-	});
-
-	it("keeps a Mac host's folders apart by case", () => {
-		const ada = bot("ada", { device: "mac", folder: "/Users/kim/.omp/bots/Ada" });
-		const owners = botRowOwners([ada], { windows: false });
-		expect(withoutBotFolders([{ cwd: "/Users/kim/.omp/bots/ada" }], owners)).toHaveLength(1);
-		expect(withoutBotFolders([{ cwd: "/Users/kim/.omp/bots/Ada/" }], owners)).toHaveLength(0);
 	});
 });
 

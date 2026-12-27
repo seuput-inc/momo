@@ -395,6 +395,7 @@ pub(super) fn shares_window_tab(win: i64, owner_win: i64, home: bool) -> bool {
 /// A refusal leaves the caller with no new tab. Only Held may be resolved by joining another tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AcquireRefusal {
+    BotHomeOnly,
     Deleted,
     Mutating,
     Held,
@@ -405,7 +406,28 @@ pub(super) enum AcquireRefusal {
     Registration,
 }
 
+fn bot_chat_would_be_new(cwd: &str, session: Option<&str>) -> bool {
+    crate::agentctl::service::instance(super::desktop_control::PORT)
+        .is_ok_and(|control| control.bot_chat_would_be_new(cwd, session))
+}
+
 impl AcquireRefusal {
+    pub(super) async fn for_bot(cwd: &str, session: Option<&str>) -> Option<Self> {
+        if !bot_chat_would_be_new(cwd, session) {
+            return None;
+        }
+        // Older stock files can predate the registry. A missing file would start a fresh chat.
+        if let Some(path) = session
+            && crate::sessions::ipc::stock_file(path)
+            && tokio::fs::metadata(path)
+                .await
+                .is_ok_and(|file| file.is_file())
+        {
+            return None;
+        }
+        Some(Self::BotHomeOnly)
+    }
+
     pub(super) fn for_file(
         path: &str,
         device: Option<&str>,
@@ -422,6 +444,7 @@ impl AcquireRefusal {
 
     pub(super) fn fault(self) -> Fault {
         let (code, message) = match self {
+            Self::BotHomeOnly => ("bot_home_only", "Open the bot’s Home chat instead."),
             Self::Deleted => ("session_deleted", "Session was deleted"),
             Self::Mutating => (
                 "session_mutating",
@@ -558,7 +581,11 @@ impl Ctx {
             args.tab = self.with(Pool::mint_tab_id);
         }
         let id = args.tab.clone();
-        Ok(self.acquire(args, None).await?.0.then_some(id))
+        match self.try_acquire(args, None).await? {
+            Ok(()) => Ok(Some(id)),
+            Err(reason @ AcquireRefusal::BotHomeOnly) => Err(reason.fault()),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Opening a chat and typing in it are separate actions. Keep the
@@ -825,6 +852,16 @@ impl Ctx {
         args: Acquire,
         restored: Option<&Value>,
     ) -> R<Result<(), AcquireRefusal>> {
+        // Desktop, web and paired tab.open converge here on the owning host. Only control and
+        // the peer worker protocol can set these flags, never a tab:spawn payload.
+        if args.device.is_none()
+            && !args.agent_opened
+            && !args.remote_parent
+            && let Some(reason) =
+                AcquireRefusal::for_bot(&args.cwd, args.session_path.as_deref()).await
+        {
+            return Ok(Err(reason));
+        }
         let backend = args.backend.or_else(|| {
             restored
                 .and_then(|r| r.get("backend"))
@@ -1870,24 +1907,22 @@ impl Ctx {
     }
 }
 
-/// The tab a newly created window starts (was `windowSpawnTarget`, before that `src/main/window-spawn-target.ts`), from the
-/// window's request (`cwd`, `sessionPath`, `kind`) and two lookups (`fallback`: the startup folder, `work`: the GUI-owned
-/// Work workspace), each read only on the side that needs it. A window asked for with none of the three starts a full
-/// agent in the Work workspace, as a placeholder: it does not inherit the last Code project, and `fresh` keeps the CLI's
-/// auto-resume from attaching an unrelated transcript. Otherwise the asked cwd (an empty one is the fallback) with the
-/// asked kind (`agent` by default).
-fn target_of(
-    cwd: Option<String>,
-    session_path: Option<String>,
-    kind: Option<String>,
-    fallback: String,
-    work: String,
-) -> Value {
-    if cwd.is_none() && session_path.is_none() && kind.is_none() {
-        return json!({"cwd": work, "kind": "agent", "fresh": true, "placeholder": true});
+/// New Window inherits the window's local project. A bot folder belongs to the saved
+/// conversation alone, so use Work for the window and any fresh fallback tab.
+pub(super) fn window_folder(cwd: Option<&str>, home: Option<&std::path::Path>) -> R<String> {
+    if let Some(cwd) = cwd
+        && !bot_chat_would_be_new(cwd, None)
+    {
+        return Ok(cwd.to_owned());
     }
-    let cwd = cwd.filter(|cwd| !cwd.is_empty()).unwrap_or(fallback);
-    json!({"cwd": cwd, "kind": kind.unwrap_or_else(|| "agent".into()), "fresh": false, "placeholder": false})
+    let home = home.ok_or_else(|| Fault::invalid_params("Missing Work workspace root"))?;
+    let dir = momo_base::fs::default_workspace(home, true)?;
+    Ok(dir.to_string_lossy().into_owned())
+}
+
+/// Keep the CLI's auto-resume from attaching an unrelated transcript.
+pub(super) fn placeholder(cwd: &str) -> Value {
+    json!({"cwd": cwd, "kind": "agent", "fresh": true, "placeholder": true})
 }
 
 /// `spawnPlan` (was main's `spawnWindow` and `spawnWindowWithLayout` decisions, `src/main/index.ts`): what a new
@@ -1898,12 +1933,13 @@ fn target_of(
 ///   desktop session (`tabLayouts`, else `tabLayout`, in `prefs`, sanitized with this disk's checks), at its active
 ///   tab's folder (this computer's startup folder when that tab is a paired device's). Main asks again with
 ///   `skipLayout` when the saved window restored nothing.
-/// - Otherwise [`target_of`]: a fresh Work placeholder, or the asked folder (the startup folder for an empty one).
+/// - Otherwise a fresh Work placeholder, or the asked folder (the startup folder for an empty one).
 ///
 /// The startup folder is `fs.initialCwd`'s rule over main's `argv`, `processCwd` and `home` and the `lastProject` pref;
 /// the Work workspace is the chats folder under `momoHome`, made when this plan needs it.
 pub(super) async fn spawn_plan(p: &P) -> R<Value> {
     let prefs = p.s("prefs")?;
+    let home = p.0["momoHome"].as_str().map(std::path::Path::new);
     let pref = |key: &str| crate::prefs::get(&prefs, key).ok().flatten();
     let startup = || {
         let argv: Vec<String> = serde_json::from_value(p.v("argv")).unwrap_or_default();
@@ -1916,7 +1952,9 @@ pub(super) async fn spawn_plan(p: &P) -> R<Value> {
         )
         .0
     };
-    let (cwd, session_path, kind) = (p.os("cwd"), p.os("sessionPath"), p.os("kind"));
+    let cwd = p.os("cwd");
+    let session_path = p.os("sessionPath").filter(|path| !path.is_empty());
+    let kind = p.os("kind");
     if let (Some(device), Some(cwd)) = (p.os("device"), cwd.clone()) {
         let fresh = session_path.is_none();
         let mut tab = json!({
@@ -1926,7 +1964,7 @@ pub(super) async fn spawn_plan(p: &P) -> R<Value> {
         if let Some(path) = session_path {
             tab["sessionPath"] = Value::from(path);
         }
-        return Ok(json!({"window": startup(), "tab": tab}));
+        return Ok(json!({"window": window_folder(Some(&startup()), home)?, "tab": tab}));
     }
     let layout = if let Some(layout) = p.0.get("layout") {
         Some(layout.clone())
@@ -1962,33 +2000,22 @@ pub(super) async fn spawn_plan(p: &P) -> R<Value> {
             Some(_) => startup(),
             None => active["cwd"].as_str().unwrap_or_default().to_owned(),
         };
-        return Ok(json!({"window": window, "layout": layout}));
+        return Ok(json!({"window": window_folder(Some(&window), home)?, "layout": layout}));
     }
     let targeted = cwd.is_some() || session_path.is_some() || kind.is_some();
-    let target = if targeted {
-        target_of(cwd, session_path.clone(), kind, startup(), String::new())
+    let requested = targeted.then(|| cwd.filter(|cwd| !cwd.is_empty()).unwrap_or_else(startup));
+    let window = window_folder(requested.as_deref(), home)?;
+    let mut tab = if let Some(cwd) =
+        requested.filter(|cwd| session_path.is_some() || cwd == &window)
+    {
+        json!({"cwd":cwd,"kind":kind.unwrap_or_else(|| "agent".into()),"fresh":false,"placeholder":false})
     } else {
-        let home = std::path::PathBuf::from(p.s("momoHome")?);
-        let dir = momo_base::paths::chats_dir(&home);
-        std::fs::create_dir_all(&dir).map_err(|err| {
-            Fault::new(
-                "io",
-                format!("Cannot make the Work folder {}: {err}", dir.display()),
-            )
-        })?;
-        target_of(
-            None,
-            None,
-            None,
-            String::new(),
-            dir.to_string_lossy().into_owned(),
-        )
+        placeholder(&window)
     };
-    let mut tab = target;
     if let Some(path) = session_path {
         tab["sessionPath"] = Value::from(path);
     }
-    Ok(json!({"window": tab["cwd"].clone(), "tab": tab}))
+    Ok(json!({"window": window, "tab": tab}))
 }
 
 /// Capture all projections on the hub thread. Nothing from a page identifies a lane.
@@ -2355,6 +2382,176 @@ mod switched_bot_tests {
     use crate::server::Events;
 
     #[tokio::test]
+    async fn a_bot_home_keeps_its_folder_but_new_and_recovered_windows_use_work() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (profile, ctx) = test_desktop_without_omp();
+        let root = profile.path();
+        let bot = root.join("ada");
+        std::fs::create_dir(&bot).unwrap();
+        let home = bot.join("home.jsonl");
+        std::fs::write(&home, "history").unwrap();
+        let (events, _tx, _rx) = Events::capture();
+        let control = bot_control(&events, PORT, &bot, home.to_str().unwrap());
+        service::test_register(PORT, control.clone());
+        let prefs = root.join("prefs.json");
+        crate::prefs::set(prefs.to_str().unwrap(), "lastProject", json!(bot)).unwrap();
+        let work = momo_base::paths::chats_dir(root);
+        let plan = |mut request: Value| async {
+            request["prefs"] = json!(prefs);
+            request["momoHome"] = json!(root);
+            spawn_plan(&P(request)).await.unwrap()
+        };
+        let project = spawn_plan(&P(json!({"prefs":prefs,"cwd":root})))
+            .await
+            .unwrap();
+        assert_eq!(project["window"], json!(root));
+        assert!(!work.exists());
+        let saved = json!({"cwd":bot,"kind":"agent","sessionPath":home});
+        let layout = json!({"version":1,"tabs":[saved],"activeIndex":0});
+        let restored = plan(json!({"layout":layout})).await;
+        assert_eq!(restored["layout"], layout);
+        assert_eq!(restored["window"], json!(work));
+        assert!(work.is_dir());
+        let reopened = plan(saved.clone()).await;
+        assert_eq!(reopened["window"], json!(work));
+        assert_eq!(reopened["tab"]["cwd"], json!(bot));
+        assert_eq!(reopened["tab"]["sessionPath"], json!(home));
+        // An explicit launch, a request using lastProject and an old New Window request.
+        for request in [
+            json!({"cwd":bot}),
+            json!({"cwd":bot,"sessionPath":""}),
+            json!({"cwd":""}),
+            json!({"kind":"agent","argv":[bot]}),
+        ] {
+            let fresh = plan(request).await;
+            assert_eq!(fresh["window"], json!(work));
+            assert_eq!(
+                fresh["tab"],
+                json!({"cwd":work,"kind":"agent","placeholder":true,"fresh":true})
+            );
+        }
+        let remote = plan(json!({"device":"peer","cwd":bot})).await;
+        assert_eq!(remote["window"], json!(work));
+        assert_eq!(remote["tab"]["cwd"], json!(bot));
+        assert_eq!(remote["tab"]["device"], "peer");
+
+        // A stale empty tab restores nothing. Exercise the actual fallback without starting an adapter.
+        ctx.with(|pool| pool.accounts_override = Some(crate::accounts::registry_for_dir(root)));
+        super::super::reattach_desktop_windows(
+            &ctx,
+            vec![
+                json!({"win":7,"cwd":bot,"layout":{"tabs":[{"cwd":bot,"kind":"agent"}]}}),
+                json!({"win":8,"cwd":bot,"layout":layout}),
+            ],
+            true,
+            root,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ctx.window_cwd(7).as_deref(), work.to_str());
+        let tab = ctx.with(|pool| {
+            let tabs = pool.shown_in(7);
+            assert_eq!(tabs.len(), 1);
+            assert_eq!(tabs[0].cwd.as_deref(), work.to_str());
+            assert!(tabs[0].placeholder && tabs[0].session_file.is_none());
+            tabs[0].tab_id.clone()
+        });
+        ctx.release(&tab).await.unwrap();
+        assert_eq!(ctx.window_cwd(8).as_deref(), work.to_str());
+        let reopened = ctx.with(|pool| {
+            let tabs = pool.shown_in(8);
+            assert_eq!(tabs.len(), 1);
+            assert_eq!(tabs[0].cwd.as_deref(), bot.to_str());
+            assert_eq!(tabs[0].session_file.as_deref(), home.to_str());
+            tabs[0].tab_id.clone()
+        });
+        ctx.release(&reopened).await.unwrap();
+        assert_eq!(std::fs::read_to_string(home).unwrap(), "history");
+        service::test_unregister(PORT);
+        control.host.port().close();
+    }
+
+    #[tokio::test]
+    async fn bot_home_only_blocks_fresh_tabs_and_forks_but_allows_reopen_and_workers() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop_without_omp();
+        let cwd = dir.path().to_str().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let home = dir.path().join("home.jsonl").display().to_string();
+        let legacy = dir.path().join("legacy.jsonl").display().to_string();
+        std::fs::write(&home, "home").unwrap();
+        std::fs::write(&legacy, "history").unwrap();
+        let (events, _tx, _rx) = Events::capture();
+        let control = bot_control(&events, PORT, dir.path(), &home);
+        service::test_register(PORT, control.clone());
+        ctx.with(|pool| {
+            pool.windows.entry(6).or_default();
+            pool.entry_mut("held").unwrap().cwd = Some(cwd.into());
+        });
+        let open = |folder: &str, path: Option<&str>| Acquire {
+            win: 6,
+            cwd: folder.into(),
+            session_path: path.map(str::to_owned),
+            kind: "agent".into(),
+            fresh: path.is_none(),
+            defer_start: true,
+            ..Default::default()
+        };
+        for request in [
+            open(cwd, None),
+            open(&format!("{cwd}/project/.."), None),
+            open(cwd, Some("momo-pending-forged")),
+            open(
+                cwd,
+                Some(&dir.path().join("missing.jsonl").display().to_string()),
+            ),
+        ] {
+            let error = ctx.open_window_tab(request).await.unwrap_err();
+            assert_eq!(error.code, "bot_home_only");
+        }
+        for kind in [
+            "new_session",
+            "fork_from",
+            "fork",
+            "branch",
+            "handoff",
+            "import_foreign_session",
+        ] {
+            let result = crate::pool::desktop_gui::page(
+                &ctx,
+                "held",
+                &json!({"command":{"type":kind},"win":6}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["code"], "bot_home_only", "{kind}");
+        }
+        assert_eq!(ctx.with(|pool| pool.entries.len()), 1);
+        for request in [
+            open(cwd, Some(&home)),
+            open(cwd, Some(&legacy)),
+            open(project.to_str().unwrap(), None),
+            Acquire {
+                agent_opened: true,
+                opener: Some("held".into()),
+                ..open(project.to_str().unwrap(), None)
+            },
+            Acquire {
+                agent_opened: true,
+                opener: Some("held".into()),
+                ..open(cwd, None)
+            },
+        ] {
+            let tab = ctx.open_window_tab(request).await.unwrap().unwrap();
+            ctx.release(&tab).await.unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "history");
+        service::test_unregister(PORT);
+        control.host.port().close();
+    }
+
+    #[tokio::test]
     async fn switched_bot_other_window_joins_unsaved_home_without_a_grant() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         let (dir, ctx) = test_desktop_without_omp();
@@ -2416,7 +2613,7 @@ mod switched_bot_tests {
                     }
                     "other window" => {
                         publish(&b);
-                        let home = ctl.open_home_chat("ada", false).await.unwrap();
+                        let home = ctl.open_home_chat("ada").await.unwrap();
                         assert_eq!(home["path"], b);
                         let held = launch().unwrap();
                         assert!(held.get("botChatPort").is_none());

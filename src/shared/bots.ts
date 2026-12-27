@@ -1,8 +1,8 @@
 /**
  * Bots and their items (Orca's local-first bot model on stock omp sessions; the owner's decision, 25 Nov 2026,
  * reversing the bot's removal in 0a5d4f0d7). A bot is a folder on this computer (`~/.momo/bots/<slug>` unless the
- * owner picks one, `momo-paths.ts`) whose sessions are its chats: every session whose folder is the bot's is one of
- * them, its home chat the one the registry names. `SOUL.md` in the folder says who it is (the bot writes it on its first run); `MEMORY.md`
+ * owner picks one, `momo-paths.ts`) with one Home chat on its host. Older chat records remain addressable.
+ * `SOUL.md` in the folder says who it is (the bot writes it on its first run); `MEMORY.md`
  * there is what it remembers. Items are what a bot works on for its owner and what it needs from them; a group is
  * bots the owner put together, talking with the owner in the group's room. The core's agent control holds all of it
  * (`native/momo/crates/agentctl/src/agentctl`); this file is the contract main, the renderer and the tests share.
@@ -43,7 +43,7 @@ export interface ItemsV2Change {
 export const ITEM_STALE_DAYS = 7;
 /** Days a closed item stays in the state after it closed. */
 export const ITEM_CLOSED_KEPT_DAYS = 7;
-/** What a bot's new chats run on: its own pick or its group's, else its computer's coordinator (core `room_model.rs`). */
+/** The model for a bot's Home is its own pick or its group's, else its computer's coordinator (core `room_model.rs`). */
 export interface BotRuns {
 	backend?: IpcAgentBackendId;
 	modelId: string;
@@ -58,11 +58,11 @@ export interface Bot extends Partial<BotAppearance> {
 	name: string;
 	/** Absolute folder its chats run in. */
 	folder: string;
-	/** Its home chat's session file: the one chat that always exists (null until its first chat). */
+	/** The registered Home session (null until first use). */
 	home: string | null;
 	/** This computer's first chat started from Bots. A shortcut, never a runtime identity. */
 	chatHome?: string;
-	/** Session files of its chats on this computer, oldest first. */
+	/** Registered sessions, including historical records and room chats, oldest first. */
 	sessions: string[];
 	/** Previous chat IDs mapped by the owning host to the currently registered ID after a handoff. */
 	sessionAliases?: Record<string, string>;
@@ -72,7 +72,7 @@ export interface Bot extends Partial<BotAppearance> {
 	sessionTitles?: Record<string, string>;
 	/** A paused bot is woken by nothing: its mail is held until it is resumed, sends to it are refused. */
 	paused: boolean;
-	/** `--model` selector its new chats and its routines use; null = omp's default. */
+	/** `--model` selector for Home and its routines. Null uses omp's default. */
 	model: string | null;
 	/** Absent when its computer has no default, or an older Momo (then `model` alone says). */
 	runs?: BotRuns;
@@ -619,7 +619,7 @@ export type BotsRequest =
 			skillProjects?: string[];
 			/** The host MCP servers its chats may use (`BOT_HOST_MCP_MAX` at most); null = every one. */
 			hostMcp?: string[] | null;
-			/** Set as home chat: one of the chats the bot lists (`sessions`) becomes its Home. */
+			/** Compatibility for hosts that designate an existing session as Home. */
 			home?: string;
 	  } & BotTarget &
 			Partial<BotAppearance>)
@@ -861,7 +861,7 @@ export type BotsCall =
 	| BotFileRequest
 	| { action: "importSources"; device?: string }
 	| BotExportRequest
-	| { action: "homeChat"; id: string; session?: string; newChat?: boolean; device?: string }
+	| { action: "homeChat"; id: string; session?: string; device?: string }
 	| BotCreateFolder
 	| BotCreateModels
 	| { action: "learning"; id: string; device: string | null; request: BotLearningRequest }

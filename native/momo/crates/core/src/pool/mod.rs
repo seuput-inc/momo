@@ -21,7 +21,8 @@
 
 mod active;
 pub(crate) use active::{
-    file_peer_cwd, ipc_peer_cwd, ipc_project_target, ipc_session_cwd, ipc_status,
+    check_project_folder, file_peer_cwd, ipc_peer_cwd, ipc_project_target, ipc_session_cwd,
+    ipc_status,
 };
 mod api;
 mod bot_usage;
@@ -1422,6 +1423,18 @@ async fn open_desktop_pool(
             }
         }
     }
+    reattach_desktop_windows(&ctx, windows, recovering, &home).await?;
+    Ok(
+        json!({"windows":requests, "explicit":explicit, "language":crate::prefs::get(&prefs,"language")?}),
+    )
+}
+
+async fn reattach_desktop_windows(
+    ctx: &Ctx,
+    windows: Vec<Value>,
+    recovering: bool,
+    home: &std::path::Path,
+) -> R<()> {
     for window in windows {
         let win = window["win"]
             .as_i64()
@@ -1430,6 +1443,7 @@ async fn open_desktop_pool(
         let cwd = window["cwd"]
             .as_str()
             .ok_or_else(|| Fault::new("invalid_params", "Missing desktop cwd"))?;
+        let cwd = windows::window_folder(Some(cwd), Some(home))?;
         ctx.set_window_cwd(&P(json!({"win":win,"cwd":cwd,"register":true})))?;
         // Restore the gate before attaching any pane, including the fallback tab.
         if window["streamsPaused"] == true {
@@ -1449,7 +1463,7 @@ async fn open_desktop_pool(
         if restored == 0 {
             ctx.with(|pool| {
                 pool.windows.get_mut(&win).expect("registered").spawn =
-                    Some(json!({"tab":{"cwd":cwd,"kind":"agent","fresh":true,"placeholder":true}}))
+                    Some(json!({"tab":windows::placeholder(&cwd)}))
             });
             if !ctx.attach_desktop_window(win, None).await? {
                 return Err(Fault::new(
@@ -1460,9 +1474,7 @@ async fn open_desktop_pool(
         }
         ctx.with(|pool| pool.desktop.as_mut().expect("desktop").published.push(win));
     }
-    Ok(
-        json!({"windows":requests, "explicit":explicit, "language":crate::prefs::get(&prefs,"language")?}),
-    )
+    Ok(())
 }
 
 pub(crate) async fn desktop_request(request: Value) -> R<Value> {

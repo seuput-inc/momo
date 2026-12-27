@@ -31,6 +31,7 @@ import { isImeKeyEvent } from "../../lib/ime";
 import { markdownPlainText } from "../../lib/markdown-plain";
 import { branchSessionFromEntry, fileBranchDraft } from "../../lib/messages";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { useIsBotTab } from "../../stores/bots";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -188,6 +189,7 @@ const SessionTreeNodeCard = memo(function SessionTreeNodeCard({
 	x,
 	y,
 	branching,
+	botSession,
 	onAction,
 	ready = true,
 }: {
@@ -197,6 +199,7 @@ const SessionTreeNodeCard = memo(function SessionTreeNodeCard({
 	x: number;
 	y: number;
 	branching: string | null;
+	botSession: boolean;
 	onAction: (action: NodeAction, entryId: string) => void;
 	ready?: boolean;
 }) {
@@ -244,23 +247,27 @@ const SessionTreeNodeCard = memo(function SessionTreeNodeCard({
 							disabledReason: unavailable,
 							onSelect: () => onAction("switch", entry.entryId),
 						},
-						{
-							id: "branch",
-							label: t("sessionTree.branchFromHere"),
-							icon: GitBranch,
-							disabled: actionDisabled || entry.role !== "user",
-							disabledReason:
-								unavailable ?? (entry.role !== "user" ? t("sessionTree.branchUserOnly") : undefined),
-							onSelect: () => onAction("branch", entry.entryId),
-						},
-						{
-							id: "fork",
-							label: t("sessionTree.openInNewWindow"),
-							icon: ExternalLink,
-							disabled: actionDisabled,
-							disabledReason: unavailable,
-							onSelect: () => onAction("fork", entry.entryId),
-						},
+						...(botSession
+							? []
+							: [
+									{
+										id: "branch",
+										label: t("sessionTree.branchFromHere"),
+										icon: GitBranch,
+										disabled: actionDisabled || entry.role !== "user",
+										disabledReason:
+											unavailable ?? (entry.role !== "user" ? t("sessionTree.branchUserOnly") : undefined),
+										onSelect: () => onAction("branch", entry.entryId),
+									},
+									{
+										id: "fork",
+										label: t("sessionTree.openInNewWindow"),
+										icon: ExternalLink,
+										disabled: actionDisabled,
+										disabledReason: unavailable,
+										onSelect: () => onAction("fork", entry.entryId),
+									},
+								]),
 					]}
 					label={t("sessionTree.actions")}
 					size="sm"
@@ -283,6 +290,7 @@ export function SessionTreeSheet({ open, onClose }: { open: boolean; onClose: ()
 	const t = useT();
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
+	const botSession = useIsBotTab(tabId);
 	const sessionName = useSessionStore(s => s.sessionName);
 	const sessionId = useSessionStore(s => s.sessionId);
 	const sidecarReady = useSessionStore(s => s.status) === "ready";
@@ -834,6 +842,7 @@ export function SessionTreeSheet({ open, onClose }: { open: boolean; onClose: ()
 									) : (
 										<SessionTreeNodeCard
 											branching={branching}
+											botSession={botSession}
 											entry={node.entry}
 											head={isHead(node.entry)}
 											key={node.id}
@@ -931,7 +940,7 @@ export function SessionTreeSheet({ open, onClose }: { open: boolean; onClose: ()
 								{selectedEntry.textPreview || t("sessionTree.noText")}
 							</p>
 							<div className="flex flex-wrap gap-1.5">
-								{selectedEntry.role === "user" && (
+								{!botSession && selectedEntry.role === "user" && (
 									<Button
 										disabled={!sidecarReady || branching !== null}
 										icon={<GitBranch />}

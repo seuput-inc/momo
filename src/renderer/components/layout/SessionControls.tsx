@@ -19,6 +19,7 @@ import { onEscape } from "../../lib/keymap";
 import { useProjectNames } from "../../lib/project-origin";
 import { sessionForkOrigin } from "../../lib/session-fork";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { createsBotChat } from "../../stores/bots";
 import { useProjectAliases } from "../../stores/project-aliases";
 import { useHostView } from "../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../stores/session";
@@ -31,9 +32,13 @@ import { AutoTitleButton, Button, type ContextMenuItem, Input, Tooltip } from ".
 import { DeviceChip } from "../remote/DeviceChip";
 import { ForkParent } from "./ForkParent";
 
-export function sessionCommands(t: (key: string) => string, startRename?: () => void): ContextMenuItem[] {
+export function sessionCommands(
+	t: (key: string) => string,
+	botSession: boolean,
+	startRename?: () => void,
+): ContextMenuItem[] {
 	const ui = useUiStore.getState;
-	return [
+	const items: ContextMenuItem[] = [
 		...(startRename ? [{ id: "rename", label: t("titlebar.rename"), icon: Pencil, onSelect: startRename }] : []),
 		{
 			id: "branch",
@@ -77,6 +82,7 @@ export function sessionCommands(t: (key: string) => string, startRename?: () => 
 			onSelect: () => ui().openInsights("stats"),
 		},
 	];
+	return botSession ? items.filter(item => !createsBotChat(item.id)) : items;
 }
 
 /** Edit the session that opened the field, never a newly focused tab. */

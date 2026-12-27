@@ -1,5 +1,5 @@
 /**
- * The sidebar's Bots section: a bot's row says its second line and unfolds to its chats, the options re-sort it, and
+ * The sidebar's Bots section: a bot's row opens Home, the options re-sort it, and
  * its menu deletes it through the core after asking.
  */
 import type { DndContextProps } from "@dnd-kit/core";
@@ -144,11 +144,9 @@ async function click(target: Element | null | undefined, event = "click"): Promi
 	});
 }
 
-const entry = (value: Bot, facts: BotFacts, chats = 0): SidebarBotEntry => ({
+const entry = (value: Bot, facts: BotFacts): SidebarBotEntry => ({
 	bot: value,
 	facts,
-	chats: chats > 0 ? <div data-test-chat>chat of {value.name}</div> : null,
-	chatCount: chats,
 	current: false,
 });
 
@@ -286,45 +284,6 @@ describe("bot groups", () => {
 		expect(order()).toEqual(["two", "three", "far", "one", "new"]);
 	});
 
-	it("a bot in two groups shows its chats under one of them, wherever they were unfolded last", async () => {
-		const ops = { ...crew(["ada"]), id: "ops", name: "Ops" };
-		await show([crew(["ada", "rex"]), ops]);
-		const chats = () =>
-			[...container.querySelectorAll("[data-test-chat]")].filter(row => row.textContent === "chat of Ada");
-		const fold = (room: string, id?: string) =>
-			container.querySelector(
-				id ? `[data-bot-group-members="${room}"] [data-bot-fold="${id}"]` : `[data-bot-group-fold="${room}"]`,
-			);
-		await click(fold("crew"));
-		await click(fold("ops"));
-		expect(chats()).toHaveLength(0);
-		await click(fold("crew", "ada"));
-		expect(chats()).toHaveLength(1);
-		expect(fold("ops", "ada")?.getAttribute("aria-expanded")).toBe("false");
-		await click(fold("ops", "ada"));
-		expect(chats()).toHaveLength(1);
-		expect(container.querySelector('[data-bot-group-members="ops"]')?.textContent).toContain("chat of Ada");
-		expect(fold("crew", "ada")?.getAttribute("aria-expanded")).toBe("false");
-		// Unfolding every bot under Bots leaves the groups as they are.
-		useBotsView.getState().setAllOpen(["solo"], true);
-		useBotsView.getState().setAllOpen(["solo"], false);
-		expect(useBotsView.getState().open).toEqual(["ops/ada", "ops", "crew"]);
-		// A search lists the bot under Bots with its chats, and its groups' rows hold none.
-		await act(async () => {
-			root.render(
-				<I18nProvider>
-					<SidebarBots
-						entries={[ada, rex, solo].map(value => entry(value, botFacts(value, [], 0), 1))}
-						filtering
-						query="a"
-					/>
-				</I18nProvider>,
-			);
-		});
-		expect(chats()).toHaveLength(1);
-		expect(container.querySelector("[data-bot-groups] [data-test-chat]")).toBeNull();
-	});
-
 	const ada = bot("ada", "Ada", { home: "/s/ada.jsonl" });
 	const rex = bot("rex", "Rex");
 	const solo = bot("solo", "Solo");
@@ -341,10 +300,26 @@ describe("bot groups", () => {
 	});
 	const show = async (rooms: Room[]) => {
 		useBotsStore.setState({ state: { bots: [ada, rex, solo], items: [], rooms } });
-		await render([ada, rex, solo].map(value => entry(value, botFacts(value, [], 0), 1)));
+		await render([ada, rex, solo].map(value => entry(value, botFacts(value, [], 0))));
 	};
 	const under = (section: string) =>
 		[...container.querySelectorAll(`${section} [data-bot-row]`)].map(row => row.getAttribute("data-bot-row"));
+
+	it("keeps just member rows across groups and search even with old expanded chats saved", async () => {
+		useBotsView.setState({ open: ["ada", "crew", "ops", "crew/ada", "ops/ada"] });
+		await show([crew(["ada", "rex"]), { ...crew(["ada"]), id: "ops", name: "Ops" }]);
+		expect(under("[data-bot-groups]")).toEqual(["ada", "rex", "ada"]);
+		expect(container.querySelector("[data-bot-chats], [data-bot-fold]")).toBeNull();
+		await act(async () => {
+			root.render(
+				<I18nProvider>
+					<SidebarBots entries={[entry(ada, botFacts(ada, [], 0))]} filtering query="Ada" />
+				</I18nProvider>,
+			);
+		});
+		expect(under("[data-sidebar-bots]")).toEqual(["ada"]);
+		expect(container.querySelector("[data-bot-chats], [data-bot-fold]")).toBeNull();
+	});
 
 	it("stand above Bots, which leaves their members out until they are in no group", async () => {
 		await show([]);
@@ -362,13 +337,11 @@ describe("bot groups", () => {
 		expect(under("[data-sidebar-bots]")).toEqual(["ada", "rex", "solo"]);
 	});
 
-	it("unfold to member rows that open the bot's Home and keep its chats", async () => {
+	it("unfold to member rows that open Home directly", async () => {
 		await show([crew(["ada", "rex"])]);
 		await click(container.querySelector('[data-bot-group-fold="crew"]'));
 		expect(container.querySelector('[data-bot-group-fold="crew"]')?.getAttribute("aria-expanded")).toBe("true");
 		expect(under('[data-bot-group-members="crew"]')).toEqual(["ada", "rex"]);
-		await click(container.querySelector('[data-bot-group-members="crew"] [data-bot-fold="ada"]'));
-		expect(container.querySelector('[data-bot-group-members="crew"]')?.textContent).toContain("chat of Ada");
 		const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("tab");
 		try {
 			await click(container.querySelector('[data-bot-group-members="crew"] [data-bot-row="ada"]'));
@@ -399,7 +372,7 @@ describe("bot groups", () => {
 		});
 		const draw = async (online: boolean) => {
 			useBotsStore.setState({ state: state(online) as never });
-			await render([ada, rex, solo, far].map(value => entry(value, botFacts(value, [], 0), 1)));
+			await render([ada, rex, solo, far].map(value => entry(value, botFacts(value, [], 0))));
 		};
 		await draw(true);
 		// A bot of this computer in a group there is no longer under Bots here.
@@ -469,6 +442,9 @@ describe("SidebarBots", () => {
 			await render([entry(target, botFacts(target, [], 0))]);
 			const row = container.querySelector('[data-bot-row="ada"]');
 			await click(row);
+			expect(open).toHaveBeenCalledTimes(1);
+			expect(row?.hasAttribute("aria-expanded")).toBe(false);
+			expect(container.querySelector("[data-bot-fold], [data-bot-chats]")).toBeNull();
 			useTabsStore.setState({ activeTabId: "elsewhere" });
 			await click(row);
 			useTabsStore.setState({ tabs: [] });
@@ -487,6 +463,15 @@ describe("SidebarBots", () => {
 			surface.mockRestore();
 			useTabsStore.setState({ activeTabId: null });
 		}
+	});
+
+	it.each([undefined, "studio"])("offers no chat list or creation action in the bot menu on %s", async device => {
+		const ada = bot("ada", "Ada", { device, home: "/s/home", sessions: ["/s/home", "/s/old"] });
+		useBotsStore.setState({ state: { bots: [ada], items: [] } });
+		await render([entry(ada, botFacts(ada, [], 0))]);
+		await click(container.querySelector("[data-bot-row]"), "contextmenu");
+		for (const action of ["New bot", "Open items", "Bot settings", "Delete bot"]) expect(inMenu(action)).toBeTruthy();
+		expect(document.querySelector('[role="menu"]')?.textContent).not.toMatch(/chat/i);
 	});
 
 	it("edits only the selected host's row when another computer has the same bot id", async () => {
@@ -593,7 +578,7 @@ describe("SidebarBots", () => {
 			item(12, "planned", { bot: "b" }),
 		];
 		useBotsStore.setState({ state: { bots: [ada], items } });
-		await render([entry(ada, botFacts(ada, [], 2, true), 1)]);
+		await render([entry(ada, botFacts(ada, [], 2, true))]);
 		const button = container.querySelector('[data-bot-row="a"]')!;
 		const detail = document.getElementById(button.getAttribute("aria-describedby")!);
 		const label = "작업 중 4 · 준비 중 1 · 확인 필요 2 · 검토 대기 2 · 병합 대기 1 · 대기 1 · 대기 중 1 · 예정 1";
@@ -757,11 +742,11 @@ describe("SidebarBots", () => {
 		expect(useBotsView.getState().order).toEqual(["h", "mini\0n", "macbook\0m"]);
 	});
 
-	it("shows only the name for idle bots, still unfolds chats and sorts by name on request", async () => {
+	it("shows only the name for idle bots and sorts by name without chat controls", async () => {
 		const zed = bot("z", "Zed", { specialty: "SOUL.md first line" });
 		const ada = bot("a", "Ada", { paused: true });
 		useBotsStore.setState({ state: { bots: [zed, ada], items: [item(1, "done"), item(2, "canceled")] } });
-		await render([entry(zed, botFacts(zed, [], 0), 1), entry(ada, botFacts(ada, [], 0))]);
+		await render([entry(zed, botFacts(zed, [], 0)), entry(ada, botFacts(ada, [], 0))]);
 		const names = () =>
 			[...container.querySelectorAll("[data-bot-row]")].map(row => row.getAttribute("data-bot-row"));
 		// Manual order with no saved order: the oldest first (equal here), then by key.
@@ -771,10 +756,7 @@ describe("SidebarBots", () => {
 		expect(container.querySelector("[data-list-row-secondary]")).toBeNull();
 		expect(container.querySelector('[data-bot-row="z"]')?.hasAttribute("aria-describedby")).toBe(false);
 		expect(container.querySelector('[data-bot-entry="a"] [data-bot-paused]')).not.toBeNull();
-		expect(container.querySelector("[data-test-chat]")).toBeNull();
-		await click(container.querySelector('[data-bot-fold="z"]'));
-		expect(useBotsView.getState().open).toEqual(["z"]);
-		expect(container.querySelector("[data-test-chat]")?.textContent).toBe("chat of Zed");
+		expect(container.querySelector("[data-bots-collapse-all], [data-bot-fold], [data-bot-chats]")).toBeNull();
 		await act(async () => useBotsView.getState().setSort("name"));
 		expect(names()).toEqual(["a", "z"]);
 	});

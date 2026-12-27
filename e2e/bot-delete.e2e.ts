@@ -3,9 +3,19 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Page, test } from "@playwright/test";
 import { BOTS_FOLDER } from "../src/shared/momo-paths";
+import { expectFlatBotRows, seedBotJournal, spawnBotHome } from "./bot-tab";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { initRepo } from "./fixture/test-repos";
-import { capture, controlToolCaller, cssString, exitApp, openedSessions, untilAnswered, variants } from "./harness";
+import {
+	capture,
+	closeBrowser,
+	controlToolCaller,
+	cssString,
+	exitApp,
+	openedSessions,
+	untilAnswered,
+	variants,
+} from "./harness";
 import { launchRemote, makeRemoteProfile, REMOTE_LOGIN, type RemoteInstance } from "./remote-harness";
 
 // The dialog tests cover empty counts. This flow uses the real host, session list, routines and bot registry.
@@ -23,15 +33,6 @@ async function journal(page: Page, id: string) {
 	const result = await file();
 	if (!result) throw new Error(`Tab ${id} has no journal`);
 	return result;
-}
-
-async function chat(page: Page, folder: string, message: string) {
-	const tab = await page.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder);
-	if (!tab?.tabId) throw new Error(`No chat opened in ${folder}`);
-	await expect.poll(async () => (await tabs(page)).find(row => row.tabId === tab.tabId)?.status).toBe("ready");
-	await prompt(page, tab.tabId, message);
-	await untilAnswered(page, tab.tabId, { after: message });
-	return { id: tab.tabId, file: await journal(page, tab.tabId) };
 }
 
 async function showSidebar(page: Page) {
@@ -62,7 +63,16 @@ for (const { language, view } of variants(looks)) {
 			});
 			const folder = path.join(root, BOTS_FOLDER, "courier");
 			await Promise.all([initRepo(folder), initRepo(profile.project)]);
-			await fs.writeFile(path.join(profile.desktop, "bots.json"), JSON.stringify([{ ...bot, folder }]));
+			// Older profiles can still have other journals, including one without messages. The owner must see
+			// all three in the deletion count even though only Home is reachable from the bot row.
+			const agent = profile.env.PI_CODING_AGENT_DIR;
+			const home = await seedBotJournal(agent, folder, "courier-home");
+			const legacy = await seedBotJournal(agent, folder, "courier-checklist", "Courier release checklist");
+			const empty = await seedBotJournal(agent, folder, "courier-empty");
+			await fs.writeFile(
+				path.join(profile.desktop, "bots.json"),
+				JSON.stringify([{ ...bot, folder, home, sessions: [home, legacy, empty] }]),
+			);
 			const soul = path.join(folder, "SOUL.md");
 			const memory = path.join(folder, "MEMORY.md");
 			await fs.writeFile(soul, "# Courier\n\nDeliver the release notes.\n");
@@ -75,19 +85,11 @@ for (const { language, view } of variants(looks)) {
 			await prompt(desk, human.tabId, note);
 			await untilAnswered(desk, human.tabId, { after: note });
 			const kept = await journal(desk, human.tabId);
-			const home = await chat(desk, folder, "Courier dispatch desk");
-			await expect
-				.poll(() =>
-					desk.evaluate(
-						async id => (await window.omp.bots.command({ action: "get" })).bots.find(b => b.id === id)?.home,
-						bot.id,
-					),
-				)
-				.toBe(home.file);
-			const second = await chat(desk, folder, "Courier release checklist");
-			const empty = await desk.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder);
-			if (!empty?.tabId) throw new Error("No empty bot chat");
-			const call = await controlToolCaller(desk, profile.record, home.id);
+			const homeTab = await spawnBotHome(desk, bot.id);
+			await prompt(desk, homeTab, "Courier dispatch desk");
+			await untilAnswered(desk, homeTab, { after: "Courier dispatch desk" });
+			expect(await journal(desk, homeTab)).toBe(home);
+			const call = await controlToolCaller(desk, profile.record, homeTab);
 			const result = await call("momo_session_open", {
 				folder: profile.project,
 				message: "Review the release",
@@ -98,8 +100,8 @@ for (const { language, view } of variants(looks)) {
 			if (!child) throw new Error(result.text);
 			await untilAnswered(desk, child, { after: "Review the release" });
 			const worker = await journal(desk, child);
-			const removed = [home.file, second.file, worker];
-			expect(new Set([...removed, kept]).size).toBe(4);
+			const removed = [home, legacy, empty, worker];
+			expect(new Set([...removed, kept]).size).toBe(5);
 			await desk.evaluate(
 				([id, session]) => window.omp.bots.command({ action: "handTo", id, session, text: "Check my notes" }),
 				[bot.id, human.tabId],
@@ -119,13 +121,13 @@ for (const { language, view } of variants(looks)) {
 							autoApprove: false,
 						},
 					}),
-				[folder, home.file],
+				[folder, home],
 			);
 			const routine = schedules.find(s => s.name === "Courier reminders");
 			if (!routine) throw new Error("No bot routine saved");
-			await prompt(desk, second.id, "fixture running");
-			await expect.poll(async () => (await tabs(desk)).find(row => row.tabId === second.id)?.status).toBe("running");
-			await expect.poll(() => stored(desk)).toEqual(expect.arrayContaining([...removed, kept]));
+			await prompt(desk, homeTab, "fixture running");
+			await expect.poll(async () => (await tabs(desk)).find(row => row.tabId === homeTab)?.status).toBe("running");
+			await expect.poll(() => stored(desk)).toEqual(expect.arrayContaining([home, legacy, worker, kept]));
 
 			let page = desk;
 			if (view === "phone-390") {
@@ -152,12 +154,16 @@ for (const { language, view } of variants(looks)) {
 				await expect(page.locator("html")).toHaveAttribute("data-shell", "phone");
 			}
 			await showSidebar(page);
-			const fold = page.locator(`[data-bot-fold="${bot.id}"]:visible`).first();
-			if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
-			const group = page.locator(`[data-bot-chats="${bot.id}"]:visible`).first();
-			for (const file of [...removed, kept]) await expect(group.locator(byFile(file)).first()).toBeVisible();
 			const entry = `[data-bot-row="${bot.id}"]`;
-			await page.locator(`${entry}:visible`).first().click({ button: "right" });
+			const row = page.locator(`${entry}:visible`).first();
+			await row.click();
+			await expect.poll(async () => (await tabs(page)).find(tab => tab.active)?.sessionPath).toBe(home);
+			if (view === "phone-390") await expect(page.locator("[data-drawer]")).toBeHidden();
+			await showSidebar(page);
+			await expectFlatBotRows(page);
+			await expect(page.locator(`.omp-session-sidebar ${byFile(legacy)}`)).toHaveCount(0);
+			expect(await fs.readFile(legacy, "utf8")).toContain("Courier release checklist");
+			await row.click({ button: "right" });
 			const label = language === "en" ? "Delete bot" : "봇 삭제";
 			await page.getByRole("menuitem", { name: `${label}…`, exact: true }).click();
 			const name = language === "en" ? "Delete Courier?" : "Courier 봇을 삭제할까요?";
@@ -168,7 +174,7 @@ for (const { language, view } of variants(looks)) {
 				);
 			await expect(dialog).toContainText(folder);
 			await expect(dialog).toContainText(language === "en" ? "permanent" : "영구");
-			expect((await tabs(desk)).find(tab => tab.tabId === second.id)?.status).toBe("running");
+			expect((await tabs(desk)).find(tab => tab.tabId === homeTab)?.status).toBe("running");
 			await capture(page, `${view}-${language}-before`);
 			await dialog.getByRole("button", { name: label, exact: true }).click();
 			await expect(dialog).toHaveCount(0);
@@ -193,7 +199,7 @@ for (const { language, view } of variants(looks)) {
 				expect(listed).toContain(kept);
 				const open = await tabs(p);
 				for (const t of open) {
-					if (p === desk) expect([empty.tabId, home.id, second.id, child]).not.toContain(t.tabId);
+					if (p === desk) expect([homeTab, child]).not.toContain(t.tabId);
 					expect(removed).not.toContain(t.sessionPath);
 				}
 				for (const file of removed) {
@@ -216,7 +222,7 @@ for (const { language, view } of variants(looks)) {
 			await afterDelete(page);
 			await capture(page, `${view}-${language}-after`);
 			await checkHost(desk);
-			await browser?.close();
+			if (browser) await closeBrowser(browser);
 			browser = undefined;
 			await proxy?.close();
 			proxy = undefined;
@@ -226,7 +232,7 @@ for (const { language, view } of variants(looks)) {
 			await afterDelete(host.page);
 			await checkHost(host.page);
 		} finally {
-			await browser?.close();
+			if (browser) await closeBrowser(browser);
 			await proxy?.close();
 			if (host) await exitApp(host.app);
 			await fs.rm(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });

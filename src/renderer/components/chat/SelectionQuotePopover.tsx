@@ -12,10 +12,11 @@ import { MessageSquarePlus, Quote } from "lucide-react";
 import { type RefObject, useState } from "react";
 import { type ComposerTarget, handToComposer } from "../../lib/composer-handoff";
 import { useT } from "../../lib/i18n";
+import { useIsBotTab } from "../../stores/bots";
 import { toast } from "../../stores/toast";
 import { ContextMenu, type SelectionAction, SelectionActions, useCopySelectionAction } from "../common";
 import { selectionWithin } from "../common/SelectionActions";
-import { composerTargetItems, useOtherSessionTargets } from "../panels/notes/composer-targets";
+import { useComposerTargetItems } from "../panels/notes/composer-targets";
 
 const NON_QUOTABLE_CHROME_SELECTOR = [
 	"button",
@@ -73,8 +74,7 @@ function OtherSessionsMenu({
 	onClose: () => void;
 }) {
 	const t = useT();
-	const others = useOtherSessionTargets(tabId);
-	const items = composerTargetItems(t, tabId, others, target => {
+	const items = useComposerTargetItems(tabId, target => {
 		const quote = formatSelectionQuote(text);
 		if (!quote) return;
 		void handToComposer(target, { text: quote, mode: "append" }).catch(() =>
@@ -93,6 +93,7 @@ export default function SelectionQuotePopover({
 }) {
 	const t = useT();
 	const copy = useCopySelectionAction();
+	const botChat = useIsBotTab(tabId);
 	const [menuState, setMenuState] = useState<{ text: string; x: number; y: number } | null>(null);
 
 	const quoteTo = async (target: ComposerTarget, text: string) => {
@@ -116,7 +117,7 @@ export default function SelectionQuotePopover({
 		},
 		copy,
 	];
-	if (tabId) {
+	if (tabId && !botChat) {
 		actions.push({
 			id: "quote-new-chat",
 			label: t("sidebar.newChat"),

@@ -16,7 +16,7 @@ import { loadChunk } from "../../lib/chunk-load";
 import { handToTab } from "../../lib/composer-handoff";
 import { translate } from "../../lib/i18n";
 import { storedTail } from "../../lib/stored-tail";
-import { syncBotFeed, useBotsStore } from "../../stores/bots";
+import { useBotsStore } from "../../stores/bots";
 import { sessionPathOptionsForDevice, useRemoteStore } from "../../stores/remote";
 import { focusSessionTab, type SessionTab, useTabsStore } from "../../stores/tabs";
 import { toast, toastError } from "../../stores/toast";
@@ -220,13 +220,9 @@ export async function createBot(draft: NewBotDraft): Promise<Bot> {
 	return bot;
 }
 
-/** Opens the bot's home chat (focusing the tab that holds it), or a first chat in its folder when it has none yet. */
-export function openBotHome(
-	bot: Pick<Bot, "id" | "folder" | "device">,
-	draft?: string,
-	rotate = false,
-): Promise<string | null> {
-	return openBotChat(bot, null, draft, bot.folder, rotate);
+/** Opens the bot's one Home, asking its host to create it on first use. */
+export function openBotHome(bot: Pick<Bot, "id" | "folder" | "device">, draft?: string): Promise<string | null> {
+	return openBotChat(bot, null, draft);
 }
 
 /**
@@ -237,7 +233,7 @@ export const isOwnedLocalBotTab = (tab: Pick<SessionTab, "status" | "shared"> | 
 	tab !== undefined && tab.status !== "asleep" && !tab.shared;
 
 /**
- * Opens one of the bot's chats, or a new one in its folder (`session` null); `draft` waits in its composer. A paired
+ * Opens an existing session link, or Home (`session` null); `draft` waits in its composer. A paired
  * host's bot chats on that host, as a tab of it (the way its sessions open); while the host is offline nothing opens and
  * a notice says so: the chat lives there.
  */
@@ -246,7 +242,6 @@ export async function openBotChat(
 	session: string | null,
 	draft?: string,
 	cwd = bot.folder,
-	rotate = false,
 ): Promise<string | null> {
 	if (bot.device) {
 		const host = useRemoteStore.getState().state?.hosts.find(known => known.deviceId === bot.device);
@@ -265,7 +260,7 @@ export async function openBotChat(
 	// The home chat already open in a tab is focused at once: no round trip to its host's `homeChat` first.
 	const listed =
 		useBotsStore.getState().state.bots.find(entry => entry.id === bot.id && entry.device === bot.device) ?? bot;
-	const home = session === null && !rotate ? (listed.home ?? null) : null;
+	const home = session === null ? (listed.home ?? null) : null;
 	// A previous chat can be open independently. Only the host can tell that from a late tab status.
 	const direct = listed.sessionAliases ? { ...listed, sessionAliases: undefined } : listed;
 	const target = session ? botChatTarget(tabs.tabs, direct, session, pathOptions) : undefined;
@@ -294,11 +289,10 @@ export async function openBotChat(
 							? { botHome: { id: bot.id, rotate: false } }
 							: {}),
 					}
-				: { cwd, botHome: { id: bot.id, rotate }, ...where, ...(home && !held ? { expects: home } : {}) },
+				: { cwd, botHome: { id: bot.id, rotate: false }, ...where, ...(home && !held ? { expects: home } : {}) },
 		);
 	}
 	if (tabId) {
-		if (rotate) syncBotFeed(bot.device ?? null, true);
 		useUiStore.getState().closeDestination();
 		if (drawerModeNow()) useUiStore.setState({ sidebarVisible: false });
 		if (draft) handToTab(tabId, { text: draft, mode: "append" });

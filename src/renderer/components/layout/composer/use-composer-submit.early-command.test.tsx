@@ -8,7 +8,8 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type * as CommandMenu from "../../../lib/command-menu";
 import { loadCommandMenu } from "../../../lib/command-menu";
-import { I18nProvider } from "../../../lib/i18n";
+import { I18nProvider, translate } from "../../../lib/i18n";
+import { useRemoteStore } from "../../../stores/remote";
 import { useSessionStore } from "../../../stores/session";
 import { useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
@@ -110,9 +111,45 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	await act(async () => root.unmount());
+	useRemoteStore.getState().reset();
 });
 
 describe("a command sent before the registry loaded", () => {
+	it.each([
+		{ draft: "/new", offline: true },
+		{ draft: "/branch previous", offline: false },
+		{ draft: "-> 1. Earlier text\n2. /fork", offline: false },
+	])("keeps $draft in bot Home without queuing it or sending a partial list", async ({ draft, offline }) => {
+		await act(async () => {
+			useTabsStore.setState({
+				tabs: [
+					{
+						kind: "agent",
+						id: "t0",
+						cwd: "/bot",
+						botChatId: "maple",
+						device: "paired",
+						status: "ready",
+						unreadDone: false,
+					},
+				],
+			});
+			if (offline) {
+				useRemoteStore.setState({
+					state: { hosts: [{ deviceId: "paired", state: "offline" }] } as ReturnType<
+						typeof useRemoteStore.getState
+					>["state"],
+				});
+			}
+			edit(draft);
+		});
+		await act(async () => send());
+		if (draft.startsWith("/")) await act(async () => chunk.arrive());
+		expect(prompt).not.toHaveBeenCalled();
+		expect(text).toBe(draft);
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.homeOnly"));
+	});
+
 	it("runs once the registry is here, as one send", async () => {
 		await act(async () => send());
 		await act(async () => send());

@@ -13,6 +13,14 @@ use crate::agentctl::runtime::{same_bot_cwd, saved_bot_chat};
 use crate::schedules::rules::native_session_id;
 use serde_json::{Value, json};
 
+/// Only the room and Slack integrations can allocate private conversations outside Home.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChatPurpose {
+    Home,
+    Room,
+    SlackThread,
+}
+
 fn reply(folder: &str, path: &str, handle: Option<&ResumeHandle>) -> Value {
     json!({"cwd":folder,"path":path,"resumeHandle":handle})
 }
@@ -85,6 +93,28 @@ pub fn home_chat_title(bot: &str) -> String {
 }
 
 impl AgentControl {
+    /// An ordinary page can only resume a conversation in a bot folder. Account changes and
+    /// the Home resolver register new native IDs before asking the pool to open them.
+    pub fn bot_chat_would_be_new(&self, cwd: &str, session: Option<&str>) -> bool {
+        use crate::agentctl::bot_folder::folder_key;
+        let bots = self.bots();
+        if cwd.is_empty() || bots.all().is_empty() {
+            return false;
+        }
+        let key = folder_key(cwd);
+        bots.all().iter().any(|bot| {
+            folder_key(&bot.folder) == key
+                && !session.is_some_and(|path| {
+                    bot.has_session(path)
+                        || bot.superseded_sessions.contains_key(path)
+                        || bot
+                            .workers
+                            .iter()
+                            .any(|w| w.device.is_none() && w.session == path)
+                })
+        })
+    }
+
     /// This computer's open Homes read as their bot's home chat in every tool's view of the tabs.
     pub fn title_bot_homes(&self, tabs: &mut [crate::agentctl::service::types::ControlTab]) {
         let bots = self.bots();
@@ -316,13 +346,13 @@ impl AgentControl {
         Ok(())
     }
 
-    pub async fn open_home_chat(&self, id: &str, rotate: bool) -> R<Value> {
-        self.open_chat(id, rotate, false).await
+    pub async fn open_home_chat(&self, id: &str) -> R<Value> {
+        self.open_chat(id, ChatPurpose::Home).await
     }
 
     /// A new chat of the bot for a group's room (`BotRecord.room_chats`): never its Home, also when it has none.
     pub(super) async fn open_room_chat(&self, id: &str) -> R<Value> {
-        self.open_chat(id, true, true).await
+        self.open_chat(id, ChatPurpose::Room).await
     }
 
     /// Whether `session` is some bot's home chat. What a person types there never leaves this computer for Slack.
@@ -389,9 +419,9 @@ impl AgentControl {
         }
         // The first chat of a bot without a Home becomes its Home: that one is never a thread's.
         if !self.has_live_home(&bot) {
-            self.open_home_chat(&bot.id, false).await?;
+            self.open_home_chat(&bot.id).await?;
         }
-        let made = self.open_home_chat(&bot.id, true).await?;
+        let made = self.open_chat(&bot.id, ChatPurpose::SlackThread).await?;
         let chat = made["path"]
             .as_str()
             .ok_or_else(|| Fail::Tool(format!("{} could not open a chat.", bot.name)))?;
@@ -401,7 +431,8 @@ impl AgentControl {
         Ok(chat.to_owned())
     }
 
-    async fn open_chat(&self, id: &str, rotate: bool, room: bool) -> R<Value> {
+    async fn open_chat(&self, id: &str, purpose: ChatPurpose) -> R<Value> {
+        let home = purpose == ChatPurpose::Home;
         // Folder moves and deletion need exclusive access. Unrelated Homes may resolve concurrently.
         let _lifecycle = self.bot_moves.read().await;
         let gate = self
@@ -422,7 +453,7 @@ impl AgentControl {
             .ok_or_else(|| Fail::Tool("Missing bot registry".into()))?;
         // A crash can also leave both a provisional Home and its confirmed CLI
         // journal in the registry. A unique journal link takes precedence.
-        if !rotate
+        if home
             && let Some(previous) = bot.home.as_deref()
             && !crate::sessions::deleted::has(previous, None)
             && self.host.state().deleted_at_path(previous, None).is_none()
@@ -461,7 +492,7 @@ impl AgentControl {
         }
         let mut pin = None;
         let mut resolved = None;
-        if !rotate {
+        if home {
             let state = self.host.state();
             for path in bot
                 .home
@@ -535,7 +566,7 @@ impl AgentControl {
         }
         // A Direct API file is itself its recoverable id. Old CLI journals are hashes: use their
         // provider id from the registry or a live tab, never pass a filename hash to a provider.
-        if !rotate && resolved.is_none() {
+        if home && resolved.is_none() {
             let state = self.host.state();
             let store = crate::agent::journal::JournalStore::new(profile.join("agent-journals"));
             let mut newest: Option<(Option<std::time::SystemTime>, String, ResumeHandle)> = None;
@@ -680,7 +711,7 @@ impl AgentControl {
                 BackendId::Omp => {
                     // Older profiles may have a transcript but no bot session pointers. A recovered stock file is
                     // ordinary; only the newly minted chat below receives a dedicated bot pin.
-                    let previous = if rotate || displaced.is_some() {
+                    let previous = if !home || displaced.is_some() {
                         None
                     } else {
                         let state = self.host.state();
@@ -732,13 +763,10 @@ impl AgentControl {
                 }
             }
         };
-        // New chat adds a chat beside a live Home and never takes its place; only a bot without
-        // one (first run, its Home deleted) gets the new chat as its Home.
-        let live_home = self.has_live_home(&bot);
-        if room || rotate && live_home {
+        if !home {
             self.bots()
                 .change_peer(id, |b| {
-                    if room {
+                    if purpose == ChatPurpose::Room {
                         b.room_chats.push(path.clone());
                         if b.group_model.is_some() {
                             b.model_due.push(path.clone());

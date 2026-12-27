@@ -1264,6 +1264,15 @@ async fn serve(
                 Some(v) => Some(directory(v.as_str().ok_or_else(invalid)?).await?),
                 None => None,
             };
+            // The current lane may restart in place, even before a worker has a journal.
+            // On a move, trust only the session held by this host, never the caller's path.
+            if let Some(folder) = folder.as_deref()
+                && !cwd
+                    .as_deref()
+                    .is_some_and(|from| crate::agentctl::runtime::same_bot_cwd(from, folder))
+            {
+                super::check_project_folder(folder, session.as_deref()).await?;
+            }
             if method == "tab.restart" {
                 let seq = ctx
                     .ask("restart", json!({"tab":tab}))
@@ -1926,6 +1935,37 @@ pub(crate) async fn test_removing(path: std::path::PathBuf) {
     })
     .await
     .unwrap();
+}
+
+#[cfg(test)]
+pub(crate) async fn test_project_change(wire: &mut crate::remote::devices::routes::Loopback) {
+    use crate::agentctl::service::{self, desktop::PORT};
+    let bot = tempfile::tempdir().unwrap();
+    let (events, _tx, _rx) = Events::capture();
+    let control = super::selection::tests::bot_control(&events, PORT, bot.path(), "home");
+    service::test_register(PORT, control.clone());
+    let listing = wire
+        .request("fs.listDirs", json!({"path":bot.path()}))
+        .await;
+    assert_eq!(listing["ok"], true, "{listing}");
+    let picked = wire
+        .request("fs.listDirs", json!({"path":bot.path(),"forProject":true}))
+        .await;
+    assert_eq!(picked["error"]["code"], "bot_home_only", "{picked}");
+    super::check_project_folder(bot.path().to_str().unwrap(), Some("home"))
+        .await
+        .unwrap();
+    for method in ["tab.restart", "tab.adoptCwd"] {
+        let answer = wire
+            .request(method, json!({"rtab":"r2","cwd":bot.path()}))
+            .await;
+        assert_eq!(
+            answer["error"]["code"], "bot_home_only",
+            "{method} {answer}"
+        );
+    }
+    service::test_unregister(PORT);
+    control.host.port().close();
 }
 
 #[cfg(test)]

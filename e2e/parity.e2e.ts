@@ -19,6 +19,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { type Browser, chromium, devices, expect, type Locator, type Page, test } from "@playwright/test";
 import { STRESS_PROMPT } from "../src/renderer/dev-harness/fixture";
+import type { Bot } from "../src/shared/bots";
+import { spawnBotHome, startBotHome } from "./bot-tab";
 import { phonePaired, ServeProxy, serveSites } from "./fixture/phone-serve";
 import { writeShellBin, writeShellGh } from "./fixture/shell-gh";
 import { FIXTURE_NEWER_OMP_VERSION } from "./fixture/version";
@@ -585,8 +587,8 @@ if (dir) {
 					.toBe(sessionPath);
 			};
 			/** A tab of B's on a session of its own, named `title` once its omp is up. */
-			const titledTab = async (title: string, cwd = work.cwd): Promise<string> => {
-				const tabId = (await b.evaluate(folder => window.omp.tabs.spawn({ cwd: folder }), cwd))?.tabId ?? "";
+			const titledTab = async (title: string): Promise<string> => {
+				const tabId = (await b.evaluate(cwd => window.omp.tabs.spawn({ cwd }), work.cwd))?.tabId ?? "";
 				if (!tabId) throw new Error(`B opened no tab for ${title}`);
 				await expect
 					.poll(
@@ -614,9 +616,8 @@ if (dir) {
 				);
 				const bot = state.bots.find(bot => bot.folder === cwd);
 				if (!bot) throw new Error("B did not create the first-run bot");
-				const tab = await b.evaluate(cwd => window.omp.tabs.spawn({ cwd, kind: "agent" }), cwd);
-				if (!tab?.tabId) throw new Error("B did not open the first-run home chat");
-				await untilAnswered(b, tab.tabId, { text: "Hi! What should I start on?" });
+				const tabId = await spawnBotHome(b, bot.id);
+				await untilAnswered(b, tabId, { text: "Hi! What should I start on?" });
 				const home = (await b.evaluate(() => window.omp.bots.command({ action: "get" }))).bots.find(
 					entry => entry.id === bot.id,
 				);
@@ -628,11 +629,11 @@ if (dir) {
 			const answeredSession = async (
 				title: string,
 				turns: ReadonlyArray<readonly [string, string]>,
-				cwd = work.cwd,
+				bot?: Pick<Bot, "id" | "folder">,
 			) => {
 				const made = answered.get(title);
 				if (made) return made;
-				const tabId = await titledTab(title, cwd);
+				const tabId = bot ? await spawnBotHome(b, bot.id) : await titledTab(title);
 				let sessionPath = "";
 				for (const [message, answer] of turns) {
 					await b.evaluate(([id, sent]) => window.omp.rpc.commandForTab(id, { type: "prompt", message: sent }), [
@@ -659,7 +660,7 @@ if (dir) {
 						)
 						.not.toBe("");
 				}
-				const session = { path: sessionPath, cwd };
+				const session = { path: sessionPath, cwd: bot?.folder ?? work.cwd, botId: bot?.id };
 				answered.set(title, session);
 				return session;
 			};
@@ -841,20 +842,17 @@ if (dir) {
 				return session;
 			};
 			const connectorSession = async (): Promise<HostSession> => {
-				const folder = await b.evaluate(async () => {
-					const bot =
-						(await window.omp.bots.command({ action: "get" })).bots[0] ??
-						(
-							await window.omp.bots.command({
-								action: "create",
-								name: "Parity bot",
-								purpose: "Checks the connector card.",
-							})
-						).bots[0];
-					if (!bot) throw new Error("No parity bot");
-					return bot.folder;
-				});
-				return answeredSession("Parity connector", [["fixture connector offer", "Offered Slack."]], folder);
+				const name = "Parity connector";
+				const existing = answered.get(name);
+				if (existing) return existing;
+				// Keep the offer out of the first-run and routing bots' Homes in either capture order.
+				const state = await b.evaluate(
+					name => window.omp.bots.command({ action: "create", name, purpose: "Checks the connector card." }),
+					name,
+				);
+				const bot = state.bots.find(bot => bot.name === name);
+				if (!bot) throw new Error("B did not create the connector bot");
+				return answeredSession(name, [["fixture connector offer", "Offered Slack."]], bot);
 			};
 			const routedSession = async (which: "routing-bot" | "routing-worker"): Promise<HostSession> => {
 				const existing = answered.get(which);
@@ -866,13 +864,9 @@ if (dir) {
 				);
 				const botId = roster.bots.find(bot => bot.folder === folder)?.id;
 				if (!botId) throw new Error("B did not create the routing bot");
-				const chat = (await b.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder))?.tabId;
-				if (!chat) throw new Error("No bot chat");
+				const chat = await startBotHome(b, botId, "Hello");
 				const tab = async (id: string) =>
 					(await b.evaluate(() => window.omp.tabs.list())).find(t => t.tabId === id);
-				await expect.poll(async () => (await tab(chat))?.status).toBe("ready");
-				await b.evaluate(id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "Hello" }), chat);
-				await untilAnswered(b, chat);
 				const chatPath = (await tab(chat))?.sessionPath;
 				if (!chatPath) throw new Error("Bot chat has no file");
 				await expect
@@ -961,19 +955,8 @@ if (dir) {
 			/** Put `view` on B's `session`, with nothing left open from the surface before. */
 			const show: Record<View, (session: ParitySession) => Promise<void>> = {
 				local: async session => {
-					const { path: sessionPath, botId, cwd } = await hostSession(session);
+					const { path: sessionPath, botId } = await hostSession(session);
 					if (botId) return openBotRow(b, botId, sessionPath);
-					if (session === "connector") {
-						const id = await b.evaluate(
-							async folder =>
-								(await window.omp.bots.command({ action: "get" })).bots.find(bot => bot.folder === folder)?.id,
-							cwd,
-						);
-						if (!id) throw new Error("No bot owns the connector chat");
-						const fold = b.locator(`[data-bot-fold=${cssString(id)}]`);
-						await expect(fold).toBeVisible();
-						if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
-					}
 					await openRow(
 						b,
 						b.locator(`.omp-sidebar-session-row[data-session-path=${cssString(sessionPath)}]`),
@@ -990,11 +973,12 @@ if (dir) {
 					// A fresh load: nothing a surface before opened survives it.
 					await phone.goto(`${phoneUrl}/`, { timeout: 60_000 });
 					await phonePaired(phone);
-					const { path: sessionPath, cwd } = await hostSession(session);
+					const { path: sessionPath, cwd, botId } = await hostSession(session);
 					// The phone's tab on that file, read from the phone each time and never kept from a surface before.
 					let tabId = (await phone.evaluate(() => window.omp.tabs.list())).find(
 						tab => tab.sessionPath === sessionPath,
 					)?.tabId;
+					if (!tabId && botId) tabId = await spawnBotHome(phone, botId);
 					if (!tabId) {
 						const viewed = await phone.evaluate(spawn => window.omp.tabs.spawn(spawn), { cwd, sessionPath });
 						tabId = viewed?.tabId ?? undefined;

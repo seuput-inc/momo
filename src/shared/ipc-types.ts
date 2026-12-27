@@ -474,7 +474,7 @@ export const IPC_COMMANDS = {
 	/** Spawn a tab (own sidecar) bound to the calling window */
 	SPAWN_TAB: "tab:spawn",
 	WORKTREE_ON: "tab:worktree-on",
-	/** A bot's page on this computer requests a new chat or a registered transcript, never a launch identity. */
+	/** A bot's page on this computer requests Home or a registered transcript, never a launch identity. */
 	OPEN_BOT_CHAT: "tab:open-bot-chat",
 	/** Close a tab: release its sidecar; last tab leaves the window tab-less */
 	CLOSE_TAB: "tab:close",
@@ -2248,7 +2248,8 @@ export interface IpcSpawnTabPayload {
 	tabId?: string;
 	workerRoute?: WorkerRoute;
 	role?: OrchestrationRoleKey;
-	botHome?: { id: string; rotate: boolean };
+	/** Ask the host for Home. Keep the rotation flag for older hosts. */
+	botHome?: { id: string; rotate: false };
 	cwd?: string;
 	sessionPath?: string;
 	/** Session kind for the new tab; omitted = "agent". Immutable once spawned.
@@ -3503,11 +3504,11 @@ export interface OmpApi {
 		 * `{ tabId: null, ownerTabId, ownerWinId }` instead of spawning (F-OWN).
 		 */
 		spawn(payload: IpcSpawnTabPayload): Promise<IpcSpawnTabResult | null>;
-		/** `tabId` as in `IpcSpawnTabPayload`, only with a `sessionPath`. */
+		/** Home when no path is given. `tabId` is the id the window already shows for this open. */
 		openBotChat(
 			botId: string,
 			sessionPath: string | null,
-			home?: "home" | "new",
+			home?: "home",
 			tabId?: string,
 		): Promise<IpcSpawnTabResult | null>;
 		/** Release a tab's sidecar. False when the tab is unknown or foreign. */

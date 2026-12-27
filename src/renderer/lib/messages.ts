@@ -15,6 +15,7 @@ import type {
 } from "../../shared/rpc-types";
 import { draftKeys, saveDraft } from "../components/layout/composer/draft-persistence";
 import { hydrateSession, resetRetryPending } from "../hooks/use-rpc-events";
+import { isBotTabNow } from "../stores/bots";
 import {
 	type ComposerImage,
 	type ComposerStore,
@@ -593,6 +594,7 @@ export function stopFromEscape(now = Date.now()): "armed" | "stopping" | "idle" 
 
 /** Branch from a user entry, restoring its draft and refreshing the session. */
 export async function branchSessionFromEntry(entryId: string): Promise<"branched" | "cancelled"> {
+	if (isBotTabNow()) throw new Error(translate("bots.homeOnly"));
 	const response = await window.omp.rpc.branch(entryId);
 	if (!response.success) throw new Error(response.error);
 	const data = response.data as { cancelled?: boolean; text?: string } | undefined;
@@ -632,6 +634,7 @@ export async function forkSessionFromEntryInNewTab(
 	}
 	const sourceTab = tabs.tabs.find(tab => tab.id === sourceTabId);
 	if (!sourceTab) throw new Error("The source session is no longer open");
+	if (isBotTabNow(sourceTabId)) throw new Error(translate("bots.homeOnly"));
 	const response = await rpc.forkFrom(entryId);
 	if (!response.success) throw new Error(response.error);
 	const data = response.data as RpcForkFromResult | undefined;

@@ -10,6 +10,7 @@ import { useToastStore } from "../stores/toast";
 import { translate } from "./i18n";
 import {
 	abortActiveTurn,
+	branchSessionFromEntry,
 	forkSessionFromEntryInNewTab,
 	forkSessionFromMessageInNewTab,
 	restoreQueuedMessages,
@@ -52,6 +53,7 @@ function installWindow(messages: Array<{ text: string }>) {
 			deliveryOrder.push(`followUp:${text}`);
 			return { success: true as const };
 		}),
+		branch: vi.fn(),
 		forkFrom: vi.fn(async () => ({
 			success: true as const,
 			data: { sessionPath: "/sessions/branch.jsonl", sessionId: "branch-session" },
@@ -107,6 +109,18 @@ describe("splitReaction", () => {
 });
 
 describe("forkSessionFromEntryInNewTab", () => {
+	it("stops stale branch and fork actions in bot Home before either RPC", async () => {
+		const { rpc } = installWindow([]);
+		useTabsStore.setState({
+			activeTabId: "home",
+			tabs: [{ id: "home", cwd: "/bot", botChatId: "maple", status: "ready", kind: "agent", unreadDone: false }],
+		});
+		await expect(branchSessionFromEntry("user-entry")).rejects.toThrow(translate("bots.homeOnly"));
+		await expect(forkSessionFromEntryInNewTab("assistant-entry")).rejects.toThrow(translate("bots.homeOnly"));
+		expect(rpc.branch).not.toHaveBeenCalled();
+		expect(rpc.forkFrom).not.toHaveBeenCalled();
+	});
+
 	it("copies the tree path and opens the independent session in the source tab kind", async () => {
 		const harness = installWindow([]);
 		useSessionStore.setState({ cwd: "/project" });

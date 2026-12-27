@@ -1,10 +1,11 @@
 /**
  * The tab's slash commands (stock's plus the GUI's own), kept current across sidecar startup and extension reloads.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { AvailableCommand } from "../../../../shared/rpc-types";
 import { loadCommandMenu } from "../../../lib/command-menu";
 import type { TabRpc } from "../../../lib/tab-rpc";
+import { createsBotChat, useIsBotTab } from "../../../stores/bots";
 import type { SessionStore } from "../../../stores/session";
 import { sessionRuntimeStore } from "../../../stores/session-runtime-context";
 
@@ -20,6 +21,7 @@ export function useComposerCommands({
 	runtimeTabId: string | null;
 }): AvailableCommand[] {
 	const [commands, setCommands] = useState<AvailableCommand[]>([]);
+	const botChat = useIsBotTab(runtimeTabId);
 	useEffect(() => {
 		let cancelled = false;
 		// Without the registry (a chunk that will not load) the agent's own commands still complete.
@@ -56,5 +58,8 @@ export function useComposerCommands({
 			unsubscribe();
 		};
 	}, [status, sessionId, runtimeTabId, rpc]);
-	return commands;
+	return useMemo(
+		() => (botChat ? commands.filter(command => !createsBotChat(command.name.toLowerCase())) : commands),
+		[botChat, commands],
+	);
 }

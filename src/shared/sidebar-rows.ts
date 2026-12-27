@@ -6,7 +6,7 @@
  */
 
 import { agentMessageSender } from "./agent-control";
-import { type BotRowOwners, botChatFolder, botFolderOf, orphanBotRow } from "./bot-row-owners";
+import { type BotRowOwners, botFolderNamed, botFolderOf, inBotRoot, orphanBotRow } from "./bot-row-owners";
 import type { SessionInfo, SessionKind } from "./ipc-types";
 import { isChatWorkspace, workspaceRepoName } from "./momo-paths";
 import { isMomoWorktreeFolder, pathBaseName, type WorktreeKind } from "./project-origin";
@@ -107,7 +107,7 @@ export interface SidebarFacts {
 	usedThere: ReadonlySet<string>;
 	/** Sessions main recorded closing (`agentClosedChildren`): one no opener row holds folds into its project. */
 	closed: ReadonlySet<string>;
-	/** A bot worker has a normal project row unless its bot tree takes it. */
+	/** Bot workers stay in their projects even when the bot has an open Home tab. */
 	botWorkers?: ReadonlySet<string>;
 	/**
 	 * The computer's bots' rows (`botRowOwners`): a listed chat belongs to its bot even when its journal names an earlier
@@ -168,6 +168,8 @@ export interface SidebarRows {
 	sessions: RowSession[];
 	/** The index's rows among them. */
 	listed: RowSession[];
+	/** Bot activity by owning folder. These sessions never become project, chat or family rows. */
+	botSessions: ReadonlyMap<string, readonly RowSession[]>;
 	/** The rows that are no chat. */
 	code: RowSession[];
 	/** Every group, filter or not. */
@@ -460,8 +462,7 @@ export function remoteOpenedChildren(
 				? tabs.find(entry => sameSessionPath(entry.sessionPath, tab.openedBySession, options))
 				: undefined);
 		const path = opener
-			? opener.device === undefined &&
-				((opener.sessionPath && rootOf(opener.sessionPath)) || heldRow(opener) || opener.sessionPath)
+			? opener.device === undefined && ((opener.sessionPath && rootOf(opener.sessionPath)) || heldRow(opener))
 			: tab.openedBySession && rootOf(tab.openedBySession);
 		if (path) children.set(tab.id, path);
 	}
@@ -597,7 +598,18 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			(session.catalogHistory || session.ownerStatus || facts.hasContent(session)) &&
 			!facts.nested.has(session.path),
 	);
-	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id));
+	// Split before resolving families. A bot has one row of its own, so a worker must never
+	// leave its project to nest under an invisible opener, even when Home is held on this viewer.
+	const botSessions = new Map<string, RowSession[]>();
+	const ordinary = (session: RowSession) => {
+		const folder = botFolderOf(facts.botRows, session, facts.botsRoot);
+		if (!folder) return true;
+		const activity = botSessions.get(folder);
+		if (activity) activity.push(session);
+		else botSessions.set(folder, [session]);
+		return false;
+	};
+	const listed: RowSession[] = withContent.filter(session => !facts.archived.has(session.id) && ordinary(session));
 	const made = new Set<string>();
 	for (const session of withContent) {
 		made.add(session.path);
@@ -634,9 +646,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			...(tab.botChatId && { botChatId: tab.botChatId }),
 		});
 	}
-	const sessions = live.length === 0 ? listed : [...listed, ...live];
-	const isChat = (session: RowSession) =>
-		botFolderOf(facts.botRows, session, facts.botsRoot) === undefined && isChatSession(session, facts.workspace);
+	const sessions = live.length === 0 ? listed : [...listed, ...live.filter(ordinary)];
+	const isChat = (session: RowSession) => isChatSession(session, facts.workspace);
 	const code = sessions.filter(session => !isChat(session));
 
 	// What a record names, and whether an agent's brief may be read: never when the computer says nothing of a row (an
@@ -656,26 +667,8 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		new Map(Object.entries(facts.order.sessionParents ?? {})),
 		facts.pathOptions,
 	);
-	for (const session of code)
-		if (botChatFolder(facts.botRows, session.path) !== undefined) rootOf.delete(session.path);
-	// A bot's chat is no row of any project (a viewer draws it only in the Bots section, `withoutBotFolders`), so a
-	// session it opened outside the bot's folder never nests under it here: it is a row of its own project, which the
-	// Bots section takes only while it draws it (`sidebarBotProjection`). Whether the viewer knows that chat (a tab on
-	// the bot's Home makes a row of it before the index lists it) never moves the worker, nor drops it from a removed
-	// project it is running in (#179: the bot's Home open on one viewer emptied the host's section there).
 	const byPath = new Map<string, RowSession>();
 	if (rootOf.size) for (const session of code) byPath.set(session.path, session);
-	for (const [child, root] of rootOf) {
-		const opener = byPath.get(root);
-		const session = byPath.get(child);
-		if (
-			session !== undefined &&
-			botFolderOf(facts.botRows, session, facts.botsRoot) === undefined &&
-			(botChatFolder(facts.botRows, root) !== undefined ||
-				(opener !== undefined && botFolderOf(facts.botRows, opener, facts.botsRoot) !== undefined))
-		)
-			rootOf.delete(child);
-	}
 
 	// git spells a main checkout its own way (macOS /var → /private/var), the sessions keep the folder as typed: a
 	// project key that IS a session's folder under another spelling is that folder.
@@ -688,8 +681,6 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const keyOf = (path: string) => spelled.get(path) ?? path;
 	// A linked worktree's session is a row of its project.
 	const groupOf = (session: RowSession): string => {
-		const botFolder = botFolderOf(facts.botRows, session, facts.botsRoot);
-		if (botFolder !== undefined) return botFolder;
 		const project = projectOf(session.cwd);
 		return project === undefined ? session.cwd : keyOf(project);
 	};
@@ -698,13 +689,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	for (const session of code) {
 		// Finished or nested under an opener: never a loose child. A finished worktree's session is no row anywhere unless
 		// a tab the person uses holds it, whatever a record says of the checkout its work went to.
-		if (
-			rootOf.has(session.path) ||
-			botChatFolder(facts.botRows, session.path) !== undefined ||
-			facts.botWorkers?.has(session.path) ||
-			finished(session) ||
-			stray(session)
-		)
+		if (rootOf.has(session.path) || facts.botWorkers?.has(session.path) || finished(session) || stray(session))
 			continue;
 		const failed = session.status === "error" || session.status === "aborted";
 		if (!failed && !session.childProblem && (session.restoredFamily !== undefined || session.liveTabId !== undefined))
@@ -806,10 +791,12 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		const key = foldedRoot.get(session.path);
 		if (key !== undefined && (!removed.has(key) || held(session))) draftOf(key, key).folded.push(session);
 	}
+	const botFolder = (cwd: string) =>
+		inBotRoot(cwd, facts.botsRoot, facts.botRows?.options) || botFolderNamed(facts.botRows, cwd) !== undefined;
 	const open = new Set<string>();
 	for (const tab of facts.tabs) {
 		if (tab.unstarted !== true || tab.placeholder === true || facts.nested.has(tab.id)) continue;
-		if (isChatSession(tab, facts.workspace) || strayFolder(tab.cwd)) continue;
+		if (isChatSession(tab, facts.workspace) || botFolder(tab.cwd) || strayFolder(tab.cwd)) continue;
 		const project = projectOf(tab.cwd);
 		const key = project === undefined ? tab.cwd : keyOf(project);
 		if (removed.has(key)) continue;
@@ -819,6 +806,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 	const addedAt = new Map<string, number>();
 	const missing = new Set<string>();
 	for (const project of facts.projects) {
+		if (botFolder(project.path)) continue;
 		// A Momo worktree folder that is gone was a worktree, never a project (main drops it; an older host may not).
 		if (isMomoWorktreeFolder(project.path) && (project.missing || folderOf(project.path).info.gone)) continue;
 		const key = keyOf(project.path);
@@ -881,7 +869,13 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		CHATS_ORDER_KEY,
 	);
 	const archived = facts.sessions
-		.filter(session => facts.archived.has(session.id) && facts.hasContent(session))
+		.filter(
+			session =>
+				facts.archived.has(session.id) &&
+				!botFolder(session.cwd) &&
+				!botFolderOf(facts.botRows, session, facts.botsRoot) &&
+				facts.hasContent(session),
+		)
 		.toSorted(byCreated);
 	const folderMissing = new Set<string>();
 	const heldPaths = new Set<string>();
@@ -893,6 +887,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		{
 			sessions,
 			listed,
+			botSessions,
 			code,
 			allGroups,
 			groups: allGroups,

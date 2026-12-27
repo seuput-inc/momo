@@ -10,6 +10,7 @@
 
 import type { AvailableCommand, ImageContent, RpcResponse } from "../../shared/rpc-types";
 import { hydrateSession } from "../hooks/use-rpc-events";
+import { blockNewBotChat, createsBotChat } from "../stores/bots";
 import { useModelStore } from "../stores/model";
 import { toast, toastError } from "../stores/toast";
 import { currentCommandMenu } from "./command-menu";
@@ -50,7 +51,7 @@ export function compactRequest(
 }
 
 export type ComposerSubmit =
-	/** Session-replacing command while busy — draft stays, warning toasted. */
+	/** A command cannot run here. Keep the draft and show why. */
 	| { kind: "blocked" }
 	/** Exact `/clear` — native clear_context RPC path (lib/messages.clearSessionContext). */
 	| { kind: "clear" }
@@ -144,7 +145,14 @@ export function isComposerCommand(typed: string, commands: AvailableCommand[]): 
 	return isSlashCommandText(typed, typed.startsWith("/") && commands.length > 0 ? commandNames(commands) : undefined);
 }
 
+/** A hidden command typed by hand must not fall through to the prompt or queue. */
+export function blockBotChatCommand(typed: string, tabId?: string): boolean {
+	const name = parseSlashCommand(typed)?.name;
+	return !!name && createsBotChat(name.toLowerCase()) && blockNewBotChat(tabId);
+}
+
 export function planComposerSubmit(input: {
+	tabId?: string;
 	/** Expanded user text. Only this text can supply arguments to a command. */
 	message: string;
 	/** The same text with picked files appended for delivery to the model. */
@@ -164,6 +172,7 @@ export function planComposerSubmit(input: {
 }): ComposerSubmit {
 	const { message, images, isStreaming, commands, rpc = window.omp.rpc } = input;
 	const typed = input.typed ?? message;
+	if (blockBotChatCommand(typed, input.tabId)) return { kind: "blocked" };
 	const isSlashCommand = isComposerCommand(typed, commands);
 	const commandName = isSlashCommand ? parseSlashCommand(message)?.name : undefined;
 	const replacesSession = commandName !== undefined && SESSION_REPLACING_COMMANDS.has(commandName);

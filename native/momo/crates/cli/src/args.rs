@@ -648,7 +648,6 @@ const BOT_ACTIONS: &[&str] = &[
     "set",
     "rename",
     "chat",
-    "new-chat",
     "restart-self",
     "hand",
     "item list",
@@ -672,6 +671,8 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     if action.contains(' ') {
         return Err("pass bot subcommands as separate words".into());
     }
+    // Older clients used both `new-chat BOT` and `chat BOT --chat new`.
+    let action = if action == "new-chat" { "chat" } else { action };
     one_of(Some(action), BOT_ACTIONS, "action")?;
     let shape = match action {
         "create" => action_shape(p, "bot", &["NAME"], &["folder", "model"]),
@@ -700,9 +701,8 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     let mut a = Map::new();
     let name = if action == "chat" {
         match p.str("chat").unwrap_or("home") {
-            "home" => "home_chat".into(),
-            "new" => "new_chat".into(),
-            _ => return Err("--chat must be home or new".into()),
+            "home" | "new" => "home_chat".into(),
+            _ => return Err("--chat must be home".into()),
         }
     } else {
         action.replace('-', "_")
@@ -1463,8 +1463,8 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT [--chat home|new] | new-chat BOT | restart-self | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
-        summary: "Bots: a folder whose sessions are its chats (momo_bot). restart-self interrupts and reloads the calling bot chat only. --model \"\" clears it, --stale-days 0 is never.",
+        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT | restart-self | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        summary: "Manage bots (momo_bot). chat returns the bot's home session and creates it if needed. restart-self interrupts and reloads the calling bot chat only. --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("chat", S),
             ("folder", S),
@@ -2161,11 +2161,11 @@ mod tests {
             ),
             (
                 &["bot", "chat", "Ada", "--chat", "new"],
-                tool("momo_bot", json!({"action":"new_chat","bot":"Ada"})),
+                tool("momo_bot", json!({"action":"home_chat","bot":"Ada"})),
             ),
             (
                 &["bot", "new-chat", "Ada"],
-                tool("momo_bot", json!({"action":"new_chat","bot":"Ada"})),
+                tool("momo_bot", json!({"action":"home_chat","bot":"Ada"})),
             ),
             (
                 &["bot", "list"],
@@ -2426,9 +2426,12 @@ mod tests {
         assert!(help_text(Some("send")).starts_with("momo send SESSION MESSAGE|-"));
         assert!(help_text(Some("nope")).starts_with("momo: unknown command \"nope\"\nmomo: drive"));
         assert!(help_text(Some("heavy")).starts_with("momo heavy "));
-        assert!(help_text(None).contains("\n  bot       Bots: "));
+        assert!(help_text(None).contains("\n  bot       Manage bots "));
         assert!(help_text(None).contains("\n  item      A bot's work items"));
-        assert!(help_text(Some("bot")).starts_with("momo bot [ACTION] [ARGS]"));
+        let bots = help_text(Some("bot"));
+        assert!(bots.starts_with("momo bot [ACTION] [ARGS]"));
+        assert!(bots.contains("chat BOT"));
+        assert!(!bots.contains("new-chat") && !bots.contains("home|new"));
     }
 
     #[test]
@@ -2551,7 +2554,7 @@ mod tests {
             (
                 &["bot", "explode"],
                 Some(
-                    "--action is one of create, list, pause, resume, set, rename, chat, new-chat, restart-self, hand, item list, work list",
+                    "--action is one of create, list, pause, resume, set, rename, chat, restart-self, hand, item list, work list",
                 ),
             ),
             (&["bot", "hand", "Ops", "s"], Some("bot hand needs TEXT")),

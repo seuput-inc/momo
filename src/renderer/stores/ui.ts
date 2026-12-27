@@ -8,6 +8,7 @@ import { PREFS_BOOT_RETRY_MS, readPref } from "../lib/prefs-read";
 import { readSidebarVisible, writeSidebarVisible } from "../lib/sidebar-memory";
 import { readPrepaintThemeMode, type ThemeMode } from "../lib/theme";
 import { transitionView } from "../lib/view-transition";
+import { blockNewBotChat } from "./bots";
 import { focusedRuntimeTabId } from "./session-runtime-context";
 
 export type { ThemeMode };
@@ -74,7 +75,7 @@ export const CLOSED_FILE_VIEW: Pick<
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
 export type InspectorTab =
-	PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-chats" | "bot-settings" | "room-items" | "room-members";
+	PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-settings" | "room-items" | "room-members";
 
 /**
  * The view an ordinary (project) session's panel opens on: the Work summary (WorkSummaryPanel: worktree, todos,
@@ -825,7 +826,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	closeRunSettings: () => set({ runSettingsOpen: false }),
 	openModes: () => set({ ...sessionControls(), modesOpen: true, runSettingsOpen: false }),
 	closeModes: () => set({ modesOpen: false }),
-	openImportDialog: () => set({ importDialogOpen: true }),
+	openImportDialog: () => {
+		if (!blockNewBotChat(focusedRuntimeTabId())) set({ importDialogOpen: true });
+	},
 	closeImportDialog: () => set({ importDialogOpen: false }),
 	openCopySelector: () => set({ copySelectorOpen: true }),
 	closeCopySelector: () => set({ copySelectorOpen: false }),
@@ -881,7 +884,9 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 	cancelCloseTab: () => set({ armedCloseTab: null }),
 	openSessionPicker: () => set({ sessionPickerOpen: true }),
 	closeSessionPicker: () => set({ sessionPickerOpen: false }),
-	openBranchPicker: () => set({ branchPickerOpen: true }),
+	openBranchPicker: () => {
+		if (!blockNewBotChat(focusedRuntimeTabId())) set({ branchPickerOpen: true });
+	},
 	closeBranchPicker: () => set({ branchPickerOpen: false }),
 	openSessionTree: () => get().openViewSheet("tree"),
 	requestSessionSwitch: session => set({ sessionSwitchPrompt: session }),

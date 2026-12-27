@@ -391,6 +391,29 @@ describe("SessionTreeSheet", () => {
 		expect(document.body.textContent).toContain("116%");
 	});
 
+	it("allows navigation inside Home without offering a fork or branch", async () => {
+		installMockOmp({ getSessionTree: vi.fn(async () => linearTree([{ entryId: "m1", text: "alpha" }])) });
+		seedSession("tree-home");
+		useTabsStore.setState({
+			activeTabId: "home",
+			tabs: [{ id: "home", cwd: "/bot", status: "ready", kind: "agent", botChatId: "ada", unreadDone: false }],
+		});
+		await mount(<SessionTreeSheet onClose={closed} open />);
+		const card = nodeCards().find(el => el.getAttribute("data-tree-node") === "m1")!;
+		await pointer(card, "pointerdown", 100, 100);
+		await pointer(canvas(), "pointerup", 100, 100);
+		await flush();
+		expect(queryAll("button").some(b => b.textContent?.trim() === "Branch" && b.getAttribute("role") !== "tab")).toBe(
+			false,
+		);
+		await click(card.querySelector("button")!);
+		await flush();
+		const menu = document.querySelector('[role="menu"]')?.textContent;
+		expect(menu).toContain(translate("sessionTree.switchHere"));
+		expect(menu).not.toContain(translate("sessionTree.branchFromHere"));
+		expect(menu).not.toContain(translate("sessionTree.openInNewWindow"));
+	});
+
 	it("branches from a node via the footer detail and stays in the panel", async () => {
 		const rpc = installMockOmp({
 			getSessionTree: vi.fn(async () =>

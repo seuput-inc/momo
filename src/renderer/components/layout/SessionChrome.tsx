@@ -8,6 +8,7 @@ import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { actionKbd } from "../../lib/keymap";
 import { combinedTitle } from "../../lib/session-title";
+import { useIsBotTab } from "../../stores/bots";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -63,6 +64,7 @@ export function WebSessionBar() {
 	// A home chat's bar is titled by its bot's pill (`SessionIdentity`'s banner): the face and the name, once (#72).
 	const cwd = useSessionStore(s => s.cwd);
 	const runtimeTabId = useRuntimeTabId();
+	const botSession = useIsBotTab(runtimeTabId);
 	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === (runtimeTabId ?? s.activeTabId)));
 	const pillTitles = useBotBanner({ cwd, device: tab?.device, sessionPath: tab?.sessionPath })?.home === true;
 	const displayName = combinedTitle(displayParts);
@@ -123,7 +125,7 @@ export function WebSessionBar() {
 				<MenuButton
 					align="end"
 					icon={<MoreHorizontal />}
-					items={sessionCommands(t, home ? undefined : startRename)}
+					items={sessionCommands(t, botSession, home ? undefined : startRename)}
 					label={t("titlebar.actions")}
 				/>
 				<PanelToggle pressed={panelVisible} />
