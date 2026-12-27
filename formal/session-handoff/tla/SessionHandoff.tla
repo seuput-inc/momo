@@ -346,7 +346,7 @@ LinkDrop ==
     /\ \E kept \in SUBSET toB : toB' = kept
     /\ UNCHANGED <<aState, aFile, aElse, aSaved, aPc, aHeld, aAsk, bVars, toldAborted>>
 
-\* @code native/momo/crates/core/src/hub/desktop/sessions.rs:311-324 B's link comes up: resume_handoffs is due
+\* @code native/momo/crates/core/src/hub/desktop/sessions.rs:327-340 B's link comes up: resume_handoffs is due
 LinkUp ==
     /\ link = "down"
     /\ link' = "up" /\ aAsk' = TRUE
