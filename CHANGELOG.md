@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.51] - 2026-12-28
+
+홈 레포를 한 번 연결하면 페어링한 컴퓨터에서 검증된 해결책과 스킬을 함께 쓸 수 있습니다.
+
+- **기기 간 연결** — 한 컴퓨터에서 홈 레포를 연결하거나 해제하면 페어링한 다른 컴퓨터에도 반영됩니다. 각 컴퓨터에서 같은 비공개 GitHub 저장소에 쓰기 권한이 있는지 확인합니다. 로그인이 필요하면 로그인 후 연결을 다시 시도합니다.
+- **홈 레포 사서** — 설정 › 오케스트레이션에서 사서에 모델을 지정하면 비슷한 제안을 묶고 요약하거나 관련 문서를 연결합니다. 사용량 한도에 도달하면 다른 지정 모델을 시도합니다. 모델을 비워 두면 토큰을 쓰지 않고 로컬 규칙으로 정리하며, AI 답변이 검증을 통과하지 못해도 같은 규칙을 적용합니다.
+- **해결책과 스킬** — 같은 해결책을 별도 작업에서 두 번 검증하면 재사용할 수 있는 스킬로 저장합니다. 스킬 허브에서 홈 레포 스킬을 확인하고, 에이전트는 작업과 관련된 플레이북도 참고합니다. 같은 검사 결과를 중복으로 세지 않으며, 정리함에서 충돌을 해결하는 동안 입력한 내용도 보존합니다.
+- **동기화 상태** — 정리함에서 마지막 동기화와 현재 사서, 자동 생성된 스킬 수를 확인하고 사서 설정을 바로 열 수 있습니다. 방화벽이 파일을 차단하면 최대 5개의 경로와 사유를 보여 주고 비밀값은 숨깁니다.
+- **외부 에이전트** — 홈 레포 메뉴의 ‘외부 MCP 복사’로 `momo home mcp` 설정을 복사하세요. Claude Code, Cursor, Codex에서 문서를 검색하고 읽거나 링크를 따라갈 수 있습니다. 이 연결은 읽기 전용입니다.
+- **인터페이스 디자인** — 내장 스킬에 Impeccable 4.13.21 가이드를 추가했습니다. 제품의 용도에 맞는 화면을 설계하고, 상투적인 디자인을 점검하고, 수정 방향을 구체적으로 정할 때 필요한 가이드만 불러옵니다.
+- **릴리즈 검증** — Windows 빌드에 증분 컴파일 캐시를 추가하고, 업데이트 피드 테스트에서 자동 재시작 대기 시간을 60초에서 5초로 줄였습니다. macOS 테스트를 여러 실행기에 나누고 앱 실행 검사 도구를 미리 컴파일합니다. 세션을 다른 컴퓨터로 넘길 때 연결이 복구되는 동작도 다시 검증했습니다.
+
+<!-- en -->
+
+Connect your home repo once to share verified fixes and skills across paired computers.
+
+- **Connecting devices** — Connecting or disconnecting a home repo on one computer updates your other paired computers. Each computer checks that its GitHub account can write to the same private repository. If you need to sign in, Momo retries the connection after you do.
+- **Home repo curator** — Choose models in Settings › Orchestration to group similar proposals, summarize them and link related documents. When a model reaches its usage limit, Momo tries another model you selected. Leave the list empty to use local rules without spending tokens. The same rules apply if an AI response fails validation.
+- **Fixes and skills** — When the same fix passes verification in two separate runs, Momo saves it as a reusable skill. You can review home repo skills in Skills Hub, and agents can consult relevant playbooks as they work. Momo counts each check result only once and preserves text you type while resolving an Inbox conflict.
+- **Sync status** — See the last sync, active curator and number of automatically created skills in the Inbox, and open curator settings from there. When the firewall blocks files, it shows up to five paths and the reasons while keeping secret values hidden.
+- **External agents** — Choose “Copy external MCP config” in the home repo menu to copy the settings for `momo home mcp`. Claude Code, Cursor and Codex can search documents, read them and follow links through this read-only connection.
+- **Interface design** — Built-in skills load guides from Impeccable 4.13.21 on demand to understand product context, spot generic design patterns and give precise directions for edits.
+- **Release checks** — Windows builds now cache incremental compilation work. The Windows update feed test waits 5 seconds for an automatic restart instead of 60. We split macOS tests across runners, precompiled the launch checker and reverified how session transfers resume when a connection returns.
+
 ## [0.18.50] - 2026-12-27
 
 홈 레포에 프로젝트 결정과 검증한 해결책을 기록하고 여러 기기에서 이어서 편집할 수 있습니다.

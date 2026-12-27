@@ -55,6 +55,8 @@ Preview uses an installed browser, looking for Chrome, Edge and Chromium in that
 
 Open **Home repo** in the desktop sidebar to connect a private GitHub repository you can write to or create a new one. Keep decisions, playbooks and fixes in plain Markdown. Press ⌘K on macOS or Ctrl+K on Windows to search documents, or follow wiki links in the project graph. Agents can refer to these notes as they work. Review automatic edits in the **Inbox** and use **Undo** to reverse a change without losing its history.
 
+Paired computers connect to the same repo after checking their own GitHub access. Momo turns fixes verified in two separate runs into reusable skills. The curator uses local rules by default. To have AI organize proposals, choose a model under **Settings › Orchestration › Home repo curator**. For read-only access from another agent, choose **Copy external MCP config** in the home repo menu.
+
 ## Delegate to bots
 
 **Living-Face** bots show their status through animated expressions. Open **Items**, **Chats** or **Settings** beside a bot chat.
@@ -122,7 +124,7 @@ bun run dev
 ## Docs
 
 - [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
-- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.50](CHANGELOG.md#01850---2026-12-27)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.51](CHANGELOG.md#01851---2026-12-28)
 
 ## Contributing · Security · License
 
