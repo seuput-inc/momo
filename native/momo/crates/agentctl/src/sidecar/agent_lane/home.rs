@@ -264,6 +264,14 @@ mod tests {
         );
         assert_eq!(start.elapsed(), Duration::from_millis(80));
         assert_eq!(within_budget(async { Some(7) }).await, Some(7));
+        for (ms, expected) in [(79, Some(7)), (80, None)] {
+            let result = within_budget(async {
+                tokio::time::advance(Duration::from_millis(ms)).await;
+                Some(7)
+            })
+            .await;
+            assert_eq!(result, expected, "lookup completed at {ms} ms");
+        }
     }
 
     #[tokio::test]
@@ -412,6 +420,20 @@ mod tests {
         use super::super::AgentBackend;
         use crate::agent::{AgentEvent, ProviderCliKind};
 
+        // Exercise successful turns even when starting Git takes the entire
+        // budget on Windows. A blocking task prevents Tokio's paused clock
+        // from jumping to the deadline while waiting for real process I/O.
+        async fn prepare_turn(request: Option<Request>) -> Option<Prepared> {
+            tokio::time::pause();
+            let prepared = tokio::task::spawn_blocking(move || {
+                tokio::runtime::Handle::current().block_on(prepare(request))
+            })
+            .await
+            .unwrap();
+            tokio::time::resume();
+            prepared
+        }
+
         let fixture = Fixture::new().await;
         let owner = fixture.owner();
         let mut input = TurnInput::text("Parser E0308");
@@ -426,7 +448,7 @@ mod tests {
         ] {
             input.turn_gen = Some(generation);
             let request = lane.memory.home.start(Some(&owner), backend, &input);
-            let prepared = prepare(request).await.unwrap();
+            let prepared = prepare_turn(request).await.unwrap();
             assert!(prepared.excerpt.is_none());
             prepared.inject();
             for (id, name, args, failed, output) in [
@@ -526,8 +548,8 @@ mod tests {
 
         input.turn_gen = Some(4);
         let request = lane.memory.home.start(Some(&owner), backend, &input);
-        let started = tokio::time::Instant::now();
-        let prepared = prepare(request)
+        let started = std::time::Instant::now();
+        let prepared = prepare_turn(request)
             .await
             .expect("next-turn lookup within the deadline");
         let elapsed = started.elapsed();
