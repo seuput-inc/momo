@@ -182,16 +182,19 @@ impl Git {
             {
                 let differences =
                     self.raw_at(root, &["diff", "--quiet", "--cached", "--"], None)?;
-                match differences.code {
-                    0 => {}
+                let local = match differences.code {
+                    0 => None,
                     1 => {
                         self.at(root, &["commit", "-q", "-m", subject])?;
+                        Some(checked_oid(
+                            self.at(root, &["rev-parse", "HEAD"])?.trim_end(),
+                        )?)
                     }
                     _ => return Err(failure(&differences)),
-                }
+                };
                 // The source is the exact snapshot fetched from GitHub. A second
                 // network fetch here would race validation of the remote tree.
-                let pull = self.raw_at(
+                let mut pull = self.raw_at(
                     root,
                     &[
                         "pull",
@@ -204,6 +207,16 @@ impl Git {
                     ],
                     None,
                 )?;
+                // Git drops a patch that occurred anywhere upstream, even if
+                // it was later reverted. If the one local commit disappeared,
+                // three-way apply it against the actual tip. A change already
+                // present there leaves the index unchanged and earns no commit.
+                if pull.code == 0
+                    && let Some(local) = local
+                    && self.at(root, &["rev-parse", "HEAD"])?.trim_end() == latest
+                {
+                    pull = self.raw_at(root, &["cherry-pick", "--no-commit", &local], None)?;
+                }
                 if pull.code != 0 {
                     let list = self.at(
                         root,

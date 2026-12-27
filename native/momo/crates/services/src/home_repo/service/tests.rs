@@ -878,3 +878,104 @@ async fn startup_and_local_saves_publish_automatically_and_announce_clean_head()
     assert_eq!(remote.count(), "2");
     assert_eq!(remote.server(&["show", "HEAD:auto.md"]), "Auto");
 }
+
+#[tokio::test]
+async fn an_upstream_patch_only_counts_as_applied_while_its_content_survives() {
+    let remote = Remote::new();
+    let offline = remote.connected("a").await;
+    let path = "notes.md";
+    let original = "# One\n\nFirst\n\n## Second\n\nLast\n";
+    let base = save(&offline, path, None, original).await;
+    sync(&offline).await.unwrap();
+    let other = remote.connected("b").await;
+    let concurrent = remote.connected("c").await;
+    let edited = original.replace("First", "Offline");
+    for device in [&offline, &other, &concurrent] {
+        save(device, path, Some(&base), &edited).await;
+    }
+    sync(&other).await.unwrap();
+    let equivalent = remote.tip();
+    // A matching remote tree needs no extra publication.
+    sync(&concurrent).await.unwrap();
+    assert_eq!(remote.tip(), equivalent);
+    assert_eq!(remote.count(), "3");
+
+    // The offline device never saw the earlier publication. Git's patch-id
+    // deduplication alone would silently replace its edit with the original.
+    manage(
+        &other,
+        json!({"op":"revert","oid":equivalent,"expectedHead":equivalent}),
+    )
+    .await
+    .unwrap();
+    let second = original.replace("Last", "Independent");
+    save(&other, path, Some(&base), &second).await;
+    sync(&other).await.unwrap();
+    let latest = remote.tip();
+    sync(&offline).await.unwrap();
+    let combined = edited.replace("Last", "Independent");
+    assert_eq!(
+        remote.server(&["show", "HEAD:notes.md"]),
+        combined.trim_end()
+    );
+    assert_eq!(remote.server(&["rev-parse", "HEAD^"]), latest);
+    assert_eq!(remote.count(), "6");
+    assert_eq!(
+        read(&offline, json!({"op":"document","path":path}))
+            .await
+            .unwrap()["markdown"],
+        combined
+    );
+    sync(&offline).await.unwrap();
+    assert_eq!(remote.count(), "6");
+}
+
+#[tokio::test]
+async fn rebase_rechecks_the_combined_contents_without_publishing_or_losing_either_edit() {
+    let half = "A standard example of Markdown.\n".repeat(4096);
+    assert_eq!(half.len(), firewall::FILE_LIMIT / 2);
+    for (first, last, expected) in [
+        ("Authorization", ": Example", Error::SecretDetected),
+        (half.as_str(), half.as_str(), Error::TooLarge),
+    ] {
+        let remote = Remote::new();
+        let left = remote.connected("a").await;
+        let path = "combined.md";
+        let text = |a: &str, b: &str| format!("# Notes\n\n{a}\n\n\n\n{b}\n");
+        let original = text("Heading", "Last");
+        let base = save(&left, path, None, &original).await;
+        sync(&left).await.unwrap();
+        let right = remote.connected("b").await;
+        let theirs = text(first, "Last");
+        let mine = text("Heading", last);
+        // Neither input alone violates the policy.
+        save(&left, path, Some(&base), &theirs).await;
+        save(&right, path, Some(&base), &mine).await;
+        sync(&left).await.unwrap();
+        let tip = remote.tip();
+        assert_eq!(sync(&right).await, Err(expected));
+        assert_eq!(remote.tip(), tip);
+        assert_eq!(
+            remote.server(&["show", "HEAD:combined.md"]),
+            theirs.trim_end()
+        );
+        assert_eq!(
+            read(&right, json!({"op":"document","path":path}))
+                .await
+                .unwrap()["markdown"],
+            mine
+        );
+        assert_eq!(
+            right
+                .binding()
+                .unwrap()
+                .local
+                .relock()
+                .inbox
+                .edits()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
