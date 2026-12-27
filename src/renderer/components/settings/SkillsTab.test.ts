@@ -5,8 +5,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { BotLearningRequest } from "../../../shared/bots";
 import type { IpcAgentBackendId } from "../../../shared/ipc-types";
 import type { RpcSkillDetail, RpcSkillInfo } from "../../../shared/rpc-types";
+import type { HomeSkill } from "../../../shared/skills-hub";
 import { I18nProvider } from "../../lib/i18n";
 import { learningActivity } from "../../lib/learning-activity";
+import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { resetTabRoute } from "../../lib/tab-routing";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
@@ -124,6 +126,29 @@ const item = {
 	version: 3,
 	digest: "digest",
 };
+
+const home: HomeSkill = {
+	scope: "home",
+	name: "review",
+	description: "Check the release",
+	location: "skills/review/SKILL.md",
+	enabled: true,
+};
+
+it("keeps home skills distinct from managed skills and built-ins with the same name", () => {
+	const builtin = {
+		...home,
+		scope: "builtin" as const,
+		pack: "demo",
+		location: "/packs/review/SKILL.md",
+		hidden: false,
+	};
+	const rows = combineSkills([item], [], [builtin], [home]);
+	expect(rows.map(row => row.scope)).toEqual(["bot", "home", "builtin"]);
+	expect(filterSkills(rows, "release", "home").map(row => row.home)).toEqual([home]);
+	expect(filterSkills(rows, "", "all", "managed").map(row => row.native)).toEqual([item]);
+	expect(filterSkills(combineSkills([item], [], [builtin]), "", "home")).toEqual([]);
+});
 
 it("merges equivalent locations without hiding same-named bot and project skills", () => {
 	const project = {
@@ -290,6 +315,34 @@ describe("Skills settings management", () => {
 		});
 		expect(row?.textContent).toContain("Manual only");
 		expect(row?.textContent).toContain("Playbook body");
+		expect(row?.querySelectorAll("button")).toHaveLength(1);
+	});
+	it.each([undefined, "peer"])("previews home skills without a session or write actions on host %s", async device => {
+		await preloadMarkdownPipeline();
+		const read = vi.fn(async (_id: string, _device: string | null, request: BotLearningRequest) => {
+			if (request.op === "skillHub" && request.params.action === "preview")
+				return { content: "# Review checklist\n\n[local file](file:///tmp/local.md)", versions: [], patches: [] };
+			return { ...(await learning()), home: [home] };
+		});
+		Reflect.set(window, "omp", { bots: { learning: read } });
+		await mountHub({ kind: "provider_cli", provider: "codex" }, device);
+		expect(document.querySelector('option[value="home"]')?.textContent).toBe("Home repo");
+		const rows = Array.from(document.querySelectorAll("[data-skill=review]"));
+		expect(rows).toHaveLength(2);
+		const row = rows.find(r => r.textContent?.includes("Home repo"));
+		expect(row?.querySelector('[role="switch"]')).toBeNull();
+		await act(async () =>
+			row?.querySelector("[aria-expanded]")?.dispatchEvent(new Event("click", { bubbles: true, cancelable: true })),
+		);
+		await flush();
+		expect(read).toHaveBeenCalledWith("", device ?? null, {
+			op: "skillHub",
+			params: { action: "preview", scope: "home", name: home.name, cwd: "/repo" },
+		});
+		expect(row?.textContent).toContain(home.location);
+		expect(row?.textContent).toContain("Review checklist");
+		expect(row?.textContent).toContain("local file");
+		expect(row?.querySelector("a")).toBeNull();
 		expect(row?.querySelectorAll("button")).toHaveLength(1);
 	});
 	it("shows the hub while provider discovery is still pending", async () => {

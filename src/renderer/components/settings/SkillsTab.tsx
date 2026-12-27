@@ -2,7 +2,14 @@ import { Plus, RefreshCw, Trash2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { classifySkillOrigin } from "../../../../resources/gui-bridge/stock-helper/extension-specs";
 import type { RpcResponse, RpcSkillDetail, RpcSkillInfo, RpcSkillsResult } from "../../../shared/rpc-types";
-import type { BuiltinSkill, HubSkill, SkillHubCall, SkillInventory, SkillScope } from "../../../shared/skills-hub";
+import type {
+	BuiltinSkill,
+	HomeSkill,
+	HubSkill,
+	SkillHubCall,
+	SkillInventory,
+	SkillScope,
+} from "../../../shared/skills-hub";
 import { useTabPollKey } from "../../hooks/use-tab-poll";
 import { shortenPath } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -31,6 +38,7 @@ import {
 	Tabs,
 	TextArea,
 } from "../common";
+import { DocumentMarkdown } from "../home-repo/DocumentMarkdown";
 import { SkillCatalog } from "./SkillCatalog";
 import { SkillVersions, skillRef } from "./SkillVersions";
 import { useTabRoute } from "./shared";
@@ -118,7 +126,7 @@ function ReadOnlyDetail({
 	rpc,
 	onImport,
 }: {
-	skill: RpcSkillInfo | BuiltinSkill;
+	skill: RpcSkillInfo | BuiltinSkill | HomeSkill;
 	ask: SkillHubCall;
 	rpc: TabRpc;
 	onImport?: () => void;
@@ -132,8 +140,8 @@ function ReadOnlyDetail({
 		let alive = true;
 		setError(null);
 		const read =
-			"pack" in skill
-				? ask({ action: "preview", scope: "builtin", name: skill.name }).then(result => result.content)
+			"scope" in skill
+				? ask({ action: "preview", scope: skill.scope, name: skill.name }).then(result => result.content)
 				: rpcData<RpcSkillDetail>(rpc.getSkillDetail(skill.name)).then(result => result.body);
 		void read
 			.then(result => {
@@ -155,7 +163,7 @@ function ReadOnlyDetail({
 		>
 			<div className="flex flex-wrap items-center gap-2 pb-2 text-sc-xs text-(--sc-text-muted)">
 				<span className="min-w-0 flex-1 wrap-anywhere">{shortenPath(skill.location)}</span>
-				{skill.hidden && <Badge>{t("settings.skills.manualOnly")}</Badge>}
+				{"hidden" in skill && skill.hidden && <Badge>{t("settings.skills.manualOnly")}</Badge>}
 				{onImport && (
 					<Button size="sm" onClick={onImport}>
 						{t("import.import")}
@@ -164,7 +172,11 @@ function ReadOnlyDetail({
 			</div>
 			{body && (
 				<div className="max-h-72 overflow-y-auto wrap-anywhere text-sc-sm">
-					<MarkdownRenderer content={body} />
+					{"scope" in skill && skill.scope === "home" ? (
+						<DocumentMarkdown content={body} />
+					) : (
+						<MarkdownRenderer content={body} />
+					)}
 				</div>
 			)}
 		</AsyncSection>
@@ -173,22 +185,28 @@ function ReadOnlyDetail({
 type Row = {
 	key: string;
 	name: string;
-	scope: SkillScope | "builtin";
+	scope: SkillScope | "home" | "builtin";
 	enabled: boolean;
 	tags: string[];
 	native?: HubSkill;
+	home?: HomeSkill;
 	builtin?: BuiltinSkill;
 	provider?: RpcSkillInfo;
 	description: string;
 };
 
-export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[], builtins?: BuiltinSkill[]): Row[] {
+export function combineSkills(
+	native: HubSkill[],
+	providers: RpcSkillInfo[],
+	builtins?: BuiltinSkill[],
+	home: HomeSkill[] = [],
+): Row[] {
 	const path = (s: string) =>
 		s
 			.replaceAll("\\", "/")
 			.replace(/^\/\/\?\//, "")
 			.toLowerCase();
-	const hub = [...native, ...(builtins ?? [])];
+	const hub = [...native, ...home, ...(builtins ?? [])];
 	const owned = new Set(hub.map(s => path(s.location)));
 	// A direct plugin install reports the pack at different paths. Local namesakes stay visible.
 	const ponytail = new Set(builtins?.filter(s => s.pack === "ponytail").map(s => s.name));
@@ -200,9 +218,9 @@ export function combineSkills(native: HubSkill[], providers: RpcSkillInfo[], bui
 			enabled: skill.enabled,
 			description: skill.description ?? "",
 		};
-		return skill.scope === "builtin"
-			? { ...row, builtin: skill, tags: [] }
-			: { ...row, native: skill, tags: skill.tags.split(/[\s,[\]"']+/).filter(Boolean) };
+		if (skill.scope === "builtin") return { ...row, builtin: skill, tags: [] };
+		if (skill.scope === "home") return { ...row, home: skill, tags: [] };
+		return { ...row, native: skill, tags: skill.tags.split(/[\s,[\]"']+/).filter(Boolean) };
 	});
 	for (const skill of providers) {
 		const location = path(skill.location);
@@ -319,7 +337,13 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 		};
 	}, [refresh]);
 	const rows = useMemo(
-		() => combineSkills(inventory?.skills ?? [], bridgeReady ? (providers ?? []) : [], inventory?.builtins),
+		() =>
+			combineSkills(
+				inventory?.skills ?? [],
+				bridgeReady ? (providers ?? []) : [],
+				inventory?.builtins,
+				inventory?.home,
+			),
 		[inventory, providers, bridgeReady],
 	);
 	const tags = Array.from(new Set(rows.flatMap(row => row.tags))).sort();
@@ -418,10 +442,12 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 							aria-label={l.scope}
 							value={scope}
 							onChange={e => setScope(e.target.value)}
-							options={(["all", "global", "project", "bot", "builtin", "learned"] as const).map(value => ({
-								value,
-								label: l[value],
-							}))}
+							options={(["all", "global", "project", "bot", "home", "builtin", "learned"] as const).map(
+								value => ({
+									value,
+									label: l[value],
+								}),
+							)}
 						/>
 						<div className="min-w-0 max-w-full">
 							<Select
@@ -454,7 +480,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 							<ul className="min-w-0 divide-y divide-(--sc-line)">
 								{visible.map(row => {
 									const skill = row.native;
-									const readOnly = row.builtin ?? row.provider;
+									const readOnly = row.home ?? row.builtin ?? row.provider;
 									const expanded = open === row.key;
 									const source = skill?.bot
 										? inventory?.bots.find(b => b.id === skill.bot)?.name
@@ -527,7 +553,7 @@ function SkillHub({ query, device }: { query: string; device: string | null }) {
 																ask={ask}
 																rpc={rpc}
 																onImport={
-																	inventory && row.scope !== "builtin"
+																	inventory && row.provider && row.scope !== "builtin"
 																		? () => {
 																				setImportPath(row.provider?.location ?? "");
 																				setPage("external");

@@ -11,6 +11,7 @@ mod tests;
 
 const MAX_HITS: usize = 3;
 const MAX_QUERY: usize = 2048;
+const AUTO_FOLDERS: [&str; 3] = ["lessons", "decisions", "playbooks"];
 
 fn term(word: &str) -> bool {
     word.chars().nth(1).is_some()
@@ -132,9 +133,8 @@ fn relevant(query: &str, hit: &Value) -> bool {
                 | "bun"
                 | "build"
                 | "check"
-                | "lessons"
-                | "decisions"
-        ) {
+        ) || AUTO_FOLDERS.contains(&needle)
+        {
             continue;
         }
         if !needle.is_ascii()
@@ -219,7 +219,9 @@ async fn ranked(
             continue;
         };
         if automatic
-            && (!(path.starts_with("lessons/") || path.starts_with("decisions/"))
+            && (!path
+                .split_once('/')
+                .is_some_and(|(folder, _)| AUTO_FOLDERS.contains(&folder))
                 || !relevant(query, hit))
         {
             continue;

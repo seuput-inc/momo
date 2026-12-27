@@ -18,6 +18,10 @@ fn features_prioritize_stack_targets_symbols_and_diagnostic_codes() {
         &json!({"title":"Rust Cargo", "excerpt":"rust cargo"})
     ));
     assert!(!relevant(
+        "playbooks build",
+        &json!({"path":"playbooks/build.md"})
+    ));
+    assert!(!relevant(
         "api",
         &json!({"title":"Rapid tests", "excerpt":"diagnostics"})
     ));
@@ -83,7 +87,7 @@ async fn automatic_recall_uses_local_project_and_graph_and_keeps_retired_pages_o
         ("decisions/archived.md", "status: archived"),
         ("decisions/weak.md", "confidence: low"),
         ("skills/help.md", "confidence: high"),
-        ("playbooks/build.md", "confidence: high"),
+        ("playbooks/build.md", "confidence: low"),
         ("decisions/current.md", "confidence: medium"),
     ] {
         fixture
@@ -107,4 +111,35 @@ async fn automatic_recall_uses_local_project_and_graph_and_keeps_retired_pages_o
         search(&access, "MissingFeature", 3, true).await.unwrap()["hasHits"],
         false
     );
+}
+
+#[tokio::test]
+async fn automatic_recall_injects_relevant_playbooks_and_leaves_skills_to_routing() {
+    let fixture = Fixture::new().await;
+    let access = fixture.access().await;
+    let path = "playbooks/recovery.md";
+    let revision = fixture
+        .save(
+            path,
+            "---\nconfidence: high\n---\n# QueueRecovery\nRestore the checkpoint.\n",
+        )
+        .await;
+    fixture
+        .save(
+            "skills/queue-recovery/SKILL.md",
+            "---\nname: queue-recovery\ndescription: Restore the queue\n---\n# QueueRecovery\nVerify jobs.\n",
+        )
+        .await;
+    let query = features("QueueRecovery");
+    let explicit = search(&access, &query, 3, false).await.unwrap();
+    assert_eq!(explicit["hits"].as_array().unwrap().len(), 2, "{explicit}");
+    let result = search(&access, &query, 3, true).await.unwrap();
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{result}");
+    let reference = render(hits, &[]).unwrap();
+    assert!(reference.text.len() <= 400);
+    assert!(reference.text.contains(path));
+    assert!(reference.text.contains("Restore the checkpoint."));
+    assert_eq!(reference.versions, [revision]);
+    assert!(render(hits, &reference.versions).is_none());
 }

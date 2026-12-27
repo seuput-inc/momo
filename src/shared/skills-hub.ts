@@ -20,13 +20,16 @@ export type SkillLearning = z.infer<typeof SkillLearningSchema>;
 
 export type SkillScope = "bot" | "project" | "global";
 export type SkillSource = { scope: SkillScope; bot?: string | null };
-export type BuiltinSkill = {
-	scope: "builtin";
-	pack: string;
+type ReadOnlySkill = {
 	name: string;
 	location: string;
 	enabled: true;
 	description: string;
+};
+export type HomeSkill = ReadOnlySkill & { scope: "home" };
+export type BuiltinSkill = ReadOnlySkill & {
+	scope: "builtin";
+	pack: string;
 	hidden: boolean;
 };
 export type HubSkill = SkillSource &
@@ -53,6 +56,7 @@ export type CatalogEntry = {
 };
 export type SkillInventory = {
 	skills: HubSkill[];
+	home?: HomeSkill[];
 	builtins?: BuiltinSkill[];
 	catalog: CatalogEntry[];
 	bots: { id: string; name: string }[];
@@ -90,7 +94,7 @@ export type SkillPreview = {
 };
 export type SkillHubParams = { cwd?: string } & (
 	| { action: "list" }
-	| { action: "preview"; scope: "builtin"; name: string }
+	| { action: "preview"; scope: "home" | "builtin"; name: string }
 	| { action: "scan"; source: string }
 	| (SkillSource & { action: "create"; name: string; description: string; body: string })
 	| (SkillSource & { action: "install"; source: string; digest: string; acceptWarning: boolean; expected?: string })
