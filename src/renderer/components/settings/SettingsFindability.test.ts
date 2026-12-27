@@ -38,6 +38,13 @@ const CASES: readonly [query: string, target: string][] = [
 ];
 
 describe("settings findability", () => {
+	it.each(["home repo curator", "홈 레포 사서", "사서 모델"])("finds the curator picker for %s", query => {
+		expect(top(query)[0]).toMatchObject({
+			target: "orchestration:curator",
+			rowId: "settings-orchestration-curator",
+		});
+	});
+
 	it("finds the desktop pet only where its row exists", () => {
 		expect(top("desktopPet")).toContainEqual(expect.objectContaining({ rowId: "setting-gui-desktopPet" }));
 		setWebRuntime({} as WebRuntime);

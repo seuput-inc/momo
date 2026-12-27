@@ -1,0 +1,234 @@
+use super::*;
+
+fn advice() -> Assistance {
+    Assistance {
+        model: "Alternate".into(),
+        edits: vec![DocumentEdit {
+            path: "lessons/atomic.md".into(),
+            markdown: "# Atomic update\n\nCheck the revision before saving.\n".into(),
+            expected_blob: None,
+        }],
+    }
+}
+
+async fn engine(home: &Arc<HomeRepo>) -> Value {
+    read(home, json!({"op":"status"})).await.unwrap()["snapshot"]["curator"].take()
+}
+
+#[tokio::test]
+async fn only_the_local_receipt_records_the_model_that_actually_published() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    assert_eq!(engine(&home).await, json!({"mode":"rules"}));
+    *port.advisor.relock() = Some(Box::new(|| Some(advice())));
+    assert_eq!(engine(&home).await, json!({"mode":"ai","model":"Selected"}));
+    submit(&home).await;
+    curate(&home).await.unwrap();
+    assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    let oid = remote.tip();
+    assert_eq!(remote.count(), "2");
+    assert_eq!(
+        remote.server(&["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+    assert_eq!(
+        remote.server(&["ls-tree", "-r", "--name-only", "HEAD"]),
+        ".gitignore\nAGENTS.md\nindex.md\nlessons/atomic.md"
+    );
+    assert!(!remote.server(&["show", "HEAD"]).contains("Alternate"));
+    drop(home);
+    let reopened = remote.restarted("a").await;
+    let receipts = read(&reopened, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(
+        receipts["receipts"][0]["curator"],
+        json!({"mode":"ai","model":"Alternate"})
+    );
+    assert_eq!(receipts["receipts"][0]["commit"], oid);
+    manage(
+        &reopened,
+        json!({"op":"revert","oid":oid,"expectedHead":oid}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(remote.count(), "3");
+    assert!(
+        !remote
+            .server(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .contains("atomic.md")
+    );
+}
+
+#[tokio::test]
+async fn a_missing_or_unsafe_answer_uses_the_original_rules_without_rejecting_the_proposal() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let pinned = save(
+        &home,
+        "pinned.md",
+        None,
+        "---\npinned: true\n---\n# Preserve\n",
+    )
+    .await;
+    let custom = save(&home, "custom.md", None, "---\ncolor: red\n---\n# User\n").await;
+    let large = "a".repeat(firewall::FILE_LIMIT + 1);
+    for (i, (path, blob, content)) in [
+        ("", None, ""),
+        ("bad.md", None, "password: never-publish"),
+        ("bad.md", None, large.as_str()),
+        ("bad.md", None, "[[missing.md]]"),
+        ("../outside.md", None, "Outside"),
+        ("lessons/AGENTS.md", None, "Instructions"),
+        (".gitignore", None, "Ignore everything"),
+        ("pinned.md", Some(pinned), "Overwrite"),
+        ("custom.md", Some(custom), "Drop frontmatter"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut result = advice();
+        result.edits[0] = DocumentEdit {
+            path: path.into(),
+            expected_blob: blob,
+            markdown: content.into(),
+        };
+        *port.advisor.relock() = Some(Box::new(move || (!path.is_empty()).then_some(result)));
+        port.edits.relock()[0].path = format!("lessons/safe-{i}.md");
+        submit_titled(&home, &format!("Case {i}")).await;
+        curate(&home).await.unwrap();
+        assert_eq!(port.prepared.load(Ordering::Acquire), i + 1);
+        assert!(
+            remote
+                .server(&["show", "--name-only", "--format=", "HEAD"])
+                .contains(&format!("safe-{i}.md"))
+        );
+    }
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    let receipts = history["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), 9);
+    assert!(
+        receipts
+            .iter()
+            .all(|r| r["state"] == "published" && r["curator"] == json!({"mode":"rules"}))
+    );
+    assert!(home.verified());
+    assert!(port.active.relock().is_none());
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn inference_holds_neither_lock_and_an_owner_sync_invalidates_the_answer() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    let owner = home.clone();
+    *port.advisor.relock() = Some(Box::new(move || {
+        let binding = owner.binding().unwrap();
+        assert!(binding.flight.try_lock().is_ok());
+        assert!(binding.local.try_lock().is_ok());
+        tokio::runtime::Handle::current().block_on(async {
+            save(&owner, "manual.md", None, "Saved while waiting").await;
+            sync(&owner).await.unwrap();
+        });
+        Some(advice())
+    }));
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert_eq!(remote.count(), "2");
+    assert_eq!(
+        remote.server(&["show", "HEAD:manual.md"]),
+        "Saved while waiting"
+    );
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"][0]["state"],
+        "queued"
+    );
+    assert!(port.active.relock().is_none());
+    curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "3");
+    assert!(
+        !remote
+            .server(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .contains("atomic.md")
+    );
+}
+
+#[tokio::test]
+async fn a_lost_publish_fence_or_changed_remote_cannot_reuse_an_assisted_commit() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    *port.advisor.relock() = Some(Box::new(|| Some(advice())));
+    port.lose_on_push.store(true, Ordering::Release);
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert_eq!(remote.count(), "1");
+    assert_eq!(port.candidates.relock().len(), 1);
+    assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"][0]["state"],
+        "queued"
+    );
+    port.lose_on_push.store(false, Ordering::Release);
+    *port.advisor.relock() = Some(Box::new(|| Some(advice())));
+    advance_on_reservation(&port, remote.clone());
+    curate(&home).await.unwrap();
+    assert_eq!(port.term.load(Ordering::Acquire), 3);
+    assert_eq!(port.prepared.load(Ordering::Acquire), 1);
+    assert_eq!(remote.count(), "3");
+    assert_eq!(
+        remote.server(&["show", "HEAD:elsewhere.md"]),
+        "External note"
+    );
+    assert_eq!(
+        remote.server(&["show", "--name-only", "--format=", "HEAD"]),
+        "lessons/races.md"
+    );
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(history["receipts"][0]["curator"], json!({"mode":"rules"}));
+    assert_eq!(history["receipts"][0]["commit"], remote.tip());
+}
+
+#[tokio::test]
+async fn invalid_evidence_cannot_reach_inference_and_revocation_fences_its_answer() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let revoke = port.clone();
+    *port.advisor.relock() = Some(Box::new(move || {
+        revoke.valid.store(false, Ordering::Release);
+        Some(advice())
+    }));
+    submit(&home).await;
+    port.valid.store(false, Ordering::Release);
+    assert_eq!(curate(&home).await, Err(Error::Forbidden));
+    assert!(port.advisor.relock().is_some());
+    submit_titled(&home, "Another proposal").await;
+    port.valid.store(true, Ordering::Release);
+    port.majority.store(false, Ordering::Release);
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert!(port.advisor.relock().is_some());
+    port.majority.store(true, Ordering::Release);
+    assert_eq!(curate(&home).await, Err(Error::Forbidden));
+    assert!(port.advisor.relock().is_none());
+    assert_eq!(remote.count(), "1");
+    assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    assert!(port.active.relock().is_none());
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert!(
+        history["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["reason"] == "invalid_evidence")
+    );
+}

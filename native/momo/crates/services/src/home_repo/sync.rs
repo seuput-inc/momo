@@ -1,12 +1,13 @@
 //! Reconcile the previous receipt before preparing anything else. All network
 //! calls and curator work run outside the local read/save lock.
 use std::collections::BTreeSet;
+use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 
 use momo_base::relock::Relock;
 use serde_json::Value;
 
-use super::curator::{Claim, CuratorPort, Election, Phase, Submission};
+use super::curator::{Claim, CuratorPort, DocumentEdit, Election, Engine, Phase, Submission};
 use super::git::Prepared;
 use super::inbox::{Edit, Publication};
 use super::repository::{Binding, SyncState};
@@ -29,7 +30,66 @@ enum Task<'a> {
     Curator {
         claim: &'a Claim<'a>,
         edits: Vec<Edit>,
+        engine: Engine,
     },
+}
+
+/// Serialize Git operations, but let an owner sync or revert during inference.
+/// The journal's leader and the quorum still fence the outstanding batch.
+struct Flight<'a> {
+    binding: &'a Binding,
+    held: Option<MutexGuard<'a, ()>>,
+    asked: bool,
+}
+
+impl<'a> Flight<'a> {
+    fn start(binding: &'a Binding) -> Result<Self> {
+        Ok(Self {
+            binding,
+            held: Some(binding.flight.try_lock().map_err(|_| Error::CuratorBusy)?),
+            asked: false,
+        })
+    }
+
+    fn assist(&mut self, job: &Sync<'_>, claim: &Claim<'_>) -> Result<Option<(Engine, Vec<Edit>)>> {
+        if self.asked || Engine::selected(job.port.model()) == Engine::Rules {
+            return Ok(None);
+        }
+        self.asked = true;
+        let binding = self.binding;
+        let epoch = binding.epoch.load(Ordering::SeqCst);
+        drop(self.held.take());
+        let advice = job.port.assist(&claim.lease, &claim.proposals);
+        self.held = Some(binding.flight.try_lock().map_err(|_| Error::CuratorBusy)?);
+
+        binding.live(job.access)?;
+        {
+            let local = binding.local.relock();
+            if binding.epoch.load(Ordering::SeqCst) != epoch
+                || !binding.verified.load(Ordering::Acquire)
+                || local.sync != SyncState::Clean
+                || local.inbox.dirty()?
+                || local.inbox.get::<String>("head")?.as_ref() != Some(&claim.election.head)
+            {
+                return Err(Error::CuratorBusy);
+            }
+        }
+        claim.check(Phase::Claim)?;
+        binding.live(job.access)?;
+        // A bad model result never enters the deterministic refusal path.
+        // Replan the original submissions, including all their evidence.
+        let Some(advice) = advice else {
+            return Ok(None);
+        };
+        let engine = Engine::selected(Some(advice.model));
+        if engine == Engine::Rules {
+            return Ok(None);
+        }
+        Ok(binding
+            .validate_edits(advice.edits)
+            .ok()
+            .map(|edits| (engine, edits)))
+    }
 }
 
 impl Binding {
@@ -222,6 +282,7 @@ impl Binding {
         let mut revert = None;
         let mut lease = None;
         let mut keys = Vec::new();
+        let mut curator = None;
         let (edits, subject) = match task {
             Task::Owner if saved.is_empty() && target.is_none() => {
                 (templates::seed(), "Initialize knowledge repository")
@@ -234,12 +295,17 @@ impl Binding {
                 revert = Some(*oid);
                 (Vec::new(), "Revert knowledge change")
             }
-            Task::Curator { claim, edits } => {
+            Task::Curator {
+                claim,
+                edits,
+                engine,
+            } => {
                 if !saved.is_empty() || head != target || target != Some(&claim.election.head) {
                     return Err(Error::RevisionConflict);
                 }
                 claim.check(Phase::Commit)?;
                 keys = claim.election.keys.clone();
+                curator = Some(engine.clone());
                 lease = Some(*claim);
                 self.local
                     .relock()
@@ -276,6 +342,7 @@ impl Binding {
                     parent: base,
                     confirmed: true,
                     keys,
+                    curator,
                     edits: saved,
                 };
                 local.inbox.record(&plan)?;
@@ -288,6 +355,7 @@ impl Binding {
                     parent: latest,
                     confirmed: false,
                     keys,
+                    curator,
                     edits: saved,
                 };
                 local.inbox.record(&plan)?;
@@ -302,7 +370,10 @@ impl Binding {
     }
 
     fn prepare_edits(&self, claim: &Claim<'_>, proposals: &[Submission]) -> Result<Vec<Edit>> {
-        let proposals = claim.port.prepare(&claim.lease, proposals)?;
+        self.validate_edits(claim.port.prepare(&claim.lease, proposals)?)
+    }
+
+    fn validate_edits(&self, proposals: Vec<DocumentEdit>) -> Result<Vec<Edit>> {
         let mut paths = BTreeSet::new();
         let mut edits = Vec::new();
         for edit in proposals {
@@ -346,7 +417,7 @@ impl Binding {
 
     /// Ok(Some(error)) reports a terminal proposal refusal to the caller
     /// without putting a healthy repository into the blocked state.
-    fn curate(&self, job: &Sync<'_>) -> Result<Option<Error>> {
+    fn curate(&self, job: &Sync<'_>, flight: &mut Flight<'_>) -> Result<Option<Error>> {
         let (head, proposals) = {
             let local = self.local.relock();
             if local.inbox.dirty()? || local.sync != SyncState::Clean {
@@ -420,7 +491,13 @@ impl Binding {
                 .inbox
                 .transition(&claim, "claimed", "validated")?;
             self.live(job.access)?;
-            let edits = match self.prepare_edits(&claim, &claim.proposals) {
+            let prepared = match flight.assist(job, &claim)? {
+                Some(assisted) => Ok(assisted),
+                None => self
+                    .prepare_edits(&claim, &claim.proposals)
+                    .map(|edits| (Engine::Rules, edits)),
+            };
+            let (engine, edits) = match prepared {
                 Err(mut refusal) if rejected(refusal) => {
                     // A refusal belongs to a proposal, not to the binding. Replay
                     // prefixes only on failure to find the first addition that
@@ -455,6 +532,7 @@ impl Binding {
                 &Task::Curator {
                     claim: &claim,
                     edits,
+                    engine,
                 },
             )?;
             Ok(None)
@@ -478,10 +556,10 @@ impl Binding {
         Ok(None)
     }
 
-    fn sync_curator(&self, job: &Sync<'_>) -> Result<Option<Error>> {
+    fn sync_curator(&self, job: &Sync<'_>, flight: &mut Flight<'_>) -> Result<Option<Error>> {
         for attempt in 0..3 {
             let head = self.local.relock().inbox.get::<String>("head")?;
-            match self.curate(job) {
+            match self.curate(job, flight) {
                 Err(Error::RevisionConflict) if attempt < 2 => {
                     if self.local.relock().inbox.dirty()? {
                         return Err(Error::RevisionConflict);
@@ -500,7 +578,7 @@ impl Binding {
     }
 
     pub fn sync(&self, job: &Sync<'_>, request: &Value) -> Result<()> {
-        let _flight = self.flight.try_lock().map_err(|_| Error::CuratorBusy)?;
+        let mut flight = Flight::start(self)?;
         let mut rejection = None;
         let outcome = (|| {
             if request["op"] == "revert" {
@@ -527,7 +605,7 @@ impl Binding {
             if request["op"] == "runCurator"
                 || (job.background && self.local.relock().inbox.due()?)
             {
-                rejection = self.sync_curator(job)?;
+                rejection = self.sync_curator(job, &mut flight)?;
                 self.acknowledge(job)?;
             }
             Ok(())

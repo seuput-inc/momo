@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
-use super::curator::{CuratorPort, Submission, Unregistered};
+use super::curator::{CuratorPort, Engine, Submission, Unregistered};
 use super::repository::{Binding, SyncState};
 use super::sync::Sync as SyncJob;
 use super::{Error, Result, storage};
@@ -435,7 +435,13 @@ impl HomeRepo {
         }
         binding.live(access)?;
         let result = match channel {
-            Channel::Read => return binding.read(&request),
+            Channel::Read => {
+                let mut result = binding.read(&request)?;
+                if op == "status" {
+                    result["snapshot"]["curator"] = json!(Engine::selected(self.port().model()));
+                }
+                return Ok(result);
+            }
             Channel::Save => {
                 let result = binding.save(&request, access);
                 if result.is_ok() {

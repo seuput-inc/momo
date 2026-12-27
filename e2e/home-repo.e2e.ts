@@ -1,7 +1,8 @@
 /**
  * The home repo page (home-repo.md) on the dev harness with synthetic documents (`fixture-home-repo.ts`): connecting,
  * the three panes, wiki links and their suggestions under a Hangul input method, the graph, the inbox, conflicts, ⌘K
- * and the phone's one area. `MOMO_HOME_REPO_SHOTS=<dir>` writes the captures there.
+ * and the phone's one area. `MOMO_HOME_REPO_SHOTS=<dir>` writes the captures there. Add `MOMO_VARIANTS=1` for the
+ * curator's desktop and phone views in both themes. home-page.test.tsx covers the individual controls.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -10,6 +11,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { POST_COMPOSITION_MS } from "../src/renderer/lib/ime";
 import { freePort } from "./fixture/test-ports";
 import { reassertTouch } from "./fixture/touch-emulation";
+import { variants } from "./harness";
 
 const SHOTS = process.env.MOMO_HOME_REPO_SHOTS;
 
@@ -50,12 +52,19 @@ const asked = (page: Page, part: string) => (requests.get(page) ?? []).filter(ur
 
 interface Opening {
 	theme?: "dark" | "light";
+	lang?: "en" | "ko";
 	home?: string;
 	phone?: boolean;
 	options?: BrowserContextOptions;
 }
 
-async function openHome({ theme = "dark", home = "connected", phone, options }: Opening = {}): Promise<Page> {
+async function openHome({
+	theme = "dark",
+	lang = "ko",
+	home = "connected",
+	phone,
+	options,
+}: Opening = {}): Promise<Page> {
 	if (!browser) throw new Error("no browser");
 	const context = await browser.newContext({
 		...(phone
@@ -70,10 +79,10 @@ async function openHome({ theme = "dark", home = "connected", phone, options }: 
 	requests.set(page, loaded);
 	page.on("pageerror", error => faults.push(error.message));
 	const view = phone ? "host=1&quiet=bot" : "platform=darwin";
-	await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko&nav=all&home=${home}&${view}`);
+	await page.goto(`${origin}/harness.html?theme=${theme}&lang=${lang}&nav=all&home=${home}&${view}`);
 	if (phone) {
 		await reassertTouch(page);
-		await page.getByRole("button", { name: "메뉴 열기" }).click();
+		await page.getByRole("button", { name: lang === "ko" ? "메뉴 열기" : "Open menu" }).click();
 	}
 	// The first screen asks for nothing of the page but its palette hook, and least of all the graph or an editor.
 	for (const part of [
@@ -376,6 +385,7 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	const commits = page.locator("[data-home-commits] button");
 	const before = await commits.count();
 	await expect(page.locator("[data-home-commit]")).toContainText("+");
+	await expect(page.locator("[data-home-commit-curator]")).toHaveText("규칙 기반");
 	await shoot(page, "history-dark");
 	await page.locator("[data-home-revert]").click();
 	await expect(commits).toHaveCount(before + 1);
@@ -386,6 +396,88 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await page.locator('[data-home-gap="orphans"]').getByRole("button", { name: "용어집" }).click();
 	await showsDocument(page, "references/glossary.md");
 });
+
+for (const look of variants([
+	{ lang: "en", theme: "light", phone: false },
+	{ lang: "ko", theme: "light", phone: false },
+	{ lang: "ko", theme: "dark", phone: false },
+	{ lang: "ko", theme: "light", phone: true },
+	{ lang: "ko", theme: "dark", phone: true },
+] as const)) {
+	const { lang, theme, phone } = look;
+	const name = `${phone ? "mobile" : "desktop"}-${theme}`;
+	test(`the curator badge opens its role, follows a model change and keeps the commit's model · ${name} ${lang}`, async () => {
+		const page = await openHome({ ...look, options: { reducedMotion: "reduce" } });
+		const capture = async (view: string) => {
+			if (!SHOTS || lang !== "ko") return;
+			await page.mouse.move(0, 0);
+			await shoot(page, `${name}-${view}`);
+		};
+		const returnHome = async () => {
+			if (phone)
+				await page.getByRole("button", { name: lang === "ko" ? "사이드바 전환" : "Toggle sidebar" }).click();
+			await page.locator('[data-sidebar-nav-row="home"]:visible').click();
+			await expect(page.locator("[data-home-inbox]")).toBeVisible();
+		};
+		const rules = lang === "ko" ? "규칙 기반" : "Rule-based";
+		const badge = page.locator("[data-home-curator]");
+		const role = page.locator("#settings-orchestration-curator");
+		const model = role.locator('[data-role-cell="model"] button');
+		await inboxTab(page, "proposals");
+		await expect(badge).toHaveText(rules);
+		await expect(badge).toHaveAccessibleName(
+			lang === "ko" ? "사서 설정 · 규칙 기반" : "Curator settings · Rule-based",
+		);
+		await capture("inbox-rules");
+
+		await badge.click();
+		await expect(model).toHaveText(rules);
+		await expect(model).toBeInViewport({ ratio: 1 });
+		// Show the whole pool list together in captures, after verifying the shortcut reached its own row.
+		if (SHOTS)
+			await page.locator(".settings-content").evaluate(content => {
+				content.scrollTop = 0;
+			});
+		await capture("settings-rules");
+		await model.click();
+		const picker = page.locator("[data-provider-model-picker]");
+		await expect(picker.locator("[data-model-provider-tab]")).toHaveText(["Anthropic", "Google", "OpenAI"]);
+		// The two Claude accounts offer this model. The picker gives it one row.
+		await expect(picker.locator('[data-model-id="claude-opus-4-6"]')).toHaveCount(1);
+		await picker.locator("input").fill("gpt-5.4-mini");
+		await picker.locator('[data-model-id="gpt-5.4-mini"]').click();
+		await expect(model).toHaveText("GPT-5.4 Mini");
+		await expect(model).toBeEnabled();
+		await capture("settings-ai");
+
+		await returnHome();
+		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await expect(badge).toBeInViewport({ ratio: 1 });
+		await capture("inbox-ai");
+		// Only status includes the engine. A sync reply and its change event must keep the last selection.
+		await page.locator("[data-home-sync]").click();
+		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await page.locator("[data-home-curate]").click();
+		await expect(page.locator('[data-tab-id="proposals"]')).toHaveText(lang === "ko" ? "제안" : "Proposals");
+		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+
+		await badge.click();
+		await role.locator("[data-role-model-remove]").click();
+		await expect(model).toHaveText(rules);
+		await returnHome();
+		await expect(badge).toHaveText(rules);
+		// Another window changes the role while the inbox is open. The head and generation are unchanged.
+		await page.evaluate(async () => {
+			const { config } = await window.omp.orchestration.get();
+			await window.omp.orchestration.update({ config: { ...config, curator: config.worker } });
+		});
+		await expect(badge).toHaveText("AI · GPT-5.4");
+		await page.locator('[data-tab-id="history"]').click();
+		if (phone) await page.locator("[data-home-commits] button").first().click();
+		await expect(page.locator("[data-home-commit-curator]")).toHaveText("AI · GPT-5.4 Mini");
+		await capture("history-ai");
+	});
+}
 
 test("a conflict with GitHub is settled part by part", async () => {
 	const page = await openHome({ home: "connected&homeConflict=1" });

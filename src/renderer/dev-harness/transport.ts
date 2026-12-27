@@ -27,6 +27,7 @@ import {
 	ACCOUNTS_UPDATE,
 	ACCOUNTS_VERIFY,
 	ipcBackendDisplayName,
+	ORCHESTRATION_CHANGED,
 	ORCHESTRATION_GET,
 	ORCHESTRATION_UPDATE,
 	TABS_SET_SELECTION,
@@ -41,6 +42,7 @@ import type {
 	AccountsVerifyRequest,
 	RegisteredAccount,
 } from "../../shared/accounts";
+import { enabledAccounts, roleModelEffort } from "../../shared/accounts";
 import {
 	BOTS_COMMAND,
 	type BotsRequest,
@@ -85,6 +87,7 @@ import {
 	type OrchestrationConfig,
 	type OrchestrationUpdateRequest,
 	pruneAccountFromOrchestration,
+	roleModels,
 } from "../../shared/orchestration";
 import {
 	EMPTY_PREVIEW,
@@ -650,7 +653,6 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		for (const listener of listeners.get(channel) ?? []) listener(data);
 	};
 	const cliTools = createCliToolsFixture(emit);
-	const homeRepo = createHomeRepoFixture(emit);
 	const summaries = createHarnessSummaries({
 		subagentsOf: tabId => (tabId === "tab-1" ? openSessionSubagents() : []),
 		onChange: change => emit(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, change),
@@ -1246,6 +1248,15 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 						roleChains: {},
 					},
 				};
+	const homeRepo = createHomeRepoFixture(emit, () => {
+		// This fixture has no usage limits. Pick the first available model in the curator's own pool.
+		const accounts = enabledAccounts(fixtureAccounts);
+		for (const ref of roleModels(fixtureOrchestration, "curator")) {
+			const { model } = roleModelEffort(accounts, ref);
+			if (model) return { mode: "ai", model: model.name || model.id };
+		}
+		return { mode: "rules" };
+	});
 	const invoke = async (channel: string, ...args: unknown[]): Promise<unknown> => {
 		calls.push({ channel, args: channel === IPC_COMMANDS.MODELS_PROVIDER_UPSERT ? [] : args });
 		// Each case reads the one payload shape its channel carries.
@@ -1452,12 +1463,9 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				const req = payload as OrchestrationUpdateRequest;
 				fixtureOrchestration = structuredClone(req.config);
 				orchestrationRevision += 1;
-				return {
-					ok: true,
-					config: structuredClone(fixtureOrchestration),
-					revision: orchestrationRevision,
-					error: null,
-				};
+				const current = { config: structuredClone(fixtureOrchestration), revision: orchestrationRevision };
+				emit(ORCHESTRATION_CHANGED, current);
+				return { ...current, ok: true, error: null };
 			}
 			case IPC_COMMANDS.SET_TAB_VIEW:
 				activeTabId = (payload as ViewPayload).focusedTabId;

@@ -1,7 +1,7 @@
 /** The right pane: the open document's headings, what links to it, what is near it, and the commits that changed it. */
 import { Sparkles } from "lucide-react";
 import { useMemo } from "react";
-import type { HomeCommit, HomeEdge } from "../../../shared/home-repo";
+import type { HomeCommit, HomeCurator, HomeEdge } from "../../../shared/home-repo";
 import { useHomeWords } from "../../locales/home-repo";
 import { useHomeRepoStore } from "../../stores/home-repo";
 import { InlineNotice, ListRow, PanelSection, TimeAgo } from "../common";
@@ -123,15 +123,15 @@ export function DocumentAside({
 	);
 }
 
-/** The commits the curator made, by what was proposed for them. */
-export function useLearnedCommits(): ReadonlyMap<string, string> {
+/** A receipt without engine metadata still identifies a commit the curator made. */
+export function useLearnedCommits(): ReadonlyMap<string, HomeCurator | undefined> {
 	const revision = useHomeRevision();
 	const learning = useHomeRead({ op: "learning" as const, limit: 200 }, revision);
 	return useMemo(
 		() =>
 			new Map(
-				(learning.data?.receipts ?? []).flatMap(({ commit, proposal }) =>
-					commit ? [[commit, proposal.title] as const] : [],
+				(learning.data?.receipts ?? []).flatMap(({ commit, curator }) =>
+					commit ? [[commit, curator] as const] : [],
 				),
 			),
 		[learning.data],

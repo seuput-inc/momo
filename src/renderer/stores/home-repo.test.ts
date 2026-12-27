@@ -356,6 +356,56 @@ it("settles a conflict with GitHub and leaves no older draft, clash or failure b
 });
 
 describe("changes from elsewhere", () => {
+	it("keeps the host-selected curator across saves and pushes for this binding only", async () => {
+		const curator = { mode: "ai", model: "Chosen" } as const;
+		snapshot = { ...bump(), curator };
+		await store().refresh();
+		snapshot = { ...snapshot, curator: undefined };
+		store().edit("index.md", "changed");
+		await store().save("index.md");
+		expect(store().snapshot?.curator).toEqual(curator);
+		emit(bump());
+		expect(store().snapshot?.curator).toEqual(curator);
+		snapshot = { ...snapshot, binding: "other" };
+		await store().refresh();
+		expect(store().snapshot?.curator).toBeUndefined();
+	});
+
+	it("takes the newest role reading even when the repository changes during it", async () => {
+		const older = Promise.withResolvers<void>();
+		const latest = Promise.withResolvers<void>();
+		const read = api.read;
+		const hold = (gate: Promise<void>) => async (request: HomeRead) => {
+			const answer = await read(request);
+			await gate;
+			return answer;
+		};
+		vi.spyOn(api, "read").mockImplementationOnce(hold(older.promise)).mockImplementationOnce(hold(latest.promise));
+		if (!snapshot) throw new Error("no snapshot");
+		snapshot = { ...snapshot, curator: { mode: "ai", model: "Old" } };
+		const stale = store().refresh();
+		snapshot = { ...snapshot, curator: { mode: "rules" } };
+		const current = store().refresh();
+		snapshot = { ...snapshot, curator: undefined };
+		const pushed = bump();
+		emit(pushed);
+		latest.resolve();
+		await current;
+		older.resolve();
+		await stale;
+		expect(store().snapshot).toMatchObject({ generation: pushed.generation, curator: { mode: "rules" } });
+	});
+
+	it("reads the next model after an automatic run rotates the curator pool", async () => {
+		snapshot = { ...bump(), pendingProposals: 1, curator: { mode: "ai", model: "First" } };
+		await store().refresh();
+		const finished = { ...bump(), pendingProposals: 0, curator: undefined };
+		snapshot = { ...finished, curator: { mode: "ai", model: "Next" } };
+		emit(finished);
+		await settled();
+		expect(store().snapshot).toEqual(snapshot);
+	});
+
 	it("reads the list and the open document again when only the generation moved", async () => {
 		const head = store().snapshot?.head;
 		await store().create("made offline.md", "x\n");

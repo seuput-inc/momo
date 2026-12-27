@@ -1,5 +1,5 @@
 //! `orchestration.get` and `orchestration.set`: Settings › Orchestration for an agent. Each role's model pool (the
-//! coordinator, Worker, Review, Fast helper, Design and Image generation) with every model's reasoning effort (`auto` included), the
+//! coordinator, Worker, Review, Fast helper, Design, Image generation and Home repo curator) with every model's reasoning effort (`auto` included), the
 //! automatic fallback, and the switch to another account on a usage limit; on this computer or on a paired one. Both
 //! go through the core's own `accounts:list`, `orchestration:get` and `orchestration:update` (`AppPorts.accounts`),
 //! so the core validates and clamps what is written exactly as it does for the Settings page.
@@ -17,7 +17,7 @@ const ACCOUNTS_LIST: &str = "accounts:list";
 const ORCHESTRATION_GET: &str = "orchestration:get";
 const ORCHESTRATION_UPDATE: &str = "orchestration:update";
 
-/// The roles in the order Settings › Orchestration shows them: wire key, then name.
+/// Only these roles can be restored on a tab. Settings also lists the home repo curator.
 pub const ROLES: [(&str, &str); 6] = crate::accounts::OrchestrationConfig::ROLES;
 
 /// How many models of one account `orchestration.get` lists unless `account` names it.
@@ -210,12 +210,12 @@ fn describe(
         .and_then(Value::as_object)
         .unwrap_or(&empty);
     let mut lines = vec![format!(
-        "Orchestration{} (revision {}). Role pools rotate by usage. An empty image pool uses ChatGPT or Antigravity subscriptions. Other empty roles follow the calling session.",
+        "Orchestration{} (revision {}). Role pools rotate by usage. An empty image pool uses ChatGPT or Antigravity subscriptions. The curator uses local rules when empty or unavailable. Other empty roles follow the calling session.",
         on_text(device),
         answer.get("revision").and_then(Value::as_u64).unwrap_or(0)
     )];
     lines.push("Roles:".into());
-    for (role, name) in ROLES {
+    for (role, name) in crate::accounts::OrchestrationConfig::settings_roles() {
         let pool = role_models(config, role);
         let shown = if pool.is_empty() {
             "(empty)".to_owned()
@@ -528,6 +528,11 @@ pub async fn h_orchestration_set<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     let models = args.get("models").and_then(Value::as_array);
     let effort = str_arg(&args, "effort").map(str::trim);
     let chain = args.get("fallbackChain").and_then(Value::as_array);
+    if role == Some("curator") && chain.is_some() {
+        return Err(refusal(
+            "The curator falls back to local rules and has no fallback chain.",
+        ));
+    }
     let changes_role = models.is_some() || effort.is_some();
     if role.is_none() && changes_role {
         return Err(refusal(

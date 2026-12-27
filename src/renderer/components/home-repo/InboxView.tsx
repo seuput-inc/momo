@@ -3,17 +3,19 @@
  * commit with its changes and an undo, conflicts to settle, and the gaps in what is written. Nothing here asks for an
  * approval: a proposal is applied by the curator, and a commit is undone by a commit that reverses it.
  */
-import { GitCommitHorizontal, Sparkles, Undo2 } from "lucide-react";
+import { GitCommitHorizontal, Settings2, Sparkles, Undo2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { HomeConflict, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
+import type { HomeConflict, HomeCurator, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
 import { useShellMode } from "../../hooks/use-shell-mode";
-import { fill, useHomeWords } from "../../locales/home-repo";
+import { openSettingsOf } from "../../lib/settings-device";
+import { fill, type HomeWords, useHomeWords } from "../../locales/home-repo";
 import { type HomeInboxTab, useHomeRepoStore } from "../../stores/home-repo";
 import { toast } from "../../stores/toast";
 import {
 	Badge,
 	type BadgeVariant,
 	Button,
+	Chip,
 	EmptyState,
 	InlineNotice,
 	LinkButton,
@@ -21,6 +23,7 @@ import {
 	MasterDetail,
 	SectionLabel,
 	Tabs,
+	Tooltip,
 } from "../common";
 import { DiffLines, parseRepositoryDiff } from "../panels/scm/DiffLines";
 import { CommitRow, useLearnedCommits } from "./DocumentAside";
@@ -124,9 +127,16 @@ function ProposalRow({ receipt }: { receipt: HomeReceipt }) {
 	);
 }
 
+function curatorLabel(words: HomeWords, curator?: HomeCurator) {
+	return curator?.mode === "ai" ? fill(words.curatorAi, { model: curator.model }) : words.curatorRules;
+}
+
 function Proposals() {
 	const words = useHomeWords();
 	const revision = useHomeRevision();
+	const curator = useHomeRepoStore(state => state.snapshot?.curator);
+	const label = curatorLabel(words, curator);
+	const settings = `${words.curatorSettings} · ${label}`;
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
 	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}`);
 	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
@@ -135,8 +145,8 @@ function Proposals() {
 	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
 	return (
 		<div className="min-h-0 flex-1 overflow-y-auto p-2">
-			{mayManage() && (
-				<div className="mb-1 flex px-1">
+			<div className="mb-1 flex min-h-9 items-center gap-3 px-1 [--hit-gap-x:12px] [--hit-gap-y:12px]">
+				{mayManage() && (
 					<Button
 						data-home-curate
 						disabled={receipts.length === 0}
@@ -148,8 +158,22 @@ function Proposals() {
 					>
 						{busy === "runCurator" ? words.curating : words.curate}
 					</Button>
-				</div>
-			)}
+				)}
+				<Chip
+					actionLabel={settings}
+					className="shrink!"
+					data-home-curator={curator?.mode ?? "rules"}
+					icon={<Settings2 aria-hidden />}
+					onClick={() =>
+						void openSettingsOf(undefined, "orchestration:curator").catch(error =>
+							reportFailure(words, words.failed, error),
+						)
+					}
+					tooltip={settings}
+				>
+					{label}
+				</Chip>
+			</div>
 			<Waiting empty={receipts.length === 0 && refused.length === 0 ? words.noProposals : null} reading={inbox} />
 			{receipts.map((receipt, at) => (
 				<ProposalRow key={`${receipt.created}:${at}`} receipt={receipt} />
@@ -183,7 +207,13 @@ function History() {
 	return (
 		<MasterDetail
 			className="min-h-0 flex-1"
-			detail={oid ? <CommitChanges key={oid} oid={oid} /> : <EmptyState size="sm" title={words.pickCommit} />}
+			detail={
+				oid ? (
+					<CommitChanges curator={learned.get(oid)} key={oid} oid={oid} />
+				) : (
+					<EmptyState size="sm" title={words.pickCommit} />
+				)
+			}
 			label={words.learning}
 			list={
 				<div className="min-h-0 flex-1 overflow-y-auto p-1.5" data-home-commits>
@@ -229,8 +259,9 @@ export function filesOf(diff: string): FileChange[] {
 		});
 }
 
-function CommitChanges({ oid }: { oid: string }) {
+function CommitChanges({ oid, curator }: { oid: string; curator?: HomeCurator }) {
 	const words = useHomeWords();
+	const engine = curator && curatorLabel(words, curator);
 	const revision = useHomeRevision();
 	const diff = useHomeRead({ op: "diff" as const, oid }, "");
 	const history = useHomeRead({ op: "history" as const, limit: PAGE }, revision);
@@ -250,6 +281,13 @@ function CommitChanges({ oid }: { oid: string }) {
 				<span className="min-w-0 flex-1 truncate text-sc-sm font-medium">
 					{commit?.subject ?? oid.slice(0, 10)}
 				</span>
+				{engine && (
+					<Tooltip content={engine}>
+						<Badge className="max-w-[40%]!" data-home-commit-curator={curator.mode} truncate>
+							{engine}
+						</Badge>
+					</Tooltip>
+				)}
 				{mayManage() && head && (
 					<Button
 						data-home-revert

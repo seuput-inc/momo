@@ -73,7 +73,23 @@ fn core(p: &Proposal) -> String {
     }
 }
 
-pub(super) fn new_document(path: &str, p: &Proposal, replaces: Option<&str>) -> Result<String> {
+pub(super) fn overview(summary: &str, points: &[String]) -> String {
+    let mut body = format!("{}\n\n", literal(summary));
+    if !points.is_empty() {
+        for point in points {
+            body.push_str(&format!("- {}\n", literal(point)));
+        }
+        body.push('\n');
+    }
+    body
+}
+
+pub(super) fn new_document(
+    path: &str,
+    p: &Proposal,
+    replaces: Option<&str>,
+    overview: &str,
+) -> Result<String> {
     let date = clock::iso(clock::wall_ms());
     let mut metadata = json!({
         "title":p.title, "status":"active", "confidence":"high",
@@ -84,7 +100,7 @@ pub(super) fn new_document(path: &str, p: &Proposal, replaces: Option<&str>) -> 
     }
     let header = yaml::edit("", &Value::Null, &metadata).map_err(|_| Error::Forbidden)?;
     Ok(format!(
-        "---\n{header}---\n# {}\n\n{}\n",
+        "---\n{header}---\n# {}\n\n{overview}{}\n",
         literal(&p.title),
         core(p)
     ))
@@ -133,6 +149,16 @@ pub(super) fn same_solution(doc: &DocumentEdit, p: &Proposal) -> bool {
         .contains(&format!("\n{}\n", core(p)))
 }
 
+/// Keep each distinct verified case intact even if a semantic match was
+/// imperfect. Only the native planner supplies headings and link syntax.
+pub(super) fn append_case(doc: &mut DocumentEdit, p: &Proposal, overview: &str) {
+    if !same_solution(doc, p) {
+        let lf = newline(&doc.markdown);
+        let section = format!("\n## {}\n\n{overview}{}\n", literal(&p.title), core(p));
+        doc.markdown.push_str(&section.replace('\n', lf));
+    }
+}
+
 pub(super) fn enrich(doc: &mut DocumentEdit, p: &Proposal) -> Result<()> {
     if doc.expected_blob.is_some() && !same_solution(doc, p) {
         // A prior solution edited by the owner is no longer verified by the
@@ -158,9 +184,7 @@ pub(super) fn enrich(doc: &mut DocumentEdit, p: &Proposal) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn supersede(old: &mut DocumentEdit, successor: &str) -> Result<()> {
-    let text = &old.markdown;
-    let lf = newline(text);
+fn frontmatter(text: &str) -> Result<(usize, usize, usize)> {
     let start = text.find('\n').ok_or(Error::Forbidden)? + 1;
     if text[..start].trim_start_matches('\u{feff}').trim_end() != "---" {
         return Err(Error::Forbidden);
@@ -168,13 +192,32 @@ pub(super) fn supersede(old: &mut DocumentEdit, successor: &str) -> Result<()> {
     let mut end = start;
     for line in text[start..].split_inclusive('\n') {
         if matches!(line.trim_end(), "---" | "...") {
-            break;
+            return Ok((start, end, end + line.len()));
         }
         end += line.len();
     }
-    if end == text.len() {
-        return Err(Error::Forbidden);
-    }
+    Err(Error::Forbidden)
+}
+
+/// Give the adviser a short passage, not foreign YAML or a list of proof
+/// references. There is no need to send the whole document to the model.
+pub(super) fn excerpt(text: &str) -> String {
+    let body = match frontmatter(text) {
+        Ok((_, _, after)) => &text[after..],
+        Err(_) => text,
+    };
+    let passage = body[..body.floor_char_boundary(640)]
+        .lines()
+        .take_while(|line| !matches!(line.trim(), "## Evidence" | "## Related"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    one_line(&passage)
+}
+
+pub(super) fn supersede(old: &mut DocumentEdit, successor: &str) -> Result<()> {
+    let text = &old.markdown;
+    let lf = newline(text);
+    let (start, end, _) = frontmatter(text)?;
     let changed = yaml::edit(
         &text[start..end],
         &json!({"status":"active"}),

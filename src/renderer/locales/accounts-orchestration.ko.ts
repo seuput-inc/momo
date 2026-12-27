@@ -74,6 +74,8 @@ export const accountsOrchestrationKo: Record<keyof typeof accountsOrchestrationE
 	"orchestration.role.fastHelper.title": "빠른 보조",
 	"orchestration.role.image.title": "이미지 생성",
 	"orchestration.role.image.auto": "자동",
+	"orchestration.role.curator.title": "홈 레포 사서",
+	"orchestration.role.curator.rules": "규칙 기반",
 	"orchestration.role.optionalToggle": "선택 역할",
 	"orchestration.role.inheritCoordinator": "현재 채팅 모델 따라가기",
 	"orchestration.role.chooseModel": "모델 선택",

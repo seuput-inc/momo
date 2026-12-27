@@ -3,10 +3,14 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use momo_services::home_repo::curator::{Candidate, CuratorPort, Election, Lease, Phase};
+use momo_services::home_repo::curator::{
+    Assistance, Candidate, CuratorPort, Election, Lease, Phase,
+};
 
 use super::super::tests::Fixture;
 use super::*;
+
+mod hybrid;
 
 fn proposal(kind: Kind, title: &str) -> Submission {
     Submission {
@@ -146,7 +150,7 @@ fn new_evidence_does_not_expand_a_documents_scope_or_rewrite_an_owners_solution(
     let item = proposal(Kind::Lesson, "Build");
     let p = merge(std::slice::from_ref(&item)).unwrap().remove(0);
     let path = destination(&p, None).unwrap();
-    let generated = markdown::new_document(&path, &p, None).unwrap();
+    let generated = markdown::new_document(&path, &p, None, "").unwrap();
     for (scopes, text) in [
         (json!([]), generated.clone()),
         (
@@ -178,6 +182,7 @@ fn new_evidence_does_not_expand_a_documents_scope_or_rewrite_an_owners_solution(
 struct Writer {
     home: Weak<HomeRepo>,
     term: AtomicU64,
+    answer: Option<fn(Value) -> Value>,
 }
 
 impl CuratorPort for Writer {
@@ -205,6 +210,20 @@ impl CuratorPort for Writer {
     }
     fn evidence_valid(&self, submission: &Submission) -> bool {
         submission.proof == "checked"
+    }
+    fn model(&self) -> Option<String> {
+        self.answer.map(|_| "Fixture model".into())
+    }
+    fn assist(&self, _: &Lease, proposals: &[Submission]) -> Option<Assistance> {
+        let home = self.home.upgrade()?;
+        let (_, _, access) = home.agent_binding().ok()?;
+        advise(&home, access, proposals, |prompt| {
+            assert!(!prompt.contains("local-test-only"));
+            assert!(!prompt.contains("Packaging check passed"));
+            assert!(!prompt.contains("project/website"));
+            let input = serde_json::from_str(prompt.lines().last()?).unwrap();
+            Some((self.model()?, (self.answer?)(input).to_string()))
+        })
     }
     fn prepare(&self, _: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {
         let home = self.home.upgrade().ok_or(Error::CuratorBusy)?;
@@ -236,11 +255,16 @@ async fn read(f: &Fixture, path: &str) -> String {
 }
 
 async fn fixture() -> Fixture {
+    with_adviser(None).await
+}
+
+async fn with_adviser(answer: Option<fn(Value) -> Value>) -> Fixture {
     let f = Fixture::new().await;
     f.home
         .register_curator(Arc::new(Writer {
             home: Arc::downgrade(&f.home),
             term: 0.into(),
+            answer,
         }))
         .unwrap();
     f

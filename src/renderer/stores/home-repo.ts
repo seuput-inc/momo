@@ -216,6 +216,8 @@ function without<T>(record: Record<string, T>, key: string): Record<string, T> {
 let unsubscribe: (() => void) | null = null;
 /** Answers of an earlier repository, or of before a reset, are dropped. */
 let era = 0;
+/** Account and role changes can trigger overlapping status reads at one repository generation. */
+let statusRead = 0;
 let listRead: Promise<void> | null = null;
 let listAgain = false;
 /** The newest read of each document. An answer that a later read or a save has overtaken is dropped. */
@@ -310,8 +312,19 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			});
 			return;
 		}
-		if (before?.binding === snapshot.binding && snapshot.generation < before.generation) return;
-		if (before?.binding !== snapshot.binding) {
+		if (before?.binding === snapshot.binding) {
+			// Only status knows the active model. A save or a push can overtake that read.
+			if (snapshot.generation < before.generation) {
+				if (repository !== undefined && snapshot.curator)
+					set({ snapshot: { ...before, curator: snapshot.curator } });
+				return;
+			}
+			if (repository === undefined && before.curator && !snapshot.curator) {
+				snapshot = { ...snapshot, curator: before.curator };
+				// An automatic run can rotate the pool without changing any setting.
+				if (snapshot.pendingProposals < before.pendingProposals) void readStatus();
+			}
+		} else {
 			era++;
 			listRead = null;
 			set({ ...EMPTY, marks: storedMarks(snapshot.binding) });
@@ -340,11 +353,12 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 
 	const readStatus = async (): Promise<void> => {
 		const at = era;
+		const mine = ++statusRead;
 		try {
 			const { snapshot, repository } = await readHome({ op: "status" });
-			if (at === era) adopt(snapshot, repository);
+			if (at === era && mine === statusRead) adopt(snapshot, repository);
 		} catch (error) {
-			if (at !== era) return;
+			if (at !== era || mine !== statusRead) return;
 			if (homeError(error) === "not_connected") adopt(null);
 			else set(state => ({ failure: error, phase: state.phase === "unknown" ? "failed" : state.phase }));
 		}

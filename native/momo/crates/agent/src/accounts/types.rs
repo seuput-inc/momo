@@ -439,6 +439,9 @@ pub struct OrchestrationConfig {
     pub design: Option<AccountModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<AccountModelRef>,
+    /// Home repo curation is opt-in. An empty pool always runs the local rules.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curator: Option<AccountModelRef>,
     /// Further members after the existing single-model assignment, in selection order.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub role_alternates: BTreeMap<String, Vec<AccountModelRef>>,
@@ -447,7 +450,7 @@ pub struct OrchestrationConfig {
 }
 
 impl OrchestrationConfig {
-    /// Wire keys and display names, in the order used by Settings and app control.
+    /// Roles a local or paired session can request by name.
     pub const ROLES: [(&'static str, &'static str); 6] = [
         ("defaultCoordinator", "Coordinator"),
         ("worker", "Worker"),
@@ -457,6 +460,13 @@ impl OrchestrationConfig {
         ("image", "Image generation"),
     ];
 
+    /// The curator is only available to the home repo's tool-free helper.
+    pub fn settings_roles() -> impl Iterator<Item = (&'static str, &'static str)> {
+        Self::ROLES
+            .into_iter()
+            .chain([("curator", "Home repo curator")])
+    }
+
     /// The first member retains the original single-model wire format.
     pub fn role_models(&self, role: &str) -> impl Iterator<Item = &AccountModelRef> {
         let primary = match role {
@@ -465,6 +475,7 @@ impl OrchestrationConfig {
             "fastHelper" => &self.fast_helper,
             "design" => &self.design,
             "image" => &self.image,
+            "curator" => &self.curator,
             _ => &self.default_coordinator,
         };
         primary
@@ -484,6 +495,7 @@ impl Default for OrchestrationConfig {
             fast_helper: None,
             design: None,
             image: None,
+            curator: None,
             role_alternates: BTreeMap::new(),
             fallback: FallbackConfig::default(),
         }

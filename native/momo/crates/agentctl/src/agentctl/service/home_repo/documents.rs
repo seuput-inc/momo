@@ -1,10 +1,13 @@
 //! Turn verified inbox proposals into one set of optimistic Markdown edits.
 //! The service owns the files, graph preflight, journal and publication.
+mod assist;
 mod markdown;
 #[cfg(test)]
 mod tests;
 
 use std::{collections::BTreeMap, sync::Arc};
+
+pub(super) use assist::advise;
 
 use momo_base::sha256_hex;
 use momo_services::{
@@ -29,8 +32,12 @@ pub(super) fn prepare(
     access: Authority,
     proposals: &[Submission],
 ) -> Result<Vec<DocumentEdit>> {
+    plan(reader(home, access)?, proposals)
+}
+
+fn reader(home: &Arc<HomeRepo>, access: Authority) -> Result<impl Fn(Value) -> Result<Value> + '_> {
     let binding = home.active_binding().ok_or(Error::CuratorBusy)?;
-    let query = |mut request: Value| {
+    Ok(move |mut request: Value| {
         if !access() || !home.verified() {
             return Err(Error::CuratorBusy);
         }
@@ -45,8 +52,7 @@ pub(super) fn prepare(
             return Err(Error::CuratorBusy);
         }
         response
-    };
-    plan(query, proposals)
+    })
 }
 
 fn project(applies_to: &[String]) -> Result<&str> {
@@ -148,15 +154,21 @@ fn merge(submissions: &[Submission]) -> Result<Vec<Proposal>> {
                     }))
         });
         if let Some((_, other)) = duplicate {
-            other.evidence.extend(p.evidence);
-            other.suggested_links.extend(p.suggested_links);
-            sorted(&mut other.evidence);
-            sorted(&mut other.suggested_links);
+            combine_references(other, &p);
         } else {
             kept.push((index, p));
         }
     }
     Ok(kept.into_iter().map(|(_, proposal)| proposal).collect())
+}
+
+fn combine_references(other: &mut Proposal, p: &Proposal) {
+    other.evidence.extend(p.evidence.iter().cloned());
+    other
+        .suggested_links
+        .extend(p.suggested_links.iter().cloned());
+    sorted(&mut other.evidence);
+    sorted(&mut other.suggested_links);
 }
 
 /// No model-provided file name. The suffix keeps two projects, solutions
@@ -190,6 +202,16 @@ struct Page {
     title: String,
     scopes: Vec<String>,
     doc: DocumentEdit,
+}
+
+/// The planner owns destinations, revisions and every frontmatter field.
+/// A refinement can group verified cases, never replace their original text.
+struct Draft {
+    proposal: Proposal,
+    previous: Option<Page>,
+    extend: Option<Page>,
+    overview: String,
+    variants: Vec<Proposal>,
 }
 
 impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
@@ -236,7 +258,7 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
         })
     }
 
-    fn target(&self, p: &Proposal, replaces: Option<&str>) -> Result<Page> {
+    fn target(&self, p: &Proposal, replaces: Option<&str>, overview: &str) -> Result<Page> {
         let path = destination(p, replaces)?;
         if let Some(node) = self.metadata(&path)? {
             return self.page(&node, project(&p.applies_to)?);
@@ -245,7 +267,7 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
             title: p.title.clone(),
             scopes: p.applies_to.clone(),
             doc: DocumentEdit {
-                markdown: markdown::new_document(&path, p, replaces)?,
+                markdown: markdown::new_document(&path, p, replaces, overview)?,
                 path,
                 expected_blob: None,
             },
@@ -278,20 +300,43 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
             {
                 continue;
             }
-            // Global or shared decisions cannot be retired by a project.
-            let known = KnownPage {
-                path: path.clone(),
-                title: title.to_owned(),
-                pinned: node["pinned"] != false,
-                ..Default::default()
-            };
-            page_to_replace(DistillKind::Decision, Some(path), &[known]).ok_or(Error::Forbidden)?;
             if predecessor.is_some() {
                 return Err(Error::Forbidden);
             }
-            predecessor = Some(self.page(&node, project)?);
+            predecessor = Some(self.decision(&node, project)?);
         }
         Ok(predecessor)
+    }
+
+    /// Both planners use this gate. Only an active, unpinned decision in
+    /// exactly one project may acquire a successor.
+    fn decision(&self, node: &Value, scope: &str) -> Result<Page> {
+        let path = node["path"]
+            .as_str()
+            .filter(|s| s.starts_with("decisions/"))
+            .ok_or(Error::Forbidden)?;
+        let known = KnownPage {
+            path: path.to_owned(),
+            pinned: node["pinned"] != false,
+            ..Default::default()
+        };
+        page_to_replace(DistillKind::Decision, Some(path), &[known]).ok_or(Error::Forbidden)?;
+        self.page(node, scope)
+    }
+
+    fn drafts(&self, proposals: &[Submission]) -> Result<Vec<Draft>> {
+        merge(proposals)?
+            .into_iter()
+            .map(|proposal| {
+                Ok(Draft {
+                    previous: self.predecessor(&proposal, project(&proposal.applies_to)?)?,
+                    proposal,
+                    extend: None,
+                    overview: String::new(),
+                    variants: Vec::new(),
+                })
+            })
+            .collect()
     }
 }
 
@@ -300,24 +345,47 @@ fn plan(
     proposals: &[Submission],
 ) -> Result<Vec<DocumentEdit>> {
     let catalog = Catalog(query);
+    render(&catalog, catalog.drafts(proposals)?)
+}
+
+fn render(
+    catalog: &Catalog<impl Fn(Value) -> Result<Value>>,
+    drafts: Vec<Draft>,
+) -> Result<Vec<DocumentEdit>> {
     let mut edits = BTreeMap::new();
     let mut index = catalog.index()?;
-    for p in merge(proposals)? {
-        let project = project(&p.applies_to)?;
-        let mut old = catalog.predecessor(&p, project)?;
+    for Draft {
+        proposal: p,
+        previous: mut old,
+        extend,
+        overview,
+        variants,
+    } in drafts
+    {
         let Page {
             title,
             scopes,
             mut doc,
-        } = match old.take_if(|page| markdown::same_solution(&page.doc, &p)) {
-            Some(confirmed) => confirmed,
-            None => catalog.target(&p, old.as_ref().map(|page| page.doc.path.as_str()))?,
+        } = if let Some(mut page) = extend {
+            markdown::append_case(&mut page.doc, &p, &overview);
+            page
+        } else if let Some(confirmed) = old.take_if(|page| markdown::same_solution(&page.doc, &p)) {
+            confirmed
+        } else {
+            catalog.target(
+                &p,
+                old.as_ref().map(|page| page.doc.path.as_str()),
+                &overview,
+            )?
         };
         if scopes != p.applies_to {
             return Err(Error::Forbidden);
         }
         let path = doc.path.clone();
         markdown::enrich(&mut doc, &p)?;
+        for variant in variants {
+            markdown::append_case(&mut doc, &variant, "");
+        }
         if edits.insert(path.clone(), doc).is_some() {
             return Err(Error::Forbidden);
         }

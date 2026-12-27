@@ -6,12 +6,16 @@ mod tests;
 
 use super::super::Inner;
 use super::{AgentControl, HomeRepo, documents, evidence};
+use crate::sidecar::single_shot;
 use ballot::{Ballot, Members, Receipts, Reply, Request, Round, Term, digest, majority};
 use momo_base::{clock::wall_ms, relock::Relock, sha256_hex};
 use momo_remote::remote::devices::{Devices, host_call};
 use momo_services::home_repo::{
     Authority, Error, Result,
-    curator::{Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase, Record, Submission},
+    curator::{
+        Assistance, Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase, Record,
+        Submission,
+    },
 };
 use serde_json::{Value, json};
 use std::{
@@ -341,6 +345,28 @@ impl CuratorPort for Curator {
         self.control
             .upgrade()
             .is_some_and(|inner| evidence::valid(&AgentControl(inner), proposal))
+    }
+
+    fn model(&self) -> Option<String> {
+        let control = AgentControl(self.control.upgrade()?);
+        let profile = control.bots().profile()?.to_owned();
+        single_shot::curator_model(&profile)
+    }
+
+    fn assist(&self, lease: &Lease, proposals: &[Submission]) -> Option<Assistance> {
+        let (home, access) = self.binding(&lease.binding).ok()?;
+        let control = AgentControl(self.control.upgrade()?);
+        let profile = control.bots().profile()?.to_owned();
+        documents::advise(&home, access, proposals, |prompt| {
+            // Catalog reads may take time. Recheck provenance before sending
+            // any text, without keeping a service or account lock across I/O.
+            if lease.expires_at <= wall_ms()
+                || !proposals.iter().all(|p| evidence::valid(&control, p))
+            {
+                return None;
+            }
+            tokio::runtime::Handle::current().block_on(single_shot::curate(&profile, prompt))
+        })
     }
 
     fn prepare(&self, lease: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {

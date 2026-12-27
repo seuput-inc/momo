@@ -493,6 +493,14 @@ const GUI_SEARCH_ROWS: readonly GuiSearchTuple[] = [
 		"settings-orchestration-roles",
 	],
 	[
+		"curator",
+		"orchestration",
+		"orchestration.role.curator.title",
+		"home repo model rules AI 홈 레포 사서 모델 규칙 기반",
+		"curator",
+		"settings-orchestration-curator",
+	],
+	[
 		"fallback",
 		"orchestration",
 		"orchestration.fallback.title",

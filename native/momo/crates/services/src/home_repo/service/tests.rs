@@ -403,6 +403,7 @@ async fn offline_save_and_unknown_push_survive_restart_even_after_another_writer
                 parent,
                 confirmed: false,
                 keys: Vec::new(),
+                curator: None,
                 edits,
             })
             .unwrap();

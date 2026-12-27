@@ -3,7 +3,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HomeConflict, HomeRead, HomeSave, HomeSnapshot } from "../../../shared/home-repo";
+import type { HomeConflict, HomeCurator, HomeRead, HomeSave, HomeSnapshot } from "../../../shared/home-repo";
 import { flushTimeout } from "../../test-support/clock";
 import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import type { WebRuntime } from "../../web/runtime";
@@ -25,10 +25,16 @@ Object.assign(window, { setTimeout, clearTimeout, setInterval, clearInterval });
 
 const { createRoot } = await import("react-dom/client");
 const { useHomeRepoStore } = await import("../../stores/home-repo");
+const { useUiStore } = await import("../../stores/ui");
+const { useTabsStore } = await import("../../stores/tabs");
+const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
 const { setWebRuntime } = await import("../../web/runtime");
 const { useHomeRead, useHomeRevision } = await import("./use-home-read");
 const { InboxView } = await import("./InboxView");
+const { HomeRepoPage } = await import("./HomeRepoPage");
 const { HomeOnboarding } = await import("./HomeOnboarding");
+const initialUi = useUiStore.getState();
+const initialTabs = useTabsStore.getState();
 
 const FIRST: HomeSnapshot = {
 	binding: "home",
@@ -40,7 +46,14 @@ const FIRST: HomeSnapshot = {
 };
 let conflicts: HomeConflict[] = [];
 let saves: HomeSave[] = [];
+let curator: HomeCurator | undefined;
+let applied: HomeCurator | undefined;
 const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
+	if (request.op === "status") return { op: "status", snapshot: { ...FIRST, curator }, repository: null };
+	if (request.op === "inbox") return { op: "inbox", receipts: [], truncated: false };
+	if (request.op === "learning")
+		return { op: "learning", receipts: [{ commit: "1", state: "published", curator: applied }], truncated: false };
+	if (request.op === "diff") return { op: "diff", oid: request.oid, diff: "" };
 	if (request.op === "conflicts") return { op: "conflicts", conflicts };
 	if (request.op === "document")
 		return { op: "document", path: request.path, blob: "local", markdown: "a\nlocal\nc\n" };
@@ -73,6 +86,8 @@ beforeEach(() => {
 	Object.assign(window, { omp: { homeRepo: { read, save, onChanged: () => () => {} } } });
 	conflicts = [];
 	saves = [];
+	curator = undefined;
+	applied = undefined;
 	read.mockClear();
 	useHomeRepoStore.setState({ phase: "connected", snapshot: FIRST, listed: true });
 });
@@ -80,6 +95,9 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	container?.remove();
 	setWebRuntime(null as unknown as WebRuntime);
+	setFocusedSessionRuntime(null);
+	useTabsStore.setState(initialTabs);
+	useUiStore.setState(initialUi);
 	useHomeRepoStore.getState().reset();
 });
 
@@ -97,6 +115,56 @@ it("reads again when only the generation moved, and keeps an answer that says th
 	await act(() => flushTimeout());
 	expect(read).toHaveBeenCalledTimes(2);
 	expect(new Set(answers).size).toBe(1);
+});
+
+it("shows the selected model as settings change and links to this computer's curator from a paired tab", async () => {
+	const switchTab = vi.fn(async () => {});
+	const tab = { kind: "agent", cwd: "/", status: "ready", unreadDone: false } as const;
+	useTabsStore.setState({
+		activeTabId: "paired",
+		tabs: [
+			{ ...tab, id: "paired", device: "peer" },
+			{ ...tab, id: "local" },
+		],
+		switchTab,
+	});
+	setFocusedSessionRuntime("paired");
+	let changed!: () => void;
+	const off = vi.fn();
+	Object.assign(window.omp, {
+		orchestration: {
+			onChanged: (listener: () => void) => {
+				changed = listener;
+				return off;
+			},
+		},
+	});
+	useHomeRepoStore.setState({ view: "inbox" });
+	await mount(<HomeRepoPage />);
+	expect(container?.querySelector('[data-home-curator="rules"]')?.textContent).toBe("Rule-based");
+	curator = { mode: "ai", model: "Selected model" };
+	await act(async () => changed());
+	expect(container?.querySelector('[data-home-curator="ai"]')?.textContent).toBe("AI · Selected model");
+	await press("[data-home-curator]");
+	expect(switchTab).toHaveBeenCalledWith("local");
+	expect(useUiStore.getState()).toMatchObject({ destination: "settings", settingsTab: "orchestration:curator" });
+	await act(async () => root?.unmount());
+	expect(off).toHaveBeenCalledOnce();
+});
+
+it("keeps the engine that applied a commit separate from the current model, including rule fallback", async () => {
+	const snapshot: HomeSnapshot = { ...FIRST, curator: { mode: "ai", model: "Current" } };
+	useHomeRepoStore.setState({ snapshot, inboxTab: "history" });
+	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	const badge = () => container?.querySelector("[data-home-commit-curator]");
+	expect(badge()).toBeNull();
+	applied = { mode: "ai", model: "Previous" };
+	await act(async () => useHomeRepoStore.setState({ snapshot: { ...snapshot, generation: 2 } }));
+	expect(badge()?.textContent).toBe("AI · Previous");
+	applied = { mode: "rules" };
+	await act(async () => useHomeRepoStore.setState({ snapshot: { ...snapshot, generation: 3 } }));
+	expect(badge()?.textContent).toBe("Rule-based");
+	expect(container?.querySelector("[data-home-revert]")).not.toBeNull();
 });
 
 it("settles typed words the service refused together with the conflict, and drops the old draft", async () => {

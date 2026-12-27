@@ -1847,6 +1847,28 @@ fn orchestration_repairs_only_preexisting_missing_accounts_on_read_and_save() {
 }
 
 #[test]
+fn curator_is_opt_in_and_cannot_be_requested_as_a_session_role() {
+    let config: OrchestrationConfig = serde_json::from_value(json!({
+        "defaultCoordinator": {"accountId":"first", "modelId":"coordinator"},
+        "worker": {"accountId":"second", "modelId":"worker"},
+    }))
+    .unwrap();
+    assert!(config.role_models("curator").next().is_none());
+    assert!(
+        serde_json::to_value(config)
+            .unwrap()
+            .get("curator")
+            .is_none()
+    );
+    assert!(
+        !OrchestrationConfig::ROLES
+            .iter()
+            .any(|(role, _)| *role == "curator")
+    );
+    assert_eq!(OrchestrationConfig::settings_roles().count(), 7);
+}
+
+#[test]
 fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let profile = tempfile::tempdir().unwrap();
     let reg = isolated_registry(profile.path());
@@ -1913,9 +1935,11 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     let cfg = OrchestrationConfig {
         design: Some(role_chains["review"][0].clone()),
         image: Some(role_chains["review"][0].clone()),
+        curator: Some(role_chains["review"][0].clone()),
         role_alternates: BTreeMap::from([
             ("design".into(), role_chains["review"].clone()),
             ("image".into(), vec![role_chains["review"][1].clone()]),
+            ("curator".into(), vec![role_chains["review"][1].clone()]),
             ("worker".into(), vec![role_chains["review"][0].clone()]),
             ("fastHelper".into(), vec![role_chains["review"][0].clone()]),
         ]),
@@ -1976,6 +2000,19 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
         },
     };
 
+    let mut invalid = cfg.clone();
+    invalid.curator.as_mut().unwrap().account_id = "acc_nonexistent".into();
+    assert!(!reg.orchestration_update(invalid).ok);
+    let mut invalid = cfg.clone();
+    invalid
+        .fallback
+        .role_chains
+        .insert("curator".into(), cfg.fallback.default_chain.clone());
+    assert!(!reg.orchestration_update(invalid).ok);
+    assert_eq!(
+        cfg.role_models("curator").cloned().collect::<Vec<_>>(),
+        cfg.fallback.role_chains["review"]
+    );
     let updated = reg.orchestration_update(cfg.clone());
     assert!(updated.ok);
     assert_eq!(updated.revision, 1);
@@ -2004,7 +2041,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
             .cleared_roles
             .contains(&"fallback.roleChains.review".to_owned())
     );
-    for role in ["worker", "design", "fastHelper", "image"] {
+    for role in ["worker", "design", "fastHelper", "image", "curator"] {
         assert!(removed.cleared_roles.contains(&role.to_owned()));
     }
     assert!(!reg_reloaded.vault().has_secret(&a1.id));
@@ -2020,6 +2057,7 @@ fn orchestration_crud_validates_accounts_and_remove_clears_dangling_refs() {
     assert!(post.config.review.is_none());
     assert_eq!(post.config.design.as_ref().unwrap().account_id, a2.id);
     assert_eq!(post.config.image.as_ref().unwrap().account_id, a2.id);
+    assert_eq!(post.config.curator.as_ref().unwrap().account_id, a2.id);
     assert!(post.config.role_alternates.is_empty());
     assert_eq!(post.config.worker.as_ref().unwrap().account_id, a2.id);
     assert_eq!(post.config.fallback.default_chain.len(), 1);

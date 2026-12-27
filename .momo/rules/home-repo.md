@@ -18,6 +18,14 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 - **Unconnected, the page is two buttons**: connect an existing private GitHub repo, create a private one. A missing GitHub sign-in shows the app's own sign-in (`GithubSignIn`) in place, and the chosen way goes on after it. A public repo is refused where it was named. A paired page cannot connect, create or disconnect (`mayConnect`): the service takes those from the computer alone.
 - **Nothing waits for approval.** The curator applies proposals by itself. The inbox shows what waits, **Curate now**, every commit with its changes and an **Undo** that makes a reversing commit, conflicts, and gaps (missing pages, unlinked documents, unreadable YAML). Never add an approve step.
 
+## Curator
+
+- Settings › Orchestration owns the `curator` pool. An empty pool uses local rules and spends no tokens. It never inherits a chat, worker, coordinator or failure chain. A configured pool uses the existing usage and account rotation. No session or Run menu can delegate work to the curator.
+- The inbox chip opens `orchestration:curator` on the repository's computer. Status gives the current choice. A local receipt records which engine applied that batch, including a fallback to rules. Leave older and peer receipts without known provenance unlabelled. No engine markers, private files or special refs belong in the Git repository.
+- Only after a majority lease and a check of every submission's evidence may the tool-free, ephemeral helper receive a bounded request. It gets proposal text and numbered active page candidates from the same project. It can group paraphrases, summarize, suggest wiki links and identify a previous decision. The native planner owns paths, scope, preserved cases, citations, YAML and all writes. A missing, late, invalid or unsafe answer sends the entire original batch through the deterministic planner.
+- Release both the local and Git flight locks during inference. Recheck authority, clean head, quorum, term, token and evidence before applying edits. Both planners use the same firewall, graph, pinned and custom metadata checks, remote HEAD check, non-force publication and reversing commits. An intervening owner sync invalidates the pending answer.
+- Covered by `agentctl/service/home_repo/documents/tests/hybrid.rs`, `home_repo/service/tests/curator/hybrid.rs`, the single-shot and orchestration tests, and `e2e/home-repo.e2e.ts` with `MOMO_VARIANTS=1`.
+
 ## Page
 
 - `home` is a destination of its own (`stores/ui.ts`), so sessions and tabs stay as they are. The rail icon sits after Questions and shows by default.

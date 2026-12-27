@@ -72,6 +72,8 @@ export const accountsOrchestrationEn = {
 	"orchestration.role.fastHelper.title": "Fast helper",
 	"orchestration.role.image.title": "Image generation",
 	"orchestration.role.image.auto": "Automatic",
+	"orchestration.role.curator.title": "Home repo curator",
+	"orchestration.role.curator.rules": "Rule-based",
 	"orchestration.role.optionalToggle": "Optional roles",
 	"orchestration.role.inheritCoordinator": "Follow current chat model",
 	"orchestration.role.chooseModel": "Choose model",
