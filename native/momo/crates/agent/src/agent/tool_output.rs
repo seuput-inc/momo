@@ -18,6 +18,7 @@ const MIN_BYTES: usize = 4096;
 const MAX_BYTES: usize = 512 * 1024;
 const MAX_EXCERPT: usize = 8192;
 const MAX_FILES: usize = 16;
+const DIRECT_STDOUT: &str = "exit_code: 0\nstdout:\n";
 const TTL: Duration = Duration::from_secs(3600);
 
 pub fn enabled(spec: &SessionSpec) -> bool {
@@ -480,7 +481,8 @@ impl Archive {
             }
         };
         let replacement = if matches!(kind, Kind::Small | Kind::ComplexShell)
-            || (kind == Kind::Other && !output.trim_start().starts_with(['{', '[']))
+            || (direct && !output.starts_with(DIRECT_STDOUT) && output.starts_with("exit_code:"))
+            || (kind == Kind::Other && json_body(output, direct).is_none())
             || (query.is_some() && !kind.lookup())
             || output.len() > MAX_BYTES
             || output.contains('\0')
@@ -540,16 +542,22 @@ impl Archive {
         }
         // Check before looking up repeats. No link or speculative file may
         // hide a diagnostic, even when a later command produces the same text.
-        let json = if output.trim_start().starts_with(['{', '['])
-            && let Ok(value) = serde_json::from_str::<Value>(output)
+        let body = json_body(output, direct);
+        let json = if let Some(body) = body
+            && let Ok(value) = serde_json::from_str::<Value>(body)
         {
-            let compact = compact_json(output, &value)?;
+            let compact = compact_json(body, &value)?;
             if private(&compact) {
                 return None;
             }
             Some(compact)
         } else {
-            if kind == Kind::Other || clean.split(['\n', '\r']).any(|line| diagnostic(line, kind)) {
+            // Do not fall through to a log preview or repeat link for a
+            // truncated document or JSON followed by another stream.
+            if (direct && body.is_some())
+                || kind == Kind::Other
+                || clean.split(['\n', '\r']).any(|line| diagnostic(line, kind))
+            {
                 return None;
             }
             None
@@ -761,26 +769,72 @@ fn private(text: &str) -> bool {
     PRIVATE.is_match(text) || crate::redact::secret_lines(&lines) != lines
 }
 
-// Value parsing alone can silently round numbers and collapse duplicate keys.
-// Accept the serializer's result only if every non-whitespace token is unchanged.
-fn compact_json(output: &str, value: &Value) -> Option<String> {
-    let compact = serde_json::to_string(value).ok()?;
+// Strip only the local executor's success header. Parse the entire remainder
+// (including any stderr), and keep the full report for the digest and rereads.
+fn json_body(output: &str, direct: bool) -> Option<&str> {
+    let body = if direct {
+        output.strip_prefix(DIRECT_STDOUT)?
+    } else {
+        output
+    };
+    body.trim_start().starts_with(['{', '[']).then_some(body)
+}
+
+// Only called on valid JSON. Outside strings, preserve every structural
+// delimiter and every digit so parsing cannot hide duplicate keys or rounding.
+fn json_tokens(output: &str, include_strings: bool) -> impl Iterator<Item = u8> {
     let mut quoted = false;
     let mut escaped = false;
-    let tokens = output.bytes().filter(|&byte| {
+    output.bytes().filter(move |&byte| {
         if escaped {
             escaped = false;
         } else if byte == b'\\' {
             escaped = true;
         } else if byte == b'"' {
             quoted = !quoted;
+            return true;
         }
-        quoted || !byte.is_ascii_whitespace()
-    });
-    if !tokens.eq(compact.bytes()) || unsafe_json(value) {
+        if quoted {
+            include_strings
+        } else {
+            !byte.is_ascii_whitespace()
+        }
+    })
+}
+
+// Commands require the original string spelling, including escapes.
+fn compact_json(output: &str, value: &Value) -> Option<String> {
+    let compact = serde_json::to_string(value).ok()?;
+    if !json_tokens(output, true).eq(compact.bytes()) || unsafe_json(value) {
         return None;
     }
     Some(compact)
+}
+
+// A second representation of the same value may escape strings differently.
+// Compare the text to its own serialization so object key order can differ.
+pub(super) fn same_json_value(text: &str, expected: &Value) -> bool {
+    fn same(left: &Value, right: &Value) -> bool {
+        match (left, right) {
+            (Value::Object(a), Value::Object(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .all(|(key, v)| b.get(key).is_some_and(|w| same(v, w)))
+            }
+            (Value::Array(a), Value::Array(b)) => {
+                a.len() == b.len() && a.iter().zip(b).all(|(v, w)| same(v, w))
+            }
+            // serde_json considers -0.0 and 0.0 equal. Preserve the sign too.
+            (Value::Number(a), Value::Number(b)) => {
+                a == b && a.as_f64().map(f64::to_bits) == b.as_f64().map(f64::to_bits)
+            }
+            _ => left == right,
+        }
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+        return false;
+    };
+    same(&parsed, expected) && json_tokens(text, false).eq(json_tokens(&parsed.to_string(), false))
 }
 
 // Inspect decoded keys and individual messages, even on a single JSON line.
@@ -1276,6 +1330,92 @@ mod tests {
                 .await
                 .is_none()
         );
+    }
+
+    #[tokio::test]
+    async fn direct_stdout_json_keeps_the_complete_value_and_original_report() {
+        let rows = vec![json!({"text":" a  b 🐈 ", "nested":[42, true, null]}); 150];
+        for (command, value) in [
+            ("jq . file", json!({"rows":rows})),
+            ("cat file", json!(rows)),
+            ("cargo test", json!(rows)),
+        ] {
+            let raw = format!(
+                "exit_code: 0\nstdout:\n  {}\n",
+                serde_json::to_string_pretty(&value).unwrap()
+            );
+            let archive = Archive::default();
+            let short = archive.shorten(command, &raw, true).await.expect(command);
+            assert!(short.len() < raw.len());
+            assert!(short.starts_with(&format!("[saved {:6} B] ", raw.len() - short.len())));
+            let (receipt, body) = short.split_once('\n').unwrap();
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert!(receipt.contains(&format!("read_file path={PREFIX}{id}")));
+            assert_eq!(body, value.to_string());
+            assert_full_read(&archive, &id, &raw).await;
+            eprintln!(
+                "direct stdout JSON ({command}): {} -> {} B",
+                raw.len(),
+                short.len()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn direct_stdout_json_requires_a_clean_successful_report_and_lossless_tokens() {
+        let rows = serde_json::to_string_pretty(&vec![42; 900]).unwrap();
+        let report = |body: &str| format!("exit_code: 0\nstdout:\n{body}\n");
+        let mut rejected = vec![
+            format!("exit_code: 1\nstdout:\n{rows}\n"),
+            format!("exit_code: 0\nstderr:\n{rows}\n"),
+            format!("exit_code: 0\nstdout: {rows}\n"),
+            format!("{}stderr:\nnotice\n", report(&rows)),
+            format!("{}[stdout truncated at 4096 bytes]\n", report(&rows)),
+            report(&format!("{rows}\nextra")),
+            report(&rows[..rows.len() - 1]),
+        ];
+        for fields in [
+            r#""id":1,"id":2"#,
+            r#""warning":"details""#,
+            r#""nested":{"error":"details"}"#,
+            r#""message":"Authorization: Basic Zm9vOmJhcg==""#,
+            r#""message":"password=synthetic""#,
+        ] {
+            rejected.push(report(&format!(r#"{{{fields},"rows":{rows}}}"#)));
+        }
+        for (index, raw) in rejected.iter().enumerate() {
+            assert!(raw.len() >= MIN_BYTES);
+            for command in ["jq . file", "cat file", "cargo test"] {
+                let archive = Archive::default();
+                for _ in 0..2 {
+                    assert!(
+                        archive.shorten(command, raw, true).await.is_none(),
+                        "{command} {index}"
+                    );
+                    assert!(archive.files.relock().is_empty(), "{command} {index}");
+                }
+            }
+        }
+        assert!(json_body(&format!("prefix\n{}", report(&rows)), true).is_none());
+        // A provider CLI's stdout can itself contain a report-like string.
+        let archive = Archive::default();
+        assert!(
+            archive
+                .shorten("jq . file", &report(&rows), false)
+                .await
+                .is_none()
+        );
+
+        // Some workspace builds enable serde_json's arbitrary_precision.
+        let number = "1.23456789012345678901234567890";
+        let raw = report(&format!(r#"{{"id":{number},"rows":{rows}}}"#));
+        if let Some(short) = archive.shorten("jq . file", &raw, true).await {
+            assert!(short.contains(&format!(r#""id":{number},"#)));
+            let id = archive.files.relock().front().unwrap().id.clone();
+            assert_full_read(&archive, &id, &raw).await;
+        } else {
+            assert!(archive.files.relock().is_empty());
+        }
     }
 
     #[tokio::test]

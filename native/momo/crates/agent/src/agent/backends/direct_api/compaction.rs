@@ -2,8 +2,8 @@
 //!
 //! The append-only journal, the steer cursors and the transcript always hold the whole conversation. Only what a
 //! request carries is shortened, and only between complete call and result groups. Every change to what was already
-//! sent costs the provider's prompt cache once, so nothing changes below the compaction point, and what changes
-//! there frees enough to last:
+//! sent costs the provider's prompt cache once, so repeated reads refer back only to earlier results still on the
+//! wire. Below the compaction point the prefix stays unchanged, and what changes there frees enough to last:
 //!
 //! 1. **Light**: old tool output outside the recent tail is cut to its edges, all of it at once.
 //! 2. **Full**: the model writes a structured summary of everything but the recent tail. The person's own messages (the
@@ -13,7 +13,7 @@
 //!
 //! Stock's compaction (`pi-agent-core/src/compaction`) needs an omp session, which a Direct API tab has none of.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write as _;
 
 use serde::{Deserialize, Serialize};
@@ -45,9 +45,11 @@ const PRUNE_SAVINGS: u64 = 20_000;
 const MAX_SUMMARY: u64 = 16_384;
 /// The person's own messages a summary carries beside it.
 const MAX_MESSAGES: u64 = 10_000;
+const DIGEST_EDGES: usize = 768;
 /// What stays of an old tool result or tool argument, and of an old error, in bytes.
 const EDGES: usize = 2_048;
 const ERROR_EDGES: usize = 8_192;
+const PRUNED: &str = "[... pruned ...]";
 /// What an image costs in a prompt, about. Its base64 is transport and no measure of that.
 const IMAGE_TOKENS: u64 = 1_600;
 const MAX_FILES: usize = 100;
@@ -185,8 +187,7 @@ impl ContextProjection {
             ..Self::default()
         };
         if end > 0 && end <= history.len() && !splits_group(end) {
-            let text = digest(&history[..end], 12_000);
-            restored.fold(history, end, &text, MAX_MESSAGES);
+            restored.fold(history, end, None, u64::MAX);
         }
         restored
     }
@@ -197,6 +198,13 @@ impl ContextProjection {
 
     /// The conversation as the provider is sent it.
     pub fn view(&self, history: &[ConversationMessage]) -> Vec<ConversationMessage> {
+        let mut wire = self.project(history);
+        reference_reads(&mut wire);
+        wire
+    }
+
+    /// Project from the journal before introducing references that depend on which messages survive.
+    fn project(&self, history: &[ConversationMessage]) -> Vec<ConversationMessage> {
         let paired = paired_tool_history(history);
         let history = paired.as_deref().unwrap_or(history);
         let end = self.end.min(history.len());
@@ -409,13 +417,15 @@ impl ContextProjection {
         if self.tokens(&whole, limits) <= limit {
             return whole;
         }
-        let short = Self {
+        // This shorter view may itself be cut. Its tail cannot refer to a result in the discarded prefix.
+        let mut short = Self {
             pruned: cut,
             images: cut,
             ..self.clone()
         }
-        .view(part);
+        .project(part);
         if self.tokens(&short, limits) <= limit {
+            reference_reads(&mut short);
             return short;
         }
         let room = limit.saturating_sub(self.scaled(limits.overhead)) / 4 * 3;
@@ -426,18 +436,41 @@ impl ContextProjection {
         {
             from += 1;
         }
-        let mut bounded = vec![ConversationMessage::user(digest(&short[..from], 12_000))];
+        let mut bounded = vec![ConversationMessage::user(digest(
+            &short[..from],
+            12_000,
+            &BTreeSet::new(),
+        ))];
         bounded.extend_from_slice(&short[from..]);
+        reference_reads(&mut bounded);
         bounded
     }
 
-    /// Replaces `history[..end]` with `text`, the person's own messages in it and the files it changed.
-    fn fold(&mut self, history: &[ConversationMessage], end: usize, text: &str, messages: u64) {
+    /// Replaces `history[..end]` with the model's answer or a local digest, the person's messages and changed files.
+    fn fold(
+        &mut self,
+        history: &[ConversationMessage],
+        end: usize,
+        answer: Option<&str>,
+        point: u64,
+    ) {
         let part = &history[..end];
-        let mut summary = format!(
-            "{SUMMARY_HEAD}\n{}",
-            excerpt(text.trim(), bytes(MAX_SUMMARY))
+        // The message in progress is the one the work goes on for. Later turns have their own.
+        let request = latest_request(history).filter(|&at| at < end);
+        let (said, covered) = said(
+            part,
+            MAX_MESSAGES.min(point / 10),
+            request.is_some(),
+            answer.is_none(),
         );
+        let text = match answer {
+            Some(answer) => excerpt(answer.trim(), bytes(MAX_SUMMARY)),
+            None => {
+                let spare = bytes(MAX_SUMMARY.min(point / 6)).clamp(512, 12_000);
+                digest(part, spare, &covered)
+            }
+        };
+        let mut summary = format!("{SUMMARY_HEAD}\n{}", text.trim());
         let files = changed_files(part);
         if !files.is_empty() {
             let _ = write!(summary, "\n\nFiles changed so far:");
@@ -448,9 +481,6 @@ impl ContextProjection {
                 let _ = write!(summary, "\n- and {} more", files.len() - MAX_FILES);
             }
         }
-        // The message in progress is the one the work goes on for. Later turns have their own.
-        let request = latest_request(history).filter(|&at| at < end);
-        let said = said(part, messages, request.is_some());
         if !said.is_empty() {
             let _ = write!(
                 summary,
@@ -511,19 +541,15 @@ impl Summarizer<'_> {
                 }
             }
         }
-        let said = MAX_MESSAGES.min(limits.point / 10);
         let replaced = history[current.end.min(cut)..cut]
             .iter()
             .map(message_tokens)
             .sum::<u64>()
             .saturating_add(estimate_tokens(&current.summary));
         let text = text
-            .filter(|text| estimate_tokens(text) < replaced)
-            .unwrap_or_else(|| {
-                let spare = bytes(MAX_SUMMARY.min(limits.point / 6)).clamp(512, 12_000);
-                digest(&history[..cut], spare)
-            });
-        next.fold(history, cut, &text, said);
+            .as_deref()
+            .filter(|text| estimate_tokens(text) < replaced);
+        next.fold(history, cut, text, limits.point);
         next
     }
 
@@ -545,14 +571,15 @@ impl Summarizer<'_> {
             );
         }
         source.push(ConversationMessage::user(prompt));
-        let mut request = (self.build)(&source)?;
-        // The tools stay, since the cached prefix begins with them. Anthropic's cache does not survive a changed
-        // `tool_choice`, so there the prompt alone rules a call out.
-        if self.provider != DirectApiProvider::Anthropic && request.body.get("tools").is_some() {
-            request.body["tool_choice"] = Value::from("none");
-        }
         let mut attempt = 0;
         loop {
+            // Revalidate the cached tool prefix after every retry delay. Anthropic's
+            // cache does not survive a changed tool_choice, so the prompt rules out calls there.
+            let mut request = (self.build)(&source)?;
+            if self.provider != DirectApiProvider::Anthropic && request.body.get("tools").is_some()
+            {
+                request.body["tool_choice"] = Value::from("none");
+            }
             let (tx, rx) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
             // Outlives the request below, so it hears what a Stop makes the request say last.
             let mut bill = Bill { rx, usage };
@@ -674,7 +701,7 @@ pub(in crate::agent::backends) fn excerpt(text: &str, limit: usize) -> String {
     }
     let edge = limit.saturating_sub(32) / 2;
     format!(
-        "{}\n[... pruned ...]\n{}",
+        "{}\n{PRUNED}\n{}",
         &text[..text.floor_char_boundary(edge)],
         &text[text.ceil_char_boundary(text.len() - edge)..]
     )
@@ -699,6 +726,76 @@ fn shorten(message: &mut ConversationMessage) {
     }
     for call in &mut message.tool_calls {
         strings(&mut call.arguments);
+    }
+}
+
+/// Only an actual, complete read on this wire can supply a later result. Compare all the inputs (including the
+/// range and byte cap) and the output bytes. The journal and tool execution never see these references.
+fn reference_reads(wire: &mut [ConversationMessage]) {
+    let mut calls = HashMap::new();
+    let mut results = HashSet::new();
+    for (at, message) in wire.iter().enumerate() {
+        if message.role == ConversationRole::Assistant {
+            for call in &message.tool_calls {
+                // An id used twice would make a reference ambiguous.
+                calls
+                    .entry(call.call_id.as_str())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some((at, call)));
+            }
+        } else if message.role == ConversationRole::Tool
+            && let Some(id) = message.tool_call_id.as_deref()
+            && !results.insert(id)
+        {
+            calls.insert(id, None);
+        }
+    }
+    let mut originals: HashMap<&Value, (&str, &str)> = HashMap::new();
+    let mut replacements = Vec::new();
+    for (at, message) in wire.iter().enumerate() {
+        if message.role != ConversationRole::Tool {
+            continue;
+        }
+        let Some(id) = message.tool_call_id.as_deref().filter(|id| !id.is_empty()) else {
+            continue;
+        };
+        let Some((asked, call)) = calls.remove(id).flatten() else {
+            continue;
+        };
+        let args = &call.arguments;
+        if asked >= at
+            || call.name != "read_file"
+            || args["path"]
+                .as_str()
+                .is_none_or(|path| path.is_empty() || path.contains(PRUNED))
+        {
+            continue;
+        }
+        let content = message.content.as_str();
+        // The workspace and archived readers append their preview and byte-cap markers on a final line.
+        let tail = content.lines().next_back().unwrap_or_default();
+        if message.is_error
+            || message.tool_name.as_deref() != Some("read_file")
+            || content.contains(PRUNED)
+            || tail.starts_with("[Preview. File has ")
+            || tail.starts_with("[truncated")
+        {
+            originals.remove(args);
+            continue;
+        }
+        if let Some(&(source, original)) = originals.get(args)
+            && content == original
+        {
+            let reference = format!("[Same read_file result as call {source:?}]");
+            if reference.len() < content.len() {
+                replacements.push((at, reference));
+            }
+        } else {
+            originals.insert(args, (id, content));
+        }
+    }
+    for (at, reference) in replacements {
+        wire[at].content = reference;
     }
 }
 
@@ -774,14 +871,20 @@ fn changed_files(history: &[ConversationMessage]) -> BTreeSet<&str> {
     changed
 }
 
-/// The person's messages in `part`, the newest `limit` tokens of them. The latest one gets what it needs first.
-fn said(part: &[ConversationMessage], limit: u64, in_progress: bool) -> String {
+/// The person's newest `limit` tokens, and the messages for which the digest would add no more text.
+fn said(
+    part: &[ConversationMessage],
+    limit: u64,
+    in_progress: bool,
+    fallback: bool,
+) -> (String, BTreeSet<usize>) {
     let mut left = bytes(limit);
     let mut kept = Vec::new();
     let messages = part
         .iter()
-        .filter(|m| m.role == ConversationRole::User && !m.content.trim().is_empty());
-    for (age, message) in messages.rev().enumerate() {
+        .enumerate()
+        .filter(|(_, m)| m.role == ConversationRole::User && !m.content.trim().is_empty());
+    for (age, (at, message)) in messages.rev().enumerate() {
         let share = if age == 0 && in_progress {
             left
         } else {
@@ -792,17 +895,38 @@ fn said(part: &[ConversationMessage], limit: u64, in_progress: bool) -> String {
         }
         let text = excerpt(message.content.trim(), share);
         left = left.saturating_sub(text.len());
-        kept.push(format!("<message>\n{text}\n</message>"));
+        kept.push((at, share, text));
     }
-    kept.reverse();
-    kept.join("\n")
+    let mut covered = BTreeSet::new();
+    let mut out = String::new();
+    for (at, share, text) in kept.into_iter().rev() {
+        let mut text = text.as_str();
+        if fallback {
+            // The digest also carried indentation. Restore it only out of what remains after budgeting
+            // the actual requests, so padding cannot push any of them out.
+            let raw = part[at].content.as_str();
+            let extra = raw.len().saturating_sub(text.len());
+            if raw.len() <= share && extra <= left {
+                left -= extra;
+                text = raw;
+            }
+            if text == raw || (share >= DIGEST_EDGES && raw.trim() == raw) {
+                covered.insert(at);
+            }
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let _ = write!(out, "<message>\n{text}\n</message>");
+    }
+    (out, covered)
 }
 
 /// A summary no model wrote: the beginning and the end of what was said and done, `limit` bytes together.
-fn digest(messages: &[ConversationMessage], limit: usize) -> String {
+fn digest(messages: &[ConversationMessage], limit: usize, covered: &BTreeSet<usize>) -> String {
     let mut out = String::new();
     let mut last_error = None;
-    for message in messages {
+    for (at, message) in messages.iter().enumerate() {
         let label = match message.role {
             ConversationRole::User => "User",
             ConversationRole::Assistant => "Assistant",
@@ -812,13 +936,13 @@ fn digest(messages: &[ConversationMessage], limit: usize) -> String {
             }
             ConversationRole::Tool => "Tool result",
         };
-        if !message.content.is_empty() {
+        if !covered.contains(&at) && !message.content.is_empty() {
             let output = message.role == ConversationRole::Tool && !message.is_error;
             let _ = writeln!(
                 out,
                 "{label} {}: {}",
                 message.tool_name.as_deref().unwrap_or_default(),
-                excerpt(&message.content, if output { 160 } else { 768 })
+                excerpt(&message.content, if output { 160 } else { DIGEST_EDGES })
             );
         }
         for item in &message.attachments {

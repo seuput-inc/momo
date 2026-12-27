@@ -53,6 +53,101 @@ fn plan(projection: &ContextProjection, history: &[ConversationMessage], need: N
     projection.plan(history, history, &LIMITS, need)
 }
 
+fn rereads(content: &str) -> Vec<ConversationMessage> {
+    (0..3)
+        .flat_map(|id| {
+            [
+                call(
+                    id,
+                    "read_file",
+                    json!({"path":"note.txt", "start_line":1, "end_line":2, "max_bytes":8192}),
+                ),
+                ConversationMessage::tool_result(id.to_string(), "read_file", content, false),
+            ]
+        })
+        .collect()
+}
+
+#[test]
+fn references_only_point_to_full_reads_still_present_after_each_cut() {
+    let history = rereads(&"한글".repeat(900));
+    let view = ContextProjection::default();
+    let wire = view.view(&history);
+    assert_eq!(wire[1], history[1]);
+    assert_eq!(wire[3].content, r#"[Same read_file result as call "0"]"#);
+    assert_eq!(wire[5].content, wire[3].content);
+    assert_eq!(view.view(&history[..4]), wire[..4]);
+    assert!(matches!(plan(&view, &history, Need::Pressure), Plan::Fits));
+    for cursor in ["[0,2]", "[2,2]"] {
+        let wire = ContextProjection::restore(cursor, &history).view(&history);
+        let tail = &wire[wire.len() - 4..];
+        assert_eq!(tail[1], history[3], "{cursor}");
+        assert_eq!(tail[3].content, r#"[Same read_file result as call "1"]"#);
+        assert!(tool_results_adjacent(&wire));
+    }
+
+    // Even the second, bounded cut of the summarizer's input must not leave a reference into its digest.
+    let mut short = rereads(&"x".repeat(1_000));
+    short.insert(2, ConversationMessage::user("earlier ".repeat(2_000)));
+    let bounded = view.source(&short, short.len(), &LIMITS, 1_500);
+    assert_eq!(bounded.len(), 5);
+    assert_eq!(bounded[2], short[4]);
+    assert_eq!(bounded[4].content, r#"[Same read_file result as call "1"]"#);
+}
+
+#[test]
+fn only_complete_successful_reads_with_the_same_arguments_and_bytes_can_be_referenced() {
+    let view = ContextProjection::default();
+    let text = "unchanged ".repeat(100);
+    let pair = &rereads(&text)[..4];
+    for (key, different) in [
+        ("path", json!("other.txt")),
+        ("start_line", json!(2)),
+        ("end_line", json!(3)),
+        ("max_bytes", json!(4096)),
+    ] {
+        let mut history = pair.to_vec();
+        history[2].tool_calls[0].arguments[key] = different;
+        assert_eq!(view.view(&history), history, "{key}");
+    }
+    for at in [1, 3] {
+        let mut history = pair.to_vec();
+        history[at].is_error = true;
+        assert_eq!(view.view(&history), history);
+        history[at].is_error = false;
+        history[at].content.replace_range(500..501, "!");
+        assert_eq!(view.view(&history), history);
+    }
+    // A new success after a failure, or after the file changed and changed back, carries its own full text.
+    let mut history = rereads(&text);
+    history[3].is_error = true;
+    assert_eq!(view.view(&history), history);
+    history[3].is_error = false;
+    history[3].content.push('!');
+    assert_eq!(view.view(&history), history);
+    for marker in [
+        "[truncated at 1000 bytes]",
+        "[truncated; use start_line/end_line]",
+        "[Preview. File has 10 lines, 40000 bytes. Continue ...]",
+        "[... pruned ...]",
+    ] {
+        let history = rereads(&format!("{text}\n{marker}"));
+        assert_eq!(view.view(&history), history);
+    }
+    let mut other = pair.to_vec();
+    other[0].tool_calls[0].name = "grep".into();
+    assert_eq!(view.view(&other), other);
+    let mut ambiguous = pair.to_vec();
+    ambiguous[2].tool_calls[0].call_id = "0".into();
+    ambiguous[3].tool_call_id = Some("0".into());
+    assert_eq!(view.view(&ambiguous), ambiguous);
+    let mut duplicate_result = pair.to_vec();
+    duplicate_result.insert(2, pair[1].clone());
+    assert_eq!(view.view(&duplicate_result), duplicate_result);
+    let tiny = rereads("short");
+    assert_eq!(view.view(&tiny), tiny);
+}
+
 #[test]
 fn nothing_changes_below_the_point_and_the_light_stage_frees_enough_to_last() {
     // About 2 000 tokens a round: the twelfth passes the point.
@@ -116,7 +211,7 @@ fn a_long_conversation_is_cut_between_groups_and_keeps_its_recent_tail() {
     };
     assert_ne!(history[cut].role, ConversationRole::Tool);
     let mut next = next;
-    next.fold(&history, cut, "## Goal\nBuild", MAX_MESSAGES);
+    next.fold(&history, cut, Some("## Goal\nBuild"), LIMITS.point);
     let wire = next.view(&history);
     assert!(tool_results_adjacent(&wire));
     assert_eq!(wire[1..], history[cut..]);
@@ -168,7 +263,7 @@ fn a_request_in_progress_and_the_changed_files_survive_any_summary() {
     else {
         panic!("over the point");
     };
-    next.fold(&history, cut, "", MAX_MESSAGES);
+    next.fold(&history, cut, None, LIMITS.point);
     let head = &next.view(&history)[0];
     assert!(head.content.contains("match this picture"));
     assert!(head.content.contains("still being worked on"));
@@ -182,7 +277,7 @@ fn a_request_in_progress_and_the_changed_files_survive_any_summary() {
     let Plan::Summarize { cut, mut next } = plan(&next, &history, strict) else {
         panic!("a shorter tail is left to try");
     };
-    next.fold(&history, cut, "", MAX_MESSAGES);
+    next.fold(&history, cut, None, LIMITS.point);
     assert_eq!(next.view(&history)[0].attachments, photo);
 }
 
@@ -203,6 +298,69 @@ fn a_cursor_an_older_momo_wrote_still_shortens() {
         ContextProjection::restore("nonsense", &history),
         ContextProjection::default()
     );
+}
+
+#[test]
+fn fallback_skips_only_user_text_already_carried_beside_the_digest() {
+    let goal = format!("    {}", "Keep the original constraint. ".repeat(24));
+    let history = [
+        ConversationMessage::user(&goal),
+        ConversationMessage::assistant("Noted."),
+        ConversationMessage::user("next"),
+    ];
+    let restored = ContextProjection::restore("[2,2]", &history);
+    let (messages, _) = said(&history[..2], MAX_MESSAGES, false, false);
+    let old_digest = digest(&history[..2], 12_000, &BTreeSet::new());
+    let before = format!(
+        "{SUMMARY_HEAD}\n{}\n\nThe person's messages in it, oldest first:\n{messages}",
+        old_digest.trim()
+    );
+    eprintln!(
+        "fallback summary bytes: {} -> {}",
+        before.len(),
+        restored.summary.len()
+    );
+    assert_eq!(before.matches(goal.trim()).count(), 2);
+    assert_eq!(restored.summary.matches(goal.trim()).count(), 1);
+    assert!(restored.summary.contains(&goal));
+    assert!(restored.summary.contains("Noted."));
+    assert!(restored.summary.len() < before.len());
+
+    // A small budget keeps only the last message in the dedicated section. The digest is the only copy of the first.
+    let mut next = ContextProjection::default();
+    let history = [
+        ConversationMessage::user("older requirement"),
+        ConversationMessage::user_with_attachments("work in progress", pictures()),
+    ];
+    next.fold(&history, history.len(), None, 1_000);
+    assert!(next.summary.contains("older requirement"));
+    assert!(next.summary.contains("Attachment: "));
+    assert_eq!(next.summary.matches("work in progress").count(), 1);
+    assert!(next.summary.contains("still being worked on"));
+
+    let pad = " ".repeat(4_096);
+    let padded = [
+        ConversationMessage::user("keep the earlier instruction"),
+        ConversationMessage::user(format!("{pad}do not publish{pad}")),
+    ];
+    next.fold(&padded, padded.len(), None, 2_000);
+    assert!(
+        next.summary
+            .contains("<message>\nkeep the earlier instruction\n</message>")
+    );
+    assert!(
+        next.summary
+            .contains("<message>\ndo not publish\n</message>")
+    );
+
+    // A narrow dedicated excerpt must not hide bytes that the digest alone still has room to carry.
+    let long = ConversationMessage::user(format!(
+        "{}only in digest{}",
+        "x".repeat(220),
+        "x".repeat(420)
+    ));
+    next.fold(&[long], 1, None, 1_000);
+    assert_eq!(next.summary.matches("only in digest").count(), 1);
 }
 
 #[test]
@@ -399,6 +557,90 @@ fn reported(events: &[AgentEvent]) -> Vec<&str> {
 }
 
 #[tokio::test]
+async fn rereads_execute_under_current_permissions_and_only_shrink_on_the_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("workspace");
+    std::fs::create_dir(&workspace).unwrap();
+    let file = dir.path().join("note.txt");
+    let text = "한글\r\n".repeat(1_024);
+    let changed = "다름\r\n".repeat(1_024);
+    let args = json!({"path":file}).to_string();
+    let read = |id| Ok(scripted_round(&[(id, "read_file", &args)]));
+    let provider = Provider::new(vec![
+        Ok(scripted_round(&[
+            ("r1", "read_file", &args),
+            ("r2", "read_file", &args),
+        ])),
+        says("done"),
+        read("r3"),
+        says("changed"),
+        read("denied"),
+        says("denied"),
+    ]);
+    let adapter = adapter(&workspace, &provider);
+    let mut spec = spec(&workspace);
+    spec.approval_mode = ApprovalMode::FullAccess;
+    let mut session = adapter.start(spec).await.unwrap();
+    std::fs::write(&file, &text).unwrap();
+    send_text(&adapter, &session, "read it twice").await;
+    let events = finished_turn(session.events_mut().unwrap()).await;
+    for id in ["r1", "r2"] {
+        assert!(events.iter().any(|event| matches!(event,
+            AgentEvent::ToolCallFinished { call_id, output: Some(out), is_error: false, .. }
+                if call_id == id && out == &text
+        )));
+    }
+    let asked = provider.asked();
+    let results = &asked[1]["messages"][2]["content"];
+    assert_eq!(results[0]["content"], text);
+    assert_eq!(results[1]["tool_use_id"], "r2");
+    assert_eq!(
+        results[1]["content"],
+        r#"[Same read_file result as call "r1"]"#
+    );
+    let mut before = results.clone();
+    before[1]["content"] = results[0]["content"].clone();
+    eprintln!(
+        "two serialized read_file results, bytes: {} -> {}",
+        before.to_string().len(),
+        results.to_string().len()
+    );
+    assert!(before.to_string().len() > results.to_string().len());
+
+    std::fs::write(&file, &changed).unwrap();
+    send_text(&adapter, &session, "check again").await;
+    finished_turn(session.events_mut().unwrap()).await;
+    let mut upkeep = TurnInput::text("restricted read");
+    upkeep.permission_scope = Some(crate::agent::types::TurnPermissionScope::MemoryUpkeep);
+    adapter.send_turn(&session, upkeep).await.unwrap();
+    finished_turn(session.events_mut().unwrap()).await;
+    let asked = provider.asked();
+    let last = asked[5]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["content"][0]["is_error"], true);
+    assert!(last.to_string().contains("escapes workspace root"));
+    let changed_result = asked[3]["messages"].as_array().unwrap().last().unwrap();
+    assert_eq!(changed_result["content"][0]["content"], changed);
+
+    let id = session.resume_handle().unwrap().native_id.clone();
+    let journal = adapter.journal_store().unwrap().load(&id).unwrap();
+    let saved: Vec<_> = journal
+        .messages
+        .iter()
+        .filter_map(|message| Some((message.tool_call_id.as_deref()?, message.content.as_str())))
+        .collect();
+    assert_eq!(
+        &saved[..3],
+        &[
+            ("r1", text.as_str()),
+            ("r2", text.as_str()),
+            ("r3", changed.as_str())
+        ]
+    );
+    assert_eq!(saved[3].0, "denied");
+    assert!(saved[3].1.contains("escapes workspace root"));
+}
+
+#[tokio::test]
 async fn a_compaction_the_person_asks_for_is_written_by_the_model_and_survives_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let provider = Provider::new(vec![
@@ -534,6 +776,53 @@ async fn a_refused_request_is_compacted_and_sent_again() {
     assert_eq!(sent[3].matches("팀").count(), 1);
     assert!(sent[3].contains("Go on") && sent[3].contains("latest"));
     assert!(!sent[3].contains("first answer"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_catalog_change_during_a_summary_reaches_its_retry_and_the_working_request() {
+    struct Catalog(Arc<Provider>);
+    impl ToolExecutor for Catalog {
+        fn list_tools(&self) -> Vec<ToolSchema> {
+            let mut tools = LocalToolExecutor::new().list_tools();
+            if self.0.asked.lock().unwrap().len() >= 3 {
+                tools.retain(|tool| tool.name == "read_file");
+            }
+            tools
+        }
+
+        fn execute(
+            &self,
+            _: ToolInvocation,
+        ) -> BoxFuture<'_, Result<ToolExecutionResult, AgentError>> {
+            unreachable!()
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let provider = Provider::new(vec![
+        long("first answer"),
+        too_long(),
+        Err(provider_http_error(429, "", Some(50))),
+        says("summary"),
+        says("done"),
+    ]);
+    let adapter = DirectApiAdapter::new(
+        DirectApiProvider::Anthropic,
+        Arc::new(Catalog(provider.clone())),
+    )
+    .with_api_key("test")
+    .with_transport(provider.clone());
+    let mut session = adapter.start(spec(dir.path())).await.unwrap();
+    for prompt in ["earlier", "latest"] {
+        send_text(&adapter, &session, prompt).await;
+        finished_turn(session.events_mut().unwrap()).await;
+    }
+    let asked = provider.asked();
+    assert_eq!(asked.len(), 5);
+    assert!(asked[2]["tools"].to_string().contains("write_file"));
+    assert!(asked[3].get("tools").is_none());
+    assert_eq!(asked[4]["tools"].as_array().unwrap().len(), 1);
+    assert_eq!(asked[4]["tools"][0]["name"], "read_file");
+    assert!(asked[4]["messages"].to_string().contains("summary"));
 }
 
 #[tokio::test]
@@ -758,7 +1047,8 @@ async fn a_summary_the_model_does_not_write_falls_back_to_the_conversations_own_
         send_text(&adapter, &session, "continue").await;
         finished_turn(session.events_mut().unwrap()).await;
         let sent = provider.messages().pop().unwrap();
-        assert!(sent.contains("keep this goal") && !sent.contains("padding"));
+        assert_eq!(sent.matches("keep this goal").count(), 60);
+        assert!(!sent.contains("padding"));
     }
 }
 

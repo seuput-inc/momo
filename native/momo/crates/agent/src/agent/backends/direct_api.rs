@@ -2919,13 +2919,6 @@ impl AgentAdapter for DirectApiAdapter {
         let provider = self.provider;
         let tool_executor = Arc::clone(&self.tool_executor);
         let transport = Arc::clone(&self.transport);
-        // A session whose model may use no tool (`SessionSpec::disable_tools`) sends no tool definition, and a tool call
-        // the model writes anyway ends the turn unexecuted (`toolset.schemas.is_empty()` below).
-        let mut tools = if runtime.as_ref().is_ok_and(|rt| rt.spec.disable_tools) {
-            Vec::new()
-        } else {
-            tool_executor.list_tools()
-        };
         let api_key_res = runtime
             .as_ref()
             .ok()
@@ -2933,41 +2926,6 @@ impl AgentAdapter for DirectApiAdapter {
         Box::pin(async move {
             let runtime = runtime?;
             let native_session = runtime.snapshot_resume_handle().native_id;
-            let host =
-                (runtime.spec.hosted && !runtime.spec.disable_tools && !runtime.spec.ephemeral)
-                    .then(|| {
-                        crate::hooks::native_host(
-                            &runtime.spec.session_id,
-                            BackendId::DirectApi(provider),
-                            &native_session,
-                        )
-                    })
-                    .flatten();
-            if let Some((control, _)) = &host {
-                tools.extend_from_slice(control.native_tools());
-            }
-            // The GUI tools for this tab (`gui_terminal_read`, `gui_visualize`, `momo_ui`), switch or not.
-            let gui =
-                (runtime.spec.hosted && !runtime.spec.disable_tools && !runtime.spec.ephemeral)
-                    .then(|| {
-                        crate::hooks::gui_host(
-                            &runtime.spec.session_id,
-                            BackendId::DirectApi(provider),
-                            &native_session,
-                        )
-                    })
-                    .flatten();
-            if let Some((control, _)) = &gui {
-                tools.extend_from_slice(control.gui_tools());
-            }
-            // A resumed provider may still call the old name. Use the registered name for the
-            // streaming card, the journal, approvals and dispatch. External MCP names stay intact.
-            let has_ui = tools.iter().any(|tool| tool.name == MOMO_UI);
-            let normalize_ui = move |name: &mut String| {
-                if has_ui && name == LEGACY_MOMO_UI {
-                    MOMO_UI.clone_into(name);
-                }
-            };
             let api_key = match api_key_res {
                 Some(res) => res?,
                 None => None,
@@ -3044,6 +3002,7 @@ impl AgentAdapter for DirectApiAdapter {
                         system_bytes = prefix;
                     }
                     spec.approval_mode = runtime.current_approval_mode();
+                    spec.allow_session_grants = runtime.allow_session_grants.load(Ordering::SeqCst);
                     spec.speed = runtime.spec.effective_speed(Some(&input));
                     spec.effort.clone_from(&input.effort);
                     spec
@@ -3053,6 +3012,30 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut messages =
                     image_budget::for_request(&runtime.history.relock()).into_owned();
                 let mut stage = Stage::Start;
+                let backend = BackendId::DirectApi(provider);
+                let local_catalog = || {
+                    let spec = &runtime.spec;
+                    if spec.disable_tools {
+                        return (Vec::new(), None, None);
+                    }
+                    let mut tools = tool_executor.list_tools();
+                    if !spec.hosted || spec.ephemeral {
+                        return (tools, None, None);
+                    }
+                    let host =
+                        crate::hooks::native_host(&spec.session_id, backend, &native_session);
+                    if let Some((control, _)) = &host {
+                        tools.extend_from_slice(control.native_tools());
+                    }
+                    // This tab's GUI tools are independent of the control switch.
+                    let gui = crate::hooks::gui_host(&spec.session_id, backend, &native_session);
+                    if let Some((control, _)) = &gui {
+                        tools.extend_from_slice(control.gui_tools());
+                    }
+                    (tools, host, gui)
+                };
+                let (mut tools, _, _) = local_catalog();
+                let mut local_count = tools.len();
                 let mut toolset = Toolset::new(runtime.loaded_tools.clone(), &input);
                 toolset.refresh(&tools, &turn_spec, &input, stage);
                 let model = turn_spec
@@ -3138,24 +3121,7 @@ impl AgentAdapter for DirectApiAdapter {
                 // Shortening may take a model call, which only an accepted turn makes.
                 let mut next_req = (!pressed && !compacting).then_some(initial_req);
                 let mut mcp = DirectMcp::default();
-                if turn_spec.user_mcp.is_some()
-                    && input.permission_scope.is_none()
-                    && runtime_bg.current_approval_mode() != ApprovalMode::ReadOnly
-                {
-                    tokio::select! {
-                        biased;
-                        _ = &mut cancel_rx => {
-                            runtime_bg.finish_interrupted(&input).await;
-                            runtime_bg.active_cancel.finish(turn_gen);
-                            return;
-                        },
-                        found = DirectMcp::discover(&turn_spec,BackendId::DirectApi(provider),&mut tools) => mcp = found,
-                    }
-                    toolset.finish_discovery(&tools, &mcp);
-                    if mcp.has_tools() {
-                        next_req = None;
-                    }
-                }
+                let mut discovered = false;
                 let mut attempt = 0;
                 // A request refused as too large: why, and what to say if it cannot be shortened.
                 let mut refused: Option<(Need, AgentEvent)> = None;
@@ -3166,14 +3132,66 @@ impl AgentAdapter for DirectApiAdapter {
                 let mut round = 0;
                 let mut effort = RoundEffort::new(&input);
                 loop {
-                    // Discovery and retry backoff can outlast a permission change.
-                    let http_req = match next_req.take() {
-                        Some(req)
-                            if turn_spec.approval_mode == runtime_bg.current_approval_mode() =>
+                    // A retry, steer or tool round can outlast a policy, host
+                    // or server change. Reuse only a verified catalog.
+                    let mode = runtime.current_approval_mode();
+                    let grants = runtime.allow_session_grants.load(Ordering::SeqCst);
+                    if turn_spec.approval_mode != mode || turn_spec.allow_session_grants != grants {
+                        turn_spec.approval_mode = mode;
+                        turn_spec.allow_session_grants = grants;
+                        next_req = None;
+                    }
+                    let (local, host, gui) = local_catalog();
+                    let local_changed = local != tools[..local_count];
+                    if local_changed {
+                        tools = local;
+                        local_count = tools.len();
+                        next_req = None;
+                    }
+                    if turn_spec.user_mcp.is_some() && input.permission_scope.is_none() {
+                        if mode == ApprovalMode::ReadOnly {
+                            tools.truncate(local_count);
+                            mcp = DirectMcp::default();
+                            discovered = false;
+                        } else if !discovered
+                            || local_changed
+                            || !mcp.is_current(&turn_spec, backend)
                         {
-                            req
+                            tools.truncate(local_count);
+                            tokio::select! {
+                                biased;
+                                _ = &mut cancel_rx => {
+                                    runtime.finish_interrupted(&input).await;
+                                    break;
+                                },
+                                found = DirectMcp::discover(&turn_spec, backend, &mut tools) => mcp = found,
+                            }
+                            if mode != runtime.current_approval_mode()
+                                || grants != runtime.allow_session_grants.load(Ordering::SeqCst)
+                                || local_catalog().0 != tools[..local_count]
+                                || !mcp.is_current(&turn_spec, backend)
+                            {
+                                next_req = None;
+                                discovered = false;
+                                continue;
+                            }
+                            let pruned = toolset.finish_discovery(&tools, &mcp);
+                            if discovered || mcp.has_tools() || pruned {
+                                next_req = None;
+                            }
+                            discovered = true;
                         }
-                        _ => {
+                    }
+                    // A resumed provider may still call the old UI name.
+                    let has_ui = tools[..local_count].iter().any(|tool| tool.name == MOMO_UI);
+                    let normalize_ui = move |name: &mut String| {
+                        if has_ui && name == LEGACY_MOMO_UI {
+                            MOMO_UI.clone_into(name);
+                        }
+                    };
+                    let http_req = match next_req.take() {
+                        Some(req) => req,
+                        None => {
                             // The journal records arrival order. On the wire the reply and its tool
                             // results precede every steer that the previous request could not see.
                             let sent = messages.len();
@@ -3194,7 +3212,6 @@ impl AgentAdapter for DirectApiAdapter {
                             }
                             let level_changed = turn_spec.effort != effort.level;
                             turn_spec.effort.clone_from(&effort.level);
-                            turn_spec.approval_mode = runtime_bg.current_approval_mode();
                             toolset.refresh(&tools, &turn_spec, &input, stage);
                             messages[sent..]
                                 .sort_by_key(|message| message.role == ConversationRole::User);
@@ -3204,12 +3221,26 @@ impl AgentAdapter for DirectApiAdapter {
                                 &toolset.schemas,
                                 runtime_bg.projection.relock().window(&model, listed),
                             );
-                            let build = |wire: &[ConversationMessage]| {
+                            // Summaries and their retries can outlive the catalog
+                            // used to plan them. A summary needs no tools. The
+                            // next working request must rediscover any changes.
+                            let current = || {
+                                mode == runtime.current_approval_mode()
+                                    && grants == runtime.allow_session_grants.load(Ordering::SeqCst)
+                                    && local_catalog().0 == tools[..local_count]
+                                    && (!discovered || mcp.is_current(&turn_spec, backend))
+                            };
+                            let build = |wire: &[ConversationMessage], include_tools: bool| {
+                                let mut prefix = toolset.prefix(system_bytes);
+                                if !include_tools {
+                                    prefix.tools = &[];
+                                    prefix.stable_tools = 0;
+                                }
                                 let mut request = build_request(
                                     provider,
                                     &turn_spec,
                                     wire,
-                                    toolset.prefix(system_bytes),
+                                    prefix,
                                     api_key.as_deref(),
                                     input.model_override.as_deref(),
                                     effective_sub_provider.as_deref(),
@@ -3221,7 +3252,7 @@ impl AgentAdapter for DirectApiAdapter {
                             let summarizer = Summarizer {
                                 provider,
                                 transport: transport.as_ref(),
-                                build: &build,
+                                build: &|wire| build(wire, current()),
                                 focus: input.compact.as_deref(),
                                 limits: &limits,
                             };
@@ -3238,6 +3269,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 found = runtime_bg.shorten(&messages, need, &summarizer, my_gen, &mut spent) => Some(found),
                             };
                             let stopped = found.is_none();
+                            let did_compact = matches!(&found, Some(Some(_)));
                             let window = runtime_bg
                                 .projection
                                 .relock()
@@ -3271,6 +3303,9 @@ impl AgentAdapter for DirectApiAdapter {
                                     .await;
                                 break;
                             }
+                            if did_compact && !current() {
+                                continue;
+                            }
                             let mut wire = runtime_bg.projection.relock().view(&messages);
                             if compacted && let Some((_, roster)) = input.room_roster.as_deref() {
                                 // Apply to each new wire projection. The journal and the
@@ -3286,7 +3321,7 @@ impl AgentAdapter for DirectApiAdapter {
                                 }
                             }
                             sent_estimate = compaction::estimate(&wire, &limits);
-                            match build(&wire) {
+                            match build(&wire, true) {
                                 Ok(req) => {
                                     if level_changed && let Some(level) = &effort.level {
                                         let _ = tx
@@ -3623,6 +3658,11 @@ impl AgentAdapter for DirectApiAdapter {
                                 .await
                         {
                             continue;
+                        }
+                        if terminal_reason == TurnFinishReason::Completed
+                            && outcome.tool_calls.is_empty()
+                        {
+                            toolset.completed();
                         }
                         runtime_bg
                             .finish_turn(
@@ -4593,6 +4633,70 @@ pub mod tests {
     use crate::agent::types::DirectApiConfig;
 
     #[tokio::test]
+    async fn low_worker_keeps_the_work_prefix_across_turns_until_permissions_change() {
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("read"),
+            scripted_round(&[]),
+            scripted_round(&[]),
+            tool_use_round("again"),
+            scripted_round(&[]),
+            scripted_round(&[]),
+        ]));
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("note.txt"), "hello").unwrap();
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(dir.path())),
+        )
+        .with_api_key("test")
+        .with_transport(transport.clone());
+        let mut session = adapter
+            .start(SessionSpec::new("worker", dir.path()))
+            .await
+            .unwrap();
+        for turn in 0..4 {
+            if turn == 3 {
+                adapter
+                    .set_approval_mode(&session, ApprovalMode::AutoApprove)
+                    .await
+                    .unwrap();
+            }
+            let mut input = TurnInput::text(format!("inspect {turn}"));
+            input.effort = Some("low".into());
+            input.tool_role = crate::agent::effort::Role::Worker;
+            input.system_prompt = Some("Read the files and check each result.\n".repeat(100));
+            adapter.send_turn(&session, input).await.unwrap();
+            finished_turn(session.events_mut().unwrap()).await;
+        }
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 6);
+        let tools = |i: usize| &requests[i].body["tools"];
+        // Anthropic reads tools before the system blocks. Measure how much
+        // of that prefix remains identical after a work round.
+        let prefix = |i| format!("{}{}", tools(i), requests[i].body["system"]);
+        let shared = |i| {
+            prefix(1)
+                .bytes()
+                .zip(prefix(i).bytes())
+                .take_while(|(a, b)| a == b)
+                .count()
+        };
+        eprintln!(
+            "worker shared tools + system bytes: {} -> {} / {}",
+            shared(0),
+            shared(2),
+            prefix(1).len()
+        );
+        assert!(shared(0) < prefix(1).len());
+        assert_eq!(shared(2), prefix(1).len());
+        for i in 2..=4 {
+            assert_eq!(tools(i), tools(1));
+        }
+        assert_eq!(tools(5), tools(0));
+    }
+
+    #[tokio::test]
     async fn cache_prefix_across_worker_turns_and_tool_rounds() {
         let transport = Arc::new(ScriptedSseTransport::new(vec![
             tool_use_round("read"),
@@ -4896,6 +5000,50 @@ pub mod tests {
         let rereads = &requests[2].body["messages"][4]["content"];
         assert_eq!(rereads[0]["content"], &file[220 * 1024..]);
         assert_eq!(rereads[1]["content"], &hits[255 * 1024..]);
+    }
+
+    #[tokio::test]
+    async fn local_command_json_reaches_the_model_intact_and_the_card_keeps_stdout() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = json!(vec![42; 900]);
+        let pretty = serde_json::to_string_pretty(&rows).unwrap();
+        fs::write(dir.path().join("rows.json"), &pretty).unwrap();
+        let command = if cfg!(windows) {
+            "type rows.json"
+        } else {
+            "cat rows.json"
+        };
+        let args = json!({"command":command}).to_string();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            scripted_round(&[("json", "run_command", &args)]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(dir.path())),
+        )
+        .with_api_key("test")
+        .with_transport(transport.clone());
+        let mut spec = SessionSpec::new("json", dir.path());
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let mut session = adapter.start(spec).await.unwrap();
+        send_text(&adapter, &session, "read").await;
+        let events = finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        let report = format!("exit_code: 0\nstdout:\n{pretty}\n");
+        assert!(events.iter().any(|event| {
+            matches!(event, AgentEvent::ToolCallFinished {
+                output: Some(text), is_error: false, ..
+            } if text == &report)
+        }));
+        let requests = transport.captured();
+        let result = requests[1].body["messages"][2]["content"][0]["content"]
+            .as_str()
+            .unwrap();
+        let (receipt, json) = result.split_once('\n').unwrap();
+        assert!(receipt.contains("read_file path=momo-output://"));
+        assert_eq!(json, rows.to_string());
+        assert!(result.len() < report.len());
     }
 
     #[tokio::test]

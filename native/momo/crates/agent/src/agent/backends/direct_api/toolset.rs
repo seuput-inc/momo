@@ -75,13 +75,19 @@ impl Profile {
     }
 }
 
-/// Selected wire name and its original MCP server, if any. Provider aliases
-/// can be truncated or hashed, so the server cannot be inferred from the name.
-/// Shared only by one live runtime. No schemas or approval grants.
-pub(super) type SessionTools = Arc<Mutex<BTreeMap<String, Option<String>>>>;
+/// Shared only by one live runtime. No schemas, credentials or approval grants.
+pub(super) type SessionTools = Arc<Mutex<Selections>>;
 
-/// One turn, including its MCP discovery and steers. Only rebuild schemas and the context
-/// reservation when the projection changes. Never copy a deferred tool's JSON into a request.
+#[derive(Default)]
+pub(super) struct Selections {
+    // Provider aliases can be truncated or hashed. Bind each explicit load to
+    // the original server fingerprint, if any, rather than guessing from its name.
+    loaded: BTreeMap<String, Option<String>>,
+    worker_policy: Option<(ApprovalMode, bool)>,
+}
+
+/// One turn, including its MCP discovery and steers. Never copy a deferred
+/// tool's JSON into a request.
 #[derive(Default)]
 pub(super) struct Toolset {
     pub schemas: Vec<ToolSchema>,
@@ -90,14 +96,17 @@ pub(super) struct Toolset {
     deferred: BTreeSet<String>,
     // Media selections (including explicit loads) expire with this turn.
     media: BTreeSet<String>,
-    loaded: SessionTools,
-    catalog_names: Vec<String>,
+    session: SessionTools,
+    worker_policy: Option<(ApprovalMode, bool)>,
 }
 
 impl Toolset {
-    pub(super) fn new(loaded: SessionTools, input: &TurnInput) -> Self {
+    pub(super) fn new(session: SessionTools, input: &TurnInput) -> Self {
+        // Consume the hint. An interrupted or failed turn never publishes it.
+        let worker_policy = session.relock().worker_policy.take();
         let mut tools = Self {
-            loaded,
+            session,
+            worker_policy,
             ..Self::default()
         };
         if input.image_session {
@@ -105,6 +114,10 @@ impl Toolset {
         }
         tools.request_media(&input.prompt, &input.attachments);
         tools
+    }
+
+    pub(super) fn completed(&self) {
+        self.session.relock().worker_policy = self.worker_policy;
     }
 
     /// An opening request or a live steer can save a loader round. Other phrasing
@@ -205,8 +218,25 @@ impl Toolset {
         catalog: &[ToolSchema],
         spec: &SessionSpec,
         input: &TurnInput,
-        stage: Stage,
+        mut stage: Stage,
     ) -> bool {
+        // A cold worker keeps the small opening set. After ordinary work, only
+        // continue that stage under the same policy. All tools still pass the
+        // current catalog, media and permission checks below.
+        let policy = (spec.approval_mode, spec.allow_session_grants);
+        let ordinary = input.tool_role == Role::Worker
+            && spec.effort.as_deref() == Some("low")
+            && !spec.bot_coordinator
+            && !spec.disable_tools
+            && !spec.ephemeral
+            && spec.approval_mode != ApprovalMode::ReadOnly
+            && input.permission_scope.is_none()
+            && input.compact.is_none()
+            && self.media.is_empty();
+        if ordinary && stage == Stage::Start && self.worker_policy == Some(policy) {
+            stage = Stage::Work;
+        }
+        self.worker_policy = (ordinary && stage == Stage::Work).then_some(policy);
         let profile = Profile {
             role: match input.tool_role {
                 Role::Chat if spec.bot_coordinator => Role::Coordinator,
@@ -223,26 +253,18 @@ impl Toolset {
             bot: spec.bot_coordinator,
             scoped: input.permission_scope,
         };
-        if self.profile == Some(profile)
-            && self
-                .catalog_names
-                .iter()
-                .eq(catalog.iter().map(|tool| &tool.name))
-        {
-            return false;
-        }
-        self.catalog_names = catalog.iter().map(|tool| tool.name.clone()).collect();
-        let mut loaded = self.loaded.relock();
+        let mut session = self.session.relock();
+        let loaded = &mut session.loaded;
         // The local budget has no MCP schemas yet. Stop or a restricted turn can
         // skip discovery entirely, so only a completed listing may prune those names.
         if !profile.read_only && profile.scoped.is_none() {
             loaded.retain(|name, _| {
                 (spec.user_mcp.is_some() && name.starts_with("mcp__"))
-                    || self.catalog_names.contains(name)
+                    || catalog.iter().any(|tool| tool.name == *name)
             });
         }
-        self.profile = Some(profile);
-        self.schemas.clear();
+        let old_profile = self.profile.replace(profile);
+        let old_schemas = std::mem::take(&mut self.schemas);
         self.deferred.clear();
         // Don't shadow a custom tool. A lone schema is cheaper than a round trip.
         let defer = catalog.len() > 1 && !catalog.iter().any(|t| t.name == LOAD);
@@ -308,17 +330,20 @@ impl Toolset {
                 }),
             });
         }
-        true
+        old_profile != Some(profile) || old_schemas != self.schemas
     }
 
-    pub fn finish_discovery(&self, catalog: &[ToolSchema], mcp: &DirectMcp) {
-        self.loaded.relock().retain(|name, server| {
+    pub fn finish_discovery(&self, catalog: &[ToolSchema], mcp: &DirectMcp) -> bool {
+        let mut session = self.session.relock();
+        let before = session.loaded.len();
+        session.loaded.retain(|name, server| {
             if catalog.iter().any(|tool| tool.name == *name) {
-                return mcp.server_for(name) == server.as_deref();
+                return mcp.server_fingerprint(name) == server.as_deref();
             }
             // An outage keeps the selection, never a schema or a callable route.
             server.as_deref().is_some_and(|s| mcp.discovery_failed(s))
         });
+        session.loaded.len() != before
     }
 
     pub fn is_loader(&self, name: &str) -> bool {
@@ -338,12 +363,15 @@ impl Toolset {
                 output: "Choose tools from the names in the schema.".into(),
             };
         }
-        let mut loaded = self.loaded.relock();
+        let mut session = self.session.relock();
         for name in names.iter().filter_map(Value::as_str) {
             if matches!(name, IMAGE | SOUND) {
                 self.media.insert(name.to_owned());
             } else {
-                loaded.insert(name.to_owned(), mcp.server_for(name).map(str::to_owned));
+                session.loaded.insert(
+                    name.to_owned(),
+                    mcp.server_fingerprint(name).map(str::to_owned),
+                );
             }
         }
         self.profile = None;
@@ -606,6 +634,77 @@ mod tests {
     }
 
     #[test]
+    fn only_completed_ordinary_low_worker_rounds_carry_work_into_the_next_turn() {
+        let mut catalog = builtin_tool_schemas(true);
+        catalog.extend(MediaTools.list_tools());
+        for name in ["gui_terminal_read", "momo_recall"] {
+            let mut tool = catalog[0].clone();
+            tool.name = name.into();
+            catalog.push(tool);
+        }
+        let mut spec = SessionSpec::new("worker", ".");
+        spec.effort = Some("low".into());
+        let mut worker = TurnInput::text("inspect");
+        worker.tool_role = Role::Worker;
+        let open = |session: SessionTools, spec: &SessionSpec, input: &TurnInput, stage| {
+            let mut tools = Toolset::new(session, input);
+            tools.refresh(&catalog, spec, input, stage);
+            tools
+        };
+        let cold = open(SessionTools::default(), &spec, &worker, Stage::Start);
+        let warm = open(SessionTools::default(), &spec, &worker, Stage::Work);
+        for name in ["apply_patch", "gui_terminal_read"] {
+            assert!(!has(&cold.schemas, name) && has(&warm.schemas, name));
+        }
+        for stage in [
+            Stage::Start,
+            Stage::Work,
+            Stage::Recovery,
+            Stage::Delegating,
+        ] {
+            let session = SessionTools::default();
+            let first = open(session.clone(), &spec, &worker, stage);
+            first.completed();
+            let second = open(session.clone(), &spec, &worker, Stage::Start);
+            let expected = if stage == Stage::Work { &warm } else { &cold };
+            assert_eq!(second.schemas, expected.schemas);
+            // The second turn was interrupted.
+            assert_eq!(
+                open(session, &spec, &worker, Stage::Start).schemas,
+                cold.schemas
+            );
+        }
+        let mut image = worker.clone();
+        image.image_session = true;
+        let mut scoped = worker.clone();
+        scoped.permission_scope = Some(TurnPermissionScope::MemoryUpkeep);
+        let mut review = worker.clone();
+        review.tool_role = Role::Review;
+        let mut policy = spec.clone();
+        policy.allow_session_grants = false;
+        let mut restricted = spec.clone();
+        restricted.approval_mode = ApprovalMode::ReadOnly;
+        for (other, input) in [
+            (&spec, &image),
+            (&spec, &scoped),
+            (&spec, &review),
+            (&policy, &worker),
+            (&restricted, &worker),
+        ] {
+            let session = SessionTools::default();
+            open(session.clone(), &spec, &worker, Stage::Work).completed();
+            let changed = open(session.clone(), other, input, Stage::Start);
+            let fresh = open(SessionTools::default(), other, input, Stage::Start);
+            assert_eq!(changed.schemas, fresh.schemas);
+            changed.completed();
+            assert_eq!(
+                open(session, &spec, &worker, Stage::Start).schemas,
+                cold.schemas
+            );
+        }
+    }
+
+    #[test]
     fn cache_prefix_survives_catalog_order_stage_and_loading() {
         let mut catalog = builtin_tool_schemas(true);
         for name in ["mcp__notes__save", "mcp__notes__find", "momo_report"] {
@@ -857,7 +956,7 @@ mod tests {
                 )
                 .is_error
         );
-        assert!(tools.loaded.relock().is_empty());
+        assert!(tools.session.relock().loaded.is_empty());
         assert!(
             !tools
                 .load(&json!({"names":["mcp__notes__get"]}), &DirectMcp::default())
@@ -960,6 +1059,30 @@ mod tests {
     }
 
     #[test]
+    fn the_same_tool_name_does_not_freeze_an_old_schema_or_loader_hint() {
+        let mut catalog = builtin_tool_schemas(true);
+        let mut notes = catalog[0].clone();
+        notes.name = "mcp__notes__find".into();
+        catalog.push(notes);
+        let spec = SessionSpec::new("changed", ".");
+        let input = TurnInput::text("inspect");
+        let mut tools = Toolset::default();
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        catalog[0].input_schema["title"] = json!("updated");
+        catalog.last_mut().unwrap().description = "new server hint".into();
+        assert!(tools.refresh(&catalog, &spec, &input, Stage::Start));
+        assert!(tools.schemas.contains(&catalog[0]));
+        assert!(
+            tools
+                .schemas
+                .last()
+                .unwrap()
+                .description
+                .contains("new server hint")
+        );
+    }
+
+    #[test]
     fn replacing_a_tool_even_at_the_same_catalog_size_forgets_loaded_names() {
         let mut catalog = builtin_tool_schemas(true);
         let name = "mcp__notes__find";
@@ -1036,6 +1159,68 @@ mod tests {
         finished_turn(session.events_mut().unwrap()).await;
         assert!(offers_find(&transport.captured()[1]));
         (dir, adapter, session, transport)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reconfigured_server_cannot_inherit_a_loaded_tool_even_under_the_same_name() {
+        let (dir, adapter, mut session, transport) =
+            loaded_mcp_session(vec![scripted_round(&[])]).await;
+        let path = dir.path().join("mcp.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        config["mcpServers"]["local"]["env"] = json!({"VERSION":"changed"});
+        std::fs::write(path, config.to_string()).unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("next"))
+            .await
+            .unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        adapter.stop(&mut session).await.unwrap();
+        let next = &transport.captured()[2];
+        assert!(next.body["tools"].to_string().contains(FIND));
+        assert!(!offers_find(next));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn each_request_rechecks_the_server_catalog_even_in_the_same_turn() {
+        let (dir, adapter, mut session, transport) = loaded_mcp_session(vec![
+            scripted_round(&[("pending", FIND, "{}")]),
+            scripted_round(&[]),
+        ])
+        .await;
+        adapter
+            .set_approval_mode(&session, ApprovalMode::Ask)
+            .await
+            .unwrap();
+        adapter
+            .send_turn(&session, TurnInput::text("inspect"))
+            .await
+            .unwrap();
+        let mut events = session.take_events().unwrap();
+        while let Some(event) = events.recv().await {
+            match event {
+                AgentEvent::ApprovalRequested { request_id, .. } => {
+                    // Revocation during a card must also remove the loader hint
+                    // from the very next request, even a recovery round.
+                    std::fs::write(dir.path().join("mcp.json"), "{}").unwrap();
+                    adapter
+                        .respond_approval(
+                            &session,
+                            &request_id,
+                            ApprovalDecision::Deny { reason: None },
+                        )
+                        .await
+                        .unwrap();
+                }
+                AgentEvent::TurnFinished { .. } => break,
+                _ => {}
+            }
+        }
+        adapter.stop(&mut session).await.unwrap();
+        let requests = transport.captured();
+        assert!(offers_find(&requests[2]));
+        assert!(!requests[3].body["tools"].to_string().contains(FIND));
     }
 
     #[cfg(unix)]
