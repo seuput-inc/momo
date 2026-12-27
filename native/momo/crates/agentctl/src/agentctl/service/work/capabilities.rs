@@ -36,7 +36,7 @@ static TOOLS: LazyLock<Vec<Capability>> = LazyLock::new(|| {
                 when,
                 status: CapabilityStatus::Ready,
                 call_hint: name.into(),
-                read_only: matches!(tool, Tool::List | Tool::Read | Tool::AppList | Tool::Recall),
+                read_only: tool.read_only(),
             }
         })
         .collect()
@@ -176,7 +176,10 @@ pub fn rank(entries: &[Capability], query: &str) -> Vec<Capability> {
 
 // get_settings reports the live lane's policy, including internal read-only
 // overrides. A missing reply must not authorize a project command.
-pub(super) async fn approval(control: &AgentControl, target: &ControlTab) -> ApprovalMode {
+pub(in crate::agentctl::service) async fn approval(
+    control: &AgentControl,
+    target: &ControlTab,
+) -> ApprovalMode {
     if target.backend.is_none_or(|id| id == BackendId::Omp) {
         return ApprovalMode::Ask;
     }
@@ -197,7 +200,7 @@ pub(super) async fn approval(control: &AgentControl, target: &ControlTab) -> App
 
 // Check again after any async boundary. A replacement in the same tab must
 // never inherit a permission read from the previous session.
-pub(super) fn current(state: &HostState, target: &ControlTab) -> bool {
+pub(in crate::agentctl::service) fn current(state: &HostState, target: &ControlTab) -> bool {
     state.enabled
         && target.device.is_none()
         && !target.viewing
@@ -656,6 +659,10 @@ fn explicit_name(name: &str, quoted: bool) -> bool {
                 | "search"
                 | "enable"
                 | "disable"
+                // MCP annotations in a work brief are protocol fields. An
+                // actual configured server still matches independently.
+                | "readonlyhint"
+                | "annotations.readonlyhint"
                 | "native"
                 | "external"
                 | "all"
@@ -987,6 +994,17 @@ mod tests {
                 "{request}"
             );
         }
+    }
+
+    #[test]
+    fn capabilities_mcp_annotations_do_not_trigger_an_install_request() {
+        for request in [
+            "단일 사서 · readOnlyHint MCP · momo_ptc",
+            "Use `annotations.readOnlyHint` MCP metadata",
+        ] {
+            assert_eq!(warning(&[], request), None);
+        }
+        assert!(warning(&[], "mcp__readonlyhint__search").is_some());
     }
 
     #[test]

@@ -163,13 +163,7 @@ fn tool_rows(
             expand(first, signature(&schema.input_schema), &schema.description);
         }
     }
-    tools
-        .into_iter()
-        .map(|mut cap| {
-            cap.read_only |= matches!(Tool::from_name(&cap.name), Some(Tool::Result | Tool::Find));
-            row(cap)
-        })
-        .collect()
+    tools.into_iter().map(row).collect()
 }
 
 fn row(cap: Capability) -> Value {

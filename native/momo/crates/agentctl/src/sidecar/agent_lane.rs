@@ -9,6 +9,7 @@
 mod compact;
 mod context;
 pub(super) mod goal;
+mod home;
 mod image_refs;
 mod mail;
 mod memory;
@@ -191,6 +192,7 @@ struct PreparedContext {
     recovery: Option<super::handoff::PreparedRecovery>,
     memory: Option<memory::Prepared>,
     work: Option<memory::Work>,
+    home: Option<home::Prepared>,
 }
 
 impl PreparedContext {
@@ -198,20 +200,23 @@ impl PreparedContext {
         recovery: Option<super::handoff::Recovery>,
         memory: Option<memory::Request>,
         work: Option<memory::Work>,
+        home: Option<home::Request>,
     ) -> Self {
-        let (recovery, memory) = tokio::join!(
+        let (recovery, memory, home) = tokio::join!(
             async { recovery?.prepare_note().await },
-            memory::prepare(memory)
+            memory::prepare(memory),
+            home::prepare(home)
         );
         Self {
             recovery,
             memory,
             work,
+            home,
         }
     }
 
     // Synchronous at the send boundary. Neither check reads the worktree or MEMORY.md.
-    fn inject(self, input: &mut TurnInput) {
+    fn inject(self, input: &mut TurnInput) -> context_compiler::TurnReference {
         if let Some(note) = self.recovery.and_then(|recovery| recovery.current()) {
             context_compiler::append_turn_context(input, &note);
         }
@@ -221,6 +226,7 @@ impl PreparedContext {
         if let Some(work) = self.work {
             work.inject(input);
         }
+        self.home.map(home::Prepared::inject).unwrap_or_default()
     }
 }
 
@@ -1666,6 +1672,16 @@ impl AgentTranscriptBridge {
                 self.settle_superseded(session_id, turn_gen, &mut frames);
             }
             _ => self.deliver_prompts(session_id, turn_gen, &mut frames),
+        }
+        // A CLI can send its first tool before TurnStarted. Initialize the
+        // generation before remembering the name, as start_turn clears it.
+        if !self.turn_active
+            && matches!(
+                event,
+                AgentEvent::ToolCallStarted { .. } | AgentEvent::ToolCallFinished { .. }
+            )
+        {
+            self.start_turn(session_id, turn_gen, &mut frames);
         }
         match event {
             AgentEvent::TurnStarted { model, .. } => {
@@ -3354,7 +3370,7 @@ impl AgentBackend {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
         };
-        self.memory.finish(reason.delivered());
+        self.memory.finish(*reason);
         self.note_scope_turn_finished(event);
         if !reason.delivered() {
             let _ = self.restore_mail(false);
@@ -4096,6 +4112,9 @@ impl AgentBackend {
                 && !matches!(ty, "agent_start" | "agent_end")
             {
                 self.output_rate.observe(ty, frame, now_ms);
+                if matches!(ty, "tool_execution_start" | "tool_execution_end") {
+                    self.memory.home.observe(turn_gen, frame);
+                }
             }
         }
         if matches!(event, AgentEvent::TurnFinished { .. }) {
@@ -5767,12 +5786,16 @@ impl AgentBackend {
                         .deliver_prompts(session, turn_gen, &mut self.outbox);
                 }
                 self.choose_turn_options(parsed, &mut input);
-                self.include_mail_notes(&mut input);
                 let skill_owner = crate::agentctl::service::native_lane(
                     tab,
                     self.backend,
                     self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                 );
+                let home = self
+                    .memory
+                    .home
+                    .start(skill_owner.as_ref(), self.backend, &input);
+                self.include_mail_notes(&mut input);
                 let work = self.prepare_bot_note(&input);
                 let recovery = self.recovery(tab);
                 let turn_state = Arc::clone(&self.turn_state);
@@ -5811,16 +5834,16 @@ impl AgentBackend {
                         let mut session = stale.session.lock().await;
                         let _ = stale.adapter.stop(&mut session).await;
                     }
-                    let context = PreparedContext::prepare(recovery, memory, work).await;
+                    let context = PreparedContext::prepare(recovery, memory, work, home).await;
                     let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
                         // Stop can reach the adapter while this prompt is still being
                         // prepared. Do not start a turn behind its own interrupt.
                         if turn_state.relock().can_submit(turn_gen, cancel_epoch) {
-                            context.inject(&mut input);
+                            let reference = context.inject(&mut input);
                             submitted = true;
-                            adapter.send_turn(&guard, input).await
+                            reference.scope(adapter.send_turn(&guard, input)).await
                         } else {
                             let _ =
                                 inbox.send(interrupted_turn(generation, turn_gen, turn_id.clone()));
@@ -5881,9 +5904,11 @@ impl AgentBackend {
                                             let _ = adapter.stop(&mut session).await;
                                             Err(superseded())
                                         } else {
-                                            context.inject(&mut input);
+                                            let reference = context.inject(&mut input);
                                             submitted = true;
-                                            let res = adapter.send_turn(&session, input).await;
+                                            let res = reference
+                                                .scope(adapter.send_turn(&session, input))
+                                                .await;
                                             let history = adapter.session_messages(&session).await;
                                             let events = session.take_events();
                                             let _ = inbox.send(super::lane::Msg::AgentStarted {
@@ -9355,7 +9380,7 @@ mod tests {
                 123,
             );
             let mut input = lane.turn_input("continue".into());
-            PreparedContext::prepare(lane.recovery(tab), None, None)
+            PreparedContext::prepare(lane.recovery(tab), None, None, None)
                 .await
                 .inject(&mut input);
             let text = input.system_prompt.unwrap();
@@ -10075,6 +10100,22 @@ mod tests {
                 None,
             ),
             ("MCP Tool momo_recall", json!({"query":"release"}), None),
+            (
+                "MCP Tool momo_home_search",
+                json!({"query":"release"}),
+                None,
+            ),
+            (
+                "MCP Tool mcp__momo__momo_home_read",
+                json!({"ref":"ticket"}),
+                None,
+            ),
+            ("momo_home_links", json!({"ref":"ticket"}), Some("expired")),
+            (
+                "MCP Tool momo_home_propose",
+                json!({"kind":"lesson","title":"Release check","problem":"Failed","resolution":"Recheck"}),
+                None,
+            ),
             (
                 "view_file",
                 json!({"AbsolutePath":"skills/release-check/SKILL.md"}),

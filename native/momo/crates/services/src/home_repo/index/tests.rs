@@ -66,6 +66,35 @@ impl Corpus {
 }
 
 #[test]
+fn verification_follows_the_exact_blob_until_the_document_changes() {
+    let mut corpus = Corpus::new();
+    let path = "lessons/parcel.md";
+    let verified = |c: &Corpus| {
+        c.search("Parcel")["hits"][0]["reason"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r == "verified")
+    };
+    corpus.write(path, "# Parcel\nRefresh the parser.");
+    corpus.reconcile();
+    let blob = corpus.index.current(path).unwrap().1;
+    assert!(!verified(&corpus));
+    corpus.index.outcome(path, &blob, true).unwrap();
+    assert!(verified(&corpus));
+    corpus.update(&[path]);
+    assert!(verified(&corpus));
+    corpus.write(path, "# Parcel\nReplace the parser.");
+    corpus.update(&[path]);
+    assert!(!verified(&corpus));
+    assert_eq!(
+        corpus.index.outcome(path, &blob, true),
+        Err(Error::RevisionConflict)
+    );
+    assert!(!verified(&corpus));
+}
+
+#[test]
 fn plain_markdown_rebuilds_without_touching_the_clone_or_the_inbox() {
     let mut corpus = Corpus::new();
     let body = "---\r\ntitle: 한국어 문서\r\ntags: [git, api]\r\npinned: true\r\ncustom: 'unchanged'\r\n---\r\n# 문서\r\n## **연결** 방법\r\n인증토큰을 생성하세요.\r\n### Code\r\ncreateOmpApi HTTPServer FooBar foo_bar gh-auth CAFÉ 日本語 支付服务\r\n";

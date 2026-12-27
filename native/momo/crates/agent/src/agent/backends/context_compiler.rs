@@ -4,7 +4,42 @@ use super::TurnInput;
 use serde::Deserialize;
 use std::borrow::Cow;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
+
+tokio::task_local! {
+    static REFERENCE: TurnReference;
+}
+
+/// A private reference belongs only to the outgoing user message. Keep it
+/// outside TurnInput, journal records, handoffs and the instruction cache.
+/// Adapters moving a request to a separate task capture this handle and
+/// recheck access every time they construct a fresh wire projection.
+#[derive(Clone, Default)]
+pub struct TurnReference(Option<Arc<dyn Fn() -> Option<String> + Send + Sync>>);
+
+impl TurnReference {
+    pub fn new(render: impl Fn() -> Option<String> + Send + Sync + 'static) -> Self {
+        Self(Some(Arc::new(render)))
+    }
+
+    pub async fn scope<F: Future>(self, send: F) -> F::Output {
+        REFERENCE.scope(self, send).await
+    }
+
+    pub(super) fn current() -> Self {
+        REFERENCE.try_with(Clone::clone).unwrap_or_default()
+    }
+
+    pub(super) fn pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub(super) fn append(&self, prompt: &mut String) {
+        if let Some(data) = self.0.as_ref().and_then(|render| render()) {
+            prompt.push_str(&data);
+        }
+    }
+}
 
 /// UTF-8 bytes, including labels and truncation markers. The OMP bridge uses
 /// the same table. Keep mandatory instructions and access rules outside it.

@@ -2956,6 +2956,7 @@ impl AgentAdapter for DirectApiAdapter {
             let (turn_gen, mut cancel_rx) = runtime.active_cancel.begin();
             let (started, ready) = oneshot::channel();
             let runtime_bg = Arc::clone(&runtime);
+            let reference = super::context_compiler::TurnReference::current();
             // Own the input write from the outset. Even if this caller goes away during
             // spawn_blocking, shutdown must join the write and its matching checkpoint.
             *task = Some(tokio::spawn(async move {
@@ -3119,7 +3120,10 @@ impl AgentAdapter for DirectApiAdapter {
                 // Keep the wire model (including provider defaults) unless the provider names a more specific one.
                 let mut reply_model = initial_req.body["model"].as_str().map(str::to_owned);
                 // Shortening may take a model call, which only an accepted turn makes.
-                let mut next_req = (!pressed && !compacting).then_some(initial_req);
+                // A private reference can be revoked while tool discovery
+                // runs. Build that request at the send boundary below.
+                let mut next_req =
+                    (!pressed && !compacting && !reference.pending()).then_some(initial_req);
                 let mut mcp = DirectMcp::default();
                 let mut discovered = false;
                 let mut attempt = 0;
@@ -3306,17 +3310,27 @@ impl AgentAdapter for DirectApiAdapter {
                             if did_compact && !current() {
                                 continue;
                             }
+                            // Reserve a place for the effort event before checking a
+                            // private reference. No await between projection and send.
+                            let effort_event = if level_changed && effort.level.is_some() {
+                                tx.reserve().await.ok()
+                            } else {
+                                None
+                            };
                             let mut wire = runtime_bg.projection.relock().view(&messages);
-                            if compacted
-                                && (input.room_roster.is_some() || input.bot_work.is_some())
-                            {
+                            let expand = compacted
+                                && (input.room_roster.is_some() || input.bot_work.is_some());
+                            if expand || reference.pending() {
                                 // Apply to each new wire projection. The journal and the
                                 // history used to align tool rounds must stay unchanged.
                                 if let Some(wake) = wire.iter_mut().rev().find(|m| {
                                     m.role == ConversationRole::User && m.content == input.prompt
                                 }) {
-                                    wake.content = input.prompt_after_compaction().into_owned();
-                                } else if let Some(summary) = wire.first_mut() {
+                                    if expand {
+                                        wake.content = input.prompt_after_compaction().into_owned();
+                                    }
+                                    reference.append(&mut wake.content);
+                                } else if expand && let Some(summary) = wire.first_mut() {
                                     // A later tool round can fold the wake itself.
                                     if let Some((_, roster)) = input.room_roster.as_deref() {
                                         summary.content.push_str("\n\n");
@@ -3330,19 +3344,19 @@ impl AgentAdapter for DirectApiAdapter {
                             sent_estimate = compaction::estimate(&wire, &limits);
                             match build(&wire, true) {
                                 Ok(req) => {
-                                    if level_changed && let Some(level) = &effort.level {
-                                        let _ = tx
-                                            .send((
-                                                my_gen,
-                                                AgentEvent::EffortChanged {
-                                                    level: level.clone(),
-                                                },
-                                            ))
-                                            .await;
+                                    if let (Some(slot), Some(level)) = (effort_event, &effort.level)
+                                    {
+                                        slot.send((
+                                            my_gen,
+                                            AgentEvent::EffortChanged {
+                                                level: level.clone(),
+                                            },
+                                        ));
                                     }
                                     req
                                 }
                                 Err(error) => {
+                                    drop(effort_event);
                                     emit_turn_error(
                                         &tx,
                                         my_gen,
@@ -3516,7 +3530,8 @@ impl AgentAdapter for DirectApiAdapter {
                             _ = &mut cancel_rx => round_result = None,
                             Ok(_) = steers.wait_for(|through| *through > messages.len()) => redirected = true,
                             _ = tokio::time::sleep(std::time::Duration::from_millis(delay)) => {
-                                next_req = Some(http_req);
+                                // A retry can outlive a Home grant or document.
+                                next_req = (!reference.pending()).then_some(http_req);
                                 continue;
                             }
                         }
@@ -3711,6 +3726,13 @@ impl AgentAdapter for DirectApiAdapter {
                     let mut batch = ReadBatch::default();
                     while let Some(call) = calls.next() {
                         let read = is_read_only_tool(&call.name);
+                        // Home reads must still dispatch through the live native
+                        // host, never the file executor's parallel batch. An
+                        // external or custom tool name alone grants no rights.
+                        let home_read = super::home_read_tool(&call.name)
+                            && host.as_ref().is_some_and(|(control, _)| {
+                                control.native_tools().iter().any(|t| t.name == call.name)
+                            });
                         // A shell command a turn scope lets run still runs with its read-only environment.
                         let mut control_env =
                             crate::agent::types::control_env(&runtime_bg.spec.env);
@@ -3832,7 +3854,11 @@ impl AgentAdapter for DirectApiAdapter {
                                 "worker_scratch", "policy_denied", &call.name,
                                 "Use a standalone deletion of one directory directly under MOMO_SCRATCH_DIR.".into(),
                             ))
-                        } else if read || cleanup.is_some() || toolset.is_loader(&call.name) {
+                        } else if read
+                            || home_read
+                            || cleanup.is_some()
+                            || toolset.is_loader(&call.name)
+                        {
                             None
                         } else {
                             match approval_mode {
@@ -4640,6 +4666,65 @@ pub mod tests {
     use crate::agent::types::DirectApiConfig;
 
     #[tokio::test]
+    async fn a_home_reference_is_user_data_only_and_rechecked_on_each_tool_round() {
+        use crate::agent::backends::context_compiler::TurnReference;
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("note.txt"), "ok").unwrap();
+        let transport = Arc::new(ScriptedSseTransport::new(vec![
+            tool_use_round("read"),
+            scripted_round(&[]),
+            scripted_round(&[]),
+        ]));
+        let adapter = DirectApiAdapter::new(
+            DirectApiProvider::Anthropic,
+            Arc::new(LocalToolExecutor::with_root(dir.path())),
+        )
+        .with_api_key("test")
+        .with_transport(transport.clone());
+        let mut session = adapter
+            .start(SessionSpec::new("home-reference", dir.path()))
+            .await
+            .unwrap();
+        let mut input = TurnInput::text("inspect");
+        input.system_prompt = Some("standing rules".into());
+        let allowed = std::sync::atomic::AtomicBool::new(true);
+        let reference = TurnReference::new(move || {
+            allowed
+                .swap(false, Ordering::SeqCst)
+                .then(|| "\n\nprivate-example".into())
+        });
+        reference
+            .scope(adapter.send_turn(&session, input))
+            .await
+            .unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        adapter
+            .send_turn(&session, TurnInput::text("again"))
+            .await
+            .unwrap();
+        finished_turn(session.events_mut().unwrap()).await;
+        let requests = transport.captured();
+        assert_eq!(requests.len(), 3);
+        let first = &requests[0].body;
+        assert_eq!(first["messages"][0]["role"], "user");
+        assert!(
+            first["messages"][0]["content"]
+                .to_string()
+                .contains("private-example")
+        );
+        assert_eq!(first.to_string().matches("private-example").count(), 1);
+        for request in &requests[1..] {
+            assert!(!request.body.to_string().contains("private-example"));
+        }
+        assert!(
+            !json!(adapter.session_messages(&session).await)
+                .to_string()
+                .contains("private-example")
+        );
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn low_worker_keeps_the_work_prefix_across_turns_until_permissions_change() {
         let transport = Arc::new(ScriptedSseTransport::new(vec![
             tool_use_round("read"),
@@ -5173,7 +5258,7 @@ pub mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn retries_only_rejected_requests_and_respects_retry_after() {
-        struct Busy(StdMutex<Vec<(tokio::time::Instant, u32, bool)>>);
+        struct Busy(StdMutex<Vec<(tokio::time::Instant, u32, bool, bool)>>);
         impl SseTransport for Busy {
             fn stream_round<'a>(
                 &'a self,
@@ -5187,6 +5272,7 @@ pub mod tests {
                     tokio::time::Instant::now(),
                     round,
                     request.body["tools"].to_string().contains("write_file"),
+                    request.body.to_string().contains("private-example"),
                 ));
                 let n = calls.len();
                 Box::pin(async move {
@@ -5217,7 +5303,12 @@ pub mod tests {
             .start(SessionSpec::new("retry", "/repo"))
             .await
             .unwrap();
-        send_text(&adapter, &session, "try").await;
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        super::super::context_compiler::TurnReference::new(move || {
+            (checks.fetch_add(1, Ordering::SeqCst) < 2).then(|| "\nprivate-example".into())
+        })
+        .scope(send_text(&adapter, &session, "try"))
+        .await;
         let events = session.events_mut().unwrap();
         while let Some(event) = events.recv().await {
             if matches!(event, AgentEvent::SessionStateChanged { detail: Some(detail), .. } if detail.contains("retry-after-ms="))
@@ -5233,8 +5324,9 @@ pub mod tests {
         assert!(!events.iter().any(|e| matches!(e, AgentEvent::Error { .. })));
         let times = busy.0.relock();
         assert_eq!(times.len(), 3);
-        assert!(times.iter().all(|(_, round, _)| *round == 0));
+        assert!(times.iter().all(|(_, round, _, _)| *round == 0));
         assert!(times[0].2 && !times[1].2 && !times[2].2);
+        assert!(times[0].3 && times[1].3 && !times[2].3);
         assert_eq!((times[1].0 - times[0].0).as_millis(), 3210);
         assert_eq!((times[2].0 - times[1].0).as_millis(), 2000);
         assert_eq!(retry_delay(&provider_http_error(400, "", None), 0), None);

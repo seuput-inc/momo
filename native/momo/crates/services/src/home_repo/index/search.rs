@@ -195,6 +195,30 @@ fn candidates(
 }
 
 impl Index {
+    /// Update the existing usefulness and freshness signals only for the
+    /// exact version delivered to the turn. A replaced page inherits no pass.
+    pub(in crate::home_repo) fn outcome(&self, path: &str, blob: &str, passed: bool) -> Result<()> {
+        if self.current(path)?.1 != blob {
+            return Err(Error::RevisionConflict);
+        }
+        let count = self.db.execute(
+            "INSERT INTO usage(document_id,verified_successes,verified_failures,last_use,last_verified)
+             SELECT id,?3,1-?3,datetime('now'),CASE WHEN ?3 THEN datetime('now') END
+             FROM documents WHERE path=?1 AND blob_oid=?2 AND status='active' AND index_error IS NULL
+             ON CONFLICT(document_id) DO UPDATE SET
+               verified_successes=usage.verified_successes+excluded.verified_successes,
+               verified_failures=usage.verified_failures+excluded.verified_failures,
+               last_use=excluded.last_use,
+               last_verified=coalesce(excluded.last_verified, usage.last_verified)",
+            params![path,blob,passed],
+        )?;
+        if count == 1 {
+            Ok(())
+        } else {
+            Err(Error::RevisionConflict)
+        }
+    }
+
     fn issue(&self, section: Section, binding: &str, epoch: u64) -> Result<String> {
         let mut nonce = [0; 16];
         momo_base::sys::random(&mut nonce)?;
@@ -258,6 +282,56 @@ impl Index {
         Ok(json!({"op":"search","hasHits":!hits.is_empty(),"hits":hits}))
     }
 
+    fn named_section(&self, path: &str, heading: Option<&str>) -> Result<Section> {
+        let mut stmt = self.db.prepare(
+            "SELECT d.blob_oid, s.heading, s.start_byte, s.end_byte FROM sections s
+             JOIN documents d ON s.document_id=d.id
+             WHERE d.path=? AND d.index_error IS NULL ORDER BY s.ordinal",
+        )?;
+        let mut rows = stmt.query([path])?;
+        let mut found = None;
+        let name = heading.map(normalized);
+        while let Some(row) = rows.next()? {
+            let title: Option<String> = row.get(1)?;
+            if let Some(name) = &name
+                && !title
+                    .as_ref()
+                    .is_some_and(|h| markdown::anchors(h).contains(name))
+            {
+                continue;
+            }
+            if found.is_some() {
+                return Err(Error::RevisionConflict);
+            }
+            found = Some(Section {
+                path: path.into(),
+                blob: row.get(0)?,
+                heading: title,
+                start: row.get::<_, u32>(2)? as usize,
+                end: row.get::<_, u32>(3)? as usize,
+            });
+            if name.is_none() {
+                break;
+            }
+        }
+        found.ok_or(Error::InvalidPath)
+    }
+
+    pub(in crate::home_repo) fn linked_section(
+        &self,
+        path: &str,
+        blob: &str,
+        heading: Option<&str>,
+        binding: &str,
+        epoch: u64,
+    ) -> Result<String> {
+        let section = self.named_section(path, heading)?;
+        if section.blob != blob || self.current(path)?.1 != blob {
+            return Err(Error::RevisionConflict);
+        }
+        self.issue(section, binding, epoch)
+    }
+
     pub(super) fn section(&self, request: &Value, binding: &str, epoch: u64) -> Result<Value> {
         let section = if let Some(id) = request.get("ref") {
             let id = id.as_str().ok_or(Error::Forbidden)?;
@@ -275,31 +349,7 @@ impl Index {
         } else {
             let path = path(request)?;
             let heading = request["heading"].as_str().ok_or(Error::InvalidPath)?;
-            let mut stmt = self.db.prepare(
-                "SELECT d.blob_oid, s.heading, s.start_byte, s.end_byte FROM sections s
-                 JOIN documents d ON s.document_id=d.id
-                 WHERE d.path=? AND s.heading IS NOT NULL AND d.index_error IS NULL
-                 ORDER BY s.ordinal",
-            )?;
-            let mut rows = stmt.query([path])?;
-            let mut found = None;
-            let name = normalized(heading);
-            while let Some(row) = rows.next()? {
-                let title: String = row.get(1)?;
-                if markdown::anchors(&title).contains(&name) {
-                    if found.is_some() {
-                        return Err(Error::RevisionConflict);
-                    }
-                    found = Some(Section {
-                        path: path.into(),
-                        blob: row.get(0)?,
-                        heading: Some(title),
-                        start: row.get::<_, u32>(2)? as usize,
-                        end: row.get::<_, u32>(3)? as usize,
-                    });
-                }
-            }
-            found.ok_or(Error::InvalidPath)?
+            self.named_section(path, Some(heading))?
         };
         let (text, blob) = self.current(&section.path)?;
         if blob != section.blob {

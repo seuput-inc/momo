@@ -56,6 +56,15 @@ pub(in crate::agentctl::service) fn run<'a>(
             return rejected("busy");
         }
         let running = Arc::new(Running(ctl.clone(), tab.into()));
+        let home_scope = if plan.uses_home() {
+            match timeout_at(deadline, home_access(ctl, &caller)).await {
+                Ok(Ok(scope)) => Some(scope),
+                Ok(Err(code)) => return rejected(code),
+                Err(_) => return rejected("timeout"),
+            }
+        } else {
+            None
+        };
         let id = Identity::new(
             caller.device.as_deref(),
             &caller.session,
@@ -63,7 +72,9 @@ pub(in crate::agentctl::service) fn run<'a>(
             plan.request_id.as_deref(),
             args,
         );
-        let record = plan.request_id.is_some() || plan.writes();
+        // Home plans are pure reads. Even a named request must resolve
+        // references and permissions anew and never persist private text.
+        let record = home_scope.is_none() && (plan.request_id.is_some() || plan.writes());
         let began = ctl
             .plans
             .relock()
@@ -73,6 +84,7 @@ pub(in crate::agentctl::service) fn run<'a>(
             parent,
             budget: Default::default(),
             deadline,
+            home_scope,
             mcp: Default::default(),
             sources: Default::default(),
         };
@@ -80,15 +92,10 @@ pub(in crate::agentctl::service) fn run<'a>(
             .steps
             .iter()
             .any(|step| matches!(step.tool, PtcTool::Mcp | PtcTool::Find | PtcTool::Recall));
-        let needs_mcp = plan.steps.iter().any(|step| {
-            step.tool == PtcTool::Mcp
-                || step.tool == PtcTool::Find
-                    && step.args["kinds"]
-                        .as_array()
-                        .is_none_or(|kinds| kinds.iter().any(|kind| kind == "mcp"))
-        });
+        let needs_mcp = plan.steps.iter().any(Step::uses_mcp);
         match began {
             Err(code) => return rejected(code),
+            Ok(Some(_)) if context.home_scope.is_some() => return rejected("hidden"),
             Ok(Some(mut saved)) => {
                 if sensitive
                     && saved
@@ -169,6 +176,19 @@ fn includes(ids: &HashSet<String>, t: &ControlTab) -> bool {
         || t.session_path.as_deref().is_some_and(|p| {
             ids.contains(p) || super::super::text::saved_id(p).is_some_and(|id| ids.contains(id))
         })
+}
+
+async fn home_access(ctl: &AgentControl, caller: &VerifiedCaller) -> Checked<String> {
+    caller.check(ctl).map_err(|_| "caller_revoked")?;
+    let state = ctl.host.state();
+    let tab = state
+        .tabs
+        .iter()
+        .find(|t| t.tab_id == caller.tab)
+        .ok_or("caller_gone")?;
+    ctl.home_authorized(tab)
+        .await
+        .map_err(|_| "home_unavailable")
 }
 
 async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -> Checked<()> {
@@ -283,6 +303,13 @@ async fn visible(ctl: &AgentControl, ctx: &PtcContext, watch: &mut Visibility) -
                     return Err("hidden");
                 }
             }
+        }
+        // Before each wave (including every $from resolution) and before
+        // projecting the final result, require the original private binding.
+        if let Some(scope) = &ctx.home_scope
+            && &home_access(ctl, &ctx.caller).await? != scope
+        {
+            return Err("home_changed");
         }
         // No await between the final local visibility check and projection.
         let state = ctl.host.state();
@@ -492,11 +519,14 @@ async fn one(
         // field. Never scrape prose from the session or work tools.
         if !public.is_error {
             let data = match tool {
-                PtcTool::Find | PtcTool::Skill | PtcTool::Recall => {
-                    serde_json::from_str::<Value>(&public.text)
-                        .ok()
-                        .filter(Value::is_object)
-                }
+                PtcTool::Find
+                | PtcTool::Skill
+                | PtcTool::Recall
+                | PtcTool::HomeSearch
+                | PtcTool::HomeRead
+                | PtcTool::HomeLinks => serde_json::from_str::<Value>(&public.text)
+                    .ok()
+                    .filter(Value::is_object),
                 PtcTool::Memory => Some(json!({"text":public.text})),
                 _ => None,
             };

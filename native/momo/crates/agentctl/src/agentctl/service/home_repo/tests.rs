@@ -1,0 +1,120 @@
+use super::*;
+use crate::agentctl::service::{
+    Files,
+    host::Caps,
+    tests::{port_for, rig_with_port},
+    tuning::Tuning,
+};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub(crate) struct Fixture {
+    pub(crate) home: Arc<HomeRepo>,
+    pub(crate) public: Arc<AtomicBool>,
+    pub(super) dir: tempfile::TempDir,
+}
+
+impl Fixture {
+    pub(crate) async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let public = Arc::new(AtomicBool::new(false));
+        let remote = HomeRepo::test_server(dir.path());
+        let home = HomeRepo::test_with_remote(&dir.path().join("a"), "a", &remote, public.clone());
+        let fixture = Self { dir, home, public };
+        fixture
+            .manage(json!({"op":"connect","repository":"sample/home"}))
+            .await
+            .unwrap();
+        fixture
+    }
+
+    pub(crate) async fn save(&self, path: &str, text: &str) -> String {
+        let result = self
+            .home
+            .request(
+                Channel::Save,
+                json!({
+                    "opId":sha256_hex(format!("{path}\n{text}").as_bytes()),
+                    "path":path, "markdown":text, "expectedBlob":null
+                }),
+                Arc::new(|| true),
+                None,
+            )
+            .await
+            .unwrap();
+        result["blob"].as_str().unwrap().to_owned()
+    }
+
+    pub(crate) async fn manage(&self, req: Value) -> Result<Value> {
+        self.home
+            .request(Channel::Manage, req, Arc::new(|| true), None)
+            .await
+    }
+
+    pub(crate) async fn read(&self, req: Value) -> Result<Value> {
+        self.home
+            .request(Channel::Read, req, Arc::new(|| true), None)
+            .await
+    }
+
+    pub(crate) async fn access(&self) -> HomeAccess {
+        let cwd = self.dir.path().join("work");
+        std::fs::create_dir_all(&cwd).unwrap();
+        let (control, _) = rig_with_port(
+            port_for(json!({
+                "enabled":true, "windowOf":{"t":"1"},
+                "tabs":[{"tabId":"t","laneTab":"lane","status":"ready",
+                    "sessionPath":"s.jsonl", "sessionGeneration":1, "cwd":cwd}],
+            })),
+            Caps::default(),
+            &Files {
+                momo_home: Some(self.dir.path().to_owned()),
+                ..Files::default()
+            },
+            Tuning::default(),
+            |_, _| Ok(Value::Null),
+        );
+        control.set_home_window(|win, _| (win > 0).then(|| win.to_string()));
+        control.connect_home_repo(self.home.clone(), None).unwrap();
+        let caller = control.host.state().tabs[0].clone();
+        control.home_access(&caller).await.unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_public_repository_invalidates_prepared_access_and_pending_writes() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    assert!((ctx.access)());
+    fixture.public.store(true, Ordering::Release);
+    assert!(fixture.manage(json!({"op":"sync"})).await.is_err());
+    assert!(!(ctx.access)());
+    assert_eq!(ctx.revision(), None);
+    assert!(ctx.read(json!({"op":"tree"})).await.is_err());
+    assert!(ctx.control.home_access(&ctx.caller).await.is_err());
+}
+
+#[test]
+fn git_project_keys_are_host_scoped_and_do_not_expose_login_or_conflate_ports() {
+    for remote in [
+        "git@GitHub.com:Example/Repo.git",
+        "ssh://git@github.com/Example/Repo.git",
+        "https://user@github.com/example/repo.git/",
+    ] {
+        assert_eq!(
+            hosted_project(remote).as_deref(),
+            Some("github.com/example/repo")
+        );
+    }
+    for remote in [
+        "/work/example/repo",
+        "https://example.invalid:8443/example/repo",
+        "https://github.com/example/repo?name=other",
+        "git@example.invalid:../other/repo",
+    ] {
+        assert_eq!(hosted_project(remote), None);
+    }
+    assert_ne!(
+        hosted_project("git@example.invalid:example/Repo.git"),
+        hosted_project("git@example.invalid:example/repo.git")
+    );
+}

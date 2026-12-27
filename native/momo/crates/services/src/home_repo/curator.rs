@@ -180,6 +180,25 @@ pub struct Candidate {
     pub oid: String,
 }
 
+/// Private records of this binding in the existing WAL. Neither a network
+/// request nor a tool argument can select an arbitrary journal key.
+pub enum Record<'a> {
+    Ballot,
+    Signals(&'a str),
+}
+
+impl Record<'_> {
+    pub(super) fn key(&self) -> String {
+        match self {
+            Self::Ballot => "curator.ballot".into(),
+            Self::Signals(project) => format!(
+                "curator.signals.{}",
+                momo_base::sha256_hex(project.as_bytes())
+            ),
+        }
+    }
+}
+
 /// Methods run on a blocking worker, never on the IPC or network event loop.
 /// A leader is eligible only while synchronized to the given head. The shared
 /// authority rechecks current device grants, term, quorum and durable receipts
@@ -233,6 +252,9 @@ pub(super) struct Claim<'a> {
     pub lease: Lease,
     pub election: Election,
     pub proposals: Vec<Submission>,
+    /// Evidence can be revoked at any fence. Preserve the exact failed row
+    /// through cleanup without conflating it with a repository access error.
+    pub invalid_evidence: std::cell::Cell<Option<usize>>,
 }
 
 impl Claim<'_> {
@@ -242,9 +264,10 @@ impl Claim<'_> {
         {
             return Err(Error::CuratorBusy);
         }
-        for proposal in &self.proposals {
+        for (index, proposal) in self.proposals.iter().enumerate() {
             proposal.check()?;
             if !self.port.evidence_valid(proposal) {
+                self.invalid_evidence.set(Some(index));
                 return Err(Error::Forbidden);
             }
         }

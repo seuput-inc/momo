@@ -18,12 +18,13 @@ use super::{
     fail::{R, fail},
 };
 use crate::{agentctl::journal::ptc::Sources, relock::Relock};
+pub(super) use budget::OUTPUT as RESPONSE_BYTES;
 use budget::{Checked, ExecutionBudget};
 pub(super) use execute::run;
 pub(super) use find::{find, skills};
 pub(super) use policy::VerifiedCaller;
 use result::ControlData;
-pub(super) use result::OpStatus;
+pub(super) use result::{OpStatus, home_response};
 use serde_json::Value;
 use std::sync::Arc;
 use tokio::time::Instant;
@@ -33,6 +34,7 @@ struct PtcContext {
     parent: CallId,
     budget: Arc<ExecutionBudget>,
     deadline: Instant,
+    home_scope: Option<String>,
     mcp: mcp::Connections,
     sources: Arc<std::sync::Mutex<Sources>>,
 }

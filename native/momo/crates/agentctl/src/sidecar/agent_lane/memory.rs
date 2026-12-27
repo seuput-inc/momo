@@ -14,6 +14,7 @@ struct Delivered {
 
 #[derive(Default)]
 pub(super) struct Memory {
+    pub(super) home: super::home::Memory,
     held: Option<Delivered>,
     pending: Option<Arc<OnceLock<Delivered>>>,
     // The roster lives exactly as long as this lane's uncompacted context.
@@ -24,7 +25,12 @@ pub(super) struct Memory {
 }
 
 impl Memory {
-    pub(super) fn finish(&mut self, delivered: bool) {
+    pub(super) fn finish(&mut self, reason: TurnFinishReason) {
+        // No database write or proposal publication delays the lane.
+        if let Some(record) = self.home.finish(reason) {
+            tokio::spawn(record);
+        }
+        let delivered = reason.delivered();
         self.roster = self.pending_roster.take().filter(|_| delivered);
         self.work = self
             .pending_work
@@ -200,6 +206,9 @@ impl AgentBackend {
             context_compiler::standing(text, sections.iter().map(|s| s.text.as_str()), stable);
         let held = std::mem::take(&mut self.memory);
         self.memory.work = held.work.filter(|_| !fresh);
+        if !fresh {
+            self.memory.home = held.home;
+        }
         self.memory.pending_roster =
             self.prepare_roster(&mut input, held.roster.as_ref().filter(|_| !fresh));
         let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());

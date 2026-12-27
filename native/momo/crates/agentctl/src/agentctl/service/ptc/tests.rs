@@ -645,6 +645,208 @@ fn restricted_actions_are_rejected_before_any_step() {
 }
 
 #[test]
+fn direct_home_responses_fit_the_wire_limit_without_cutting_refs_or_escaped_text() {
+    let text = "💡한글\n\t\\\"\u{001f}".repeat(OUTPUT);
+    let ticket = "a".repeat(32);
+    let results = |value: Value| {
+        let raw = home_response(value.to_string()).unwrap();
+        assert!(raw.len() <= OUTPUT);
+        let result: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["truncated"], true);
+        assert_eq!(result["reason"], "response_byte_limit");
+        assert_eq!(result["limitBytes"], OUTPUT);
+        result
+    };
+    for heading in ["Short heading", &text] {
+        let body = results(json!({"ref":ticket,"heading":heading,"text":text}));
+        assert_eq!(body["ref"], ticket);
+        let clipped = body["text"].as_str().unwrap();
+        assert!(!clipped.is_empty() && text.starts_with(clipped));
+    }
+    for key in ["links", "backlinks", "hits"] {
+        let first = json!({"title":"Title","ref":ticket});
+        let list = results(json!({key:[first,{"title":text,"ref":ticket}]}));
+        assert_eq!(list[key], json!([first]));
+    }
+}
+
+#[test]
+fn home_receipts_keep_the_best_complete_rows_when_a_list_exceeds_the_budget() {
+    let best = json!({"title":"First","ref":"b".repeat(32)});
+    let large = json!({"title":"💡".repeat(OUTPUT),"ref":"c".repeat(32)});
+    for (tool, args, key) in [
+        ("momo_home_search", json!({"query":"needle"}), "hits"),
+        (
+            "momo_recall",
+            json!({"query":"needle","include_home":true}),
+            "hits",
+        ),
+        (
+            "momo_home_links",
+            json!({"ref":"a".repeat(32)}),
+            "backlinks",
+        ),
+    ] {
+        let ops = [Op {
+            id: "s".into(),
+            status: OpStatus::Succeeded,
+            data: Some(ControlData(json!({key:[best,large]}))),
+            code: None,
+            write: false,
+        }];
+        let path = format!("s/{key}");
+        let mut input = json!({"steps":[{"id":"s","tool":tool,"args":args}]});
+        for select in [false, true] {
+            if select {
+                input["select"] = json!([path]);
+            }
+            let plan = validate::parse(&input).unwrap();
+            let out = finish(&plan, &ops, &ExecutionBudget::default(), None);
+            assert!(!out.is_error && out.text.len() <= OUTPUT);
+            let result: Value = serde_json::from_str(&out.text).unwrap();
+            assert_eq!(result["truncated"], true);
+            assert_eq!(result["reason"], "response_byte_limit");
+            let rows = if select {
+                &result["selected"][&path]
+            } else {
+                &result["selected"]["s"][key]
+            };
+            assert_eq!(*rows, json!([best]));
+        }
+    }
+}
+
+#[test]
+fn home_data_never_feeds_writes_commands_mcp_or_unrelated_reads() {
+    for first in [
+        json!({"id":"s","tool":"momo_home_search","args":{"query":"issue"}}),
+        json!({"id":"s","tool":"momo_recall","args":{"query":"issue","include_home":true}}),
+    ] {
+        let from = json!({"$from":"s/hits/0/excerpt"});
+        for second in [
+            mcp_step("x", "docs", "search", json!({})),
+            mcp_step("x", "docs", "search", json!({"nested":[from]})),
+            json!({"id":"x","tool":"momo_find","args":{"query":"docs"}}),
+            json!({"id":"x","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}),
+            json!({"id":"x","tool":"momo_session_open","args":{"message":"start"}}),
+            json!({"id":"x","tool":"momo_item","args":{"action":"add","title":"issue"}}),
+            json!({"id":"x","tool":"momo_skill","args":{"action":"record_outcome","name":"test","success":true}}),
+            json!({"id":"x","tool":"momo_compare","args":{}}),
+            json!({"id":"x","tool":"momo_session_stop","args":{"session":"one"},"when":{"at":"s/hits/0/title","eq":"run"}}),
+            json!({"id":"x","tool":"momo_home_read","args":{"ref":from}}),
+            json!({"id":"x","tool":"momo_sessions","args":{"query":{"$from":"s/hits/0/ref"}}}),
+        ] {
+            assert_eq!(
+                validate::check(&json!({"steps":[first,second]})),
+                Err("taint"),
+                "{second}"
+            );
+        }
+        for tool in ["momo_home_propose", "run_command", "momo_app"] {
+            let step = json!({"id":"x","tool":tool,"args":{}});
+            assert_eq!(
+                validate::check(&json!({"steps":[first,step]})),
+                Err("not_in_plan")
+            );
+        }
+        let doc = json!({"id":"x","tool":"momo_home_read","args":{"ref":{"$from":"s/hits/0/ref"}}});
+        assert_eq!(
+            validate::check(&json!({"steps":[first,doc],"select":["x/text"]})),
+            Ok(())
+        );
+        let leak = json!({"id":"y","tool":"momo_home_search","args":{"query":{"$from":"x/text"}}});
+        assert_eq!(
+            validate::check(&json!({"steps":[first,doc,leak]})),
+            Err("taint")
+        );
+    }
+    let switch = json!({"id":"r","tool":"momo_recall","args":{"query":"memo","include_home":{"$from":"a/mergeReady"}}});
+    let compare = json!({"id":"a","tool":"momo_compare","args":{}});
+    assert_eq!(
+        validate::check(&json!({"steps":[compare,switch]})),
+        Err("invalid_args")
+    );
+    let guarded = json!({"steps":[
+        {"id":"s","tool":"momo_home_search","args":{"query":"needle","insights":true}},
+        {"id":"doc","tool":"momo_home_read","args":{"ref":{"$from":"s/hits/0/ref"}},
+         "when":{"at":"s/hasHits","eq":true}}
+    ], "select":["s/insights/top3Hits","s/hasHits","doc/text"]});
+    let plan = validate::parse(&guarded).unwrap();
+    let missing = Op {
+        id: "s".into(),
+        status: OpStatus::Succeeded,
+        data: Some(ControlData(json!({"hasHits":false,"hits":[]}))),
+        code: None,
+        write: false,
+    };
+    assert_eq!(
+        evaluate::arguments(&plan.steps[1], &[missing], &ExecutionBudget::default()),
+        Err("condition")
+    );
+}
+
+#[test]
+fn home_reads_obey_waves_ref_validation_and_the_full_escaped_receipt_budget() {
+    let mut steps = (0..=READS).map(|i| json!({"id":format!("s{i}"),"group":"g","tool":"momo_home_search","args":{"query":"needle"}})).collect::<Vec<_>>();
+    steps.push(json!({"id":"links","group":"g","tool":"momo_home_links","args":{"ref":{"$from":"s4/hits/0/ref"}}}));
+    steps.push(json!({"id":"doc","group":"g","tool":"momo_home_read","args":{"ref":{"$from":"links/links/0/ref"}}}));
+    let plan = validate::parse(&json!({"steps":steps})).unwrap();
+    assert_eq!(execute::wave(&plan.steps, 0), READS);
+    assert_eq!(execute::wave(&plan.steps[READS..], READS), 1);
+    assert_eq!(execute::wave(&plan.steps[READS + 1..], READS + 1), 1);
+    let ticket = "a".repeat(32);
+    let data = |id: &str, value| Op {
+        id: id.to_owned(),
+        status: OpStatus::Succeeded,
+        data: Some(ControlData(value)),
+        code: None,
+        write: false,
+    };
+    let mut ops = vec![data("s4", json!({"hits":[{"ref":ticket}]}))];
+    let budget = ExecutionBudget::default();
+    assert_eq!(
+        evaluate::arguments(&plan.steps[READS + 1], &ops, &budget),
+        Ok(json!({"ref":ticket}))
+    );
+    ops.push(data(
+        "links",
+        json!({"links":[{"ref":"lessons/secret.md"}]}),
+    ));
+    assert_eq!(
+        evaluate::arguments(&plan.steps[READS + 2], &ops, &budget),
+        Err("invalid_args")
+    );
+    ops.pop();
+    ops.push(data("links", json!({"links":[{"ref":ticket}]})));
+    let text = "💡한\n\t\\\"".repeat(OUTPUT);
+    ops.push(data(
+        "doc",
+        json!({"ref":ticket,"heading":"Title","text":text}),
+    ));
+    for select in [None, Some(vec!["doc/text"])] {
+        let mut input = json!({"steps":steps});
+        if let Some(fields) = select {
+            input["select"] = json!(fields);
+        }
+        let plan = validate::parse(&input).unwrap();
+        let receipt = finish(&plan, &ops, &budget, None);
+        assert!(!receipt.is_error && receipt.text.len() <= OUTPUT);
+        let result: Value = serde_json::from_str(&receipt.text).unwrap();
+        assert_eq!(result["truncated"], true);
+        let selected = &result["selected"];
+        let clipped = if plan.select.is_some() {
+            &selected["doc/text"]
+        } else {
+            assert_eq!(selected["doc"]["ref"], ticket);
+            &selected["doc"]["text"]
+        }
+        .as_str()
+        .unwrap();
+        assert!(clipped.len() > 3_000 && text.starts_with(clipped));
+    }
+}
+
+#[test]
 fn mcp_results_can_only_flow_to_the_same_server_or_selection() {
     let first = mcp_step("a", "docs", "search", json!({}));
     let from = json!({"$from":"a/output"});
@@ -702,7 +904,7 @@ fn local_host_on(
     .unwrap();
     let (port, lines) = port_for(json!({"enabled":true,"tabs":[
         {"tabId":"a","title":"A","cwd":cwd,"sessionPath":"a.jsonl","status":"ready",
-         "backend":backend}],"windowOf":{"a":"w"}}));
+         "backend":backend,"laneTab":"lane","sessionGeneration":1}],"windowOf":{"a":"1"}}));
     let settings = home.join("work/mode");
     let listing = home.join("stored");
     play_main(port.clone(), lines, move |method, args| {
@@ -743,6 +945,155 @@ fn local_host_on(
         system_clock(),
     )
     .unwrap()
+}
+
+#[tokio::test]
+async fn home_proposals_require_a_writable_direct_call_before_consulting_the_inbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let args = json!({"kind":"lesson", "title":"Lesson", "problem":"Problem", "resolution":"Resolution", "evidence":["check"]});
+    for mode in ["read-only", "unknown"] {
+        std::fs::write(dir.path().join("work/mode"), mode).unwrap();
+        let out = ctl
+            .run(
+                "a",
+                "momo_home_propose",
+                args.clone(),
+                Some(parent("denied")),
+            )
+            .await;
+        assert!(
+            out.is_error && out.text.contains("writable turn"),
+            "{}",
+            out.text
+        );
+    }
+    let plan = json!({"steps":[{"id":"w","tool":"momo_home_propose","args":args}]});
+    assert_eq!(validate::check(&plan), Err("not_in_plan"));
+    assert!(!dir.path().join("calls.json").exists());
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn private_home_results_chain_without_journaling_content_and_are_revoked_on_replay() {
+    use super::super::home_repo::tests::Fixture;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let fixture = Fixture::new().await;
+    fixture
+        .save(
+            "lessons/related.md",
+            "# Related\nSecond private document.\n",
+        )
+        .await;
+    fixture
+        .save(
+            "lessons/first.md",
+            "# First\nCitrineRegression unique private text. See [[lessons/related]].\n",
+        )
+        .await;
+    fixture.save("lessons/foreign.md","---\napplies_to: [project/another]\n---\n# Foreign\nCitrineRegression hidden project.\n").await;
+    fixture
+        .save(
+            "decisions/old.md",
+            "---\nstatus: superseded\n---\n# Old\nCitrineRegression retired decision.\n",
+        )
+        .await;
+    fixture.manage(json!({"op":"sync"})).await.unwrap();
+    let permission = Arc::new(AtomicBool::new(true));
+    let grant = permission.clone();
+    ctl.set_home_window(move |win, _| {
+        (win > 0 && grant.load(Ordering::Acquire)).then(|| win.to_string())
+    });
+    ctl.connect_home_repo(fixture.home.clone(), None).unwrap();
+    let search = json!({"query":"CitrineRegression"});
+    let baseline = ctl.run("a", "momo_recall", search.clone(), None).await;
+    let explicit = ctl
+        .run(
+            "a",
+            "momo_recall",
+            json!({"query":"CitrineRegression","include_home":false}),
+            None,
+        )
+        .await;
+    assert_eq!(explicit.text, baseline.text);
+    let filtered = ctl
+        .run(
+            "a",
+            "momo_recall",
+            json!({"query":"CitrineRegression","include_home":true,"project":"another"}),
+            None,
+        )
+        .await;
+    assert!(!filtered.text.contains("unique private text"));
+    let recall = json!({"query":"CitrineRegression","include_home":true});
+    let included = ctl.run("a", "momo_recall", recall.clone(), None).await;
+    assert!(!baseline.is_error && !baseline.text.contains("unique private text"));
+    let hits: Value = serde_json::from_str(&included.text).unwrap();
+    assert_eq!(hits["hits"].as_array().unwrap().len(), 1, "{hits}");
+    assert_eq!(hits["hits"][0]["source"], "home");
+    let ticket = hits["hits"][0]["ref"].as_str().unwrap();
+    let mut stale = parent("old");
+    stale.local_session = Some("old.jsonl".into());
+    assert!(
+        ctl.run("a", "momo_home_read", json!({"ref":ticket}), Some(stale))
+            .await
+            .is_error
+    );
+    let read = ctl
+        .run("a", "momo_home_read", json!({"ref":ticket}), None)
+        .await;
+    assert!(
+        !read.is_error && read.text.contains("unique private text"),
+        "{}",
+        read.text
+    );
+    let input = json!({"request_id":"private","steps":[
+        {"id":"s","tool":"momo_home_search","args":search,"group":"find"},
+        {"id":"q","tool":"momo_recall","args":recall,"group":"find"},
+        {"id":"l","tool":"momo_home_links","args":{"ref":{"$from":"s/hits/0/ref"}},"group":"follow"},
+        {"id":"d","tool":"momo_home_read","args":{"ref":{"$from":"q/hits/0/ref"}},"group":"follow"},
+        {"id":"x","tool":"momo_home_read","args":{"ref":{"$from":"l/links/0/ref"}}}
+    ],"select":["d/text","x/text","s/hits"]});
+    let run = |id: &str| ctl.run("a", "momo_ptc", input.clone(), Some(parent(id)));
+    let reply = run("original").await;
+    assert!(
+        !reply.is_error && reply.text.len() <= OUTPUT,
+        "{}",
+        reply.text
+    );
+    assert!(
+        reply.text.contains("unique private text")
+            && reply.text.contains("Second private document"),
+        "{}",
+        reply.text
+    );
+    assert!(!reply.text.contains("hidden project") && !reply.text.contains("retired decision"));
+    for file in ["agent-ptc.json", "calls.json"] {
+        let receipt = std::fs::read_to_string(dir.path().join(file)).unwrap_or_default();
+        assert!(!receipt.contains("private text") && !receipt.contains(ticket));
+    }
+    permission.store(false, Ordering::Release);
+    let hidden = run("access-revoked").await;
+    assert!(hidden.is_error && !hidden.text.contains("unique private text"));
+    permission.store(true, Ordering::Release);
+    fixture.public.store(true, Ordering::Release);
+    assert!(fixture.manage(json!({"op":"sync"})).await.is_err());
+    let revoked = run("replay").await;
+    assert!(revoked.is_error);
+    assert_eq!(
+        serde_json::from_str::<Value>(&revoked.text).unwrap()["selected"],
+        json!({})
+    );
+    assert!(
+        ctl.run("a", "momo_home_read", json!({"ref":ticket}), None)
+            .await
+            .is_error
+    );
+    let after = ctl.run("a", "momo_recall", recall, None).await;
+    assert!(!after.text.contains("unique private text"));
+    ctl.host.port().close();
 }
 
 #[tokio::test]
@@ -1791,6 +2142,7 @@ async fn find_limits_serialized_hints_without_growing_host_schemas() {
         assert_eq!(tools.len(), 1, "{}", tool.name());
         let first = &tools[0];
         assert_eq!(first["name"], tool.name());
+        assert_eq!(first["read_only"], tool.read_only(), "{}", tool.name());
         assert_ne!(first["call_hint"], first["name"]);
         assert!(serde_json::to_vec(&first["call_hint"]).unwrap().len() <= find::HINT_BYTES);
     }

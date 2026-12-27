@@ -260,7 +260,15 @@ impl Devices {
             Some(Value::String(op)) => Some(op.as_str()),
             _ => return false,
         };
-        grant.permits(channel, op)
+        // Votes use the pinned computer link only. A paired web page has
+        // no ballot operation, even with host administration permission.
+        let ballot = channel == "home-repo:manage"
+            && op == Some("curator")
+            && grant.manage
+            && grant.read
+            && request.len() == 2
+            && request.get("message").is_some_and(Value::is_object);
+        (ballot || grant.permits(channel, op))
             && params.as_object().is_some_and(|p| p.len() == 3)
             && params["ownerDevice"].as_str() == Some(self.identity.device_id.as_str())
             && !active_binding.trim().is_empty()
@@ -475,6 +483,7 @@ mod tests {
             );
             assert_eq!(grant.permits(save, None), grant.save);
             for op in [
+                "curator",
                 "connect",
                 "create",
                 "disconnect",
@@ -540,6 +549,32 @@ mod tests {
         modified["request"] = json!({"op":"revert"});
         assert!(allowed(wire.link, "host.homeRepo.manage", &modified));
 
+        let ballot = json!({"ownerDevice":wire.host, "binding":"one",
+            "request":{"op":"curator","message":{"action":"inspect"}}});
+        for mask in 0..8 {
+            let rights = HomeRepoGrant {
+                read: mask & 1 != 0,
+                manage: mask & 2 != 0,
+                save: mask & 4 != 0,
+            };
+            assert_eq!(
+                devices.allows_home_repo_peer(
+                    &peer,
+                    wire.link,
+                    "host.homeRepo.manage",
+                    &ballot,
+                    "one",
+                    &rights
+                ),
+                rights.read && rights.manage
+            );
+        }
+        let mut forged = ballot.clone();
+        forged["request"]["device"] = json!("another");
+        assert!(!allowed(wire.link, "host.homeRepo.manage", &forged));
+        assert!(!allowed(wire.link, read, &ballot));
+        assert!(!allowed(wire.link, "host.homeRepo.save", &ballot));
+
         let binding = "a".repeat(64);
         let event = json!({
             "binding":binding,"generation":1,"head":"b".repeat(40),"sync":"clean",
@@ -562,6 +597,7 @@ mod tests {
         assert_eq!(wire.event("host.homeRepo.changed").await, event);
 
         wire.item_policy("owner", true);
+        assert!(!allowed(wire.link, "host.homeRepo.manage", &ballot));
         assert!(!send(wire.link, &binding, &grant, &event));
         assert!(!allowed(wire.link, read, &request));
         wire.item_policy("other", false);
@@ -569,6 +605,7 @@ mod tests {
         wire.item_policy("owner", false);
         let old_link = wire.link;
         wire.reconnect().await;
+        assert!(!allowed(old_link, "host.homeRepo.manage", &ballot));
         assert!(!allowed(old_link, read, &request));
         assert!(!send(old_link, &binding, &grant, &event));
         assert!(allowed(wire.link, read, &request));

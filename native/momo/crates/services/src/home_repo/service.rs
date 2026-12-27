@@ -13,7 +13,7 @@ use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
 use super::curator::{CuratorPort, Submission, Unregistered};
-use super::repository::Binding;
+use super::repository::{Binding, SyncState};
 use super::sync::Sync as SyncJob;
 use super::{Error, Result, storage};
 
@@ -143,6 +143,139 @@ impl HomeRepo {
     pub fn verified(&self) -> bool {
         self.binding()
             .is_ok_and(|b| b.verified.load(Ordering::Acquire) && b.active.load(Ordering::Acquire))
+    }
+
+    /// Hold the exact trust relationship, including across a disconnect and
+    /// reconnect to the same repository. Called again on every tool result.
+    /// The predicate can run under the local save lock, so it takes no locks.
+    pub fn agent_binding(&self) -> Result<(String, u64, Authority)> {
+        let binding = self.binding()?;
+        let epoch = binding.epoch.load(Ordering::SeqCst);
+        let weak = Arc::downgrade(&binding);
+        let access: Authority = Arc::new(move || {
+            weak.upgrade().is_some_and(|b| {
+                b.active.load(Ordering::Acquire)
+                    && b.verified.load(Ordering::Acquire)
+                    && !b.scope.cancelled()
+                    && b.epoch.load(Ordering::SeqCst) == epoch
+            })
+        });
+        if !access() {
+            return Err(Error::Forbidden);
+        }
+        Ok((binding.id.clone(), epoch, access))
+    }
+
+    /// Recheck a prepared excerpt just before delivery, without waiting for
+    /// the indexer or contacting a remote. A concurrent edit skips recall.
+    pub fn agent_revision(&self, id: &str) -> Option<u64> {
+        let binding = self.binding().ok()?;
+        let local = binding.local.try_lock().ok()?;
+        if binding.id != id
+            || !binding.verified.load(Ordering::Acquire)
+            || !binding.active.load(Ordering::Acquire)
+            || !local.index_ready
+            || local.blocked.is_some()
+            || local.sync == SyncState::Blocked
+        {
+            return None;
+        }
+        local.index.generation().ok()
+    }
+
+    /// Explicit parallel reads wait for each other. Automatic recall uses
+    /// the non-blocking probe above and can proceed without a result.
+    pub fn tool_revision(&self, id: &str, access: &Authority) -> Result<u64> {
+        self.with_agent_index(id, access, |index, _| index.generation())
+    }
+
+    fn with_agent_index<T>(
+        &self,
+        id: &str,
+        access: &Authority,
+        run: impl FnOnce(&super::index::Index, u64) -> Result<T>,
+    ) -> Result<T> {
+        let binding = self.binding()?;
+        let local = binding.local.relock();
+        binding.live(access.as_ref())?;
+        if binding.id != id
+            || !binding.verified.load(Ordering::Acquire)
+            || !local.index_ready
+            || local.blocked.is_some()
+            || local.sync == SyncState::Blocked
+        {
+            return Err(Error::Forbidden);
+        }
+        let result = run(&local.index, binding.epoch.load(Ordering::SeqCst))?;
+        binding.live(access.as_ref())?;
+        Ok(result)
+    }
+
+    pub fn agent_outcome(
+        &self,
+        id: &str,
+        path: &str,
+        blob: &str,
+        passed: bool,
+        access: &Authority,
+    ) -> Result<()> {
+        self.with_agent_index(id, access, |index, _| index.outcome(path, blob, passed))
+    }
+
+    /// Only a host that already resolved an authorized graph edge may issue
+    /// a section reference. The page's read API cannot issue one by path.
+    pub fn linked_section(
+        &self,
+        id: &str,
+        path: &str,
+        blob: &str,
+        heading: Option<&str>,
+        access: &Authority,
+    ) -> Result<String> {
+        self.with_agent_index(id, access, |index, epoch| {
+            index.linked_section(path, blob, heading, id, epoch)
+        })
+    }
+
+    /// Serialize a vote or aggregate update with saves and binding changes.
+    /// A vote is acknowledged only after the WAL write succeeds. Do no I/O
+    /// or callbacks into the service from inside the update.
+    pub fn curator_record<T, R>(
+        &self,
+        id: &str,
+        head: Option<&str>,
+        slot: super::curator::Record<'_>,
+        access: &Authority,
+        update: impl FnOnce(&mut T) -> Result<(R, bool)>,
+    ) -> Result<R>
+    where
+        T: serde::Serialize + serde::de::DeserializeOwned + Default,
+    {
+        let binding = self.binding()?;
+        let local = binding.local.relock();
+        binding.live(access.as_ref())?;
+        if binding.id != id
+            || !binding.verified.load(Ordering::Acquire)
+            || local.blocked.is_some()
+            || local.sync == SyncState::Blocked
+        {
+            return Err(Error::Forbidden);
+        }
+        if let Some(expected) = head
+            && (local.sync != SyncState::Clean
+                || local.inbox.get::<String>("head")?.as_deref() != Some(expected))
+        {
+            return Err(Error::CuratorBusy);
+        }
+        let key = slot.key();
+        let mut record = local.inbox.get::<T>(&key)?.unwrap_or_default();
+        let (value, changed) = update(&mut record)?;
+        binding.live(access.as_ref())?;
+        if changed {
+            local.inbox.put(&key, &record)?;
+        }
+        binding.live(access.as_ref())?;
+        Ok(value)
     }
 
     fn notify(&self, binding: &Binding) {
@@ -334,7 +467,19 @@ impl HomeRepo {
                             device: &self.device,
                             background: false,
                         };
-                        binding.sync(&job, &request)
+                        let result = binding.sync(&job, &request);
+                        if op == "runCurator" && result == Err(Error::CuratorBusy) {
+                            let local = binding.local.relock();
+                            binding.live(access)?;
+                            if binding.verified.load(Ordering::Acquire)
+                                && local.sync != SyncState::Blocked
+                                && local.blocked.is_none()
+                                && local.inbox.expedite()?
+                            {
+                                self.wake.notify_one();
+                            }
+                        }
+                        result
                     }
                     _ => return Err(Error::Forbidden),
                 };
@@ -372,15 +517,32 @@ impl HomeRepo {
         submission: Submission,
         access: Authority,
     ) -> Result<String> {
+        self.propose_priority(submission, access, false).await
+    }
+
+    /// A verified resolution of a known gap may move ahead of ordinary
+    /// work. Priority is a native scheduling hint, outside the proposal.
+    pub async fn propose_priority(
+        self: &Arc<Self>,
+        submission: Submission,
+        access: Authority,
+        priority: bool,
+    ) -> Result<String> {
         let home = self.clone();
         tokio::task::spawn_blocking(move || {
             let binding = home.binding()?;
-            let state = binding.local.relock();
+            let mut state = binding.local.relock();
             binding.live(access.as_ref())?;
             if let Some(error) = state.blocked {
                 return Err(error);
             }
-            let key = state.inbox.propose(&submission)?;
+            if !binding.verified.load(Ordering::Acquire) || state.sync == SyncState::Blocked {
+                return Err(Error::Forbidden);
+            }
+            let (key, changed) = state.inbox.propose(&submission, priority)?;
+            if !changed {
+                return Ok(key);
+            }
             let due = state.inbox.due()?;
             drop(state);
             binding.bump();
@@ -416,36 +578,61 @@ impl HomeRepo {
         Ok(())
     }
 
+    const POLL: Duration = Duration::from_secs(120);
+    const COALESCE: Duration = Duration::from_millis(750);
+
+    fn sync_background(&self) -> Result<Duration> {
+        let binding = self.binding()?;
+        let job = SyncJob {
+            access: &|| true,
+            device: &self.device,
+            port: self.port(),
+            background: true,
+        };
+        let result = binding.sync(&job, &json!({"op":"sync"}));
+        self.notify(&binding);
+        let state = binding.local.relock();
+        // A single batch may leave another ready. Re-read the durable queue
+        // after the sync, including terminal refusals on a healthy binding.
+        if state.sync == SyncState::Clean
+            && result != Err(Error::CuratorBusy)
+            && binding.verified.load(Ordering::Acquire)
+            && self.curator.get().is_some()
+            && let Some(remaining) = state.inbox.remaining(momo_base::clock::wall_ms())?
+        {
+            return Ok(if remaining.is_zero() {
+                Self::COALESCE
+            } else {
+                remaining.min(Self::POLL)
+            });
+        }
+        result?;
+        Ok(Self::POLL)
+    }
+
     async fn background(self: Arc<Self>) {
         let mut delay = Duration::ZERO;
         let mut disk_retry = 5;
+        let mut busy_retry = Duration::from_secs(5);
         let mut hold = None;
         loop {
+            let deadline = momo_base::clock::sleep(delay);
+            tokio::pin!(deadline);
             tokio::select! {
+                biased;
                 _=self.scope.on_cancel()=>return,
                 _=self.wake.notified()=>{
                     // Coalesce a burst of saves without delaying local durability.
                     tokio::select! {
                         _=self.scope.on_cancel()=>return,
-                        _=momo_base::clock::sleep(Duration::from_millis(750))=>{}
+                        _=&mut deadline=>{}
+                        _=momo_base::clock::sleep(Self::COALESCE)=>{}
                     }
                 }
-                _=momo_base::clock::sleep(delay)=>{}
+                _=&mut deadline=>{}
             }
             let home = self.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let binding = home.binding()?;
-                let job = SyncJob {
-                    access: &|| true,
-                    device: &home.device,
-                    port: home.port(),
-                    background: true,
-                };
-                let result = binding.sync(&job, &json!({"op":"sync"}));
-                home.notify(&binding);
-                result
-            })
-            .await;
+            let result = tokio::task::spawn_blocking(move || home.sync_background()).await;
             if matches!(result, Ok(Err(Error::DiskFull))) {
                 hold.get_or_insert_with(|| {
                     momo_base::disk::full::WATCH.hold(&self.root.join("inbox.sqlite"))
@@ -455,11 +642,93 @@ impl HomeRepo {
             } else {
                 hold.take();
                 disk_retry = 5;
-                delay = Duration::from_secs(120);
+                if matches!(result, Ok(Err(Error::CuratorBusy))) && self.curator.get().is_some() {
+                    delay = busy_retry;
+                    busy_retry = (busy_retry * 2).min(Self::POLL);
+                } else {
+                    busy_retry = Duration::from_secs(5);
+                    delay = result.ok().and_then(Result::ok).unwrap_or(Self::POLL);
+                }
             }
         }
     }
 }
 mod retry;
+#[cfg(any(test, feature = "test-support"))]
+impl HomeRepo {
+    /// One local bare fixture for the service, lane and paired transport.
+    pub fn test_server(dir: &Path) -> PathBuf {
+        let remote = dir.join("server.git");
+        let mut git = std::process::Command::new("git");
+        for var in momo_base::run::GIT_SELECTOR_VARS {
+            git.env_remove(var);
+        }
+        let result = git
+            .current_dir(dir)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args([
+                "init",
+                "--bare",
+                "--template=",
+                "--object-format=sha1",
+                "--initial-branch=main",
+                "server.git",
+            ])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        remote
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl HomeRepo {
+    /// Integration tests exercise the same fenced publisher against a local
+    /// bare remote. No request field in the product can select a transport.
+    pub fn test_with_remote(
+        profile: &Path,
+        device: &str,
+        remote: &Path,
+        public: Arc<std::sync::atomic::AtomicBool>,
+    ) -> Arc<Self> {
+        struct Local(PathBuf, Arc<std::sync::atomic::AtomicBool>);
+        impl Provider for Local {
+            fn identity(&self, name: &str, _: bool, _: bool, _: Scope) -> Result<Identity> {
+                assert_eq!(name, "sample/home");
+                Ok(Identity {
+                    account: "1".into(),
+                    repo: Repository {
+                        id: "42".into(),
+                        repository: name.into(),
+                        branch: "main".into(),
+                        private: !self.1.load(Ordering::Acquire),
+                    },
+                })
+            }
+            fn list(&self, _: u32, _: Scope) -> Result<(Vec<Repository>, bool)> {
+                Ok((Vec::new(), false))
+            }
+            fn url(&self, _: &Identity) -> String {
+                self.0.to_str().unwrap().into()
+            }
+        }
+        assert!(remote.is_absolute() && remote.join("HEAD").is_file());
+        let mut home = Self::new(profile, device.into(), Scope::detached(), Arc::new(|_| {}));
+        Arc::get_mut(&mut home).unwrap().remote = Arc::new(Local(remote.to_owned(), public));
+        // Integration fixtures explicitly drive sync. Don't leave a polling
+        // task or watcher behind when a desktop test calls start().
+        home.started.set(()).unwrap();
+        home
+    }
+}
+
 #[cfg(test)]
 mod tests;

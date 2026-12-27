@@ -280,6 +280,7 @@ pub fn mutates(tool: Tool, args: &Value) -> bool {
         | Tool::Stop
         | Tool::Merge
         | Tool::App
+        | Tool::HomePropose
         | Tool::GenerateImage
         | Tool::GenerateSound => true,
         Tool::Schedule => action != Some("list"),

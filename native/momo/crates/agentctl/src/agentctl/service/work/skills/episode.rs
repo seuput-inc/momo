@@ -18,11 +18,15 @@ pub(in crate::agentctl::service::work) fn correction(event: &ItemEvent) -> bool 
     if !matches!(event.kind.as_str(), "answered" | "commented" | "status") {
         return false;
     }
-    let words = event
+    event
         .note
-        .as_ref()
-        .or(event.text.as_ref())
-        .map_or_else(String::new, |s| s.to_lowercase());
+        .as_deref()
+        .or(event.text.as_deref())
+        .is_some_and(correction_text)
+}
+
+pub(crate) fn correction_text(words: &str) -> bool {
+    let words = words.to_lowercase();
     // A mention of editing (or approval without edits) is not a
     // correction. Prefer missing a hint to reverting a working procedure.
     let contains = |phrases: &[&str]| phrases.iter().any(|phrase| words.contains(phrase));
@@ -233,6 +237,31 @@ impl Episode {
         }
         episode
     }
+}
+
+/// The same conservative projection as skill review. No raw report, title,
+/// command or owner message is portable knowledge.
+pub(super) fn verified_recovery(
+    item: &ItemRecord,
+) -> Option<momo_services::home_repo::curator::Proposal> {
+    use momo_services::home_repo::curator::{Kind, Proposal};
+    let episode = Episode::collect(item);
+    let failure = episode.failure?;
+    let workaround = episode.workaround?;
+    let verified = episode.verified_pass?;
+    Some(Proposal {
+        kind: if failure == "Owner correction" {
+            Kind::Correction
+        } else {
+            Kind::Lesson
+        },
+        title: format!("{failure} — {workaround}"),
+        problem: failure.into(),
+        resolution: workaround.into(),
+        evidence: vec![verified.into()],
+        applies_to: Vec::new(),
+        suggested_links: Vec::new(),
+    })
 }
 
 pub(in crate::agentctl::service::work) fn proposal(
