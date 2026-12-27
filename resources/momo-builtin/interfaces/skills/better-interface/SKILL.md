@@ -33,6 +33,8 @@ When `interface-review` hands a review back, apply everything below to it. The c
 
 ## 3. Recon before judgment
 
+Check `PRODUCT.md` and `DESIGN.md`. Use [product context](references/product-context.md) to resolve the screen's mode, [Anti-Slop](references/anti-slop.md) to test a generic pattern or [steering](references/steering.md) for a requested refinement. In Momo, load only the matching file with `momo_skill action=view scope=builtin name=better-interface reference=<filename.md>`.
+
 Identify the framework, styling system, component library, design tokens, supported viewports and any preview or test command. Write every fix in the project's own idiom, never as a request to adopt a different stack.
 
 Then read what the project has written about its own interface: `CONTRIBUTING.md`, `CODING_STANDARDS.md`, `AGENTS.md`, `CLAUDE.md`, a design-system doc, Storybook docs and interface ADRs. Name which you found, or that there are none.

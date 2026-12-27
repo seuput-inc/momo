@@ -1749,6 +1749,15 @@
             "maxLength": 64,
             "description": "Required for view, create, patch, record_outcome and delete. Lowercase letters, digits and hyphens."
           },
+          "reference": {
+            "type": "string",
+            "enum": [
+              "product-context.md",
+              "anti-slop.md",
+              "steering.md"
+            ],
+            "description": "Only for view with scope=builtin and name=better-interface."
+          },
           "description": {
             "type": "string",
             "minLength": 1,
@@ -3901,6 +3910,15 @@
           "minLength": 1,
           "maxLength": 64,
           "description": "Required for view, create, patch, record_outcome and delete. Lowercase letters, digits and hyphens."
+        },
+        "reference": {
+          "type": "string",
+          "enum": [
+            "product-context.md",
+            "anti-slop.md",
+            "steering.md"
+          ],
+          "description": "Only for view with scope=builtin and name=better-interface."
         },
         "description": {
           "type": "string",

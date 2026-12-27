@@ -2,8 +2,13 @@
 	"repo": "jakubkrehel/skills",
 	"commit": "4e8a06c86ecba335a7dd84c0ae4bef00e86c3117",
 	"version": "1.23.0",
+	"impeccable": {
+		"repo": "pbakaus/impeccable",
+		"commit": "6e7765487e0753ba4ac7fd9cd8af6b6086e7d78a",
+		"version": "4.13.21"
+	},
 	"curation": {
-		"rule": "Keep every skill that helps build or review interfaces, copied unmodified with upstream's own visibility (domain skills, better-interface and build-design model-invoked; the procedure skills user-invoked through disable-model-invocation, run as /skill:<name>). Leave out a skill that duplicates what Momo or a built-in pack already does or that would fight pstack or Ponytail routing. An upstream skill in neither list fails the sync until it is curated here. No skill may share a name with another built-in root's: stock keeps one skill per name.",
+		"rule": "Keep upstream interface skills and their visibility. Momo adds links in better-interface, better-ui and build-design to its adaptations of Impeccable under better-interface/references. Keep other Markdown unchanged. Exclude duplicates and conflicts with pstack or Ponytail. Fail the sync on unclassified skills and keep names unique across built-in packs.",
 		"kept": [
 			"better-accessibility",
 			"better-colors",

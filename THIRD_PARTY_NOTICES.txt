@@ -6349,7 +6349,8 @@ SOFTWARE.
 ------------------------------------------------------------------------------
 
 Interface skills 1.23.0 by Jakub Krehel (https://github.com/jakubkrehel/skills, commit 4e8a06c86ecba335a7dd84c0ae4bef00e86c3117)
-14 unmodified skill folders (Markdown only) in resources/momo-builtin/interfaces/skills/, copied by scripts/sync-interfaces.ts. No plugin manifest or Codex metadata is bundled.
+14 skill folders (Markdown only) in resources/momo-builtin/interfaces/skills/, copied by scripts/sync-interfaces.ts.
+Momo adds references to better-interface, better-ui and build-design. No plugin manifest or Codex metadata is bundled.
 Licensed under the MIT License (full text below and in LICENSES/MIT-interfaces.txt).
 
 MIT License
@@ -6373,6 +6374,14 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+------------------------------------------------------------------------------
+
+Impeccable 4.13.21 (https://github.com/pbakaus/impeccable, commit 6e7765487e0753ba4ac7fd9cd8af6b6086e7d78a)
+Copyright 2025 Paul Bakaus. Licensed under the Apache License, Version 2.0 (LICENSES/impeccable-LICENSE).
+Momo adapted the surface modes, project context, anti-slop checks and refinement guidance from
+skill/SKILL.src.md and skill/reference/ for the existing interface skills. The condensed guides live in
+resources/momo-builtin/interfaces/skills/better-interface/references/ and use Momo's native skill lookup.
 
 ------------------------------------------------------------------------------
 

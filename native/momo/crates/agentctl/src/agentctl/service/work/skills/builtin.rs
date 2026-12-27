@@ -1,6 +1,6 @@
 //! Read-only skills from the active Momo packs. Plugin discovery belongs to the launcher.
 use super::{
-    AgentControl, bot_files,
+    AgentControl, R, bot_files, fail,
     routing::{Document, Hint},
     valid_name,
 };
@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashSet,
     fs,
+    io::Read,
     path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
     time::SystemTime,
@@ -41,6 +42,78 @@ pub(super) struct Skill {
 impl Skill {
     pub fn summary(&self) -> Value {
         json!({"scope":"builtin","name":self.name,"pack":self.pack,"hidden":self.hidden})
+    }
+
+    pub(super) fn view(&self, reference: Option<&str>) -> R<String> {
+        let mut view = self.summary();
+        if let Some(name) = reference {
+            let Some(text) = self.reference(name) else {
+                return fail("Unknown or unreadable built-in skill reference.");
+            };
+            view["reference"] = json!(name);
+            view["content"] = Value::String(text);
+        } else {
+            view["content"] = json!(&*self.text);
+        }
+        Ok(view.to_string())
+    }
+
+    // The active pack owns these exact names. Never resolve a caller's path
+    // or include reference contents in the discovery and routing snapshot.
+    fn reference(&self, name: &str) -> Option<String> {
+        if self.pack != "interfaces"
+            || self.name != "better-interface"
+            || !matches!(name, "product-context.md" | "anti-slop.md" | "steering.md")
+        {
+            return None;
+        }
+        let root = self.location.parent()?.parent()?;
+        let rel = format!("{}/references/{name}", self.name);
+        let path = bot_files::inside(root, &rel).ok()?;
+        #[cfg(windows)]
+        let expected = root
+            .canonicalize()
+            .ok()?
+            .join(&self.name)
+            .join("references")
+            .join(name);
+        let mut options = fs::File::options();
+        options.read(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::custom_flags(
+            &mut options,
+            libc::O_NOFOLLOW | libc::O_NONBLOCK,
+        );
+        #[cfg(windows)]
+        std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+        let file = options.open(&path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || crate::fs::disk::linked(&meta) {
+            return None;
+        }
+        // Check the open handle too, rejecting hard links and swapped entries.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let entry = bot_files::inside(root, &rel)
+                .ok()?
+                .symlink_metadata()
+                .ok()?;
+            if meta.nlink() != 1 || !crate::fs::disk::same_entry(&meta, &entry, "", "") {
+                return None;
+            }
+        }
+        #[cfg(windows)]
+        if crate::sys::file_identity(&file).ok()?.2 != 1
+            || crate::sys::final_file_path(&file).ok()? != expected
+        {
+            return None;
+        }
+        let mut text = String::new();
+        file.take(bot_files::FILE_MAX as u64 + 1)
+            .read_to_string(&mut text)
+            .ok()?;
+        (text.len() <= bot_files::FILE_MAX).then_some(text)
     }
 }
 

@@ -396,6 +396,7 @@ const MIT_TEXT = [
 
 function vendoredSections(): string {
 	const read = (rel: string): string => readFileSync(join(ROOT, rel), "utf8").replace(/\r\n?/g, "\n").trim();
+	const { impeccable } = interfacesPin;
 	const aiMemoryLicense = read("LICENSES/ai-memory-LICENSE");
 	const pstackLicense = read("LICENSES/MIT-pstack.txt");
 	const eccLicense = read("LICENSES/MIT-ecc.txt");
@@ -540,10 +541,18 @@ function vendoredSections(): string {
 		].join("\n"),
 		[
 			`Interface skills ${interfacesPin.version} by Jakub Krehel (https://github.com/${interfacesPin.repo}, commit ${interfacesPin.commit})`,
-			`${interfacesPin.curation.kept.length} unmodified skill folders (Markdown only) in resources/momo-builtin/interfaces/skills/, copied by scripts/sync-interfaces.ts. No plugin manifest or Codex metadata is bundled.`,
+			`${interfacesPin.curation.kept.length} skill folders (Markdown only) in resources/momo-builtin/interfaces/skills/, copied by scripts/sync-interfaces.ts.`,
+			"Momo adds references to better-interface, better-ui and build-design. No plugin manifest or Codex metadata is bundled.",
 			"Licensed under the MIT License (full text below and in LICENSES/MIT-interfaces.txt).",
 			"",
 			read("LICENSES/MIT-interfaces.txt"),
+		].join("\n"),
+		[
+			`Impeccable ${impeccable.version} (https://github.com/${impeccable.repo}, commit ${impeccable.commit})`,
+			"Copyright 2025 Paul Bakaus. Licensed under the Apache License, Version 2.0 (LICENSES/impeccable-LICENSE).",
+			"Momo adapted the surface modes, project context, anti-slop checks and refinement guidance from",
+			"skill/SKILL.src.md and skill/reference/ for the existing interface skills. The condensed guides live in",
+			"resources/momo-builtin/interfaces/skills/better-interface/references/ and use Momo's native skill lookup.",
 		].join("\n"),
 		[
 			`Matt Pocock's skills ${mattPin.version} (https://github.com/${mattPin.repo}, commit ${mattPin.commit})`,
