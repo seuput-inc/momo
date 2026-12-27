@@ -20,8 +20,8 @@ runs:
   using: composite
   steps:
     # Panic file:line locations come from `Location::caller()` at compile time (not DWARF), and no native/momo test
-    # inspects DWARF backtrace line tables. Disabling debuginfo and incremental builds eliminates 4+ GiB incremental
-    # state bloat and macOS DWARF/dSYM linker overhead with zero test or lint coverage loss.
+    # inspects DWARF backtrace line tables. Disable debuginfo to avoid macOS DWARF/dSYM linker overhead.
+    # Default to non-incremental builds to avoid 4+ GiB of state where there is no snapshot to reuse.
     # Windows MSVC only supports `split-debuginfo=packed`, so `split-debuginfo=off` is only set on non-Windows runners.
     - name: Configure fast CI Cargo profiles
       shell: bash
@@ -42,6 +42,27 @@ runs:
       uses: ./.github/actions/native-toolchain
       with:
         shared-key: ${{ startsWith(inputs.checks, 'clippy') && 'native-check-clippy-debug0' || 'native-check-test-debug0' }}
+
+    # A dependency hit still left 442 s of build on agentctl and 389 s on integration
+    # in 52174193361. The remaining unit tests built for 295 s before freeing the update
+    # slot. As for the Windows producer, save a rustc snapshot for each test group
+    # before rust-cache cleans up. Never restore Cargo fingerprints or test executables.
+    - name: Reuse Mac test compiler work
+      id: mac-incremental
+      if: >-
+        github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'macOS' &&
+        inputs.shard == '' && ((inputs.checks == 'unit' && inputs.unit-crates != '') ||
+        (inputs.checks == 'integration' && inputs.unit-crates == 'momo_core'))
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/momo/target/debug/incremental
+        key: mac-test-incremental-v1-${{ runner.arch }}-${{ github.job }}-${{ inputs.checks }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}
+
+    # Keep one profile through the follow-up bins, integration and doc commands.
+    - name: Enable incremental Mac test builds
+      if: steps.mac-incremental.outcome == 'success'
+      shell: bash
+      run: echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
 
     - name: cargo fmt
       if: runner.os == 'Linux' && (inputs.checks == 'all' || inputs.checks == 'clippy')

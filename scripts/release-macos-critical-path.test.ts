@@ -156,9 +156,18 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(Object.fromEntries(takers)).toEqual({
 			"tauri-mac-clippy": ["native-mac-clippy"],
 			"bins-mac": ["tauri-mac-test"],
-			"native-mac-rest": ["native-mac-targets"],
-			memory: ["release-update-mac"],
+			memory: ["native-mac-targets"],
+			"native-mac-rest": ["release-update-mac"],
 		});
+	});
+
+	it("requires the signed Mac update even when verified CI skips the slot donor", () => {
+		const { jobs } = releaseWorkflow;
+		expect(jobs["release-update-mac"].if).toBe(
+			"!cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && " +
+				"github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'",
+		);
+		expect(jobs.publish.if).toContain("needs.release-update-mac.result == 'success'");
 	});
 
 	it("runs the WebDriver tests once per OS on the Clippy cache and keeps all four Tauri checks (#1124)", () => {

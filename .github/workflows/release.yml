@@ -1117,7 +1117,7 @@ jobs:
     steps: *native-checks
 
   # Each job takes one macOS slot its prerequisite freed, even if that prerequisite failed.
-  # Start the longer lint first. The shorter targets leg can wait for the remaining unit tests.
+  # In 52174193361 memory freed its slot 183 s before the remaining unit tests. Give it to the 210 s lint.
   native-mac-clippy:
     name: native (macos arm64 clippy (tests))
     needs: [prepare, tauri-mac-clippy]
@@ -1140,7 +1140,7 @@ jobs:
 
   native-mac-targets:
     name: native (macos arm64 clippy (targets))
-    needs: [prepare, native-mac-rest]
+    needs: [prepare, memory]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1430,10 +1430,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Stage the baseline on the runner freed by memory. The candidate action joins the verified, signed DMG.
+  # The shorter update check takes the remaining unit tests' slot. Verified CI skips that
+  # donor, leaving its slot free immediately. Always join this run's verified, signed DMG.
   release-update-mac:
-    needs: [prepare, memory]
-    if: github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'
+    needs: [prepare, native-mac-rest]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' &&
+      github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'
     runs-on: macos-15
     timeout-minutes: 90
     permissions:

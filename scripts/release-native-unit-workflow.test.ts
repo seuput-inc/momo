@@ -32,6 +32,7 @@ const STUB = join(ACTION_DIR, "rustc-stub.rs");
 const expr = (inner: string) => `\${{ ${inner} }}`;
 
 interface Step {
+	id?: string;
 	name?: string;
 	if?: string;
 	uses?: string;
@@ -58,6 +59,7 @@ interface Job {
 }
 
 const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
+	name: string;
 	jobs: Record<string, Job>;
 };
 const action = parse(readFileSync(join(ACTION_DIR, "action.yml"), "utf8")) as {
@@ -117,7 +119,7 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 
 	it.each([
 		["native-mac-clippy", "tests", "clippy-lib-test", "tauri-mac-clippy"],
-		["native-mac-targets", "targets", "clippy-targets", "native-mac-rest"],
+		["native-mac-targets", "targets", "clippy-targets", "memory"],
 	])("requires %s on its own freed macOS runner before publication", (id, name, checks, donor) => {
 		const late = releaseWorkflow.jobs[id];
 		expect(late?.name).toBe(`native (macos arm64 clippy (${name}))`);
@@ -212,6 +214,48 @@ describe("native-check action: unit-crates (#638)", () => {
 		const source = readFileSync(join(ACTION_DIR, "unit-shard.mjs"), "utf8");
 		expect(source).toContain('const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];');
 		expect(source).toContain('"test", "--locked", "--workspace", ...selection, "--no-run"');
+	});
+
+	it("caches only rustc state for the three Mac release test builds and still runs every test", () => {
+		const cache = step("Reuse Mac test compiler work");
+		expect(releaseWorkflow.name).toBe("release");
+		expect(cache?.id).toBe("mac-incremental");
+		const groups = [nativeJob, restJob].flatMap(
+			(job, index) =>
+				job.strategy?.matrix?.include
+					?.filter(entry => entry.os === "macos-latest")
+					.map(entry => [index, entry.checks]) ?? [],
+		);
+		expect(groups).toEqual([
+			[0, "unit"],
+			[0, "integration"],
+			[1, "unit"],
+		]);
+		expect(cache?.uses).toMatch(/^actions\/cache@/);
+		expect(cache?.if).toBe(
+			"github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'macOS' && " +
+				"inputs.shard == '' && ((inputs.checks == 'unit' && inputs.unit-crates != '') || " +
+				"(inputs.checks == 'integration' && inputs.unit-crates == 'momo_core'))",
+		);
+		expect(cache?.with).toEqual({
+			path: "native/momo/target/debug/incremental",
+			key: `mac-test-incremental-v1-${expr("runner.arch")}-${expr("github.job")}-${expr("inputs.checks")}-${expr(
+				"hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml')",
+			)}`,
+		});
+		const enable = "Enable incremental Mac test builds";
+		expect(step(enable)).toMatchObject({
+			if: "steps.mac-incremental.outcome == 'success'",
+			run: 'echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"',
+		});
+		const toolchain = steps.findIndex(item => item.uses === "./.github/actions/native-toolchain");
+		expect(toolchain).toBeGreaterThan(-1);
+		expect(stepIndex("Reuse Mac test compiler work")).toBeGreaterThan(toolchain);
+		expect(stepIndex(enable)).toBeGreaterThan(stepIndex("Reuse Mac test compiler work"));
+		for (const item of steps.filter(item => item.name?.startsWith("cargo test"))) {
+			expect(steps.indexOf(item)).toBeGreaterThan(stepIndex(enable));
+			expect(item.if).not.toMatch(/cache|incremental/);
+		}
 	});
 
 	it("keeps the fast CI profiles and the split clippy/test caches", () => {
