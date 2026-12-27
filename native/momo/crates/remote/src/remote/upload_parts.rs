@@ -201,9 +201,16 @@ fn refuse(fault: Fault) -> Accepted {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::remote::next_id;
     use crate::server::{Events, Scope};
 
+    // WAITING counts files by owner and device across all profiles in the process.
+    fn pending(owner: u64) -> usize {
+        waiting().keys().filter(|key| key.0 == owner).count()
+    }
+
     async fn send(
+        owner: u64,
         profile: &std::path::Path,
         upload: &str,
         index: u64,
@@ -211,8 +218,8 @@ mod tests {
         bytes: &[u8],
     ) -> Result<serde_json::Value, Fault> {
         let params = json!({
-            "owner": 9001, "deviceId": "mac", "upload": upload, "index": index, "last": last,
-            "name": "clip.mov", "userData": profile,
+            "owner": owner, "deviceId": format!("mac-{owner}"), "userData": profile,
+            "upload": upload, "index": index, "last": last, "name": "clip.mov",
         });
         let reply = receive(Call {
             params: serde_json::value::to_raw_value(&params).unwrap(),
@@ -226,8 +233,9 @@ mod tests {
 
     #[tokio::test]
     async fn ordered_parts_make_one_file_and_a_part_out_of_order_ends_it() {
+        let owner = next_id();
         let dir = tempfile::tempdir().unwrap();
-        let part = |index, last, bytes| send(dir.path(), "ordered", index, last, bytes);
+        let part = |index, last, bytes| send(owner, dir.path(), "ordered", index, last, bytes);
         assert_eq!(part(0, false, b"ab").await.unwrap()["received"], 2);
         assert_eq!(part(1, false, b"cd").await.unwrap()["received"], 4);
         let done = part(2, true, b"e").await.unwrap();
@@ -237,26 +245,29 @@ mod tests {
             b"abcde"
         );
 
-        let part = |index, last| send(dir.path(), "skipped", index, last, b"x");
+        let part = |index, last| send(owner, dir.path(), "skipped", index, last, b"x");
         part(0, false).await.unwrap();
+        assert_eq!(pending(owner), 1);
         assert_eq!(part(2, false).await.unwrap_err().code, "invalid_path");
         // What arrived is gone, so the next part has nothing to follow.
         assert_eq!(part(1, true).await.unwrap_err().code, "invalid_path");
-        assert!(!waiting().keys().any(|key| key.2 == "skipped"));
+        assert_eq!(pending(owner), 0);
     }
 
     #[tokio::test]
     async fn a_device_has_a_bounded_number_of_files_on_their_way() {
+        let owner = next_id();
         let dir = tempfile::tempdir().unwrap();
         let names: Vec<String> = (0..=PER_DEVICE).map(|n| format!("many-{n}")).collect();
         for name in &names[..PER_DEVICE] {
-            send(dir.path(), name, 0, false, b"x").await.unwrap();
+            send(owner, dir.path(), name, 0, false, b"x").await.unwrap();
         }
-        let over = send(dir.path(), &names[PER_DEVICE], 0, false, b"x").await;
+        let over = send(owner, dir.path(), &names[PER_DEVICE], 0, false, b"x").await;
         assert_eq!(over.unwrap_err().code, "upload_refused");
+        assert_eq!(pending(owner), PER_DEVICE);
         for name in &names[..PER_DEVICE] {
-            send(dir.path(), name, 1, true, b"y").await.unwrap();
+            send(owner, dir.path(), name, 1, true, b"y").await.unwrap();
         }
-        assert!(!waiting().keys().any(|key| key.2.starts_with("many-")));
+        assert_eq!(pending(owner), 0);
     }
 }

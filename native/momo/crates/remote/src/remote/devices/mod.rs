@@ -1918,6 +1918,8 @@ mod tests {
     /// the same list every 5 s (#757). A call's own push still goes out each time.
     #[tokio::test]
     async fn the_poll_and_the_scan_push_only_what_changed() {
+        // The usage stamp includes the day on the process-wide clock.
+        let _serial = clock::TEST_CLOCK.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let prefs = dir.path().join("prefs.json").to_string_lossy().into_owned();
         let (events, _keep, mut frames) = Events::capture();
