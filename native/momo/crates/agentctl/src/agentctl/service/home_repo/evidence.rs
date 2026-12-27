@@ -1,7 +1,10 @@
 //! Model citations are claims. Only the native host can attach evidence to
 //! the local submission. Check it again on each commit and publish fence.
 use super::{AgentControl, ControlTab, HomeAccess, capabilities, window};
-use crate::agentctl::service::{text::verifies_work, work::skills};
+use crate::agentctl::service::{
+    text::{check_invocation, verifies_work},
+    work::skills,
+};
 use momo_base::sha256_hex;
 use momo_checks::check::{Receipt, Receipts};
 use momo_services::home_repo::{
@@ -50,7 +53,7 @@ fn matching_runs(
     }
     let mut verified = Vec::new();
     for claim in claims {
-        let citation = claim.strip_prefix("momo check -- ").unwrap_or(claim);
+        let citation = check_invocation(claim).ok_or(Error::Forbidden)?;
         let run = runs
             .iter()
             .rev()
@@ -328,26 +331,31 @@ impl AgentControl {
         report: &str,
         text: &str,
     ) {
-        let Ok(ctx) = self.home_access(tab).await else {
+        let Ok(origin) = self.home_turn(tab) else {
             return;
         };
-        if !(ctx.write)() {
-            return;
-        }
         let control = self.clone();
         let tab = tab.clone();
         let report = report.to_owned();
         let text = text.to_owned();
         let Ok(Some((proof, proposal, run))) = tokio::task::spawn_blocking(move || {
-            skills::home_recovery(&control, &tab, &report, text)
+            skills::home_report_candidate(&control, &tab, &report, text)
         })
         .await
         else {
             return;
         };
-        let query = proposal.problem.clone();
-        let _ = ctx
-            .repair(&query, proposal, Some(Proof::Report(proof)), &run)
-            .await;
+        let Ok(ctx) = origin.open().await else {
+            return;
+        };
+        let proof = Some(Proof::Report(proof));
+        if let Some(run) = run {
+            let query = proposal.problem.clone();
+            let _ = ctx.repair(&query, proposal, proof, &run).await;
+        } else {
+            // A first-pass solution is ordinary project knowledge. It
+            // neither resolves a failure nor counts toward a repair skill.
+            let _ = ctx.submit(proposal, proof, false, None).await;
+        }
     }
 }

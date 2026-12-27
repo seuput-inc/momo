@@ -1,8 +1,11 @@
 //! Distil the bot's own item events at completion. The item remains the source
 //! of evidence for a later review. Never promote free-form comments to skill
 //! instructions or copy transcripts into the profile.
+mod practice;
+
 use super::super::bot_memory::key_words;
 use crate::agentctl::journal::items::{EvidenceStatus, ItemEvent, ItemRecord, Items};
+use momo_services::home_repo::curator::{Kind, Proposal, check_prose};
 use serde_json::json;
 
 pub(in crate::agentctl::service::work) fn correction(event: &ItemEvent) -> bool {
@@ -121,6 +124,18 @@ struct Episode {
 
 pub(in crate::agentctl::service::work) const PASSED: &str = "Reported checks passed";
 pub(in crate::agentctl::service::work) const FAILED: &str = "Reported checks failed";
+const UNKNOWN_FIX: &str = "Review the recorded fix before repeating the failed check";
+
+fn strip_bullet(line: &str) -> &str {
+    let line = line.trim_start_matches(['-', '*', ' ']);
+    if let Some((number, rest)) = line.split_once(['.', ')'])
+        && !number.is_empty()
+        && number.bytes().all(|b| b.is_ascii_digit())
+    {
+        return rest.trim_start();
+    }
+    line
+}
 
 // Recheck the exact report against the current specification and native
 // receipts. A partial pass cannot attest to a whole report.
@@ -146,14 +161,26 @@ pub(super) fn report_status(item: &ItemRecord, report: &str) -> EvidenceStatus {
 }
 
 impl Episode {
-    fn observe(&mut self, line: &str, checks: Option<&str>) {
-        let text = line.trim().to_lowercase();
+    fn observe(&mut self, text: &str, checks: Option<&str>) {
         let starts = |labels: &[&str]| labels.iter().any(|l| text.starts_with(l));
         let contains = |terms: &[&str]| terms.iter().any(|t| text.contains(t));
         let cache = contains(&["cache", "캐시"]);
-        if checks == Some(FAILED)
-            || starts(&["fail:", "failed:", "failure:", "실패:", "changes_requested"])
-        {
+        let failed = checks == Some(FAILED)
+            || starts(&[
+                "fail:",
+                "failed:",
+                "failure:",
+                "실패:",
+                "changes_requested",
+                "the cache check failed",
+                "cache check failed",
+                "check failed",
+                "tests failed",
+                "the check failed",
+                "verification failed",
+            ])
+            || contains(&["검증에 실패", "검사에 실패", "테스트에 실패"]);
+        if failed {
             self.failure = Some(if cache {
                 "Cache check failed"
             } else {
@@ -161,31 +188,39 @@ impl Episode {
             });
             self.workaround = None;
             self.verified_pass = None;
-        } else if starts(&["fix:", "fixed:", "workaround:", "수정:", "해결:", "우회:"])
+        }
+        let rebuilt = cache && contains(&["rebuilt", "refreshed", "재생성했", "갱신했"]);
+        let retried = contains(&["retried", "재시도했"]);
+        let configured = contains(&["updated the config", "changed the config", "설정을 변경했"]);
+        if !failed
             && self.failure.is_some()
+            && (rebuilt
+                || retried
+                || configured
+                || starts(&["fix:", "fixed:", "workaround:", "수정:", "해결:", "우회:"]))
         {
             self.workaround = Some(
-                if cache && contains(&["rebuild", "refresh", "재생성", "갱신"]) {
+                if rebuilt || cache && contains(&["rebuild", "refresh", "재생성", "갱신"]) {
                     "Rebuild the cache and rerun the failed check"
-                } else if contains(&["retry", "재시도"]) {
+                } else if retried || contains(&["retry", "재시도"]) {
                     "Retry the failed operation and check its output"
                 } else if contains(&["config", "설정"]) {
                     "Check the configuration and rerun verification"
                 } else {
-                    "Review the recorded fix before repeating the failed check"
+                    UNKNOWN_FIX
                 },
             );
             self.verified_pass = None;
         }
         // Retain the earlier multi-step discovery hint only for recognized
         // actions, separately from verified patch proposals.
-        let step = if starts(&["collect data", "자료 수집"]) {
+        let step = if starts(&["collect data", "collected data", "자료 수집"]) {
             "Collect data"
-        } else if starts(&["check coverage", "커버리지 확인"]) {
+        } else if starts(&["check coverage", "checked coverage", "커버리지 확인"]) {
             "Check coverage"
-        } else if starts(&["verify output", "출력 검증"]) {
+        } else if starts(&["verify output", "verified output", "출력 검증"]) {
             "Verify output"
-        } else if starts(&["run tests", "테스트 실행"]) {
+        } else if starts(&["run tests", "ran tests", "테스트 실행"]) {
             "Run tests"
         } else {
             return;
@@ -216,10 +251,7 @@ impl Episode {
                 .then_some(event.note.as_deref())
                 .flatten();
             for line in text.unwrap_or_default().split('\n') {
-                let line = line.trim_start_matches(|c: char| {
-                    c.is_ascii_digit() || matches!(c, '-' | '*' | '.' | ')' | ' ')
-                });
-                episode.observe(line, checks);
+                episode.observe(&strip_bullet(line).trim().to_lowercase(), checks);
             }
             // The report event places the verification after the fix. A
             // later review or check supersedes it, even if it is stale.
@@ -239,29 +271,102 @@ impl Episode {
     }
 }
 
-/// The same conservative projection as skill review. No raw report, title,
-/// command or owner message is portable knowledge.
-pub(super) fn verified_recovery(
-    item: &ItemRecord,
-) -> Option<momo_services::home_repo::curator::Proposal> {
-    use momo_services::home_repo::curator::{Kind, Proposal};
-    let episode = Episode::collect(item);
-    let failure = episode.failure?;
-    let workaround = episode.workaround?;
-    let verified = episode.verified_pass?;
-    Some(Proposal {
-        kind: if failure == "Owner correction" {
-            Kind::Correction
+/// Called only after the ledger revalidated the current worker's completed
+/// report. A first success is useful without being a repeated recovery.
+pub(super) fn checked_report(
+    text: &str,
+    corrected: bool,
+    recovered: bool,
+) -> Option<(Proposal, bool)> {
+    check_prose(text).ok()?;
+    let mut episode = Episode {
+        failure: if corrected {
+            Some("Owner correction")
         } else {
-            Kind::Lesson
+            recovered.then_some("Verification failed")
         },
-        title: format!("{failure} — {workaround}"),
-        problem: failure.into(),
-        resolution: workaround.into(),
-        evidence: vec![verified.into()],
-        applies_to: Vec::new(),
-        suggested_links: Vec::new(),
-    })
+        ..Default::default()
+    };
+    let mut technique = None;
+    let mut fenced = false;
+    for line in text.lines().map(str::trim_start) {
+        if line.starts_with("```") || line.starts_with("~~~") {
+            fenced = !fenced;
+            continue;
+        }
+        if fenced || line.starts_with('>') {
+            continue;
+        }
+        for sentence in strip_bullet(line).split(". ") {
+            let sentence = sentence.trim().to_lowercase();
+            if practice::uncertain(&sentence) {
+                // A disclaimer about unrelated work (for instance, "not
+                // pushed") cannot disprove a checked implementation.
+                if ["test", "check", "verif", "검사", "검증", "테스트"]
+                    .iter()
+                    .any(|word| sentence.contains(word))
+                {
+                    return None;
+                }
+                continue;
+            }
+            episode.observe(&sentence, None);
+            technique = technique.or_else(|| practice::recognize(&sentence));
+        }
+    }
+    let (kind, title, problem, resolution, repair) = if let (Some(failure), Some(fix)) =
+        (episode.failure, episode.workaround)
+        && fix != UNKNOWN_FIX
+    {
+        (
+            if failure == "Owner correction" {
+                Kind::Correction
+            } else {
+                Kind::Lesson
+            },
+            format!("{failure} — {fix}"),
+            failure,
+            fix.into(),
+            true,
+        )
+    } else if let Some(practice) = technique
+        && (episode.failure.is_none() || corrected || recovered)
+    {
+        (
+            practice.kind,
+            practice.title,
+            practice.problem,
+            practice.resolution,
+            false,
+        )
+    } else if episode.failure.is_none() && episode.steps.len() >= 3 {
+        (
+            Kind::Playbook,
+            "Repeatable verification steps".into(),
+            "Repeat the checks for a similar change.",
+            episode.steps.join("\n"),
+            false,
+        )
+    } else {
+        return None;
+    };
+    let verified = if repair {
+        "Verification passed after the fix"
+    } else {
+        "Native checks passed for the completed work."
+    };
+    Some((
+        Proposal {
+            kind,
+            title,
+            problem: problem.into(),
+            resolution,
+            evidence: vec![verified.into()],
+            applies_to: Vec::new(),
+            suggested_links: Vec::new(),
+        },
+        repair,
+    ))
 }
 
 pub(in crate::agentctl::service::work) fn proposal(
@@ -341,6 +446,165 @@ pub(in crate::agentctl::service::work) fn proposal(
 mod tests {
     use super::*;
     use crate::agentctl::journal::items::{EvidenceSource, ItemEvidence};
+
+    // This exercises projection in isolation. The ledger must first validate a
+    // native check for the same worker report, covered by work/tests/home_repo.
+    fn project(text: &str) -> Option<Proposal> {
+        checked_report(text, false, false).map(|(proposal, _)| proposal)
+    }
+
+    #[test]
+    fn checked_first_success_projects_a_lesson_decision_or_procedure() {
+        let lesson = project("Implemented cache invalidation when inputs change.\nResult: ok")
+            .expect("first success");
+        assert_eq!(lesson.kind, Kind::Lesson);
+        assert!(lesson.resolution.contains("cache"));
+        let korean = project("입력이 바뀔 때 캐시를 무효화하도록 구현했습니다.\nResult: ok")
+            .expect("Korean completion");
+        assert_eq!(korean, lesson);
+        assert_eq!(
+            project("Implemented cache invalidation when inputs change.\nNot pushed."),
+            Some(lesson.clone())
+        );
+        let key = |proposal, source: &str| {
+            momo_services::home_repo::curator::Submission {
+                proposal,
+                source: source.into(),
+                proof: "native-check".into(),
+            }
+            .key()
+            .unwrap()
+        };
+        assert_eq!(key(korean, "worker-a"), key(lesson, "worker-b"));
+        let decision = project(
+            "Decided to key the cache by the input hash to prevent stale results.\nPrivate Name",
+        )
+        .unwrap();
+        assert_eq!(decision.kind, Kind::Decision);
+        assert!(decision.resolution.contains("hash"));
+        let encoded = serde_json::to_string(&decision).unwrap();
+        for private in ["Decided", "Private Name"] {
+            assert!(!encoded.contains(private), "{encoded}");
+        }
+        let procedure = project("1. Collect data\n2. Check coverage\n3. Verify output").unwrap();
+        assert_eq!(procedure.kind, Kind::Playbook);
+        assert!(
+            procedure.resolution.find("Collect data").unwrap()
+                < procedure.resolution.find("Verify output").unwrap()
+        );
+    }
+
+    #[test]
+    fn completed_actions_combine_known_subjects_without_copying_user_terms() {
+        for (english, korean, kind, subject) in [
+            (
+                "Unified response parsing across private providers.",
+                "응답 파싱 로직을 공통화했습니다.",
+                Kind::Lesson,
+                "parsing",
+            ),
+            (
+                "Decided to separate search from indexing.",
+                "검색과 인덱싱을 분리하기로 결정했습니다.",
+                Kind::Decision,
+                "indexing",
+            ),
+            (
+                "Decoupled validation from storage.",
+                "저장과 검증을 분리했습니다.",
+                Kind::Lesson,
+                "storage",
+            ),
+            (
+                "Added regression tests for timeouts.",
+                "시간 초과 회귀 테스트를 추가했습니다.",
+                Kind::Lesson,
+                "timeout",
+            ),
+        ] {
+            let learned = project(english).expect(english);
+            assert_eq!(learned.kind, kind);
+            assert!(learned.resolution.contains(subject));
+            assert!(!serde_json::to_string(&learned).unwrap().contains("private"));
+            assert_eq!(project(korean), Some(learned), "{korean}");
+        }
+        for text in [
+            "Unified parsing and validation across providers.",
+            "Decided to separate search from search.",
+            "Separated storage from both indexing and rendering.",
+            "Unified something for all providers.",
+            "Separate search from indexing.",
+            "Decided to drop regression tests for timeouts.",
+            "검색과 인덱싱의 분리를 되돌리기로 결정했습니다.",
+            "파싱 공통화를 미루기로 결정했습니다.",
+            "검색과 인덱싱 분리 예정입니다.",
+            "검색과 인덱싱이 불필요해서 제거했습니다.",
+        ] {
+            assert!(project(text).is_none(), "{text}");
+        }
+    }
+
+    #[test]
+    fn checked_recovery_does_not_require_markers() {
+        let expected = project("FAIL: cache check\nFIX: rebuild cache").unwrap();
+        assert_eq!(
+            project("The cache check failed. Rebuilt the cache and reran the check."),
+            Some(expected)
+        );
+        let (lesson, repair) = checked_report("Rebuilt the cache.", false, true).unwrap();
+        assert!(repair);
+        assert_eq!(lesson.problem, "Verification failed");
+        let (lesson, repair) = checked_report("설정을 변경했습니다.", true, false).unwrap();
+        assert!(repair);
+        assert_eq!(lesson.kind, Kind::Correction);
+    }
+
+    #[test]
+    fn only_repairs_count_toward_repeated_recovery() {
+        for text in [
+            "Implemented atomic file replacement.",
+            "파일을 원자적으로 저장하도록 변경했습니다.",
+            "Decided to retry with exponential backoff.",
+            "Used an idempotency key for duplicate requests.",
+            "Added temporary directories to isolate the tests.",
+            "자료 수집\n커버리지 확인\n출력 검증",
+            "빈 입력에 대한 회귀 테스트를 추가했습니다.",
+            "Unified input validation across entry points.",
+        ] {
+            let (lesson, repair) = checked_report(text, false, false).expect(text);
+            assert!(!repair, "{text}");
+            assert!(lesson.evidence[0].contains("Native checks passed"));
+            assert!(!lesson.resolution.contains(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn checked_noise_secrets_and_conjecture_do_not_become_lessons() {
+        for text in [
+            "All checks passed.\nResult: ok",
+            "Checked cache status. 12 cache hits.",
+            "캐시 200개, 적중률 80%.",
+            "Maybe implement cache invalidation when inputs change.",
+            "We have not implemented cache invalidation when inputs change.",
+            "Implemented non-atomic file writes.",
+            "캐시를 무효화하도록 구현하지 않았습니다.",
+            "Added retry support without backoff.",
+            "0 tests failed. Rebuilt the cache.",
+            "Tests failed. Implemented atomic file replacement.",
+            "The cache check failed after we rebuilt the cache.",
+            "Implemented cache invalidation when inputs change.\nTests skipped.",
+            "1. Run tests\n2. Run tests\n3. Run tests",
+            "FAIL: 1\nFIX: 2",
+            "Example\n```\nImplemented atomic file replacement.\n```",
+            "> Implemented atomic file replacement.",
+            "Implemented cache invalidation when inputs change.\napi_key=fake-value",
+            "Implemented cache invalidation when inputs change.\nsession_id: fixture",
+            "Implemented cache invalidation when inputs change.\ntoken%3Dfixture",
+            "FAIL: cache check\nFIX: rebuild cache\ntoken=fixture-only",
+        ] {
+            assert!(project(text).is_none(), "{text}");
+        }
+    }
 
     #[test]
     fn recovery_requires_a_current_pass_linked_to_the_fix() {

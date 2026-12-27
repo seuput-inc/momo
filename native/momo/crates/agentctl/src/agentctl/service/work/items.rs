@@ -25,6 +25,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::ptc::{self, OpStatus};
+use super::super::text::check_invocation;
 use super::super::types::ReportCheck;
 use super::super::types::{ControlTab, DeviceState, ItemArgs, TabStatus};
 use super::super::util::{Flight, join};
@@ -510,11 +511,10 @@ fn record_evidence(
         .iter()
         .rev()
         .map(|check| {
-            let command = check
-                .command
-                .strip_prefix("momo check -- ")
-                .unwrap_or(&check.command);
-            (check, attempts.get_mut(command).and_then(Vec::pop))
+            let receipt = check_invocation(&check.command)
+                .and_then(|command| attempts.get_mut(command.as_ref()))
+                .and_then(Vec::pop);
+            (check, receipt)
         })
         .collect();
     for (check, receipt) in matched.into_iter().rev() {

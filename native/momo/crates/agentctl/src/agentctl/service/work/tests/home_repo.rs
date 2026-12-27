@@ -13,6 +13,8 @@ const SOLUTION: &str = "Rebuild the cache and rerun the failed check";
 #[derive(Clone, Copy)]
 enum Scenario {
     AllAttempts,
+    NoTranscriptChecks,
+    FirstPass,
     HealedDirect,
     FinalPassWithMalformedReply,
     UnrelatedFailure,
@@ -138,6 +140,16 @@ async fn checked_worker_recovery_and_direct_proposals_publish_in_one_automatic_b
 }
 
 #[tokio::test]
+async fn native_receipts_prove_a_report_without_transcript_checks() {
+    exercise(Scenario::NoTranscriptChecks).await;
+}
+
+#[tokio::test]
+async fn first_pass_report_yields_a_lesson_only_with_current_native_evidence() {
+    exercise(Scenario::FirstPass).await;
+}
+
+#[tokio::test]
 async fn a_workers_checked_direct_proposal_is_sanitized_before_inference() {
     exercise(Scenario::HealedDirect).await;
 }
@@ -227,6 +239,52 @@ async fn exercise(scenario: Scenario) {
         "problem":problem,"resolution":"Rebuild the cache before checking the results.",
         "evidence":[CHECK]})
     };
+    if matches!(scenario, Scenario::FirstPass) {
+        let report = |id, text: &str| {
+            tool(
+                "momo_report",
+                json!({
+                    "kind":"done","id":id,"text":format!("{text}\nResult: ok"),
+                    "checks":[{"command": format!("momo check --full -- {CHECK}"), "passed": true}]
+                }),
+            )
+        };
+        let solution = "Implemented cache invalidation when inputs change.";
+        let unverified = report("unverified", solution).await;
+        assert!(!unverified.is_error, "{}", unverified.text);
+        assert_eq!(
+            fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+            json!([])
+        );
+        fs::write(&source, implementation("new")).unwrap();
+        check(&work, "one", true);
+        let sensitive = report(
+            "sensitive",
+            &format!("{solution}\napi_key=sensitive-fixture-key"),
+        )
+        .await;
+        assert!(!sensitive.is_error, "{}", sensitive.text);
+        assert_eq!(
+            fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+            json!([])
+        );
+        let verified = report("verified", solution).await;
+        assert!(!verified.is_error, "{}", verified.text);
+        let inbox = fixture.read(json!({"op":"inbox"})).await.unwrap();
+        let rows = inbox["receipts"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{inbox}");
+        assert_eq!(rows[0]["proposal"]["kind"], "lesson");
+        assert!(
+            rows[0]["proposal"]["resolution"]
+                .as_str()
+                .unwrap()
+                .to_lowercase()
+                .contains("cache")
+        );
+        assert!(!inbox.to_string().contains("sensitive-fixture"));
+        control.host.port().close();
+        return;
+    }
     check(&work, "first", false);
     assert!(
         tool("momo_home_propose", proposal("decision"))
@@ -274,6 +332,9 @@ async fn exercise(scenario: Scenario) {
     }
     if matches!(scenario, Scenario::UnrelatedFailure) {
         checks.push(json!({"command":"cargo test --doc","passed":false}));
+    }
+    if matches!(scenario, Scenario::NoTranscriptChecks) {
+        checks.clear();
     }
     let verdict = if matches!(scenario, Scenario::ProblemVerdict) {
         "problem — more work remains"
@@ -351,7 +412,10 @@ async fn exercise(scenario: Scenario) {
     let tip = fixture.server(&["rev-parse", "HEAD"]);
     let rows = history["receipts"].as_array().unwrap();
     assert_eq!(rows.len(), 3, "{history}");
-    let ai = matches!(scenario, Scenario::AllAttempts);
+    let ai = matches!(
+        scenario,
+        Scenario::AllAttempts | Scenario::NoTranscriptChecks
+    );
     let engine = if ai {
         json!({"mode":"ai","model":"Folio"})
     } else {

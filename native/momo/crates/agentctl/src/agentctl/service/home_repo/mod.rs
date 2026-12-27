@@ -26,8 +26,11 @@ use momo_services::home_repo::{Authority, Channel, Error, HomeRepo, Result};
 use serde_json::{Value, json};
 
 pub(crate) use super::work::skills::correction_text;
-use super::{AgentControl, ControlTab, work::capabilities};
-use crate::control::conn::HOME_MCP_PREFIX;
+use super::{AgentControl, ControlTab, host::HostState, work::capabilities};
+use crate::{
+    agent::{BackendId, ResumeHandle, journal::is_pending_native_id},
+    control::conn::HOME_MCP_PREFIX,
+};
 use curator::Curator;
 
 type Window = dyn Fn(i64, bool) -> Option<String> + Send + Sync;
@@ -44,6 +47,21 @@ struct Connection {
     curator: Arc<Curator>,
 }
 
+/// The trust relationship at the start of a turn, before any Git or index
+/// I/O. Even a timed-out search must never learn into a later connection.
+#[derive(Clone)]
+pub(crate) struct HomeTurn {
+    control: AgentControl,
+    caller: Arc<ControlTab>,
+    named: Option<ResumeHandle>,
+    home: Arc<HomeRepo>,
+    binding: String,
+    epoch: u64,
+    authorized: Authority,
+    worker: Option<(String, u64)>,
+    page: String,
+}
+
 #[derive(Clone)]
 pub(crate) struct HomeAccess {
     pub(crate) home: Arc<HomeRepo>,
@@ -55,7 +73,7 @@ pub(crate) struct HomeAccess {
     observed: Arc<Mutex<metrics::Observed>>,
     owner: String,
     control: AgentControl,
-    caller: ControlTab,
+    caller: Arc<ControlTab>,
     assignment: Option<(String, u64)>,
 }
 
@@ -164,13 +182,21 @@ impl AgentControl {
     }
 
     pub(crate) async fn home_access(&self, caller: &ControlTab) -> Result<HomeAccess> {
+        self.home_turn(caller)?.open().await
+    }
+
+    pub(crate) fn home_turn(&self, caller: &ControlTab) -> Result<HomeTurn> {
         if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
             return Err(Error::Forbidden);
         }
-        self.open_home(caller).await
+        self.pin_home(caller)
     }
 
     async fn open_home(&self, caller: &ControlTab) -> Result<HomeAccess> {
+        self.pin_home(caller)?.open().await
+    }
+
+    fn pin_home(&self, caller: &ControlTab) -> Result<HomeTurn> {
         let home = self
             .home
             .connection
@@ -184,8 +210,151 @@ impl AgentControl {
             return Err(Error::Forbidden);
         }
         let page = window(self, caller, false).ok_or(Error::Forbidden)?;
+        Ok(HomeTurn {
+            control: self.clone(),
+            caller: Arc::new(caller.clone()),
+            named: None,
+            home,
+            binding,
+            epoch,
+            authorized,
+            worker,
+            page,
+        })
+    }
+}
+
+impl HomeTurn {
+    pub(crate) fn cwd(&self) -> &Path {
+        Path::new(&self.caller.cwd)
+    }
+
+    /// Record the one identity change that keeps the pool generation.
+    /// The original capability stays pinned until the host confirms it.
+    pub(crate) fn promote(&mut self, old: &ResumeHandle, next: &ResumeHandle) -> bool {
+        if self.named.is_some()
+            || self.caller.session_generation.is_none()
+            || !matches!(old.backend, BackendId::ProviderCli(_))
+            || self.caller.backend != Some(old.backend)
+            || !self.matches_session(&old.native_id)
+            || !matches_handle(&self.caller, old)
+            || next.backend != old.backend
+            || next.account_id() != old.account_id()
+            || !is_pending_native_id(&old.native_id)
+            || is_pending_native_id(&next.native_id)
+            || next.native_id.trim().is_empty()
+            || next.native_id.contains(['/', '\\', ':'])
+        {
+            return false;
+        }
+        self.named = Some(next.clone());
+        true
+    }
+
+    pub(crate) fn matches_session(&self, session: &str) -> bool {
+        self.caller.session_path.as_deref() == Some(session)
+    }
+
+    pub(crate) async fn open(self) -> Result<HomeAccess> {
+        if !(self.authorized)() {
+            return Err(Error::Forbidden);
+        }
+        let (project, cwd) = project(&self.caller.cwd, self.home.owner_device()).await?;
+        self.grant(project, cwd, Default::default())
+    }
+
+    // None only while the original tab is still waiting for the pool's
+    // provisional ID to change. Any other transition fails closed.
+    fn named_tab<'a>(&self, state: &'a HostState) -> Option<Option<&'a ControlTab>> {
+        let original = &self.caller;
+        let Some(live) = state.tabs.iter().find(|tab| tab.tab_id == original.tab_id) else {
+            return Some(None);
+        };
+        if !state.enabled
+            || live.backend != original.backend
+            || live.session_generation != original.session_generation
+            || live.lane_tab != original.lane_tab
+            || live.process_tag != original.process_tag
+            || live.cwd != original.cwd
+            || live.viewing
+            || live.device.is_some()
+            || live.session_moved
+        {
+            return Some(None);
+        }
+        if live.session_path == original.session_path {
+            return None;
+        }
+        Some(
+            self.named
+                .as_ref()
+                .is_some_and(|handle| {
+                    live.session_path.as_deref() == Some(&handle.native_id)
+                        && matches_handle(live, handle)
+                })
+                .then_some(live),
+        )
+    }
+
+    /// ACP can request an excerpt after naming the session. Recheck the
+    /// exact same authority without extending the lifetime of any old ticket.
+    pub(crate) fn named_revision(&self) -> Option<u64> {
+        let state = self.control.host.state();
+        let live = self.named_tab(&state)??;
+        if !(self.authorized)()
+            || !current(&self.control, live, &self.worker)
+            || window(&self.control, live, false).as_ref() != Some(&self.page)
+        {
+            return None;
+        }
+        self.home.agent_revision(&self.binding)
+    }
+
+    /// The pool publishes a provider's first real ID after the lane accepts
+    /// it. Only the background completion task may wait for that transition.
+    pub(crate) async fn finish(mut self, prepared: Option<HomeAccess>) -> Result<HomeAccess> {
+        if self.named.is_none() {
+            return match prepared {
+                Some(ctx) if (ctx.access)() => Ok(ctx),
+                Some(_) => Err(Error::Forbidden),
+                None => self.open().await,
+            };
+        }
+        self.caller = self
+            .control
+            .host
+            .wait_for(Some(self.control.tuning.state_timeout_ms), |state| {
+                self.named_tab(state)
+                    .map(|live| live.cloned().map(Arc::new))
+            })
+            .await
+            .flatten()
+            .ok_or(Error::Forbidden)?;
+        match prepared {
+            Some(ctx) => self.grant(ctx.project, ctx.cwd, ctx.observed),
+            None => self.open().await,
+        }
+    }
+
+    fn grant(
+        self,
+        project: String,
+        cwd: PathBuf,
+        observed: Arc<Mutex<metrics::Observed>>,
+    ) -> Result<HomeAccess> {
+        let Self {
+            control,
+            caller,
+            worker,
+            page,
+            home,
+            binding,
+            epoch,
+            authorized,
+            ..
+        } = self;
         let check = |write| -> Authority {
-            let control = Arc::downgrade(&self.0);
+            let control = Arc::downgrade(&control.0);
             let pinned = caller.clone();
             let job = worker.clone();
             let pin = page.clone();
@@ -201,7 +370,6 @@ impl AgentControl {
         };
         let access = check(false);
         let write = check(true);
-        let (project, cwd) = project(&caller.cwd, home.owner_device()).await?;
         if !access() {
             return Err(Error::Forbidden);
         }
@@ -227,12 +395,21 @@ impl AgentControl {
             access,
             write,
             owner,
-            control: self.clone(),
-            caller: caller.clone(),
+            control,
+            caller,
             assignment: worker,
-            observed: Default::default(),
+            observed,
         })
     }
+}
+
+fn matches_handle(tab: &ControlTab, handle: &ResumeHandle) -> bool {
+    // During the pool's path change the public handle can still be absent.
+    tab.native_handle.as_ref().is_none_or(|live| {
+        live.native_id == handle.native_id
+            && live.backend == handle.backend
+            && live.account_id() == handle.account_id()
+    })
 }
 
 impl HomeAccess {

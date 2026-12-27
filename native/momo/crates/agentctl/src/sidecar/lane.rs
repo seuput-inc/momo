@@ -28,6 +28,7 @@ mod lane_suggest;
 
 use super::agent_lane::{
     ActiveAgent, AgentBackend, DispatchOutcome, HibernatedAgent, PendingSwitchReply, StartedAgent,
+    StockTurn,
 };
 use super::bot::BotChat;
 use super::bridge::{Bridge, CONNECT_TIMEOUT, Out, Sink, new_address, remove_address};
@@ -1310,6 +1311,7 @@ pub struct Lane {
     stream: Stream,
     /// Whether an OMP turn (`agent_start` .. `agent_end`) is currently active on this lane.
     omp_turn_active: bool,
+    omp_home: Option<StockTurn>,
     /// Live OMP turn state (active tool, phase, model) captured from stdout frames.
     omp_live: OmpLiveState,
     omp_effort: Option<crate::agent::effort::Adaptive>,
@@ -1619,6 +1621,7 @@ impl Lane {
             ready: None,
             stream: Stream::default(),
             omp_turn_active: false,
+            omp_home: None,
             omp_live: OmpLiveState::default(),
             omp_effort: None,
             agent: {
@@ -1974,7 +1977,11 @@ impl Lane {
     /// a provider naming a pending id, a committed account switch, or agy continuing in a new conversation), the chat's places
     /// follow it (its bot's home and workers, the work items and outboxes naming it) and the old id comes back too, for
     /// the pool to move the sessions this chat opened (`movedFrom` of `sidecar.resumeHandle`).
-    fn adopt_native_handle(&mut self, mut handle: crate::agent::ResumeHandle) -> Value {
+    fn adopt_native_handle(
+        &mut self,
+        mut handle: crate::agent::ResumeHandle,
+        started: Option<u64>,
+    ) -> Value {
         let continued = handle.take_continued();
         let switching = self.agent.switched_from.is_some();
         let moved_from = self
@@ -1991,7 +1998,8 @@ impl Lane {
             });
         // A turn can be the first place the provider names the new conversation. Stamp
         // its owning account before the bot registry and the pool save that identity.
-        let handle = self.agent.adopt_handle(handle);
+        let generation = started.filter(|_| !switching && continued.is_empty());
+        let handle = self.agent.adopt_turn_handle(handle, generation);
         let mut data = json!({ "resumeHandle": handle });
         if let Some(old) = moved_from {
             if self.item_worker_peer.is_none()
@@ -2015,9 +2023,9 @@ impl Lane {
     }
 
     /// The tab's session is the conversation `handle` names (a turn's, a hibernation's): the pool saves it.
-    fn adopt_session_handle(&mut self, handle: crate::agent::ResumeHandle) {
+    fn adopt_session_handle(&mut self, handle: crate::agent::ResumeHandle, started: Option<u64>) {
         let native_id = handle.native_id.clone();
-        let data = self.adopt_native_handle(handle);
+        let data = self.adopt_native_handle(handle, started);
         self.set_tab_session(Some(native_id), false);
         self.emit("sidecar.resumeHandle", data);
     }
@@ -2065,6 +2073,7 @@ impl Lane {
     }
 
     fn revoke_bot(&mut self) {
+        self.omp_home = None;
         self.bot_launch = None;
         if let Some(running) = &mut self.running {
             running.bot = None;
@@ -2278,6 +2287,11 @@ impl Lane {
                     .as_ref()
                     .is_some_and(|r| r.spawn_id == spawn_id)
                 {
+                    // Only this launch's stock stdout proves tool execution.
+                    // route_frame also receives bridge traffic and replays.
+                    if !bridge && !self.quiet && self.agent.is_omp() {
+                        self.observe_stock_turn(&frame);
+                    }
                     // Private bridge exchange. Never forward prompt/tool samples to the UI or logs.
                     if frame.ty.as_deref() == Some("adaptive_effort") {
                         if bridge
@@ -3811,7 +3825,7 @@ impl Lane {
                     }
                     // R16 B3: The session's journal exists from its start (a switch seeds it with the prior conversation):
                     // the pool saves its handle now, so a quit before the first turn reopens this journal, not a new one.
-                    self.adopt_session_handle(handle);
+                    self.adopt_session_handle(handle, None);
                 }
                 // A session reopened with its title (a restart, a wake, a reopened tab) shows it at once.
                 if self.agent.title().is_some() {
@@ -4192,7 +4206,7 @@ impl Lane {
                         .streaming
                         .store(true, std::sync::atomic::Ordering::Relaxed);
                     if let Some(handle) = resume_handle.as_deref().cloned() {
-                        self.adopt_session_handle(handle);
+                        self.adopt_session_handle(handle, Some(event_gen));
                     }
                 }
                 AgentEvent::TurnFinished {
@@ -4207,7 +4221,7 @@ impl Lane {
                         crate::usage::note_account_turn_succeeded(self.agent.account_id.as_deref());
                     }
                     if let Some(handle) = resume_handle.as_deref().cloned() {
-                        self.adopt_session_handle(handle);
+                        self.adopt_session_handle(handle, None);
                     }
                 }
                 _ => {}
@@ -4262,7 +4276,7 @@ impl Lane {
         | AgentEvent::TurnFinished { resume_handle, .. } = &event
             && let Some(handle) = resume_handle.as_deref().cloned()
         {
-            self.adopt_session_handle(handle);
+            self.adopt_session_handle(handle, None);
         }
         let (frames, done) = self.agent.on_compact_event(&event, now_ms());
         self.emit_agent_frames(&frames);
@@ -4506,7 +4520,7 @@ impl Lane {
                 .as_ref()
                 .is_some_and(|old| handle.continued().contains(&old.native_id.as_str())) =>
             {
-                self.adopt_session_handle((**handle).clone());
+                self.adopt_session_handle((**handle).clone(), None);
             }
             _ => {}
         }
@@ -4528,7 +4542,7 @@ impl Lane {
             Ok(hibernated) => {
                 self.agent.active = None;
                 if let Some(handle) = hibernated.handle {
-                    self.adopt_session_handle(handle);
+                    self.adopt_session_handle(handle, None);
                 }
                 self.set_status("asleep", Detail::default());
                 if let Some(reply) = reply {
@@ -5343,6 +5357,9 @@ impl Lane {
         };
         if SESSION_CHANGING_COMMANDS.contains(&info.ty.as_str()) {
             running.bot = None;
+            self.omp_home = None;
+        } else if info.ty == "abort" {
+            self.omp_home = None;
         }
         let mut incremented = false;
         let id = command
@@ -6207,21 +6224,66 @@ impl Lane {
         self.emit_frame(frame, bot_spawn);
     }
 
+    fn current_stock_session(&self) -> Option<&Identity> {
+        let run = self.running.as_ref()?;
+        let identity = self.session.as_ref()?;
+        if run.bot.as_ref().is_some_and(|bot| !bot.current(&self.cwd))
+            || self.held_session().as_deref() != Some(identity.session_file.as_deref()?)
+            || run
+                .pending
+                .iter()
+                .any(|p| SESSION_CHANGING_COMMANDS.contains(&p.command.ty.as_str()))
+        {
+            return None;
+        }
+        Some(identity)
+    }
+
+    fn observe_stock_turn(&mut self, frame: &Decoded) {
+        let Some(ty) = frame.ty.as_deref() else {
+            return;
+        };
+        match ty {
+            "agent_start" => {
+                self.omp_home = self
+                    .current_stock_session()
+                    .and_then(|s| s.session_file.as_deref())
+                    .and_then(|session| {
+                        crate::agentctl::service::native_lane(
+                            &self.tab,
+                            BackendId::Omp,
+                            Some(session),
+                        )
+                    })
+                    .and_then(|(control, tab)| control.home_turn(&tab).ok())
+                    .map(StockTurn::new);
+            }
+            "agent_end" => {
+                if let Some(turn) = self.omp_home.take()
+                    && let Some(session) = self
+                        .current_stock_session()
+                        .and_then(|s| s.session_file.as_deref())
+                    && let Some(record) = turn.finish(session, &frame.value)
+                {
+                    tokio::spawn(record);
+                }
+            }
+            _ => {
+                if let Some(turn) = &mut self.omp_home {
+                    turn.observe(ty, &frame.value);
+                }
+            }
+        }
+    }
+
     fn recovery(&self, session: &str, bot: Option<&str>) -> Option<handoff::Recovery> {
         if !self.agent.is_omp() {
             return (self.agent.resume_handle.as_ref()?.native_id == session)
                 .then(|| self.agent.recovery(&self.tab))?;
         }
-        let run = self.running.as_ref()?;
-        let pinned = run.bot.as_ref().map(|b| b.id.as_str());
-        let identity = self.session.as_ref()?;
+        let pinned = self.running.as_ref()?.bot.as_ref().map(|b| b.id.as_str());
+        let identity = self.current_stock_session()?;
         if identity.session_file.as_deref() != Some(session)
-            || run.bot.as_ref().is_some_and(|bot| !bot.current(&self.cwd))
-            || self.held_session().as_deref() != Some(session)
-            || run
-                .pending
-                .iter()
-                .any(|p| SESSION_CHANGING_COMMANDS.contains(&p.command.ty.as_str()))
             || pinned.zip(bot).is_some_and(|(a, b)| a != b)
         {
             return None;
@@ -7517,20 +7579,21 @@ mod conversation_move_tests {
         };
         lane.agent.commit_switch(switch("second"), None);
         assert!(lane.agent.resume_handle.is_none());
-        let switched = lane.adopt_native_handle(ResumeHandle::new(backend, "momo-pending-next"));
+        let switched =
+            lane.adopt_native_handle(ResumeHandle::new(backend, "momo-pending-next"), None);
         let handle: ResumeHandle =
             serde_json::from_value(switched["resumeHandle"].clone()).unwrap();
         assert_eq!(handle.account_id(), Some("second"));
         assert_eq!(switched["movedFrom"], "old-thread");
         assert!(switched["resumeHandle"].get("continuedFromId").is_none());
-        let named = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
+        let named = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"), None);
         assert_eq!(named["movedFrom"], "momo-pending-next");
         assert!(named["resumeHandle"].get("continuedFromId").is_none());
-        let same = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"));
+        let same = lane.adopt_native_handle(ResumeHandle::new(backend, "new-thread"), None);
         assert!(same.get("movedFrom").is_none());
         lane.agent.commit_switch(switch("third"), None);
         lane.agent.begin_new_session().unwrap();
-        let fresh = lane.adopt_native_handle(ResumeHandle::new(backend, "explicit-new-chat"));
+        let fresh = lane.adopt_native_handle(ResumeHandle::new(backend, "explicit-new-chat"), None);
         assert!(fresh.get("movedFrom").is_none());
     }
 
@@ -7759,6 +7822,9 @@ mod omp_model_selector_tests {
 }
 
 #[cfg(test)]
+pub(super) use codex_r10_lane_tests::dispatch_cli_start;
+
+#[cfg(test)]
 mod codex_r10_lane_tests {
     use super::*;
     use crate::agent::adapter::{AgentAdapter, AgentSession, BoxFuture};
@@ -7845,6 +7911,7 @@ mod codex_r10_lane_tests {
             ready: None,
             stream: Stream::default(),
             omp_turn_active: false,
+            omp_home: None,
             omp_live: OmpLiveState::default(),
             omp_effort: None,
 
@@ -7857,6 +7924,30 @@ mod codex_r10_lane_tests {
     }
 
     struct EmptyHistoryCliAdapter;
+
+    /// Drive a real lane's event gate and handle adoption without launching a provider.
+    pub(in crate::sidecar) fn dispatch_cli_start(
+        mut agent: AgentBackend,
+        generation: u64,
+        event: AgentEvent,
+    ) -> AgentBackend {
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let (events, _tx, _frames) = Events::capture();
+        let (_, rx) = mpsc::channel(1);
+        let capabilities = agent.backend.capabilities();
+        let session = AgentSession::new("lane", agent.backend, capabilities.clone(), rx);
+        agent.active = Some(ActiveAgent {
+            adapter: Arc::new(EmptyHistoryCliAdapter),
+            session_id: "lane".into(),
+            session: Arc::new(tokio::sync::Mutex::new(session)),
+            pid: None,
+            capabilities,
+            streaming: Arc::default(),
+        });
+        let mut lane = bare_lane("lane", inbox, events, agent);
+        lane.on_agent_event(lane.generation, Some(generation), event);
+        lane.agent
+    }
 
     impl AgentAdapter for EmptyHistoryCliAdapter {
         fn id(&self) -> BackendId {

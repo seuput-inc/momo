@@ -210,7 +210,7 @@ async fn a_gap_resolution_promotes_one_existing_proposal_and_survives_restart() 
     {
         let binding = home.binding().unwrap();
         let local = binding.local.relock();
-        let deadline = created + 6 * 60 * 60 * 1000;
+        let deadline = created + 10 * 60 * 1000;
         assert_eq!(
             local.inbox.remaining(deadline - 37).unwrap(),
             Some(Duration::from_millis(37))
@@ -261,16 +261,23 @@ async fn a_gap_resolution_promotes_one_existing_proposal_and_survives_restart() 
 }
 
 #[tokio::test]
-async fn ten_triggers_one_batch_and_a_late_priority_wins_a_slot() {
+async fn three_lessons_trigger_a_batch_of_up_to_ten_and_a_late_priority_wins_a_slot() {
     let remote = Remote::new();
     let home = remote.connected("a").await;
     let port = Quorum::new();
     home.register_curator(port.clone()).unwrap();
     for i in 0..10 {
-        home.propose(lesson(i), Arc::new(|| true)).await.unwrap();
+        let key = home.propose(lesson(i), Arc::new(|| true)).await.unwrap();
+        // A repeated report must not bring the next run forward.
+        if i == 1 {
+            assert_eq!(
+                home.propose(lesson(i), Arc::new(|| true)).await.unwrap(),
+                key
+            );
+        }
         assert_eq!(
             home.binding().unwrap().local.relock().inbox.due().unwrap(),
-            i == 9
+            i >= 2
         );
     }
     let key = home

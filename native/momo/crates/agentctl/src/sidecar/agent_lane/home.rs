@@ -1,11 +1,13 @@
 //! One short-lived home lookup for the originating lane. Keep raw requests
 //! and all excerpts out of the lane's transcript and long-lived state.
+mod stock;
 use super::super::bot_rules;
 use super::{
-    AgentControl, BackendId, TurnFinishReason, TurnInput, context_compiler::TurnReference,
+    AgentControl, BackendId, ResumeHandle, TurnFinishReason, TurnInput,
+    context_compiler::TurnReference,
 };
 use crate::agentctl::service::{
-    home_repo::{HomeAccess, correction_text, jit, learning::Tracker},
+    home_repo::{HomeAccess, HomeTurn, correction_text, jit, learning::Tracker},
     types::ControlTab,
     wrap,
 };
@@ -18,6 +20,7 @@ use std::{
     },
     time::Duration,
 };
+pub(in crate::sidecar) use stock::StockTurn;
 
 const DEADLINE: Duration = Duration::from_millis(80);
 
@@ -30,21 +33,23 @@ pub(super) struct Memory {
 struct Pending {
     generation: u64,
     backend: BackendId,
+    origin: HomeTurn,
+    query: String,
+    correction: bool,
     receipt: Arc<OnceLock<Receipt>>,
     checks: Tracker,
 }
 
 struct Receipt {
     ctx: HomeAccess,
-    query: String,
-    correction: bool,
+    named: OnceLock<HomeTurn>,
     sent: AtomicBool,
     versions: Vec<String>,
 }
 
 pub(super) struct Request {
-    caller: (AgentControl, ControlTab),
-    text: String,
+    origin: HomeTurn,
+    query: String,
     held: Vec<String>,
     receipt: Weak<OnceLock<Receipt>>,
 }
@@ -65,19 +70,20 @@ impl Memory {
     ) -> Option<Request> {
         // Replacing a turn invalidates its queued send, even on a miss.
         self.pending = None;
-        let caller = owner?;
+        let (control, caller) = owner?;
         if input.permission_scope.is_some() || !bot_rules::takes_instructions(backend) {
             return None;
         }
-        let text = bot_rules::owner_words(&input.prompt).trim();
-        if text.is_empty() || text.starts_with(['/', '!', '$']) {
-            return None;
-        }
+        let origin = control.home_turn(caller).ok()?;
+        let (query, correction) = task(&input.prompt)?;
         let receipt = Arc::default();
         let weak = Arc::downgrade(&receipt);
         self.pending = Some(Pending {
             generation: input.turn_gen?,
             backend,
+            origin: origin.clone(),
+            query: query.clone(),
+            correction,
             receipt,
             checks: Tracker::default(),
         });
@@ -87,18 +93,40 @@ impl Memory {
             self.held.clear();
         }
         Some(Request {
-            caller: caller.clone(),
-            text: text[..text.floor_char_boundary(8192)].to_owned(),
+            origin,
+            query,
             held: self.held.clone(),
             receipt: weak,
         })
     }
 
-    pub(super) fn observe(&mut self, generation: u64, frame: &Value) {
-        if let Some(turn) = self.pending.as_mut().filter(|p| p.generation == generation)
-            && let Some(receipt) = turn.receipt.get()
+    /// Only an accepted start of this turn can bind its provisional ID.
+    /// The authority itself is checked against the live tab at completion.
+    pub(super) fn promote(
+        &mut self,
+        generation: u64,
+        old: &ResumeHandle,
+        next: &ResumeHandle,
+    ) -> bool {
+        let Some(turn) = self.pending.as_mut() else {
+            return false;
+        };
+        if turn.generation != generation
+            || turn.backend != old.backend
+            || !turn.origin.promote(old, next)
         {
-            turn.checks.observe(turn.backend, frame, &receipt.ctx.cwd);
+            return false;
+        }
+        if let Some(receipt) = turn.receipt.get() {
+            // The provider can still be assembling the first request.
+            let _ = receipt.named.set(turn.origin.clone());
+        }
+        true
+    }
+
+    pub(super) fn observe(&mut self, generation: u64, frame: &Value) {
+        if let Some(turn) = self.pending.as_mut().filter(|p| p.generation == generation) {
+            turn.checks.observe(turn.backend, frame, turn.origin.cwd());
         }
     }
 
@@ -107,66 +135,79 @@ impl Memory {
         reason: TurnFinishReason,
     ) -> Option<impl Future<Output = Result<()>> + Send + 'static> {
         let Pending {
-            receipt, checks, ..
+            receipt,
+            checks,
+            origin,
+            query,
+            correction,
+            ..
         } = self.pending.take()?;
         // Drop all outstanding weak send handles before recording the turn.
-        let turn = Arc::into_inner(receipt)?.into_inner()?;
-        let injected = reason.delivered() && turn.sent.load(Ordering::Acquire);
+        let turn = Arc::into_inner(receipt).and_then(OnceLock::into_inner);
+        let versions = turn
+            .as_ref()
+            .filter(|r| reason.delivered() && r.sent.load(Ordering::Acquire))
+            .map(|r| r.versions.clone())
+            .unwrap_or_default();
+        let injected = !versions.is_empty();
         if injected {
-            self.held.extend_from_slice(&turn.versions);
+            self.held.extend_from_slice(&versions);
             self.held.drain(..self.held.len().saturating_sub(32));
         }
-        let learn = reason == TurnFinishReason::Completed
-            && (turn.correction || !checks.outcomes().is_empty());
+        let learn =
+            reason == TurnFinishReason::Completed && (correction || !checks.outcomes().is_empty());
         if !injected && !learn {
             return None;
         }
         // The same live identity that read the index must authorize learning.
         Some(async move {
-            let Receipt {
-                ctx,
-                query,
-                correction,
-                versions,
-                ..
-            } = turn;
-            if !(ctx.access)() {
-                return Err(Error::Forbidden);
-            }
+            let ctx = origin.finish(turn.map(|r| r.ctx)).await?;
             if injected {
                 ctx.note_jit(versions.len()).await;
             }
             if !learn {
                 return Ok(());
             }
-            if checks.outcomes().is_empty() {
-                ctx.note_correction(&query).await;
-            }
-            ctx.delivered(if injected { &versions } else { &[] });
-            for (index, passed) in checks.outcomes().iter().enumerate() {
-                ctx.note_outcome(&query, *passed, correction && index == 0)
-                    .await;
-            }
-            let mut result = Ok(());
-            for (run, proposal) in checks.proposals(correction) {
-                if !(ctx.access)() {
-                    return Err(Error::Forbidden);
-                }
-                if let Err(error) = ctx.verified_recovery(&query, proposal, &run).await {
-                    result = Err(error);
-                }
-            }
-            result
+            ctx.delivered(&versions);
+            record(&ctx, checks, &query, correction).await
         })
     }
 }
 
+async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool) -> Result<()> {
+    if checks.outcomes().is_empty() {
+        ctx.note_correction(query).await;
+    }
+    for (index, passed) in checks.outcomes().iter().enumerate() {
+        ctx.note_outcome(query, *passed, correction && index == 0)
+            .await;
+    }
+    let mut result = Ok(());
+    for (run, proposal) in checks.proposals(correction) {
+        if !(ctx.access)() {
+            return Err(Error::Forbidden);
+        }
+        if let Err(error) = ctx.verified_recovery(query, proposal, &run).await {
+            result = Err(error);
+        }
+    }
+    result
+}
+
 fn task(text: &str) -> Option<(String, bool)> {
+    fn prefix(text: &str) -> &str {
+        &text[..text.floor_char_boundary(8192)]
+    }
+    let text = bot_rules::owner_words(text).trim();
+    if text.is_empty() || text.starts_with(['/', '!', '$']) {
+        return None;
+    }
     let (query, correction) = if let Some(message) = wrap::parse_agent_message(text) {
-        (jit::features(&message.body), false)
+        (jit::features(prefix(&message.body)), false)
     } else if text.starts_with("<momo-") {
         return None;
     } else {
+        let text = prefix(text);
         let correction =
             wrap::message_request(text).is_none() && correction_text(&bot_rules::typed_words(text));
         (jit::features(text), correction)
@@ -182,27 +223,26 @@ async fn within_budget<T>(lookup: impl Future<Output = Option<T>>) -> Option<T> 
 
 pub(super) async fn prepare(request: Option<Request>) -> Option<Prepared> {
     let Request {
-        caller: (control, caller),
-        text,
+        origin,
+        query,
         held,
         receipt,
     } = request?;
     within_budget(async {
-        let ctx = control.home_access(&caller).await.ok()?;
-        lookup(ctx, &text, &held, receipt).await
+        let ctx = origin.open().await.ok()?;
+        lookup(ctx, &query, &held, receipt).await
     })
     .await
 }
 
 async fn lookup(
     ctx: HomeAccess,
-    text: &str,
+    query: &str,
     held: &[String],
     receipt: Weak<OnceLock<Receipt>>,
 ) -> Option<Prepared> {
     let revision = ctx.revision()?;
-    let (query, correction) = task(text)?;
-    let result = jit::search(&ctx, &query, 3, true).await.ok()?;
+    let result = jit::search(&ctx, query, 3, true).await.ok()?;
     let reference = jit::render(result["hits"].as_array()?, held);
     let (excerpt, versions) = match reference {
         Some(reference) => (Some(reference.text), reference.versions),
@@ -214,8 +254,7 @@ async fn lookup(
         excerpt,
         turn: Receipt {
             ctx,
-            query,
-            correction,
+            named: OnceLock::new(),
             sent: AtomicBool::new(false),
             versions,
         },
@@ -239,7 +278,11 @@ impl Prepared {
         TurnReference::new(move || {
             let cell = receipt.upgrade()?;
             let turn = cell.get()?;
-            if turn.ctx.revision() != Some(revision) {
+            let live = turn
+                .ctx
+                .revision()
+                .or_else(|| turn.named.get()?.named_revision());
+            if live != Some(revision) {
                 turn.sent.store(false, Ordering::Release);
                 return None;
             }
@@ -254,6 +297,21 @@ mod tests {
     use super::*;
     use crate::agentctl::service::home_repo::tests::Fixture;
     use serde_json::json;
+
+    mod first_turn;
+
+    // A blocking task prevents Tokio's paused clock from jumping to the
+    // deadline while waiting for real process I/O (especially Git on Windows).
+    async fn prepare_turn(request: Option<Request>) -> Option<Prepared> {
+        tokio::time::pause();
+        let prepared = tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(prepare(request))
+        })
+        .await
+        .unwrap();
+        tokio::time::resume();
+        prepared
+    }
 
     #[tokio::test(start_paused = true)]
     async fn a_busy_local_home_cannot_hold_up_the_turn() {
@@ -303,7 +361,7 @@ mod tests {
             for backend in backends {
                 let mut memory = Memory::default();
                 let request = memory.start(Some(&owner), backend, &input).unwrap();
-                let hit = lookup(ctx.clone(), &request.text, &request.held, request.receipt)
+                let hit = lookup(ctx.clone(), &request.query, &request.held, request.receipt)
                     .await
                     .unwrap();
                 assert_eq!(hit.turn.versions.len(), count, "{backend:?}");
@@ -326,7 +384,7 @@ mod tests {
         for started in [false, true] {
             let mut memory = Memory::default();
             let request = memory.start(Some(&owner), backends[0], &input).unwrap();
-            let reference = lookup(ctx.clone(), &request.text, &[], request.receipt)
+            let reference = lookup(ctx.clone(), &request.query, &[], request.receipt)
                 .await
                 .unwrap()
                 .inject();
@@ -392,6 +450,13 @@ mod tests {
                 .1
         );
         assert!(task("<momo-mail>Correction: wrong</momo-mail>").is_none());
+        let long = wrap::wrap_agent_message(
+            &format!("Parser E0308 {}", "내용 ".repeat(3000)),
+            "peer",
+            None,
+        );
+        let (query, correction) = task(&long).unwrap();
+        assert!(query.contains("E0308") && !correction);
     }
 
     #[tokio::test]
@@ -419,20 +484,6 @@ mod tests {
     async fn accepted_lane_events_publish_one_lesson_and_skill_and_recall_only_the_lesson() {
         use super::super::AgentBackend;
         use crate::agent::{AgentEvent, ProviderCliKind};
-
-        // Exercise successful turns even when starting Git takes the entire
-        // budget on Windows. A blocking task prevents Tokio's paused clock
-        // from jumping to the deadline while waiting for real process I/O.
-        async fn prepare_turn(request: Option<Request>) -> Option<Prepared> {
-            tokio::time::pause();
-            let prepared = tokio::task::spawn_blocking(move || {
-                tokio::runtime::Handle::current().block_on(prepare(request))
-            })
-            .await
-            .unwrap();
-            tokio::time::resume();
-            prepared
-        }
 
         let fixture = Fixture::new().await;
         let owner = fixture.owner();

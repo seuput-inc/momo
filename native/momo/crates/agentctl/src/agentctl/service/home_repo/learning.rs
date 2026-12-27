@@ -5,6 +5,7 @@ mod check;
 mod tests;
 
 use crate::agent::{BackendId, ProviderCliKind as Cli};
+use crate::agentctl::service::{text, types::CommandDetails};
 use check::{Check, Diagnostic};
 use momo_services::home_repo::curator::{Kind, Proposal};
 use serde_json::Value;
@@ -14,8 +15,14 @@ use std::{
 };
 
 enum Action {
-    Edit(Option<String>),
+    Edit(EditTarget),
     Run(Check, usize),
+}
+
+enum EditTarget {
+    // A rejected path must never be replaced by a path in the result.
+    Requested(Option<String>),
+    StockResult,
 }
 
 struct Started {
@@ -33,48 +40,94 @@ pub(crate) struct Tracker {
     outcomes: Vec<bool>,
 }
 
+fn sensitive_name(part: &str) -> bool {
+    let part = part.to_ascii_lowercase().replace('-', "_");
+    [
+        "api_key",
+        "apikey",
+        "private_key",
+        "id_rsa",
+        "service_account",
+    ]
+    .iter()
+    .any(|s| part.contains(s))
+        || part.split(['.', '_']).any(|word| {
+            [
+                "env",
+                "secret",
+                "secrets",
+                "password",
+                "passwords",
+                "passwd",
+                "credential",
+                "credentials",
+                "token",
+                "tokens",
+            ]
+            .contains(&word)
+        })
+}
+
 pub(super) fn source_file(path: &str, cwd: &Path) -> Option<String> {
+    const NAMES: &[&str] = &[
+        "makefile",
+        "dockerfile",
+        "justfile",
+        "go.mod",
+        "cmakelists.txt",
+        "requirements.txt",
+        "readme.txt",
+    ];
+    const EXTENSIONS: &[&str] = &[
+        "rs", "c", "cpp", "h", "hpp", "cs", "go", "java", "swift", "kt", "py", "rb", "js", "jsx",
+        "ts", "tsx", "mjs", "vue", "svelte", "css", "scss", "less", "html", "sql", "sh", "ps1",
+        "bat", "cmd", "cjs", "cts", "mts", "kts", "dart", "php", "scala", "toml", "json", "jsonc",
+        "yaml", "yml", "ini", "xml", "md", "mdx", "rst", "adoc",
+    ];
     let path = Path::new(path);
     let path = if path.is_absolute() {
         path.strip_prefix(cwd).ok()?
     } else {
         path
     };
-    let file = path.to_str()?.trim_start_matches("./").replace('\\', "/");
+    let normalized = path.to_str()?.replace('\\', "/");
+    let file = normalized.trim_start_matches("./");
     if file.len() > 192
         || file.split('/').any(|part| {
             part.is_empty()
                 || part.starts_with('.')
+                || sensitive_name(part)
                 || !part
                     .chars()
                     .all(|c| c.is_alphanumeric() || "_.-".contains(c))
         })
-        || !matches!(
-            file.rsplit_once('.')?.1,
-            "rs" | "c"
-                | "cpp"
-                | "h"
-                | "hpp"
-                | "cs"
-                | "go"
-                | "java"
-                | "swift"
-                | "kt"
-                | "py"
-                | "rb"
-                | "js"
-                | "jsx"
-                | "ts"
-                | "tsx"
-                | "mjs"
-                | "vue"
-                | "svelte"
-                | "css"
-        )
+        || momo_base::redact::secret_like(file) != file
     {
         return None;
     }
-    Some(file)
+    let name = file.rsplit('/').next()?.to_ascii_lowercase();
+    if !NAMES.contains(&name.as_str()) && !EXTENSIONS.contains(&name.rsplit_once('.')?.1) {
+        return None;
+    }
+    Some(file.to_owned())
+}
+
+// Stock's edit input can be opaque. Only consider paths from its completed
+// file operations, never from the patch text or a tool device's response.
+fn stock_edit_file(details: &Value, cwd: &Path) -> Option<String> {
+    if let Some(files) = details.get("perFileResults") {
+        return files.as_array()?.iter().find_map(|file| {
+            if !file["isError"].is_null() && file["isError"] != false {
+                return None;
+            }
+            let path = source_file(file["path"].as_str()?, cwd)?;
+            match file.get("move") {
+                Some(target) => source_file(target.as_str()?, cwd),
+                None => Some(path),
+            }
+        });
+    }
+    source_file(details["path"].as_str()?, cwd)
 }
 
 fn action(
@@ -84,31 +137,43 @@ fn action(
     cwd: &Path,
     epoch: usize,
 ) -> Option<Action> {
-    use BackendId::{DirectApi, ProviderCli};
-    if ["server", "ServerName", "ToolName"]
-        .iter()
-        .any(|key| args.get(key).is_some())
-    {
+    use BackendId::{DirectApi, Omp, ProviderCli};
+    if text::shell_tool(Some(backend), name) {
+        return Some(Action::Run(check::parse(args, cwd)?, epoch));
+    }
+    if text::external_tool(args) {
         return None;
     }
     let path = match (backend, name) {
-        (DirectApi(_) | ProviderCli(Cli::Antigravity), "run_command")
-        | (ProviderCli(Cli::ClaudeCode), "Bash")
-        | (ProviderCli(Cli::Codex), "shell") => {
-            return Some(Action::Run(check::parse(args, cwd)?, epoch));
-        }
         (DirectApi(_), "apply_patch" | "edit_file" | "write_file") => &args["path"],
+        (Omp, "edit" | "write") => {
+            if args.is_object() && args.get("path").is_none() {
+                return Some(Action::Edit(EditTarget::StockResult));
+            }
+            &args["path"]
+        }
         (ProviderCli(Cli::ClaudeCode), "Edit" | "MultiEdit" | "Write") => &args["file_path"],
-        (ProviderCli(Cli::Codex), "apply_patch") => &args["changes"][0]["path"],
+        (ProviderCli(Cli::Codex), "apply_patch") => {
+            let changes = &args["changes"];
+            let file = match changes {
+                Value::Array(files) => files
+                    .iter()
+                    .filter_map(|f| f["path"].as_str())
+                    .find_map(|p| source_file(p, cwd)),
+                Value::Object(files) => files.keys().find_map(|p| source_file(p, cwd)),
+                _ => None,
+            };
+            return Some(Action::Edit(EditTarget::Requested(file)));
+        }
         (
             ProviderCli(Cli::Antigravity),
             "replace_file_content" | "multi_replace_file_content" | "write_to_file",
         ) => &args["TargetFile"],
         _ => return None,
     };
-    Some(Action::Edit(
+    Some(Action::Edit(EditTarget::Requested(
         path.as_str().and_then(|path| source_file(path, cwd)),
-    ))
+    )))
 }
 
 impl Tracker {
@@ -132,26 +197,26 @@ impl Tracker {
             }
             return;
         }
-        if frame["type"] != "tool_execution_end" {
+        // A mismatched or malformed end must leave its invocation pending.
+        if frame["type"] != "tool_execution_end"
+            || self.running.get(id).is_none_or(|call| call.name != name)
+        {
             return;
         }
-        let Some(Started {
-            name: expected,
-            action,
-        }) = self.running.remove(id)
-        else {
-            return;
-        };
         let Some(error) = frame["isError"].as_bool() else {
             return;
         };
-        if name != expected {
+        let Some(Started { action, .. }) = self.running.remove(id) else {
             return;
-        }
+        };
+        let details = CommandDetails::read(&frame["result"]["details"]);
         match action {
-            Action::Edit(file) if !error => {
+            Action::Edit(target) if !error && !details.pending && !details.failed => {
                 self.epoch += 1;
-                self.file = file;
+                self.file = match target {
+                    EditTarget::Requested(file) => file,
+                    EditTarget::StockResult => stock_edit_file(&frame["result"]["details"], cwd),
+                };
                 self.passed.clear();
             }
             Action::Run(run, epoch)
@@ -163,19 +228,30 @@ impl Tracker {
             {
                 // Missing or oversized output cannot establish success,
                 // but a later failure still invalidates the previous pass.
-                let output = frame["result"]["content"][0]["text"]
-                    .as_str()
+                let output = frame["result"]["content"]
+                    .as_array()
+                    .filter(|parts| parts.len() == 1)
+                    .and_then(|parts| parts[0]["text"].as_str())
                     .filter(|text| text.len() <= 256 * 1024)
                     .unwrap_or_default();
                 let text = momo_base::vt::strip_vt_control_characters(output).to_ascii_lowercase();
-                if error {
+                let Some(success) = text::shell_result(&details, &text) else {
                     self.passed.remove(&run.key);
-                    let issue = check::failure(&text);
+                    return;
+                };
+                if error || !success || !run.passed(&text) {
+                    self.passed.remove(&run.key);
+                    // Output alone can veto a correction, but cannot prove a repair.
+                    let issue = if error || details.failed {
+                        check::failure(&text)
+                    } else {
+                        None
+                    };
                     if issue.is_some() {
                         self.outcomes.push(false);
                     }
                     self.failures.insert(run.key, (epoch, issue));
-                } else if run.passed(&text) {
+                } else {
                     self.outcomes.push(true);
                     let issue = self.failures.remove(&run.key);
                     if self.file.is_some()
@@ -189,8 +265,6 @@ impl Tracker {
                             id.to_owned(),
                         ));
                     }
-                } else {
-                    self.passed.remove(&run.key);
                 }
             }
             _ => {}

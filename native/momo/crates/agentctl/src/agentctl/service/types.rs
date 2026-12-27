@@ -715,13 +715,8 @@ pub struct AgentMessage {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub is_error: bool,
-    /// Only this fact from stock's `details.toolCommands` is needed after reading the result.
-    #[serde(
-        default,
-        rename = "details",
-        deserialize_with = "command_reported_done"
-    )]
-    pub command_reported_done: bool,
+    #[serde(default, rename = "details")]
+    pub(super) command_details: CommandDetails,
     #[serde(default)]
     pub synthetic: Option<bool>,
     #[serde(default)]
@@ -732,19 +727,38 @@ pub struct AgentMessage {
     pub timestamp: Option<Value>,
 }
 
-fn command_reported_done<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
-    let details = Value::deserialize(deserializer)?;
-    Ok(details
-        .get("toolCommands")
-        .and_then(Value::as_array)
-        .is_some_and(|commands| {
+/// Project the execution facts needed by the lane and transcript readers.
+/// Stock can acknowledge a job before its process has finished.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct CommandDetails {
+    pub reported_done: bool,
+    pub pending: bool,
+    pub failed: bool,
+}
+
+impl CommandDetails {
+    pub fn read(details: &Value) -> Self {
+        let reported_done = details["toolCommands"].as_array().is_some_and(|commands| {
             commands.iter().any(|command| {
                 command.get("tool").and_then(Value::as_str) == Some(Tool::Report.name())
                     && command.get("mode").and_then(Value::as_str) == Some("execute")
                     && command.get("exitCode").and_then(Value::as_i64) == Some(0)
                     && command.get("args").is_some_and(super::text::done_to_opener)
             })
-        }))
+        });
+        Self {
+            reported_done,
+            pending: !details["async"].is_null() && details["async"] != false,
+            failed: details["timedOut"] == true
+                || (!details["exitCode"].is_null() && details["exitCode"] != 0),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CommandDetails {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(Self::read(&Value::deserialize(deserializer)?))
+    }
 }
 
 /// One page of `get_transcript_page`.
