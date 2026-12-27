@@ -14,13 +14,36 @@ use std::collections::BTreeMap;
 pub(super) struct Cursor(BTreeMap<String, usize>);
 
 #[derive(Clone, Deserialize, Serialize)]
-pub(super) struct Proof {
+pub(in crate::agentctl::service) struct Proof {
     item: String,
     index: usize,
     pub(super) report: String,
 }
 
 impl Proof {
+    fn checked_item(&self, control: &AgentControl) -> Option<ItemRecord> {
+        let item = control.items().get(&self.item).cloned()?;
+        let report = &item.evidence.get(self.index)?.report;
+        if item.evidence.last()?.report != *report
+            || !item.evidence.iter().any(|row| {
+                &row.report == report
+                    && row.source == EvidenceSource::Check
+                    && row.run.is_some()
+                    && row.fingerprint.is_some()
+                    && row.passed == Some(true)
+                    && crate::agentctl::service::text::verifies_work(&row.command)
+            })
+            || self.status(control) != EvidenceStatus::Passed
+        {
+            return None;
+        }
+        Some(item)
+    }
+
+    pub(in crate::agentctl::service) fn verifies_home(&self, control: &AgentControl) -> bool {
+        self.checked_item(control).is_some()
+    }
+
     pub(super) fn status(&self, control: &AgentControl) -> EvidenceStatus {
         let item = control.items().get(&self.item).cloned();
         let Some(item) = item else {
@@ -57,6 +80,18 @@ impl Proof {
         }
         episode::report_status(&item, &row.report)
     }
+}
+
+pub(in crate::agentctl::service) fn home_recovery(
+    control: &AgentControl,
+    tab: &ControlTab,
+    report: &str,
+) -> Option<(Proof, momo_services::home_repo::curator::Proposal)> {
+    let hash = sha256_hex(report.as_bytes());
+    let (_, proofs) = Cursor::default().pending(control, tab, Some(report));
+    let proof = proofs.into_iter().find(|proof| proof.report == hash)?;
+    let item = proof.checked_item(control)?;
+    Some((proof, episode::verified_recovery(&item)?))
 }
 
 fn links(control: &AgentControl, tab: &ControlTab) -> Vec<String> {

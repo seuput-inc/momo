@@ -89,17 +89,7 @@ impl Provider for Remote {
 impl Remote {
     fn new() -> Arc<Self> {
         let dir = tempfile::tempdir().unwrap();
-        git(
-            dir.path(),
-            &[
-                "init",
-                "--template=",
-                "--object-format=sha1",
-                "--initial-branch=main",
-                "--bare",
-                "server.git",
-            ],
-        );
+        HomeRepo::test_server(dir.path());
         Arc::new(Self {
             dir,
             offline: false.into(),
@@ -574,11 +564,32 @@ async fn reject_oversized_batches_and_redirected_git_before_publication() {
     );
     let dir = a.binding().unwrap().git.root.clone();
     assert!(!dir.join("extra.md").exists());
+    let found = read(
+        &a,
+        json!({"op":"search","query":"Markdown","automatic":true}),
+    )
+    .await
+    .unwrap();
+    let reference = found["hits"][0]["ref"].as_str().unwrap();
     git(&dir, &["config", "remote.origin.pushurl", "other.git"]);
     assert_eq!(sync(&a).await, Err(Error::Forbidden));
+    assert!(!a.verified());
+    assert_eq!(
+        read(
+            &a,
+            json!({"op":"search","query":"Markdown","automatic":true})
+        )
+        .await,
+        Err(Error::Forbidden)
+    );
     assert_eq!(remote.tip(), original);
     git(&dir, &["config", "--unset", "remote.origin.pushurl"]);
     sync(&a).await.unwrap();
+    assert!(a.verified());
+    assert_eq!(
+        read(&a, json!({"op":"section","ref":reference})).await,
+        Err(Error::Forbidden)
+    );
     assert_eq!(remote.count(), "2");
 }
 

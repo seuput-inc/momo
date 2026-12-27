@@ -1,0 +1,404 @@
+use std::sync::{
+    Weak,
+    atomic::{AtomicU64, Ordering},
+};
+
+use momo_services::home_repo::curator::{Candidate, CuratorPort, Election, Lease, Phase};
+
+use super::super::tests::Fixture;
+use super::*;
+
+fn proposal(kind: Kind, title: &str) -> Submission {
+    Submission {
+        source: "local-test-only".into(),
+        proof: "checked".into(),
+        proposal: Proposal {
+            title: title.into(),
+            kind,
+            problem: "Recompilation uses stale assets".into(),
+            resolution: "Regenerate the dependency manifest before bundling".into(),
+            evidence: vec!["Packaging check passed".into()],
+            suggested_links: Vec::new(),
+            applies_to: vec!["project/website".into(), "file:src/index.rs".into()],
+        },
+    }
+}
+
+#[test]
+fn only_matching_problems_solutions_and_scopes_merge() {
+    let first = proposal(Kind::Lesson, "Stale assets");
+    let mut duplicate = first.clone();
+    duplicate.proposal.evidence = vec!["Second check passed".into()];
+    duplicate.proposal.applies_to.reverse();
+    duplicate.proposal.resolution = "Regenerate the dependency manifest\nbefore bundling".into();
+    let mut other = first.clone();
+    other.proposal.applies_to[0] = "project/another".into();
+    let mut different = first.clone();
+    different.proposal.resolution = "Rebuild the bundle".into();
+    let grouped = merge(&[first, duplicate, other, different]).unwrap();
+    assert_eq!(grouped.len(), 3);
+    assert_eq!(grouped[0].evidence.len(), 2);
+    let paths = grouped
+        .iter()
+        .map(|p| destination(p, None).unwrap())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(paths.len(), 3);
+    for path in paths {
+        let suffix = path
+            .strip_suffix(".md")
+            .unwrap()
+            .rsplit_once('-')
+            .unwrap()
+            .1;
+        let (first, last) = suffix.split_once('_').unwrap();
+        assert_eq!((first.len(), last.len()), (8, 4));
+    }
+}
+
+#[test]
+fn corrections_merge_additional_references_only_for_the_same_decision() {
+    let mut first = proposal(Kind::Correction, "Stale assets");
+    first.proposal.suggested_links = vec!["decisions/old.md".into()];
+    let mut second = first.clone();
+    second
+        .proposal
+        .suggested_links
+        .push("references/checks.md".into());
+    let mut different = second.clone();
+    different.proposal.suggested_links[0] = "decisions/unrelated.md".into();
+    let grouped = merge(&[first, second, different]).unwrap();
+    assert_eq!(grouped.len(), 2);
+    assert_eq!(
+        grouped[0].suggested_links,
+        ["decisions/old.md", "references/checks.md"]
+    );
+}
+
+#[test]
+fn model_strings_are_plain_text_and_cannot_choose_a_file_or_create_a_link() {
+    let mut item = proposal(Kind::Skill, "../../AGENTS.md\n---\npinned: true");
+    item.proposal.resolution =
+        "1. Use [notes](file:///tmp/outside.md) and [[other.md]]\n- Verify the result".into();
+    let docs = plan(|_| Ok(json!({"documents":[]})), &[item]).unwrap();
+    let doc = docs
+        .iter()
+        .find(|edit| edit.path.starts_with("skills/"))
+        .unwrap();
+    assert_eq!(doc.path.matches('/').count(), 1);
+    assert!(doc.path.ends_with(".md"));
+    assert!(!doc.path.contains(".."));
+    assert!(!doc.markdown.contains("\npinned: true"));
+    assert!(!doc.markdown.contains("[notes]("));
+    assert!(!doc.markdown.contains("[[other.md]]"));
+    assert!(doc.markdown.contains("\n1. Use "));
+    assert!(doc.markdown.contains("\n2. Verify the result"));
+    assert!(doc.markdown.contains("[[index.md]]"));
+    assert!(!doc.markdown.contains("local-test-only"));
+}
+
+#[test]
+fn corrections_cannot_retire_shared_other_project_or_pinned_decisions() {
+    let mut item = proposal(Kind::Correction, "Use the new packaging approach");
+    item.proposal
+        .suggested_links
+        .push("decisions/prior.md".into());
+    for (scopes, pinned) in [
+        (json!([]), false),
+        (json!(["project/other"]), false),
+        (json!(["project/website", "project/other"]), false),
+        (json!(["project/website", "Project/other"]), false),
+        (json!(["project/website"]), true),
+    ] {
+        let query = |request: Value| {
+            assert_eq!(request["op"], "tree");
+            Ok(
+                json!({"documents":[{"path":"decisions/prior.md","title":"Prior","appliesTo":scopes,
+                "pinned":pinned,"status":"active"}]}),
+            )
+        };
+        assert_eq!(
+            plan(query, std::slice::from_ref(&item)).unwrap_err(),
+            Error::Forbidden
+        );
+    }
+}
+
+#[test]
+fn an_owner_index_and_unrelated_commentary_survive_navigation_changes() {
+    let mut text = "# Local index\n\nDo not delete.\n\n## Decisions\n- [Old](decisions/old.md)\n- Read the old decision for context.\n".to_owned();
+    markdown::add_entry(&mut text, "decisions/new.md", "New");
+    markdown::archive_entry(&mut text, "decisions/old.md", "Old");
+    assert!(text.starts_with("# Local index\n\nDo not delete."));
+    assert!(text.contains("- Read the old decision for context."));
+    assert!(text.contains("## Archive\n\n- [Old](decisions/old.md)"));
+    assert_eq!(text.matches("decisions/old.md").count(), 1);
+    let pinned = plan(
+        |_| Ok(json!({"documents":[{"path":INDEX, "pinned":true}]})),
+        &[proposal(Kind::Playbook, "Bundle")],
+    )
+    .unwrap();
+    assert_eq!(pinned.len(), 1);
+    assert!(pinned[0].path.starts_with("playbooks/"));
+}
+
+#[test]
+fn new_evidence_does_not_expand_a_documents_scope_or_rewrite_an_owners_solution() {
+    let item = proposal(Kind::Lesson, "Build");
+    let p = merge(std::slice::from_ref(&item)).unwrap().remove(0);
+    let path = destination(&p, None).unwrap();
+    let generated = markdown::new_document(&path, &p, None).unwrap();
+    for (scopes, text) in [
+        (json!([]), generated.clone()),
+        (
+            json!(p.applies_to),
+            generated.replace("stale assets", "stale assets in another workflow"),
+        ),
+        (
+            json!(p.applies_to),
+            "# Owner changed the solution".to_owned(),
+        ),
+    ] {
+        let query = |request: Value| match request["op"].as_str() {
+            Some("tree") => Ok(
+                json!({"documents":[{"path":path,"pinned":false,"title":"Build",
+                "appliesTo":scopes,"status":"active","blob":"old"}]}),
+            ),
+            Some("document") => Ok(json!({"blob":"old","markdown":text})),
+            _ => unreachable!(),
+        };
+        assert_eq!(
+            plan(query, std::slice::from_ref(&item)).unwrap_err(),
+            Error::Forbidden
+        );
+    }
+}
+
+// Isolate the election from the document planner. The actual service still
+// validates, publishes, reindexes and reverts on a local bare Git transport.
+struct Writer {
+    home: Weak<HomeRepo>,
+    term: AtomicU64,
+}
+
+impl CuratorPort for Writer {
+    fn candidates(&self, _: &Election) -> Result<Vec<Candidate>> {
+        Ok(vec![])
+    }
+    fn acquire(&self, election: &Election) -> Result<Lease> {
+        let generation = self.term.fetch_add(1, Ordering::AcqRel) + 1;
+        Ok(Lease {
+            binding: election.binding.clone(),
+            head: election.head.clone(),
+            device: election.device.clone(),
+            generation,
+            token: format!("holder-{generation}"),
+            expires_at: momo_base::clock::wall_ms() + 60_000,
+            members: vec![election.device.clone()],
+            votes: vec![election.device.clone()],
+        })
+    }
+    fn current(&self, _: &Lease, _: &Election, _: Phase) -> bool {
+        true
+    }
+    fn reserve(&self, _: &Lease, _: &Election, _: &str) -> Result<()> {
+        Ok(())
+    }
+    fn evidence_valid(&self, submission: &Submission) -> bool {
+        submission.proof == "checked"
+    }
+    fn prepare(&self, _: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {
+        let home = self.home.upgrade().ok_or(Error::CuratorBusy)?;
+        let (_, _, access) = home.agent_binding()?;
+        prepare(&home, access, proposals)
+    }
+    fn release(&self, _: &Lease) {}
+    fn published(&self, _: &str, _: &[String], _: &str) -> Result<()> {
+        Ok(())
+    }
+}
+
+async fn integrate(f: &Fixture, items: &[Submission]) -> Value {
+    for item in items {
+        f.home
+            .propose(item.clone(), Arc::new(|| true))
+            .await
+            .unwrap();
+    }
+    f.manage(json!({"op":"runCurator"})).await.unwrap();
+    f.read(json!({"op":"history"})).await.unwrap()["commits"].take()
+}
+
+async fn read(f: &Fixture, path: &str) -> String {
+    f.read(json!({"op":"document","path":path})).await.unwrap()["markdown"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+async fn fixture() -> Fixture {
+    let f = Fixture::new().await;
+    f.home
+        .register_curator(Arc::new(Writer {
+            home: Arc::downgrade(&f.home),
+            term: 0.into(),
+        }))
+        .unwrap();
+    f
+}
+
+#[tokio::test]
+async fn one_git_batch_updates_the_graph_keeps_history_and_is_reversible() {
+    let f = fixture().await;
+    let path = "decisions/빌드/배포 #1.md";
+    let old = "---\napplies_to: [project/website]\ncustom: keep # local\n---\n# Previous choice\n\nOriginal text.\n";
+    f.save(path, old).await;
+    f.manage(json!({"op":"sync"})).await.unwrap();
+    let index = read(&f, INDEX).await;
+    let mut correction = proposal(Kind::Correction, "검증한 배포 정책");
+    correction.proposal.suggested_links.push(path.into());
+    let lesson = proposal(Kind::Lesson, "Recompile assets");
+    let mut another = lesson.clone();
+    another.proposal.evidence = vec!["Unit tests passed".into()];
+    let batch = [
+        correction,
+        lesson,
+        another,
+        proposal(Kind::Playbook, "Bundle procedure"),
+        proposal(Kind::Skill, "Bundle assets"),
+        proposal(Kind::Reference, "Manifest reference"),
+    ];
+    let commits = integrate(&f, &batch).await;
+    assert_eq!(commits.as_array().unwrap().len(), 3);
+    let oid = &commits[0]["oid"];
+    let all = f.read(json!({"op":"learning"})).await.unwrap();
+    let receipts = all["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), batch.len());
+    assert!(
+        receipts
+            .iter()
+            .all(|r| r["commit"] == *oid && r["state"] == "published")
+    );
+    assert_eq!(integrate(&f, &batch).await, commits);
+
+    let tree = f.read(json!({"op":"tree"})).await.unwrap();
+    let documents = tree["documents"].as_array().unwrap();
+    let catalog = read(&f, INDEX).await;
+    assert!(catalog.contains("Contributing guidelines"));
+    for prefix in [
+        "lessons/",
+        "decisions/",
+        "playbooks/",
+        "skills/",
+        "references/",
+    ] {
+        let active = documents
+            .iter()
+            .filter(|d| d["status"] == "active" && d["path"].as_str().unwrap().starts_with(prefix))
+            .collect::<Vec<_>>();
+        assert_eq!(active.len(), 1, "{prefix}");
+        let name = active[0]["path"].as_str().unwrap();
+        let text = read(&f, name).await;
+        assert!(catalog.contains(active[0]["title"].as_str().unwrap()));
+        assert!(text.contains("Packaging check passed"));
+        assert!(!text.contains("local-test-only"));
+        assert!(text.contains("[[index.md]]"));
+        if prefix == "lessons/" {
+            assert!(text.contains("Unit tests passed"));
+        }
+        if matches!(prefix, "skills/" | "playbooks/") {
+            assert!(text.contains("**Procedure**"));
+        }
+    }
+    let prior = read(&f, path).await;
+    assert!(prior.contains("Original text."));
+    assert!(prior.contains("custom: keep # local"));
+    assert!(prior.contains("status: superseded"));
+    let graph = f.read(json!({"op":"links","path":path})).await.unwrap();
+    let successor = graph["links"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|edge| edge["kind"] == "superseded_by")
+        .unwrap()["target"]
+        .as_str()
+        .unwrap();
+    for kind in ["wiki", "supersedes"] {
+        assert!(
+            graph["backlinks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|edge| edge["kind"] == kind && edge["source"] == successor)
+        );
+    }
+    let active = f
+        .read(json!({"op":"search","query":"Previous choice","project":"website","automatic":true}))
+        .await
+        .unwrap();
+    assert!(
+        !active["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| hit["path"] == path)
+    );
+    f.manage(json!({"op":"revert","oid":oid,"expectedHead":oid}))
+        .await
+        .unwrap();
+    assert_eq!(read(&f, path).await, old);
+    assert_eq!(read(&f, INDEX).await, index);
+    assert_eq!(integrate(&f, &batch).await.as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn later_evidence_merges_into_the_existing_lesson_once() {
+    let f = fixture().await;
+    let mut lesson = proposal(Kind::Lesson, "Bundle corrections");
+    integrate(&f, std::slice::from_ref(&lesson)).await;
+    lesson.proposal.title = "Regenerate bundle manifests".into();
+    lesson.proposal.kind = Kind::Correction;
+    lesson
+        .proposal
+        .evidence
+        .push("Second verification passed".into());
+    let commits = integrate(&f, std::slice::from_ref(&lesson)).await;
+    assert_eq!(commits.as_array().unwrap().len(), 3);
+    let tree = f
+        .read(json!({"op":"tree","prefix":"lessons/"}))
+        .await
+        .unwrap();
+    assert_eq!(tree["documents"].as_array().unwrap().len(), 1);
+    let index = read(&f, INDEX).await;
+    assert_eq!(index.matches("(lessons/").count(), 1);
+    assert!(index.contains("Bundle corrections"));
+    let text = read(&f, tree["documents"][0]["path"].as_str().unwrap()).await;
+    for proof in &lesson.proposal.evidence {
+        assert_eq!(text.matches(proof).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_reconfirmed_decision_accumulates_evidence_without_superseding_itself() {
+    let f = fixture().await;
+    let mut item = proposal(Kind::Decision, "Ensure assets are current");
+    integrate(&f, std::slice::from_ref(&item)).await;
+    let request = json!({"op":"tree","prefix":"decisions/"});
+    let original = f.read(request.clone()).await.unwrap();
+    let path = original["documents"][0]["path"].as_str().unwrap();
+    item.proposal.kind = Kind::Correction;
+    item.proposal.suggested_links.push(path.into());
+    item.proposal.evidence = vec!["Desktop checks passed".into()];
+    integrate(&f, std::slice::from_ref(&item)).await;
+    let tree = f.read(request.clone()).await.unwrap();
+    assert_eq!(tree["documents"].as_array().unwrap().len(), 1);
+    let current = read(&f, path).await;
+    assert!(current.contains("Packaging check passed"));
+    assert!(current.contains("Desktop checks passed"));
+    assert!(!current.contains("superseded"));
+    assert!(!current.contains(&format!("[[{path}]]")));
+    item.proposal.resolution = "Always use a fresh content hash".into();
+    integrate(&f, &[item]).await;
+    let tree = f.read(request).await.unwrap();
+    assert_eq!(tree["documents"].as_array().unwrap().len(), 2);
+    assert!(read(&f, path).await.contains("status: superseded"));
+}

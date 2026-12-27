@@ -65,7 +65,6 @@ impl Binding {
             local.inbox.remove("blocked")?;
             local.blocked = None;
         }
-        self.verified.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -295,10 +294,59 @@ impl Binding {
                 drop(local);
                 self.publish(&plan, lease, job)
             }
-        }
+        }?;
+        // A private identity alone cannot clear a prior block. The Git
+        // destination and objects must have passed this sync as well.
+        self.verified.store(true, Ordering::Release);
+        Ok(())
     }
 
-    fn curate(&self, job: &Sync<'_>) -> Result<()> {
+    fn prepare_edits(&self, claim: &Claim<'_>, proposals: &[Submission]) -> Result<Vec<Edit>> {
+        let proposals = claim.port.prepare(&claim.lease, proposals)?;
+        let mut paths = BTreeSet::new();
+        let mut edits = Vec::new();
+        for edit in proposals {
+            firewall::validate_file(&edit.path, edit.markdown.as_bytes())?;
+            if !paths.insert(edit.path.clone())
+                || edit.path == ".gitignore"
+                || edit
+                    .path
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("AGENTS.md"))
+            {
+                return Err(Error::Forbidden);
+            }
+            let old = firewall::read(&self.git.root, &edit.path)?;
+            if edit.expected_blob != old.as_deref().map(|text| firewall::blob(text.as_bytes())) {
+                return Err(Error::RevisionConflict);
+            }
+            index::check_replacement(old.as_deref(), &edit.markdown)?;
+            edits.push(Edit {
+                path: edit.path,
+                text: Some(edit.markdown),
+                resolved: None,
+            });
+        }
+        if edits.is_empty() {
+            return Err(Error::Forbidden);
+        }
+        let size = edits
+            .iter()
+            .filter_map(|edit| edit.text.as_deref())
+            .map(str::len)
+            .sum();
+        firewall::validate_batch(size)?;
+        self.local
+            .relock()
+            .index
+            .validate_edits(&self.git.root, &edits)?;
+        Ok(edits)
+    }
+
+    /// Ok(Some(error)) reports a terminal proposal refusal to the caller
+    /// without putting a healthy repository into the blocked state.
+    fn curate(&self, job: &Sync<'_>) -> Result<Option<Error>> {
         let (head, proposals) = {
             let local = self.local.relock();
             if local.inbox.dirty()? || local.sync != SyncState::Clean {
@@ -313,7 +361,7 @@ impl Binding {
             )
         };
         if proposals.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let keys = proposals
             .iter()
@@ -351,7 +399,7 @@ impl Binding {
             }
         }
         if election.keys.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         let mut proposals = proposals;
         proposals.retain(|p| p.key().is_ok_and(|key| election.keys.contains(&key)));
@@ -361,68 +409,43 @@ impl Binding {
             lease,
             election,
             proposals,
+            invalid_evidence: Default::default(),
         };
-        if !claim.lease.covers(&claim.election)
-            || !claim
-                .port
-                .current(&claim.lease, &claim.election, Phase::Claim)
-        {
-            return Err(Error::CuratorBusy);
-        }
-        for (proposal, key) in claim.proposals.iter().zip(&claim.election.keys) {
-            if !job.port.evidence_valid(proposal) {
-                self.local.relock().inbox.reject(key, "invalid_evidence")?;
-                return Err(Error::Forbidden);
-            }
-        }
-        self.live(job.access)?;
-        self.local.relock().inbox.claim(&claim)?;
-        let outcome = (|| {
+        let outcome: Result<_> = (|| {
+            claim.check(Phase::Claim)?;
+            self.live(job.access)?;
+            self.local.relock().inbox.claim(&claim)?;
             self.local
                 .relock()
                 .inbox
                 .transition(&claim, "claimed", "validated")?;
             self.live(job.access)?;
-            let proposals = job.port.prepare(&claim.lease, &claim.proposals)?;
-            let mut paths = BTreeSet::new();
-            let mut edits = Vec::new();
-            for edit in proposals {
-                firewall::validate_file(&edit.path, edit.markdown.as_bytes())?;
-                if !paths.insert(edit.path.clone())
-                    || edit.path == ".gitignore"
-                    || edit
-                        .path
-                        .rsplit('/')
-                        .next()
-                        .is_some_and(|name| name.eq_ignore_ascii_case("AGENTS.md"))
-                {
-                    return Err(Error::Forbidden);
+            let edits = match self.prepare_edits(&claim, &claim.proposals) {
+                Err(mut refusal) if rejected(refusal) => {
+                    // A refusal belongs to a proposal, not to the binding. Replay
+                    // prefixes only on failure to find the first addition that
+                    // fails preflight, including conflicts within this batch.
+                    let mut index = claim.proposals.len() - 1;
+                    for end in 1..claim.proposals.len() {
+                        claim.check(Phase::Claim)?;
+                        self.live(job.access)?;
+                        match self.prepare_edits(&claim, &claim.proposals[..end]) {
+                            Err(error) if rejected(error) => {
+                                refusal = error;
+                                index = end - 1;
+                                break;
+                            }
+                            result => {
+                                result?;
+                            }
+                        }
+                    }
+                    claim.check(Phase::Claim)?;
+                    self.live(job.access)?;
+                    return Ok(Some((index, refusal)));
                 }
-                let old = firewall::read(&self.git.root, &edit.path)?;
-                if edit.expected_blob != old.as_deref().map(|text| firewall::blob(text.as_bytes()))
-                {
-                    return Err(Error::RevisionConflict);
-                }
-                index::check_replacement(old.as_deref(), &edit.markdown)?;
-                edits.push(Edit {
-                    path: edit.path,
-                    text: Some(edit.markdown),
-                    resolved: None,
-                });
-            }
-            if edits.is_empty() {
-                return Err(Error::Forbidden);
-            }
-            let size = edits
-                .iter()
-                .filter_map(|edit| edit.text.as_deref())
-                .map(str::len)
-                .sum();
-            firewall::validate_batch(size)?;
-            self.local
-                .relock()
-                .index
-                .validate_edits(&self.git.root, &edits)?;
+                result => result?,
+            };
             self.local
                 .relock()
                 .inbox
@@ -433,13 +456,29 @@ impl Binding {
                     claim: &claim,
                     edits,
                 },
-            )
+            )?;
+            Ok(None)
         })();
-        self.local.relock().inbox.release(&claim)?;
-        outcome
+        let mut local = self.local.relock();
+        local.inbox.release(&claim)?;
+        if matches!(outcome, Err(Error::Forbidden))
+            && let Some(index) = claim.invalid_evidence.get()
+        {
+            local
+                .inbox
+                .reject(&claim.election.keys[index], "invalid_evidence")?;
+            return Ok(Some(Error::Forbidden));
+        }
+        if let Some((index, error)) = outcome? {
+            local
+                .inbox
+                .reject(&claim.election.keys[index], error.code())?;
+            return Ok(Some(error));
+        }
+        Ok(None)
     }
 
-    fn sync_curator(&self, job: &Sync<'_>) -> Result<()> {
+    fn sync_curator(&self, job: &Sync<'_>) -> Result<Option<Error>> {
         for attempt in 0..3 {
             let head = self.local.relock().inbox.get::<String>("head")?;
             match self.curate(job) {
@@ -462,6 +501,7 @@ impl Binding {
 
     pub fn sync(&self, job: &Sync<'_>, request: &Value) -> Result<()> {
         let _flight = self.flight.try_lock().map_err(|_| Error::CuratorBusy)?;
+        let mut rejection = None;
         let outcome = (|| {
             if request["op"] == "revert" {
                 let oid = request["oid"].as_str().ok_or(Error::InvalidPath)?;
@@ -487,7 +527,7 @@ impl Binding {
             if request["op"] == "runCurator"
                 || (job.background && self.local.relock().inbox.due()?)
             {
-                self.sync_curator(job)?;
+                rejection = self.sync_curator(job)?;
                 self.acknowledge(job)?;
             }
             Ok(())
@@ -507,13 +547,25 @@ impl Binding {
                     Error::Offline => SyncState::Offline,
                     Error::RevisionConflict => SyncState::Conflict,
                     Error::DiskFull => SyncState::Pending,
-                    _ => SyncState::Blocked,
+                    _ => {
+                        if self.verified.swap(false, Ordering::AcqRel) {
+                            self.epoch.fetch_add(1, Ordering::SeqCst);
+                        }
+                        SyncState::Blocked
+                    }
                 };
             }
         }
         self.bump();
-        outcome
+        outcome.and(rejection.map_or(Ok(()), Err))
     }
+}
+
+fn rejected(error: Error) -> bool {
+    matches!(
+        error,
+        Error::Forbidden | Error::SecretDetected | Error::TooLarge | Error::InvalidPath
+    )
 }
 
 type IntentMarker = serde::de::IgnoredAny;

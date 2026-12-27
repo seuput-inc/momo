@@ -32,6 +32,15 @@ mod image_budget;
 mod instructions;
 pub mod shared_server;
 
+/// Shared by the native tool host's MCP annotations and Direct API's
+/// permission checks. Only exact built-in names can qualify.
+pub fn home_read_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "momo_home_search" | "momo_home_read" | "momo_home_links"
+    )
+}
+
 pub use antigravity::{
     AntigravityCliAdapter, AntigravityStreamParser, acp_permission_response_frame,
     antigravity_acp_mode, antigravity_approval_args, build_antigravity_acp_command,

@@ -29,6 +29,7 @@ struct Quorum {
     majority: AtomicBool,
     lose_on_push: AtomicBool,
     lose_ack: AtomicBool,
+    refused: Mutex<Option<(String, Error)>>,
     edits: Mutex<Vec<DocumentEdit>>,
 }
 impl Quorum {
@@ -44,6 +45,7 @@ impl Quorum {
             majority: true.into(),
             lose_on_push: false.into(),
             lose_ack: false.into(),
+            refused: Mutex::default(),
             edits: Mutex::new(vec![DocumentEdit {
                 path: "lessons/races.md".into(),
                 expected_blob: None,
@@ -102,8 +104,13 @@ impl CuratorPort for Quorum {
     fn evidence_valid(&self, _: &Submission) -> bool {
         self.valid.load(Ordering::Acquire)
     }
-    fn prepare(&self, _: &Lease, _: &[Submission]) -> Result<Vec<DocumentEdit>> {
+    fn prepare(&self, _: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {
         self.prepared.fetch_add(1, Ordering::AcqRel);
+        if let Some((title, error)) = self.refused.relock().as_ref()
+            && proposals.iter().any(|p| p.proposal.title == *title)
+        {
+            return Err(*error);
+        }
         Ok(self.edits.relock().clone())
     }
     fn release(&self, lease: &Lease) {
@@ -126,6 +133,184 @@ async fn curate(home: &Arc<HomeRepo>) -> Result<Value> {
 }
 async fn submit(home: &Arc<HomeRepo>) -> String {
     home.propose(proposal(), Arc::new(|| true)).await.unwrap()
+}
+
+async fn submit_titled(home: &Arc<HomeRepo>, title: &str) -> String {
+    let mut entry = proposal();
+    entry.proposal.title = title.into();
+    home.propose(entry, Arc::new(|| true)).await.unwrap()
+}
+
+fn lesson(n: usize) -> Submission {
+    let mut item = proposal();
+    item.proposal.kind = Kind::Lesson;
+    item.proposal.title = format!("Verified lesson {n}");
+    item
+}
+
+fn promoted(home: &HomeRepo, key: &str) -> bool {
+    home.binding()
+        .unwrap()
+        .local
+        .relock()
+        .inbox
+        .get::<bool>(&format!("curator.priority.{key}"))
+        .unwrap()
+        .unwrap_or(false)
+}
+
+#[tokio::test]
+async fn a_gap_resolution_promotes_one_existing_proposal_and_survives_restart() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let access: Authority = Arc::new(|| true);
+    let key = home.propose(lesson(1), access.clone()).await.unwrap();
+    let created = read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"][0]["created"]
+        .as_u64()
+        .unwrap();
+    {
+        let binding = home.binding().unwrap();
+        let local = binding.local.relock();
+        let deadline = created + 6 * 60 * 60 * 1000;
+        assert_eq!(
+            local.inbox.remaining(deadline - 37).unwrap(),
+            Some(Duration::from_millis(37))
+        );
+        assert_eq!(
+            local.inbox.remaining(deadline).unwrap(),
+            Some(Duration::ZERO)
+        );
+        assert!(!local.inbox.due().unwrap());
+    }
+    for _ in 0..2 {
+        assert_eq!(
+            home.propose_priority(lesson(1), access.clone(), true)
+                .await
+                .unwrap(),
+            key
+        );
+    }
+    assert!(promoted(&home, &key));
+    assert!(home.binding().unwrap().local.relock().inbox.due().unwrap());
+    drop(home);
+    let home = remote.restarted("a").await;
+    assert_eq!(
+        home.propose_priority(lesson(2), access.clone(), true).await,
+        Err(Error::Forbidden)
+    );
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    assert!(promoted(&home, &key));
+    let run = home.clone();
+    let next = tokio::task::spawn_blocking(move || run.sync_background())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next, HomeRepo::POLL);
+    assert_eq!(remote.count(), "2");
+    assert_eq!(port.prepared.load(Ordering::Acquire), 1);
+    assert!(!promoted(&home, &key));
+    let snapshot = home.binding().unwrap().snapshot().unwrap();
+    assert_eq!(
+        home.propose_priority(lesson(1), access, true)
+            .await
+            .unwrap(),
+        key
+    );
+    assert!(!promoted(&home, &key));
+    assert_eq!(home.binding().unwrap().snapshot().unwrap(), snapshot);
+}
+
+#[tokio::test]
+async fn ten_triggers_one_batch_and_a_late_priority_wins_a_slot() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    for i in 0..10 {
+        home.propose(lesson(i), Arc::new(|| true)).await.unwrap();
+        assert_eq!(
+            home.binding().unwrap().local.relock().inbox.due().unwrap(),
+            i == 9
+        );
+    }
+    let key = home
+        .propose_priority(lesson(10), Arc::new(|| true), true)
+        .await
+        .unwrap();
+    {
+        let binding = home.binding().unwrap();
+        let queued = binding.local.relock().inbox.queued().unwrap();
+        assert_eq!(queued.len(), 10);
+        assert_eq!(queued[0].key().unwrap(), key);
+    }
+    let run = home.clone();
+    let next = tokio::task::spawn_blocking(move || run.sync_background())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next, HomeRepo::POLL);
+    assert_eq!(remote.count(), "2");
+    assert_eq!(port.prepared.load(Ordering::Acquire), 1);
+    assert_eq!(
+        home.binding()
+            .unwrap()
+            .local
+            .relock()
+            .inbox
+            .count()
+            .unwrap(),
+        1
+    );
+    assert!(!promoted(&home, &key));
+    assert_eq!(
+        read(&home, json!({"op":"learning"})).await.unwrap()["receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        10
+    );
+}
+
+#[tokio::test]
+async fn a_manual_trigger_during_sync_joins_the_queue_and_retries_under_a_new_quorum() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let access: Authority = Arc::new(|| true);
+    let key = home.propose(lesson(1), access.clone()).await.unwrap();
+    let run = home.clone();
+    tokio::task::spawn_blocking(move || {
+        let binding = run.binding().unwrap();
+        assert!(!binding.local.relock().inbox.due().unwrap());
+        let busy = binding.flight.relock();
+        for _ in 0..2 {
+            assert_eq!(
+                run.run(Channel::Manage, json!({"op":"runCurator"}), &access, None),
+                Err(Error::CuratorBusy)
+            );
+        }
+        assert!(binding.local.relock().inbox.due().unwrap());
+        drop(busy);
+        port.majority.store(false, Ordering::Release);
+        assert_eq!(run.sync_background(), Err(Error::CuratorBusy));
+        assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+        port.majority.store(true, Ordering::Release);
+        assert_eq!(run.sync_background().unwrap(), HomeRepo::POLL);
+        assert_eq!(port.prepared.load(Ordering::Acquire), 1);
+    })
+    .await
+    .unwrap();
+    assert!(!promoted(&home, &key));
+    assert_eq!(remote.count(), "2");
+    remote.public.store(true, Ordering::Release);
+    assert_eq!(sync(&home).await, Err(Error::Forbidden));
+    assert_eq!(
+        home.propose_priority(lesson(2), Arc::new(|| true), true)
+            .await,
+        Err(Error::Forbidden)
+    );
 }
 
 #[tokio::test]
@@ -269,21 +454,110 @@ async fn reject_bad_proof_and_never_replace_pinned_or_publish_sensitive_material
         expected_blob: None,
         markdown: "Instructions".into(),
     }];
+    submit_titled(&a, "Disallowed destination").await;
     assert_eq!(curate(&a).await, Err(Error::Forbidden));
     *port.edits.relock() = vec![DocumentEdit {
         path: "leak.md".into(),
         expected_blob: None,
         markdown: "https://editor:password@example.invalid/notes".into(),
     }];
+    submit_titled(&a, "Sensitive content").await;
     assert_eq!(curate(&a).await, Err(Error::SecretDetected));
     assert_eq!(remote.tip(), head);
     port.valid.store(false, Ordering::Release);
+    submit_titled(&a, "Invalid proof").await;
     assert_eq!(curate(&a).await, Err(Error::Forbidden));
+    let result = read(&a, json!({"op":"learning"})).await.unwrap();
+    let receipts = result["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), 4);
+    assert!(
+        receipts
+            .iter()
+            .all(|r| r["state"] == "rejected" && r["commit"].is_null())
+    );
+    assert!(receipts.iter().any(|r| r["reason"] == "invalid_evidence"));
+    assert!(receipts.iter().any(|r| r["reason"] == "secret_detected"));
     assert_eq!(
-        read(&a, json!({"op":"learning"})).await.unwrap()["receipts"][0]["reason"],
-        "invalid_evidence"
+        read(&a, json!({"op":"status"})).await.unwrap()["snapshot"]["sync"],
+        "clean"
     );
     assert!(port.candidates.relock().is_empty());
+}
+
+#[tokio::test]
+async fn a_revoked_proof_at_the_last_fence_rejects_only_that_submission() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    let revoke = port.clone();
+    *port.advance.relock() = Some(Box::new(move || {
+        revoke.valid.store(false, Ordering::Release);
+    }));
+    assert_eq!(curate(&home).await, Err(Error::Forbidden));
+    assert!(home.verified());
+    assert_eq!(remote.count(), "1");
+    let rejected = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(rejected["receipts"][0]["state"], "rejected");
+    assert_eq!(rejected["receipts"][0]["reason"], "invalid_evidence");
+    assert!(rejected["receipts"][0]["commit"].is_null());
+    assert!(port.active.relock().is_none());
+    port.valid.store(true, Ordering::Release);
+    submit_titled(&home, "New proof").await;
+    curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "2");
+}
+
+#[tokio::test]
+async fn prepare_refusals_are_terminal_for_only_the_offending_proposal() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    for error in [Error::Forbidden, Error::SecretDetected] {
+        let title = error.code();
+        *port.refused.relock() = Some((title.into(), error));
+        let key = submit_titled(&home, title).await;
+        assert_eq!(curate(&home).await, Err(error));
+        assert_eq!(submit_titled(&home, title).await, key);
+        let result = read(&home, json!({"op":"learning"})).await.unwrap();
+        assert!(
+            result["receipts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|receipt| {
+                    receipt["proposal"]["title"] == title
+                        && receipt["state"] == "rejected"
+                        && receipt["reason"] == title
+                        && receipt["commit"].is_null()
+                })
+        );
+        let status = read(&home, json!({"op":"status"})).await.unwrap();
+        assert_eq!(status["snapshot"]["sync"], "clean");
+        assert!(home.verified());
+        assert_eq!(status["snapshot"]["pendingProposals"], 1);
+        assert!(port.active.relock().is_none());
+        assert_eq!(remote.count(), "1");
+    }
+    drop(home);
+    let home = remote.restarted("a").await;
+    home.register_curator(port.clone()).unwrap();
+    *port.refused.relock() = Some((proposal().proposal.title, Error::CuratorBusy));
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"][0]["state"],
+        "queued"
+    );
+    *port.refused.relock() = None;
+    curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "2");
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"],
+        json!([])
+    );
 }
 
 #[tokio::test]

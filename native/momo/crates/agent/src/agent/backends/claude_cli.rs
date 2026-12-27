@@ -988,7 +988,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
                 // `/compact` is Claude Code's own command only as the whole message.
-                let effective_prompt = if let Some(focus) = &input.compact {
+                let mut effective_prompt = if let Some(focus) = &input.compact {
                     format!("/compact {focus}").trim_end().to_owned()
                 } else {
                     let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
@@ -1004,6 +1004,9 @@ impl AgentAdapter for ClaudeCliAdapter {
                 let mut stdin = child.stdin.take().ok_or_else(|| AgentError::SpawnFailed {
                     message: "claude CLI child stdin pipe unavailable".to_owned(),
                 })?;
+                if input.compact.is_none() {
+                    super::context_compiler::TurnReference::current().append(&mut effective_prompt);
+                }
                 write_user_message(&mut stdin, &effective_prompt, &input.attachments).await?;
 
                 let stdout = child.stdout.take().ok_or_else(|| AgentError::SpawnFailed {

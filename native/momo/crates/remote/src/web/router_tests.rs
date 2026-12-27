@@ -326,7 +326,14 @@ fn home_repo_web_calls_enforce_operation_grants_before_forwarding() {
     invoke(manage, json!([{"op":"sync"}]), true);
     invoke(manage, json!([{"op":"revert"}]), true);
     invoke(save, change.clone(), true);
-    for op in ["grant", "create", "connect", "disconnect", "unknown"] {
+    for op in [
+        "grant",
+        "create",
+        "connect",
+        "disconnect",
+        "curator",
+        "unknown",
+    ] {
         invoke(manage, json!([{"op":op}]), false);
         invoke(read, json!([{"op":op}]), false);
     }

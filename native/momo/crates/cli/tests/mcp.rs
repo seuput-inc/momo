@@ -28,7 +28,13 @@ async fn host(
     };
     let req: Value = serde_json::from_str(&line).unwrap();
     let result = match (req["method"].as_str(), req["tool"].as_str()) {
-        (Some("hostTools"), _) => json!([{"name":"momo_session_open"}]),
+        (Some("hostTools"), _) => json!([
+            {"name":"momo_session_open","inputSchema":{"type":"object"}},
+            {"name":"momo_home_search","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},
+            {"name":"momo_home_read","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},
+            {"name":"momo_home_links","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":true}},
+            {"name":"momo_home_propose","inputSchema":{"type":"object"},"annotations":{"readOnlyHint":false}},
+        ]),
         (Some("tool"), Some("momo_session_open")) => {
             assert_eq!(req["args"]["item"], "#1");
             json!({"text":"Item #1 held."})
@@ -75,10 +81,12 @@ async fn exercise(
     assert!(bad["id"].is_null());
     let list = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
     send(&mut stdin, list.clone()).await;
-    assert_eq!(
-        next_reply(&mut replies).await["result"]["tools"][0]["name"],
-        "momo_session_open"
-    );
+    let reply = next_reply(&mut replies).await;
+    let tools = &reply["result"]["tools"];
+    assert_eq!(tools[0]["name"], "momo_session_open");
+    for (i, read) in [false, true, true, true, false].into_iter().enumerate() {
+        assert_eq!(tools[i]["annotations"]["readOnlyHint"], read);
+    }
     let open = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
         "name":"momo_session_open","arguments":{"item":"#1"}
     }});

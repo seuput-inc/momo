@@ -16,6 +16,7 @@ use std::task::{Context, Waker};
 use std::time::Duration;
 
 use crate::agent::tool_output;
+use crate::agentctl::service::types::Tool;
 use serde::Serialize;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{Notify, mpsc, watch};
@@ -38,6 +39,13 @@ pub const LINGER: Duration = Duration::from_secs(5);
 /// Output waiting to be written past this counts as backed up (node's stream high-water mark).
 const HIGH_WATER: usize = 16 * 1024;
 const DEFAULT_CALLER: &str = "cli";
+
+fn mcp_tool(tool: crate::agent::ToolSchema) -> serde_json::Value {
+    let read_only = Tool::from_name(&tool.name).is_some_and(Tool::read_only);
+    let mut value = serde_json::to_value(tool).expect("host tool definitions are JSON");
+    value["annotations"] = serde_json::json!({"readOnlyHint":read_only});
+    value
+}
 
 /// What a connection is served with.
 #[derive(Clone)]
@@ -404,7 +412,8 @@ impl Conn {
                         tools.push(tool_output::schema());
                     }
                     return Ok(
-                        serde_json::to_string(&tools).expect("host tool definitions are JSON")
+                        serde_json::Value::Array(tools.into_iter().map(mcp_tool).collect())
+                            .to_string(),
                     );
                 }
                 let mut ptc = None;
@@ -669,6 +678,40 @@ mod tests {
     use std::io;
     use std::pin::Pin;
     use std::task::Poll;
+
+    #[test]
+    fn host_tools_only_advertise_unconditionally_read_only_operations() {
+        use crate::agentctl::service::{desktop, text};
+        let tools: Vec<crate::agent::ToolSchema> =
+            serde_json::from_value(desktop::host_tools(true)).unwrap();
+        let mut reads = Vec::new();
+        for tool in tools.into_iter().chain([tool_output::schema()]) {
+            let schema = tool.input_schema.clone();
+            let wire = mcp_tool(tool);
+            assert_eq!(wire["inputSchema"], schema);
+            let name = wire["name"].as_str().unwrap();
+            if wire["annotations"]["readOnlyHint"].as_bool().unwrap() {
+                assert!(!text::mutates(
+                    Tool::from_name(name).unwrap(),
+                    &serde_json::Value::Null
+                ));
+                reads.push(name.to_owned());
+            }
+        }
+        reads.sort();
+        assert_eq!(
+            reads,
+            [
+                "momo_app_list",
+                "momo_home_links",
+                "momo_home_read",
+                "momo_home_search",
+                "momo_recall",
+                "momo_session_read",
+                "momo_sessions",
+            ]
+        );
+    }
 
     struct BrokenWriter;
 

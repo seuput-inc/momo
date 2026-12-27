@@ -10,15 +10,15 @@ use super::AgentControl;
 use super::fail::{Fail, R, fail};
 use super::host::ListedSession;
 use super::js::one_line;
+use super::ptc::{self, RESPONSE_BYTES};
 use super::text::{content_text, saved_id_of_path, utc_date};
-use super::types::{AgentMessage, ControlTab, StoredSession};
+use super::types::{AgentMessage, ControlTab, StoredSession, Tool};
 
 mod bot;
 mod offsets;
 
 const NATIVE_WINDOW: usize = 32;
 const EXCERPT: usize = 240;
-const RESPONSE_BYTES: usize = 8192;
 
 fn owner_text(text: &str) -> bool {
     crate::agent::journal::usable_session_title(text) && !text.trim_start().starts_with("<momo-")
@@ -33,6 +33,8 @@ pub(super) struct Recall {
     since: Option<String>,
     until: Option<String>,
     limit: Option<usize>,
+    #[serde(default)]
+    include_home: bool,
 }
 
 fn date(value: &str) -> R<f64> {
@@ -297,7 +299,27 @@ impl AgentControl {
             "stored",
             json!({"query":(journals && !bot_scope).then_some(query)}),
         );
-        let (pages, rows) = tokio::join!(memory, listed);
+        // Home is always bound to the live project. A Memory project, folder
+        // override or date filter does not name a Home search scope.
+        let search_home =
+            args.include_home && args.project.is_none() && since.is_none() && until.is_none();
+        let home = async {
+            if !search_home {
+                return None;
+            }
+            let scope = self.home_authorized(caller).await.ok()?;
+            let raw = self
+                .home_tool(
+                    caller,
+                    Tool::HomeSearch,
+                    &json!({"query":query,"limit":limit.min(5)}),
+                )
+                .await
+                .ok()?;
+            let mut results: Value = serde_json::from_str(&raw).ok()?;
+            Some((scope, results.get_mut("hits")?.take()))
+        };
+        let (pages, rows, home) = tokio::join!(memory, listed, home);
         let rows = rows?;
         let state = self.host.state();
         let mut hidden: HashSet<_> = rows
@@ -496,22 +518,39 @@ impl AgentControl {
             hits.retain(unique_excerpts());
             hits.truncate(limit);
         }
-        let mut bytes = 0;
-        let mut clipped = false;
-        hits.retain(|hit| {
-            let size = hit.to_string().len() + 1;
-            if bytes + size > RESPONSE_BYTES - 512 {
-                clipped = true;
-                return false;
+        if args.include_home {
+            if !search_home {
+                notes.push("Home search requires the current project without date filters.");
+            } else if let Some((scope, Value::Array(results))) = home
+                && self.home_authorized(caller).await.ok().as_ref() == Some(&scope)
+            {
+                let home_hits = results.into_iter().map(|row| json!({
+                    "source":"home", "ref":row["ref"], "title":row["title"], "excerpt":row["excerpt"]
+                }));
+                hits.splice(0..0, home_hits);
+                hits.truncate(limit);
+            } else {
+                notes.push("Private Home unavailable.");
             }
-            bytes += size;
-            true
-        });
-        if clipped {
-            notes.push("Refine keywords or dates for more matches.");
         }
-        super::ptc::remember_recalled(&hits, &rows)?;
-        if !hits.is_empty()
+        if !args.include_home {
+            let mut bytes = 0;
+            let mut clipped = false;
+            hits.retain(|hit| {
+                let size = hit.to_string().len() + 1;
+                if bytes + size > RESPONSE_BYTES - 512 {
+                    clipped = true;
+                    return false;
+                }
+                bytes += size;
+                true
+            });
+            if clipped {
+                notes.push("Refine keywords or dates for more matches.");
+            }
+        }
+        ptc::remember_recalled(&hits, &rows)?;
+        if hits.iter().any(|h| h["source"] != "home")
             && !caller.hidden
             && let Some(bot) = self.bot_of_folder(&caller.cwd)
             && caller
@@ -521,6 +560,11 @@ impl AgentControl {
         {
             self.mem().bot_recall.insert(bot.id, excerpt(query));
         }
-        Ok(json!({"hits":hits,"notes":notes}).to_string())
+        let raw = json!({"hits":hits,"notes":notes}).to_string();
+        if args.include_home && !ptc::active() {
+            ptc::home_response(raw)
+        } else {
+            Ok(raw)
+        }
     }
 }
