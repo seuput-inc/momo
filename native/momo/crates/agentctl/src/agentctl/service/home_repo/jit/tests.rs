@@ -14,6 +14,16 @@ fn features_prioritize_stack_targets_symbols_and_diagnostic_codes() {
         "{query}"
     );
     assert!(features("please fix this error").is_empty());
+    let query = features("React.js hydration");
+    let react = Context::new(&query);
+    assert_eq!(react.query, "hydration");
+    assert!(react.files.is_empty());
+    assert_eq!(react.stack.frameworks, ["react"]);
+    assert_eq!(
+        Context::new("Rust").score(&json!({}), &["lang:rs".into()], "app"),
+        Some(2)
+    );
+    assert_eq!(source("src/theme.css"), Some(("src/theme", "css")));
     assert!(!relevant(
         "rust cargo",
         &json!({"title":"Rust Cargo", "excerpt":"rust cargo"})
@@ -233,6 +243,7 @@ async fn automatic_context_rejects_conflicting_stacks_and_missing_diagnostics() 
         ("Rust RetryScheduler", "playbooks/rust.md"),
         ("Vue hydration boundary", "lessons/vue.md"),
         ("React hydration boundary", "lessons/react.md"),
+        ("Vue.js hydration boundary", "lessons/vue.md"),
         ("Parser E0382", "lessons/borrow.md"),
     ] {
         let page = evaluate(&ctx, &features(text)).await.unwrap();

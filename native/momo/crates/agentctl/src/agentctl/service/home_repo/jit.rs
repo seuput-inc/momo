@@ -64,7 +64,13 @@ fn term(word: &str) -> bool {
 
 fn source(word: &str) -> Option<(&str, &'static str)> {
     let (stem, extension) = word.rsplit_once('.')?;
-    let language = match extension {
+    Some((stem, language(extension)?))
+}
+
+fn language(extension: &str) -> Option<&'static str> {
+    Some(match extension {
+        "c" | "h" => "c",
+        "css" => "css",
         "rs" => "rust",
         "ts" | "tsx" => "typescript",
         "js" | "jsx" | "mjs" => "javascript",
@@ -79,8 +85,20 @@ fn source(word: &str) -> Option<(&str, &'static str)> {
         "cs" => "csharp",
         "cpp" | "hpp" => "cpp",
         _ => return None,
-    };
-    Some((stem, language))
+    })
+}
+
+// Normalize framework names in prose before looking for JavaScript paths.
+fn framework(word: &str) -> &str {
+    if word.eq_ignore_ascii_case("react.js") {
+        "react"
+    } else if word.eq_ignore_ascii_case("vue.js") {
+        "vue"
+    } else if word.eq_ignore_ascii_case("next.js") {
+        "nextjs"
+    } else {
+        word
+    }
 }
 
 /// Keep source paths intact for comparing same-name files. Search by the
@@ -92,7 +110,7 @@ pub(crate) fn features(text: &str) -> String {
     let mut files = Vec::new();
     let mut seen = HashSet::new();
     for raw in text.split(|c: char| !c.is_alphanumeric() && !"_-.\\/".contains(c)) {
-        let raw = identifier(raw.trim_start_matches("./").trim_matches('.'));
+        let raw = framework(identifier(raw.trim_start_matches("./").trim_matches('.')));
         let (stem, file) = if let Some((stem, language)) = source(raw) {
             if seen.insert(language.to_owned()) {
                 stacks.push(language.to_owned());
@@ -148,20 +166,17 @@ impl Stack {
         }
         let lower = word.to_ascii_lowercase();
         let (prefix, name) = lower.split_once([':', '/']).unwrap_or(("", &lower));
-        let name = match name {
-            "ts" => "typescript",
-            "js" => "javascript",
-            "py" => "python",
-            "go" if !prefix.is_empty() || word == "Go" => "golang",
+        let name = match framework(name) {
+            "go" if prefix.is_empty() && word != "Go" => return false,
             "" => return false,
-            name => name,
+            name => language(name).unwrap_or(name),
         };
         let group = match (prefix, name) {
             ("language" | "lang", _)
             | (
                 "",
                 "rust" | "typescript" | "javascript" | "python" | "golang" | "java" | "swift"
-                | "kotlin" | "ruby" | "csharp" | "cpp",
+                | "kotlin" | "ruby" | "csharp" | "cpp" | "css" | "c",
             ) => &mut self.languages,
             ("framework", _)
             | (
