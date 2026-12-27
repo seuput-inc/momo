@@ -66,7 +66,7 @@ pub(super) fn cjk_terms(text: &str) -> String {
 
 // Like ai-memory's Hangul prefix expansion, add a fallback and retain the
 // original. Two syllables must remain after removing the longest suffix.
-fn stem(word: &str) -> Option<&str> {
+pub(super) fn stem(word: &str) -> Option<&str> {
     if !word.chars().all(|ch| ('가'..='힣').contains(&ch)) {
         return None;
     }

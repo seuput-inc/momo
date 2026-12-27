@@ -9,10 +9,12 @@ use serde_json::Value;
 
 use super::curator::{Claim, CuratorPort, DocumentEdit, Election, Engine, Phase, Submission};
 use super::git::Prepared;
-use super::inbox::{Edit, Publication};
+use super::inbox::{Edit, Origin, Publication};
 use super::repository::{Binding, SyncState};
 use super::service::Access;
 use super::{Error, Result, firewall, index, templates};
+
+mod refactor;
 
 pub(super) struct Sync<'a> {
     pub access: &'a Access<'a>,
@@ -65,11 +67,41 @@ impl<'a> Flight<'a> {
         if self.asked || Engine::selected(job.port.model()) == Engine::Rules {
             return Ok(Advice::Rules);
         }
+        let advice = self.unlocked(job, claim, || {
+            job.port.assist(&claim.lease, &claim.proposals)
+        })?;
+        // Ordinary batches retain their rules fallback. A repaired proposal
+        // has one shot: an unsafe answer is terminal for this proposal only.
+        Ok(
+            match advice.and_then(|advice| {
+                let engine = Engine::selected(Some(advice.model));
+                if engine == Engine::Rules {
+                    return Err(Error::Forbidden);
+                }
+                self.binding
+                    .validate_edits(advice.edits)
+                    .map(|edits| Advice::Apply(engine, edits))
+            }) {
+                Ok(plan) => plan,
+                Err(error) if healed && rejected(&error) => Advice::Reject(error),
+                Err(_) => Advice::Rules,
+            },
+        )
+    }
+
+    /// No adviser holds the binding or Git flight lock. Fence its answer
+    /// even when the call failed and the planner would fall back to rules.
+    fn unlocked<T>(
+        &mut self,
+        job: &Sync<'_>,
+        claim: &Claim<'_>,
+        ask: impl FnOnce() -> T,
+    ) -> Result<T> {
         self.asked = true;
         let binding = self.binding;
         let epoch = binding.epoch.load(Ordering::SeqCst);
         let sequence = *self.held.take().ok_or(Error::CuratorBusy)?;
-        let advice = job.port.assist(&claim.lease, &claim.proposals);
+        let advice = ask();
         self.held = Some(binding.flight.try_lock().map_err(|_| Error::CuratorBusy)?);
 
         binding.live(job.access)?;
@@ -87,23 +119,7 @@ impl<'a> Flight<'a> {
         }
         claim.check(Phase::Claim)?;
         binding.live(job.access)?;
-        // Ordinary batches retain their rules fallback. A repaired proposal
-        // has one shot: an unsafe answer is terminal for this proposal only.
-        Ok(
-            match advice.and_then(|advice| {
-                let engine = Engine::selected(Some(advice.model));
-                if engine == Engine::Rules {
-                    return Err(Error::Forbidden);
-                }
-                binding
-                    .validate_edits(advice.edits)
-                    .map(|edits| Advice::Apply(engine, edits))
-            }) {
-                Ok(plan) => plan,
-                Err(error) if healed && rejected(&error) => Advice::Reject(error),
-                Err(_) => Advice::Rules,
-            },
-        )
+        Ok(advice)
     }
 }
 
@@ -220,6 +236,9 @@ impl Binding {
             if let Some(claim) = claim {
                 claim.check(Phase::Publish)?;
             }
+            if plan.origin == Origin::Refactor && !self.still_idle(job)? {
+                return Err(Error::CuratorBusy);
+            }
             self.live(job.access)
         })();
         if let Err(error) = result {
@@ -271,6 +290,7 @@ impl Binding {
             oid: tip,
             parent: None,
             confirmed: true,
+            origin: Origin::Normal,
             edits: Vec::new(),
             keys: Vec::new(),
             curator: None,
@@ -331,6 +351,7 @@ impl Binding {
         let mut lease = None;
         let mut keys = Vec::new();
         let mut curator = None;
+        let mut origin = Origin::Normal;
         let (edits, subject) = match task {
             Task::Owner if saved.is_empty() && target.is_none() => {
                 (templates::seed(), "Initialize knowledge repository")
@@ -341,6 +362,7 @@ impl Binding {
                     return Err(Error::RevisionConflict);
                 }
                 revert = Some(*oid);
+                origin = Origin::Revert;
                 (Vec::new(), "Revert knowledge change")
             }
             Task::Curator {
@@ -359,7 +381,12 @@ impl Binding {
                     .relock()
                     .inbox
                     .transition(claim, "prepared", "committing")?;
-                (edits.clone(), "Integrate verified knowledge")
+                if claim.proposals.is_empty() {
+                    origin = Origin::Refactor;
+                    (edits.clone(), "Organize existing knowledge")
+                } else {
+                    (edits.clone(), "Integrate verified knowledge")
+                }
             }
         };
         let prepared = if edits.is_empty() && revert.is_none() {
@@ -388,6 +415,7 @@ impl Binding {
                 let plan = Publication {
                     oid,
                     parent: base,
+                    origin,
                     confirmed: true,
                     keys,
                     curator,
@@ -401,6 +429,7 @@ impl Binding {
                 let plan = Publication {
                     oid,
                     parent: latest,
+                    origin,
                     confirmed: false,
                     keys,
                     curator,
@@ -467,29 +496,13 @@ impl Binding {
         Ok(edits)
     }
 
-    /// Ok(Some(error)) reports a terminal proposal refusal to the caller
-    /// without putting a healthy repository into the blocked state.
-    fn curate(&self, job: &Sync<'_>, flight: &mut Flight<'_>) -> Result<Option<Error>> {
-        let (head, (proposals, healed)) = {
-            let local = self.local.relock();
-            if local.inbox.dirty()? || local.sync != SyncState::Clean {
-                return Err(Error::RevisionConflict);
-            }
-            (
-                local
-                    .inbox
-                    .get::<String>("head")?
-                    .ok_or(Error::NotConnected)?,
-                local.inbox.queued()?,
-            )
-        };
-        if proposals.is_empty() {
-            return Ok(None);
-        }
-        let keys = proposals
-            .iter()
-            .map(Submission::key)
-            .collect::<Result<Vec<_>>>()?;
+    fn elect<'a>(
+        &self,
+        job: &Sync<'a>,
+        head: String,
+        keys: Vec<String>,
+        mut proposals: Vec<Submission>,
+    ) -> Result<Option<Claim<'a>>> {
         let mut election = Election {
             binding: self.id.clone(),
             device: job.device.to_owned(),
@@ -514,35 +527,95 @@ impl Binding {
                 && self.git.contains(&election.head, &candidate.oid)?
             {
                 self.live(job.access)?;
-                self.local
-                    .relock()
-                    .inbox
-                    .already_published(&matched, &candidate.oid)?;
+                if !proposals.is_empty() {
+                    self.local
+                        .relock()
+                        .inbox
+                        .already_published(&matched, &candidate.oid)?;
+                }
                 election.keys.retain(|key| !matched.contains(key));
             }
         }
         if election.keys.is_empty() {
             return Ok(None);
         }
-        let mut proposals = proposals;
         proposals.retain(|p| p.key().is_ok_and(|key| election.keys.contains(&key)));
         let lease = job.port.acquire(&election)?;
-        let claim = Claim {
+        Ok(Some(Claim {
             port: job.port,
             lease,
             election,
             proposals,
             invalid_evidence: Default::default(),
+        }))
+    }
+
+    fn begin_claim(&self, job: &Sync<'_>, claim: &Claim<'_>) -> Result<()> {
+        claim.check(Phase::Claim)?;
+        self.live(job.access)?;
+        {
+            let mut local = self.local.relock();
+            if local.sync != SyncState::Clean
+                || local.inbox.dirty()?
+                || local.inbox.get::<String>("head")?.as_ref() != Some(&claim.election.head)
+            {
+                return Err(Error::RevisionConflict);
+            }
+            local.inbox.claim(claim)?;
+            local.inbox.transition(claim, "claimed", "validated")?;
+        }
+        self.live(job.access)
+    }
+
+    fn apply_claim(
+        &self,
+        job: &Sync<'_>,
+        claim: &Claim<'_>,
+        edits: Vec<Edit>,
+        engine: Engine,
+    ) -> Result<()> {
+        self.local
+            .relock()
+            .inbox
+            .transition(claim, "validated", "prepared")?;
+        self.attempt(
+            job,
+            &Task::Curator {
+                claim,
+                edits,
+                engine,
+            },
+        )
+    }
+
+    /// Ok(Some(error)) reports a terminal proposal refusal to the caller
+    /// without putting a healthy repository into the blocked state.
+    fn curate(&self, job: &Sync<'_>, flight: &mut Flight<'_>) -> Result<Option<Error>> {
+        let (head, (proposals, healed)) = {
+            let local = self.local.relock();
+            if local.inbox.dirty()? || local.sync != SyncState::Clean {
+                return Err(Error::RevisionConflict);
+            }
+            (
+                local
+                    .inbox
+                    .get::<String>("head")?
+                    .ok_or(Error::NotConnected)?,
+                local.inbox.queued()?,
+            )
+        };
+        if proposals.is_empty() {
+            return Ok(None);
+        }
+        let keys = proposals
+            .iter()
+            .map(Submission::key)
+            .collect::<Result<Vec<_>>>()?;
+        let Some(claim) = self.elect(job, head, keys, proposals)? else {
+            return Ok(None);
         };
         let outcome: Result<_> = (|| {
-            claim.check(Phase::Claim)?;
-            self.live(job.access)?;
-            self.local.relock().inbox.claim(&claim)?;
-            self.local
-                .relock()
-                .inbox
-                .transition(&claim, "claimed", "validated")?;
-            self.live(job.access)?;
+            self.begin_claim(job, &claim)?;
             let prepared = match flight.assist(job, &claim, healed)? {
                 Advice::Apply(engine, edits) => Ok((engine, edits)),
                 Advice::Reject(error) => Err(error),
@@ -576,18 +649,7 @@ impl Binding {
                 }
                 result => result?,
             };
-            self.local
-                .relock()
-                .inbox
-                .transition(&claim, "validated", "prepared")?;
-            self.attempt(
-                job,
-                &Task::Curator {
-                    claim: &claim,
-                    edits,
-                    engine,
-                },
-            )?;
+            self.apply_claim(job, &claim, edits, engine)?;
             Ok(None)
         })();
         let mut local = self.local.relock();
@@ -630,9 +692,13 @@ impl Binding {
         Err(Error::RevisionConflict)
     }
 
-    pub fn sync(&self, job: &Sync<'_>, request: &Value) -> Result<()> {
+    pub fn sync(&self, job: &Sync<'_>, request: &Value) -> Result<usize> {
         let mut flight = Flight::start(self)?;
         let mut rejection = None;
+        let mut refactored = 0;
+        if !job.background {
+            self.local.relock().idle = None;
+        }
         let outcome = (|| {
             if request["op"] == "revert" {
                 let oid = request["oid"].as_str().ok_or(Error::InvalidPath)?;
@@ -658,8 +724,14 @@ impl Binding {
             if request["op"] == "runCurator"
                 || (job.background && self.local.relock().inbox.due()?)
             {
+                self.local.relock().idle = None;
                 rejection = self.sync_curator(job, &mut flight)?;
                 self.acknowledge(job)?;
+            } else if request["op"] == "runRefactor" || job.background {
+                refactored = self.refactor(job, &mut flight)?;
+                if refactored != 0 {
+                    self.acknowledge(job)?;
+                }
             }
             Ok(())
         })();
@@ -669,6 +741,7 @@ impl Binding {
             let _ = state.inbox.put("lastSyncAt", &momo_base::clock::wall_ms());
         }
         if let Err(error) = &outcome {
+            state.idle = None;
             if matches!(error, Error::Offline | Error::RevisionConflict)
                 && state.blocked.is_none()
                 && self.watcher.relock().is_none()
@@ -692,7 +765,7 @@ impl Binding {
             }
         }
         self.bump();
-        outcome.and(rejection.map_or(Ok(()), Err))
+        outcome.and(rejection.map_or(Ok(refactored), Err))
     }
 }
 

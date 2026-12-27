@@ -86,4 +86,8 @@ CREATE TABLE usage (
     last_use TEXT,
     last_verified TEXT
 );
+CREATE TABLE code_drift (
+    document_id INTEGER PRIMARY KEY REFERENCES documents ON DELETE CASCADE,
+    blob_oid TEXT NOT NULL
+);
 PRAGMA user_version = 2;

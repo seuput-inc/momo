@@ -62,6 +62,8 @@ pub(super) struct Local {
     pub error: Option<Error>,
     pub blocked: Option<Error>,
     pub index_ready: bool,
+    /// The clean revision continuously observed while this device was idle.
+    pub idle: Option<(String, u64)>,
 }
 
 pub(super) struct Binding {
@@ -185,6 +187,7 @@ impl Binding {
                 error: blocked.clone(),
                 blocked,
                 index_ready: false,
+                idle: None,
             }),
             active: AtomicBool::new(true),
             verified: AtomicBool::new(verified && sync != SyncState::Blocked),
@@ -349,6 +352,11 @@ impl Binding {
                 }
             }
             _ if !state.index_ready => Err(Error::IndexRebuilding),
+            "health" => {
+                state
+                    .index
+                    .health(wall_ms(), state.inbox.quarantined()?, state.inbox.count()?)
+            }
             _ => state
                 .index
                 .query(request, &self.id, self.epoch.load(Ordering::Acquire)),

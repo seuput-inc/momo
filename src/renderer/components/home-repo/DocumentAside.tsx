@@ -172,15 +172,14 @@ export function DocumentAside({
 export function useLearnedCommits(): ReadonlyMap<string, HomeCurator | undefined> {
 	const revision = useHomeRevision();
 	const learning = useHomeRead({ op: "learning" as const, limit: 200 }, revision);
-	return useMemo(
-		() =>
-			new Map(
-				(learning.data?.receipts ?? []).flatMap(({ commit, curator }) =>
-					commit ? [[commit, curator] as const] : [],
-				),
-			),
-		[learning.data],
-	);
+	return useMemo(() => {
+		const commits = new Map<string, HomeCurator | undefined>();
+		for (const { commit, curator } of learning.data?.receipts ?? []) {
+			if (commit) commits.set(commit, curator);
+		}
+		for (const { commit, curator } of learning.data?.refactors ?? []) commits.set(commit, curator);
+		return commits;
+	}, [learning.data]);
 }
 
 export function CommitRow({

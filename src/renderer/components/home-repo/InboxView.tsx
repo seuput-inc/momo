@@ -3,7 +3,7 @@
  * commit with its changes and an undo, conflicts to settle, and the gaps in what is written. Nothing here asks for an
  * approval: a proposal is applied by the curator, and a commit is undone by a commit that reverses it.
  */
-import { GitCommitHorizontal, RefreshCw, Settings2, Sparkles, Undo2 } from "lucide-react";
+import { BookCheck, GitCommitHorizontal, HeartPulse, RefreshCw, Settings2, Sparkles, Undo2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { HomeConflict, HomeCurator, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
 import { useShellMode } from "../../hooks/use-shell-mode";
@@ -46,6 +46,7 @@ export function InboxView({ leading, onMissing }: { leading: ReactNode; onMissin
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
 	const conflicted = useHomeRepoStore(state => state.snapshot?.sync === "conflict");
 	const blocked = useHomeRepoStore(state => state.blocked);
+	const action = useHomeAction(words);
 	const label: Record<HomeInboxTab, string> = {
 		proposals: words.proposals,
 		history: words.learning,
@@ -76,14 +77,15 @@ export function InboxView({ leading, onMissing }: { leading: ReactNode; onMissin
 						/>
 					</div>
 				</div>
-				<AutomationChip />
+				<AutomationChip running={action.busy !== null} />
 			</div>
+			<HealthBar {...action} />
 			{blocked && (
 				<div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-(--sc-line) px-3 py-1">
 					<BlockedFiles blocked={blocked} />
 				</div>
 			)}
-			{tab === "proposals" && <Proposals />}
+			{tab === "proposals" && <Proposals {...action} />}
 			{tab === "history" && <History />}
 			{tab === "conflicts" && <Conflicts />}
 			{tab === "gaps" && <Gaps onMissing={onMissing} />}
@@ -91,15 +93,15 @@ export function InboxView({ leading, onMissing }: { leading: ReactNode; onMissin
 	);
 }
 
-function AutomationChip() {
+function AutomationChip({ running }: { running: boolean }) {
 	const words = useHomeWords();
 	const automation = useHomeRepoStore(state => state.snapshot?.automation);
-	// Leases and the rolling 24-hour counts can change without a document revision.
+	// A manual run's lease can start and finish before the next minute tick.
 	useEffect(() => {
 		const refresh = () => void useHomeRepoStore.getState().refresh();
 		if (!hidden()) refresh();
-		return pollWhileVisible(refresh, 60_000);
-	}, []);
+		return pollWhileVisible(refresh, running ? 3_000 : 60_000);
+	}, [running]);
 	if (!automation) return null;
 	const { lastSyncAt, curatorDevice, jitHits, autoSkills } = automation;
 	const device = curatorDevice === "local" ? words.localDevice : curatorDevice?.name || "—";
@@ -126,8 +128,77 @@ function AutomationChip() {
 	);
 }
 
+function HealthBar({ busy, run }: ReturnType<typeof useHomeAction>) {
+	const words = useHomeWords();
+	const revision = useHomeRevision();
+	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals);
+	const reading = useHomeRead({ op: "health" as const }, `${revision}:${pending}`);
+	const health = reading.data;
+	if (!health || reading.error !== null)
+		return (
+			<div className="shrink-0 px-3">
+				<Waiting empty={null} reading={reading} rows={1} />
+			</div>
+		);
+	const count = (n: number) => n.toLocaleString(uiLocale());
+	const { samples } = health;
+	const metrics = [
+		["orphans", samples.orphans],
+		["brokenLinks", samples.brokenLinks],
+		["staleDocs", samples.staleDocs],
+		["duplicateCandidates", samples.duplicateCandidates.map(pair => pair.join(" ↔ "))],
+	] as const;
+	const score = fill(words.health, { n: count(health.score) });
+	return (
+		<div
+			aria-label={score}
+			className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-(--sc-line) px-3 py-1.5 tabular-nums [--hit-gap-x:6px] [--hit-gap-y:12px] max-sm:[&>[data-home-metric]]:px-1"
+			data-home-health
+			role="group"
+		>
+			<Badge
+				data-home-score
+				leading={<HeartPulse aria-hidden />}
+				variant={health.score === 100 ? "success" : "info"}
+			>
+				{score}
+			</Badge>
+			{metrics.map(([key, paths]) => (
+				<Chip data-home-metric={key} key={key} tooltip={paths.join("\n") || undefined}>
+					{words[key]} {count(health[key])}
+				</Chip>
+			))}
+			<Chip data-home-metric="proposals" tone={health.quarantined ? "warning" : "default"}>
+				{fill(words.proposalCounts, { held: count(health.quarantined), pending: count(health.pending) })}
+			</Chip>
+			{mayManage() && (
+				<Button
+					className="ml-auto"
+					data-home-refactor
+					disabled={busy !== null}
+					icon={<BookCheck className="max-sm:hidden" />}
+					loading={busy === "runRefactor"}
+					onClick={() =>
+						void run(
+							{ op: "runRefactor" },
+							{
+								title: words.refactorFailed,
+								done: ({ refactored }) =>
+									refactored ? fill(words.refactored, { n: count(refactored) }) : words.noRepairs,
+							},
+						)
+					}
+					size="sm"
+				>
+					{busy === "runRefactor" ? words.refactoring : words.refactor}
+				</Button>
+			)}
+		</div>
+	);
+}
+
 /** The states every list here goes through before it has rows. */
-function Waiting({ reading, empty }: { reading: HomeReading<unknown>; empty: string | null }) {
+function Waiting({ reading, empty, rows = 5 }: { reading: HomeReading<unknown>; empty: string | null; rows?: number }) {
 	const words = useHomeWords();
 	if (reading.error !== null)
 		return (
@@ -141,7 +212,7 @@ function Waiting({ reading, empty }: { reading: HomeReading<unknown>; empty: str
 				tone="warning"
 			/>
 		);
-	if (reading.data === null) return <Rows count={5} />;
+	if (reading.data === null) return <Rows count={rows} />;
 	return empty === null ? null : <EmptyState size="sm" title={empty} />;
 }
 
@@ -178,7 +249,7 @@ function curatorLabel(words: HomeWords, curator?: HomeCurator) {
 	return curator?.mode === "ai" ? fill(words.curatorAi, { model: curator.model }) : words.curatorRules;
 }
 
-function Proposals() {
+function Proposals({ busy, run }: ReturnType<typeof useHomeAction>) {
 	const words = useHomeWords();
 	const revision = useHomeRevision();
 	const curator = useHomeRepoStore(state => state.snapshot?.curator);
@@ -187,14 +258,6 @@ function Proposals() {
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
 	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}`);
 	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
-	const { busy, run } = useHomeAction(words);
-	// While a manual run is waiting on the curator its lease may start and
-	// finish before the next minute tick. Never poll a hidden inbox.
-	useEffect(() => {
-		if (busy === "runCurator") {
-			return pollWhileVisible(() => void useHomeRepoStore.getState().refresh(), 3_000);
-		}
-	}, [busy]);
 	const receipts = inbox.data?.receipts ?? [];
 	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
 	return (
@@ -203,7 +266,7 @@ function Proposals() {
 				{mayManage() && (
 					<Button
 						data-home-curate
-						disabled={receipts.length === 0}
+						disabled={receipts.length === 0 || busy !== null}
 						icon={<Sparkles />}
 						loading={busy === "runCurator"}
 						onClick={() => void run({ op: "runCurator" }).then(inbox.retry)}

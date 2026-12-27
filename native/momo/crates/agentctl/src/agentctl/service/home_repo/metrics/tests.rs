@@ -210,21 +210,35 @@ async fn only_a_delivered_unchanged_reference_can_recover_after_a_code_change() 
     let code = ctx.cwd.join("parser.rs");
     let path = "lessons/rerun.md";
     let changed = "lessons/changed.md";
-    std::fs::write(&code, "fn parse_cache() -> usize { 1 }").unwrap();
+    let original = "fn parse_cache() -> usize { 1 }";
+    let revised = "fn parse_cache() -> usize { 2 }";
+    let health = async || fixture.read(json!({"op":"health"})).await.unwrap();
+    std::fs::write(&code, original).unwrap();
     fixture.save(path,"---\napplies_to: [\"file:parser.rs\", \"symbol:parse_cache\"]\n---\n# Parcel cache\n\nReset the Parcel cache.").await;
     let scopes = vec!["file:parser.rs".into(), "symbol:parse_cache".into()];
     assert!(!ctx.decayed(path, &scopes).await);
     assert!(!ctx.decayed(changed, &scopes[1..]).await);
-    std::fs::write(&code, "fn parse_cache() -> usize { 2 }").unwrap();
+    assert_eq!(health().await["staleDocs"], 0);
+    std::fs::write(&code, revised).unwrap();
     assert!(ctx.decayed(path, &scopes).await);
     assert!(ctx.decayed(changed, &scopes[1..]).await);
+    let stale = health().await;
+    assert_eq!(stale["staleDocs"], 1);
+    assert_eq!(stale["samples"]["staleDocs"], json!([path]));
+    assert!(!stale.to_string().contains("parser.rs"));
+    std::fs::write(&code, original).unwrap();
+    assert!(!ctx.decayed(path, &scopes).await);
+    assert_eq!(health().await["staleDocs"], 0);
+    std::fs::write(&code, revised).unwrap();
     let result = jit::search(&ctx, "Parcel cache", 3, true).await.unwrap();
     let hit = &result["hits"][0];
     assert_eq!(hit["needsRevalidation"], true);
     ctx.note_outcome("Parcel cache", true, false).await;
     assert!(ctx.decayed(path, &scopes).await);
+    assert_eq!(health().await["staleDocs"], 1);
     ctx.delivered(&[hit["revision"].as_str().unwrap().to_owned()]);
     ctx.note_outcome("Parcel cache", true, false).await;
+    assert_eq!(health().await["staleDocs"], 0);
     assert!(!ctx.decayed(path, &scopes).await);
     let current = jit::search(&ctx, "Parcel cache", 3, true).await.unwrap();
     let hit = &current["hits"][0];
@@ -239,6 +253,7 @@ async fn only_a_delivered_unchanged_reference_can_recover_after_a_code_change() 
     std::fs::write(&code, "fn renamed() -> usize { 2 }").unwrap();
     assert!(ctx.decayed(path, &scopes).await);
     assert!(ctx.decayed(changed, &scopes[1..]).await);
+    assert_eq!(health().await["staleDocs"], 0);
 }
 
 #[test]

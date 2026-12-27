@@ -1,11 +1,13 @@
 //! Preserve the owner's prose and foreign frontmatter. Only validated graph
 //! targets become links. Proposal strings remain literal text in Markdown.
-use std::collections::BTreeSet;
-
 use momo_base::{clock, yaml};
+pub(super) use momo_services::home_repo::curator::markdown::{related, supersede};
 use momo_services::home_repo::{
     Error, Result,
-    curator::{DocumentEdit, Kind, Proposal},
+    curator::{
+        DocumentEdit, Kind, Proposal,
+        markdown::{frontmatter, list, newline, relation, target},
+    },
 };
 use serde_json::{Value, json};
 
@@ -22,34 +24,6 @@ fn literal(text: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-fn target(path: &str) -> String {
-    path.split('/')
-        .map(|part| {
-            url::form_urlencoded::byte_serialize(part.as_bytes())
-                .collect::<String>()
-                .replace('+', "%20")
-        })
-        .collect::<Vec<_>>()
-        .join("/")
-}
-
-// Wiki links are rooted, but frontmatter relationships are relative to the
-// source document, including a decision nested under an owner's subdirectory.
-fn relation(from: &str, to: &str) -> String {
-    let depth = from.matches('/').count();
-    let common = from
-        .split('/')
-        .zip(to.split('/'))
-        .take(depth)
-        .take_while(|(a, b)| a == b)
-        .count();
-    format!(
-        "{}{}",
-        "../".repeat(depth - common),
-        target(&to.split('/').skip(common).collect::<Vec<_>>().join("/"))
-    )
 }
 
 fn core(p: &Proposal) -> String {
@@ -111,43 +85,6 @@ pub(super) fn new_document(
         literal(&p.title),
         core(p)
     ))
-}
-
-fn newline(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
-}
-
-/// Add only missing list entries. Keep unrelated headings and hand-edited
-/// content, including prose in a seeded index, byte for byte.
-fn list(text: &mut String, heading: &str, entries: impl IntoIterator<Item = String>) {
-    let mut missing: BTreeSet<_> = entries.into_iter().collect();
-    for line in text.lines() {
-        missing.remove(line);
-    }
-    if missing.is_empty() {
-        return;
-    }
-    let lf = newline(text);
-    let marker = format!("## {heading}");
-    let mut at = 0;
-    let mut found = false;
-    for line in text.split_inclusive('\n') {
-        at += line.len();
-        if line.trim_end() == marker {
-            found = true;
-            break;
-        }
-    }
-    if !found {
-        text.push_str(&format!("{lf}{marker}{lf}"));
-        at = text.len();
-    }
-    let mut additions = String::from(lf);
-    for line in missing {
-        additions.push_str(&line);
-        additions.push_str(lf);
-    }
-    text.insert_str(at, &additions);
 }
 
 pub(super) fn same_solution(doc: &DocumentEdit, p: &Proposal) -> bool {
@@ -230,31 +167,6 @@ pub(super) fn enrich(doc: &mut DocumentEdit, p: &Proposal) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn related<'a>(text: &mut String, links: impl IntoIterator<Item = &'a str>) {
-    list(
-        text,
-        "Related",
-        links
-            .into_iter()
-            .map(|path| format!("- [[{}]]", target(path))),
-    );
-}
-
-fn frontmatter(text: &str) -> Result<(usize, usize, usize)> {
-    let start = text.find('\n').ok_or(Error::Forbidden)? + 1;
-    if text[..start].trim_start_matches('\u{feff}').trim_end() != "---" {
-        return Err(Error::Forbidden);
-    }
-    let mut end = start;
-    for line in text[start..].split_inclusive('\n') {
-        if matches!(line.trim_end(), "---" | "...") {
-            return Ok((start, end, end + line.len()));
-        }
-        end += line.len();
-    }
-    Err(Error::Forbidden)
-}
-
 /// Give the adviser a short passage, not foreign YAML or a list of proof
 /// references. There is no need to send the whole document to the model.
 pub(super) fn excerpt(text: &str) -> String {
@@ -268,26 +180,6 @@ pub(super) fn excerpt(text: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     one_line(&passage)
-}
-
-pub(super) fn supersede(old: &mut DocumentEdit, successor: &str) -> Result<()> {
-    let text = &old.markdown;
-    let lf = newline(text);
-    let (start, end, _) = frontmatter(text)?;
-    let changed = yaml::edit(
-        &text[start..end],
-        &json!({"status":"active"}),
-        &json!({"status":"superseded","superseded_by":relation(&old.path,successor)}),
-    )
-    .map_err(|_| Error::Forbidden)?;
-    old.markdown = format!(
-        "{}{}{lf}{}{lf}Superseded by [[{}]].{lf}",
-        &text[..start],
-        changed.trim_end_matches(['\r', '\n']),
-        &text[end..],
-        target(successor)
-    );
-    Ok(())
 }
 
 fn entry(path: &str, title: &str) -> String {

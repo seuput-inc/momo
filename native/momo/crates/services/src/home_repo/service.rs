@@ -232,6 +232,35 @@ impl HomeRepo {
         self.with_agent_index(id, access, |index, _| index.outcome(path, blob, passed))
     }
 
+    /// Record an existing fingerprint observation only for the version that
+    /// was actually checked. Diagnostics never open a project or run Git.
+    pub fn agent_code_drift(
+        &self,
+        id: &str,
+        revision: u64,
+        path: &str,
+        changed: bool,
+        access: &Authority,
+    ) -> Result<()> {
+        let updated = self.with_agent_index(id, access, |index, _| {
+            if index.generation()? != revision {
+                return Err(Error::RevisionConflict);
+            }
+            index.record_code_drift(path, changed)
+        })?;
+        // An open inbox should see newly stale or revalidated documents.
+        // Repeated recall of the same observation must stay quiet.
+        if updated
+            && let Ok(binding) = self.binding()
+            && binding.id == id
+        {
+            binding.live(access.as_ref())?;
+            binding.bump();
+            self.notify(&binding);
+        }
+        Ok(())
+    }
+
     /// Only a host that already resolved an authorized graph edge may issue
     /// a section reference. The page's read API cannot issue one by path.
     pub fn linked_section(
@@ -381,6 +410,7 @@ impl HomeRepo {
                 result
             }
             Channel::Manage => {
+                let mut refactored = None;
                 let outcome = match op.as_str() {
                     "grant" => {
                         let key = pin.ok_or(Error::Forbidden)?;
@@ -395,7 +425,7 @@ impl HomeRepo {
                         }
                         binding.refresh(&mut local, true)
                     }
-                    "sync" | "runCurator" | "revert" => {
+                    "sync" | "runCurator" | "runRefactor" | "revert" => {
                         let job = SyncJob {
                             access,
                             port: self.port(),
@@ -414,11 +444,21 @@ impl HomeRepo {
                                 self.wake.notify_one();
                             }
                         }
-                        result
+                        result.map(|n| {
+                            if op == "runRefactor" {
+                                refactored = Some(n);
+                            }
+                        })
                     }
                     _ => return Err(Error::Forbidden),
                 };
-                outcome.and_then(|_| Ok(json!({"snapshot":binding.snapshot()?})))
+                outcome.and_then(|_| {
+                    let mut reply = json!({"snapshot":binding.snapshot()?});
+                    if let Some(n) = refactored {
+                        reply["refactored"] = json!(n);
+                    }
+                    Ok(reply)
+                })
             }
         };
         self.notify(&binding);

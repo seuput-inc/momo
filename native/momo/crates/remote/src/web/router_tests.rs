@@ -315,16 +315,21 @@ fn home_repo_web_calls_enforce_operation_grants_before_forwarding() {
     let manage = "home-repo:manage";
     let change = json!([{"opId":"one","path":"index.md","expectedBlob":null,"markdown":"hello"}]);
     invoke(read, json!([{"op":"search","query":"momo"}]), true);
+    invoke(read, json!([{"op":"health"}]), true);
+    invoke(read, json!([{"op":"runRefactor"}]), false);
+    invoke(manage, json!([{"op":"runRefactor"}]), false);
     invoke(read, json!([{"op":"repositories"}]), false);
     invoke(manage, json!([{"op":"sync"}]), false);
     invoke(save, change.clone(), false);
     phone.0.relock().push("accounts-admin".into());
     invoke(read, json!([{"op":"repositories"}]), true);
+    invoke(manage, json!([{"op":"runRefactor"}]), false);
     invoke(manage, json!([{"op":"sync"}]), false);
     invoke(save, change.clone(), false);
     phone.0.relock().push("host-admin".into());
     invoke(manage, json!([{"op":"sync"}]), true);
     invoke(manage, json!([{"op":"revert"}]), true);
+    invoke(manage, json!([{"op":"runRefactor"}]), true);
     invoke(save, change.clone(), true);
     for op in [
         "grant",
@@ -348,6 +353,8 @@ fn home_repo_web_calls_enforce_operation_grants_before_forwarding() {
         invoke(save, args, false);
     }
     *phone.0.relock() = vec!["host-admin".into(), "accounts-admin".into()];
+    invoke(read, json!([{"op":"health"}]), false);
+    invoke(manage, json!([{"op":"runRefactor"}]), false);
     invoke(read, json!([{"op":"repositories"}]), false);
     invoke(save, change, false);
     invoke(manage, json!([{"op":"sync"}]), false);

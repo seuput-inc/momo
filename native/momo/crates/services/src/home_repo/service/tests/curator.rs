@@ -1,8 +1,10 @@
 use super::*;
 use crate::home_repo::curator::{
-    Assistance, Candidate, DocumentEdit, Election, Kind, Lease, Phase, Proposal,
+    Assistance, Candidate, DocumentEdit, Election, Kind, Lease, Phase, Proposal, RefactorAdvice,
+    RefactorPair,
 };
 use momo_base::clock::wall_ms;
+use std::sync::atomic::AtomicU64;
 
 fn proposal() -> Submission {
     Submission {
@@ -21,6 +23,7 @@ fn proposal() -> Submission {
 }
 
 type Advisor = Box<dyn FnOnce() -> Option<Assistance> + Send>;
+type RefactorAdvisor = Box<dyn FnOnce(&[RefactorPair]) -> Result<RefactorAdvice> + Send>;
 
 struct Quorum {
     active: Mutex<Option<String>>,
@@ -28,6 +31,8 @@ struct Quorum {
     candidates: Mutex<Vec<Candidate>>,
     prepared: AtomicUsize,
     advisor: Mutex<Option<Advisor>>,
+    refactor_advisor: Mutex<Option<RefactorAdvisor>>,
+    idle_ms: AtomicU64,
     acknowledged: AtomicUsize,
     term: AtomicUsize,
     valid: AtomicBool,
@@ -45,6 +50,8 @@ impl Quorum {
             candidates: Mutex::default(),
             prepared: 0.into(),
             advisor: Mutex::default(),
+            refactor_advisor: Mutex::default(),
+            idle_ms: 0.into(),
             acknowledged: 0.into(),
             term: 0.into(),
             valid: true.into(),
@@ -111,7 +118,19 @@ impl CuratorPort for Quorum {
         self.valid.load(Ordering::Acquire)
     }
     fn model(&self) -> Option<String> {
-        self.advisor.relock().is_some().then(|| "Selected".into())
+        (self.advisor.relock().is_some() || self.refactor_advisor.relock().is_some())
+            .then(|| "Selected".into())
+    }
+    fn idle_ms(&self) -> u64 {
+        self.idle_ms.load(Ordering::Acquire)
+    }
+    fn advise_refactor(&self, _: &Lease, pairs: &[RefactorPair]) -> Result<RefactorAdvice> {
+        let advise = self
+            .refactor_advisor
+            .relock()
+            .take()
+            .expect("no empty-pool inference");
+        advise(pairs)
     }
     fn assist(&self, _: &Lease, _: &[Submission]) -> Result<Assistance> {
         let advise = self
@@ -146,6 +165,7 @@ impl CuratorPort for Quorum {
 }
 
 mod hybrid;
+mod refactor;
 
 async fn curate(home: &Arc<HomeRepo>) -> Result<Value> {
     manage(home, json!({"op":"runCurator"})).await

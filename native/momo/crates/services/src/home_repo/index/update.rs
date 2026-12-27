@@ -263,6 +263,7 @@ impl<'db> Batch<'db> {
                 "DELETE FROM tags WHERE document_id=?",
                 "DELETE FROM scopes WHERE document_id=?",
                 "DELETE FROM usage WHERE document_id=?",
+                "DELETE FROM code_drift WHERE document_id=?",
                 // A reference definition elsewhere can retarget even an
                 // otherwise unmodified Markdown section.
                 "DELETE FROM edges WHERE source_document=?",

@@ -1,10 +1,11 @@
 //! One short-lived curator per private binding. Only term data, proposal
 //! hashes and candidate commit IDs cross the authenticated device channel.
 mod ballot;
+mod refactor;
 #[cfg(test)]
 mod tests;
 
-use super::super::Inner;
+use super::super::{ControlTab, Inner, sessions, types::TabStatus};
 use super::{AgentControl, HomeRepo, documents, evidence};
 use crate::sidecar::single_shot;
 use ballot::{Ballot, Members, Receipts, Reply, Request, Round, Term, digest, majority};
@@ -14,12 +15,13 @@ use momo_services::home_repo::{
     Authority, Error, Result,
     curator::{
         ActiveDevice, Assistance, Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase,
-        Record, Submission, check_prose,
+        Record, RefactorAdvice, RefactorPair, Submission, check_prose,
     },
 };
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
     sync::{Arc, Mutex, Weak},
 };
 
@@ -111,6 +113,12 @@ impl Curator {
             return Err(Error::Forbidden);
         }
         Ok((home, access))
+    }
+
+    fn adviser(&self) -> Result<(AgentControl, PathBuf)> {
+        let control = AgentControl(self.control.upgrade().ok_or(Error::CuratorBusy)?);
+        let profile = control.bots().profile().ok_or(Error::Offline)?.to_owned();
+        Ok((control, profile))
     }
 
     /// A page cannot select the actor or send a vote for this computer.
@@ -236,7 +244,35 @@ impl Curator {
     }
 }
 
+// The host worker budget excludes a person's own turns. Include those here,
+// including background work still settling after the last turn.
+fn working_here(tab: &ControlTab) -> bool {
+    !tab.viewing
+        && tab.device.is_none()
+        && (tab.busy
+            || tab.setup_pending
+            || tab.resuming
+            || tab.settling
+            || matches!(
+                tab.status,
+                TabStatus::Starting | TabStatus::Running | TabStatus::Restarting
+            ))
+}
+
 impl CuratorPort for Curator {
+    fn idle_ms(&self) -> u64 {
+        let Some(control) = self.control.upgrade() else {
+            return 0;
+        };
+        if control.host.port().is_closed()
+            || sessions::queue::inflight() != 0
+            || control.host.state().tabs.iter().any(working_here)
+        {
+            return 0;
+        }
+        momo_base::sys::system_idle_ms()
+    }
+
     fn active_device(&self, id: &str) -> Option<ActiveDevice> {
         let (home, access) = self.binding(id).ok()?;
         let (actor, members) = home
@@ -376,20 +412,34 @@ impl CuratorPort for Curator {
     }
 
     fn model(&self) -> Option<String> {
-        let control = AgentControl(self.control.upgrade()?);
-        let profile = control.bots().profile()?.to_owned();
+        let (_control, profile) = self.adviser().ok()?;
         single_shot::curator_model(&profile)
     }
 
     fn assist(&self, lease: &Lease, proposals: &[Submission]) -> Result<Assistance> {
         let (home, access) = self.binding(&lease.binding)?;
-        let control = AgentControl(self.control.upgrade().ok_or(Error::CuratorBusy)?);
-        let profile = control.bots().profile().ok_or(Error::Offline)?.to_owned();
+        let (control, profile) = self.adviser()?;
         documents::advise(&home, access, proposals, |prompt| {
             // Catalog reads may take time. Recheck provenance before sending
             // any text, without keeping a service or account lock across I/O.
             if lease.expires_at <= wall_ms()
                 || !proposals.iter().all(|p| evidence::valid(&control, p))
+            {
+                return None;
+            }
+            tokio::runtime::Handle::current().block_on(single_shot::curate(&profile, prompt))
+        })
+    }
+
+    fn advise_refactor(&self, lease: &Lease, pairs: &[RefactorPair]) -> Result<RefactorAdvice> {
+        let (home, access) = self.binding(&lease.binding)?;
+        let (control, profile) = self.adviser()?;
+        refactor::advise(pairs, |prompt| {
+            if lease.device != home.owner_device()
+                || single_shot::curator_model(&profile).is_none()
+                || control.host.port().is_closed()
+                || lease.expires_at <= wall_ms()
+                || !access()
             {
                 return None;
             }

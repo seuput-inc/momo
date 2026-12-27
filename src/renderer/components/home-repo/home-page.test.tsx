@@ -4,7 +4,15 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EMPTY_GITHUB_AUTH_STATE } from "../../../shared/github-auth";
-import type { HomeConflict, HomeCurator, HomeRead, HomeSave, HomeSnapshot } from "../../../shared/home-repo";
+import type {
+	HomeConflict,
+	HomeCurator,
+	HomeHealth,
+	HomeRead,
+	HomeRefactor,
+	HomeSave,
+	HomeSnapshot,
+} from "../../../shared/home-repo";
 import { advance, flushTimeout } from "../../test-support/clock";
 import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import type { WebRuntime } from "../../web/runtime";
@@ -54,6 +62,24 @@ const FIRST: HomeSnapshot = {
 	pendingProposals: 0,
 	indexReady: true,
 };
+const HEALTH: HomeHealth = {
+	op: "health",
+	score: 62,
+	orphans: 1234,
+	brokenLinks: 8,
+	staleDocs: 7,
+	duplicateCandidates: 1,
+	quarantined: 3,
+	pending: 2,
+	samples: {
+		orphans: ["a.md"],
+		brokenLinks: ["b.md"],
+		staleDocs: ["c.md"],
+		duplicateCandidates: [["d.md", "e.md"]],
+	},
+};
+let health: HomeHealth | Error;
+let refactors: HomeRefactor[];
 let conflicts: HomeConflict[] = [];
 let saves: HomeSave[] = [];
 let curator: HomeCurator | undefined;
@@ -70,8 +96,17 @@ const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 			pendingRepository,
 		};
 	if (request.op === "inbox") return { op: "inbox", receipts: [], truncated: false };
+	if (request.op === "health") {
+		if (health instanceof Error) throw health;
+		return health;
+	}
 	if (request.op === "learning")
-		return { op: "learning", receipts: [{ commit: "1", state: "published", curator: applied }], truncated: false };
+		return {
+			op: "learning",
+			receipts: refactors.length ? [] : [{ commit: "1", state: "published", curator: applied }],
+			refactors,
+			truncated: false,
+		};
 	if (request.op === "diff") return { op: "diff", oid: request.oid, diff: "" };
 	if (request.op === "conflicts") return { op: "conflicts", conflicts };
 	if (request.op === "document")
@@ -109,6 +144,8 @@ beforeEach(() => {
 	automation = undefined;
 	blocked = undefined;
 	applied = undefined;
+	health = HEALTH;
+	refactors = [];
 	pendingRepository = undefined;
 	read.mockClear();
 	useHomeRepoStore.setState({ phase: "connected", snapshot: FIRST, listed: true });
@@ -126,6 +163,72 @@ afterEach(async () => {
 	useHomeRepoStore.getState().reset();
 	useGithubAuthStore.getState().reset();
 	useMachineSetupStore.getState().reset();
+});
+
+it("shows all five health counts, runs one repair pass and refreshes on a new generation", async () => {
+	setWebRuntime({ grants: () => ["host-admin", "accounts-admin"] } as Partial<WebRuntime> as WebRuntime);
+	const run = Promise.withResolvers<{ snapshot: HomeSnapshot; refactored: number }>();
+	const next = { ...FIRST, generation: 2 };
+	const manage = vi
+		.fn()
+		.mockReturnValueOnce(run.promise)
+		.mockResolvedValueOnce({ snapshot: next, refactored: 0 })
+		.mockRejectedValueOnce(new Error("curator_busy"));
+	Object.assign(window.omp.homeRepo, { manage });
+	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	const score = () => container?.querySelector("[data-home-score]")?.textContent;
+	const button = "[data-home-refactor]";
+	expect(read).toHaveBeenCalledWith({ op: "health", binding: "home" });
+	expect(score()).toBe("Health 62/100");
+	expect(Array.from(container?.querySelectorAll("[data-home-metric]") ?? [], chip => chip.textContent)).toEqual([
+		"Unlinked 1,234",
+		"Broken links 8",
+		"Stale 7",
+		"Similar pairs 1",
+		"Quarantined 3 · Pending 2",
+	]);
+	await press(button);
+	expect(container?.querySelector(button)?.getAttribute("aria-busy")).toBe("true");
+	await press(button);
+	expect(manage.mock.calls).toEqual([[{ op: "runRefactor", binding: "home" }]]);
+	health = { ...HEALTH, score: 74 };
+	await act(async () => run.resolve({ snapshot: next, refactored: 2 }));
+	expect(score()).toBe("Health 74/100");
+	const feedback = () => useToastStore.getState().toasts.at(-1);
+	expect(feedback()).toMatchObject({ variant: "success", message: "Applied 2 changes" });
+	await press(button);
+	expect(feedback()).toMatchObject({ message: "No automatic changes needed" });
+	await press(button);
+	expect(feedback()).toMatchObject({ variant: "warning", title: "Couldn't clean up documents" });
+	expect(container?.querySelector(button)?.hasAttribute("disabled")).toBe(false);
+});
+
+for (const grants of [[], ["host-admin"], ["accounts-admin"]] as const) {
+	it(`keeps health visible and hides cleanup without both management grants (${grants.join() || "none"})`, async () => {
+		setWebRuntime({ grants: () => grants } as Partial<WebRuntime> as WebRuntime);
+		await mount(<InboxView leading={null} onMissing={() => {}} />);
+		expect(container?.querySelector("[data-home-score]")?.textContent).toBe("Health 62/100");
+		expect(container?.querySelector("[data-home-refactor]")).toBeNull();
+	});
+}
+
+it("retries a failed health read without blocking the rest of the inbox", async () => {
+	health = new Error("index_rebuilding");
+	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	expect(container?.querySelector("[data-inline-notice]")?.textContent).toContain("The index is being built");
+	expect(container?.querySelector("[data-home-refactor]")).toBeNull();
+	expect(container?.querySelector("[data-home-curator]")).not.toBeNull();
+	health = HEALTH;
+	await press("[data-inline-notice] button");
+	expect(container?.querySelector("[data-home-refactor]")?.textContent).toBe("Clean up");
+});
+
+it("shows the engine behind a repair in history without a matching proposal", async () => {
+	refactors = [{ commit: "1", curator: { mode: "ai", model: "Repair model" } }];
+	useHomeRepoStore.setState({ inboxTab: "history" });
+	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	expect(container?.querySelector("[data-home-commit-curator]")?.textContent).toBe("AI · Repair model");
+	expect(container?.querySelector("[data-home-revert]")).not.toBeNull();
 });
 
 it("refreshes the active device and delivered hits while the inbox is visible without a revision change", async () => {

@@ -66,14 +66,34 @@ pub(super) struct Publication {
     // offline save must stay queued, even if it touches the same path.
     pub edits: Vec<Edit>,
     pub keys: Vec<String>,
+    #[serde(default)]
+    pub origin: Origin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curator: Option<Engine>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) enum Origin {
+    #[default]
+    Normal,
+    Refactor,
+    Revert,
+}
+
 pub(super) struct Inbox(Connection);
 
+pub(super) const LAST_REFACTOR: &str = "curator.lastRefactor";
 const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
 const BATCH: i64 = 10;
+
+fn receipt_engine(raw: &str) -> Result<Engine> {
+    let engine: Engine = decoded(raw)?;
+    if let Engine::Ai { model } = &engine {
+        firewall::validate_text(model)?;
+    }
+    Ok(engine)
+}
+
 // Keep the priority bit beside the existing journal. Corrections already
 // queued by earlier versions retain their urgency without a migration.
 const QUEUE: &str = "SELECT p.key, p.created, p.submission, healed.key IS NOT NULL AS healed,
@@ -315,6 +335,21 @@ impl Inbox {
         u64::try_from(count).map_err(|_| Error::RemoteRejected)
     }
 
+    pub fn quarantined(&self) -> Result<u64> {
+        // Exclude invalid evidence and ordinary planner or permission
+        // refusals. Never decode rejected proposal text to compute a count.
+        let count: i64 = self.0.query_row(
+            "SELECT count(*) FROM proposals WHERE state='rejected' AND reason IN (?1,?2,?3)",
+            [
+                Error::SecretDetected.code(),
+                Error::TooLarge.code(),
+                Error::InvalidPath.code(),
+            ],
+            |row| row.get(0),
+        )?;
+        u64::try_from(count).map_err(|_| Error::RemoteRejected)
+    }
+
     pub fn remaining(&self, now: u64) -> Result<Option<Duration>> {
         let (oldest, ready): (Option<i64>, bool) = self.0.query_row(
             &format!("SELECT min(created),count(*)>=?1 OR coalesce(max(urgent),0) FROM ({QUEUE} LIMIT ?1)"),
@@ -376,20 +411,30 @@ impl Inbox {
                 receipt["reason"] = Value::String(reason);
             }
             if let Some(raw) = row.get::<_, Option<String>>(5)? {
-                let engine: Engine = decoded(&raw)?;
-                if let Engine::Ai { model } = &engine {
-                    firewall::validate_text(model)?;
-                }
-                receipt["curator"] = json!(engine);
+                receipt["curator"] = json!(receipt_engine(&raw)?);
             }
             if row.get::<_, bool>(6)? {
                 receipt["healed"] = Value::Bool(true);
             }
             entries.push(receipt);
         }
-        Ok(
-            json!({"op":if history {"learning"} else {"inbox"}, "receipts":entries,"truncated":truncated}),
-        )
+        let mut result = json!({"op":if history {"learning"} else {"inbox"}, "receipts":entries,"truncated":truncated});
+        if history {
+            let mut query = self.0.prepare(
+                "SELECT oid,engine FROM refactors ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
+            )?;
+            let mut rows = query.query(params![integer(limit as u64)?, integer(offset as u64)?])?;
+            let mut receipts = Vec::new();
+            while let Some(row) = rows.next()? {
+                let oid: String = row.get(0)?;
+                let engine = receipt_engine(&row.get::<_, String>(1)?)?;
+                receipts.push(json!({"commit":oid,"curator":engine}));
+            }
+            if !receipts.is_empty() {
+                result["refactors"] = Value::Array(receipts);
+            }
+        }
+        Ok(result)
     }
 
     pub fn queued(&self) -> Result<(Vec<Submission>, bool)> {
@@ -474,7 +519,7 @@ impl Inbox {
         {
             return Err(Error::CuratorBusy);
         }
-        for key in &claim.election.keys {
+        for key in claim.proposal_keys() {
             if tx.execute(
                 "UPDATE proposals SET state='claimed' WHERE key=?1 AND state='queued'",
                 [key],
@@ -489,17 +534,19 @@ impl Inbox {
 
     pub fn transition(&mut self, claim: &Claim<'_>, from: &str, to: &str) -> Result<()> {
         let tx = self.0.transaction()?;
-        for key in &claim.election.keys {
+        // A refactor has a ballot key but no proposal rows. Fence both kinds
+        // of batch against the same local leader inside the transaction.
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM leader WHERE generation=?1 AND token=?2)",
+            params![integer(claim.lease.generation)?, claim.lease.token],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(Error::CuratorBusy);
+        }
+        for key in claim.proposal_keys() {
             if tx.execute(
-                "UPDATE proposals SET state=?3 WHERE key=?1 AND state=?2 AND
-                EXISTS(SELECT 1 FROM leader WHERE generation=?4 AND token=?5)",
-                params![
-                    key,
-                    from,
-                    to,
-                    integer(claim.lease.generation)?,
-                    claim.lease.token
-                ],
+                "UPDATE proposals SET state=?3 WHERE key=?1 AND state=?2",
+                params![key, from, to],
             )? != 1
             {
                 return Err(Error::CuratorBusy);
@@ -516,7 +563,7 @@ impl Inbox {
             params![integer(claim.lease.generation)?, claim.lease.token],
         )? == 1
         {
-            for key in &claim.election.keys {
+            for key in claim.proposal_keys() {
                 tx.execute("UPDATE proposals SET state='queued' WHERE key=?1 AND oid IS NULL AND state NOT IN ('published','rejected')",[key])?;
             }
         }
@@ -526,13 +573,15 @@ impl Inbox {
 
     pub fn record(&mut self, publication: &Publication) -> Result<()> {
         let tx = self.0.transaction()?;
-        for key in &publication.keys {
-            if tx.execute(
-                "UPDATE proposals SET state='pushing',oid=?2 WHERE key=?1 AND state='committing'",
-                params![key, publication.oid],
-            )? != 1
-            {
-                return Err(Error::CuratorBusy);
+        if publication.origin != Origin::Refactor {
+            for key in &publication.keys {
+                if tx.execute(
+                    "UPDATE proposals SET state='pushing',oid=?2 WHERE key=?1 AND state='committing'",
+                    params![key, publication.oid],
+                )? != 1
+                {
+                    return Err(Error::CuratorBusy);
+                }
             }
         }
         set(&tx, "publication", publication)?;
@@ -560,13 +609,28 @@ impl Inbox {
         let oid = plan.oid.as_str();
         let tx = self.0.transaction()?;
         tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
-        for key in &plan.keys {
-            clear_priority(&tx, key)?;
-            // Record the actual engine only after ancestry confirmation,
-            // including recovery of a push whose response was lost.
-            if let Some(engine) = &plan.curator {
-                set(&tx, &format!("curator.engine.{key}"), engine)?;
+        // Record the actual engine only after ancestry confirmation,
+        // including recovery of a push whose response was lost.
+        if plan.origin == Origin::Refactor {
+            let [key] = plan.keys.as_slice() else {
+                return Err(Error::Forbidden);
+            };
+            let engine = plan.curator.as_ref().ok_or(Error::Forbidden)?;
+            tx.execute(
+                "INSERT INTO refactors(oid,key,engine) VALUES(?1,?2,?3)",
+                params![oid, key, encoded(engine)?],
+            )?;
+        } else {
+            for key in &plan.keys {
+                clear_priority(&tx, key)?;
+                if let Some(engine) = &plan.curator {
+                    set(&tx, &format!("curator.engine.{key}"), engine)?;
+                }
             }
+        }
+        // Never immediately process our own commits or undo the user's Undo.
+        if matches!(plan.origin, Origin::Refactor | Origin::Revert) {
+            set(&tx, LAST_REFACTOR, &(wall_ms(), oid))?;
         }
         set(&tx, "head", &oid)?;
         for edit in &plan.edits {
@@ -581,7 +645,10 @@ impl Inbox {
     }
 
     pub fn unacknowledged(&self) -> Result<Vec<(String, Vec<String>)>> {
-        let mut query=self.0.prepare("SELECT oid,json_group_array(key) FROM proposals WHERE state='published' AND acknowledged=0 GROUP BY oid")?;
+        let mut query = self.0.prepare(
+            "SELECT oid,json_group_array(key) FROM proposals WHERE state='published' AND acknowledged=0 GROUP BY oid
+             UNION ALL SELECT oid,json_array(key) FROM refactors WHERE acknowledged=0",
+        )?;
         let mut rows = query.query([])?;
         let mut receipts = Vec::new();
         while let Some(row) = rows.next()? {
@@ -596,6 +663,8 @@ impl Inbox {
             "UPDATE proposals SET acknowledged=1 WHERE oid=?1 AND state='published'",
             [oid],
         )?;
+        self.0
+            .execute("UPDATE refactors SET acknowledged=1 WHERE oid=?1", [oid])?;
         Ok(())
     }
 }

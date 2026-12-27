@@ -34,11 +34,11 @@ impl HomeRepoGrant {
                 "home-repo:read",
                 Some(
                     "status" | "tree" | "search" | "document" | "section" | "outline" | "links"
-                    | "graph" | "history" | "diff" | "conflicts" | "inbox" | "learning",
+                    | "graph" | "history" | "diff" | "conflicts" | "inbox" | "learning" | "health",
                 ),
             ) => self.read,
             ("home-repo:manage", Some("sync" | "reindex" | "runCurator")) => self.manage,
-            ("home-repo:manage", Some("revert")) => self.manage && self.save,
+            ("home-repo:manage", Some("revert" | "runRefactor")) => self.manage && self.save,
             ("home-repo:save", None) => self.save,
             _ => false,
         }
@@ -485,11 +485,13 @@ mod tests {
                 save: mask & 4 != 0,
             };
             assert_eq!(grant.permits(read, Some("search")), grant.read);
+            assert_eq!(grant.permits(read, Some("health")), grant.read);
+            assert!(!grant.permits(manage, Some("health")));
+            assert!(!grant.permits(read, Some("runRefactor")));
             assert_eq!(grant.permits(manage, Some("sync")), grant.manage);
-            assert_eq!(
-                grant.permits(manage, Some("revert")),
-                grant.manage && grant.save
-            );
+            for op in ["revert", "runRefactor"] {
+                assert_eq!(grant.permits(manage, Some(op)), grant.manage && grant.save);
+            }
             assert_eq!(grant.permits(save, None), grant.save);
             for op in [
                 "curator",

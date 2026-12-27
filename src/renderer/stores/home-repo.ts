@@ -10,6 +10,7 @@ import type {
 	HomeConflict,
 	HomeErrorCode,
 	HomeManage,
+	HomeManageSuccess,
 	HomeNode,
 	HomeRead,
 	HomeReadResult,
@@ -197,7 +198,7 @@ interface HomeRepoState {
 	create: (path: string, markdown: string) => Promise<void>;
 	rename: (path: string, to: string) => Promise<void>;
 	/** One owner action; the snapshot it answers is taken over. */
-	manage: (request: HomeManage) => Promise<void>;
+	manage: (request: HomeManage) => Promise<HomeManageSuccess | undefined>;
 	toggleFavourite: (path: string) => void;
 	setPanes: (panes: Partial<HomePanes>) => void;
 	headingShown: () => void;
@@ -775,7 +776,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		manage: async request => {
 			const at = era;
 			const opening = "repository" in request;
-			const { snapshot } = await mutation(
+			const result = await mutation(
 				// An opening refusal describes the candidate, never the current binding.
 				opening ? null : at,
 				window.omp.homeRepo.manage(opening ? request : { binding: binding(), ...request }),
@@ -783,7 +784,8 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			if (at !== era) return;
 			// A paired change may have overtaken this answer. Status names the current repository.
 			if (opening || request.op === "disconnect") await readStatus();
-			else adopt(snapshot);
+			else adopt(result.snapshot);
+			return result;
 		},
 		toggleFavourite: path => {
 			const { marks } = get();

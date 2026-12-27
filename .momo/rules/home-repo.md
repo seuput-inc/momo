@@ -34,6 +34,14 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 - Release both the local and Git flight locks during inference. Recheck authority, clean head, quorum, term, token and evidence before applying edits. Both planners use the same firewall, graph, pinned and custom metadata checks, remote HEAD check, non-force publication and reversing commits. An intervening owner sync invalidates the pending answer.
 - Covered by `agentctl/service/home_repo/documents/tests/hybrid.rs`, `home_repo/service/tests/curator/hybrid.rs`, the single-shot and orchestration tests, and `e2e/home-repo.e2e.ts` with `MOMO_VARIANTS=1`.
 
+## Knowledge health and cleanup
+
+- The inbox reads `health` from the local SQLite index and proposal journal, even offline. Count active unlinked pages outside the root guides, broken wiki links, stale pages, duplicate pairs, and quarantined or pending proposals. Samples contain at most five display-safe paths or pairs per metric. A broken link names its source. Score is the integer percentage of active pages divided by active pages plus findings, with 100 for an empty repository with no findings.
+- Flag known code drift, a failed verification after the last success, an explicit replacement or 180 days since the later known update or verification. Age alone never retires a page. Evidence from the local code check belongs to that indexed revision only.
+- **Clean up** (`runRefactor`) requires management and write access. Automatic runs share the sync poll and wait for a clean changed head, an empty queue, 15 minutes without local agent work or system input and a 24-hour cooldown. Check again before publication. Keep attempts, engine provenance and the cooldown for an Undo in the local journal.
+- Use the curator election and publication path above. Change at most five files per pass. Preserve the originals, pinned pages, owner files, project scopes and custom YAML. Local rules can connect unique prose references, consolidate identical bodies and complete explicit replacements. For similar pages only the configured curator may confirm numbered pairs after the firewall checks the originals, fields and prompt. Uncertain matches stay active.
+- Covered by `home_repo/index/health/tests.rs`, `home_repo/service/tests/curator/refactor.rs`, the agentctl curator and metrics tests, paired permission tests and the inbox cases in `e2e/home-repo.e2e.ts`.
+
 ## Page
 
 - `home` is a destination of its own (`stores/ui.ts`), so sessions and tabs stay as they are. The rail icon sits after Questions and shows by default.

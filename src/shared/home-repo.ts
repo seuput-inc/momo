@@ -37,6 +37,24 @@ export type HomeAutomation = {
 	jitHits: number;
 	autoSkills: number;
 };
+/** A local index and inbox snapshot. Samples contain display-safe paths only.
+ * Broken links name their sources, never the unresolved text. */
+export type HomeHealth = {
+	op: "health";
+	score: number;
+	orphans: number;
+	brokenLinks: number;
+	staleDocs: number;
+	duplicateCandidates: number;
+	quarantined: number;
+	pending: number;
+	samples: {
+		orphans: string[];
+		brokenLinks: string[];
+		staleDocs: string[];
+		duplicateCandidates: [string, string][];
+	};
+};
 export type HomeErrorCode =
 	| "not_connected"
 	| "auth_required"
@@ -109,6 +127,8 @@ export type HomeConflict = {
 	workingTree?: true;
 };
 export type HomeCommit = { oid: string; subject: string; timestamp: number };
+/** A local record of a repair to existing documents, separate from proposals. */
+export type HomeRefactor = { commit: string; curator: HomeCurator };
 export type HomeProposal = {
 	kind: "lesson" | "decision" | "playbook" | "skill" | "reference" | "correction";
 	title: string;
@@ -142,6 +162,7 @@ export type HomeReceipt = {
 export type HomeRead = HomeTarget &
 	(
 		| { op: "status" }
+		| { op: "health" }
 		| { op: "repositories"; page?: number }
 		| { op: "tree"; prefix?: string; limit?: number; offset?: number }
 		| { op: "search"; query: string; limit?: number; project?: string; near?: string; automatic?: boolean }
@@ -156,6 +177,7 @@ export type HomeRead = HomeTarget &
 		| { op: "inbox" | "learning"; limit?: number; offset?: number }
 	);
 export type HomeReadResult =
+	| HomeHealth
 	| {
 			op: "status";
 			snapshot: HomeSnapshot | null;
@@ -174,20 +196,25 @@ export type HomeReadResult =
 	| { op: "history"; commits: HomeCommit[] }
 	| { op: "diff"; oid: string; diff: string }
 	| { op: "conflicts"; conflicts: HomeConflict[] }
-	| { op: "inbox" | "learning"; receipts: HomeReceipt[]; truncated: boolean };
+	| { op: "inbox" | "learning"; receipts: HomeReceipt[]; truncated: boolean; refactors?: HomeRefactor[] };
 
 /** The desktop chooses the binding. For organize, repository names the refused source. */
 export type HomeOpening = { op: "connect" | "create" | "organize"; repository: string };
 export type HomeManage = HomeTarget &
 	(
 		| HomeOpening
-		| { op: "disconnect" | "sync" | "reindex" | "runCurator" }
+		| { op: "disconnect" | "sync" | "reindex" | "runCurator" | "runRefactor" }
 		| { op: "grant"; peer: string; grant: HomeGrant }
 		| { op: "revert"; oid: string; expectedHead: string }
 	);
 /** Mutations report file refusals as data so transports never have to parse diagnostic strings. */
 export type HomeRefusal = { error: HomeErrorCode; blocked: HomeBlocked };
-export type HomeManageResult = { snapshot: HomeSnapshot | null } | HomeRefusal;
+export type HomeManageSuccess = {
+	snapshot: HomeSnapshot | null;
+	/** Number of repairs applied by runRefactor, including zero for a no-op. */
+	refactored?: number;
+};
+export type HomeManageResult = HomeManageSuccess | HomeRefusal;
 /** Null expectedBlob creates a file. For a rename expectedBlob belongs to
  * renameFrom, and path must be unused. Resolve only against the head shown. */
 export type HomeSave = HomeTarget & {
