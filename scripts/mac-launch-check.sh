@@ -17,24 +17,14 @@
 # consent is asked. The default profile, so a launch with no arguments finds the same single-instance name (runner homes
 # are fresh), and the fake omp (scripts/shell-move/fake-omp.ts), so a tab starts without an install.
 set -uo pipefail
-APP=$(cd "${1:?usage: mac-launch-check.sh <Momo.app>}" && pwd)
-REPO=$(cd "$(dirname "$0")/.." && pwd)
-ID=com.seuput.momo
-W=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/launch-check.XXXXXX")
-UD="$HOME/Library/Application Support/momo"
-FAILED=0
-evidence() { echo "EVIDENCE: $*"; }
-check() { if [ "$1" = 0 ]; then echo "ok $2"; else echo "FAILED $2"; FAILED=1; fi; }
-wait_for() { local n=0; while [ $n -lt "$2" ]; do eval "$1" && return 0; sleep 1; n=$((n+1)); done; return 1; }
-
-# A profile an earlier step left (the smoke's host keeps WebKit data there) goes aside: this launch's must be fresh.
-[ ! -e "$UD" ] || mv "$UD" "$W/profile-before"
-mkdir -p "$UD"
-printf '{"language":"en","firstRunComplete":true}\n' > "$UD/prefs.json"
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
-
-# What AppKit and the kernel say of the bundle's processes; `quit` asks each to quit.
-cat > "$W/apps.swift" <<'SWIFT'
+# Release can compile these while the DMG is still building. Never register or
+# launch an app, or touch the user profile, until the candidate has been checked.
+: "${1:?usage: mac-launch-check.sh <Momo.app> | --prepare}"
+W=${MOMO_LAUNCH_TOOLS:-}
+if [[ -z "$W" ]]; then
+  W=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/launch-check.XXXXXX") || exit 1
+  # Query the bundle's processes with AppKit and the kernel. `quit` asks each to quit.
+  cat > "$W/apps.swift" <<'SWIFT'
 import AppKit
 let apps = NSRunningApplication.runningApplications(withBundleIdentifier: "com.seuput.momo")
 if CommandLine.arguments.dropFirst().first == "quit" {
@@ -46,8 +36,8 @@ for app in apps {
 }
 print("front \(NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0)")
 SWIFT
-swiftc -O -o "$W/apps" "$W/apps.swift" || { echo "FAILED swiftc"; exit 1; }
-cat > "$W/resp.c" <<'C'
+  swiftc -O -o "$W/apps" "$W/apps.swift" || { echo "FAILED swiftc"; exit 1; }
+  cat > "$W/resp.c" <<'C'
 #include <libproc.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -60,7 +50,28 @@ int main(int argc, char **argv) {
 	return 0;
 }
 C
-clang -o "$W/resp" "$W/resp.c" || { echo "FAILED clang"; exit 1; }
+  clang -o "$W/resp" "$W/resp.c" || { echo "FAILED clang"; exit 1; }
+fi
+[[ -x "$W/apps" && -x "$W/resp" ]] || { echo "FAILED missing launch tools"; exit 1; }
+if [[ "$1" == --prepare ]]; then
+  echo "tools=$W" >> "${GITHUB_OUTPUT:?}" || exit 1
+  exit 0
+fi
+
+APP=$(cd "$1" && pwd) || exit 1
+REPO=$(cd "$(dirname "$0")/.." && pwd)
+ID=com.seuput.momo
+UD="$HOME/Library/Application Support/momo"
+FAILED=0
+evidence() { echo "EVIDENCE: $*"; }
+check() { if [ "$1" = 0 ]; then echo "ok $2"; else echo "FAILED $2"; FAILED=1; fi; }
+wait_for() { local n=0; while [ $n -lt "$2" ]; do eval "$1" && return 0; sleep 1; n=$((n+1)); done; return 1; }
+
+# A profile an earlier step left (the smoke's host keeps WebKit data there) goes aside: this launch's must be fresh.
+[ ! -e "$UD" ] || mv "$UD" "$W/profile-before"
+mkdir -p "$UD"
+printf '{"language":"en","firstRunComplete":true}\n' > "$UD/prefs.json"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP"
 
 FAKE_DIR=$W/fake-omp
 (cd "$REPO" && exec bun scripts/shell-move/fake-omp.ts "$FAKE_DIR") >"$W/fake-omp.out" 2>&1 &

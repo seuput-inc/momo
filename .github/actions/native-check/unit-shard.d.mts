@@ -48,6 +48,13 @@ export declare function parseTestList(stdout: string): string[];
 export declare function selectShard<T>(tests: T[], shard: number, total: number): T[];
 export declare function batchNames(names: string[], maxChars?: number): string[][];
 export declare function invocationBatches(names: string[], total: number, maxChars?: number): string[][];
+export declare function executionPlans(
+	target: TestBinary,
+	tests: string[],
+	mine: string[],
+	total: number,
+	lanes: number,
+): { target: TestBinary; tests: string[]; mine: string[]; batches: string[][] }[];
 export declare function orderPlans<T extends { target: Pick<TestBinary, "name" | "manifestPath">; tests: string[] }>(
 	plans: T[],
 ): T[];
@@ -64,4 +71,5 @@ export declare function watchBatch(
 	crate: string,
 	names: string[],
 	log?: (line: string) => void,
+	exact?: boolean,
 ): Promise<number>;

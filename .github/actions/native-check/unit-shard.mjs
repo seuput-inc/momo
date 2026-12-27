@@ -265,6 +265,16 @@ export function invocationBatches(names, total, maxChars = MAX_BATCH_CHARS) {
 	return batchNames(names, maxChars).map(batch => ["--exact", ...batch]);
 }
 
+// In 52106119083 the dedicated Mac spent 412 s building one test binary, then 67 s
+// running it. Share that executable across the pool. A second job would repeat the build.
+export function executionPlans(target, tests, mine, total, lanes) {
+	if (lanes === 1) return [{ target, tests, mine, batches: invocationBatches(mine, total) }];
+	return Array.from({ length: Math.min(lanes, mine.length) }, (_, i) => {
+		const part = selectShard(mine, i + 1, lanes);
+		return { target, tests, mine: part, batches: invocationBatches(part, lanes) };
+	});
+}
+
 /** Order test-binary plans heaviest-first (LPT) so `HEAVY_FIRST_CRATES` start at t=0, followed by remaining crates
  * ordered by test count descending with deterministic manifest/name tie-breaking. Does not mutate the input array. */
 export function orderPlans(plans) {
@@ -301,9 +311,10 @@ export async function runPool(tasks, limit) {
 }
 
 // libtest normally names long-running tests after 60s. Also report the names still missing a result
-// if libtest itself goes quiet. These can include queued tests. Only the process decides pass/fail.
-export function watchBatch(child, crate, names, log = console.log) {
+// if libtest itself goes quiet. These can include queued tests. Only the process decides test outcomes.
+export function watchBatch(child, crate, names, log = console.log, exact = false) {
 	const pending = new Set(names);
+	let completed;
 	const write = line => log(`[${crate}] ${line}`);
 	const stalled = setTimeout(() => {
 		write(`No progress for 60s. Tests without a result (${pending.size})`);
@@ -313,6 +324,10 @@ export function watchBatch(child, crate, names, log = console.log) {
 		write(line);
 		const result = /^test (.+?)(?: - should panic)? \.\.\. (?:ok|FAILED|ignored)\b/.exec(line);
 		if (result && pending.delete(result[1])) stalled.refresh();
+		// Child tests can inherit stdout and interrupt a test's result line. The final
+		// libtest summary counts the parent suite, including intentionally ignored tests.
+		const summary = /^test result: ok\. (\d+) passed; 0 failed; (\d+) ignored;/.exec(line);
+		if (summary) completed = Number(summary[1]) + Number(summary[2]);
 	});
 	createInterface({ input: child.stderr, crlfDelay: Infinity }).on("line", write);
 	return new Promise(resolve => {
@@ -320,7 +335,13 @@ export function watchBatch(child, crate, names, log = console.log) {
 			write(error.stack ?? error);
 			resolve(1);
 		});
-		child.once("close", code => resolve(code ?? 1));
+		child.once("close", code => {
+			// libtest exits successfully even when an --exact filter matched nothing.
+			if (exact && code === 0 && completed !== names.length) {
+				write(`Expected ${names.length} --exact results, got ${completed ?? "no summary"}`);
+				resolve(1);
+			} else resolve(code ?? 1);
+		});
 	}).finally(() => clearTimeout(stalled));
 }
 
@@ -332,7 +353,7 @@ function runBinary(target, args, names) {
 		env: { ...process.env, CARGO_MANIFEST_DIR: packageRoot, CARGO_MANIFEST_PATH: target.manifestPath },
 		stdio: ["ignore", "pipe", "pipe"],
 	});
-	return watchBatch(child, target.name, names);
+	return watchBatch(child, target.name, names, console.log, args[0] === "--exact");
 }
 
 function cargo(args) {
@@ -467,10 +488,14 @@ function splitEnvironment(filter, withIntegration, metadataJson, tag) {
 
 async function main() {
 	const { shard, total } = parseShardSpec(process.argv[2] ?? process.env.SHARD_SPEC);
-	const parallel = Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || DEFAULT_PARALLEL_BINARIES;
 	const tag = `[native-check] shard ${shard}/${total}`;
 	const filter = parseCrateFilter(process.env.NATIVE_UNIT_CRATES);
 	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
+	const splitAgentctl =
+		process.platform === "darwin" && process.env.NATIVE_UNIT_CRATES === "momo_agentctl" && !withIntegration && total === 1;
+	const parallel =
+		Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || (splitAgentctl ? os.availableParallelism() : DEFAULT_PARALLEL_BINARIES);
+	if (!Number.isSafeInteger(parallel) || parallel < 1) throw new Error(`${tag}: invalid parallelism ${parallel}`);
 
 	const started = Date.now();
 	// The same image built all ten crates' unit tests in 192 s (v0.18.0) and 587 s (v0.18.2): name each leg's machine.
@@ -515,7 +540,9 @@ async function main() {
 			discoveredTotal += tests.length;
 			shardTotal += mine.length;
 			if (mine.length === 0) continue;
-			yield { target, tests, mine, batches: invocationBatches(mine, total) };
+			// Keep the unfiltered invocation if libtest lists anything we cannot pass to --exact.
+			const complete = listed.stdout.trimEnd().split(/\r?\n/).length === tests.length;
+			yield* executionPlans(target, tests, mine, total, splitAgentctl && complete ? parallel : 1);
 		}
 		console.log(
 			`${tag}: built ${targets.length - standIns} workspace --lib test binaries and ${standIns} stand-ins in ${Math.round((Date.now() - started) / 1000)}s`,

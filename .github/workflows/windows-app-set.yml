@@ -70,32 +70,53 @@ jobs:
           fi
           wait "$pid_pw" || status=$?
           exit "$status"
-      # The upload only runs after the build and its byte checks succeed. The release still
-      # requires the full producer jobs, including the post-job Rust cache saves.
-      - name: Join the Windows binary producers
+      # Sysinternals Handle: the first-launch spec lists which process holds which libuv pipe after each quit.
+      - name: Sysinternals Handle
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://download.sysinternals.com/files/Handle.zip -OutFile "$env:RUNNER_TEMP\Handle.zip"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Handle.zip" -DestinationPath "$env:RUNNER_TEMP\handle"
+          $exe = Join-Path $env:RUNNER_TEMP 'handle\handle64.exe'
+          $signature = Get-AuthenticodeSignature -LiteralPath $exe
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
+            throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
+          }
+          "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
+      # In 52106119083 the test host and memory uploaded by +46 s, the core at +457 s.
+      # Download each checked input as it arrives. Publish still needs every producer's final result.
+      - name: Wait for the checked Windows test host
         if: inputs.release_set
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          for leg in core test-automation memory; do
-            bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 "Upload checked Windows binaries" --required
-          done
-      - if: inputs.release_set
-        uses: ./.github/actions/run-artifact
-        with:
-          name: windows-app-core
-          path: .cache/momo-bin
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, test-automation)" 2700 "Upload checked Windows binaries" --required
       - if: inputs.release_set
         uses: ./.github/actions/run-artifact
         with:
           name: windows-app-test-automation
           path: resources/momo-tauri
+      - name: Wait for the checked Windows memory binary
+        if: inputs.release_set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, memory)" 2700 "Upload checked Windows binaries" --required
       - if: inputs.release_set
         uses: ./.github/actions/run-artifact
         with:
           name: windows-app-memory
           path: resources/ai-memory-bin
+      - name: Wait for the checked Windows core
+        if: inputs.release_set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh "bins-win (windows, core)" 2700 "Upload checked Windows binaries" --required
+      - if: inputs.release_set
+        uses: ./.github/actions/run-artifact
+        with:
+          name: windows-app-core
+          path: .cache/momo-bin
       - name: Verify release inputs before agent-desktop can call ensureNative
         if: inputs.release_set
         shell: bash
@@ -111,18 +132,6 @@ jobs:
       # real ai-memory service up (an unpacked dev run only reports), as release.yml's win job does after packaging.
       - name: Package (unpacked)
         run: bunx electron-builder --config electron-builder.win.yml --win --x64 --dir --publish never
-      # Sysinternals Handle: the first-launch spec lists which process holds which libuv pipe after each quit.
-      - name: Sysinternals Handle
-        shell: pwsh
-        run: |
-          Invoke-WebRequest -Uri https://download.sysinternals.com/files/Handle.zip -OutFile "$env:RUNNER_TEMP\Handle.zip"
-          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\Handle.zip" -DestinationPath "$env:RUNNER_TEMP\handle"
-          $exe = Join-Path $env:RUNNER_TEMP 'handle\handle64.exe'
-          $signature = Get-AuthenticodeSignature -LiteralPath $exe
-          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notlike '*O=Microsoft Corporation*') {
-            throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
-          }
-          "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
       # Preserve the two checks from the old dev dispatch once each, off the installer path.
       - name: Check the native test host and desktop launch contract
         if: matrix.shard == 1

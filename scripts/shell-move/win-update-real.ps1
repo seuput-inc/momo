@@ -154,10 +154,14 @@ if (-not $UsePreparedBaseline) {
 }
 $noOmp = Join-Path $env:TEMP 'no-omp.cmd'
 $noInstall = Join-Path $env:SystemRoot 'System32\whoami.exe'
+# The released v0.1.0 updater accepts a shorter countdown even when packaged. In 52106119083 it
+# spent 60.7 s here after verification. Leave its safe-point decision and the setup deadlines alone.
+$releaseFeed = $UsePreparedBaseline -and $Mode -eq 'feed' -and $FeedScript -and $OldVersion -eq '0.1.0'
 function Start-Old([string[]] $Arguments) {
 	# Headless: no window, no momo:// registration. No omp and no machine setup installs on the runner.
 	$appEnv = @{ MOMO_HEADLESS = '1'; MOMO_OMP = $noOmp; MOMO_TEST_INSTALLER = $noInstall }
 	Add-ReleasedGuiEnv $appEnv
+	if ($releaseFeed) { $appEnv.OMP_DEV_UPDATE_AUTO_COUNTDOWN_MS = '5000' }
 	foreach ($name in $appEnv.Keys) { Set-Item -LiteralPath "Env:$name" -Value $appEnv[$name] }
 	try {
 		if ($Arguments) { Start-Process -FilePath $exe -ArgumentList $Arguments -PassThru } else { Start-Process -FilePath $exe -PassThru }
@@ -434,6 +438,12 @@ try {
 		$events = @($rows | ForEach-Object { "$($_.message) $($_.details.event)".Trim() })
 		foreach ($wanted in 'check found', 'download verified', 'swap helper', 'swap result') { Check ($events -contains $wanted) "the update log has `"$wanted`"" }
 		$result = $rows | Where-Object { $_.message -eq 'swap' -and $_.details.event -eq 'result' } | Select-Object -Last 1
+		if ($releaseFeed) {
+			$scheduler = $rows | Where-Object { $_.appVersion -eq $OldVersion -and $_.message -eq 'scheduler' }
+			Check ($scheduler.details.event -contains 'countdown') 'the baseline announced the automatic restart'
+			Check ([bool]($scheduler | Where-Object { $_.details.event -eq 'install' -and $_.details.trigger -eq 'auto' })) 'the baseline scheduler started installation automatically'
+			Check ($result.details.trigger -eq 'auto') 'the new app confirmed the automatic update'
+		}
 		Check ($result.details.outcome -eq 'installed') "the new app logged swap result outcome installed (got '$($result.details.outcome)')"
 		Check (-not ($rows | Where-Object { $_.details.outcome -eq 'rolled back' })) 'no `swap result` says rolled back'
 	}
