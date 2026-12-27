@@ -17,6 +17,8 @@ use crate::agent::types::{
 };
 
 mod curator;
+#[cfg(test)]
+pub(crate) use curator::tests::use_test_curator;
 pub(crate) use curator::{curate, curator_model};
 
 /// Why a request gave no suggestion, as `NextPromptUnavailable` names it.

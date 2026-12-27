@@ -84,6 +84,19 @@ fn verification_follows_the_exact_blob_until_the_document_changes() {
     assert!(verified(&corpus));
     corpus.update(&[path]);
     assert!(verified(&corpus));
+    corpus.index.outcome(path, &blob, false).unwrap();
+    let usage = |c: &Corpus| {
+        c.index
+            .db
+            .query_row(
+                "SELECT verified_successes, verified_failures FROM usage",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .optional()
+            .unwrap()
+    };
+    assert_eq!(usage(&corpus), Some((1, 1)));
     corpus.write(path, "# Parcel\nReplace the parser.");
     corpus.update(&[path]);
     assert!(!verified(&corpus));
@@ -91,6 +104,7 @@ fn verification_follows_the_exact_blob_until_the_document_changes() {
         corpus.index.outcome(path, &blob, true),
         Err(Error::RevisionConflict)
     );
+    assert_eq!(usage(&corpus), None);
     assert!(!verified(&corpus));
 }
 

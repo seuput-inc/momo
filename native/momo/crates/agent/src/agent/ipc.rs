@@ -28,6 +28,12 @@ pub fn configure_profile_dir(user_data: &Path) {
     *guard = Some(service);
 }
 
+/// Install an isolated process's test adapters without starting a real provider.
+#[cfg(feature = "test-support")]
+pub fn set_shared_adapters_for_test(adapters: Arc<AdapterRegistry>) {
+    *SERVICE.rewrite() = Some(Arc::new(AgentBackendService::new(adapters)));
+}
+
 /// Shared process-wide [`AgentBackendService`] backed by all concrete adapters.
 pub fn shared_service() -> Arc<AgentBackendService> {
     if let Some(existing) = SERVICE.reread().as_ref() {

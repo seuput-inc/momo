@@ -26,6 +26,14 @@ impl TurnReference {
         REFERENCE.scope(self, send).await
     }
 
+    /// Inspect the same deferred, permission-checked text the adapters append.
+    #[cfg(feature = "test-support")]
+    pub fn test_current_text() -> String {
+        let mut text = String::new();
+        Self::current().append(&mut text);
+        text
+    }
+
     pub(super) fn current() -> Self {
         REFERENCE.try_with(Clone::clone).unwrap_or_default()
     }

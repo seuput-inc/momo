@@ -58,6 +58,79 @@ async fn gaps_keep_counts_only_and_replay_real_published_recoveries_without_extr
 }
 
 #[tokio::test]
+async fn replay_finds_a_verified_case_grouped_under_another_lessons_path() {
+    use super::super::documents;
+    use momo_services::home_repo::Channel;
+
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    ctx.verified_recovery("Parcel cache", recovery())
+        .await
+        .unwrap();
+    fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+    let history = fixture.read(json!({"op":"learning"})).await.unwrap();
+    let variant: Proposal =
+        serde_json::from_value(history["receipts"][0]["proposal"].clone()).unwrap();
+    let initial_path = documents::learned_path(&variant).unwrap();
+    let initial = fixture
+        .read(json!({"op":"document","path":initial_path}))
+        .await
+        .unwrap();
+    // Model a reorganization after publication using the real grouped planner.
+    // The receipt keeps the original case, while the first source sets the file name.
+    let mut first = variant.clone();
+    first.title = "Reset the Parcel parser".into();
+    first.resolution = "Rebuild the Parcel cache before running parser checks.".into();
+    let home = fixture.home.clone();
+    let grouped = tokio::task::spawn_blocking(move || {
+        let (_, _, access) = home.agent_binding().unwrap();
+        let inputs = [first, variant].map(|proposal| Submission {
+            proposal,
+            source: "fixture".into(),
+            proof: "checked".into(),
+        });
+        let plan = documents::advise(&home, access, &inputs, |_| {
+            let answer = json!({"groups":[{"sources":[0,1],"summary":"Refresh Parcel.","points":[],"links":[]}]});
+            Some(("Fixture".into(), answer.to_string()))
+        }).unwrap();
+        plan.edits.into_iter().find(|edit| edit.path.starts_with("lessons/")).unwrap()
+    }).await.unwrap();
+    assert_ne!(grouped.path, initial_path);
+    let save = async |request| {
+        fixture
+            .home
+            .request(Channel::Save, request, ctx.access.clone(), None)
+            .await
+            .unwrap()
+    };
+    // The original file name cannot stand in for a solution the owner removed.
+    let changed = save(json!({
+        "opId":"replace-original","path":initial_path,"expectedBlob":initial["blob"],
+        "markdown":initial["markdown"].as_str().unwrap().replace(&recovery().resolution, "Try a different resolution.")
+    })).await;
+    let ranked = jit::evaluate(&ctx, "Parcel parser cache").await.unwrap();
+    assert_eq!(ranked["hits"][0]["path"], initial_path);
+    assert_eq!(ctx.insights().await.unwrap()["top3Hits"], 0);
+    let saved = save(json!({
+        "opId":"group","path":grouped.path,"renameFrom":initial_path,
+        "expectedBlob":changed["blob"],"markdown":grouped.markdown
+    }))
+    .await;
+    let ranked = jit::evaluate(&ctx, "Parcel parser cache").await.unwrap();
+    assert_eq!(ranked["hits"][0]["path"], grouped.path);
+    let report = ctx.insights().await.unwrap();
+    assert_eq!(report["evaluated"], 1);
+    assert_eq!(report["top3Hits"], 1, "{report}");
+    // The same heading and problem without the verified fix cannot count.
+    let edited = grouped
+        .markdown
+        .replace(&recovery().resolution, "Try a different resolution.");
+    assert_ne!(edited, grouped.markdown);
+    save(json!({"opId":"replace","path":grouped.path,"expectedBlob":saved["blob"],"markdown":edited})).await;
+    assert_eq!(ctx.insights().await.unwrap()["top3Hits"], 0);
+}
+
+#[tokio::test]
 async fn a_file_changed_while_queued_is_demoted_even_on_the_first_lookup() {
     let fixture = Fixture::new().await;
     let ctx = fixture.access().await;

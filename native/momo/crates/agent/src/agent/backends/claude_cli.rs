@@ -2270,6 +2270,30 @@ cat >/dev/null
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn claude_home_reference_reaches_only_the_current_user_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_fake_cli(
+            dir.path(),
+            "claude",
+            r#"#!/bin/sh
+IFS= read -r input
+printf '%s\n' "$input" >> inputs
+echo '{"type":"result","subtype":"success","session_id":"cl-home"}'
+"#,
+        );
+        let adapter = ClaudeCliAdapter::with_binary(bin);
+        let spec = SessionSpec::new("home-claude", dir.path());
+        let expected = super::super::test_steps::home_reference_turns(&adapter, spec).await;
+        let lines = std::fs::read_to_string(dir.path().join("inputs")).unwrap();
+        let frames: Vec<Value> = lines
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
+        assert_eq!(frames, expected.map(|text| claude_user_message(&text, &[])));
+    }
+
     #[tokio::test]
     async fn claude_adapter_persists_transcript_across_restore_and_tags_turn_gen() {
         let dir = tempfile::tempdir().unwrap();

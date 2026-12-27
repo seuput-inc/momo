@@ -454,6 +454,22 @@ async fn reject_bad_proof_and_never_replace_pinned_or_publish_sensitive_material
         a.propose(proposal(), Arc::new(|| false)).await,
         Err(Error::Forbidden)
     );
+    for detail in [
+        "password: example",
+        "/Users/example",
+        r"C:\Users\Example Person",
+    ] {
+        let mut item = proposal();
+        item.proposal.resolution = detail.into();
+        assert_eq!(
+            a.propose(item, Arc::new(|| true)).await,
+            Err(Error::SecretDetected)
+        );
+    }
+    assert_eq!(
+        read(&a, json!({"op":"inbox"})).await.unwrap()["receipts"],
+        json!([])
+    );
     submit(&a).await;
     *port.edits.relock() = vec![DocumentEdit {
         path: "owner.md".into(),

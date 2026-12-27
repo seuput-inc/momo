@@ -28,8 +28,15 @@ fn every_citation_needs_a_live_passing_check_even_after_submission() {
         "echo cargo test",
         "momo check -- echo test",
         "cargo test --no-run",
+        "cargo test -- --list",
+        "cargo test --list=true",
         "vitest run --help",
         "pytest --collect-only",
+        "cargo test; true",
+        "cargo test | cat",
+        "cargo test || true",
+        "cargo test && echo done",
+        "cargo test\ntrue",
     ] {
         let mut receipt = run("r1", Some(true), false);
         receipt.command = command.into();

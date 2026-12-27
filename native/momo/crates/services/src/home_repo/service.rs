@@ -705,6 +705,12 @@ impl HomeRepo {
 
 #[cfg(feature = "test-support")]
 impl HomeRepo {
+    /// Run one polling cycle on a blocking worker, including the normal
+    /// eligibility checks for automatic curation.
+    pub fn test_background_sync(&self) -> Result<()> {
+        self.sync_background().map(|_| ())
+    }
+
     /// Integration tests exercise the same fenced publisher against a local
     /// bare remote. No request field in the product can select a transport.
     pub fn test_with_remote(

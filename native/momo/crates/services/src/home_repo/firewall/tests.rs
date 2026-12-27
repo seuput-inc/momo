@@ -144,7 +144,12 @@ fn contact_or_identifying_details_are_not_automatic_knowledge() {
         "0000 0000 0000 0000",
         "0000000000000000",
         "/Users/example/history",
+        "Profile: /Users/example",
+        "file:///Users/example",
         r"C:\Users\Example\history",
+        r"C:\Users\Example",
+        r"C:\Users\Example Person\history",
+        r#"{"path":"C:\\Users\\Example\\history"}"#,
     ] {
         assert_eq!(validate_text(value), Err(Error::SecretDetected));
     }
@@ -152,6 +157,8 @@ fn contact_or_identifying_details_are_not_automatic_knowledge() {
         validate_text("updated: 2026-12-27\n[[노트#v1.2|링크]]"),
         Ok(())
     );
+    assert_eq!(validate_path("projects/users/overview.md"), Ok(()));
+    assert_eq!(validate_text("https://example.invalid/users/list"), Ok(()));
 }
 
 #[test]

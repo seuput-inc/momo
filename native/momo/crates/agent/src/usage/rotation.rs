@@ -726,7 +726,10 @@ pub fn account_exhausted(code: &str, message: &str) -> bool {
                 })
             })
     };
-    code.trim() == "402" || exhausted(&code.to_ascii_lowercase()) || exhausted(&message)
+    code.trim() == "402"
+        || code.eq_ignore_ascii_case("quota_error")
+        || exhausted(&code.to_ascii_lowercase())
+        || exhausted(&message)
 }
 
 pub fn explicit(error: &Value, backend: BackendId) -> bool {

@@ -500,12 +500,24 @@ fn record_evidence(
         .iter()
         .filter_map(|row| row.run.as_ref())
         .collect();
-    for check in checks {
-        let command = check
-            .command
-            .strip_prefix("momo check -- ")
-            .unwrap_or(&check.command);
-        let receipt = runs.iter().rev().find(|r| r.command == command);
+    // An automatic report includes every attempt in order. Match backwards
+    // so a summary that cites only the last rerun still gets the newest one.
+    let mut attempts: HashMap<&str, Vec<&Receipt>> = HashMap::new();
+    for run in runs {
+        attempts.entry(&run.command).or_default().push(run);
+    }
+    let matched: Vec<_> = checks
+        .iter()
+        .rev()
+        .map(|check| {
+            let command = check
+                .command
+                .strip_prefix("momo check -- ")
+                .unwrap_or(&check.command);
+            (check, attempts.get_mut(command).and_then(Vec::pop))
+        })
+        .collect();
+    for (check, receipt) in matched.into_iter().rev() {
         if let Some(r) = receipt {
             recorded.insert(&r.id);
         }

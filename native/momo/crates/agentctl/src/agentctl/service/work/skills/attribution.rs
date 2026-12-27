@@ -422,16 +422,11 @@ impl AgentControl {
         }
         let tab = tab.clone();
         let control = self.clone();
-        let report = evidence.strip_prefix("report:").map(str::to_owned);
-        let owner = tab.clone();
         let _ = tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
             control.review_skills(&tab, Some((&evidence, passed)));
         })
         .await;
-        if let Some(report) = report {
-            self.home_report(&owner, report).await;
-        }
     }
 
     fn review_targets(&self, tab: &ControlTab) -> Vec<std::sync::Arc<hub::Target>> {

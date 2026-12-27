@@ -5,6 +5,53 @@ fn group(sources: &[u64]) -> Value {
         "points":["Refresh the manifest","Check the artifact"],"links":[],"mergeInto":null,"supersedes":null})
 }
 
+#[tokio::test]
+async fn only_a_single_json_fence_can_wrap_a_complete_safe_answer() {
+    let f = Fixture::new().await;
+    let home = f.home.clone();
+    tokio::task::spawn_blocking(move || {
+        let (_, _, access) = home.agent_binding().unwrap();
+        let items = [proposal(Kind::Lesson, "Refresh the manifest")];
+        let ask = |text: String| {
+            advise(&home, access.clone(), &items, |_| {
+                Some(("Test".into(), text))
+            })
+        };
+        let answer = json!({"groups":[group(&[0])]});
+        let fenced = format!("```json\n{answer}\n```");
+        for valid in [
+            answer.to_string(),
+            fenced.clone(),
+            format!(" \r\n```JSON\r\n{answer:#}\r\n```\r\n"),
+        ] {
+            let result = ask(valid).expect("a complete JSON answer");
+            assert!(
+                result
+                    .edits
+                    .iter()
+                    .any(|e| e.markdown.contains("Verify assets before publishing."))
+            );
+        }
+        let mut unsafe_answer = answer.clone();
+        unsafe_answer["groups"][0]["summary"] = json!("password: do-not-save");
+        for invalid in [
+            format!("Here it is\n{fenced}"),
+            format!("{fenced}\nThanks"),
+            format!("{fenced}\n{fenced}"),
+            format!("```json\n{answer} {answer}\n```"),
+            format!("```json\n{answer}"),
+            format!("```json{answer}```"),
+            format!("```js\n{answer}\n```"),
+            format!("```json\n{unsafe_answer}\n```"),
+            "```json\n{broken}\n```".to_owned(),
+        ] {
+            assert!(ask(invalid).is_none());
+        }
+    })
+    .await
+    .unwrap();
+}
+
 fn candidate<'a>(source: &'a Value, title: &str) -> &'a Value {
     source["pages"]
         .as_array()

@@ -128,13 +128,18 @@ impl Check {
                 .iter()
                 .any(|label| positive_count(text, label))
             || text.lines().any(|line| {
-                ["exit_code:", "exit code ", "exited with code "]
-                    .iter()
-                    .any(|prefix| {
-                        line.trim()
-                            .strip_prefix(prefix)
-                            .is_some_and(|n| n.trim() != "0")
-                    })
+                // A command can print passing counts for earlier suites
+                // before a later one fails without a final totals line.
+                let line = line.trim();
+                matches!(
+                    line.split_whitespace().next(),
+                    Some("fail" | "failed" | "fail:" | "failed:")
+                ) || line.starts_with("--- fail:")
+                    || line.starts_with("traceback (most recent call last)")
+                    || line.ends_with("... failed")
+                    || ["exit_code:", "exit code ", "exited with code "]
+                        .iter()
+                        .any(|prefix| line.strip_prefix(prefix).is_some_and(|n| n.trim() != "0"))
             })
         {
             return false;

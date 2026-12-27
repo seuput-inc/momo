@@ -48,7 +48,7 @@ use crate::agentctl::rules::custody::custody_of;
 use crate::agentctl::rules::mail::{
     Mail, MailCheck, MailKind, Posted, delivery_for, mail_details, mail_text,
 };
-use crate::agentctl::rules::pickup::parse_worker_result;
+use crate::agentctl::rules::pickup::{WorkerResult, parse_worker_result};
 use crate::relock::Relock;
 
 mod item_mail;
@@ -1563,6 +1563,16 @@ impl AgentControl {
             if let Some(passed) = checked {
                 self.skill_evidence(caller, format!("report:{}", mail.id), passed)
                     .await;
+                // A recovered failure still appears in automatic reports.
+                // The home proof rechecks each attempt against native runs.
+                if to_parent
+                    && !matches!(
+                        parse_worker_result(Some(&args.text)),
+                        Some(WorkerResult::Problem { .. })
+                    )
+                {
+                    self.home_report(caller, &mail.id, &args.text).await;
+                }
             }
             // One-off reviewers finish through auto_done, which deliberately
             // sends a normal done report. Keep its mailbox and cleanup semantics.

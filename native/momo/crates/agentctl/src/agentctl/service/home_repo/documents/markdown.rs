@@ -144,7 +144,11 @@ fn list(text: &mut String, heading: &str, entries: impl IntoIterator<Item = Stri
 }
 
 pub(super) fn same_solution(doc: &DocumentEdit, p: &Proposal) -> bool {
-    doc.markdown
+    contains_solution(&doc.markdown, p)
+}
+
+pub(in super::super) fn contains_solution(markdown: &str, p: &Proposal) -> bool {
+    markdown
         .replace("\r\n", "\n")
         .contains(&format!("\n{}\n", core(p)))
 }

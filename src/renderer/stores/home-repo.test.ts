@@ -13,6 +13,13 @@ const reads = vi.fn();
 const store = useHomeRepoStore.getState;
 const blobOf = (text: string) => `blob:${text}`;
 const settled = () => flushTimeout();
+const conflict = {
+	path: "index.md",
+	base: "base\ntwo\nthree\n",
+	local: "one\ntwo\nthree\n",
+	remote: "theirs\ntwo\nthree\n",
+	remoteHead: "theirs",
+};
 
 const node = (path: string): HomeNode => ({
 	path,
@@ -322,6 +329,68 @@ describe("saving while other things happen", () => {
 		expect(store().drafts["index.md"]).toBeUndefined();
 	});
 
+	it("keeps words typed while an inbox resolution is saving without undoing the choice", async () => {
+		const { path, remote } = conflict;
+		store().setEditing(true);
+		store().edit(path, "mine\ntwo\nthree\n");
+		beforeSave = () => store().edit(path, "mine\ntwo\nmore\n");
+		await store().resolveConflict(conflict, remote);
+		expect(store().drafts[path]).toMatchObject({ text: "theirs\ntwo\nmore\n", base: { markdown: remote } });
+		beforeSave = null;
+		expect(await store().save(path)).toBe(true);
+		expect(files.get(path)).toBe("theirs\ntwo\nmore\n");
+		expect(store().drafts).toEqual({});
+	});
+
+	it("asks again when typing during the inbox read changes the chosen line", async () => {
+		const { path, remote } = conflict;
+		heldReads = [];
+		const resolving = store().resolveConflict(conflict, remote);
+		store().edit(path, "new words\ntwo\nthree\n");
+		expect(await store().save(path)).toBe(false);
+		await release();
+		await resolving;
+		expect(store().clash?.parts).toContainEqual(
+			expect.objectContaining({ local: "new words\n", remote: "theirs\n" }),
+		);
+		expect(files.get(path)).toBe(remote);
+		expect(await store().resolveClash("both\ntwo\nthree\n")).toBe(true);
+		expect(store()).toMatchObject({ drafts: {}, clash: null, saving: {} });
+	});
+
+	it("never submits an inbox resolution after changing repositories during its read", async () => {
+		heldReads = [];
+		const resolving = store().resolveConflict(conflict, conflict.local);
+		snapshot = { ...bump(), binding: "another" };
+		await store().refresh();
+		await Promise.all([expect(resolving).rejects.toThrow("revision_conflict"), release()]);
+		expect(saves).toHaveLength(0);
+		expect(store()).toMatchObject({ snapshot: { binding: "another" }, saving: {} });
+	});
+
+	it("does not resolve over an outside edit or deletion missing from the inbox", async () => {
+		const { path, remote } = conflict;
+		files.set(path, "outside");
+		await expect(store().resolveConflict(conflict, remote)).rejects.toThrow("revision_conflict");
+		expect(files.get(path)).toBe("outside");
+		files.delete(path);
+		await expect(store().resolveConflict(conflict, remote)).rejects.toThrow("revision_conflict");
+		expect(saves).toEqual([]);
+		await store().resolveConflict({ ...conflict, local: null }, remote);
+		expect(saves).toMatchObject([{ binding: "home", expectedBlob: null, markdown: remote }]);
+	});
+
+	it("checks the competing file for an interrupted save and never treats a failed read as a deletion", async () => {
+		const interrupted = { ...conflict, workingTree: true } as const;
+		files.set(conflict.path, conflict.remote);
+		vi.spyOn(api, "read").mockRejectedValueOnce(new Error("offline"));
+		await expect(store().resolveConflict(interrupted, conflict.local)).rejects.toThrow("offline");
+		expect(store().saving).toEqual({});
+		expect(saves).toEqual([]);
+		await store().resolveConflict(interrupted, conflict.local);
+		expect(saves).toMatchObject([{ expectedBlob: blobOf(conflict.remote), markdown: conflict.local }]);
+	});
+
 	it("leaves nothing of a save in the repository that was opened meanwhile", async () => {
 		beforeSave = () => {
 			beforeSave = null;
@@ -340,7 +409,6 @@ it("settles a conflict with GitHub and leaves no older draft, clash or failure b
 	};
 	expect(await store().save("index.md")).toBe(false);
 	expect(store().saveFailure?.path).toBe("index.md");
-	const conflict = { path: "index.md", base: "", local: "", remote: "", remoteHead: "theirs" };
 	await store().resolveConflict(conflict, "typed and theirs\n");
 	expect(saves.at(-1)).toMatchObject({ remoteHead: "theirs", expectedBlob: blobOf("one\ntwo\nthree\n") });
 	expect(store()).toMatchObject({

@@ -102,6 +102,13 @@ fn empty_contradictory_stale_or_unverified_results_never_publish() {
         "10 passwords found",
         "10 passed, 1 failed",
         "10 passed, 1 error",
+        "10 passed\nFAIL src/main.test.ts",
+        "10 passed\n\x1b[31mFAIL\x1b[0m src/main.test.ts",
+        "FAILED test_parser.py::test_types\n10 passed",
+        "10 passed\nTraceback (most recent call last):",
+        "ok  project/parser\nFAIL\n1 passed",
+        "1 passed\n--- FAIL: TestParser",
+        "test parser ... FAILED\n2 passed",
         "exit_code: 1\n3 passed",
         "cancelled 1 passed",
     ]
@@ -126,10 +133,14 @@ fn lookup_shell_escape_external_tool_and_unsafe_file_are_not_proof() {
         "echo cargo test",
         "cargo test || true",
         "cargo test --help",
+        "cargo test -- --list",
+        "vitest run --list=true",
         "pytest --collect-only",
         "cargo test --no-run",
         "cargo test --manifest-path=../other/Cargo.toml",
         "cargo test && echo done",
+        "cargo test; true",
+        "cargo test | cat",
         "cargo test\ntrue",
     ] {
         assert!(check::parse(&json!({"command":command}), cwd).is_none());

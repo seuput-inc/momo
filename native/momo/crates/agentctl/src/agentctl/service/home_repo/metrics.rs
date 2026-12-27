@@ -12,7 +12,7 @@ use momo_services::home_repo::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
 pub(super) struct Observed {
@@ -337,16 +337,29 @@ impl HomeAccess {
                 }
                 let replay = jit::evaluate(self, &query).await?;
                 let mut found = false;
-                let expected = super::documents::learned_path(p);
+                let scopes = p
+                    .applies_to
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<BTreeSet<_>>();
                 for hit in replay["hits"].as_array().into_iter().flatten().take(3) {
                     let path = hit["path"].as_str().ok_or(Error::Forbidden)?;
-                    if self.metadata(path, hit["revision"].as_str()).await.is_err() {
+                    let Ok(node) = self.metadata(path, hit["revision"].as_str()).await else {
                         leaks += 1;
-                    } else if expected.as_deref() == Some(path)
-                        || (expected.is_none() && hit["title"] == p.title)
-                    {
-                        found = true;
+                        continue;
+                    };
+                    let applies_to = node["appliesTo"].as_array().ok_or(Error::Forbidden)?;
+                    if found || scopes != applies_to.iter().filter_map(Value::as_str).collect() {
+                        continue;
                     }
+                    // A grouped case lives under another case's path. Conversely,
+                    // an owner may change the solution without renaming the page.
+                    let doc = self.read(json!({"op":"document","path":path})).await?;
+                    found = doc["blob"] == hit["revision"]
+                        && doc["indexError"].is_null()
+                        && doc["markdown"]
+                            .as_str()
+                            .is_some_and(|body| super::documents::contains_solution(body, p));
                 }
                 hits += i32::from(found);
                 evaluated += 1;

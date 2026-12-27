@@ -8,6 +8,7 @@ mod tests;
 use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) use assist::advise;
+pub(super) use markdown::contains_solution;
 
 use momo_base::sha256_hex;
 use momo_services::{

@@ -303,6 +303,54 @@ mod test_steps {
             .unwrap();
     }
 
+    /// Send a hit and a miss through the same CLI session. Only the first
+    /// outgoing user message may contain the private reference.
+    pub(super) async fn home_reference_turns(
+        adapter: &impl AgentAdapter,
+        mut spec: SessionSpec,
+    ) -> [String; 2] {
+        use super::context_compiler::TurnReference;
+        use super::direct_api::test_support::finished_turn;
+        use crate::agent::types::{AgentEvent, ApprovalMode, TurnFinishReason};
+
+        const EXCERPT: &str = "\n\n<home-reference>private-example</home-reference>";
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let (mut session, mut events) = start_session(adapter, spec).await;
+        for (text, reference) in [
+            ("inspect", TurnReference::new(|| Some(EXCERPT.into()))),
+            ("again", TurnReference::default()),
+        ] {
+            reference.scope(send_text(adapter, &session, text)).await;
+            let turn = tokio::time::timeout(Duration::from_secs(15), finished_turn(&mut events))
+                .await
+                .unwrap();
+            assert!(
+                matches!(
+                    turn.last(),
+                    Some(AgentEvent::TurnFinished {
+                        reason: TurnFinishReason::Completed,
+                        ..
+                    })
+                ),
+                "{turn:?}"
+            );
+        }
+        let history = adapter.session_messages(&session).await;
+        adapter.stop(&mut session).await.unwrap();
+        let prompts: Vec<_> = history
+            .iter()
+            .filter(|message| message["role"] == "user")
+            .map(|message| message["content"][0]["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(prompts, ["inspect", "again"]);
+        assert!(
+            !serde_json::Value::Array(history)
+                .to_string()
+                .contains("private-example")
+        );
+        [format!("inspect{EXCERPT}"), "again".into()]
+    }
+
     /// The first CLI reports success but keeps stdout open. Downgrading must reap it
     /// without sending a second finish that the next turn could consume.
     #[cfg(unix)]
