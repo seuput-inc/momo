@@ -19,6 +19,7 @@ import { A2uiSession } from "../../../lib/a2ui/session";
 import { I18nProvider, translate } from "../../../lib/i18n";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
 import { useMessagesStore } from "../../../stores/messages";
+import { activeTabCommand, type SessionRuntime, SessionRuntimeContext } from "../../../stores/session-runtime-context";
 import { useToolsStore } from "../../../stores/tools";
 import { A2uiCard } from "./A2uiRenderer";
 
@@ -100,7 +101,7 @@ afterEach(async () => {
 
 async function show(
 	transcript: AgentMessage[],
-	{ live, pending }: { live: boolean; pending: boolean },
+	{ live, pending, runtime = null }: { live: boolean; pending: boolean; runtime?: SessionRuntime | null },
 	toolCallId = "call_1",
 ) {
 	respond = vi.fn(async () => {});
@@ -128,7 +129,9 @@ async function show(
 	await act(async () =>
 		root?.render(
 			<I18nProvider>
-				<A2uiCard live={live} toolCallId={toolCallId} />
+				<SessionRuntimeContext.Provider value={runtime}>
+					<A2uiCard live={live} toolCallId={toolCallId} />
+				</SessionRuntimeContext.Provider>
 			</I18nProvider>,
 		),
 	);
@@ -197,6 +200,60 @@ it("reads an extensionless report image through the workspace for a path or file
 	expect(readImage.mock.calls.map(([file]) => file)).toEqual([path, path]);
 	expect([...card.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual([dataUrl, dataUrl]);
 });
+
+it.each(["paired-tab", "~bots:host:author", "read-only"])(
+	"reads saved pictures in the owner's workspace (%s)",
+	async tabId => {
+		const snapshots = ["ab", "cd", "ef", "12"].map(pair => `momo-image:${pair.repeat(32)}`);
+		const messages = [
+			v({
+				createSurface: {
+					surfaceId: "saved",
+					components: [
+						{ id: "root", component: "Column", children: ["single", "pair", "grid"] },
+						{ id: "single", component: "Image", url: "/worktree/gone.png" },
+						{ id: "pair", component: "ImageCompare", before: "old.png", after: "new.png" },
+						{ id: "grid", component: "Gallery", images: [{ url: "tile.png" }] },
+					],
+				},
+			}),
+		];
+		const imageSnapshots = {
+			"/0/createSurface/components/1/url": snapshots[0],
+			"/0/createSurface/components/2/before": snapshots[1],
+			"/0/createSurface/components/2/after": snapshots[2],
+			"/0/createSurface/components/3/images/0/url": snapshots[3],
+		};
+		const transcript: AgentMessage[] = [
+			{ role: "assistant", content: [{ type: "toolCall", id: "call_1", name: "momo_ui", arguments: { messages } }] },
+			{
+				role: "toolResult",
+				toolName: "momo_ui",
+				toolCallId: "call_1",
+				content: [{ type: "text", text: "Shown to the person." }],
+				details: { shown: ["saved"], imageSnapshots },
+			},
+		];
+		const runtime: SessionRuntime = {
+			tabId,
+			stores: new Map(),
+			command: activeTabCommand,
+			readOnly: tabId === "read-only" ? true : undefined,
+		};
+		const card = await show(transcript, { live: true, pending: false, runtime });
+		expect(card.querySelector("[data-a2ui-surface=saved]")).not.toBeNull();
+		if (runtime.readOnly) {
+			expect(readImage).not.toHaveBeenCalled();
+			return;
+		}
+		expect(readImage).toHaveBeenCalledTimes(snapshots.length);
+		for (const snapshot of snapshots) expect(readImage).toHaveBeenCalledWith(snapshot, tabId, true);
+		expect(card.querySelector('[role="slider"]')).not.toBeNull();
+		expect([...card.querySelectorAll("img")].map(img => img.getAttribute("src"))).toEqual(
+			snapshots.map(() => dataUrl),
+		);
+	},
+);
 
 describe("rich A2UI cards", () => {
 	it("isolates SVG in a sanitized image and keeps captions literal", async () => {

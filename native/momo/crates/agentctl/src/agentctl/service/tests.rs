@@ -1235,6 +1235,74 @@ async fn a_device_is_found_by_id_name_or_a_unique_part_and_waited_for_while_it_c
 }
 
 #[tokio::test]
+async fn a2ui_native_and_stock_save_the_same_image_for_the_session_that_owns_the_call() {
+    use std::fs;
+    let profile = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let png = momo_base::fs::picture::pixel_png();
+    fs::write(work.path().join("shot.png"), &png).unwrap();
+    let session = "/s/chat-image.jsonl";
+    let mut tab = session_tab("image", session);
+    tab["laneTab"] = json!("image-lane");
+    tab["cwd"] = json!(work.path());
+    let (control, _) = rig(
+        state_with(vec![tab], &[("image", "window")]),
+        Files {
+            bots: Some(profile.path().join("bots.json")),
+            ..Default::default()
+        },
+        |method, args| {
+            if method == "command" && args["command"]["type"] == "get_messages" {
+                return Ok(json!({"success":true, "data":{"messages":[]}}));
+            }
+            plain_main(method, args)
+        },
+    );
+    let args = json!({"messages":[{"version":"1.0","createSurface":{
+        "surfaceId":"report","components":[{"id":"root","component":"Image","url":"shot.png"}]
+    }}]});
+    let result = control.run("image", "momo_ui", args.clone(), None).await;
+    assert!(!result.is_error, "{}", result.text);
+    let digest = momo_base::sha256_hex(&png);
+    let reference = format!("momo-image:{digest}");
+    let port = control.host.port().id();
+    control
+        .gui_tools
+        .set(vec![super::a2ui::a2ui_tool_schema()])
+        .unwrap();
+    super::test_register(port, control.clone());
+    let stock =
+        super::a2ui::bridge_images("image-lane", Some(session), args["messages"].clone()).await;
+    let stale =
+        super::a2ui::bridge_images("image-lane", Some("/s/other"), args["messages"].clone()).await;
+    super::test_unregister(port);
+    control.host.port().close();
+    assert!(stale.is_err());
+    let stock = stock.unwrap();
+    assert_eq!(stock["/0/createSurface/components/0/url"], reference);
+    work.close().unwrap();
+    let store = profile
+        .path()
+        .join(momo_base::fs::workspace::IMAGE_SNAPSHOTS);
+    assert_eq!(fs::read_dir(&store).unwrap().count(), 1);
+    assert_eq!(fs::read(store.join(digest)).unwrap(), png);
+    for mut outcome in [
+        json!({"content":[{"type":"text","text":result.text}]}),
+        json!({"details":{"shown":["report"],"imageSnapshots":stock}}),
+    ] {
+        outcome["role"] = json!("toolResult");
+        outcome["toolCallId"] = json!("id");
+        let assistant = json!({"role":"assistant","content":[{"type":"toolCall","id":"id","name":"momo_ui","arguments":args}]});
+        let calls = super::a2ui::prior_calls_from_messages(&[assistant, outcome], None);
+        let replay = calls[0].messages.as_ref().unwrap();
+        assert_eq!(
+            replay[0]["createSurface"]["components"][0]["url"],
+            reference
+        );
+    }
+}
+
+#[tokio::test]
 async fn momo_ui_validates_enforces_policies_and_completes_display_and_interactive_flows() {
     let display = json!({
         "messages": [{

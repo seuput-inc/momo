@@ -576,10 +576,10 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
 /// computer it takes messages from, whatever tabs either shows. Nothing is listed or changed through that name.
 #[tokio::test]
 async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_messages_from() {
+    use crate::agentctl::service::a2ui::snapshot_images;
     use crate::agentctl::service::desktop::PORT;
     use crate::fs::workspace::{FILE_PREVIEW, READ_IMAGE};
-    use base64::{Engine, engine::general_purpose::STANDARD};
-    const PIXEL: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    use momo_base::fs::picture::{PIXEL_PNG, pixel_png};
     // The desktop's pool opens once in a process: this test has its own.
     const CHILD: &str = "MOMO_TEST_BOT_FILES";
     let dir = tempfile::tempdir().unwrap();
@@ -646,14 +646,14 @@ async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_message
     let folder = Path::new(&rex.folder);
     fs::create_dir_all(&shots).unwrap();
     for at in [&shots, folder] {
-        fs::write(at.join("shot.png"), STANDARD.decode(PIXEL).unwrap()).unwrap();
+        fs::write(at.join("shot.png"), pixel_png()).unwrap();
     }
     fs::write(folder.join("notes.md"), "kept").unwrap();
     let whole = shots.join("shot.png").to_string_lossy().into_owned();
     let paths = [&whole, &whole.replace('\\', "/"), "shot.png"];
     let tab = format!("~bots::{}", rex.id);
     let ask = |tab: &str, path: &str| json!({"rtab":tab,"path":path,"offset":0,"length":4});
-    let picture = json!(format!("data:image/png;base64,{PIXEL}"));
+    let picture = json!(format!("data:image/png;base64,{PIXEL_PNG}"));
 
     let page = crate::ipc::IpcContext {
         user_data: Some(profile.to_owned()),
@@ -724,13 +724,27 @@ async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_message
     let third = format!("~bots:third:{}", rex.id);
     let refused = wire.request(READ_IMAGE, ask(&third, &whole)).await;
     assert_eq!(refused["error"]["code"], "unknown_tab", "{refused}");
+
+    // The bot's saved picture still needs the same grant after the original file is gone.
+    let mut post = json!([{"version":"1.0","createSurface":{
+        "surfaceId":"report","components":[{"id":"root","component":"Image","url":"shot.png"}]
+    }}]);
+    snapshot_images(&rex.folder, profile, &mut post).unwrap();
+    fs::remove_file(folder.join("shot.png")).unwrap();
+    let saved = post[0]["createSurface"]["components"][0]["url"]
+        .as_str()
+        .unwrap();
     reaches(false);
-    let refused = wire.request(READ_IMAGE, ask(&tab, &whole)).await;
-    assert_eq!(refused["error"]["code"], "no_workspace", "{refused}");
+    for path in [whole.as_str(), saved] {
+        let refused = wire.request(READ_IMAGE, ask(&tab, path)).await;
+        assert_eq!(refused["error"]["code"], "no_workspace", "{refused}");
+    }
     let peer = wire.peer.clone();
     host.bots().change(&rex.id, |bot| bot.reach = vec![peer]);
-    let named = wire.request(READ_IMAGE, ask(&tab, &whole)).await;
-    assert_eq!(named["result"]["dataUrl"], picture, "{named}");
+    for path in [whole.as_str(), saved] {
+        let named = wire.request(READ_IMAGE, ask(&tab, path)).await;
+        assert_eq!(named["result"]["dataUrl"], picture, "{named}");
+    }
     host.bots().change(&rex.id, |bot| bot.reach.clear());
     let request = json!({"tabId":tab,"path":whole});
     let here = crate::ipc::test_call(&page, "fs:read-image", request).await;

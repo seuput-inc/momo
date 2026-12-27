@@ -1738,13 +1738,20 @@ impl AgentControl {
         if check.interactive && !has_window {
             return refused(vec![a2ui::a2ui_no_window()]);
         }
+        let prepared = match self
+            .prepare_ui_images(caller, args["messages"].clone())
+            .await
+        {
+            Ok(prepared) => prepared,
+            Err(error) => return refused(vec![error]),
+        };
         let display = (!check.interactive).then(|| {
             let shown = if check.touched.is_empty() {
                 "nothing left".to_owned()
             } else {
                 check.touched.join(", ")
             };
-            format!("Shown to the person: {shown}. It needs no answer.")
+            prepared.result(format!("Shown to the person: {shown}. It needs no answer."))
         });
         // ACP may announce the MCP tool by title alone. Supply the validated input while
         // the call is still open, before reporting success or asking for an answer.
@@ -1775,7 +1782,7 @@ impl AgentControl {
             }
         }
         if let Some(text) = display {
-            self.remember_room_ui(caller, &prior_messages, &args["messages"]);
+            self.remember_room_ui(caller, &prior_messages, &prepared.messages);
             return ToolOutcome {
                 text,
                 is_error: false,
@@ -1820,14 +1827,15 @@ impl AgentControl {
                 is_error: true,
             };
         }
-        self.remember_room_ui(caller, &prior_messages, &args["messages"]);
+        self.remember_room_ui(caller, &prior_messages, &prepared.messages);
         if data
             .and_then(|d| d.get("cancelled"))
             .and_then(Value::as_bool)
             == Some(true)
         {
             return ToolOutcome {
-                text: "The person dismissed the surface without acting.".to_owned(),
+                text: prepared
+                    .result("The person dismissed the surface without acting.".to_owned()),
                 is_error: false,
             };
         }
@@ -1836,7 +1844,7 @@ impl AgentControl {
             .and_then(|d| d.get(a2ui::A2UI_ANSWER_FIELD))
             .and_then(Value::as_str);
         ToolOutcome {
-            text: a2ui::a2ui_answer_text(raw_answer),
+            text: prepared.result(a2ui::a2ui_answer_text(raw_answer)),
             is_error: false,
         }
     }

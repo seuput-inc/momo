@@ -26,7 +26,11 @@ use crate::agent::ToolSchema;
 pub use crate::agent::tools::MOMO_UI as A2UI_MCP_TOOL;
 use crate::agent::tools::is_momo_ui;
 
+mod images;
 mod schema;
+
+pub(crate) use images::bridge_images;
+pub use images::snapshot_images;
 
 /// Older OMP transcripts used the bridge's original name.
 pub const A2UI_BRIDGE_TOOL: &str = "a2ui";
@@ -916,7 +920,7 @@ pub fn model3d_format(url: &str) -> Option<&'static str> {
 
 /// Match a2uiLocalPath in a2ui-rich-contracts.ts. Check the original path before any URL
 /// normalization could erase traversal. Workspace access still belongs to the session host.
-fn is_local_asset(value: &str) -> bool {
+fn local_asset_path(value: &str) -> Option<String> {
     let value = js_trim(value);
     let file_path = ["file://", "file://localhost"].iter().find_map(|prefix| {
         let (head, path) = value.split_at_checked(prefix.len())?;
@@ -926,42 +930,37 @@ fn is_local_asset(value: &str) -> bool {
     let mut parts = file_path.unwrap_or(value).split('%');
     let mut bytes = parts.next().unwrap_or_default().as_bytes().to_vec();
     for part in parts {
-        let Some((hex, rest)) = part.split_at_checked(2) else {
-            return false;
-        };
-        let Ok(byte) = u8::from_str_radix(hex, 16) else {
-            return false;
-        };
+        let (hex, rest) = part.split_at_checked(2)?;
+        let byte = u8::from_str_radix(hex, 16).ok()?;
         if hex.starts_with('+') {
-            return false;
+            return None;
         }
         bytes.push(byte);
         bytes.extend_from_slice(rest.as_bytes());
     }
-    let Ok(decoded) = String::from_utf8(bytes) else {
-        return false;
-    };
+    let decoded = String::from_utf8(bytes).ok()?;
     let path = js_trim(&decoded).replace('\\', "/");
     if path.is_empty() || path.starts_with("//") || decoded.chars().any(char::is_control) {
-        return false;
+        return None;
     }
     let candidate = if file_path.is_some() {
         path.strip_prefix('/').unwrap_or(&path)
     } else {
         &path
     };
-    let rest = match candidate.as_bytes() {
+    let (path, rest) = match candidate.as_bytes() {
         [drive, b':', b'/', ..]
             if drive.is_ascii_alphabetic() && !candidate[3..].starts_with('/') =>
         {
-            &candidate[3..]
+            (candidate, &candidate[3..])
         }
-        _ => candidate,
+        _ => (path.as_str(), candidate),
     };
-    !rest.contains(':')
+    (!rest.contains(':')
         && !rest
             .split('/')
-            .any(|p| p.trim_end_matches(is_js_space) == "..")
+            .any(|p| p.trim_end_matches(is_js_space) == ".."))
+    .then(|| path.to_owned())
 }
 
 fn is_http_url(url: &str) -> bool {
@@ -1237,7 +1236,7 @@ fn check_components(
                 continue;
             };
             let message = match key {
-                "path" | "url" if !is_local_asset(text) => {
+                "path" | "url" if local_asset_path(text).is_none() => {
                     "Use a local file path without parent directory segments."
                 }
                 "source" | "patch" | "diff" if js_trim(text).is_empty() => {
@@ -1902,6 +1901,11 @@ pub fn prior_calls_from_messages(
             && let Some(at) = unanswered.remove(id)
         {
             calls[at].ok = msg["isError"] != true;
+            if calls[at].ok
+                && let Some(batch) = &mut calls[at].messages
+            {
+                images::restore(batch, msg);
+            }
         }
         if msg["role"] != "assistant" {
             continue;

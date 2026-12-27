@@ -22,6 +22,7 @@ import {
 	a2uiToolArgs,
 	parseA2uiToolResult,
 } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
+import { isImageSnapshot, mapLocalImages } from "../../../../resources/gui-bridge/modes/a2ui-images-contracts";
 import { A2UI_LIMITS, A2UI_SIZE_MESSAGE, exceedsByteLimit } from "../../../../resources/gui-bridge/modes/a2ui-limits";
 import type { AgentMessage } from "../../../shared/rpc-types";
 import { toolEntryKey } from "../../stores/tools";
@@ -52,6 +53,8 @@ export interface A2uiCall {
 	answer?: A2uiAnswer;
 	/** Display-only surfaces confirmed by this tool result. */
 	shown?: readonly string[];
+	/** The host's image references, by JSON Pointer into this call's messages. */
+	imageSnapshots?: Record<string, unknown>;
 }
 
 /** A call whose arguments are still streaming: the tools store's pending entry and its key. */
@@ -103,11 +106,15 @@ export function a2uiCalls(
 			if (at === undefined || !call) continue;
 			unanswered.delete(message.toolCallId);
 			const details = parseA2uiToolResult(message, message.isError);
+			if (!details) continue;
 			// A refused payload returns `{errors}`; a Stop throws, with no details, and its card stays drawn.
-			if (message.isError && details && "errors" in details) calls[at] = { ...call, refused: true };
-			else if (!message.isError && details && "shown" in details) calls[at] = { ...call, shown: details.shown };
-			else if (!message.isError && details && "action" in details)
-				calls[at] = { ...call, answer: details.action as unknown as A2uiAnswer };
+			if (message.isError) {
+				call.refused = "errors" in details;
+				continue;
+			}
+			if ("imageSnapshots" in details) call.imageSnapshots = details.imageSnapshots;
+			if ("shown" in details) call.shown = details.shown;
+			if ("action" in details) call.answer = details.action as unknown as A2uiAnswer;
 		}
 	}
 	const known = new Set(calls.map(call => call.key));
@@ -178,8 +185,20 @@ function replayImageUrls(calls: readonly A2uiCall[]) {
 	}
 	return (call: A2uiCall) => {
 		const urls: string[] = [];
-		const resolved = call.shown ? { ...call, messages: call.messages.map(value => replay(call, value, urls)) } : call;
-		return { id: call.key, steps: stepsOf(resolved), urls };
+		const { imageSnapshots } = call;
+		let messages = call.messages;
+		// Resolve only original literals, before replaying legacy pointers. A result can settle
+		// after every envelope is drawn, so track which fields changed even at the same step count.
+		if (imageSnapshots) {
+			messages = mapLocalImages(messages, pointer => {
+				const snapshot = imageSnapshots[pointer];
+				if (!isImageSnapshot(snapshot)) return undefined;
+				urls.push(pointer, snapshot);
+				return snapshot;
+			});
+		}
+		if (call.shown) messages = messages.map(value => replay(call, value, urls));
+		return { id: call.key, steps: stepsOf({ ...call, messages }), urls };
 	};
 }
 
@@ -236,28 +255,42 @@ export class A2uiSession {
 
 	sync(calls: readonly A2uiCall[]): void {
 		const plan = calls.filter(call => !call.refused).map(replayImageUrls(calls));
-		const last = this.#applied.length - 1;
+		const applied = this.#applied;
+		const last = applied.length - 1;
 		const grows =
-			this.#applied.length <= plan.length &&
-			this.#applied.every((done, i) => {
+			applied.length <= plan.length &&
+			applied.every((done, i) => {
 				const next = plan[i];
 				// Only the newest applied call can still grow (streaming, then its answer); the others are settled.
 				return (
-					next?.id === done.id &&
-					// A confirmed or updated path may change an earlier literal without adding a step there.
-					done.urls.length === next.urls.length &&
-					done.urls.every((url, i) => url === next.urls[i]) &&
-					(i === last ? next.steps.length >= done.steps : next.steps.length === done.steps)
+					next?.id === done.id && (i === last ? next.steps.length >= done.steps : next.steps.length === done.steps)
 				);
 			});
+		// A late image receipt can change a literal in the already drawn prefix. Keep form edits
+		// through that replay, then apply any new model updates or submitted answers on top.
+		const refresh =
+			grows &&
+			applied.some(
+				({ urls }, i) => urls.length !== plan[i].urls.length || urls.some((url, j) => url !== plan[i].urls[j]),
+			);
+		const edits = refresh
+			? Array.from(this.#owners.keys(), id => [id, this.surface(id)?.dataModel.get("/")] as const)
+			: undefined;
 		let changed = false;
-		if (!grows) {
+		if (!grows || refresh) {
 			this.#reset();
 			changed = true;
 		}
 		for (const [i, { id, steps, urls }] of plan.entries()) {
-			const done = this.#applied[i]?.steps ?? 0;
+			let done = this.#applied[i]?.steps ?? 0;
 			if (done === steps.length && this.#applied[i]) continue;
+			if (edits && i === last) {
+				done = applied[i].steps;
+				for (const step of steps.slice(0, done)) this.#apply(id, step);
+				for (const [surface, data] of edits) {
+					if (data !== undefined) this.surface(surface)?.dataModel.set("/", data);
+				}
+			}
 			for (const step of steps.slice(done)) this.#apply(id, step);
 			this.#applied[i] = { id, steps: steps.length, urls };
 			changed = true;

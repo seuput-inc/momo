@@ -201,6 +201,9 @@ pub fn read_range(params: &RangeParams) -> Result<Reply, Fault> {
 #[derive(Deserialize)]
 pub struct ImageParams {
     pub(super) path: String,
+    /// Only the host's content-addressed picture store sets this.
+    #[serde(skip)]
+    pub(super) digest: Option<String>,
     /// The caller's copy (`{ mtimeMs, size }`): while the file still has both, no bytes come.
     pub(super) known: Option<Value>,
     /// A transport can lower the limit before the file is opened.
@@ -233,7 +236,13 @@ struct Image {
 
 /// The small copy of the picture at `path` with the picture's own size, from the cache or drawn now; None when it
 /// is small already or this build cannot draw one.
-fn shown(path: &str, size: u64, mtime_ms: f64, cache: Option<&MediaCache>) -> Option<Picture> {
+fn shown(
+    path: &str,
+    size: u64,
+    mtime_ms: f64,
+    cache: Option<&MediaCache>,
+    verified: Option<&[u8]>,
+) -> Option<Picture> {
     const MADE: &str = "shown";
     let source = Source {
         path,
@@ -243,12 +252,19 @@ fn shown(path: &str, size: u64, mtime_ms: f64, cache: Option<&MediaCache>) -> Op
     if let Some(kept) = cache.and_then(|cache| cache.picture(source, MADE)) {
         return Some(kept);
     }
-    let bytes = std::fs::read(path).ok()?;
-    let (width, height) = picture::dimensions(&bytes)?;
+    let read;
+    let bytes = match verified {
+        Some(bytes) => bytes,
+        None => {
+            read = std::fs::read(path).ok()?;
+            &read
+        }
+    };
+    let (width, height) = picture::dimensions(bytes)?;
     let copy = Picture {
         width,
         height,
-        ..picture::shrink(&bytes, picture::SHOWN)?
+        ..picture::shrink(bytes, picture::SHOWN)?
     };
     if let Some(cache) = cache {
         cache.put_picture(source, MADE, &copy);
@@ -266,7 +282,7 @@ pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply
     let size = meta.len();
     let too_large = || Fault::new("image_too_large", "Image too large");
     let whole = size <= params.cap.unwrap_or(IMAGE_MAX_BYTES).min(IMAGE_MAX_BYTES);
-    if !whole && (params.shown.is_none() || size > SHOWN_MAX_BYTES) {
+    if !whole && (params.digest.is_some() || params.shown.is_none() || size > SHOWN_MAX_BYTES) {
         return Err(too_large());
     }
     let mtime_ms = disk::mtime_ms(&meta);
@@ -287,9 +303,34 @@ pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply
             height: None,
         });
     }
+    let read = || {
+        let mut file = disk::open(&params.path).map_err(fail)?;
+        // As for Node's buffer, a file that shrank after stat reads as zeros past its end.
+        let mut body = vec![0; size as usize];
+        disk::read_into(&mut file, &mut body).map_err(fail)?;
+        Ok::<_, Fault>(body)
+    };
+    let verified = if let Some(digest) = &params.digest {
+        let bytes = read()?;
+        if crate::sha256_hex(&bytes) != *digest {
+            return Err(Fault::new(
+                "unsupported_image",
+                "The saved image has changed",
+            ));
+        }
+        Some(bytes)
+    } else {
+        None
+    };
     if let Some(Shown(cache)) = &params.shown
         && size > picture::SHOWN.bytes as u64
-        && let Some(copy) = shown(&params.path, size, mtime_ms, cache.as_ref())
+        && let Some(copy) = shown(
+            &params.path,
+            size,
+            mtime_ms,
+            cache.as_ref(),
+            verified.as_deref(),
+        )
     {
         return Ok(Reply::json(&Image {
             mime: Some(copy.mime),
@@ -305,10 +346,7 @@ pub fn read_image(params: &ImageParams, requested: Option<&str>) -> Result<Reply
     if !whole {
         return Err(too_large());
     }
-    let mut file = disk::open(&params.path).map_err(fail)?;
-    // The size the stat gave: a file that shrank since reads as zeros past its end, as the TypeScript's buffer did.
-    let mut body = vec![0; size as usize];
-    disk::read_into(&mut file, &mut body).map_err(fail)?;
+    let body = verified.map_or_else(read, Ok)?;
     let mime = mime::image(&body)
         // Only an explicit SVG may use the XML prolog fallback, even through a link.
         .filter(|&kind| {

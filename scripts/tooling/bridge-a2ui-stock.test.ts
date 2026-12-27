@@ -380,17 +380,24 @@ async function startOmp(providerUrl: string, config?: string) {
 	child.once("exit", () => exited.resolve());
 	const frames: Frame[] = [];
 	const waiters: Array<() => void> = [];
+	function received(frame: Frame) {
+		frames.push(frame);
+		for (const wake of waiters.splice(0)) wake();
+	}
 	createInterface({ input: child.stdout }).on("line", line => {
 		try {
-			frames.push(JSON.parse(line) as Frame);
+			received(JSON.parse(line) as Frame);
 		} catch {
 			// not a frame
 		}
-		for (const wake of waiters.splice(0)) wake();
 	});
 	const bridge = new GuiBridgeClient(address);
+	bridge.onEvent(event => {
+		if (event.type === "momo_ui_images") received(event);
+	});
 	let counter = 0;
 	const harness = {
+		bridge,
 		frames,
 		write(frame: Record<string, unknown>) {
 			child.stdin.write(`${JSON.stringify(frame)}\n`);
@@ -446,8 +453,9 @@ async function startOmp(providerUrl: string, config?: string) {
 }
 
 const text = (id: string, value: string) => ({ id, component: "Text", text: value });
-function surface(surfaceId: string, withButton: boolean) {
+function surface(surfaceId: string, withButton: boolean, image?: string) {
 	const children = withButton ? ["title", "ok"] : ["title"];
+	if (image) children.push("picture");
 	return {
 		version: "1.0",
 		createSurface: {
@@ -456,6 +464,7 @@ function surface(surfaceId: string, withButton: boolean) {
 			components: [
 				{ id: "root", component: "Column", children },
 				text("title", "Ship it?"),
+				...(image ? [{ id: "picture", component: "Image", url: image }] : []),
 				...(withButton
 					? [
 							{
@@ -473,10 +482,13 @@ function surface(surfaceId: string, withButton: boolean) {
 	};
 }
 
+const localImage = "/worktree/screenshot.png";
 const CALLS: Record<string, ToolStep> = {
-	show: { tool: "momo_ui", args: { messages: [surface("info", false)] } },
-	ask: { tool: "momo_ui", args: { messages: [surface("ship_1", true)] } },
-	dismiss: { tool: "momo_ui", args: { messages: [surface("ship_2", true)] } },
+	show: { tool: "momo_ui", args: { messages: [surface("info", false, "https://example.org/info.png")] } },
+	picture: { tool: "momo_ui", args: { messages: [surface("picture", false, localImage)] } },
+	denied: { tool: "momo_ui", args: { messages: [surface("denied", true, localImage)] } },
+	ask: { tool: "momo_ui", args: { messages: [surface("ship_1", true, localImage)] } },
+	dismiss: { tool: "momo_ui", args: { messages: [surface("ship_2", true, localImage)] } },
 	stale: {
 		tool: "momo_ui",
 		args: { messages: [{ version: "1.0", updateDataModel: { surfaceId: "ship_1", path: "/how", value: "slow" } }] },
@@ -493,6 +505,23 @@ describe.skipIf(!existsSync(omp))("the momo_ui tool on stock omp", () => {
 		const provider = await startProvider(CALLS);
 		cleanups.push(() => provider.close());
 		const harness = await startOmp(provider.url);
+		const imageSnapshots = { "/0/createSurface/components/2/url": `momo-image:${"a".repeat(64)}` };
+		async function withPicture(name: string, reply: Record<string, unknown> = { imageSnapshots }) {
+			const from = harness.frames.length;
+			harness.prompt(`a2ui-case ${name}`);
+			const { frame } = await harness.waitFrame(
+				frame => frame.type === "momo_ui_images" || isFormRequest(frame) || toolEnd(frame),
+				from,
+			);
+			expect(frame).toMatchObject({
+				type: "momo_ui_images",
+				messages: CALLS[name].args.messages,
+				session: expect.any(String),
+				sessionId: expect.any(String),
+			});
+			expect(await harness.bridge.request("momo_ui.images", { id: frame.id, ...reply })).toBe(true);
+			return from;
+		}
 
 		// Display only: no form request, the result says it was shown.
 		harness.prompt("a2ui-case show");
@@ -501,16 +530,50 @@ describe.skipIf(!existsSync(omp))("the momo_ui tool on stock omp", () => {
 		expect(names).toEqual(["momo_ui"]);
 		expect(provider.requests[0].uiTool).not.toMatch(/a2ui/i);
 		expect(harness.frames.slice(0, shown.index).some(isFormRequest)).toBe(false);
+		expect(harness.frames.some(frame => frame.type === "momo_ui_images")).toBe(false);
 		expect(provider.requests.at(-1)?.toolResults.at(-1)).toContain("Shown to the person: info");
 
+		// The host saves the image before display. Only the tool details carry its snapshot.
+		const picture = await harness.waitFrame(toolEnd, await withPicture("picture"));
+		expect(picture.frame).toMatchObject({
+			isError: false,
+			result: { details: { shown: ["picture"], imageSnapshots } },
+		});
+		await harness.waitFrame(turnEnd, picture.index + 1);
+		expect(provider.requests.at(-1)?.toolResults.at(-1)).not.toContain("momo-image:");
+		harness.write({ type: "get_messages", id: "saved-pictures" });
+		const history = await harness.waitFrame(frame => frame.type === "response" && frame.id === "saved-pictures");
+		expect(history.frame).toMatchObject({
+			success: true,
+			data: {
+				messages: expect.arrayContaining([
+					expect.objectContaining({
+						role: "toolResult",
+						toolCallId: picture.frame.toolCallId,
+						details: expect.objectContaining({ imageSnapshots }),
+					}),
+				]),
+			},
+		});
+
+		// A rejected image cannot open the question or leave an unsaved surface.
+		const errors = [
+			{ code: "VALIDATION_FAILED", path: "/messages/0/createSurface/components/2/url", message: "Too large" },
+		];
+		const rejecting = await withPicture("denied", { errors });
+		const denied = await harness.waitFrame(toolEnd, rejecting);
+		expect(denied.frame).toMatchObject({ isError: true, result: { details: { errors } } });
+		await harness.waitFrame(turnEnd, denied.index + 1);
+		expect(harness.frames.slice(rejecting).some(isFormRequest)).toBe(false);
+
 		// An event button: one form request carrying the marker of this call; the answer is the tool result.
-		harness.prompt("a2ui-case ask");
-		const asked = await harness.waitFrame(isFormRequest, shown.index + 1);
+		const asking = await withPicture("ask");
+		const asked = await harness.waitFrame(isFormRequest, asking);
 		const callId = a2uiMarkerToolCallId(String(asked.frame.html));
 		// Stock may print the call's start after the request it raised.
 		const started = await harness.waitFrame(
 			frame => frame.type === "tool_execution_start" && frame.toolCallId === callId,
-			shown.index + 1,
+			asking,
 		);
 		expect(started.frame.toolName).toBe("momo_ui");
 		const action = {
@@ -526,16 +589,22 @@ describe.skipIf(!existsSync(omp))("the momo_ui tool on stock omp", () => {
 			data: { [A2UI_ANSWER_FIELD]: JSON.stringify(action) },
 		});
 		const answered = await harness.waitFrame(toolEnd, asked.index + 1);
-		expect(answered.frame).toMatchObject({ toolCallId: callId, isError: false, result: { details: { action } } });
-		const afterAnswer = await harness.waitFrame(turnEnd, answered.index + 1);
+		expect(answered.frame).toMatchObject({
+			toolCallId: callId,
+			isError: false,
+			result: { details: { action, imageSnapshots } },
+		});
+		await harness.waitFrame(turnEnd, answered.index + 1);
 		expect(provider.requests.at(-1)?.toolResults.at(-1)).toContain('pressed ok (action "ship") on surface ship_1');
 
 		// Dismissed: the person closed the card.
-		harness.prompt("a2ui-case dismiss");
-		const dismissing = await harness.waitFrame(isFormRequest, afterAnswer.index + 1);
+		const dismissing = await harness.waitFrame(isFormRequest, await withPicture("dismiss"));
 		harness.write({ type: "extension_ui_response", id: dismissing.frame.id, cancelled: true });
 		const dismissed = await harness.waitFrame(toolEnd, dismissing.index + 1);
-		expect(dismissed.frame).toMatchObject({ isError: false, result: { details: { dismissed: true } } });
+		expect(dismissed.frame).toMatchObject({
+			isError: false,
+			result: { details: { dismissed: true, imageSnapshots } },
+		});
 		const afterDismiss = await harness.waitFrame(turnEnd, dismissed.index + 1);
 
 		// A surface of an earlier turn cannot change: an error result with the spec's error, and nobody is asked.

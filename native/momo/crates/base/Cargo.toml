@@ -29,8 +29,8 @@ momo-checks = { path = "../checks" }
 momo-sysproxy = { path = "../sysproxy" }
 # Scratch ownership keeps the insertion order of the existing on-disk session ledger.
 indexmap = "2"
-# Repository thumbnails decode bounded raster inputs and normalize them to small PNGs; no SVG or default codecs.
-image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+# Decode bounded repository artwork and validate the four chat attachment formats. No SVG or default codecs.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "webp", "ico", "gif"] }
 # The attachment card reads a ZIP-based document's central directory and a few of its entries (`fs/preview.rs`): the
 # same version and features as `momo-core`'s diagnostic bundles, so the lock gains no crate.
 zip = { version = "=9.10.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }

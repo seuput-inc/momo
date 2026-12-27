@@ -2160,6 +2160,7 @@ export const REQUIREMENTS: Readonly<Record<FeatureId, FeatureRequirement>> = {
 	 * JSON-Schema validator for the A2UI messages. The person's answer is the public `ctx.ui.formDialog`.
 	 */
 	a2ui: {
+		session: ["sessionManager.getSessionFile()", "sessionManager.getSessionId()"],
 		pkg: ["z.object()", "z.array()", "z.record()", "z.string()", "z.unknown()"],
 		api: ["registerTool()", "getActiveTools()"],
 		modules: { "@oh-my-pi/pi-ai": ["validateJsonSchemaValue()"] },
