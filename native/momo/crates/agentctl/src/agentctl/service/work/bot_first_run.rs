@@ -211,7 +211,7 @@ impl AgentControl {
         };
         let state = self.host.state();
         let now = self.now();
-        let context = bot_context(&bot, &self.items(), &state.tabs, &tab.tab_id, now);
+        let context = bot_context(&bot, &self.items(), &state, &tab.tab_id, now);
         let text = context.to_string();
         let answer = self
             .host

@@ -1553,6 +1553,127 @@ async fn planned_context_distinguishes_queued_assigned_blocked_snoozed_and_ready
     receiver.lock().unwrap().take();
 }
 
+#[test]
+fn bot_context_flags_only_unattended_work_and_waits_due_for_review() {
+    use super::super::bots::bot_context;
+    use crate::agentctl::journal::bots::BotRecord;
+    use crate::agentctl::journal::items::{ItemLink, ItemRecord, ItemWait, Items, parse_iso};
+
+    let mut bot = BotRecord {
+        id: "ada".into(),
+        folder: "/bots/ada".into(),
+        stale_days: Some(2.0),
+        ..Default::default()
+    };
+    let mut state: HostState = serde_json::from_value(bot_world(&bot.folder)).unwrap();
+    let mut store = Items::new(None).unwrap();
+    let deadline = "2026-12-20T01:00:00Z";
+    let now = parse_iso(deadline).unwrap();
+    let old = parse_iso("2026-12-18T01:00:00Z").unwrap();
+    for (id, status, touched, until) in [
+        ("orphan", "working", now, None),
+        ("linked", "working", now, None),
+        ("expired", "waiting", now, Some(deadline)),
+        ("stale", "waiting", old, None),
+        ("fresh", "waiting", now, None),
+        ("future", "waiting", old, Some("2027-01-01T00:00:00Z")),
+        ("snoozed", "working", old, None),
+        ("owner", "needs_you", old, None),
+        ("closed", "done", old, None),
+    ] {
+        let mut item = ItemRecord {
+            id: id.into(),
+            title: id.into(),
+            bot: bot.id.clone(),
+            status: status.into(),
+            touched,
+            ..Default::default()
+        };
+        if status == "waiting" {
+            item.wait = Some(ItemWait {
+                text: "private condition".into(),
+                until: until.map(str::to_owned),
+                ..Default::default()
+            });
+        }
+        if id == "linked" {
+            item.links.push(ItemLink {
+                kind: "session".into(),
+                target: "/s/work.jsonl".into(),
+                ..Default::default()
+            });
+        }
+        if id == "snoozed" {
+            item.snoozed_until = Some("2027-01-01T00:00:00Z".into());
+        }
+        store.add(item).unwrap();
+    }
+    let flagged = |bot: &BotRecord, state: &HostState, at| {
+        let context = bot_context(bot, &store, state, "bot1", at);
+        let rows = context["items"].as_array().unwrap();
+        assert_eq!(rows.len(), 7);
+        assert!(!context.to_string().contains("private condition"));
+        rows.iter()
+            .filter(|row| row["needsCheck"] == true)
+            .map(|row| row["number"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    state.tabs[3].busy = true;
+    assert_eq!(flagged(&bot, &state, now - 1.0), [1]);
+    assert_eq!(flagged(&bot, &state, now), [1, 3, 4]);
+    state.tabs[3].busy = false;
+    assert_eq!(flagged(&bot, &state, now), [1, 2, 3, 4]);
+    state.tabs[3].scheduled_retry = Some(
+        serde_json::from_value(json!({
+            "at": now + 1_000.0, "attempt": 1, "limit": true
+        }))
+        .unwrap(),
+    );
+    bot.stale_days = None;
+    assert_eq!(flagged(&bot, &state, now), [1, 3]);
+}
+
+#[test]
+fn idle_checks_respect_assignment_startup_teardown_and_the_worker_device() {
+    use super::super::items::needs_check;
+    use crate::agentctl::journal::bots::BotRecord;
+    use crate::agentctl::journal::items::ItemRecord;
+    use crate::agentctl::service::types::{ControlDevice, DeviceState};
+
+    let mut state: HostState = serde_json::from_value(bot_world("/bots/ada")).unwrap();
+    let mut item = ItemRecord {
+        status: "working".into(),
+        work: Some(
+            serde_json::from_value(json!({
+                "generation":1, "requestedBy":"bot1", "effectKey":"open"
+            }))
+            .unwrap(),
+        ),
+        ..Default::default()
+    };
+    let flagged =
+        |state: &HostState, item: &ItemRecord| needs_check(state, item, &BotRecord::default(), 0.0);
+    assert!(!flagged(&state, &item)); // open reserved, session not bound yet
+    item.work.as_mut().unwrap().session = Some("/s/work.jsonl".into());
+    assert!(flagged(&state, &item));
+    state.tabs[3].busy = true;
+    assert!(!flagged(&state, &item)); // holder counts even without a separate session link
+    item.work.as_mut().unwrap().device = Some("away".into());
+    assert!(!flagged(&state, &item));
+    state.devices.push(ControlDevice {
+        id: "away".into(),
+        name: "Away".into(),
+        state: DeviceState::Offline,
+    });
+    assert!(!flagged(&state, &item));
+    state.devices[0].state = DeviceState::Online;
+    assert!(flagged(&state, &item)); // busy local tab with the same path is unrelated
+    item.work.as_mut().unwrap().revoked = true;
+    assert!(!flagged(&state, &item));
+    item.work.as_mut().unwrap().released = true;
+    assert!(flagged(&state, &item));
+}
+
 fn with_other_chat(folder: &str) -> Value {
     let mut world = bot_world(folder);
     world["tabs"].as_array_mut().unwrap().push(tab(

@@ -105,7 +105,7 @@ impl AgentControl {
                 tab.device.is_none() && tab.session_path.as_deref() == Some(&seen.session_path)
             })
             .map_or("", |tab| tab.tab_id.as_str());
-        let mut context = super::bots::bot_context(bot, &self.items(), &state.tabs, tab, now);
+        let mut context = super::bots::bot_context(bot, &self.items(), &state, tab, now);
         context["bot"]["firstRun"] = json!(!pending.is_null());
         drop(bots);
         if changed || (has_routines && installed.is_ok()) {

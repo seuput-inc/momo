@@ -71,6 +71,7 @@ function brief(value: unknown): BotItemBrief | null {
 	const status = line(field(value, "status"));
 	if (typeof number !== "number" || !Number.isSafeInteger(number) || !title || !status) return null;
 	const out: BotItemBrief = { number, title, status, ...(status === "planned" ? plannedState(value) : {}) };
+	if ((status === "working" || status === "waiting") && field(value, "needsCheck") === true) out.needsCheck = true;
 	const question = field(value, "question");
 	// Several questions asked at once: each with its quick replies, after the words around them.
 	const decisions = field(question, "decisions");
@@ -192,7 +193,19 @@ function itemStatus(entry: BotItemBrief & PlannedState): string {
 	return entry.ready && !entry.assigned ? READY : "planned";
 }
 
-function itemList(entries: BotItemBrief[], label: string, budget: number, suggestBatch = false) {
+// Only use typed item numbers. Titles and questions can contain arbitrary "#N" text.
+function checkHint(entries: BotItemBrief[], status: string, template: string): string {
+	const flagged = entries.filter(row => row.status === status && row.needsCheck);
+	if (!flagged.length) return "";
+	const ids = flagged
+		.slice(0, 3)
+		.map(row => `#${row.number}`)
+		.join(", ");
+	const items = flagged.length > 3 ? `${ids} (+${flagged.length - 3})` : ids;
+	return fillSection(template, { items });
+}
+
+function itemList(entries: BotItemBrief[], label: string, budget: number, suggest = false) {
 	let ready = 0;
 	const rows = entries.map(entry => {
 		const ask = entry.question
@@ -203,12 +216,24 @@ function itemList(entries: BotItemBrief[], label: string, budget: number, sugges
 		const { number, title } = entry;
 		return { number, title, status, ask, text: `- #${number} ${title} [${status}]${ask}` };
 	});
-	const hint = suggestBatch && ready >= 2 ? `\n${SECTION.readyHint}` : "";
+	const batch = suggest && ready >= 2;
+	const checks = suggest
+		? [checkHint(entries, "working", SECTION.idleHint), checkHint(entries, "waiting", SECTION.waitHint)]
+				.filter(Boolean)
+				.join(" ")
+		: undefined;
+	const hint = [batch && SECTION.readyHint, checks].filter(Boolean).join(" ");
 	const body = rows.length ? `${label}:\n${rows.map(row => row.text).join("\n")}` : "";
-	const kept = bounded(body, budget - encoder.encode(hint).length);
+	const kept = bounded(body, budget - (hint ? encoder.encode(hint).length + 1 : 0));
 	// Keep the bounded text and typed numbers, never the hidden question
 	// bodies beyond the budget. A cut list cannot serve as a row diff.
-	return { numbers: rows.map(row => row.number), rows: kept === body ? rows : undefined, text: kept + hint, hint };
+	return {
+		numbers: rows.map(row => row.number),
+		rows: kept === body ? rows : undefined,
+		text: hint ? `${kept}\n${hint}` : kept,
+		batch,
+		checks,
+	};
 }
 
 function digestSections(context: TurnContext) {
@@ -257,11 +282,15 @@ function listChanges(
 			prior && row.title === prior.title && !row.ask && !prior.ask ? `- #${row.number} [${row.status}]` : row.text,
 		);
 	}
-	const text = changed.length
-		? `${label}:\n${changed.join("\n")}${next.hint}`
-		: !before.hint && next.hint
-			? SECTION.readyHint
-			: "";
+	const checks = next.checks === before.checks ? "" : (next.checks ?? "");
+	const cleared = before.checks && next.checks === "" && next.rows.length;
+	const hint = [
+		next.batch && (changed.length || !before.batch) && SECTION.readyHint,
+		cleared ? SECTION.checksCleared : checks,
+	]
+		.filter(Boolean)
+		.join(" ");
+	const text = [changed.length && `${label}:\n${changed.join("\n")}`, hint].filter(Boolean).join("\n");
 	return encoder.encode(text).length <= budget ? text : undefined;
 }
 

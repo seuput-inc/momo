@@ -61,6 +61,8 @@ export interface BotItemBrief {
 	number: number;
 	title: string;
 	status: string;
+	/** The board found no active worker or a wait due for review. Absent in older journals. */
+	needsCheck?: true;
 	question?: { text: string; options: string[]; recommended?: number };
 }
 

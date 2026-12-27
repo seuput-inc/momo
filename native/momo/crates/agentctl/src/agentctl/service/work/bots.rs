@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::{Deadline, Host, for_session};
+use super::super::host::{Deadline, Host, HostState, for_session};
 use super::super::resolve::{OpenOptions, journal_refs};
 use super::super::sessions::native_history_ref;
 use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
@@ -1547,7 +1547,7 @@ impl AgentControl {
             if first_run && self.first_run_due(tab) {
                 self.mem().bot_sent.remove(&tab.tab_id);
             }
-            let context = bot_context(bot, &self.items(), &state.tabs, &tab.tab_id, now);
+            let context = bot_context(bot, &self.items(), &state, &tab.tab_id, now);
             let text = context.to_string();
             if self
                 .mem()
@@ -3120,11 +3120,12 @@ fn tidy_change(change: Value) -> R<super::bot_memory::TidyOp> {
 pub(super) fn bot_context(
     bot: &BotRecord,
     items: &Items,
-    tabs: &[ControlTab],
+    state: &HostState,
     tab_id: &str,
     now: f64,
 ) -> Value {
     use crate::agentctl::service::sessions::queue;
+    let tabs = &state.tabs;
     let queued = queue::queued_items(&bot.id);
     let brief = |item: &ItemRecord| {
         let mut value =
@@ -3132,8 +3133,8 @@ pub(super) fn bot_context(
         if let Some(question) = &item.question {
             value["question"] = serde_json::to_value(question).unwrap_or(Value::Null);
         }
+        let queued = queued.contains(&item.id);
         if item.status == "planned" {
-            let queued = queued.contains(&item.id);
             let plan = queue::planned(items, item, now, queued);
             if let Some(number) = plan.blocked_by {
                 value["blockedBy"] = json!(number);
@@ -3148,6 +3149,8 @@ pub(super) fn bot_context(
                     value[key] = Value::Bool(true);
                 }
             }
+        } else if !queued && super::items::needs_check(state, item, bot, now) {
+            value["needsCheck"] = Value::Bool(true);
         }
         value
     };

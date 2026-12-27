@@ -158,6 +158,8 @@ it("matches native work snapshots and updates byte for byte, including moves and
 		if (!next) throw new Error("Expected a bot context");
 		expect(botDigest(next)).toBe(digest);
 		expect(botDigest(next, previous ?? undefined)).toBe(delta);
+		const restored = latestBot([{ type: "custom", customType: BOT_ENTRY, data: next }]);
+		expect(restored && botDigest(restored)).toBe(digest);
 		previous = next;
 	}
 });
@@ -235,6 +237,36 @@ it("matches native digest UTF-8 budgets on overflow", () => {
 	expect(botDigest(trimmed, context)).toContain("Removed from list: #50.");
 });
 
+it("keeps one actionable line for idle work and due waits even beyond the UTF-8 cut", () => {
+	const items = Array.from({ length: 50 }, (_, i) => ({
+		number: i + 1,
+		title: "미리🚀".repeat(100),
+		status: i < 2 ? "planned" : i < 46 ? "working" : "waiting",
+		ready: i < 2,
+		needsCheck: i >= 42,
+	}));
+	const board = parseBotContext({ bot: cases.planned.context.bot, items })!;
+	const text = botDigest(board);
+	expect(createHash("sha256").update(text).digest("hex")).toBe(cases.checksOverflowSha256);
+	expect(text).not.toContain("�");
+	expect(text.split("… [truncated]\n")[1]).toBe(
+		"Start all independent ready items in parallel this turn. Check #43, #44, #45 (+1) (no active worker). Recheck #47, #48, #49 (+1) (wait due).",
+	);
+});
+
+it("accepts only explicit board checks for working or waiting rows, never legacy guesses or owner questions", () => {
+	const bot = cases.planned.context.bot;
+	const items = [
+		{ number: 1, title: "Fake #9", status: "working" },
+		{ number: 2, title: "Unverified", status: "waiting", needsCheck: "true" },
+		{ number: 3, title: "Later", status: "planned", needsCheck: true },
+		{ number: 4, title: "Owner", status: "needs_you", needsCheck: true },
+	];
+	const context = parseBotContext({ bot, items, needsYou: [items[3]] })!;
+	expect(context.items.every(row => row.needsCheck === undefined)).toBe(true);
+	expect(botDigest(context)).not.toMatch(/no active worker|wait due/);
+});
+
 it("nudges only active bots with multiple ready items, even with no free slots", () => {
 	const { context } = cases.planned;
 	const note = (data: typeof context) => {
@@ -253,6 +285,42 @@ it("nudges only active bots with multiple ready items, even with no free slots",
 });
 
 const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");
+
+it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
+	for (const source of [cases.withSoul, guide("bots"), guide("orchestration"), guide("coordinator")]) {
+		const text = source.replaceAll("`", "");
+		for (const term of [
+			"before dispatch",
+			"follow-up",
+			"future batch",
+			"momo_item add",
+			'status: "planned"',
+			"done_means",
+			"after",
+			"rollover",
+			"restart",
+			"Open items",
+		]) {
+			expect(text).toContain(term);
+		}
+	}
+	for (const source of [cases.withSoul, guide("bots"), guide("orchestration")]) {
+		const text = source.replaceAll("`", "");
+		for (const term of [
+			"wait",
+			"until",
+			"momo_item show",
+			"momo_item done",
+			"momo_item cancel",
+			"duplicates",
+			"obsolete",
+			"past releases",
+		]) {
+			expect(text).toContain(term);
+		}
+		expect(text).toMatch(/resume authorized ready work/i);
+	}
+});
 
 it("keeps investigations on worker and reserves fastHelper for simple checks across all bot guides", () => {
 	const open = desktop.hostTools.find(tool => tool.name === "momo_session_open")?.parameters.properties;

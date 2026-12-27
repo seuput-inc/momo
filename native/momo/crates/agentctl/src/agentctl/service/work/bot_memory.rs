@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::Deadline;
+use super::super::host::{Deadline, HostState};
 use super::super::types::ControlTab;
 use super::bot_files::{read_text, replace_text};
 use super::bot_first_run::bot_command;
@@ -1477,7 +1477,7 @@ impl AgentControl {
             let mut wrote = false;
             let (by, owner_words) = match ended.as_slice() {
                 [tab] => {
-                    let turn = self.last_turn(bot, tab, &state.tabs).await;
+                    let turn = self.last_turn(bot, tab, &state).await;
                     wrote = turn.as_ref().is_some_and(|turn| turn.wrote_memory);
                     let source = turn.as_ref().and_then(|turn| {
                         (!turn.owner).then(|| {
@@ -1634,9 +1634,9 @@ impl AgentControl {
         &self,
         bot: &BotRecord,
         tab: &ControlTab,
-        tabs: &[ControlTab],
+        state: &HostState,
     ) -> Option<LastTurn> {
-        let context = bot_context(bot, &self.items(), tabs, &tab.tab_id, self.now());
+        let context = bot_context(bot, &self.items(), state, &tab.tab_id, self.now());
         let answer = self
             .host
             .command(

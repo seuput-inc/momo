@@ -4,7 +4,11 @@ The coordinator's and the child's rules, and the turnaround defaults every brief
 
 ## Dispatch independent workers
 
-In bot chats, register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately.
+In bot chats, register the whole plan before dispatch. Immediately reuse or create an item for every task, plan step, follow-up and future batch. Use `momo_item add` with `status: "planned"` and a concrete `done_means` naming the target and checks. Assign disjoint files. Use `after` only for a required merge or file conflict. Record external blockers with `momo_item set`, `wait` and, when known, `until`. Put owner decisions on the item with `ask`.
+
+On a new chat, rollover or restart, read **Open items** and resume authorized `ready` work immediately. Use `momo_item list` if incomplete. For idle work and overdue or stale waits, check `momo_item show` for the holder, last result and next action. Resume existing workers by item. Leave queued opens and retries in place. See skill://momo/references/bots.md for recovery and dependency changes.
+
+**Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Batch newly ready items immediately.
 
 ## Use `momo_ptc` for dependent steps or large intermediate results
 
@@ -67,6 +71,8 @@ In a bot chat, call `momo_session_open` with the item numbers from your board. O
 ```
 
 ## Collect
+
+In a bot chat, update the board in the same turn as each result, even with `NO_REPLY`. After verification and the agreed merge or handoff, close completed work with `momo_item done`. Reconcile past releases and resolved waits immediately. Use `momo_item cancel` for confirmed duplicates or obsolete work and note the reason. Keep remaining scope, `done_means`, `after`, `wait` and the next step current so another chat can continue.
 
 Children tell you: each report (`momo_report`) lands in your session as a quiet line between your steps while you work, ends a `wait` you are in, and a `done`, `review`, `question` or `blocked` wakes you when you are idle; so end your turn (or wait on your own jobs) after dispatching instead of polling. To block on them now, one `momo_session_result` with `sessions: [ids]` and `wait: true`; `until: "any"` returns at the first finish. Never poll `momo_sessions` in a loop.
 
