@@ -26,16 +26,7 @@ const SESSIONS = path.join(os.homedir(), ".omp", "agent", "sessions");
 const OUTPUT_KEEP = 400_000;
 
 type Family =
-	| "ci-watch"
-	| "check:changed"
-	| "gate"
-	| "playwright"
-	| "vitest"
-	| "typecheck"
-	| "cargo"
-	| "lint"
-	| "build"
-	| "other";
+	"ci-watch" | "check:changed" | "gate" | "playwright" | "vitest" | "typecheck" | "cargo" | "lint" | "build" | "other";
 
 const FAMILIES: readonly [Family, RegExp][] = [
 	["ci-watch", /\bgh\s+run\s+watch\b|\bwatch-run\.ts\b/],

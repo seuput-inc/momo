@@ -36,8 +36,7 @@ export const NO_VERIFY_REASON =
 	"Momo: an agent never skips this repository's git hooks (`--no-verify`, `-n` on commit, `-c core.hooksPath`): the pre-push gate and commit hooks are a person's call to bypass. Fix what the hook refused. A test that shows a bug before its fix, or an old commit to rerun on a runner, goes to a `probe/<name>` branch, which the gate does not hold to the fix-commit rule; an old tip to keep goes to `refs/archive/…`, which it does not check.";
 
 type Token =
-	| { kind: "word"; text: string }
-	| { kind: "redir"; fd: number; op: ">" | ">>" | ">|" | ">&" | "&>"; target: string };
+	{ kind: "word"; text: string } | { kind: "redir"; fd: number; op: ">" | ">>" | ">|" | ">&" | "&>"; target: string };
 
 interface Scan {
 	/** Tokens of the last non-empty command, in its last pipeline stage. */

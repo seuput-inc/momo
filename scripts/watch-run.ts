@@ -117,8 +117,7 @@ export function releasePace(run: Pick<RunView, "createdAt" | "attempt" | "jobs">
 }
 
 export type WatchArgs =
-	| { runId: number; intervalS: number }
-	| { release: true; sha: string | undefined; intervalS: number };
+	{ runId: number; intervalS: number } | { release: true; sha: string | undefined; intervalS: number };
 
 /**
  * The command line: `<run-id>` or `--release [--sha <commit>]`, either with `[--interval <s>]` (raised to

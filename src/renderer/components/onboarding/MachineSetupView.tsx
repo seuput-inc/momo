@@ -399,8 +399,7 @@ function focusItem(required: SetupItemState[]): SetupItemState | null {
  * text asks for a retry instead of promising that nothing is left to do.
  */
 export type SetupScreen =
-	| { kind: "installing" | "updating" }
-	| { kind: "stopped"; item: SetupItemId; outdated: boolean };
+	{ kind: "installing" | "updating" } | { kind: "stopped"; item: SetupItemId; outdated: boolean };
 
 export function setupScreen(state: SetupState | null): SetupScreen {
 	if (!state) return { kind: "installing" };

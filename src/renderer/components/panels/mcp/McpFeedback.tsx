@@ -11,8 +11,7 @@ import { IconButton, Spinner } from "../../common";
 export const MCP_TEST_SHOWN_LIMIT = 10;
 
 export type McpTestView =
-	| { kind: "ok"; toolCount: number; shown: string[]; extra: number }
-	| { kind: "error"; error: string };
+	{ kind: "ok"; toolCount: number; shown: string[]; extra: number } | { kind: "error"; error: string };
 
 /** Map a raw mcp_test `data` payload onto the inline result view model. */
 export function summarizeMcpTestData(data: unknown, limit = MCP_TEST_SHOWN_LIMIT): McpTestView {

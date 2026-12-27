@@ -74,12 +74,7 @@ export type ExtensionSkipReason =
  * - `cancelled`: stopped by quitting.
  */
 export type ExtensionFailureReason =
-	| "check"
-	| "install"
-	| "not-updated"
-	| "needs-approval"
-	| "plugin-needs-approval"
-	| "cancelled";
+	"check" | "install" | "not-updated" | "needs-approval" | "plugin-needs-approval" | "cancelled";
 
 export interface ExtensionFailure {
 	reason: ExtensionFailureReason;

@@ -25,12 +25,7 @@ const WINDOWS_FULLSCREEN = { ...WINDOWS, captionWidth: 0 } as const;
 const MAC_FULLSCREEN = { ...MAC, leftInset: 8, trafficLights: 0 } as const;
 
 export type ChromeLayout =
-	| typeof WINDOWS
-	| typeof WINDOWS_FULLSCREEN
-	| typeof MAC
-	| typeof MAC_FULLSCREEN
-	| typeof BROWSER
-	| typeof PHONE;
+	typeof WINDOWS | typeof WINDOWS_FULLSCREEN | typeof MAC | typeof MAC_FULLSCREEN | typeof BROWSER | typeof PHONE;
 
 export function chromeLayout(viewer: ChromeViewer, nativeFullscreen: boolean): ChromeLayout {
 	switch (viewer) {

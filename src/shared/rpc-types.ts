@@ -30,14 +30,7 @@ export type { DesktopSlotState };
 
 /** The renderer control a Stop came from. */
 export type StopSurface =
-	| "stop-button"
-	| "send-menu"
-	| "esc"
-	| "status-row"
-	| "palette"
-	| "agents-page"
-	| "handoff"
-	| "retry";
+	"stop-button" | "send-menu" | "esc" | "status-row" | "palette" | "agents-page" | "handoff" | "retry";
 
 /**
  * Who asked for a Stop (`abort`, `abort_and_restore_queue`, `abort_and_prompt`): main writes it to the runtime log
@@ -1735,9 +1728,7 @@ export interface RpcPromptTemplatesResult {
 export type RpcSecurityDispositionStatus = "open" | "false_positive" | "accepted_risk" | "fixed" | "wont_fix";
 export type RpcSecuritySeverityLevel = "critical" | "high" | "medium" | "low" | "informational";
 export type RpcSecurityTargetInput =
-	| { kind: "repository" }
-	| { kind: "working_tree" }
-	| { kind: "ref_diff"; baseRevision: string; headRevision: string };
+	{ kind: "repository" } | { kind: "working_tree" } | { kind: "ref_diff"; baseRevision: string; headRevision: string };
 export interface RpcSecurityFindingInfo {
 	id: string;
 	scanId: string;
@@ -2467,17 +2458,7 @@ export type SubagentFrame = SubagentLifecycleFrame | SubagentProgressFrame | Sub
  * one model): each travels as itself, so `xhigh`, `max` and `ultra` stay three different efforts.
  */
 export type ThinkingLevel =
-	| "inherit"
-	| "off"
-	| "none"
-	| "minimal"
-	| "low"
-	| "medium"
-	| "high"
-	| "xhigh"
-	| "max"
-	| "ultra"
-	| "persistent";
+	"inherit" | "off" | "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 /**
  * Extension-UI methods that block until the user responds — the "waiting for

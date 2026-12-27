@@ -16,12 +16,7 @@ export type UsageWindowKind = "five_hour" | "daily" | "weekly" | "monthly" | "mo
 export type UsageWindowStatus = "ok" | "warning" | "exhausted";
 export type UsagePlanTier = "free" | "plus" | "pro" | "max" | "ultra" | "team" | "business" | "enterprise" | "other";
 export type UsageSourceKind =
-	| "omp_stock"
-	| "claude_stream"
-	| "codex_rate_limits"
-	| "claude_oauth"
-	| "codex_usage"
-	| "antigravity_cli";
+	"omp_stock" | "claude_stream" | "codex_rate_limits" | "claude_oauth" | "codex_usage" | "antigravity_cli";
 
 export interface UsageWindowInfo {
 	/** Stable within its entry (`5h`, `7d`, `7d:fable`): what history samples name. */

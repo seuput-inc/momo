@@ -13,13 +13,7 @@ import { join } from "node:path";
 type LocatedTailscale = { path: string; variant: "mac-cli"; app: null; env: Record<string, string> };
 
 export type FakeBackendState =
-	| "Running"
-	| "NeedsLogin"
-	| "Stopped"
-	| "NeedsMachineAuth"
-	| "Starting"
-	| "NoState"
-	| "InUseOtherUser";
+	"Running" | "NeedsLogin" | "Stopped" | "NeedsMachineAuth" | "Starting" | "NoState" | "InUseOtherUser";
 
 /** `serve status --json`, in Tailscale's own shape. */
 export interface FakeServeConfig {

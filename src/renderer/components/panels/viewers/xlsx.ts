@@ -234,9 +234,7 @@ function cellDisplay(type: string, style: number, value: string, inline: string,
 // Number formats
 
 type FormatToken =
-	| { kind: "literal"; text: string }
-	| { kind: "code"; text: string }
-	| { kind: "elapsed"; unit: "h" | "m" | "s" };
+	{ kind: "literal"; text: string } | { kind: "code"; text: string } | { kind: "elapsed"; unit: "h" | "m" | "s" };
 
 /** Splits a format code at unquoted, unescaped `;`. */
 function formatSections(code: string): string[] {

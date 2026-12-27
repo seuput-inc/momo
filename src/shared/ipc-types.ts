@@ -941,10 +941,7 @@ export type UpdateStatus =
 
 /** What Settings asks of the local build switch (`updater:localBuild`); `inspect` takes a path the person picked. */
 export type LocalBuildRequest =
-	| { action: "state" }
-	| { action: "inspect"; path: string }
-	| { action: "switch" }
-	| { action: "cancel" };
+	{ action: "state" } | { action: "inspect"; path: string } | { action: "switch" } | { action: "cancel" };
 
 /** Why a local build cannot be switched to; each has its own sentence in Settings (`updates.localBuild.refused.*`). */
 export type LocalBuildRefusal =
@@ -1327,11 +1324,7 @@ export interface CustomProvidersConfig {
 }
 
 export type CustomModelThinkingMode =
-	| "effort"
-	| "budget"
-	| "google-level"
-	| "anthropic-adaptive"
-	| "anthropic-budget-effort";
+	"effort" | "budget" | "google-level" | "anthropic-adaptive" | "anthropic-budget-effort";
 
 /** Thinking configuration of a model (ModelThinkingSchema, canonical efforts form). */
 export interface CustomProviderModelThinking {
@@ -1350,13 +1343,7 @@ export interface CustomProviderModelCost {
 }
 
 export type CustomProviderDiscoveryType =
-	| "ollama"
-	| "llama.cpp"
-	| "lm-studio"
-	| "openai-models-list"
-	| "proxy"
-	| "litellm"
-	| "apple-foundation-models";
+	"ollama" | "llama.cpp" | "lm-studio" | "openai-models-list" | "proxy" | "litellm" | "apple-foundation-models";
 
 export interface CustomProviderDiscovery {
 	type: CustomProviderDiscoveryType;
@@ -1946,8 +1933,7 @@ export interface IpcFsUploadToHostResult {
  * `remote_path_native` for a host too old to read a range, whose file the renderer reads with `readBinary` instead.
  */
 export type IpcFsMediaStreamResult =
-	| { ok: true; url: string; mime: string; size: number }
-	| { ok: false; error: string; code?: IpcErrorCode };
+	{ ok: true; url: string; mime: string; size: number } | { ok: false; error: string; code?: IpcErrorCode };
 
 // ============================================================================
 // Session Index Types

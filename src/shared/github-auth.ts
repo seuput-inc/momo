@@ -26,12 +26,7 @@ export interface GithubAuthStatus {
  * sign-in and it ended without one; setup's gh item says why.
  */
 export type GithubLoginFailure =
-	| "gh_missing"
-	| "gh_install_failed"
-	| "timeout"
-	| "not_signed_in"
-	| "exited"
-	| "spawn_failed";
+	"gh_missing" | "gh_install_failed" | "timeout" | "not_signed_in" | "exited" | "spawn_failed";
 
 export type GithubLoginFlow =
 	/** gh was missing: machine setup installs it now (its `gh` item carries the progress), then gh starts. */

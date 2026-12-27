@@ -74,15 +74,7 @@ export const CLOSED_FILE_VIEW: Pick<
  * out of `PANEL_TABS`, which feeds the default-view setting and the `panel.*` shortcuts.
  */
 export type InspectorTab =
-	| PanelTab
-	| "work"
-	| "agents"
-	| "checks"
-	| "bot-home"
-	| "bot-chats"
-	| "bot-settings"
-	| "room-items"
-	| "room-members";
+	PanelTab | "work" | "agents" | "checks" | "bot-home" | "bot-chats" | "bot-settings" | "room-items" | "room-members";
 
 /**
  * The view an ordinary (project) session's panel opens on: the Work summary (WorkSummaryPanel: worktree, todos,

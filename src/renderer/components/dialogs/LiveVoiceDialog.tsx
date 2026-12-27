@@ -10,9 +10,7 @@ import { useUiStore } from "../../stores/ui";
 import { Button, Card, InlineNotice, Modal, Spinner } from "../common";
 
 type LiveAction =
-	| { kind: "frame"; frame: RpcLiveFrame }
-	| { kind: "reset" }
-	| { kind: "patch"; patch: Partial<LiveViewState> };
+	{ kind: "frame"; frame: RpcLiveFrame } | { kind: "reset" } | { kind: "patch"; patch: Partial<LiveViewState> };
 
 const liveReducer = (state: LiveViewState, action: LiveAction): LiveViewState =>
 	action.kind === "reset"

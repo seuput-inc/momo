@@ -21,15 +21,7 @@ import { parseDocument } from "yaml";
 import { SHELL_SAFE } from "../../../src/shared/launch-profile";
 
 export type SetupDraftSource =
-	| "superset"
-	| "conductor"
-	| "codex"
-	| "cmux"
-	| "cursor"
-	| "copilot"
-	| "capy"
-	| "devcontainer"
-	| "package-manager";
+	"superset" | "conductor" | "codex" | "cmux" | "cursor" | "copilot" | "capy" | "devcontainer" | "package-manager";
 
 export interface SetupDraft {
 	source: SetupDraftSource;
