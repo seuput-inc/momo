@@ -1,0 +1,519 @@
+//! Reconcile the previous receipt before preparing anything else. All network
+//! calls and curator work run outside the local read/save lock.
+use std::collections::BTreeSet;
+use std::sync::atomic::Ordering;
+
+use momo_base::relock::Relock;
+use serde_json::Value;
+
+use super::curator::{Claim, CuratorPort, Election, Phase, Submission};
+use super::git::Prepared;
+use super::inbox::{Edit, Publication};
+use super::repository::{Binding, SyncState};
+use super::service::Access;
+use super::{Error, Result, firewall, index, templates};
+
+pub(super) struct Sync<'a> {
+    pub access: &'a Access<'a>,
+    pub port: &'a dyn CuratorPort,
+    pub device: &'a str,
+    pub background: bool,
+}
+
+enum Task<'a> {
+    Owner,
+    Revert {
+        oid: &'a str,
+        expected: &'a str,
+    },
+    Curator {
+        claim: &'a Claim<'a>,
+        edits: Vec<Edit>,
+    },
+}
+
+impl Binding {
+    fn verify(&self, job: &Sync<'_>) -> Result<()> {
+        self.live(job.access)?;
+        let verified = self
+            .remote
+            .identity(
+                &self.identity.repo.repository,
+                false,
+                job.background,
+                self.scope.clone(),
+            )
+            .and_then(|identity| {
+                if identity != self.identity || !identity.repo.private {
+                    Err(Error::Forbidden)
+                } else {
+                    Ok(())
+                }
+            });
+        if let Err(failure @ (Error::Forbidden | Error::AuthRequired)) = verified {
+            self.verified.store(false, Ordering::Release);
+            self.epoch.fetch_add(1, Ordering::SeqCst);
+            let mut local = self.local.relock();
+            local.sync = SyncState::Blocked;
+            local.blocked = Some(failure);
+            local.inbox.put("blocked", &failure)?;
+        }
+        verified?;
+        self.live(job.access)?;
+        let mut local = self.local.relock();
+        if local.blocked.is_some() {
+            local.inbox.remove("blocked")?;
+            local.blocked = None;
+        }
+        self.verified.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    /// A remote deletion or history rewrite is never permission to reset,
+    /// recreate a branch or overwrite somebody else's work.
+    fn fetch(&self, base: Option<&str>) -> Result<Option<String>> {
+        self.git.check_destination()?;
+        let latest = self.git.remote_head()?;
+        if latest.as_deref() == base {
+            return Ok(latest);
+        }
+        let Some(oid) = latest.as_deref() else {
+            return Err(Error::RevisionConflict);
+        };
+        self.git.fetch(oid)?;
+        if let Some(previous) = base
+            && !self.git.contains(oid, previous)?
+        {
+            return Err(Error::RevisionConflict);
+        }
+        let target = self.git.tree(Some(oid))?;
+        self.git.inspect(&self.git.tree(base)?, &target, false)?;
+        Ok(latest)
+    }
+
+    fn apply(&self, plan: &Publication, job: &Sync<'_>) -> Result<()> {
+        self.live(job.access)?;
+        let mut local = self.local.relock();
+        let old: Option<String> = local.inbox.get("head")?;
+        let confirmed = Publication {
+            confirmed: true,
+            ..plan.clone()
+        };
+        local.inbox.put("publication", &confirmed)?;
+        self.git.install(old.as_deref(), &plan.oid, &plan.edits)?;
+        local.inbox.installed(plan)?;
+        local.sync = if local.inbox.dirty()? {
+            SyncState::Pending
+        } else {
+            SyncState::Clean
+        };
+        local.error = None;
+        self.bump();
+        self.refresh(&mut local, false)?;
+        Ok(())
+    }
+
+    fn acknowledge(&self, job: &Sync<'_>) -> Result<()> {
+        let receipts = self.local.relock().inbox.unacknowledged()?;
+        for (oid, keys) in receipts {
+            self.live(job.access)?;
+            if job.port.published(&self.id, &keys, &oid).is_ok() {
+                self.local.relock().inbox.acknowledge(&oid)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn publish(&self, plan: &Publication, claim: Option<&Claim<'_>>, job: &Sync<'_>) -> Result<()> {
+        let result = (|| {
+            let (head, edits) = {
+                let local = self.local.relock();
+                (local.inbox.get::<String>("head")?, local.inbox.edits()?)
+            };
+            self.git
+                .unchanged(head.as_deref(), &self.git.tree(head.as_deref())?, &edits)?;
+            self.git.publication(plan.parent.as_deref(), &plan.oid)?;
+            if let Some(claim) = claim {
+                claim.check(Phase::Commit)?;
+                claim
+                    .port
+                    .reserve(&claim.lease, &claim.election, &plan.oid)?;
+            }
+            self.git.check_destination()?;
+            self.verify(job)?;
+            if self.git.remote_head()? != plan.parent {
+                return Err(Error::RevisionConflict);
+            }
+            if let Some(claim) = claim {
+                claim.check(Phase::Publish)?;
+            }
+            self.live(job.access)
+        })();
+        if let Err(error) = result {
+            self.local.relock().inbox.abandon(plan)?;
+            return Err(error);
+        }
+        let push = self.git.push(&plan.oid);
+        // Failure to receive a response says nothing about remote acceptance.
+        // Read the branch again even after a successful push.
+        let observed = self.git.remote_head();
+        let accepted = match &observed {
+            Ok(Some(head)) if head == &plan.oid => true,
+            Ok(Some(head)) if Some(head) != plan.parent.as_ref() => {
+                self.git.fetch(head)?;
+                self.git.contains(head, &plan.oid)?
+            }
+            _ => false,
+        };
+        if accepted {
+            return self.apply(plan, job);
+        }
+        self.local.relock().inbox.unknown(&plan.oid)?;
+        let observed = observed?;
+        if observed != plan.parent {
+            self.local.relock().inbox.abandon(plan)?;
+            return Err(Error::RevisionConflict);
+        }
+        push.and(Err(Error::RemoteRejected))
+    }
+
+    fn reconcile(&self, job: &Sync<'_>) -> Result<()> {
+        let plan: Option<Publication> = self.local.relock().inbox.get("publication")?;
+        let Some(plan) = plan else { return Ok(()) };
+        if plan.confirmed {
+            return self.apply(&plan, job);
+        }
+        let latest = self.fetch(plan.parent.as_deref())?;
+        if let Some(head) = latest.as_deref()
+            && self.git.contains(head, &plan.oid)?
+        {
+            return self.apply(&plan, job);
+        }
+        if latest == plan.parent && plan.keys.is_empty() {
+            // Same parent, same exact recorded commit. Never mint a new commit
+            // simply because a transport timed out or the process restarted.
+            self.publish(&plan, None, job)
+        } else {
+            // A stale curator gets no second chance without a new election.
+            self.local.relock().inbox.abandon(&plan)
+        }
+    }
+
+    fn attempt(&self, job: &Sync<'_>, task: &Task<'_>) -> Result<()> {
+        self.verify(job)?;
+        {
+            let mut local = self.local.relock();
+            self.recover_save(&mut local)?;
+            if !local.inbox.conflicts()?.is_empty() {
+                return Err(Error::RevisionConflict);
+            }
+        }
+        self.reconcile(job)?;
+        self.acknowledge(job)?;
+        let (base, saved) = {
+            let local = self.local.relock();
+            (local.inbox.get::<String>("head")?, local.inbox.edits()?)
+        };
+        let head = base.as_deref();
+        let latest = self.fetch(head)?;
+        let target = latest.as_deref();
+        let tree = self.git.tree(head)?;
+        self.git.unchanged(head, &tree, &saved)?;
+        self.live(job.access)?;
+        let mut revert = None;
+        let mut lease = None;
+        let mut keys = Vec::new();
+        let (edits, subject) = match task {
+            Task::Owner if saved.is_empty() && target.is_none() => {
+                (templates::seed(), "Initialize knowledge repository")
+            }
+            Task::Owner => (saved.clone(), "Update knowledge documents"),
+            Task::Revert { oid, expected } => {
+                if !saved.is_empty() || head != target || target != Some(*expected) {
+                    return Err(Error::RevisionConflict);
+                }
+                revert = Some(*oid);
+                (Vec::new(), "Revert knowledge change")
+            }
+            Task::Curator { claim, edits } => {
+                if !saved.is_empty() || head != target || target != Some(&claim.election.head) {
+                    return Err(Error::RevisionConflict);
+                }
+                claim.check(Phase::Commit)?;
+                keys = claim.election.keys.clone();
+                lease = Some(*claim);
+                self.local
+                    .relock()
+                    .inbox
+                    .transition(claim, "prepared", "committing")?;
+                (edits.clone(), "Integrate verified knowledge")
+            }
+        };
+        let prepared = if edits.is_empty() && revert.is_none() {
+            Prepared::Unchanged
+        } else {
+            self.git.prepare(head, target, &edits, revert, subject)?
+        };
+        let mut local = self.local.relock();
+        self.live(job.access)?;
+        if local.inbox.edits()? != saved || local.inbox.get::<IntentMarker>("writing")?.is_some() {
+            return Err(Error::RevisionConflict);
+        }
+        match prepared {
+            Prepared::Conflicts(conflicts) => {
+                local.inbox.put("conflicts", &conflicts)?;
+                Err(Error::RevisionConflict)
+            }
+            Prepared::Unchanged if head == target && saved.is_empty() && keys.is_empty() => {
+                local.error = None;
+                local.sync = SyncState::Clean;
+                self.refresh(&mut local, false)?;
+                Ok(())
+            }
+            Prepared::Unchanged => {
+                let oid = latest.ok_or(Error::RevisionConflict)?;
+                let plan = Publication {
+                    oid,
+                    parent: base,
+                    confirmed: true,
+                    keys,
+                    edits: saved,
+                };
+                local.inbox.record(&plan)?;
+                drop(local);
+                self.apply(&plan, job)
+            }
+            Prepared::Commit(oid) => {
+                let plan = Publication {
+                    oid,
+                    parent: latest,
+                    confirmed: false,
+                    keys,
+                    edits: saved,
+                };
+                local.inbox.record(&plan)?;
+                drop(local);
+                self.publish(&plan, lease, job)
+            }
+        }
+    }
+
+    fn curate(&self, job: &Sync<'_>) -> Result<()> {
+        let (head, proposals) = {
+            let local = self.local.relock();
+            if local.inbox.dirty()? || local.sync != SyncState::Clean {
+                return Err(Error::RevisionConflict);
+            }
+            (
+                local
+                    .inbox
+                    .get::<String>("head")?
+                    .ok_or(Error::NotConnected)?,
+                local.inbox.queued()?,
+            )
+        };
+        if proposals.is_empty() {
+            return Ok(());
+        }
+        let keys = proposals
+            .iter()
+            .map(Submission::key)
+            .collect::<Result<Vec<_>>>()?;
+        let mut election = Election {
+            binding: self.id.clone(),
+            device: job.device.to_owned(),
+            head,
+            keys,
+        };
+        self.live(job.access)?;
+        // Other synchronized devices can finish an earlier leader's ambiguous
+        // publication even if that leader is no longer available.
+        for candidate in job.port.candidates(&election)? {
+            if candidate.binding != self.id {
+                return Err(Error::Forbidden);
+            }
+            let matched: Vec<_> = election
+                .keys
+                .iter()
+                .filter(|key| candidate.keys.contains(key))
+                .cloned()
+                .collect();
+            if !matched.is_empty()
+                && self.git.has_object(&candidate.oid)?
+                && self.git.contains(&election.head, &candidate.oid)?
+            {
+                self.live(job.access)?;
+                self.local
+                    .relock()
+                    .inbox
+                    .already_published(&matched, &candidate.oid)?;
+                election.keys.retain(|key| !matched.contains(key));
+            }
+        }
+        if election.keys.is_empty() {
+            return Ok(());
+        }
+        let mut proposals = proposals;
+        proposals.retain(|p| p.key().is_ok_and(|key| election.keys.contains(&key)));
+        let lease = job.port.acquire(&election)?;
+        let claim = Claim {
+            port: job.port,
+            lease,
+            election,
+            proposals,
+        };
+        if !claim.lease.covers(&claim.election)
+            || !claim
+                .port
+                .current(&claim.lease, &claim.election, Phase::Claim)
+        {
+            return Err(Error::CuratorBusy);
+        }
+        for (proposal, key) in claim.proposals.iter().zip(&claim.election.keys) {
+            if !job.port.evidence_valid(proposal) {
+                self.local.relock().inbox.reject(key, "invalid_evidence")?;
+                return Err(Error::Forbidden);
+            }
+        }
+        self.live(job.access)?;
+        self.local.relock().inbox.claim(&claim)?;
+        let outcome = (|| {
+            self.local
+                .relock()
+                .inbox
+                .transition(&claim, "claimed", "validated")?;
+            self.live(job.access)?;
+            let proposals = job.port.prepare(&claim.lease, &claim.proposals)?;
+            let mut paths = BTreeSet::new();
+            let mut edits = Vec::new();
+            for edit in proposals {
+                firewall::validate_file(&edit.path, edit.markdown.as_bytes())?;
+                if !paths.insert(edit.path.clone())
+                    || edit.path == ".gitignore"
+                    || edit
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case("AGENTS.md"))
+                {
+                    return Err(Error::Forbidden);
+                }
+                let old = firewall::read(&self.git.root, &edit.path)?;
+                if edit.expected_blob != old.as_deref().map(|text| firewall::blob(text.as_bytes()))
+                {
+                    return Err(Error::RevisionConflict);
+                }
+                index::check_replacement(old.as_deref(), &edit.markdown)?;
+                edits.push(Edit {
+                    path: edit.path,
+                    text: Some(edit.markdown),
+                    resolved: None,
+                });
+            }
+            if edits.is_empty() {
+                return Err(Error::Forbidden);
+            }
+            let size = edits
+                .iter()
+                .filter_map(|edit| edit.text.as_deref())
+                .map(str::len)
+                .sum();
+            firewall::validate_batch(size)?;
+            self.local
+                .relock()
+                .index
+                .validate_edits(&self.git.root, &edits)?;
+            self.local
+                .relock()
+                .inbox
+                .transition(&claim, "validated", "prepared")?;
+            self.attempt(
+                job,
+                &Task::Curator {
+                    claim: &claim,
+                    edits,
+                },
+            )
+        })();
+        self.local.relock().inbox.release(&claim)?;
+        outcome
+    }
+
+    fn sync_curator(&self, job: &Sync<'_>) -> Result<()> {
+        for attempt in 0..3 {
+            let head = self.local.relock().inbox.get::<String>("head")?;
+            match self.curate(job) {
+                Err(Error::RevisionConflict) if attempt < 2 => {
+                    if self.local.relock().inbox.dirty()? {
+                        return Err(Error::RevisionConflict);
+                    }
+                    // The lease and the proposal refer to the previous head.
+                    // Reconcile before electing again, never re-use those edits.
+                    self.attempt(job, &Task::Owner)?;
+                    if self.local.relock().inbox.get::<String>("head")? == head {
+                        return Err(Error::RevisionConflict);
+                    }
+                }
+                result => return result,
+            }
+        }
+        Err(Error::RevisionConflict)
+    }
+
+    pub fn sync(&self, job: &Sync<'_>, request: &Value) -> Result<()> {
+        let _flight = self.flight.try_lock().map_err(|_| Error::CuratorBusy)?;
+        let outcome = (|| {
+            if request["op"] == "revert" {
+                let oid = request["oid"].as_str().ok_or(Error::InvalidPath)?;
+                let expected = request["expectedHead"]
+                    .as_str()
+                    .ok_or(Error::RevisionConflict)?;
+                return self.attempt(job, &Task::Revert { oid, expected });
+            }
+            for attempt in 0..3 {
+                match self.attempt(job, &Task::Owner) {
+                    Err(Error::RevisionConflict) if attempt < 2 => {
+                        let state = self.local.relock();
+                        if !state.inbox.conflicts()?.is_empty() {
+                            return Err(Error::RevisionConflict);
+                        }
+                    }
+                    result => {
+                        result?;
+                        break;
+                    }
+                }
+            }
+            if request["op"] == "runCurator"
+                || (job.background && self.local.relock().inbox.due()?)
+            {
+                self.sync_curator(job)?;
+                self.acknowledge(job)?;
+            }
+            Ok(())
+        })();
+        let mut state = self.local.relock();
+        if let Err(error) = outcome {
+            if matches!(error, Error::Offline | Error::RevisionConflict)
+                && state.blocked.is_none()
+                && self.watcher.relock().is_none()
+            {
+                // Also cover network drives without a usable native file watch.
+                self.refresh(&mut state, false)?;
+            }
+            if error != Error::CuratorBusy {
+                state.error = Some(error);
+                state.sync = match error {
+                    Error::Offline => SyncState::Offline,
+                    Error::RevisionConflict => SyncState::Conflict,
+                    Error::DiskFull => SyncState::Pending,
+                    _ => SyncState::Blocked,
+                };
+            }
+        }
+        self.bump();
+        outcome
+    }
+}
+
+type IntentMarker = serde::de::IgnoredAny;

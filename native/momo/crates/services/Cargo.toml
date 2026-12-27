@@ -41,6 +41,14 @@ url = "2"
 http-body-util = "0.1"
 sha2 = "0.11"
 base64 = "0.23"
+# Portable knowledge repositories. Match the SQLite bundled by agentctl and
+# use Git's blob format for optimistic concurrency across external editors.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled"] }
+sha1 = "0.11"
+regex = "1"
+yaml-edit = { version = "=0.3.6", default-features = false }
+pulldown-cmark = { version = "0.13", default-features = false }
+percent-encoding = "2"
 # Live logs watch only the directory, including inotify on Linux. macOS also uses FSEvents.
 notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
 

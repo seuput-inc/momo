@@ -55,6 +55,7 @@ import type { VmsApi } from "./ephemeral-vms";
 import type { ExtensionUpdateState } from "./extension-update";
 import type { GithubBranchPr } from "./github";
 import type { GithubAuthState, GithubStarState } from "./github-auth";
+import type { HomeRepoApi } from "./home-repo";
 import type { IpcErrorCode } from "./ipc-error-codes";
 import type { LaunchProfile } from "./launch-profile";
 import type { MacPermission, MacPermissionStatus } from "./mac-permissions";
@@ -270,6 +271,7 @@ export const IPC_EVENTS = {
 	EXTENSION_UPDATE_STATE: "extension-update:state",
 	/** This machine's GitHub CLI sign-in changed (src/main/github-auth/); payload is the whole GithubAuthState. */
 	GITHUB_AUTH_STATE: "github-auth:state",
+	HOME_REPO_CHANGED: "home-repo:changed",
 	/** Another window wrote a preference (`PREFS_SET`); payload is IpcPrefsChangedPayload. */
 	PREFS_CHANGED: "prefs:changed",
 } as const;
@@ -622,6 +624,9 @@ export const IPC_COMMANDS = {
 	GITHUB_AUTH_FILL_IDENTITY: "github-auth:fill-identity",
 	/** The signed-in account's star on Momo's repository: read (`false`) or star it (`true`) */
 	GITHUB_PRODUCT_STAR: "github-auth:product-star",
+	HOME_REPO_READ: "home-repo:read",
+	HOME_REPO_MANAGE: "home-repo:manage",
+	HOME_REPO_SAVE: "home-repo:save",
 	/** Remote devices: whole RemoteState snapshot */
 	REMOTE_GET_STATE: "remote:get-state",
 	REMOTE_SET_DEVICE_SECTION_ORDER: "remote:set-device-section-order",
@@ -3373,6 +3378,7 @@ export interface OmpApi {
 		now(key?: string): Promise<void>;
 		onState(callback: (state: ExtensionUpdateState) => void): () => void;
 	};
+	homeRepo: HomeRepoApi;
 	/** This machine's GitHub CLI sign-in; remote tabs never use it (their host signs in on its own). */
 	githubAuth: {
 		refresh(force?: boolean): Promise<GithubAuthState>;

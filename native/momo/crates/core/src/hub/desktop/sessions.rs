@@ -369,6 +369,7 @@ impl Services {
         }
         let data = &notice["data"];
         match notice["kind"].as_str() {
+            Some("homeRepo") => self.peer_home_changed(&device, notice),
             Some("ompUpdate") => broadcast(
                 "host-omp-update:state",
                 json!({"device":device,"state":data}),

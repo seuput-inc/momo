@@ -154,8 +154,9 @@ export type TransportOmpApi = Omit<OmpApi, "fs"> & {
 };
 
 export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChrome"]["native"]): TransportOmpApi {
+	const invoke = transport.invoke.bind(transport);
 	const rpcCommand = (cmd: RpcCommand, timeoutMs?: number): Promise<RpcResponse> =>
-		transport.invoke(IPC_COMMANDS.RPC_COMMAND, {
+		invoke(IPC_COMMANDS.RPC_COMMAND, {
 			command: cmd,
 			timeoutMs: timeoutMs ?? timeoutForCommand(cmd),
 		});
@@ -187,11 +188,11 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 	const call =
 		(channel: string) =>
 		(...args: unknown[]): Promise<never> =>
-			transport.invoke<never>(channel, ...args);
+			invoke<never>(channel, ...args);
 	const callVoid =
 		(channel: string) =>
 		async (...args: unknown[]): Promise<void> => {
-			await transport.invoke(channel, ...args);
+			await invoke(channel, ...args);
 		};
 	const emit =
 		(channel: string) =>
@@ -241,20 +242,21 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 	};
 
 	function accountTarget(device?: string): ReturnType<NonNullable<OmpApi["accountTarget"]>> {
-		const invoke = (channel: string, ...args: unknown[]): Promise<never> =>
+		const invokeAccount = (channel: string, ...args: unknown[]): Promise<never> =>
 			device === undefined
-				? transport.invoke<never>(channel, ...args)
-				: transport.invoke<never>(REMOTE_ACCOUNTS, { device, channel, args });
+				? invoke<never>(channel, ...args)
+				: invoke<never>(REMOTE_ACCOUNTS, { device, channel, args });
 		const targetCall =
 			(channel: string) =>
 			(...args: unknown[]): Promise<never> =>
-				invoke(channel, ...args);
+				invokeAccount(channel, ...args);
 		return {
-			usageOverview: sort => invoke(USAGE_OVERVIEW, sort ? { sort } : {}),
-			usageRefresh: request => invoke(USAGE_REFRESH, request ?? {}),
+			usageOverview: sort => invokeAccount(USAGE_OVERVIEW, sort ? { sort } : {}),
+			usageRefresh: request => invokeAccount(USAGE_REFRESH, request ?? {}),
 			usageHistory: targetCall(USAGE_HISTORY),
 			accounts: {
-				list: revalidateModels => (revalidateModels ? invoke(ACCOUNTS_LIST, true) : invoke(ACCOUNTS_LIST)),
+				list: revalidateModels =>
+					revalidateModels ? invokeAccount(ACCOUNTS_LIST, true) : invokeAccount(ACCOUNTS_LIST),
 				probeHost: targetCall(ACCOUNTS_PROBE_HOST),
 				addCliStart: targetCall(ACCOUNTS_ADD_CLI_START),
 				addCliCancel: targetCall(ACCOUNTS_ADD_CLI_CANCEL),
@@ -273,9 +275,9 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				onChanged: device ? undefined : on(ORCHESTRATION_CHANGED),
 			},
 			serviceAccounts: {
-				connectors: () => invoke(BOT_CONNECTORS_COMMAND, { action: "list" }),
-				trackers: () => invoke(TRACKERS_COMMAND, { action: "state" }),
-				mail: () => invoke(MAIL_ACCOUNTS_COMMAND, { action: "list" }),
+				connectors: () => invokeAccount(BOT_CONNECTORS_COMMAND, { action: "list" }),
+				trackers: () => invokeAccount(TRACKERS_COMMAND, { action: "state" }),
+				mail: () => invokeAccount(MAIL_ACCOUNTS_COMMAND, { action: "list" }),
 			},
 		};
 	}
@@ -303,24 +305,23 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			stream: {
 				poll: call(PREVIEW_STREAM_POLL),
 				input: emit(PREVIEW_STREAM_INPUT),
-				answerDialog: (id, answer) => transport.invoke(PREVIEW_STREAM_DIALOG, { id, ...answer }),
+				answerDialog: (id, answer) => invoke(PREVIEW_STREAM_DIALOG, { id, ...answer }),
 				selectedText: call(PREVIEW_STREAM_COPY),
 				pdf: call(PREVIEW_STREAM_PDF),
 			},
 		},
 		bots: {
-			decisionTrace: (after = 0) => transport.invoke(BOTS_COMMAND, { action: "decisionTrace", after }),
-			startDecisionTrace: () => transport.invoke(BOTS_COMMAND, { action: "startDecisionTrace" }),
+			decisionTrace: (after = 0) => invoke(BOTS_COMMAND, { action: "decisionTrace", after }),
+			startDecisionTrace: () => invoke(BOTS_COMMAND, { action: "startDecisionTrace" }),
 			itemsV2: call(ITEMS_V2_QUERY),
 			itemChange: call(ITEMS_V2_CHANGE),
 			onItemsV2Changed: on(ITEMS_V2_CHANGED),
-			watchRoom: (id, device) =>
-				transport.invoke(BOTS_COMMAND, { action: "roomWatch", id, ...(device && { device }) }),
+			watchRoom: (id, device) => invoke(BOTS_COMMAND, { action: "roomWatch", id, ...(device && { device }) }),
 			onRoomLive: on(ROOM_LIVE),
-			roomSeen: request => transport.invoke(BOTS_COMMAND, { ...request, roomSeenDelta: true }),
+			roomSeen: request => invoke(BOTS_COMMAND, { ...request, roomSeenDelta: true }),
 			command: async request => {
-				if (request.action !== "delete") return transport.invoke<BotsState>(BOTS_COMMAND, request);
-				const state = await transport.invoke<BotsState>(BOTS_COMMAND, {
+				if (request.action !== "delete") return invoke<BotsState>(BOTS_COMMAND, request);
+				const state = await invoke<BotsState>(BOTS_COMMAND, {
 					...request,
 					expected: deletionPreview(request.expected),
 				});
@@ -348,20 +349,17 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				return { ...state, deleted: deletedSessions(state.deleted) };
 			},
 			deletePreview: async ({ id, device }) =>
-				deletionPreview(
-					await transport.invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id, device }),
-				),
-			access: (id, device) => transport.invoke(BOTS_COMMAND, { action: "access", id, device }),
+				deletionPreview(await invoke<BotDeletePreview>(BOTS_COMMAND, { action: "deletePreview", id, device })),
+			access: (id, device) => invoke(BOTS_COMMAND, { action: "access", id, device }),
 			artifacts: call(BOTS_COMMAND),
-			createFolder: (name, device) => transport.invoke(BOTS_COMMAND, { action: "createFolder", name, device }),
-			createModels: device => transport.invoke(BOTS_COMMAND, { action: "createModels", device }),
-			file: request => transport.invoke(BOTS_COMMAND, { ...request, action: "file" }),
-			learning: (id, device, request) => transport.invoke(BOTS_COMMAND, { action: "learning", id, device, request }),
-			memoryHistory: (id, device) => transport.invoke(BOTS_COMMAND, { action: "memoryHistory", id, device }),
-			importSources: device =>
-				transport.invoke(BOTS_COMMAND, { action: "importSources", ...(device ? { device } : {}) }),
-			pickPackage: typeLabel => transport.invoke(BOTS_COMMAND, { action: "pickPackage", typeLabel }),
-			exportPackage: request => transport.invoke(BOTS_COMMAND, { ...request, action: "export" }),
+			createFolder: (name, device) => invoke(BOTS_COMMAND, { action: "createFolder", name, device }),
+			createModels: device => invoke(BOTS_COMMAND, { action: "createModels", device }),
+			file: request => invoke(BOTS_COMMAND, { ...request, action: "file" }),
+			learning: (id, device, request) => invoke(BOTS_COMMAND, { action: "learning", id, device, request }),
+			memoryHistory: (id, device) => invoke(BOTS_COMMAND, { action: "memoryHistory", id, device }),
+			importSources: device => invoke(BOTS_COMMAND, { action: "importSources", ...(device ? { device } : {}) }),
+			pickPackage: typeLabel => invoke(BOTS_COMMAND, { action: "pickPackage", typeLabel }),
+			exportPackage: request => invoke(BOTS_COMMAND, { ...request, action: "export" }),
 			onState: on(BOTS_STATE),
 		},
 		schedules: {
@@ -374,12 +372,12 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				),
 		},
 		botConnectors: {
-			command: request => transport.invoke(BOT_CONNECTORS_COMMAND, request),
-			importOn: (device, request) => transport.invoke(BOT_CONNECTORS_COMMAND, request, device),
+			command: request => invoke(BOT_CONNECTORS_COMMAND, request),
+			importOn: (device, request) => invoke(BOT_CONNECTORS_COMMAND, request, device),
 		} satisfies BotConnectorsApi,
 		mailAccounts: {
 			command: call(MAIL_ACCOUNTS_COMMAND),
-			test: id => transport.invoke(MAIL_ACCOUNTS_COMMAND, { action: "test", id }),
+			test: id => invoke(MAIL_ACCOUNTS_COMMAND, { action: "test", id }),
 		} satisfies MailAccountsApi,
 		trackers: {
 			command: call(TRACKERS_COMMAND),
@@ -448,7 +446,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		rpc: {
 			...createSessionRpcClient(rpcCommand),
 			commandForTab: (tabId, cmd, timeoutMs) =>
-				transport.invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, {
+				invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, {
 					tabId,
 					command: cmd,
 					timeoutMs: timeoutMs ?? timeoutForCommand(cmd),
@@ -618,12 +616,19 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 
 		keepAwake: {
 			getState: call(IPC_COMMANDS.KEEP_AWAKE_GET_STATE),
-			setManualHold: hold => transport.invoke(IPC_COMMANDS.KEEP_AWAKE_SET_MANUAL_HOLD, hold === true),
+			setManualHold: hold => invoke(IPC_COMMANDS.KEEP_AWAKE_SET_MANUAL_HOLD, hold === true),
 			onState: on(IPC_EVENTS.KEEP_AWAKE_STATE),
 		},
 
+		homeRepo: {
+			read: call(IPC_COMMANDS.HOME_REPO_READ),
+			manage: call(IPC_COMMANDS.HOME_REPO_MANAGE),
+			save: call(IPC_COMMANDS.HOME_REPO_SAVE),
+			onChanged: on(IPC_EVENTS.HOME_REPO_CHANGED),
+		},
+
 		githubAuth: {
-			refresh: force => transport.invoke(IPC_COMMANDS.GITHUB_AUTH_REFRESH, force === true),
+			refresh: force => invoke(IPC_COMMANDS.GITHUB_AUTH_REFRESH, force === true),
 			startLogin: call(IPC_COMMANDS.GITHUB_AUTH_LOGIN_START),
 			openLogin: call(IPC_COMMANDS.GITHUB_AUTH_LOGIN_OPEN),
 			cancelLogin: call(IPC_COMMANDS.GITHUB_AUTH_LOGIN_CANCEL),
@@ -635,44 +640,39 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 
 		ui: {
-			respondExtensionUi: (response, tabId) =>
-				transport.invoke(IPC_COMMANDS.EXTENSION_UI_RESPOND, { response, tabId }),
-			submitWorkQuestion: (response, tabId) =>
-				transport.invoke(IPC_COMMANDS.WORK_QUESTION_SUBMIT, { response, tabId }),
+			respondExtensionUi: (response, tabId) => invoke(IPC_COMMANDS.EXTENSION_UI_RESPOND, { response, tabId }),
+			submitWorkQuestion: (response, tabId) => invoke(IPC_COMMANDS.WORK_QUESTION_SUBMIT, { response, tabId }),
 			openRequests: call(IPC_COMMANDS.EXTENSION_UI_OPEN),
 			shownState: call(IPC_COMMANDS.EXTENSION_UI_STATE),
 		},
 
 		sessions: {
-			list: (scope, device) => transport.invoke(IPC_COMMANDS.SESSIONS_LIST, { scope, device }),
-			listShared: device =>
-				transport.invoke(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", device, versioned: true }),
+			list: (scope, device) => invoke(IPC_COMMANDS.SESSIONS_LIST, { scope, device }),
+			listShared: device => invoke(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", device, versioned: true }),
 			delete: (sessionPath, device, target) =>
-				transport.invoke(IPC_COMMANDS.SESSIONS_DELETE, {
+				invoke(IPC_COMMANDS.SESSIONS_DELETE, {
 					sessionPath,
 					device,
 					...(target?.backend ? { backend: target.backend } : {}),
 					...(target?.resumeHandle !== undefined ? { resumeHandle: target.resumeHandle } : {}),
 				}),
 			/** Stop every turn on the session (on `device` when given) and resolve once they have ended. */
-			stop: (sessionPath, device) => transport.invoke(IPC_COMMANDS.SESSIONS_STOP, { sessionPath, device }),
-			rename: (sessionPath, name, device) =>
-				transport.invoke(IPC_COMMANDS.SESSIONS_RENAME, { sessionPath, name, device }),
-			search: (query, scope, device) => transport.invoke(IPC_COMMANDS.SESSIONS_SEARCH, { query, scope, device }),
-			messages: (sessionPath, device) => transport.invoke(IPC_COMMANDS.SESSIONS_MESSAGES, { sessionPath, device }),
+			stop: (sessionPath, device) => invoke(IPC_COMMANDS.SESSIONS_STOP, { sessionPath, device }),
+			rename: (sessionPath, name, device) => invoke(IPC_COMMANDS.SESSIONS_RENAME, { sessionPath, name, device }),
+			search: (query, scope, device) => invoke(IPC_COMMANDS.SESSIONS_SEARCH, { query, scope, device }),
+			messages: (sessionPath, device) => invoke(IPC_COMMANDS.SESSIONS_MESSAGES, { sessionPath, device }),
 			tail: (sessionPath, device, botId) =>
-				transport.invoke(IPC_COMMANDS.SESSIONS_TAIL, { sessionPath, device, ...(botId ? { botId } : {}) }),
-			move: (sessionPath, cwd, device) => transport.invoke(IPC_COMMANDS.SESSIONS_MOVE, { sessionPath, cwd, device }),
+				invoke(IPC_COMMANDS.SESSIONS_TAIL, { sessionPath, device, ...(botId ? { botId } : {}) }),
+			move: (sessionPath, cwd, device) => invoke(IPC_COMMANDS.SESSIONS_MOVE, { sessionPath, cwd, device }),
 			/** Hand this computer's stored session to the paired computer `device` (id or name): where it lives now. */
-			handOff: (sessionPath, device) => transport.invoke(IPC_COMMANDS.SESSIONS_HAND_OFF, { sessionPath, device }),
+			handOff: (sessionPath, device) => invoke(IPC_COMMANDS.SESSIONS_HAND_OFF, { sessionPath, device }),
 			/** What each row's session works in (`session-target.ts`), read on the computer that runs it. */
-			targets: (sessions, device) => transport.invoke(IPC_COMMANDS.SESSIONS_TARGETS, { sessions, device }),
+			targets: (sessions, device) => invoke(IPC_COMMANDS.SESSIONS_TARGETS, { sessions, device }),
 			/** Repository images by root; resolves once each was looked up (bounded, cached on that computer). */
-			artwork: (roots, device) => transport.invoke(IPC_COMMANDS.SESSIONS_ARTWORK, { roots, device }),
+			artwork: (roots, device) => invoke(IPC_COMMANDS.SESSIONS_ARTWORK, { roots, device }),
 			/** The pull request of a row's branch, read in its repository root on that computer (null: none). */
-			pullRequest: (root, branch, device) =>
-				transport.invoke(IPC_COMMANDS.SESSIONS_PULL_REQUEST, { root, branch, device }),
-			links: (command, device) => transport.invoke(IPC_COMMANDS.SESSIONS_LINKS, { command, device }),
+			pullRequest: (root, branch, device) => invoke(IPC_COMMANDS.SESSIONS_PULL_REQUEST, { root, branch, device }),
+			links: (command, device) => invoke(IPC_COMMANDS.SESSIONS_LINKS, { command, device }),
 			saveDiagnosticBundle: call(IPC_COMMANDS.SESSIONS_DUMP_BUNDLE),
 			openInNewWindow: call(IPC_COMMANDS.SESSION_OPEN_NEW_WINDOW),
 			/** A new window that opens on the all-sessions board (false on a phone's page: a page is one window). */
@@ -681,8 +681,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			// bar's views (`"workspaces"`, `{ space, scan }`), so the popover adds no channel to the first screen.
 			use: call(IPC_COMMANDS.RESOURCES_READ) as OmpApi["sessions"]["use"],
 			act: call(IPC_COMMANDS.RESOURCES_ACT),
-			endProcess: (ompPid, pid, startedMs) =>
-				transport.invoke(IPC_COMMANDS.RESOURCES_END_PROCESS, { ompPid, pid, startedMs }),
+			endProcess: (ompPid, pid, startedMs) => invoke(IPC_COMMANDS.RESOURCES_END_PROCESS, { ompPid, pid, startedMs }),
 			giveBack: call(IPC_COMMANDS.RESOURCES_GIVE_BACK),
 			consumePendingOpen: call(IPC_COMMANDS.SESSION_CONSUME_PENDING),
 			summaries: call(IPC_COMMANDS.SESSION_SUMMARIES),
@@ -695,20 +694,20 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			seenSinceRun: call(IPC_COMMANDS.TABS_SEEN_SINCE_RUN),
 			// A caller with the old arguments must ask even an older host for the one Home.
 			spawn: payload =>
-				transport.invoke(
+				invoke(
 					IPC_COMMANDS.SPAWN_TAB,
 					payload.botHome ? { ...payload, botHome: { id: payload.botHome.id, rotate: false } } : payload,
 				),
 			worktreeOn: call(IPC_COMMANDS.WORKTREE_ON),
 			openBotChat: (botId, sessionPath, home, tabId) =>
-				transport.invoke(IPC_COMMANDS.OPEN_BOT_CHAT, {
+				invoke(IPC_COMMANDS.OPEN_BOT_CHAT, {
 					botId,
 					sessionPath,
 					...((home || !sessionPath) && { home: "home" }),
 					...(tabId && { tabId }),
 				}),
 			close: async (tabId, expectedTurn, options) => {
-				const closed = await transport.invoke<boolean>(
+				const closed = await invoke<boolean>(
 					IPC_COMMANDS.CLOSE_TAB,
 					expectedTurn === undefined && !options?.rejectIfBusy
 						? { tabId }
@@ -722,14 +721,14 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				return closed;
 			},
 			setActive: async tabId => {
-				const switched = await transport.invoke<boolean>(IPC_COMMANDS.SET_ACTIVE_TAB, { tabId });
+				const switched = await invoke<boolean>(IPC_COMMANDS.SET_ACTIVE_TAB, { tabId });
 				if (switched) activeTabId = tabId;
 				return switched;
 			},
 			setSelection: call(TABS_SET_SELECTION),
-			syncWindowVisibility: windowVisible => transport.invoke(IPC_COMMANDS.SET_TAB_VIEW, { windowVisible }),
+			syncWindowVisibility: windowVisible => invoke(IPC_COMMANDS.SET_TAB_VIEW, { windowVisible }),
 			setView: async (focusedTabId, visibleTabIds, split, rememberedSplits) => {
-				const switched = await transport.invoke<boolean>(IPC_COMMANDS.SET_TAB_VIEW, {
+				const switched = await invoke<boolean>(IPC_COMMANDS.SET_TAB_VIEW, {
 					focusedTabId,
 					visibleTabIds,
 					split,
@@ -738,13 +737,12 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 				if (switched) activeTabId = focusedTabId;
 				return switched;
 			},
-			reorder: tabIds => transport.invoke(IPC_COMMANDS.REORDER_TABS, { tabIds }),
+			reorder: tabIds => invoke(IPC_COMMANDS.REORDER_TABS, { tabIds }),
 			reportFileEdits: async dirtyTabId => {
-				await transport.invoke(IPC_COMMANDS.FILE_EDIT_REPORT, { dirtyTabId } satisfies IpcFileEditReportPayload);
+				await invoke(IPC_COMMANDS.FILE_EDIT_REPORT, { dirtyTabId } satisfies IpcFileEditReportPayload);
 			},
 			answerAgentClose: callVoid(IPC_COMMANDS.AGENT_CLOSE_ANSWER),
-			getSessionOwner: (sessionPath, device) =>
-				transport.invoke(IPC_COMMANDS.GET_SESSION_OWNER, { sessionPath, device }),
+			getSessionOwner: (sessionPath, device) => invoke(IPC_COMMANDS.GET_SESSION_OWNER, { sessionPath, device }),
 		},
 
 		remote: {
@@ -754,23 +752,21 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			setDeviceName: call(IPC_COMMANDS.REMOTE_SET_DEVICE_NAME),
 			revokePeer: call(IPC_COMMANDS.REMOTE_REVOKE_PEER),
 			blockPeer: call(IPC_COMMANDS.REMOTE_BLOCK_PEER),
-			setPeerLimits: (deviceId, limits) =>
-				transport.invoke(IPC_COMMANDS.REMOTE_SET_PEER_LIMITS, { deviceId, limits }),
-			renameHost: (deviceId, name) => transport.invoke(IPC_COMMANDS.REMOTE_RENAME_HOST, { deviceId, name }),
-			renamePeer: (deviceId, name) => transport.invoke(IPC_COMMANDS.REMOTE_RENAME_PEER, { deviceId, name }),
+			setPeerLimits: (deviceId, limits) => invoke(IPC_COMMANDS.REMOTE_SET_PEER_LIMITS, { deviceId, limits }),
+			renameHost: (deviceId, name) => invoke(IPC_COMMANDS.REMOTE_RENAME_HOST, { deviceId, name }),
+			renamePeer: (deviceId, name) => invoke(IPC_COMMANDS.REMOTE_RENAME_PEER, { deviceId, name }),
 			watchTailnet: call(IPC_COMMANDS.REMOTE_WATCH_TAILNET),
 			connect: call(IPC_COMMANDS.REMOTE_CONNECT),
 			tailscaleAction: call(IPC_COMMANDS.REMOTE_TAILSCALE_ACTION),
 			dismissForgotten: call(IPC_COMMANDS.REMOTE_DISMISS_FORGOTTEN),
 			removeHost: call(IPC_COMMANDS.REMOTE_REMOVE_HOST),
-			listDirs: (deviceId, path, query) =>
-				transport.invoke(IPC_COMMANDS.REMOTE_LIST_DIRS, { deviceId, path, query }),
+			listDirs: (deviceId, path, query) => invoke(IPC_COMMANDS.REMOTE_LIST_DIRS, { deviceId, path, query }),
 			onState: on(IPC_EVENTS.REMOTE_STATE),
 			onTailnet: on(IPC_EVENTS.REMOTE_TAILNET),
 		},
 
 		stats: {
-			fetch: (path, params, device) => transport.invoke(IPC_COMMANDS.STATS_FETCH, { path, params, device }),
+			fetch: (path, params, device) => invoke(IPC_COMMANDS.STATS_FETCH, { path, params, device }),
 		},
 
 		bench: {
@@ -797,20 +793,20 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 
 		prefs: {
-			get: key => transport.invoke(IPC_COMMANDS.PREFS_GET, { key }),
+			get: key => invoke(IPC_COMMANDS.PREFS_GET, { key }),
 			set: (key: string, value: unknown, device?: string) =>
-				transport.invoke(IPC_COMMANDS.PREFS_SET, device === undefined ? { key, value } : { key, value, device }),
-			getLaunchProfile: (cwd, device) => transport.invoke(IPC_COMMANDS.PREFS_GET_LAUNCH_PROFILE, { cwd, device }),
+				invoke(IPC_COMMANDS.PREFS_SET, device === undefined ? { key, value } : { key, value, device }),
+			getLaunchProfile: (cwd, device) => invoke(IPC_COMMANDS.PREFS_GET_LAUNCH_PROFILE, { cwd, device }),
 			defaultBrowserStatus: call(IPC_COMMANDS.DEFAULT_BROWSER_STATUS),
 			installBrowserRelay: browser =>
-				transport.invoke(IPC_COMMANDS.DEFAULT_BROWSER_INSTALL_RELAY, {
+				invoke(IPC_COMMANDS.DEFAULT_BROWSER_INSTALL_RELAY, {
 					browser,
 				} satisfies IpcInstallBrowserRelayPayload),
-			macPermissionsStatus: device => transport.invoke(IPC_COMMANDS.MAC_PERMISSIONS_STATUS, { device }),
+			macPermissionsStatus: device => invoke(IPC_COMMANDS.MAC_PERMISSIONS_STATUS, { device }),
 			requestMacPermission: (permission, options) =>
-				transport.invoke(IPC_COMMANDS.MAC_PERMISSIONS_REQUEST, { permission, ...options }),
+				invoke(IPC_COMMANDS.MAC_PERMISSIONS_REQUEST, { permission, ...options }),
 			updateLaunchProfile: (cwd, patch, device) =>
-				transport.invoke(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, { cwd, patch, device }),
+				invoke(IPC_COMMANDS.PREFS_UPDATE_LAUNCH_PROFILE, { cwd, patch, device }),
 			updateSidebar: call(IPC_COMMANDS.PREFS_UPDATE_SIDEBAR),
 			onChanged: on(IPC_EVENTS.PREFS_CHANGED),
 		},
@@ -818,7 +814,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		sidecar: {
 			restart: call(IPC_COMMANDS.SIDECAR_RESTART),
 			selectProject: call(IPC_COMMANDS.SIDECAR_SELECT_PROJECT),
-			setProject: cwd => transport.invoke(IPC_COMMANDS.SIDECAR_SET_PROJECT, { cwd }),
+			setProject: cwd => invoke(IPC_COMMANDS.SIDECAR_SET_PROJECT, { cwd }),
 			defaultWorkspace: call(IPC_COMMANDS.SIDECAR_DEFAULT_WORKSPACE),
 			getStatus: call(IPC_COMMANDS.SIDECAR_STATUS_GET),
 		},
@@ -850,26 +846,25 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 
 		fs: {
 			list: (path, maxDepth, maxEntries, tabId, filters) =>
-				transport.invoke(IPC_COMMANDS.FS_LIST, { path, maxDepth, maxEntries, tabId, filters }),
-			read: (path, maxBytes, tabId) => transport.invoke(IPC_COMMANDS.FS_READ, { path, maxBytes, tabId }),
-			stat: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_STAT, { path, tabId }),
-			mutate: (mutation, tabId) => transport.invoke(IPC_COMMANDS.FS_MUTATE, { mutation, tabId, origin: fsOrigin }),
+				invoke(IPC_COMMANDS.FS_LIST, { path, maxDepth, maxEntries, tabId, filters }),
+			read: (path, maxBytes, tabId) => invoke(IPC_COMMANDS.FS_READ, { path, maxBytes, tabId }),
+			stat: (path, tabId) => invoke(IPC_COMMANDS.FS_STAT, { path, tabId }),
+			mutate: (mutation, tabId) => invoke(IPC_COMMANDS.FS_MUTATE, { mutation, tabId, origin: fsOrigin }),
 			onChanged: callback =>
 				subscribe<IpcFsChanged>(IPC_EVENTS.FS_CHANGED, change => {
 					if (change.origin !== fsOrigin) callback(change);
 				}),
-			format: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_FORMAT, { request, tabId }),
-			search: (request, tabId) => transport.invoke(IPC_COMMANDS.FS_SEARCH, { request, tabId }),
-			readImage: (path, tabId, shown) => transport.invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId, shown }),
-			readBinary: (path, maxBytes, tabId) =>
-				transport.invoke(IPC_COMMANDS.FS_READ_BINARY, { path, maxBytes, tabId }),
+			format: (request, tabId) => invoke(IPC_COMMANDS.FS_FORMAT, { request, tabId }),
+			search: (request, tabId) => invoke(IPC_COMMANDS.FS_SEARCH, { request, tabId }),
+			readImage: (path, tabId, shown) => invoke(IPC_COMMANDS.FS_READ_IMAGE, { path, tabId, shown }),
+			readBinary: (path, maxBytes, tabId) => invoke(IPC_COMMANDS.FS_READ_BINARY, { path, maxBytes, tabId }),
 			filePreview: (path, tabId) =>
-				transport.invoke(IPC_COMMANDS.FS_FILE_PREVIEW, { path, tabId } satisfies IpcFsFilePreviewPayload),
-			mediaStream: (path, tabId) => transport.invoke(IPC_COMMANDS.FS_MEDIA_STREAM, { path, tabId }),
+				invoke(IPC_COMMANDS.FS_FILE_PREVIEW, { path, tabId } satisfies IpcFsFilePreviewPayload),
+			mediaStream: (path, tabId) => invoke(IPC_COMMANDS.FS_MEDIA_STREAM, { path, tabId }),
 			releaseMediaStream: emit(IPC_COMMANDS.FS_MEDIA_RELEASE),
 			uploadToHost: async (tabId, file, options) => {
 				const send = async (from: number, to: number, part?: IpcFsUploadPart) =>
-					transport.invoke<IpcFsUploadToHostResult>(IPC_COMMANDS.FS_UPLOAD_TO_HOST, {
+					invoke<IpcFsUploadToHostResult>(IPC_COMMANDS.FS_UPLOAD_TO_HOST, {
 						tabId,
 						name: file.name,
 						data: new Uint8Array(await file.slice(from, to).arrayBuffer()),
@@ -890,8 +885,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			/** A picture in a format models refuse, as the one stock's image path makes of it (PNG or JPEG). */
 			imageToModel: call(IPC_COMMANDS.IMAGE_TO_MODEL),
 			revealCopy: call(IPC_COMMANDS.FS_REVEAL_COPY),
-			saveCopy: (path, tabId) =>
-				transport.invoke(IPC_COMMANDS.FS_SAVE_COPY, { path, tabId } satisfies IpcFsSaveCopyPayload),
+			saveCopy: (path, tabId) => invoke(IPC_COMMANDS.FS_SAVE_COPY, { path, tabId } satisfies IpcFsSaveCopyPayload),
 		},
 		draftPictures: {
 			put: callVoid(IPC_COMMANDS.DRAFT_PICTURES_PUT),
@@ -900,13 +894,13 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 
 		editor: {
-			openExternal: content => transport.invoke(IPC_COMMANDS.EDITOR_OPEN_EXTERNAL, { content }),
+			openExternal: content => invoke(IPC_COMMANDS.EDITOR_OPEN_EXTERNAL, { content }),
 		},
 
 		worktreeLifecycle: {
 			prompts: call(IPC_COMMANDS.WORKTREE_PROMPTS_GET),
 			answer: async (id, accept) => {
-				await transport.invoke(IPC_COMMANDS.WORKTREE_PROMPT_ANSWER, {
+				await invoke(IPC_COMMANDS.WORKTREE_PROMPT_ANSWER, {
 					id,
 					accept,
 				} satisfies IpcWorktreePromptAnswer);
@@ -921,10 +915,10 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		accountTarget,
 		/** The registered accounts' usage, served by the core (`crates/agent/src/usage`). */
 		usage: {
-			overview: sort => transport.invoke(USAGE_OVERVIEW, sort ? { sort } : {}),
-			history: request => transport.invoke(USAGE_HISTORY, request ?? {}),
+			overview: sort => invoke(USAGE_OVERVIEW, sort ? { sort } : {}),
+			history: request => invoke(USAGE_HISTORY, request ?? {}),
 			/** Reads every CLI account's usage with its own sign-in (no tab needed), then answers the overview. */
-			refresh: request => transport.invoke(USAGE_REFRESH, request ?? {}),
+			refresh: request => invoke(USAGE_REFRESH, request ?? {}),
 		},
 	};
 }

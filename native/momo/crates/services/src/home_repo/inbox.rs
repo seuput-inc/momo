@@ -1,0 +1,448 @@
+//! SQLite WAL is the write-ahead record for two independent operations:
+//! local file replacement and remote publication. Never discard it on an
+//! indexing failure or use a transport error as evidence that a push failed.
+use std::path::Path;
+
+use momo_base::clock::wall_ms;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+
+use super::curator::{Claim, Submission};
+use super::{Error, Result, firewall, open_database};
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub(super) struct Edit {
+    pub path: String,
+    pub text: Option<String>,
+    pub resolved: Option<String>,
+}
+
+impl Edit {
+    pub fn blob(&self) -> Option<String> {
+        self.text
+            .as_ref()
+            .map(|text| firewall::blob(text.as_bytes()))
+    }
+    pub fn check(&self) -> Result<()> {
+        match &self.text {
+            Some(text) => firewall::validate_file(&self.path, text.as_bytes()),
+            None => firewall::validate_path(&self.path),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct Conflict {
+    pub path: String,
+    pub base: Option<String>,
+    pub local: Option<String>,
+    pub remote: Option<String>,
+    pub remote_head: String,
+    /// The competing content was written by another editor during a save.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub working_tree: bool,
+}
+
+/// Durable before the first file operation. A rename publishes the new file
+/// first, then removes the old one only if its revision still matches.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Intent {
+    pub op_id: String,
+    pub fingerprint: String,
+    pub writes: Vec<(Option<String>, Edit)>,
+}
+
+/// The commit object is pinned locally before this record is written. A
+/// confirmed plan is replayable without any network or a second commit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct Publication {
+    pub oid: String,
+    pub parent: Option<String>,
+    pub confirmed: bool,
+    // Only these exact revisions may be retired on confirmation. A later
+    // offline save must stay queued, even if it touches the same path.
+    pub edits: Vec<Edit>,
+    pub keys: Vec<String>,
+}
+
+pub(super) struct Inbox(Connection);
+
+fn integer(value: u64) -> Result<i64> {
+    i64::try_from(value).map_err(|_| Error::InvalidPath)
+}
+
+fn encoded(value: &impl Serialize) -> Result<String> {
+    serde_json::to_string(value).map_err(|_| Error::RemoteRejected)
+}
+
+fn decoded<T: DeserializeOwned>(text: &str) -> Result<T> {
+    serde_json::from_str(text).map_err(|_| Error::RemoteRejected)
+}
+
+fn set(db: &Connection, key: &str, value: &impl Serialize) -> Result<()> {
+    db.execute(
+        "INSERT OR REPLACE INTO state VALUES(?1,?2)",
+        params![key, encoded(value)?],
+    )?;
+    Ok(())
+}
+
+impl Inbox {
+    pub fn open(path: &Path) -> Result<Self> {
+        let mut db = open_database(path)?;
+        let mode: String = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))?;
+        if mode != "wal" {
+            return Err(Error::RemoteRejected);
+        }
+        db.execute_batch("PRAGMA synchronous=FULL; PRAGMA wal_autocheckpoint=256; PRAGMA journal_size_limit=1048576;")?;
+        let version: u32 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+        if version > 1 {
+            return Err(Error::RemoteRejected);
+        }
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("inbox.sql"))?;
+        // A process died before a publication was durably prepared. A later
+        // owner must acquire a fresh lease. Never reset an ambiguous push.
+        tx.execute("UPDATE proposals SET state='queued' WHERE state IN ('claimed','validated','prepared','committing') AND oid IS NULL",[])?;
+        tx.execute("UPDATE leader SET token=NULL", [])?;
+        tx.commit()?;
+        Ok(Self(db))
+    }
+
+    #[cfg(test)]
+    pub fn set_read_only(&self, enabled: bool) {
+        self.0.pragma_update(None, "query_only", enabled).unwrap();
+    }
+
+    pub fn get<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>> {
+        let text: Option<String> = self
+            .0
+            .query_row("SELECT value FROM state WHERE key=?1", [key], |r| r.get(0))
+            .optional()?;
+        text.as_deref().map(decoded).transpose()
+    }
+
+    pub fn put(&self, key: &str, value: &impl Serialize) -> Result<()> {
+        set(&self.0, key, value)
+    }
+
+    pub fn remove(&self, key: &str) -> Result<()> {
+        self.0.execute("DELETE FROM state WHERE key=?1", [key])?;
+        Ok(())
+    }
+
+    pub fn edits(&self) -> Result<Vec<Edit>> {
+        let mut statement = self
+            .0
+            .prepare("SELECT path,content,resolved_head FROM edits ORDER BY path")?;
+        let rows = statement.query_map([], |row| {
+            Ok(Edit {
+                path: row.get(0)?,
+                text: row.get(1)?,
+                resolved: row.get(2)?,
+            })
+        })?;
+        let mut edits = Vec::new();
+        for row in rows {
+            let edit = row?;
+            edit.check()?;
+            edits.push(edit);
+        }
+        Ok(edits)
+    }
+
+    pub fn dirty(&self) -> Result<bool> {
+        Ok(self.0.query_row("SELECT EXISTS(SELECT 1 FROM edits) OR EXISTS(SELECT 1 FROM state WHERE key IN ('writing','publication'))",[],|r|r.get(0))?)
+    }
+
+    pub fn receipt(&self, id: &str, fingerprint: &str) -> Result<Option<String>> {
+        let row: Option<(String, String)> = self
+            .0
+            .query_row(
+                "SELECT request_hash,blob FROM operations WHERE op_id=?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        match row {
+            None => Ok(None),
+            Some((hash, blob)) if hash == fingerprint => Ok(Some(blob)),
+            Some(_) => Err(Error::RevisionConflict),
+        }
+    }
+
+    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
+        Ok(self.get("conflicts")?.unwrap_or_default())
+    }
+
+    /// Retire the journal and record each applied edit or its competing
+    /// versions atomically. Only a complete write earns a success receipt.
+    pub fn finish_save(
+        &mut self,
+        intent: &Intent,
+        interrupted: Vec<Conflict>,
+    ) -> Result<Option<String>> {
+        let mut conflicts = self.conflicts()?;
+        let blob = if interrupted.is_empty() {
+            Some(
+                intent
+                    .writes
+                    .first()
+                    .and_then(|(_, edit)| edit.blob())
+                    .ok_or(Error::InvalidPath)?,
+            )
+        } else {
+            None
+        };
+        let tx = self.0.transaction()?;
+        for (_, edit) in &intent.writes {
+            conflicts.retain(|c| c.path != edit.path);
+            if interrupted.iter().any(|c| c.path == edit.path) {
+                continue;
+            }
+            tx.execute(
+                "INSERT OR REPLACE INTO edits VALUES(?1,?2,?3)",
+                params![edit.path, edit.text, edit.resolved],
+            )?;
+        }
+        conflicts.extend(interrupted);
+        set(&tx, "conflicts", &conflicts)?;
+        if let Some(blob) = &blob {
+            tx.execute(
+                "INSERT INTO operations VALUES(?1,?2,?3)",
+                params![intent.op_id, intent.fingerprint, blob],
+            )?;
+        }
+        tx.execute("DELETE FROM state WHERE key='writing'", [])?;
+        tx.commit()?;
+        Ok(blob)
+    }
+
+    pub fn propose(&self, submission: &Submission) -> Result<String> {
+        let key = submission.key()?;
+        self.0.execute("INSERT OR IGNORE INTO proposals(key,submission,created,state) VALUES(?1,?2,?3,'queued')",
+            params![key,encoded(submission)?,integer(wall_ms())?])?;
+        Ok(key)
+    }
+
+    pub fn count(&self) -> Result<u64> {
+        let count: i64 = self.0.query_row(
+            "SELECT count(*) FROM proposals WHERE state NOT IN ('published','rejected')",
+            [],
+            |r| r.get(0),
+        )?;
+        u64::try_from(count).map_err(|_| Error::RemoteRejected)
+    }
+
+    pub fn due(&self) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT count(*)>=10 OR coalesce(min(created)<=?1,0)
+            OR count(*) FILTER (WHERE json_extract(submission,'$.proposal.kind')='correction')>0
+            FROM proposals WHERE state='queued'",
+            [integer(wall_ms().saturating_sub(6 * 60 * 60 * 1000))?],
+            |r| r.get(0),
+        )?)
+    }
+
+    pub fn list(&self, history: bool, limit: usize, offset: usize) -> Result<Value> {
+        let limit = limit.clamp(1, 100);
+        let mut statement=self.0.prepare("SELECT submission,created,state,oid,reason FROM proposals
+          WHERE (state IN ('published','rejected'))=?1 ORDER BY created DESC,key LIMIT ?2 OFFSET ?3")?;
+        let mut rows = statement.query(params![
+            history,
+            integer((limit + 1) as u64)?,
+            integer(offset as u64)?
+        ])?;
+        let mut size = 0;
+        let mut entries = Vec::new();
+        let mut truncated = false;
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(0)?;
+            size += data.len();
+            if entries.len() >= limit || firewall::validate_batch(size).is_err() {
+                truncated = true;
+                break;
+            }
+            let submission: Submission = decoded(&data)?;
+            submission.check()?;
+            let mut receipt = json!({"proposal": submission.proposal, "created":row.get::<_,i64>(1)?,
+                "state":row.get::<_,String>(2)?,"commit":row.get::<_,Option<String>>(3)?});
+            if let Some(reason) = row.get::<_, Option<String>>(4)? {
+                firewall::validate_text(&reason)?;
+                receipt["reason"] = Value::String(reason);
+            }
+            entries.push(receipt);
+        }
+        Ok(
+            json!({"op":if history {"learning"} else {"inbox"}, "receipts":entries,"truncated":truncated}),
+        )
+    }
+
+    pub fn queued(&self) -> Result<Vec<Submission>> {
+        let mut query=self.0.prepare("SELECT key,submission FROM proposals WHERE state='queued' ORDER BY created,key LIMIT 10")?;
+        let mut rows = query.query([])?;
+        let mut proposals = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(1)?;
+            bytes += data.len();
+            if firewall::validate_batch(bytes).is_err() {
+                break;
+            }
+            let candidate: Submission = decoded(&data)?;
+            if candidate.key()? != row.get::<_, String>(0)? {
+                return Err(Error::Forbidden);
+            }
+            proposals.push(candidate);
+        }
+        Ok(proposals)
+    }
+
+    pub fn reject(&self, key: &str, reason: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE proposals SET state='rejected',reason=?2 WHERE key=?1 AND state='queued'",
+            params![key, reason],
+        )?;
+        Ok(())
+    }
+
+    pub fn already_published(&mut self, keys: &[String], oid: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for key in keys {
+            tx.execute(
+                "UPDATE proposals SET state='published',oid=?2 WHERE key=?1 AND state='queued'",
+                params![key, oid],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn claim(&mut self, claim: &Claim<'_>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if tx.execute(
+            "UPDATE leader SET generation=?1,token=?2 WHERE generation<?1 AND token IS NULL",
+            params![integer(claim.lease.generation)?, claim.lease.token],
+        )? != 1
+        {
+            return Err(Error::CuratorBusy);
+        }
+        for key in &claim.election.keys {
+            if tx.execute(
+                "UPDATE proposals SET state='claimed' WHERE key=?1 AND state='queued'",
+                [key],
+            )? != 1
+            {
+                return Err(Error::CuratorBusy);
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn transition(&mut self, claim: &Claim<'_>, from: &str, to: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for key in &claim.election.keys {
+            if tx.execute(
+                "UPDATE proposals SET state=?3 WHERE key=?1 AND state=?2 AND
+                EXISTS(SELECT 1 FROM leader WHERE generation=?4 AND token=?5)",
+                params![
+                    key,
+                    from,
+                    to,
+                    integer(claim.lease.generation)?,
+                    claim.lease.token
+                ],
+            )? != 1
+            {
+                return Err(Error::CuratorBusy);
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn release(&mut self, claim: &Claim<'_>) -> Result<()> {
+        let tx = self.0.transaction()?;
+        if tx.execute(
+            "UPDATE leader SET token=NULL WHERE generation=?1 AND token=?2",
+            params![integer(claim.lease.generation)?, claim.lease.token],
+        )? == 1
+        {
+            for key in &claim.election.keys {
+                tx.execute("UPDATE proposals SET state='queued' WHERE key=?1 AND oid IS NULL AND state NOT IN ('published','rejected')",[key])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn record(&mut self, publication: &Publication) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for key in &publication.keys {
+            if tx.execute(
+                "UPDATE proposals SET state='pushing',oid=?2 WHERE key=?1 AND state='committing'",
+                params![key, publication.oid],
+            )? != 1
+            {
+                return Err(Error::CuratorBusy);
+            }
+        }
+        set(&tx, "publication", publication)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn unknown(&self, oid: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE proposals SET state='unknown' WHERE oid=?1 AND state='pushing'",
+            [oid],
+        )?;
+        Ok(())
+    }
+
+    pub fn abandon(&mut self, publication: &Publication) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute("UPDATE proposals SET state='queued',oid=NULL WHERE oid=?1 AND state IN ('pushing','unknown')",[&publication.oid])?;
+        tx.execute("DELETE FROM state WHERE key='publication'", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn installed(&mut self, plan: &Publication) -> Result<()> {
+        let oid = plan.oid.as_str();
+        let tx = self.0.transaction()?;
+        tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
+        set(&tx, "head", &oid)?;
+        for edit in &plan.edits {
+            tx.execute(
+                "DELETE FROM edits WHERE path=?1 AND content IS ?2 AND resolved_head IS ?3",
+                params![edit.path, edit.text, edit.resolved],
+            )?;
+        }
+        tx.execute("DELETE FROM state WHERE key='publication'", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn unacknowledged(&self) -> Result<Vec<(String, Vec<String>)>> {
+        let mut query=self.0.prepare("SELECT oid,json_group_array(key) FROM proposals WHERE state='published' AND acknowledged=0 GROUP BY oid")?;
+        let mut rows = query.query([])?;
+        let mut receipts = Vec::new();
+        while let Some(row) = rows.next()? {
+            let data: String = row.get(1)?;
+            receipts.push((row.get(0)?, decoded(&data)?));
+        }
+        Ok(receipts)
+    }
+
+    pub fn acknowledge(&self, oid: &str) -> Result<()> {
+        self.0.execute(
+            "UPDATE proposals SET acknowledged=1 WHERE oid=?1 AND state='published'",
+            [oid],
+        )?;
+        Ok(())
+    }
+}

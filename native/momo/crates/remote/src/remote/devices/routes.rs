@@ -133,6 +133,9 @@ pub const DESKTOP_METHODS: &[&str] = &[
     "host.botConnectors.import",
     "terminal.shells",
     "terminal.request",
+    "host.homeRepo.read",
+    "host.homeRepo.manage",
+    "host.homeRepo.save",
     "host.memory.pull",
     "host.memory.push",
     "host.memory.conclusions.pull",
@@ -493,7 +496,7 @@ mod tests {
     }
 }
 
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 mod loopback;
-#[cfg(feature = "test-support")]
+#[cfg(any(test, feature = "test-support"))]
 pub use loopback::Loopback;

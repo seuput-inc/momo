@@ -220,6 +220,29 @@ pub(super) struct Center<'a> {
 }
 
 impl Center<'_> {
+    pub(super) fn github<'a>(tools: &'a Tools, cwd: &'a str) -> Center<'a> {
+        Center {
+            tools,
+            cwd,
+            host: Some("github.com"),
+            named: None,
+        }
+    }
+
+    pub(super) async fn create(
+        &self,
+        name: &str,
+        visibility: &str,
+        description: &str,
+    ) -> Result<String, Fault> {
+        let visibility = format!("--{visibility}");
+        let mut args = vec!["repo", "create", name, &visibility];
+        if !description.is_empty() {
+            args.extend(["--description", description]);
+        }
+        self.call(&args, None).await
+    }
+
     /// One gh run on the chosen host; its failure is `github_failed`, or `gh_unauthenticated` by gh's words.
     pub(super) async fn call(
         &self,
@@ -663,7 +686,7 @@ fn github_host(host: &str) -> bool {
 }
 
 /// `GITHUB_REPO_NAME_PATTERN`: `^[A-Za-z0-9._-]{1,100}$`.
-fn github_repo_name(name: &str) -> bool {
+pub(super) fn github_repo_name(name: &str) -> bool {
     (1..=100).contains(&name.len())
         && name
             .bytes()
@@ -671,7 +694,7 @@ fn github_repo_name(name: &str) -> bool {
 }
 
 /// `GITHUB_REPO_PATTERN`: `OWNER/NAME`, the owner a login (`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})`).
-fn github_repo(repo: &str) -> bool {
+pub(super) fn github_repo(repo: &str) -> bool {
     repo.split_once('/').is_some_and(|(owner, name)| {
         (1..=39).contains(&owner.len())
             && owner.starts_with(|c: char| c.is_ascii_alphanumeric())
@@ -884,12 +907,7 @@ pub async fn command(
             visibility,
             description,
         } => {
-            let visibility = format!("--{visibility}");
-            let mut args = vec!["repo", "create", &name, &visibility];
-            if !description.is_empty() {
-                args.extend(["--description", &description]);
-            }
-            let url = printed_url(&center.call(&args, None).await?);
+            let url = printed_url(&center.create(&name, &visibility, &description).await?);
             Reply::json(&Url { url })
         }
         Op::RepoClone {

@@ -5,6 +5,7 @@
 //! node holds one device and one key (TOFU), a code-paired record binds to the first node it connects from with its
 //! old key, and a new device is recorded only once the person approved it when they asked to be asked (`admit`).
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::super::tailnet;
@@ -15,6 +16,34 @@ use crate::web;
 use crate::web::deps::{PairingDetails, PairingOutcome};
 use crate::web::devices::Blocks;
 use momo_base::relock::Relock;
+
+/// Owner-issued rights for one repository and one pairing. No permission
+/// implies any other. Connecting, disconnecting and delegating stay local.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct HomeRepoGrant {
+    pub read: bool,
+    pub manage: bool,
+    pub save: bool,
+}
+
+impl HomeRepoGrant {
+    pub(crate) fn permits(&self, channel: &str, op: Option<&str>) -> bool {
+        match (channel, op) {
+            (
+                "home-repo:read",
+                Some(
+                    "status" | "tree" | "search" | "document" | "section" | "outline" | "links"
+                    | "graph" | "history" | "diff" | "conflicts" | "inbox" | "learning",
+                ),
+            ) => self.read,
+            ("home-repo:manage", Some("sync" | "reindex" | "runCurator")) => self.manage,
+            ("home-repo:manage", Some("revert")) => self.manage && self.save,
+            ("home-repo:save", None) => self.save,
+            _ => false,
+        }
+    }
+}
 
 #[derive(PartialEq)]
 pub(super) struct ItemPin {
@@ -151,6 +180,10 @@ impl Devices {
     /// Recheck the handshake identity and the current sharing policy at
     /// each managed operation. A new hello supersedes the previous link.
     pub fn allows_item_peer(&self, peer: &str, link: u64) -> bool {
+        self.allows_pinned_peer(peer, link)
+    }
+
+    fn allows_pinned_peer(&self, peer: &str, link: u64) -> bool {
         let Some(record) = self.peers.relock().get(peer) else {
             return false;
         };
@@ -175,7 +208,7 @@ impl Devices {
         }
         let allowed =
             |(users, blocked): (Vec<String>, bool)| !blocked && allowed_login(&users, &pin.login);
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(policy) = self.item_policy.relock().clone() {
             return allowed(policy);
         }
@@ -185,12 +218,97 @@ impl Devices {
                 .is_some_and(allowed)
     }
 
+    /// Internal grant lookup key. Re-pairing with the same device id must
+    /// never pick up rights from an earlier pairing or another host.
+    pub fn home_repo_peer_key(&self, peer: &str) -> Option<String> {
+        let record = self.peers.relock().get(peer)?;
+        let pin = ItemPin::read(&record)?;
+        let bytes = serde_json::to_vec(&(
+            &self.identity.device_id,
+            peer,
+            pin.key,
+            pin.node,
+            pin.login,
+            pin.paired_at,
+        ))
+        .ok()?;
+        Some(crate::sha256_hex(&bytes))
+    }
+
+    /// Only a pinned, currently allowed peer may act on the active local
+    /// binding. A wrapped request cannot target another device or binding.
+    pub fn allows_home_repo_peer(
+        &self,
+        peer: &str,
+        link: u64,
+        method: &str,
+        params: &Value,
+        active_binding: &str,
+        grant: &HomeRepoGrant,
+    ) -> bool {
+        let channel = match method {
+            "host.homeRepo.read" => "home-repo:read",
+            "host.homeRepo.manage" => "home-repo:manage",
+            "host.homeRepo.save" => "home-repo:save",
+            _ => return false,
+        };
+        let Some(request) = params.get("request").and_then(Value::as_object) else {
+            return false;
+        };
+        let op = match request.get("op") {
+            None => None,
+            Some(Value::String(op)) => Some(op.as_str()),
+            _ => return false,
+        };
+        grant.permits(channel, op)
+            && params.as_object().is_some_and(|p| p.len() == 3)
+            && params["ownerDevice"].as_str() == Some(self.identity.device_id.as_str())
+            && !active_binding.trim().is_empty()
+            && params["binding"].as_str() == Some(active_binding)
+            && !request.contains_key("ownerDevice")
+            && !request.contains_key("binding")
+            && self.allows_pinned_peer(peer, link)
+            && super::super::has_link(link)
+    }
+
+    /// For outbound calls and incoming changes, a remembered host is usable
+    /// only while its current authenticated connection still holds the pin.
+    pub fn home_repo_link(&self, device: &str) -> Option<u64> {
+        let client = {
+            let inner = self.inner();
+            if inner.disposed {
+                return None;
+            }
+            inner.clients.get(device)?.clone()
+        };
+        let link = client.current_link()?;
+        client.item_owner_on(self, link).then_some(link)
+    }
+
+    /// Core supplies the subscriber's current grant, fetched for the active
+    /// binding and pairing just before delivery.
+    pub fn send_home_repo_change(
+        &self,
+        peer: &str,
+        link: u64,
+        active_binding: &str,
+        grant: &HomeRepoGrant,
+        event: &Value,
+    ) -> bool {
+        grant.read
+            && event.get("binding").and_then(Value::as_str) == Some(active_binding)
+            && self.send_pinned_notice(peer, link, super::notices::HOME_REPO_EVENT, event)
+    }
+
     pub fn send_item_check(&self, peer: &str, link: u64, data: &Value) -> bool {
-        let event = super::notices::ITEM_CHECK_EVENT;
+        self.send_pinned_notice(peer, link, super::notices::ITEM_CHECK_EVENT, data)
+    }
+
+    fn send_pinned_notice(&self, peer: &str, link: u64, event: &str, data: &Value) -> bool {
         let Some((_, checked)) = super::notices::notice(event, data) else {
             return false;
         };
-        self.allows_item_peer(peer, link)
+        self.allows_pinned_peer(peer, link)
             && super::super::send_on_link(
                 link,
                 json!({"t":"evt","event":event,"data":checked})
@@ -330,4 +448,146 @@ pub(super) fn allowed_login(allowed: &[String], login: &str) -> bool {
     let lower = |text: &str| js_trim(text).to_lowercase();
     let wanted = lower(login);
     !wanted.is_empty() && allowed.iter().any(|user| lower(user) == wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::remote::devices::routes::Loopback;
+    use crate::server::Events;
+
+    #[test]
+    fn home_repo_rights_are_independent_and_unknown_ops_are_denied() {
+        let read = "home-repo:read";
+        let manage = "home-repo:manage";
+        let save = "home-repo:save";
+        for mask in 0..8 {
+            let grant = HomeRepoGrant {
+                read: mask & 1 != 0,
+                manage: mask & 2 != 0,
+                save: mask & 4 != 0,
+            };
+            assert_eq!(grant.permits(read, Some("search")), grant.read);
+            assert_eq!(grant.permits(manage, Some("sync")), grant.manage);
+            assert_eq!(
+                grant.permits(manage, Some("revert")),
+                grant.manage && grant.save
+            );
+            assert_eq!(grant.permits(save, None), grant.save);
+            for op in [
+                "connect",
+                "create",
+                "disconnect",
+                "grant",
+                "repositories",
+                "unknown",
+            ] {
+                assert!(!grant.permits(manage, Some(op)));
+                assert!(!grant.permits(read, Some(op)));
+                assert!(!grant.permits(save, Some(op)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn home_repo_gate_pins_the_pairing_link_owner_and_binding() {
+        let profile = tempfile::tempdir().unwrap();
+        let (events, _keep, _frames) = Events::capture();
+        let mut wire = Loopback::open(profile.path(), events, |_, _, _, _, _, _| {
+            Box::pin(async { unreachable!() })
+        })
+        .await;
+        let devices = instance(wire.id).unwrap();
+        let peer = wire.peer.clone();
+        let key = devices.home_repo_peer_key(&peer).unwrap();
+        let grant = HomeRepoGrant {
+            read: true,
+            manage: true,
+            save: true,
+        };
+        let read = "host.homeRepo.read";
+        let request = json!({"ownerDevice":wire.host,"binding":"one","request":{"op":"tree"}});
+        let allowed = |link, method: &str, params: &Value| {
+            devices.allows_home_repo_peer(&peer, link, method, params, "one", &grant)
+        };
+        assert!(allowed(wire.link, read, &request));
+        assert!(!devices.allows_home_repo_peer(
+            &peer,
+            wire.link,
+            read,
+            &request,
+            "one",
+            &HomeRepoGrant::default()
+        ));
+        assert!(!devices.allows_home_repo_peer("other", wire.link, read, &request, "one", &grant));
+        assert!(!devices.allows_home_repo_peer(&peer, wire.link, read, &request, "two", &grant));
+        assert!(!allowed(wire.link, "host.homeRepo.unknown", &request));
+        for field in ["ownerDevice", "binding", "peer"] {
+            let mut modified = request.clone();
+            modified[field] = json!("other");
+            assert!(!allowed(wire.link, read, &modified));
+        }
+        for field in ["ownerDevice", "binding"] {
+            let mut modified = request.clone();
+            modified["request"][field] = json!("other");
+            assert!(!allowed(wire.link, read, &modified));
+        }
+        let mut modified = request.clone();
+        modified["request"] = json!({"op":null});
+        assert!(!allowed(wire.link, "host.homeRepo.save", &modified));
+        modified["request"] = json!({"path":"index.md","markdown":"hello","expectedBlob":null});
+        assert!(allowed(wire.link, "host.homeRepo.save", &modified));
+        modified["request"] = json!({"op":"revert"});
+        assert!(allowed(wire.link, "host.homeRepo.manage", &modified));
+
+        let binding = "a".repeat(64);
+        let event = json!({
+            "binding":binding,"generation":1,"head":"b".repeat(40),"sync":"clean",
+            "pendingProposals":0,"indexReady":true
+        });
+        let send = |link, binding: &str, rights: &HomeRepoGrant, data: &Value| {
+            devices.send_home_repo_change(&peer, link, binding, rights, data)
+        };
+        assert!(!send(wire.link, "other", &grant, &event));
+        assert!(!send(
+            wire.link,
+            &binding,
+            &HomeRepoGrant::default(),
+            &event
+        ));
+        let mut sensitive = event.clone();
+        sensitive["error"] = json!("private details");
+        assert!(!send(wire.link, &binding, &grant, &sensitive));
+        assert!(send(wire.link, &binding, &grant, &event));
+        assert_eq!(wire.event("host.homeRepo.changed").await, event);
+
+        wire.item_policy("owner", true);
+        assert!(!send(wire.link, &binding, &grant, &event));
+        assert!(!allowed(wire.link, read, &request));
+        wire.item_policy("other", false);
+        assert!(!allowed(wire.link, read, &request));
+        wire.item_policy("owner", false);
+        let old_link = wire.link;
+        wire.reconnect().await;
+        assert!(!allowed(old_link, read, &request));
+        assert!(!send(old_link, &binding, &grant, &event));
+        assert!(allowed(wire.link, read, &request));
+        assert_eq!(devices.home_repo_peer_key(&peer).unwrap(), key);
+        devices
+            .peers
+            .relock()
+            .update(&peer, vec![("pairedAt".into(), Some(json!(2)))])
+            .unwrap();
+        let new_pair = devices.home_repo_peer_key(&peer).unwrap();
+        assert_ne!(key, new_pair);
+        assert!(!allowed(wire.link, read, &request));
+        wire.reconnect().await;
+        assert!(allowed(wire.link, read, &request));
+        wire.replace_key("replacement");
+        assert_ne!(devices.home_repo_peer_key(&peer).unwrap(), new_pair);
+        assert!(!allowed(wire.link, read, &request));
+        wire.revoke();
+        assert!(devices.home_repo_peer_key(&peer).is_none());
+        assert!(!allowed(wire.link, read, &request));
+    }
 }

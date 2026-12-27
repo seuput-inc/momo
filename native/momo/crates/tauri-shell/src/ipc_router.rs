@@ -554,6 +554,20 @@ mod tests {
     }
 
     #[test]
+    fn home_repo_requests_are_core_invokes_and_changes_are_push_only() {
+        let policy = core_policy(&CORE);
+        for channel in ["home-repo:read", "home-repo:manage", "home-repo:save"] {
+            assert_eq!(policy[channel]["dir"], "invoke");
+            assert!(matches!(route(Dir::Invoke, channel), Route::Core));
+            assert!(matches!(route(Dir::Send, channel), Route::Refused(_)));
+        }
+        assert!(policy.get("home-repo:changed").is_none());
+        for dir in [Dir::Invoke, Dir::Send] {
+            assert!(matches!(route(dir, "home-repo:changed"), Route::Refused(_)));
+        }
+    }
+
+    #[test]
     fn wrap_answer_preserves_undefined_vs_null() {
         assert_eq!(wrap_answer(None), json!({}));
         assert_eq!(wrap_answer(Some(Value::Null)), json!({"value": null}));

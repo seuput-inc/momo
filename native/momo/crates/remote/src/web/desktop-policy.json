@@ -1010,6 +1010,21 @@
 			"permission": "host-admin",
 			"mode": "pass"
 		},
+		"home-repo:read": {
+			"dir": "invoke",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"home-repo:manage": {
+			"dir": "invoke",
+			"permission": "accounts-admin",
+			"mode": "pass"
+		},
+		"home-repo:save": {
+			"dir": "invoke",
+			"permission": "host-admin",
+			"mode": "pass"
+		},
 		"ai-memory:get-state": {
 			"dir": "invoke",
 			"permission": "workspace",
@@ -1593,6 +1608,11 @@
 			"mode": "pass"
 		},
 		"cli-tools:state": {
+			"dir": "push",
+			"permission": "workspace",
+			"mode": "pass"
+		},
+		"home-repo:changed": {
 			"dir": "push",
 			"permission": "workspace",
 			"mode": "pass"

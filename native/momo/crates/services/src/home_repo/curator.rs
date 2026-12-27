@@ -1,0 +1,259 @@
+//! Integration point for the on-demand curator. Implementations coordinate
+//! leases and generate proposals. All writes, fencing and publishing stay here.
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use super::{Error, Result, firewall};
+use momo_base::{clock::wall_ms, sha256_hex};
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Lesson,
+    Decision,
+    Playbook,
+    Skill,
+    Reference,
+    Correction,
+}
+
+/// The complete model input. No filesystem destination, shell command,
+/// submitter identity or authorization decision comes from the model.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Proposal {
+    pub kind: Kind,
+    pub title: String,
+    pub problem: String,
+    pub resolution: String,
+    #[serde(default)]
+    pub applies_to: Vec<String>,
+    pub evidence: Vec<String>,
+    #[serde(default)]
+    pub suggested_links: Vec<String>,
+}
+
+/// Issued by the authorized native tool host. Kept only in the local inbox.
+/// The proof is a reference to current evidence, never raw logs or credentials.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Submission {
+    pub proposal: Proposal,
+    pub source: String,
+    pub proof: String,
+}
+
+impl Submission {
+    pub(super) fn check(&self) -> Result<()> {
+        let p = &self.proposal;
+        if p.evidence.is_empty()
+            || p.title.len() > 512
+            || self.source.len() > 512
+            || self.proof.len() > 512
+            || [
+                &p.title,
+                &p.problem,
+                &p.resolution,
+                &self.source,
+                &self.proof,
+            ]
+            .into_iter()
+            .chain(&p.evidence)
+            .chain(&p.applies_to)
+            .any(|s| s.trim().is_empty())
+        {
+            return Err(Error::Forbidden);
+        }
+        for link in &p.suggested_links {
+            firewall::validate_path(link)?;
+        }
+        for text in [
+            &p.title,
+            &p.problem,
+            &p.resolution,
+            &self.source,
+            &self.proof,
+        ]
+        .into_iter()
+        .chain(&p.evidence)
+        .chain(&p.applies_to)
+        {
+            firewall::validate_text(text)?;
+        }
+        let bytes = serde_json::to_vec(self).map_err(|_| Error::Forbidden)?;
+        if bytes.len() > firewall::FILE_LIMIT {
+            return Err(Error::TooLarge);
+        }
+        Ok(())
+    }
+
+    /// One receipt across retries and devices. Source session IDs must not defeat
+    /// deduplication. Reordered tags, links or citations represent the same idea.
+    pub fn key(&self) -> Result<String> {
+        self.check()?;
+        let mut normalized = self.proposal.clone();
+        for list in [
+            &mut normalized.suggested_links,
+            &mut normalized.applies_to,
+            &mut normalized.evidence,
+        ] {
+            list.sort();
+            list.dedup();
+        }
+        Ok(sha256_hex(
+            &serde_json::to_vec(&normalized).map_err(|_| Error::Forbidden)?,
+        ))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Election {
+    pub binding: String,
+    pub device: String,
+    pub head: String,
+    pub keys: Vec<String>,
+}
+
+/// A grant from one shared electorate for this repository. The issuer must
+/// retain one vote across restarts, fence expired owners and require overlapping
+/// majorities when changing membership. Reachability alone is not membership.
+/// No quorum during a partition means proposals remain durably queued.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Lease {
+    pub binding: String,
+    pub device: String,
+    pub head: String,
+    pub generation: u64,
+    pub token: String,
+    pub expires_at: u64,
+    pub members: Vec<String>,
+    pub votes: Vec<String>,
+}
+
+impl Lease {
+    pub(super) fn covers(&self, election: &Election) -> bool {
+        let members: BTreeSet<_> = self.members.iter().collect();
+        let votes: BTreeSet<_> = self.votes.iter().collect();
+        self.generation > 0
+            && self.generation <= i64::MAX as u64
+            && !self.token.trim().is_empty()
+            && self.token.len() <= 512
+            && !self.device.trim().is_empty()
+            && self.members.iter().all(|id| !id.trim().is_empty())
+            && self.binding == election.binding
+            && self.device == election.device
+            && self.head == election.head
+            && self.expires_at > wall_ms()
+            && members.len() == self.members.len()
+            && votes.len() == self.votes.len()
+            && votes.contains(&self.device)
+            && votes.is_subset(&members)
+            && votes.len() > members.len() / 2
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Claim,
+    Commit,
+    Publish,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentEdit {
+    pub path: String,
+    pub expected_blob: Option<String>,
+    pub markdown: String,
+}
+
+/// A shared receipt may represent an in-flight push. Only Git ancestry can
+/// distinguish an accepted push from an expired lease with no publication.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Candidate {
+    pub binding: String,
+    pub keys: Vec<String>,
+    pub oid: String,
+}
+
+/// Methods run on a blocking worker, never on the IPC or network event loop.
+/// A leader is eligible only while synchronized to the given head. The shared
+/// authority rechecks current device grants, term, quorum and durable receipts
+/// on every fence. A repeated key already published must never receive a lease.
+/// A result is acknowledged only after the Git ancestry check has succeeded.
+pub trait CuratorPort: Send + Sync {
+    /// Return all known and ambiguous candidates for these keys, including
+    /// a previous leader that lost its push response. Fail closed if offline.
+    fn candidates(&self, election: &Election) -> Result<Vec<Candidate>>;
+    fn acquire(&self, election: &Election) -> Result<Lease>;
+    /// Durably associate keys and OID in the same quorum before pushing.
+    /// Reject stale terms and overlapping keys. The association outlives a
+    /// release until reconciled against the observed remote branch.
+    fn reserve(&self, lease: &Lease, election: &Election, oid: &str) -> Result<()>;
+    fn current(&self, lease: &Lease, election: &Election, phase: Phase) -> bool;
+    fn evidence_valid(&self, submission: &Submission) -> bool;
+    fn prepare(&self, lease: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>>;
+    fn release(&self, lease: &Lease);
+    fn published(&self, binding: &str, keys: &[String], oid: &str) -> Result<()>;
+}
+
+pub struct Unregistered;
+
+impl CuratorPort for Unregistered {
+    fn candidates(&self, _: &Election) -> Result<Vec<Candidate>> {
+        Err(Error::CuratorBusy)
+    }
+    fn acquire(&self, _: &Election) -> Result<Lease> {
+        Err(Error::CuratorBusy)
+    }
+    fn reserve(&self, _: &Lease, _: &Election, _: &str) -> Result<()> {
+        Err(Error::CuratorBusy)
+    }
+    fn current(&self, _: &Lease, _: &Election, _: Phase) -> bool {
+        false
+    }
+    fn evidence_valid(&self, _: &Submission) -> bool {
+        false
+    }
+    fn prepare(&self, _: &Lease, _: &[Submission]) -> Result<Vec<DocumentEdit>> {
+        Err(Error::CuratorBusy)
+    }
+    fn release(&self, _: &Lease) {}
+    fn published(&self, _: &str, _: &[String], _: &str) -> Result<()> {
+        Err(Error::CuratorBusy)
+    }
+}
+
+pub(super) struct Claim<'a> {
+    pub port: &'a dyn CuratorPort,
+    pub lease: Lease,
+    pub election: Election,
+    pub proposals: Vec<Submission>,
+}
+
+impl Claim<'_> {
+    pub fn check(&self, phase: Phase) -> Result<()> {
+        if !self.lease.covers(&self.election)
+            || !self.port.current(&self.lease, &self.election, phase)
+        {
+            return Err(Error::CuratorBusy);
+        }
+        for proposal in &self.proposals {
+            proposal.check()?;
+            if !self.port.evidence_valid(proposal) {
+                return Err(Error::Forbidden);
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.port.release(&self.lease);
+    }
+}

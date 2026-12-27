@@ -32,6 +32,8 @@ pub const SUMMARIES_METHOD: &str = "sessions.summaries";
 
 /// No account data travels in this notice. The receiver identifies the host by its link.
 pub const ACCOUNTS_EVENT: &str = "host.accounts.changed";
+/// Sent only to a link subscribed to this binding and still allowed to read it.
+pub const HOME_REPO_EVENT: &str = "host.homeRepo.changed";
 /// The host's sidebar project list changed (`PROJECTS_EVENT`: a `SidebarProjectsState`, checked by main).
 pub const PROJECTS_EVENT: &str = "host.projects.changed";
 /// Sessions the host deleted (`SESSIONS_DELETED_EVENT`: `{ paths, backend? }`).
@@ -67,8 +69,9 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 14] = [
+pub const NOTICES: [&str; 15] = [
     ACCOUNTS_EVENT,
+    HOME_REPO_EVENT,
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     PROJECTS_EVENT,
@@ -95,6 +98,7 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
     match event {
         MODEL_WAIT_EVENT => model_wait(data).map(|counts| ("modelWait", json!({"counts": counts}))),
         ACCOUNTS_EVENT if data.is_null() => Some(("accounts", Value::Null)),
+        HOME_REPO_EVENT if home_repo_change(data) => Some(("homeRepo", data.clone())),
         SESSION_LINKS_EVENT => Some(("sessionLinks", Value::Null)),
         PROJECTS_EVENT => data.is_object().then(|| ("projects", data.clone())),
         SESSIONS_DELETED_EVENT => sessions_deleted(data).map(|data| ("sessionsDeleted", data)),
@@ -109,6 +113,52 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         PORT_TUNNEL_EVENT => port_tunnel(data).map(|data| ("portTunnel", data)),
         _ => None,
     }
+}
+
+/// Metadata shared with the paired web connection. Neither the host identity,
+/// document text nor a Git error message is accepted from the wire.
+pub(crate) fn home_repo_change(event: &Value) -> bool {
+    let Some(data) = event.as_object() else {
+        return false;
+    };
+    let digest = |field: &str, len: usize| {
+        data.get(field)
+            .and_then(Value::as_str)
+            .is_some_and(|s| hex(s, len))
+    };
+    let error = data.get("error");
+    data.len() == 6 + usize::from(error.is_some())
+        && digest("binding", 64)
+        && data
+            .get("generation")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+        && (data.get("head") == Some(&Value::Null) || digest("head", 40))
+        && matches!(
+            data.get("sync").and_then(Value::as_str),
+            Some("clean" | "pending" | "offline" | "conflict" | "blocked")
+        )
+        && data.get("pendingProposals").is_some_and(Value::is_u64)
+        && data.get("indexReady").is_some_and(Value::is_boolean)
+        && error.is_none_or(|e| e.as_str().is_some_and(home_repo_error))
+}
+
+pub(super) fn home_repo_error(code: &str) -> bool {
+    matches!(
+        code,
+        "not_connected"
+            | "auth_required"
+            | "forbidden"
+            | "offline"
+            | "index_rebuilding"
+            | "revision_conflict"
+            | "invalid_path"
+            | "secret_detected"
+            | "too_large"
+            | "remote_rejected"
+            | "disk_full"
+            | "curator_busy"
+    )
 }
 
 /// `{ paths, backend? }` (`SessionsDeletedReply`): the paths that name a session; None when none does. `backend` as

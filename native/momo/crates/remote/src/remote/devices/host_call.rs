@@ -241,6 +241,26 @@ pub async fn request_in(
     params: Value,
     timeout_ms: Option<u64>,
 ) -> Result<Value, Fault> {
+    if method.starts_with("host.homeRepo.") {
+        // The operation belongs to this pairing and connection. In particular
+        // a save must not move to a replacement socket while being queued.
+        let offline = || Fault::new("remote_offline", "offline");
+        let link = devices.home_repo_link(device).ok_or_else(offline)?;
+        let (client, _) = find_in(devices, device).client().map_err(|_| offline())?;
+        let answer = client
+            .request_on(Some(link), method, params, timeout_ms)
+            .await;
+        if devices.home_repo_link(device) != Some(link) {
+            return Err(offline());
+        }
+        // Preserve the failure class even when the host marked the message
+        // for IPC. No path, account or diagnostic from the peer is forwarded.
+        return answer.map_err(|error| match error.code.as_str() {
+            "timeout" | "remote_timeout" | "remote_offline" => offline(),
+            code if super::notices::home_repo_error(code) => Fault::new(code.to_owned(), code),
+            _ => Fault::new("remote_rejected", "remote_rejected"),
+        });
+    }
     on(find_in(devices, device), method, params, timeout_ms).await
 }
 

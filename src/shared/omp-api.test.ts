@@ -33,6 +33,27 @@ function recording() {
 }
 
 describe("createOmpApi", () => {
+	it("keeps home reads, administration, saves and subscription lifetimes separate", async () => {
+		const { api, invoked, emit } = recording();
+		const changed = vi.fn();
+		const off = api.homeRepo.onChanged(changed);
+		const search = { op: "search", query: "HTTPServer", binding: "repo" } as const;
+		const sync = { op: "sync", ownerDevice: "host", binding: "repo" } as const;
+		const save = { path: "index.md", opId: "once", expectedBlob: null, markdown: "# Home" };
+		await api.homeRepo.read(search);
+		await api.homeRepo.manage(sync);
+		await api.homeRepo.save(save);
+		expect(invoked).toEqual([
+			{ channel: "home-repo:read", args: [search] },
+			{ channel: "home-repo:manage", args: [sync] },
+			{ channel: "home-repo:save", args: [save] },
+		]);
+		emit("home-repo:changed", { generation: 1 });
+		off();
+		emit("home-repo:changed", { generation: 2 });
+		expect(changed).toHaveBeenCalledExactlyOnceWith({ generation: 1 });
+	});
+
 	it("opts into compact read acknowledgements only on the negotiated path (#1098)", async () => {
 		const { api, invoked, answers } = recording();
 		const request = { action: "roomSeen", device: "desk", id: "crew", seq: 9 } as const;
