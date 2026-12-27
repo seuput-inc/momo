@@ -605,6 +605,68 @@ async fn two_bots_that_call_each_other_stop_until_the_owner_posts_again() {
 }
 
 #[tokio::test]
+async fn read_receipts_advance_both_feeds_without_replaying_the_room() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let host = &team.control;
+    host.rooms().change(&team.room, |room| {
+        for i in 1..=200 {
+            room.post(RoomMessage {
+                id: format!("message-{i}"),
+                author: team.ids["Ada"].clone(),
+                text: "x".repeat(100),
+                ..Default::default()
+            });
+        }
+    });
+    let feed = json!({"protocol":2,"action":"itemsFeed"});
+    let local = |mut query: Value| {
+        query["device"] = Value::Null;
+        host.items_query(query)
+    };
+    let desktop = local(feed.clone()).await.unwrap();
+    let peer = host.items_query_from(&feed).unwrap();
+    assert_eq!(desktop["roomSeenDelta"], true);
+    assert_eq!(peer["roomSeenDelta"], true);
+    let seen = |seq| json!({"action":"roomSeen","id":team.room,"seq":seq,"roomSeenDelta":true});
+    let ack = host.bots_command(seen(200)).await.unwrap();
+    assert_eq!(ack, json!({"roomSeen":{"id":team.room,"seq":200}}));
+    let since = |seed: &Value| json!({"protocol":2,"action":"itemsFeed","since":seed["version"],"roomSeenDelta":true});
+    let delta = local(since(&desktop)).await.unwrap();
+    let remote = host.items_query_from(&since(&peer)).unwrap();
+    for (before, after) in [(&desktop, &delta), (&peer, &remote)] {
+        assert_eq!(after["kind"], "delta");
+        assert_eq!(after["base"], before["version"]);
+        assert_ne!(after["version"], before["version"]);
+        assert_eq!(after["roomSeen"], json!([ack["roomSeen"]]));
+        assert!(after.get("rooms").is_none());
+    }
+    let old = json!({"protocol":2,"action":"itemsFeed","since":peer["version"]});
+    let old_peer = host.items_query_from(&old).unwrap();
+    assert_eq!(old_peer["kind"], "seed");
+    assert_eq!(old_peer["rooms"][0]["ownerSeen"], 200);
+    let full = host
+        .bots_command(json!({"action":"roomSeen","id":team.room,"seq":1}))
+        .await
+        .unwrap();
+    assert_eq!(full["rooms"][0]["messages"].as_array().unwrap().len(), 200);
+    assert_eq!(full["rooms"][0]["ownerSeen"], 200);
+    let idle = local(since(&delta)).await.unwrap();
+    assert_eq!(idle["version"], delta["version"]);
+    assert!(idle.get("roomSeen").is_none());
+    println!(
+        "200 posts, bytes: legacy command {}, ack {}, seed {}, delta {}",
+        full.to_string().len(),
+        ack.to_string().len(),
+        desktop.to_string().len(),
+        delta.to_string().len()
+    );
+
+    host.bots_changed();
+    assert_eq!(local(since(&desktop)).await.unwrap()["kind"], "seed");
+}
+
+#[tokio::test]
 async fn a_group_an_older_page_reads_still_names_its_limits() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada"]).await;

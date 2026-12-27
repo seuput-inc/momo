@@ -28,9 +28,17 @@ function source(device: string | null) {
 }
 for (const device of [null, ...hosts.keys()]) source(device).restore(++revision);
 
+function listedRooms() {
+	let rooms = source(null).rooms;
+	for (const device of hosts.keys()) {
+		const remote = source(device).rooms;
+		if (remote?.length) rooms = [...(rooms ?? []), ...remote];
+	}
+	return rooms;
+}
+
 function listedSources(): ListedBotsState {
-	const local = source(null);
-	const state: ListedBotsState = { items: [], bots: [], rooms: local.rooms };
+	const state: ListedBotsState = { items: [], bots: [], rooms: listedRooms() };
 	for (const device of [null, ...hosts.keys()]) {
 		const feed = source(device);
 		feed.globalSlots.clear();
@@ -39,8 +47,6 @@ function listedSources(): ListedBotsState {
 			state.items.push(row);
 		}
 		for (const bot of feed.bots) state.bots.push(bot);
-		// This computer's groups first; an older host sends none.
-		if (device && feed.rooms?.length) state.rooms = [...(state.rooms ?? []), ...feed.rooms];
 		if (device) {
 			state.remote ??= [];
 			state.remote.push({ ...hosts.get(device)!, bots: feed.bots, items: feed.rows });
@@ -161,6 +167,16 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 		}
 		// The command may remove its own routing row. Resolve its host and bot record before dispatch.
 		const device = commandDevice(get().state, request);
+		if (request.action === "roomSeen") {
+			const host = device ?? null;
+			const feed = source(host);
+			if (feed.roomSeenDelta) await window.omp.bots.roomSeen(request);
+			else await window.omp.bots.command(request);
+			// A push can beat the acknowledgement. Otherwise read from our version, including on legacy hosts.
+			if (!feed.rooms?.some(room => room.id === request.id && (room.ownerSeen ?? 0) >= request.seq))
+				await readFeed(host, false).catch(() => retryLater(host));
+			return {};
+		}
 		const deletedBot =
 			request.action === "delete"
 				? get().state.bots.find(bot => bot.id === request.id && bot.device === (device ?? undefined))
@@ -299,7 +315,11 @@ function readFeed(device: string | null, force: boolean, notice?: string): Promi
 				read.notice = undefined;
 				read.seed = false;
 				try {
-					const request = { protocol: 2, action: "itemsFeed", ...(since && { since }) } as const;
+					const request = {
+						protocol: 2,
+						action: "itemsFeed",
+						...(since && { since, ...(feed.roomSeenDelta && { roomSeenDelta: true as const }) }),
+					} as const;
 					const next = await (automatic
 						? window.omp.bots.itemsV2(device, request, automatic)
 						: window.omp.bots.itemsV2(device, request));
@@ -337,6 +357,7 @@ function readFeed(device: string | null, force: boolean, notice?: string): Promi
 						next.remove.length ||
 						Object.keys(next.counts).length
 					) {
+						const rooms = feed.rooms;
 						const { structure, facts, inbox, drift } = feed.delta(next, indexed, ++revision);
 						if (drift) {
 							read.again = read.seed = true;
@@ -344,7 +365,8 @@ function readFeed(device: string | null, force: boolean, notice?: string): Promi
 						}
 						if (structure) publish();
 						else {
-							if (facts || inbox) indexed = { ...indexed };
+							if (rooms !== feed.rooms) indexed = { ...indexed, rooms: listedRooms() };
+							else if (facts || inbox) indexed = { ...indexed };
 							useBotsStore.setState({ state: indexed });
 						}
 					}

@@ -77,7 +77,14 @@ const sessionKey = boundedKey(32768);
 const protocol = z.literal(2);
 const cursorFields = { at: z.int(), number };
 export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
-	z.strictObject({ protocol, action: z.literal("itemsFeed"), since: z.optional(key) }),
+	z
+		.strictObject({
+			protocol,
+			action: z.literal("itemsFeed"),
+			since: z.optional(key),
+			roomSeenDelta: z.optional(z.literal(true)),
+		})
+		.check(z.refine(r => !r.roomSeenDelta || r.since !== undefined)),
 	z.strictObject({
 		protocol,
 		action: z.literal("itemsLinked"),
@@ -369,6 +376,7 @@ const seed = z.object({
 	bots: z.array(bot),
 	remote: z.optional(z.array(z.object({ device: key, name: text, online: z.boolean() }))),
 	rooms: z.optional(z.array(room)),
+	roomSeenDelta: z.optional(z.literal(true)),
 });
 const delta = z.object({
 	...meta,
@@ -378,6 +386,7 @@ const delta = z.object({
 	set: z.array(open),
 	remove: z.array(key),
 	counts,
+	roomSeen: z.optional(z.array(z.object({ id: key, seq: nat }))),
 });
 export const QUESTION_OUTCOMES = ["answered", "self_decided", "withdrawn", "canceled", "expired"] as const;
 const historyFields = {

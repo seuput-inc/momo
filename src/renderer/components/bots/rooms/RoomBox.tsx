@@ -10,6 +10,7 @@ import { ArrowUp, AtSign, ChevronDown, Cpu, Paperclip, Square, UsersRound } from
 import {
 	type ClipboardEvent,
 	lazy,
+	memo,
 	type RefObject,
 	Suspense,
 	useCallback,
@@ -47,7 +48,7 @@ import { type MentionOption, mentionAt, mentionOptions, putMention, withMention 
 const RoomModelPicker = lazy(() => import("./RoomModelPicker"));
 
 /** The model and level every member runs on, as a session's composer shows its own; a pick changes them all. */
-function RoomModel({
+const RoomModel = memo(function RoomModel({
 	room,
 	members,
 	box,
@@ -60,13 +61,14 @@ function RoomModel({
 }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
+	const { replyMode } = room;
 	const runs = useMemo(
 		() =>
 			groupRuns(
-				room,
+				{ replyMode },
 				members.flatMap(member => member.bot ?? []),
 			),
-		[room, members],
+		[replyMode, members],
 	);
 	const label = useRunsLabel(runs, t);
 	const name = label?.name ?? t("input.chooseModel");
@@ -107,7 +109,7 @@ function RoomModel({
 			)}
 		</>
 	);
-}
+});
 
 export function RoomBox({
 	room,
@@ -152,12 +154,16 @@ export function RoomBox({
 	});
 	const drop = useOverlayPresence(dropping, "fast");
 	const query = mentionAt(text, caret);
-	const named = members.map(({ bot, ...member }) => bot ?? member);
-	const options = query && query.start !== closed ? mentionOptions(query.query, named, korean) : [];
+	const named = useMemo(() => members.map(member => member.bot ?? member), [members]);
+	const wanted = query && query.start !== closed ? query.query : undefined;
+	const options = useMemo(
+		() => (wanted === undefined ? [] : mentionOptions(wanted, named, korean)),
+		[wanted, named, korean],
+	);
 	const at = Math.min(index, options.length - 1);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: the field is measured again for every text it holds
+	// biome-ignore lint/correctness/useExhaustiveDependencies: refit after React commits each text change
 	useLayoutEffect(() => {
-		if (field.current) fitFieldHeight(field.current, false);
+		if (!FIELD_SIZING_SUPPORTED && field.current) fitFieldHeight(field.current, false);
 	}, [text]);
 	useEffect(() => {
 		if (place.current === null) return;

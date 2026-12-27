@@ -44,27 +44,43 @@ export function observeFieldCeiling(el: HTMLTextAreaElement): () => void {
 	};
 }
 
+/** The empty composer is one line high even when its placeholder would wrap. */
+const EMPTY_HEIGHT = 24;
+
 /**
- * Grow the field to fit its text, up to ~40% of the pane (one line while empty); the expanded composer
- * fills the pane instead, its height is CSS's (as is every height where `field-sizing` is supported).
- *
- * The field is measured at 0px, and the reads below lay the page out that way. The field's box holds its
- * height for that layout: a collapsed composer handed its height to the transcript above for the read,
- * Chromium clamped the transcript's scroll offset to that larger viewport, and the restored height never
- * gave it back (no size changed, so no resize observer saw it). A transcript riding its live edge ended
- * up one line under the composer per keystroke's fit.
+ * scrollHeight includes the current height, so it tells us about growth and overflow, but can hide
+ * a shrink. Only that case needs a second measurement. Keep the live field and its row untouched:
+ * collapsing either for a layout can clamp the transcript's scroll position (DI-2) and disturb an IME.
  */
+function textHeight(el: HTMLTextAreaElement): number {
+	const height = el.scrollHeight;
+	const box = el.parentElement;
+	if (height <= EMPTY_HEIGHT || height > el.clientHeight || !box) return height;
+	const probe = el.ownerDocument.createElement("textarea");
+	probe.className = el.className;
+	probe.toggleAttribute("data-long", el.hasAttribute("data-long"));
+	probe.style.cssText = "position:fixed;visibility:hidden;contain:strict;overflow:hidden;height:0;min-height:0";
+	probe.style.width = el.ownerDocument.defaultView?.getComputedStyle?.(el).width ?? `${el.clientWidth}px`;
+	probe.value = el.value;
+	box.append(probe);
+	try {
+		return probe.scrollHeight;
+	} finally {
+		probe.remove();
+	}
+}
+
+/** Grow up to 40% of the pane. CSS owns expanded fields and browsers with field-sizing. */
 export function fitFieldHeight(el: HTMLTextAreaElement, expanded: boolean): void {
 	if (expanded || FIELD_SIZING_SUPPORTED) {
 		el.style.height = "";
 		return;
 	}
-	const box = el.parentElement;
-	const heldMinHeight = box?.style.minHeight ?? "";
-	if (box) box.style.minHeight = `${box.getBoundingClientRect().height}px`;
-	el.style.height = "0px";
-	const paneHeight = el.closest<HTMLElement>(".omp-session-pane")?.clientHeight ?? window.innerHeight;
-	const maxHeight = el.value.length === 0 ? 24 : fieldCeiling(paneHeight, visibleScreenHeight());
-	el.style.height = `${Math.min(el.scrollHeight, maxHeight)}px`;
-	if (box) box.style.minHeight = heldMinHeight;
+	let height = EMPTY_HEIGHT;
+	if (el.value) {
+		const paneHeight = el.closest<HTMLElement>(".omp-session-pane")?.clientHeight ?? window.innerHeight;
+		height = Math.min(textHeight(el), fieldCeiling(paneHeight, visibleScreenHeight()));
+	}
+	const next = `${height}px`;
+	if (el.style.height !== next) el.style.height = next;
 }

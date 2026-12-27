@@ -19,6 +19,11 @@ Object.assign(globals, { document, window, Event, CustomEvent, HTMLElement, Node
 globals.MouseEvent = MouseEvent ?? Event;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
+globals.cancelAnimationFrame = clearTimeout;
+const nextFrame = () =>
+	act(async () => {
+		await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+	});
 globals.CSS ??= { escape: (value: string) => value };
 const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
 if (typeof elementPrototype.focus !== "function") elementPrototype.focus = () => {};
@@ -251,6 +256,12 @@ describe("a room's reading position", () => {
 		vi.stubGlobal("Element", window.Element);
 		Object.defineProperties(elementPrototype, {
 			clientHeight: { configurable: true, get: () => height },
+			offsetHeight: {
+				configurable: true,
+				get(this: HTMLElement) {
+					return this.hasAttribute("data-bot-room-messages") ? height : 88;
+				},
+			},
 			scrollHeight: { configurable: true, get: () => content },
 			scrollTop: {
 				configurable: true,
@@ -275,6 +286,9 @@ describe("a room's reading position", () => {
 				observe(target: Element) {
 					this.#targets.add(target);
 				}
+				unobserve(target: Element) {
+					this.#targets.delete(target);
+				}
 				disconnect() {
 					observers.delete(this.#notify);
 				}
@@ -287,7 +301,8 @@ describe("a room's reading position", () => {
 		await resize(scroller());
 	});
 	afterEach(() => {
-		for (const key of ["clientHeight", "scrollHeight", "scrollTop"]) Reflect.deleteProperty(elementPrototype, key);
+		for (const key of ["clientHeight", "offsetHeight", "scrollHeight", "scrollTop"])
+			Reflect.deleteProperty(elementPrototype, key);
 		observers.clear();
 		vi.unstubAllGlobals();
 	});
@@ -307,6 +322,40 @@ describe("a room's reading position", () => {
 		content += 180;
 		await resize(scroller().querySelector("[role=log]"));
 		expect(scroller().scrollTop).toBe(880);
+	});
+
+	it("coalesces simultaneous replies into one height read and yields to upward movement before the frame", async () => {
+		const ask = post(3, "owner", "go", [turn("ada", "asked"), turn("rex", "asked")]);
+		await draw(<BotRoom room={room({ messages: [...messages, ask], lastSeq: 3, ownerSeen: 3 })} />);
+		await nextFrame();
+		await resize(scroller());
+		const frames: FrameRequestCallback[] = [];
+		vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => frames.push(cb));
+		const reads = vi.fn(() => content);
+		Object.defineProperty(scroller(), "scrollHeight", { configurable: true, get: reads });
+		const push = (at: number) =>
+			live({
+				room: "r1",
+				live: ["ada", "rex"].map(bot => ({ bot, tabId: bot, phase: "writing" as const, at, text: "x" })),
+			});
+		const paint = () =>
+			act(async () => {
+				for (const cb of frames.splice(0)) cb(0);
+			});
+		content += 100;
+		await push(0);
+		await push(1);
+		expect(reads).not.toHaveBeenCalled();
+		await paint();
+		expect(reads).toHaveBeenCalledTimes(1);
+		expect(scroller().scrollTop).toBe(800);
+		content += 100;
+		await push(2);
+		scroller().scrollTop = 620;
+		const before = writes;
+		await paint();
+		expect(writes).toBe(before);
+		expect(scroller().scrollTop).toBe(620);
 	});
 
 	it("keeps following a paired group's posts, empty thinking row, stream and late card after sending", async () => {
@@ -333,9 +382,11 @@ describe("a room's reading position", () => {
 		content += 52;
 		await live({ ...source, live: [{ ...member, phase: "thinking", text: "" }] });
 		expect($("[data-bot-room-doing]")?.textContent).toContain("Thinking");
+		await nextFrame();
 		expect(scroller().scrollTop).toBe(842);
 		content += 120;
 		await live({ ...source, live: [{ ...member, phase: "writing", text: "Here they are" }] });
+		await nextFrame();
 		expect(scroller().scrollTop).toBe(962);
 		content += 80;
 		await update([...messages, asked, post(4, "rex", "Update")]);
@@ -430,6 +481,74 @@ describe("a room's reading position", () => {
 		height = 200;
 		await resize(scroller());
 		expect(scroller().scrollTop).toBe(1400);
+	});
+
+	it("keeps the visible rows when the 25th post enables virtualization", async () => {
+		const history = Array.from({ length: 25 }, (_, i) => post(i + 1, "ada", `Answer ${i + 1}`));
+		const update = (count: number) => {
+			content = count * 108; // 88px row and 20px gap
+			return draw(<BotRoom room={room({ messages: history.slice(0, count), lastSeq: count, ownerSeen: count })} />);
+		};
+		await update(24);
+		await resize(scroller());
+		await scroll(19 * 108);
+		const row = $('[data-bot-room-post="20"]');
+		expect(row).not.toBeNull();
+		const before = writes;
+		await update(25);
+		expect($('[data-bot-room-post="20"]')).toBe(row);
+		expect($('[data-bot-room-post="1"]')).toBeNull();
+		expect(scroller().scrollTop).toBe(19 * 108);
+		expect(writes).toBe(before);
+	});
+
+	it("windows a long log with one fold observer and restores a reader away from the live edge", async () => {
+		const history = Array.from({ length: 200 }, (_, i) =>
+			post(i + 1, "ada", "@Rex hello\nnext\nmore", [turn("rex", "passed")]),
+		);
+		content = 21600;
+		await act(async () =>
+			useBotsStore.setState({
+				state: { ...answer, rooms: [room({ messages: history, lastSeq: 200, ownerSeen: 200 })] },
+			}),
+		);
+		await resize(scroller());
+		const rows = () => $$("[data-bot-room-post]");
+		expect(rows().length).toBeLessThan(32);
+		expect(rows().at(-1)?.getAttribute("data-bot-room-post")).toBe("200");
+		const folds = [...observers.values()].filter(set => [...set].some(el => el.classList.contains("omp-room-fold")));
+		expect(folds).toHaveLength(1);
+		expect(folds[0].size).toBe(rows().length);
+		const move = (top: number) =>
+			act(async () => {
+				tops.set(scroller(), top);
+				scroller().dispatchEvent(new Event("scroll") as never);
+			});
+		const toggle = () => $('[data-bot-room-post="200"] [data-bot-room-fold]');
+		await click(toggle());
+		await move(5400);
+		expect($('[data-bot-room-post="51"]')).not.toBeNull();
+		expect($('[data-bot-room-post="200"]')).toBeNull();
+		// A turn changed while its post was outside the window.
+		const updated = history.with(199, { ...history[199], turns: [turn("rex", "replied")] });
+		await act(async () =>
+			useBotsStore.setState({
+				state: { ...answer, rooms: [room({ messages: updated, lastSeq: 200, ownerSeen: 200 })] },
+			}),
+		);
+		await move(content - height);
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+		await move(5400);
+		await leave();
+		await show();
+		expect(scroller().scrollTop).toBe(5400);
+		expect($('[data-bot-room-post="51"]')).not.toBeNull();
+		const before = writes;
+		await resize(scroller());
+		expect(writes).toBe(before);
+		await click($("[data-jump-to-latest]"));
+		expect(scroller().scrollTop).toBe(content - height);
+		expect(rows().at(-1)?.getAttribute("data-bot-room-post")).toBe("200");
 	});
 
 	it("remembers a reader across unmounts without marking new posts read, then follows a jump", async () => {
@@ -681,6 +800,42 @@ describe("a room's live answers", () => {
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
 	});
 
+	it("preserves whitespace only for unfinished display math in a streaming reply", async () => {
+		const ask = post(1, "owner", "go", [turn("ada", "asked")]);
+		await draw(<BotRoom room={room({ messages: [ask], lastSeq: 1, ownerSeen: 1 })} />);
+		const push = (text: string) =>
+			live({ room: "r1", reset: true, live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text }] });
+		await push("- first\n- second");
+		expect($$("[data-bot-room-live] .omp-streaming-block li")).toHaveLength(2);
+		expect($("[data-bot-room-live] .omp-streaming-tail")).toBeNull();
+		expect($("[data-bot-room-live] .omp-streaming-tail--markdown")).toBeNull();
+		await push("$$\nx + y");
+		expect($("[data-bot-room-live] .omp-streaming-tail")?.textContent).toBe("$$\nx + y");
+	});
+
+	it("keeps posted rows on a read receipt and completed Markdown blocks as the tail changes", async () => {
+		const messages = [post(1, "ada", "Earlier"), post(2, "owner", "go", [turn("ada", "asked")])];
+		const group = room({ messages, lastSeq: 2, ownerSeen: 1 });
+		await draw(<BotRoom room={group} />);
+		const body = vi.spyOn(await import("./room-recipients"), "askedBy");
+		try {
+			await draw(<BotRoom room={{ ...group, ownerSeen: 2 }} />);
+			const push = (text: string) =>
+				live({ room: "r1", reset: true, live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text }] });
+			await push("**Done**\n\nTail");
+			const block = $("[data-bot-room-live] strong");
+			expect(block?.textContent).toBe("Done");
+			await push("**Done**\n\nTail grows");
+			expect($("[data-bot-room-live] strong")).toBe(block);
+			expect($("[data-bot-room-live]")?.textContent).toContain("Tail grows");
+			await push("**Edit**\n\nNew");
+			expect($("[data-bot-room-live] strong")?.textContent).toBe("Edit");
+			expect(body).not.toHaveBeenCalled();
+		} finally {
+			body.mockRestore();
+		}
+	});
+
 	it("draws only the member writing, without revisiting the 200 posts on each push", async () => {
 		// A Profiler around the room would also count its live children. Each of these runs once in the
 		// corresponding component's body. Count indexed reads too, including searches for prior hand-offs.
@@ -701,7 +856,10 @@ describe("a room's live answers", () => {
 			});
 			await draw(<BotRoom room={room({ messages, lastSeq: 200 })} />);
 			expect(chat).toHaveBeenCalled();
-			expect(postBody).toHaveBeenCalledTimes(200);
+			const mounted = $$("[data-bot-room-post]");
+			expect(mounted.length).toBeLessThan(32);
+			expect(mounted.at(-1)?.getAttribute("data-bot-room-post")).toBe("200");
+			expect(postBody).toHaveBeenCalledTimes(mounted.length);
 			expect(reads).toBeGreaterThanOrEqual(200);
 			const input = box();
 			if (!input) throw new Error("Missing composer");
@@ -786,6 +944,7 @@ describe("a room's live answers", () => {
 		const push = (at: number) =>
 			live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at, text: "x" }] });
 		await push(0);
+		await nextFrame();
 		expect(scroller.scrollTop).toBe(800);
 		scroller.scrollTop = 120;
 		await act(async () => handlers(scroller).onScroll({ currentTarget: scroller }));
@@ -799,6 +958,7 @@ describe("a room's live answers", () => {
 		expect(command.mock.calls).toEqual([[{ action: "roomSeen", id: "r1", seq: 2 }]]);
 		Object.assign(scroller, { scrollHeight: 900 });
 		await push(2);
+		await nextFrame();
 		expect(scroller.scrollTop).toBe(900);
 		expect(command).toHaveBeenCalledTimes(1);
 	});
@@ -898,6 +1058,24 @@ describe("a room's box", () => {
 			[{ action: "roomPost", id: "r1", text: "@Rex @all go", messageId: expect.any(String) }],
 		]);
 		expect(Reflect.get(box() as object, "value")).toBe("");
+	});
+
+	it("keeps Korean composition and mention selection local to the field", async () => {
+		await draw(<BotRoom room={room()} />);
+		const model = vi.spyOn(await import("./bot-runs"), "useRunsLabel");
+		try {
+			for (let i = 1; i <= 10; i++) await type("글".repeat(i));
+			await type("한글 @Re");
+			await key("Enter", { nativeEvent: { isComposing: true } });
+			expect(options()).toHaveLength(1);
+			expect(command).not.toHaveBeenCalled();
+			await key("Enter");
+			expect(Reflect.get(box() as object, "value")).toBe("한글 @Rex ");
+			expect(model).not.toHaveBeenCalled();
+		} finally {
+			model.mockRestore();
+			await type("");
+		}
 	});
 
 	it("closes the list on Escape and gives refused words back", async () => {

@@ -33,6 +33,19 @@ function recording() {
 }
 
 describe("createOmpApi", () => {
+	it("opts into compact read acknowledgements only on the negotiated path (#1098)", async () => {
+		const { api, invoked, answers } = recording();
+		const request = { action: "roomSeen", device: "desk", id: "crew", seq: 9 } as const;
+		const answer = { roomSeen: { id: "crew", seq: 9 } };
+		answers.set(BOTS_COMMAND, answer);
+		await expect(api.bots.roomSeen(request)).resolves.toEqual(answer);
+		await api.bots.command(request);
+		expect(invoked).toEqual([
+			{ channel: BOTS_COMMAND, args: [{ ...request, roomSeenDelta: true }] },
+			{ channel: BOTS_COMMAND, args: [request] },
+		]);
+	});
+
 	it("sends Home for legacy bot creation requests and preserves saved sessions and workers (#1096)", async () => {
 		const { api, invoked } = recording();
 		const botId = "maple";

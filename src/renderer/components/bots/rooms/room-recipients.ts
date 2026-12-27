@@ -28,7 +28,9 @@ const calledIn = (text: string, members: readonly Member[]) =>
 /** Whom a bot's post asks: each member that got a question of it, under the everyone address if it wrote that. */
 export function askedBy(message: RoomMessage, members: readonly Member[]): Recipients {
 	if (message.author === "owner" || message.turns.length === 0) return NOBODY;
-	const everyone = calledIn(spokenText(message.text), members).find(mention => mention.everyone);
+	const everyone = message.text.includes("@")
+		? calledIn(spokenText(message.text), members).find(mention => mention.everyone)
+		: undefined;
 	const bots = message.turns.map(turn => {
 		const member = members.find(known => known.id === turn.bot);
 		return { id: turn.bot, name: member?.name ?? turn.name, member };
@@ -39,7 +41,7 @@ export function askedBy(message: RoomMessage, members: readonly Member[]): Recip
 /** Whether a post is work among bots. A member's answer to the owner that calls nobody is not, though its leader gets it. */
 export function amongBots(message: RoomMessage, members: readonly Member[]): boolean {
 	if (message.author === "owner" || message.turns.length === 0) return false;
-	return message.hops !== 1 || calledIn(spokenText(message.text), members).length > 0;
+	return message.hops !== 1 || (message.text.includes("@") && calledIn(spokenText(message.text), members).length > 0);
 }
 
 /**
@@ -66,12 +68,25 @@ export function writingTo(
 		!began || lead === bot || (began.author === "owner" && began.turns.some(turn => turn.bot === bot))
 			? NOBODY
 			: { bots: toMembers((lead ? members : open).filter(member => member.id === (lead ?? ask.author))) };
-	return text => {
-		if (!text.includes("@")) return fallback;
+	const resolve = (text: string) => {
 		const calls = calledIn(spokenText(text, true), members);
 		const everyone = calls.find(mention => mention.everyone);
 		if (everyone && open.length > 0) return { everyone: everyone.name, bots: toMembers(open) };
 		const named = open.filter(member => calls.some(mention => mention.name === member.name.trim()));
 		return named.length > 0 ? { bots: toMembers(named) } : fallback;
+	};
+
+	// A later backtick may close inline code across lines. Only reuse a
+	// completed address line with no such opener, and check for replacements.
+	let prefix = "";
+	let held = fallback;
+	return text => {
+		const last = text.lastIndexOf("@");
+		if (last < 0) return fallback;
+		if (last < prefix.length && text.startsWith(prefix)) return held;
+		const end = text.indexOf("\n", last);
+		prefix = end >= 0 && !text.slice(0, end).includes("`") ? text.slice(0, end + 1) : "";
+		held = resolve(text);
+		return held;
 	};
 }

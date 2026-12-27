@@ -4,7 +4,7 @@
  * longer than those (`RoomFold`), with Show more at the end of the last. The lines are counted as they are laid out, so
  * a narrow window folds what a wide one shows whole.
  */
-import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { markdownPlainText } from "../../../lib/markdown-plain";
 import { LinkButton } from "../../common";
@@ -52,25 +52,50 @@ function FoldToggle({ open, onToggle, controls }: { open: boolean; onToggle: () 
 	);
 }
 
+// One observer for the mounted window. Initial delivery measures the laid-out
+// text without forcing a separate synchronous layout during each row's commit.
+const measurements = new Map<Element, () => void>();
+let observer: ResizeObserver | undefined;
+
 /** `startOpen`: the owner had opened it while it was written. */
-export function RoomFold({ text, startOpen, children }: { text: string; startOpen: boolean; children: ReactNode }) {
+export function RoomFold({
+	text,
+	startOpen,
+	children,
+	remember,
+}: {
+	text: string;
+	startOpen: boolean;
+	children: ReactNode;
+	remember: (open: boolean) => void;
+}) {
 	const box = useRef<HTMLDivElement>(null);
 	const id = useId();
 	const [open, setOpen] = useState(startOpen);
 	const [long, setLong] = useState(() => text.split("\n").filter(line => line.trim()).length > FOLD_LINES);
-	const measure = () => {
-		const lines = box.current && linesOf(box.current, FOLD_LINES);
-		if (lines !== null) setLong(lines > FOLD_LINES);
-	};
-	// biome-ignore lint/correctness/useExhaustiveDependencies: another text has other lines
-	useLayoutEffect(measure, [text]);
-	// biome-ignore lint/correctness/useExhaustiveDependencies: it measures what is there when the width changes
-	useEffect(() => {
-		if (!box.current || typeof ResizeObserver === "undefined") return;
-		const sized = new ResizeObserver(measure);
-		sized.observe(box.current);
-		return () => sized.disconnect();
-	}, []);
+	// biome-ignore lint/correctness/useExhaustiveDependencies: reobserve replaced text even at the same size
+	useLayoutEffect(() => {
+		const node = box.current;
+		if (!node) return;
+		const measure = () => {
+			const lines = linesOf(node, FOLD_LINES);
+			if (lines !== null) setLong(lines > FOLD_LINES);
+		};
+		if (typeof ResizeObserver === "undefined") return measure();
+		observer ??= new ResizeObserver(entries => {
+			for (const entry of entries) measurements.get(entry.target)?.();
+		});
+		measurements.set(node, measure);
+		observer.observe(node);
+		return () => {
+			measurements.delete(node);
+			observer?.unobserve(node);
+			if (!measurements.size) {
+				observer?.disconnect();
+				observer = undefined;
+			}
+		};
+	}, [text]);
 	return (
 		<div className="omp-room-aside" data-bot-room-aside>
 			<div className="omp-room-fold omp-room-text" data-folded={(long && !open) || undefined} id={id} ref={box}>
@@ -78,7 +103,14 @@ export function RoomFold({ text, startOpen, children }: { text: string; startOpe
 			</div>
 			{long && (
 				<div className={open ? undefined : "omp-room-more omp-room-text"}>
-					<FoldToggle controls={id} onToggle={() => setOpen(!open)} open={open} />
+					<FoldToggle
+						controls={id}
+						onToggle={() => {
+							remember(!open);
+							setOpen(!open);
+						}}
+						open={open}
+					/>
 				</div>
 			)}
 		</div>

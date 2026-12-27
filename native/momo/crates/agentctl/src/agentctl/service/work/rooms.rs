@@ -551,14 +551,20 @@ impl AgentControl {
                 let Some(seq) = request["seq"].as_u64() else {
                     return fail("roomSeen needs seq.");
                 };
-                {
+                let room_id = {
                     let mut rooms = self.rooms();
-                    match rooms.find(&id).map(|room| room.unread(seq)) {
-                        None => return refuse(GONE, "That group is gone."),
-                        Some(false) => return Ok(None),
-                        Some(true) => rooms.change(&id, |record| record.read_to(seq)),
+                    let Some(room) = rooms.find(&id) else {
+                        return refuse(GONE, "That group is gone.");
                     };
-                }
+                    if !room.unread(seq) {
+                        return Ok(None);
+                    }
+                    let room_id = room.id.clone();
+                    rooms.change(&room_id, |record| record.read_to(seq));
+                    room_id
+                };
+                self.room_seen_changed(&room_id);
+                return Ok(None);
             }
             "roomStop" => self.room_stop(&id, text("bot").as_deref()).await?,
             other => return fail(format!("bots: no action {other}")),
