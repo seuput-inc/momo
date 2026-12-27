@@ -1,7 +1,7 @@
 /**
- * The local release gate (AGENTS.md › Change workflow) in one command. It holds
- * no lock as a whole (`scripts/build-lock.ts`); each phase takes the slot it
- * needs, and none of them counts against the 15-minute hold limit:
+ * Optional full Windows diagnostics when requested or when runners are unavailable.
+ * Releases use `bun run check:contracts` locally and release.yml on main.
+ * Each phase takes its own slot (`scripts/build-lock.ts`) outside the 15-minute hold limit.
  *
  *   bun run gate
  *
