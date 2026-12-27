@@ -184,6 +184,9 @@ it("skips new arrays of the same workers and members but lists a newly added mem
 });
 
 it("keeps a group's combined list in place while inspecting a member's item", async ({ onTestFinished }) => {
+	// Keep a real history cursor without rendering the pagination fixture's 50 event rows on every update.
+	item.events = [{ id: 1, actor: "bot", kind: "made", at }];
+	publish();
 	const sort = vi.spyOn(homeOrder, "homeItemOrder");
 	onTestFinished(() => sort.mockRestore());
 	// Each member has one item. Only the group's combined ordering reads both.
@@ -206,10 +209,13 @@ it("keeps a group's combined list in place while inspecting a member's item", as
 	for (let i = 1; i <= 100; i++) {
 		await act(async () => {
 			item.title = `Updated ${i}`;
+			item.version++;
 			publish();
 		});
+		expect(document.querySelector("[data-bot-item-page] h2")?.textContent).toBe(`#7 Updated ${i}`);
 	}
 	expect.soft(combined()).toBe(0);
+	expect(list?.textContent).toContain("Remote item");
 	await click("[data-bot-item-back]");
 	expect(document.querySelector("[data-room-item-list]")).toBe(list);
 	expect(scroller.hidden).toBe(false);
