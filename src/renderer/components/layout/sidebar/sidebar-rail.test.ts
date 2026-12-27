@@ -18,6 +18,7 @@ describe("railActiveItem", () => {
 		expect(railActiveItem({ destination: "session", settingsTab: "general" })).toBe("sessions");
 		expect(railActiveItem({ destination: "board", settingsTab: "general" })).toBe("board");
 		expect(railActiveItem({ destination: "questions", settingsTab: "general" })).toBe("questions");
+		expect(railActiveItem({ destination: "home", settingsTab: "general" })).toBe("home");
 		expect(railActiveItem({ destination: "agents", settingsTab: "general" })).toBe("agents");
 		expect(railActiveItem({ destination: "insights", settingsTab: "general" })).toBe("stats");
 		expect(railActiveItem({ destination: "settings", settingsTab: "schedules:runs" })).toBe("schedules");

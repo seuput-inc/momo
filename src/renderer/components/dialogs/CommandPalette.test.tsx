@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import type { SessionKind } from "../../../shared/ipc-types";
 import type { AvailableCommand } from "../../../shared/rpc-types";
 import { translate } from "../../lib/i18n";
+import { useHomeRepoStore } from "../../stores/home-repo";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
@@ -393,5 +394,83 @@ describe("omp connecting while the palette is open", () => {
 		expect(rpc.getAvailableCommands).toHaveBeenCalledTimes(1);
 		// Enter still runs what was typed, never the unfiltered top row (New session).
 		expect(rows()[selectedIndex()]?.getAttribute("data-command-name")).toBe("stats");
+	});
+});
+
+describe("on the home repo page", () => {
+	const node = (path: string, title: string) => ({
+		path,
+		title,
+		blob: path,
+		status: "active",
+		pinned: false,
+		tags: [],
+		appliesTo: [],
+	});
+	const read = vi.fn(async (request: { op: string; path?: string }) =>
+		request.op === "search"
+			? { op: "search", hasHits: true, hits: [{ path: "b.md", heading: "Order", title: "Second" }] }
+			: { op: request.op, path: request.path, blob: "x", markdown: "" },
+	);
+	const labels = () => rows().map(row => row.getAttribute("data-command-name"));
+	const kept = new Map<string, string>();
+
+	beforeEach(() => {
+		kept.clear();
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => kept.get(key) ?? null,
+			setItem: (key: string, value: string) => void kept.set(key, value),
+		});
+		(window as unknown as { omp: Record<string, unknown> }).omp.homeRepo = { read };
+		useUiStore.setState({ destination: "home" });
+		useHomeRepoStore.setState({
+			phase: "connected",
+			nodes: [node("a.md", "First page"), node("b.md", "Second"), node("c.md", "Third")],
+			marks: { favourites: [], recents: ["c.md"] },
+		});
+	});
+	afterEach(() => {
+		useHomeRepoStore.getState().reset();
+		useUiStore.setState({ destination: "session" });
+		vi.unstubAllGlobals();
+	});
+
+	it("lists documents, the recent ones first, and opens one without keeping it as a command", async () => {
+		seedTab("agent");
+		await mount();
+		expect(labels()).toEqual(["home-document:c.md", "home-document:a.md", "home-document:b.md"]);
+		await typeQuery("first");
+		await pressInInput("Enter");
+		expect(useHomeRepoStore.getState().path).toBe("a.md");
+		expect(useUiStore.getState().commandPaletteOpen).toBe(false);
+		expect(kept.has("omp.palette.recent")).toBe(false);
+	});
+
+	it("adds documents whose text matches and opens them at the heading that does", async () => {
+		seedTab("agent");
+		await mount();
+		await typeQuery("first");
+		await vi.waitFor(async () => {
+			await act(async () => flush());
+			expect(labels()).toEqual(["home-document:a.md", "home-document:b.md"]);
+		});
+		await click(rowByLabel("Second"));
+		expect(useHomeRepoStore.getState()).toMatchObject({ path: "b.md", heading: "Order" });
+	});
+
+	it("runs commands after a leading >", async () => {
+		seedTab("agent");
+		await mount();
+		await typeQuery(">");
+		expect(labels().some(name => name?.startsWith("home-document:"))).toBe(false);
+		await typeQuery(`>${translate("cmd.tree")}`);
+		expect(rows()[0]?.textContent).toContain(translate("cmd.tree"));
+	});
+
+	it("leaves the palette as it is on every other page", async () => {
+		useUiStore.setState({ destination: "session" });
+		seedTab("agent");
+		await mount();
+		expect(labels().some(name => name?.startsWith("home-document:"))).toBe(false);
 	});
 });

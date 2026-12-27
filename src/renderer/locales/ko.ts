@@ -5851,6 +5851,7 @@ export const ko: Record<string, string> = {
 	"shell.backToSession": "세션으로 돌아가기",
 	"destination.agents": "에이전트",
 	"destination.board": "모든 세션",
+	"destination.home": "홈 레포",
 	"board.view.board": "보드",
 	"board.view.inbox": "최근 활동",
 	"board.lane.needs": "확인 필요",

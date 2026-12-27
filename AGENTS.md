@@ -14,6 +14,7 @@ Read before editing. All rules here and in area files bind. Own the implementati
 - `smart-features` (`.momo/rules/smart-features.md`): Suggestions, titles, model assists.
 - `control-tools` (`.momo/rules/control-tools.md`): Agent tools, CLI, safety, workers, worktrees, schedules.
 - `panels-sidebar` (`.momo/rules/panels-sidebar.md`): Sidebar, panels, Preview, SSH.
+- `home-repo` (`.momo/rules/home-repo.md`): Home repo page, wiki links, graph.
 - `memory` (`.momo/rules/memory.md`): ai-memory, sync, privacy.
 - `work-board` (`.momo/rules/work-board.md`): Work board, items, checks.
 - `builtin-packs` (`.momo/rules/builtin-packs.md`): MCP and skill packs.

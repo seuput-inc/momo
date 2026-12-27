@@ -131,6 +131,7 @@ describe("SidebarRail", () => {
 			"sessions",
 			"board",
 			"questions",
+			"home",
 			"agents",
 			"schedules",
 			"stats",

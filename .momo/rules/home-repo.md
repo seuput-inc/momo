@@ -1,0 +1,58 @@
+---
+description: "Momo rules: the home repo page (a private GitHub repository of Markdown knowledge): onboarding, the three panes, wiki links, the editor, the knowledge graph, the inbox, conflicts, ⌘K, what stays off the first screen. Read before changing these files."
+globs:
+  - "src/renderer/components/home-repo/**"
+  - "src/renderer/stores/home-repo*"
+  - "src/renderer/locales/home-repo.ts"
+  - "src/renderer/styles/home-repo.css"
+  - "src/renderer/dev-harness/fixture-home-repo.ts"
+  - "e2e/home-repo*"
+---
+# The home repo page
+
+The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`). The native service (`native/momo/crates/services/src/home_repo`) owns the repository, the index, the firewall and the curator. The page never reads files or runs Git.
+
+## Owner's rules
+
+- **Dense, and no filler.** No introductions, hints or cards inside cards. State is an icon, a count or one short line.
+- **Unconnected, the page is two buttons**: connect an existing private GitHub repo, create a private one. A missing GitHub sign-in shows the app's own sign-in (`GithubSignIn`) in place, and the chosen way goes on after it. A public repo is refused where it was named. A paired page cannot connect, create or disconnect (`mayConnect`): the service takes those from the computer alone.
+- **Nothing waits for approval.** The curator applies proposals by itself. The inbox shows what waits, **Curate now**, every commit with its changes and an **Undo** that makes a reversing commit, conflicts, and gaps (missing pages, unlinked documents, unreadable YAML). Never add an approve step.
+
+## Page
+
+- `home` is a destination of its own (`stores/ui.ts`), so sessions and tabs stay as they are. The rail icon sits after Questions and shows by default.
+- Three panes: files (filter with the ⌘K hint, graph, inbox with its count, learning history, favourites, recents, tree, firewall and sync state), document, and info (outline, backlinks with their sentence, related documents, history). Both sides fold and resize by pointer or arrow keys, files 220 to 260 px and info 240 to 300 px (`PANE_LIMITS`). List rows are 28 px, bars 36 to 44 px. A phone shows one area and puts the sides in sheets.
+- The graph and the inbox are reached from the files pane. On a phone, or with that pane folded, the header holds the switch instead. The pane's toggle stands in all three views.
+- The tree starts with `projects`, `decisions`, `lessons`, `playbooks`, `skills`, then other folders by name.
+- Related documents (`related.ts`) are the ones this one links to, then the ones that share its tags or projects, rare marks first. Backlinks are not repeated there, and retired documents show only when linked.
+- `stores/home-repo.ts` outlives the page. Favourites and recents are kept per repository binding, pane sizes per device.
+
+## Documents
+
+- **Wiki links follow the index's rules** (`home_repo/index/markdown.rs`). A saved link takes the index's own edge. `wiki-links.ts` repeats the lookup for text not saved yet: names in NFC and lower case, a shared name leads nowhere, Markdown links and `supersedes` / `superseded_by` are relative to their document. Change both together.
+- Links are made in the Markdown tree (`remarkWikiLinks`), on text nodes only, so inline code, code blocks and `\[[` keep their brackets.
+- A document is drawn as `readOnly` text without a session: it gives no way to this computer's files, media or Run.
+- **A key of an input method never picks a suggestion** (`WikiEditor`, `isImeKeyEvent`, `view.composing`). Clicking one first commits the open syllable.
+- **Typed text is never lost.** A save names the version it was typed on. When another device saved first, `merge3` joins changes to different lines and asks about lines both changed. A failed save keeps the draft. Leaving the document, the page or the window saves.
+- Words typed while another device's version is read are part of the merge, and discarded ones do not come back. One save joins at most three newer versions, then keeps the draft and offers a retry.
+- **The generation, not the head, says that something changed**: a save, an edit outside the app and a new index raise it alone, and the head moves with a push. The list, the open document and every `useHomeRead` follow both.
+- Each document read has a ticket (`newestRead`). An answer that a later read or a save has overtaken is dropped.
+- Settling a conflict with GitHub starts from the draft, when there is one, and then drops it (`resolveConflict`).
+- A change event one generation ahead is taken as it is. A gap reads the status again. Events with `ownerDevice` belong to another computer's repository and are ignored.
+
+## Graph
+
+- Canvas 2D (`graph-canvas.ts`) with the layout in a worker (`graph.worker.ts`). Where no worker starts, `GraphCanvas` runs the same layout in short steps. The layout has no randomness. With motion off or software drawing, the first picture is the settled one.
+- The whole graph is grouped by project (`graphClusters`: the first `project/` in `applies_to`, else the folder under `projects/`). Over 40 pages it starts as one circle per project, and opens into pages past 1.6 times the fitted zoom or when a circle is pressed. Up to 40 pages all of them show at once, inside their projects' circles. A graph around one document has no groups.
+- 1,000 pages stay above 50 frames a second while they settle and while they are moved. Links are stroked in short paths, because one long path of crossing lines costs several times more to paint.
+- Missing pages are dashed, replaced ones hollow with an arrow from the new page. The list view and the arrow keys give the same graph without the picture.
+
+## ⌘K
+
+On this page the palette finds documents: names first, then text matches from the index. A leading `>` brings the commands (`use-home-palette.ts`). Documents never enter the recent commands.
+
+## First screen
+
+The page adds **no** bytes to the phone's first screen (`scripts/check-main-bundle.ts`). `AppShell` imports only `home-repo/load.ts`, which holds the page's file list. The page is not in the idle preload. Onboarding, graph, inbox, editor and worker are chunks of their own. Its words live in `locales/home-repo.ts`, not in the app's locale files.
+
+Pinned by `home-text.test.ts`, `graph.test.ts`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|none|signin`, `homeConflict=1`, `homeOffline=1` (saves are never pushed) and `homeDocs=<n>`.

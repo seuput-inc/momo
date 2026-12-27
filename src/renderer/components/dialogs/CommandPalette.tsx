@@ -1,6 +1,7 @@
 /**
  * Cmd+K command palette: ranks the declarative command registry and executes
  * typed UI affordances with two-Enter confirmation for guarded commands.
+ * On the home repo page it finds that page's documents, and `>` brings the commands (use-home-palette.ts).
  */
 
 import {
@@ -59,6 +60,7 @@ import { toast, toastError } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { botPaletteItems, botTemplatePaletteItems } from "../bots/bot-palette";
 import { Button, EmptyState, Kbd, KeyHints, OptionGroup, OptionRow, SearchField, Spinner } from "../common";
+import { useHomePalette } from "../home-repo/use-home-palette";
 import { PickerModal, RetryNotice, requireRpc, useSidecarLoader } from "./picker-shell";
 
 const RECENT_KEY = "omp.palette.recent";
@@ -153,12 +155,15 @@ export function CommandPalette() {
 	const prewalkArmed = useSessionStore(s => s.prewalkArmed);
 	const sidecarReady = useSessionStore(s => s.status) === "ready";
 
-	const [query, setQuery] = useState("");
+	const [typed, setQuery] = useState("");
 	const [activeIndex, setActiveIndex] = useState(0);
 	const [explicitSelection, setExplicitSelection] = useState(false);
 	const [armed, setArmed] = useState<string | null>(null);
 	const [recent, setRecent] = useState<string[]>(loadRecent);
 	const [submenu, setSubmenu] = useState<CommandMenuItem | null>(null);
+	const home = useHomePalette(open && !submenu, typed);
+	const documents = home?.documents ?? null;
+	const query = home && !documents ? home.query : typed;
 	const inputRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const listboxId = useId();
@@ -254,8 +259,11 @@ export function CommandPalette() {
 		[submenu, menuItems, query, botsAvailable, t, lang],
 	);
 
-	const results = useMemo(() => rankCommands(workingItems, query, recent), [workingItems, query, recent]);
-	const topUnfiltered = !submenu && query.trim().length === 0;
+	const results = useMemo(
+		() => (documents ? [] : rankCommands(workingItems, query, recent)),
+		[documents, workingItems, query, recent],
+	);
+	const topUnfiltered = !submenu && !documents && query.trim().length === 0;
 	const grouped = useMemo(
 		() => (topUnfiltered ? groupByCategory(results.map(r => r.item)) : null),
 		[results, topUnfiltered],
@@ -266,8 +274,9 @@ export function CommandPalette() {
 		return recent.flatMap(name => byName.get(name) ?? []);
 	}, [menuItems, recent, topUnfiltered]);
 	const flatList = useMemo(
-		() => (grouped ? [...recentItems, ...Array.from(grouped.values()).flat()] : results.map(r => r.item)),
-		[grouped, recentItems, results],
+		() =>
+			documents ?? (grouped ? [...recentItems, ...Array.from(grouped.values()).flat()] : results.map(r => r.item)),
+		[documents, grouped, recentItems, results],
 	);
 
 	const resetSelection = () => {
@@ -277,6 +286,7 @@ export function CommandPalette() {
 	};
 
 	const execute = (item: CommandMenuItem) => {
+		if (documents) return void runAffordance(item.affordance, close, t, tabRpc);
 		if (item.affordance.kind === "unavailable")
 			return void toast({ variant: "warning", message: `${item.label}: ${item.affordance.reason}` });
 		if (sidecarBlocked(item, sidecarReady))
@@ -460,9 +470,13 @@ export function CommandPalette() {
 						setQuery(value);
 						resetSelection();
 					}}
-					placeholder={submenu ? t("palette.searchSubmenu", { name: submenu.label }) : t("palette.search")}
+					placeholder={
+						submenu
+							? t("palette.searchSubmenu", { name: submenu.label })
+							: (home?.placeholder ?? t("palette.search"))
+					}
 					ref={inputRef}
-					value={query}
+					value={typed}
 				/>
 			}
 			headerLeading={
@@ -479,7 +493,7 @@ export function CommandPalette() {
 					</Button>
 				)
 			}
-			headerTrailing={loading && <Spinner size="sm" />}
+			headerTrailing={loading && !documents && <Spinner size="sm" />}
 			listboxId={listboxId}
 			listClassName={cx("omp-command-list min-h-0 flex-1 overflow-y-auto p-1.5", grouped && "scroll-pt-9 pt-0")}
 			listLabel={flatList.length > 0 ? t("palette.results") : undefined}
@@ -490,7 +504,8 @@ export function CommandPalette() {
 			showEsc={false}
 			showOptions={flatList.length > 0}
 			subHeader={
-				commandsError !== null && (
+				commandsError !== null &&
+				!documents && (
 					<RetryNotice
 						className="border-b border-(--sc-line) px-3.5 py-1.5"
 						failure={commandsError}
@@ -500,11 +515,15 @@ export function CommandPalette() {
 				)
 			}
 		>
-			{flatList.length === 0 && !loading && (
+			{flatList.length === 0 && (documents || !loading) && (
 				<EmptyState
 					icon={<Search />}
 					size="sm"
-					title={t(workingItems.length === 0 ? "palette.noCommands" : "palette.noMatch")}
+					title={
+						documents && home
+							? home.empty
+							: t(workingItems.length === 0 ? "palette.noCommands" : "palette.noMatch")
+					}
 				/>
 			)}
 			{grouped ? (
@@ -530,7 +549,7 @@ export function CommandPalette() {
 					})}
 				</>
 			) : (
-				flatList.map(item => renderItem(item, submenu ? undefined : t(`category.${item.category}`)))
+				flatList.map(item => renderItem(item, submenu || documents ? undefined : t(`category.${item.category}`)))
 			)}
 		</PickerModal>
 	);

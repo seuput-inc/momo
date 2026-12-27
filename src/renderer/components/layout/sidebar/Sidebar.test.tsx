@@ -686,11 +686,11 @@ describe("Sidebar menus and pinned ordering", () => {
 		const nav = container.querySelector("[data-sidebar-nav]");
 		const navRows = () =>
 			[...container.querySelectorAll("[data-sidebar-nav-row]")].map(row => row.getAttribute("data-sidebar-nav-row"));
-		expect(navRows()).toEqual(["board", "questions", "stats"]);
+		expect(navRows()).toEqual(["board", "questions", "home", "stats"]);
 		expect(container.querySelector("[data-sidebar-bots]")).toBeNull();
 		await act(async () => useBotsFeature.setState({ available: true }));
 		// No Bots nav row, as in Orca: the section pinned atop the lists is where bots are.
-		expect(navRows()).toEqual(["board", "questions", "stats"]);
+		expect(navRows()).toEqual(["board", "questions", "home", "stats"]);
 		const list = container.querySelector('[data-tour="sessions"]');
 		const first = list?.querySelector("[data-sidebar-bots], [data-workspace-group]");
 		expect(first?.getAttribute("data-sidebar-bots")).not.toBeNull();
@@ -742,7 +742,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		await fire(container.querySelector('[data-sidebar-nav-row="stats"]'), "onContextMenu");
 		expect(menuItemLabels()).toEqual(["Hide from sidebar"]);
 		await fire(menuItem("Hide from sidebar"), "onClick");
-		expect(navRows()).toEqual(["board", "questions", "agents", "schedules", "phone"]);
+		expect(navRows()).toEqual(["board", "questions", "home", "agents", "schedules", "phone"]);
 
 		const footer = container.querySelector("[data-sidebar-destinations]");
 		expect(
@@ -776,7 +776,7 @@ describe("Sidebar menus and pinned ordering", () => {
 		expect(document.body.querySelector("[data-sidebar-pins]")).not.toBeNull();
 		expect(useUiStore.getState()).toMatchObject({ destination: "settings", settingsTab: "keyboard" });
 		await fire(document.body.querySelector("#sidebar-nav-stats"), "onClick");
-		expect(navRows()).toEqual(["board", "questions", "agents", "schedules", "stats", "phone"]);
+		expect(navRows()).toEqual(["board", "questions", "home", "agents", "schedules", "stats", "phone"]);
 	});
 
 	it("pins only the usage block by default (it draws nothing without a subscription account); other pinned ones sit above the destinations in a fixed order and open their view", async () => {
@@ -4848,7 +4848,7 @@ describe("Sidebar device sections", () => {
 				[...rail.querySelectorAll(".omp-app-rail-slot > button")].map(
 					button => button.getAttribute("data-app-rail-item") ?? "help",
 				),
-			).toEqual(["sessions", "board", "questions", "stats", "more", "settings", "help"]);
+			).toEqual(["sessions", "board", "questions", "home", "stats", "more", "settings", "help"]);
 			const listed = () =>
 				[
 					'[data-bot-group-row="crew"]',

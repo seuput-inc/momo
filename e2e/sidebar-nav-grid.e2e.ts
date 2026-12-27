@@ -113,7 +113,7 @@ test("Korean sidebar defaults before and after on desktop and at 390 px", async 
 	for (const phone of [false, true]) {
 		for (const fresh of [false, true]) {
 			const page = await openHarness("ko", { phone, fresh });
-			const labels = [/모든 세션/, /질문함/, ...(fresh ? [] : ["에이전트", "예약 실행"]), "통계"];
+			const labels = [/모든 세션/, /질문함/, "홈 레포", ...(fresh ? [] : ["에이전트", "예약 실행"]), "통계"];
 			if (!fresh && !phone) labels.push("휴대폰");
 			{
 				// A window: the rail's icons, named as the cells were.
@@ -146,6 +146,7 @@ for (const lang of ["en", "ko"] as const)
 			"sessions",
 			"board",
 			"questions",
+			"home",
 			"agents",
 			"schedules",
 			"stats",
@@ -190,6 +191,7 @@ for (const phone of [false, true])
 			"sessions",
 			"board",
 			"questions",
+			"home",
 			"agents",
 			"schedules",
 			"stats",

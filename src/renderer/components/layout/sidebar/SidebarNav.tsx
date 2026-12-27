@@ -1,7 +1,7 @@
 /**
  * The sidebar's nav rows (Orca's `SidebarNav`, the owner's decision of 25 Nov 2026): under the search line, one cell per
  * place the app goes besides a session: All sessions (the board, with how many sessions need the person and work now;
- * Orca's dashboard entry), Agents, Schedules, Stats and Phone (pairing a phone; not on the phone's own page). Bots has
+ * Orca's dashboard entry), Questions, Home repo (the private GitHub knowledge repository), Agents, Schedules, Stats and Phone (pairing a phone; not on the phone's own page). Bots has
  * no cell, as in Orca (sidebar/chrome/SidebarNav.tsx): the Bots section pinned atop the lists is where
  * they are (`SidebarBots.tsx`), each bot's page a tab of the strip (the owner's call, #1019). Two cells to a row at every width (the
  * owner's request, 26 Nov 2026, restated 27 Nov 2026); All sessions takes a whole row, its counts need the room. A cell
@@ -10,7 +10,7 @@
  * A cell's right click (long press, Shift+F10) hides it from this device's sidebar; Customize sidebar shows it again
  * (`navHidden`, device-local).
  */
-import { BarChart3, Bot, CalendarClock, Columns3, Inbox, type LucideIcon, Smartphone } from "lucide-react";
+import { BarChart3, Bot, CalendarClock, Columns3, Inbox, LibraryBig, type LucideIcon, Smartphone } from "lucide-react";
 import { type KeyboardEvent as ReactKeyboardEvent, Suspense, useState } from "react";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { lazyChunk } from "../../../lib/chunk-load";
@@ -28,14 +28,14 @@ const BoardNavCounts = lazyChunk(() =>
 );
 const InboxCount = lazyChunk(() => import("./InboxCount").then(module => ({ default: module.InboxCount })));
 
-export const SIDEBAR_NAV = ["board", "questions", "agents", "schedules", "stats", "phone"] as const;
+export const SIDEBAR_NAV = ["board", "questions", "home", "agents", "schedules", "stats", "phone"] as const;
 export type SidebarNavRow = (typeof SIDEBAR_NAV)[number];
 
 interface NavRowSpec {
 	labelKey: string;
 	icon: LucideIcon;
 	/** The `data-destination` a page row carries (AppShell preloads its page when a pointer reaches it). */
-	destination?: "agents" | "board" | "questions" | "insights";
+	destination?: "agents" | "board" | "questions" | "home" | "insights";
 	open: () => void;
 }
 
@@ -51,6 +51,12 @@ export const SIDEBAR_NAV_ROWS: Record<SidebarNavRow, NavRowSpec> = {
 		icon: Inbox,
 		destination: "questions",
 		open: () => useUiStore.getState().openDestination("questions"),
+	},
+	home: {
+		labelKey: "destination.home",
+		icon: LibraryBig,
+		destination: "home",
+		open: () => useUiStore.getState().openDestination("home"),
 	},
 	agents: {
 		labelKey: "destination.agents",

@@ -6,6 +6,8 @@
  * `onChange` reports edits; remount (change `key`) to load another document.
  */
 
+import type * as States from "@codemirror/state";
+import type * as Views from "@codemirror/view";
 import type { EditorView } from "@codemirror/view";
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { cx } from "../../lib/format";
@@ -20,6 +22,8 @@ export interface TextEditorHandle {
 	 * Answers the document as `onChange` reports it (in `lineBreak`).
 	 */
 	replace(text: string): string;
+	/** Puts the caret at a UTF-16 offset in the text as `onChange` reports it, its line at the top of the view, and focuses the text. */
+	reveal(offset: number): void;
 }
 
 export interface TextEditorProps {
@@ -44,6 +48,8 @@ export interface TextEditorProps {
 	className?: string;
 	/** Set while the editor is loaded (a formatter's result goes in through it). */
 	handle?: RefObject<TextEditorHandle | null>;
+	/** A caller's own extensions, ahead of the editor's keys. Read once, when CodeMirror has loaded. */
+	extend?: (modules: { views: typeof Views; states: typeof States }) => States.Extension;
 }
 
 export function TextEditor({
@@ -60,6 +66,7 @@ export function TextEditor({
 	lineBreak = "\n",
 	className,
 	handle,
+	extend,
 }: TextEditorProps) {
 	const hostRef = useRef<HTMLDivElement>(null);
 	const initialRef = useRef(value);
@@ -71,6 +78,7 @@ export function TextEditor({
 	readOnlyRef.current = readOnly;
 	const lineBreakRef = useRef(lineBreak);
 	lineBreakRef.current = lineBreak;
+	const extendRef = useRef(extend);
 	const [ready, setReady] = useState(false);
 
 	useEffect(() => {
@@ -91,6 +99,7 @@ export function TextEditor({
 			view = new EditorView({
 				doc: initialRef.current,
 				extensions: [
+					extendRef.current?.({ views, states: state }) ?? [],
 					history(),
 					// Every edit is refused while read-only (the document is set once per mount, never by a transaction).
 					state.EditorState.transactionFilter.of(transaction =>
@@ -169,6 +178,17 @@ export function TextEditor({
 							userEvent: "input.format",
 						});
 						return loaded.state.doc.sliceString(0, undefined, lineBreakRef.current);
+					},
+					reveal: offset => {
+						const lineEnd = lineBreakRef.current;
+						const text = loaded.state.doc.sliceString(0, undefined, lineEnd);
+						// CodeMirror counts every line end as one.
+						const at = text.slice(0, Math.max(0, offset)).split(lineEnd).join("\n").length;
+						loaded.dispatch({
+							selection: { anchor: at },
+							effects: EditorView.scrollIntoView(at, { y: "start" }),
+						});
+						loaded.focus();
 					},
 				};
 			}

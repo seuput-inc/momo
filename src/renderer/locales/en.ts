@@ -5862,6 +5862,7 @@ export const en: Record<string, string> = {
 	"shell.backToSession": "Back to session",
 	"destination.agents": "Agents",
 	"destination.board": "All sessions",
+	"destination.home": "Home repo",
 	"board.view.board": "Board",
 	"board.view.inbox": "Inbox",
 	"board.lane.needs": "Needs you",
