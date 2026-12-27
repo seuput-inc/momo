@@ -774,15 +774,24 @@ describe("release-ci-verify", () => {
 			"windows-app-set / win-e2e (5)": "21:20:32",
 			"windows-app-set / win-e2e (6)": "21:20:30",
 		};
-		const rows = Object.entries(completed).map(([name, time]) => ({
-			name,
-			status: "completed",
-			conclusion: "success",
-			run_attempt: 2,
-			completed_at: `2026-12-14T${time}Z`,
-		}));
+		function job(name: string, time: string) {
+			const completed_at = `2026-12-14T${time}Z`;
+			let step: string | undefined;
+			if (name === "mac" || name === "win") step = "Prove the shipped app has no WebDriver server";
+			if (name === "bins-mac") step = "Upload checked macOS binaries";
+			if (name.startsWith("bins-win (")) step = "Upload checked Windows binaries";
+			return {
+				name,
+				status: "completed",
+				conclusion: "success",
+				run_attempt: 2,
+				completed_at,
+				steps: step ? [{ name: step, conclusion: "success", completed_at }] : [],
+			};
+		}
+		const rows = Object.entries(completed).map(([name, time]) => job(name, time));
 		function completedAt(name: string, time: string) {
-			return rows.map(row => (row.name === name ? { ...row, completed_at: `2026-12-14T${time}Z` } : row));
+			return rows.map(row => (row.name === name ? job(name, time) : row));
 		}
 		function verify(entries = rows, prior = true, total = entries.length) {
 			if (!filter) throw new Error("Missing publish jq filter");
@@ -799,7 +808,29 @@ describe("release-ci-verify", () => {
 			expect(gate.if).toBe("github.run_attempt != '1'");
 			expect(gate.run).toContain("jobs?filter=latest");
 			expect(verify()).toBe(0);
-			expect(verify(rows.map(row => ({ ...row, completed_at: rows[0].completed_at })))).toBe(0);
+			expect(verify(rows.map(row => job(row.name, completed.build)))).toBe(0);
+		});
+
+		it.each(rows.filter(row => row.steps.length))("allows a slow cache save on $name", producer => {
+			const late = job(producer.name, "21:32:00");
+			const post = { name: "Post Swatinem/rust-cache", conclusion: "success", completed_at: late.completed_at };
+			// Keep both job and cache completion fixed. Only the upload or verification moves.
+			const withSteps = (steps: typeof producer.steps) =>
+				rows.map(row => (row === producer ? { ...late, steps: [...steps, post] } : row));
+			expect(verify(withSteps(producer.steps))).toBe(0);
+			expect(verify(withSteps(late.steps))).not.toBe(0);
+		});
+
+		it("requires one successful, dated join step and a successful producer", () => {
+			const producer = job("bins-mac", completed["bins-mac"]);
+			const [step] = producer.steps;
+			const check = (steps: typeof producer.steps, conclusion = "success") =>
+				verify(rows.map(row => (row.name === producer.name ? { ...row, steps, conclusion } : row)));
+			expect(check([step], "failure")).not.toBe(0);
+			expect(check([])).not.toBe(0);
+			expect(check([step, step])).not.toBe(0);
+			expect(check([{ ...step, conclusion: "skipped" }])).not.toBe(0);
+			expect(check([{ ...step, completed_at: "invalid" }])).not.toBe(0);
 		});
 
 		it.each([
