@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use super::Corpus;
 
 #[test]
-#[ignore = "manual extended search quality comparison"]
 fn benchmark_extended_search_quality() {
     let groups = ["mixed", "alias", "symbol", "typo/prefix"];
     let examples = [
@@ -160,5 +159,10 @@ fn benchmark_extended_search_quality() {
     eprintln!(
         "Overall Recall@5 {total}/{n}, MRR@5 {:.4}",
         reciprocal_sum / n as f64
+    );
+    assert_eq!(total, n, "every query must recall its answer");
+    assert_eq!(
+        reciprocal_sum, n as f64,
+        "each expected document should lead"
     );
 }

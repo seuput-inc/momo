@@ -64,17 +64,32 @@ pub(super) fn check_replacement(old: Option<&str>, new: &str) -> Result<()> {
 fn initialize(db: &mut Connection) -> rusqlite::Result<bool> {
     let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version == 0 {
+        if db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema)", [], |r| {
+            r.get(0)
+        })? {
+            return Ok(false);
+        }
         let tx = db.transaction()?;
         tx.execute_batch(include_str!("schema.sql"))?;
         tx.commit()?;
-    } else {
+    } else if version == 2 {
         let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-        if version != 1 || check != "ok" {
+        if check != "ok" {
             return Ok(false);
         }
+    } else {
+        return Ok(false);
     }
+    // Only this disposable projection can lose its latest commit on power
+    // loss. The first refresh always reconciles it against the working tree.
+    // Never change the journal policy of the separately opened inbox.
+    db.set_prepared_statement_cache_capacity(96);
     db.execute_batch(
         "PRAGMA trusted_schema=OFF;
+         PRAGMA journal_mode=WAL;
+         PRAGMA synchronous=NORMAL;
+         PRAGMA cache_size=-32768;
+         PRAGMA mmap_size=67108864;
          PRAGMA temp_store=MEMORY;
          CREATE TEMP TABLE changed(lookup TEXT PRIMARY KEY, target INTEGER) WITHOUT ROWID;",
     )?;
@@ -124,7 +139,8 @@ impl Index {
     pub(super) fn generation(&self) -> Result<u64> {
         Ok(self
             .db
-            .query_row("SELECT generation FROM index_state WHERE id=1", [], |r| {
+            .prepare_cached("SELECT generation FROM index_state WHERE id=1")?
+            .query_row([], |r| {
                 r.get::<_, i64>(0).map(|generation| generation as u64)
             })?)
     }
@@ -157,9 +173,21 @@ impl Index {
     }
 
     fn read(&self, path: &str) -> Result<String> {
-        validate_document(path)?;
-        firewall::read(self.root.as_deref().ok_or(Error::IndexRebuilding)?, path)?
-            .ok_or(Error::InvalidPath)
+        // firewall::read validates the complete path, including every
+        // directory entry. Its only non-document exception is .gitignore.
+        if path == ".gitignore" {
+            return Err(Error::InvalidPath);
+        }
+        let root = self.root.as_deref().ok_or(Error::IndexRebuilding)?;
+        match firewall::read(root, path) {
+            Ok(text) => text.ok_or(Error::InvalidPath),
+            Err(error) => {
+                // A malformed request gets only a code. Preserve the
+                // diagnostic for a valid path rejected during file I/O.
+                validate_document(path)?;
+                Err(error)
+            }
+        }
     }
 
     fn document(&self, path: &str) -> Result<Value> {
@@ -179,11 +207,10 @@ impl Index {
         let blob = firewall::blob(text.as_bytes());
         let indexed: Option<String> = self
             .db
-            .query_row(
+            .prepare_cached(
                 "SELECT blob_oid FROM documents WHERE path = ? AND index_error IS NULL",
-                [path],
-                |r| r.get(0),
-            )
+            )?
+            .query_row([path], |r| r.get(0))
             .optional()?;
         if indexed.as_deref() != Some(&blob) {
             return Err(Error::RevisionConflict);
@@ -193,7 +220,7 @@ impl Index {
 
     fn outline(&self, path: &str) -> Result<Value> {
         self.current(path)?;
-        let mut stmt = self.db.prepare(
+        let mut stmt = self.db.prepare_cached(
             "SELECT heading, level, start_byte, end_byte FROM sections
              WHERE document_id = (SELECT id FROM documents WHERE path = ?)
              AND heading IS NOT NULL ORDER BY ordinal",

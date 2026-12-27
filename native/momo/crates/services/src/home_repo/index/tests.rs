@@ -1,6 +1,8 @@
 use super::*;
 
+mod incremental;
 mod quality;
+mod ranking;
 
 #[test]
 fn protection_fails_closed_on_incomplete_or_ambiguous_frontmatter() {
@@ -672,7 +674,8 @@ fn recall_at_five_for_mixed_language_and_identifier_queries() {
         "Mixed-language Recall@5 {matched}/{total}, MRR@5 {:.4}",
         reciprocal / total as f64
     );
-    assert!(matched * 100 >= 90 * total);
+    assert_eq!((matched, total), (24, 24));
+    assert_eq!(reciprocal, total as f64);
 }
 
 impl Corpus {
