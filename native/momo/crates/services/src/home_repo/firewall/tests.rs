@@ -7,6 +7,12 @@ use tempfile::tempdir;
 
 use super::*;
 
+fn sanitize(text: &str) -> Option<String> {
+    let mut redactor = Redactor::default();
+    redactor.observe(text).ok()?;
+    redactor.sanitize(text)
+}
+
 #[test]
 fn only_portable_document_paths_and_the_root_ignore_file() {
     for path in [
@@ -252,6 +258,37 @@ fn sanitized_text_discards_complete_secret_and_personal_lines_before_admission()
         sanitize("token=\n-----BEGIN PRIVATE KEY-----\nfixture-value"),
         None
     );
+}
+
+#[test]
+fn credential_echoes_are_also_private_outside_the_original_assignment() {
+    for declaration in [
+        "API_KEY=fixture-secret-value",
+        "API_\x1b[31mKEY=fixture-secret-value",
+        "deploy --token fixture-secret-value",
+        "login --password 'fixture-secret-value'",
+        "pass%77ord=fixture-secret-value",
+        "Authorization: Bearer fixture-secret-value",
+        "Authorization: Basic fixture-secret-value",
+        "https://sample:fixture-secret-value@sample.invalid/notes",
+        r#"{"client_secret":"fixture-secret-value"}"#,
+    ] {
+        let mut redactor = Redactor::default();
+        redactor.observe(declaration).unwrap();
+        for echo in [
+            "see fixture-secret-value.",
+            "copy: 'fixture-secret-value'",
+            "echo fixture%2Dsecret-value",
+        ] {
+            assert_eq!(redactor.sanitize(echo), None, "{declaration}");
+        }
+        assert_eq!(
+            redactor
+                .sanitize("Delete the cache.\nEcho: fixture-secret-value\nTry again.")
+                .as_deref(),
+            Some("Delete the cache.\nTry again.")
+        );
+    }
 }
 
 #[test]

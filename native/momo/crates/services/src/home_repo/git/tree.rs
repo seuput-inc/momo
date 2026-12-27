@@ -136,10 +136,9 @@ impl Git {
         let markdown: Vec<_> = files
             .iter()
             .filter_map(|(path, oid)| {
-                if path
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
-                {
+                if path.rsplit_once('.').is_some_and(|(_, ext)| {
+                    ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+                }) {
                     Some((*path, oid.as_str()))
                 } else {
                     skipped.other += 1;
@@ -147,8 +146,19 @@ impl Git {
                 }
             })
             .collect();
+        // A credential can also be quoted without its label in an earlier
+        // document. Scan bounded blobs first without holding all the bodies.
+        let mut redactor = firewall::Redactor::default();
+        self.read_blobs(&markdown, |_, bytes| {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                redactor.observe(text)?;
+            }
+            Ok(())
+        })?;
         self.read_blobs(&markdown, |path, bytes| {
-            let text = std::str::from_utf8(bytes).ok().and_then(firewall::sanitize);
+            let text = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| redactor.sanitize(text));
             match text {
                 Some(text)
                     if index::check_metadata("document.md", &text).is_ok()

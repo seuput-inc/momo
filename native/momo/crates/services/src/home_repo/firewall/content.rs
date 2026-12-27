@@ -8,7 +8,7 @@ use regex::{Captures, Regex};
 use super::{FILE_LIMIT, Reason, Result};
 
 mod sanitize;
-pub use sanitize::{sanitize, sanitize_lines};
+pub use sanitize::Redactor;
 
 // A split assignment covers the value line too, including a quoted string
 // that spans several lines. Never retain the tail of an unclosed string.
@@ -16,15 +16,16 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?imx)
         (?:
-            (?: authorization | (?:set-)?cookie | api[-_\s]?key | private[-_\s]?key
+            (?: (?P<credential> authorization | (?:set-)?cookie | api[-_\s]?key | private[-_\s]?key
               | token | (?:client[-_\s]?)?secret | pass(?:word|wd|phrase) | pwd
-              | (?:account|access)[-_\s]?key | credential | x-amz-signature | 비밀번호
+              | (?:account|access)[-_\s]?key | credential | x-amz-signature | 비밀번호 )
               | \b (?: momo[-_][a-z0-9_-]+ | (?:session|device|agent|bot|task|work|item|binding|dispatch|op|proposal)[-_]?id
                   | (?:task|item)[-_]?(?:number|no) | search[-_]?score | index[-_]?version
                   | (?:세션|기기|작업)\s*(?:id|번호) | embeddings? | idempotency[-_]?key )
             ) [\\'"]* \s* [:=]
+          | (?P<flag> --(?:api[-_]key|token|access[-_]token|password|client[-_]secret) ) \s+
           | ^ [\x20\t]* ['"]? momo ['"]? \s* :
-        ) \s* (?: " (?: [^"\\] | \\(?s:.) )* (?: " | \\? \z )
+        ) \s* (?P<value> " (?: [^"\\] | \\(?s:.) )* (?: " | \\? \z )
                 | ' [^']* (?: ' | \z )
                 | \x60 [^\x60]* (?: \x60 | \z )
                 | \S )
@@ -37,8 +38,8 @@ static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
 static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-          \b (?: bearer | authorization \s* : \s* basic ) \s+ \S+
-        | :// [^\s/?\#]+ @ [^\s/]
+          \b (?: bearer | authorization \s* : \s* basic ) \s+ (?P<auth> \S+)
+        | :// (?P<userinfo> [^\s/?\#]+ ) @ [^\s/]
         | (?: gh[pousr]_ | github_pat_ | glpat- | sk- | [rs]k_(?:live|test)_
             | whsec_ | xox[baprs]- | xapp- | npm_ | pypi- | ya29\. ) [a-z0-9_-]{12,}
         | (?: AKIA | ASIA ) [a-z0-9]{16}

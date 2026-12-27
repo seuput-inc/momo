@@ -132,16 +132,20 @@ async fn organize_keeps_the_source_and_binds_only_the_sanitized_private_reposito
     fs::write(
         dir.join("notes.md"),
         "---\npinned: true\ncustom_field: preserved-metadata\n---\n\
-        # Rebuild\nRun tests in /Users/private-user/src/parser.\n",
+        # Rebuild\nCopied value: synthetic-private-only\nRun tests in /Users/private-user/src/parser.\n",
     )
     .unwrap();
     fs::write(
         dir.join("fix.md"),
-        "# Recovery\napi_key=synthetic-private-value\n\
+        "# Recovery\nCopied value: synthetic-private-only\napi_key=synthetic-private-value\n\
         -----BEGIN PRIVATE KEY-----\nsynthetic-private-material\n-----END PRIVATE KEY-----\n\
         Restart the parser after updating the grammar.\n",
     )
     .unwrap();
+    fs::create_dir(dir.join("projects")).unwrap();
+    fs::write(dir.join("projects/intro.MARKDOWN"), "# Portable project\n").unwrap();
+    fs::create_dir_all(dir.join("skills/legacy")).unwrap();
+    fs::write(dir.join("skills/legacy/SKILL.md"), "# Legacy reference\n").unwrap();
     fs::write(dir.join("AGENTS.md"), "# Legacy instructions\n").unwrap();
     fs::write(dir.join(".gitignore"), "*.md\n").unwrap();
     push(&dir);
@@ -210,6 +214,20 @@ async fn organize_keeps_the_source_and_binds_only_the_sanitized_private_reposito
             edit.text.unwrap().trim_end()
         );
     }
+    assert_eq!(
+        pair.target.server(&["show", "HEAD:projects/document-1.md"]),
+        "# Portable project"
+    );
+    assert_eq!(
+        pair.target.server(&["show", "HEAD:skills/document-1.md"]),
+        "# Legacy reference"
+    );
+    assert!(
+        !pair
+            .target
+            .server(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .contains("/SKILL.md")
+    );
     let index = pair.target.server(&["show", "HEAD:index.md"]);
     assert!(index.contains("## Lessons\n\n- [Lessons](lessons/README.md)"));
     let references = pair.target.server(&["show", "HEAD:references/README.md"]);

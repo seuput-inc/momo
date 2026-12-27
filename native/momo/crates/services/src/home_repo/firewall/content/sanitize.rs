@@ -4,13 +4,103 @@
 use super::*;
 use crate::home_repo::firewall::BATCH_LIMIT;
 use momo_base::{redact, vt};
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
 
-fn discard_sensitive(plain: &str, discard: &mut [bool]) -> std::result::Result<(), Reason> {
+/// The same credential can be echoed in another field or in an earlier
+/// document without its key name. Keep only local fingerprints during the
+/// scan, never the literal values or a regex constructed from user input.
+#[derive(Default)]
+pub struct Redactor {
+    // Skip hashing ordinary words of unrelated lengths throughout a vault.
+    values: HashMap<usize, HashSet<[u8; 32]>>,
+}
+
+fn tokens(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| c.is_whitespace() || r#"`"'\,:;=?&#()[]{}<>"#.contains(c))
+        .map(|word| word.trim_matches('.'))
+        .filter(|word| word.chars().any(char::is_alphanumeric))
+}
+
+fn window(text: &str) -> Option<&str> {
+    // Discard an incomplete last line, never the start of a private block.
+    if text.len() <= BATCH_LIMIT {
+        return Some(text);
+    }
+    let prefix = &text[..text.floor_char_boundary(BATCH_LIMIT)];
+    Some(&prefix[..=prefix.rfind('\n')?])
+}
+
+impl Redactor {
+    pub fn observe(&mut self, text: &str) -> Result<()> {
+        let Some(text) = window(text) else {
+            return Ok(());
+        };
+        let cleaned = vt::strip_vt_control_characters(text);
+        inspect_views(&cleaned, |plain| {
+            let mut remember = |value: &str| {
+                if let Some(word) = tokens(value).next() {
+                    self.values
+                        .entry(word.len())
+                        .or_default()
+                        .insert(Sha256::digest(word.as_bytes()).into());
+                }
+            };
+            for field in ASSIGNMENT.captures_iter(plain) {
+                if (field.name("credential").is_some() || field.name("flag").is_some())
+                    && let Some(value) = field.name("value")
+                {
+                    let value = plain[value.start()..]
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or_default();
+                    if !value.eq_ignore_ascii_case("bearer") && !value.eq_ignore_ascii_case("basic")
+                    {
+                        remember(value);
+                    }
+                }
+            }
+            for field in CREDENTIAL.captures_iter(plain) {
+                if let Some(value) = field.name("auth") {
+                    remember(value.as_str());
+                }
+                if let Some((_, password)) = field
+                    .name("userinfo")
+                    .and_then(|s| s.as_str().split_once(':'))
+                {
+                    remember(password);
+                }
+            }
+            Ok(())
+        })
+        .map_err(Reason::error)
+    }
+
+    pub fn contains(&self, line: &str) -> bool {
+        !self.values.is_empty()
+            && tokens(line).any(|word| {
+                self.values.get(&word.len()).is_some_and(|known| {
+                    let fingerprint: [u8; 32] = Sha256::digest(word.as_bytes()).into();
+                    known.contains(&fingerprint)
+                })
+            })
+    }
+}
+
+fn discard_sensitive(
+    plain: &str,
+    discard: &mut [bool],
+    secrets: &Redactor,
+) -> std::result::Result<(), Reason> {
     let lines: Vec<_> = plain.lines().collect();
     // An escape introduced a line break. A clean view is harmless, otherwise
     // never guess which source lines made up a decoded secret.
     if lines.len() != discard.len() {
-        return inspect(plain);
+        return if secrets.contains(plain) {
+            Err(Reason::Secret)
+        } else {
+            inspect(plain)
+        };
     }
     let starts: Vec<_> = std::iter::once(0)
         .chain(plain.match_indices('\n').map(|(at, _)| at + 1))
@@ -56,7 +146,10 @@ fn discard_sensitive(plain: &str, discard: &mut [bool]) -> std::result::Result<(
         let check: Vec<_> = batch.iter().map(|line| (*line).to_owned()).collect();
         for ((line, masked), drop) in check.iter().zip(redact::secret_lines(&check)).zip(skipped) {
             // A wrapped token no longer has a recognizable prefix.
-            *drop |= continuation || *line != masked || PERSONAL.is_match(line);
+            *drop |= continuation
+                || *line != masked
+                || PERSONAL.is_match(line)
+                || secrets.contains(line);
             continuation = *drop && line.trim_end().ends_with('\\');
         }
     }
@@ -80,53 +173,50 @@ fn portable(line: &str) -> Cow<'_, str> {
     })
 }
 
-pub fn sanitize(text: &str) -> Option<String> {
-    sanitize_lines(text, |_| true)
-}
+impl Redactor {
+    pub fn sanitize(&self, text: &str) -> Option<String> {
+        self.sanitize_lines(text, |_| true)
+    }
 
-pub fn sanitize_lines(text: &str, mut keep: impl FnMut(&str) -> bool) -> Option<String> {
-    // Never retain a suffix that might be inside a discarded private block.
-    // A full batch is the largest input window. An incomplete final line is
-    // unconditionally discarded, and only admitted lines count below.
-    let text = if text.len() > BATCH_LIMIT {
-        let prefix = &text[..text.floor_char_boundary(BATCH_LIMIT)];
-        &prefix[..=prefix.rfind('\n')?]
-    } else {
-        text
-    };
-    // Do not turn a terminal escape into part of a token or a file name.
-    let mut clean = vt::strip_vt_control_characters(text);
-    if clean.contains(strip) {
-        clean.to_mut().retain(|c| !strip(c));
-    }
-    let mut discard = vec![false; clean.split_inclusive('\n').count()];
-    // A control sequence can consume the first character of an assignment
-    // or a token. Check before stripping as well as after joining fragments.
-    if clean != text {
-        inspect_views(text, |view| discard_sensitive(view, &mut discard)).ok()?;
-    }
-    inspect_views(&clean, |view| discard_sensitive(view, &mut discard)).ok()?;
-    let mut result = String::with_capacity(clean.len().min(FILE_LIMIT));
-    for (line, drop) in clean.split_inclusive('\n').zip(discard) {
-        if drop || line.len() > FILE_LIMIT || !keep(line) {
-            continue;
+    pub fn sanitize_lines(&self, text: &str, mut keep: impl FnMut(&str) -> bool) -> Option<String> {
+        let text = window(text)?;
+        // Do not turn a terminal escape into part of a token or a file name.
+        let mut clean = vt::strip_vt_control_characters(text);
+        if clean.contains(strip) {
+            clean.to_mut().retain(|c| !strip(c));
         }
-        let line = portable(line);
-        if result.len() + line.len() > FILE_LIMIT {
-            break;
+        let mut discard = vec![false; clean.split_inclusive('\n').count()];
+        // A control sequence can consume the first character of an assignment
+        // or a token. Check before stripping as well as after joining fragments.
+        if clean != text {
+            inspect_views(text, |view| discard_sensitive(view, &mut discard, self)).ok()?;
         }
-        result.push_str(&line);
+        inspect_views(&clean, |view| discard_sensitive(view, &mut discard, self)).ok()?;
+        let mut result = String::with_capacity(clean.len().min(FILE_LIMIT));
+        for (line, drop) in clean.split_inclusive('\n').zip(discard) {
+            if drop || line.len() > FILE_LIMIT || !keep(line) {
+                continue;
+            }
+            let line = portable(line);
+            if result.len() + line.len() > FILE_LIMIT {
+                break;
+            }
+            result.push_str(&line);
+        }
+        // Check the actual retained bytes, including joins produced by removal.
+        validate_text(&result).ok()?;
+        if self.contains(&result) {
+            return None;
+        }
+        result
+            .lines()
+            .any(|line| {
+                let line = line.trim();
+                !line.starts_with("~~~")
+                    && !line.starts_with("```")
+                    && line != "<home>"
+                    && line.chars().any(char::is_alphanumeric)
+            })
+            .then_some(result)
     }
-    // Check the actual retained bytes, including joins produced by removal.
-    validate_text(&result).ok()?;
-    result
-        .lines()
-        .any(|line| {
-            let line = line.trim();
-            !line.starts_with("~~~")
-                && !line.starts_with("```")
-                && line != "<home>"
-                && line.chars().any(char::is_alphanumeric)
-        })
-        .then_some(result)
 }

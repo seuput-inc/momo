@@ -45,8 +45,12 @@ async fn only_the_locally_repaired_solution_reaches_the_model_and_git() {
     assert_eq!(rejected["receipts"][0]["state"], "rejected");
     assert!(!rejected.to_string().contains("discard-me"));
 
-    item.proposal.resolution =
-        format!("{private}\nRefresh /Users/test-account/src/cache before rebuilding.");
+    item.proposal
+        .problem
+        .push_str("\nCopied value: discard-me-repeat");
+    item.proposal.resolution = format!(
+        "api_key=discard-me-repeat\n{private}\nRefresh /Users/test-account/src/cache before rebuilding."
+    );
     item.proposal.suggested_links = vec!["../outside.md".into()];
     f.home
         .propose(item.clone(), Arc::new(|| true))

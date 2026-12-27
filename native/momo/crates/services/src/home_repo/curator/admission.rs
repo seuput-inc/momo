@@ -48,7 +48,7 @@ impl From<Submission> for Admission {
     }
 }
 
-fn prose(text: &str, limit: usize) -> Option<String> {
+fn prose(redactor: &firewall::Redactor, text: &str, limit: usize) -> Option<String> {
     static LOG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?x)^\s* (?:[\dT:.+Z\[\]-]+\s+)? \[?(?:TRACE|DEBUG|INFO|WARN|ERROR)\]?(?:\s|:)",
@@ -57,7 +57,7 @@ fn prose(text: &str, limit: usize) -> Option<String> {
     });
     // Filter only after discarding sensitive spans. Keep a useful sentence
     // after a long run of log lines within the same local input window.
-    let mut safe = firewall::sanitize_lines(text, |line| !LOG.is_match(line))?;
+    let mut safe = redactor.sanitize_lines(text, |line| !LOG.is_match(line))?;
     if safe.len() > limit {
         // Cut only after inspecting the entire sensitive span. Do not keep
         // the first bytes of an opaque value or a long machine log line.
@@ -98,6 +98,19 @@ fn solution(text: &str) -> bool {
 }
 
 fn repair(p: &Proposal) -> Option<Proposal> {
+    let mut redactor = firewall::Redactor::default();
+    for field in [&p.title, &p.problem, &p.resolution]
+        .into_iter()
+        .chain(&p.evidence)
+        .chain(&p.applies_to)
+        .chain(&p.suggested_links)
+    {
+        redactor.observe(field).ok()?;
+    }
+    if p.applies_to.iter().any(|scope| redactor.contains(scope)) {
+        return None;
+    }
+    let prose = |text, limit| prose(&redactor, text, limit);
     let resolution = prose(&p.resolution, 16 * 1024)?;
     if !solution(&resolution) {
         return None;
@@ -115,12 +128,12 @@ fn repair(p: &Proposal) -> Option<Proposal> {
         evidence: p
             .evidence
             .iter()
-            .map(|s| firewall::sanitize(s))
+            .map(|s| redactor.sanitize(s))
             .collect::<Option<_>>()?,
         suggested_links: p
             .suggested_links
             .iter()
-            .filter(|path| firewall::validate_path(path).is_ok())
+            .filter(|path| !redactor.contains(path) && firewall::validate_path(path).is_ok())
             .cloned()
             .collect(),
     })
@@ -148,11 +161,19 @@ mod tests {
             "token=private-value\n{}Rebuild the search index in /home/person/src.",
             "[DEBUG] retrying background check\n".repeat(9000)
         );
-        let safe = prose(&input, 16 * 1024).unwrap();
+        let redactor = firewall::Redactor::default();
+        let safe = prose(&redactor, &input, 16 * 1024).unwrap();
         assert_eq!(safe, "Rebuild the search index in <home>/src.");
         assert!(solution(&safe));
         assert!(solution("Rebuild <home>/cache"));
         assert!(solution("캐시를 지운 후 다시 빌드합니다."));
-        assert!(prose("[INFO] retry this service\npassword=private-value", 512).is_none());
+        assert!(
+            prose(
+                &redactor,
+                "[INFO] retry this service\npassword=private-value",
+                512
+            )
+            .is_none()
+        );
     }
 }
