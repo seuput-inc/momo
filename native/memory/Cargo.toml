@@ -62,7 +62,7 @@ ai-memory-test-support = { path = "crates/ai-memory-test-support", version = "3.
 fluent-bundle = "0.16"
 unic-langid = "0.9"
 fluent-syntax = "0.12"
-askama = { version = "0.12", default-features = false }
+askama = { version = "0.16", default-features = false }
 
 # Error handling.
 anyhow = "1"
