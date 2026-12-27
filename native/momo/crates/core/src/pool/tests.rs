@@ -2162,6 +2162,8 @@ async fn tab_reorder_from_a_window_reorders_its_tabs_in_the_core_and_main_saves_
 
 #[tokio::test]
 async fn a_project_picker_holds_one_entry_and_only_local_changes_write_desktop_defaults() {
+    use crate::agentctl::service::{self, desktop::PORT};
+    let _lock = crate::ipc::TEST_LOCK.lock().await;
     let mut main = Main::start(opts()).await;
     let id = Some(main.instance);
     main.call(
@@ -2183,6 +2185,21 @@ async fn a_project_picker_holds_one_entry_and_only_local_changes_write_desktop_d
             .await
     );
     assert!(!prefs.exists());
+    assert_eq!(main.asks("restart"), 0);
+    // Both set-project and select-project start fresh, even when a Home already exists.
+    let (events, _tx, _rx) = crate::server::Events::capture();
+    let control = super::selection::tests::bot_control(&events, PORT, dir.path(), "home");
+    service::test_register(PORT, control.clone());
+    let target = main.serve(super::ipc_project_target(id, 9)).await.unwrap();
+    let change = target.apply(profile.clone(), dir.path().display().to_string());
+    let refused = main
+        .serve(async move { Ok(change.await.unwrap_err()) })
+        .await;
+    service::test_unregister(PORT);
+    control.host.port().close();
+    assert_eq!(refused.code, "bot_home_only");
+    assert!(!prefs.exists());
+    assert_eq!(main.call("windowCwd", json!({"win":9})).await, "/work");
     assert_eq!(main.asks("restart"), 0);
     let current = main.serve(super::ipc_project_target(id, 9)).await.unwrap();
     assert!(

@@ -1272,6 +1272,7 @@ mod peer_tests {
         assert_eq!(fresh["result"]["viewing"], false);
         let (bridge, mut calls) = crate::sidecar::register_test_bridge_lane("paired-worker-bridge");
         peer::test_worker_bridge(wire.peer.clone(), "r2".into()).await;
+        Box::pin(peer::test_project_change(&mut wire)).await;
         let mut managed = mark.clone();
         managed["managed"] = json!(true);
         let denied = wire

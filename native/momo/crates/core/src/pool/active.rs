@@ -166,6 +166,14 @@ pub(crate) async fn ipc_project_target(id: Option<u64>, win: i64) -> R<Option<Pr
     target(id, win, None, None).await
 }
 
+/// Only an existing session on the owning host can follow its folder into a bot.
+pub(crate) async fn check_project_folder(cwd: &str, session: Option<&str>) -> R<()> {
+    if let Some(reason) = super::windows::AcquireRefusal::for_bot(cwd, session).await {
+        return Err(reason.fault());
+    }
+    Ok(())
+}
+
 impl ProjectTarget {
     /// A change of folder intentionally starts without a resume file. The mirror still owns
     /// the sequence and launch gates of restart(cwd), including the remote tab's link.
@@ -181,6 +189,8 @@ impl ProjectTarget {
                     return Ok(false);
                 }
                 if self.device.is_none() {
+                    // Both project pickers must refuse before changing desktop defaults.
+                    check_project_folder(&cwd, None).await?;
                     let path = profile
                         .ok_or_else(|| {
                             Fault::new("sidecar_unavailable", "No profile for this window")

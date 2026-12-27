@@ -346,7 +346,8 @@ pub(super) fn owed_open(
 
 /// `sanitizePersistedTabLayout`: the layout stored at launch, validated before it reaches a sidecar. Missing folders
 /// are dropped; a deleted session's tab is dropped; a session file missing without a tombstone becomes a fresh tab in
-/// its folder. A remote descriptor (`device`) skips both disk checks: its paths live on the host.
+/// its folder unless that would start another ordinary bot chat. A remote descriptor
+/// (`device`) skips both disk checks: its paths live on the host.
 async fn sanitize(
     value: &Value,
     checks: &Checks<'_>,
@@ -441,6 +442,20 @@ async fn sanitize(
             }
             _ => None,
         };
+        // Discard an old empty bot tab before creating its window. A missing journal
+        // can also leave a tab without a session, even when no bot stamp was saved.
+        let agent_opened = candidate.get("agentOpened") == Some(&Value::Bool(true));
+        if session_path.is_none()
+            && device.is_none()
+            && !agent_opened
+            && checks
+                .bots
+                .as_ref()
+                .is_some_and(|bots| bots.owner(&cwd, None, None).flatten().is_some())
+        {
+            drops.push(drop("bot_home_only"));
+            continue;
+        }
         if stored.is_some() && session_path.is_none() {
             drops.push(drop("fresh"));
         }
@@ -519,7 +534,7 @@ async fn sanitize(
                 descriptor.insert("titleSource".into(), Value::from(source));
             }
         }
-        if candidate.get("agentOpened") == Some(&Value::Bool(true)) {
+        if agent_opened {
             descriptor.insert("agentOpened".into(), Value::Bool(true));
         }
         descriptor.extend(parse_bindings(
@@ -706,6 +721,59 @@ mod tests {
             Value::Object(restored),
             json!({"worktree":tree,"formerIds":["prior"]})
         );
+    }
+
+    #[tokio::test]
+    async fn sanitize_drops_only_fresh_local_bot_chats_before_creating_a_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let bot = dir.path().join("ada");
+        std::fs::create_dir(&bot).unwrap();
+        let home = bot.join("home.jsonl");
+        std::fs::write(&home, "history").unwrap();
+        let file = dir.path().join("bots.json");
+        std::fs::write(
+            &file,
+            json!([{"id":"ada","folder":bot,"home":home}]).to_string(),
+        )
+        .unwrap();
+        let bots: crate::agentctl::journal::bots::BotStorage =
+            serde_json::from_value(json!({"root":dir.path().join("bots"),"file":file})).unwrap();
+        let checks = Checks {
+            sends: None,
+            out: None,
+            asked: false,
+            bots: bots.load(),
+        };
+        let mut layout = json!({"version":1,"activeIndex":1,"tabs":[
+            {"cwd":bot,"kind":"agent"},
+            {"cwd":bot,"kind":"agent","botChatId":"ada","sessionPath":bot.join("missing.jsonl")}
+        ]});
+        let mut drops = Vec::new();
+        assert!(
+            sanitize(&layout, &checks, &mut drops)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(drops.len(), 2);
+        assert!(drops.iter().all(|drop| drop.reason == "bot_home_only"));
+
+        let kept = json!([
+            {"cwd":bot,"kind":"agent","sessionPath":home},
+            {"cwd":bot,"kind":"agent","agentOpened":true,"openedBy":"parent"},
+            {"cwd":bot,"kind":"agent","device":"peer"},
+            {"cwd":dir.path(),"kind":"agent"}
+        ]);
+        layout["tabs"]
+            .as_array_mut()
+            .unwrap()
+            .extend_from_slice(kept.as_array().unwrap());
+        let restored = sanitize(&layout, &checks, &mut Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["tabs"], kept);
+        assert_eq!(restored["activeIndex"], 0);
     }
 
     #[tokio::test]
