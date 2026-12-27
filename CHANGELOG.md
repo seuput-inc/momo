@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.50] - 2026-12-27
+
+홈 레포에 프로젝트 결정과 검증한 해결책을 기록하고 여러 기기에서 이어서 편집할 수 있습니다.
+
+- **홈 레포** — 컴퓨터의 사이드바에서 쓰기 권한이 있는 비공개 GitHub 저장소를 연결하거나 새로 만드세요. 문서는 일반 Markdown 파일로 저장돼 다른 편집기에서도 열 수 있습니다. 동기화할 때 위험한 파일 경로와 감지된 비밀 키를 차단합니다.
+- **문서 탐색** — 파일 목록과 본문, 개요를 나란히 보고 위키 링크와 백링크를 따라가세요. ⌘K(Windows에서는 Ctrl+K)로 문서 이름과 본문을 검색하고 관련 문서와 변경 이력을 확인할 수 있습니다. 그래프에서는 프로젝트를 펼쳐 문서 사이의 연결을 볼 수 있습니다.
+- **여러 기기에서 편집** — 오프라인에서 저장한 내용은 다시 연결되면 동기화합니다. 서로 다른 줄을 고친 경우 자동으로 합치고, 같은 줄을 고친 경우 초안을 보존한 채 어느 내용을 남길지 묻습니다. 다른 기기의 변경을 불러오는 동안 입력한 내용도 유지합니다.
+- **에이전트의 문서 활용** — 에이전트가 현재 프로젝트와 관련된 문서를 참고하고 검사를 통과한 해결책을 제안합니다. 여러 기기가 연결돼도 한 기기만 제안을 자동으로 반영합니다. 정리함에서 누락된 문서와 변경 내역을 확인하세요. 되돌리기를 누르면 기존 이력을 보존하면서 변경을 취소합니다.
+- **작업 보드** — 봇이 후속 작업과 선행 조건을 미리 기록합니다. 재시작하면 담당 워커가 멈춘 작업과 대기 기한이 지난 항목을 확인하고, 승인된 작업을 이어갑니다. 이미 확인한 목록은 바뀐 부분만 다시 보냅니다.
+- **릴리즈 검증** — 로컬에서 기기 간 요청 형식을 확인한 후 세 운영체제의 검사를 한 번의 릴리즈 워크플로에서 실행합니다. Windows 앱 테스트를 여섯 그룹으로 나누고, 업로드 한도와 시간 처리, 보드 이력 조회를 검증하는 테스트가 서로 영향을 주지 않게 했습니다. 정형 검증 결과는 순서대로 기록하고, Dependabot은 매주 Bun·Cargo·GitHub Actions의 마이너·패치 업데이트를 묶어 제안합니다.
+
+<!-- en -->
+
+Home repo lets you record project decisions and proven fixes, then keep editing them across devices.
+
+- **Home repo** — From the desktop sidebar, connect a private GitHub repository you can write to or create a new one. Your documents are plain Markdown files that open in other editors. Momo blocks unsafe paths and detected secrets during sync.
+- **Finding documents** — View the file tree, document and outline side by side. Follow wiki links and backlinks, check related documents and revision history, or press ⌘K (Ctrl+K on Windows) to search titles and text. Expand a project in the graph to see how its documents connect.
+- **Editing across devices** — Offline changes sync when you reconnect. Momo merges edits to different lines. When edits overlap, it keeps your draft and asks which text to keep. It also preserves words you type while another device’s changes are loading.
+- **How agents use your notes** — Agents look up relevant project documents and propose fixes backed by passing checks. Only one device applies proposals automatically, even when several are connected. Open the Inbox to find missing documents, review changes or undo a change while keeping the full history.
+- **Work Board** — Bots record follow-ups and dependencies before handing off work. After a restart, they check for stalled workers and overdue waits, then resume authorized work. Once a bot has seen the list, it receives only changes.
+- **Release checks** — Local checks validate requests between devices before a single release workflow runs checks on all three operating systems. We split Windows app tests into six groups and isolated tests for upload limits, timing and board history. Formal verification results now queue for publication. Dependabot groups weekly minor and patch updates for Bun, Cargo and GitHub Actions.
+
 ## [0.18.49] - 2026-12-27
 
 봇마다 홈 채팅이 하나로 정리됐고, 긴 그룹 채팅에서도 메시지가 빨리 뜨고 입력이 더 부드러워졌습니다.

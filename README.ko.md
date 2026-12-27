@@ -51,6 +51,10 @@
 
 미리보기는 컴퓨터에 설치된 Chrome, Edge, Chromium을 순서대로 찾습니다. 유휴 탭은 절전 상태로 전환해 메모리를 확보하고, 재시작 후 중단된 작업을 이어갈 수 있습니다.
 
+## 홈 레포에 프로젝트 기록 남기기
+
+컴퓨터의 사이드바에서 **홈 레포**를 열고 쓰기 권한이 있는 비공개 GitHub 저장소를 연결하거나 새로 만드세요. 프로젝트 결정, 작업 절차, 해결책을 일반 Markdown 파일로 기록할 수 있습니다. macOS에서는 ⌘K, Windows에서는 Ctrl+K로 문서를 검색하거나 프로젝트 그래프에서 위키 링크를 따라가세요. 에이전트도 작업 중에 이 문서를 참고합니다. **정리함**에서 자동으로 반영된 내용을 확인하고 **되돌리기**로 기존 이력을 보존하면서 변경을 취소할 수 있습니다.
+
 ## 봇에게 작업 맡기기
 
 **Living-Face** 봇은 움직이는 표정으로 상태를 알립니다. 봇과 대화하면서 **할일목록**, **채팅**, **설정**을 열 수 있습니다.
@@ -118,7 +122,7 @@ bun run dev
 ## 문서
 
 - [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
-- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.49](CHANGELOG.md#01849---2026-12-27)
+- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.50](CHANGELOG.md#01850---2026-12-27)
 
 ## 기여 · 보안 · 라이선스
 
