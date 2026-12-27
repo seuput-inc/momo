@@ -34,6 +34,9 @@ use crate::log::log;
 const CONNECT_RETRY_LIMIT: Duration = Duration::from_secs(2);
 const CONNECT_RETRY_PAUSE: Duration = Duration::from_millis(5);
 
+// Match momo-base's wire::decode_line across the separate shell workspace.
+const LARGE_JSON: usize = 256 * 1024;
+
 /// The stamp comes from the connection that answered, including a refusal. Locally failed/queued calls have none.
 type Completion = (Option<AfterPush>, Result<Option<Value>, Value>);
 type Reply = oneshot::Sender<Completion>;
@@ -856,7 +859,17 @@ async fn read_frame<R: AsyncBufRead + AsyncRead + Unpin>(
     if n == 0 {
         return Ok(None);
     }
-    let head: Value = serde_json::from_slice(line).unwrap_or(Value::Null);
+    // Await the decode in wire order, but let a large frame take its buffer
+    // off the runtime thread and free it before we read the binary tail.
+    let head: Value = if n < LARGE_JSON {
+        serde_json::from_slice(line)
+    } else {
+        let bytes = std::mem::take(line);
+        tokio::task::spawn_blocking(move || serde_json::from_slice(&bytes))
+            .await
+            .map_err(io::Error::other)?
+    }
+    .unwrap_or(Value::Null);
     let bin = match head["bin"].as_u64().and_then(|n| usize::try_from(n).ok()) {
         Some(len) => {
             let mut bytes = vec![0u8; len];
@@ -1225,7 +1238,7 @@ impl CoreIpc {
     }
 }
 
-fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, mut bin: Option<Vec<u8>>) {
+fn deliver_reply(pending: &Waiting, generation: u64, mut frame: Value, mut bin: Option<Vec<u8>>) {
     let Some(id) = frame["id"].as_u64() else {
         return;
     };
@@ -1238,14 +1251,17 @@ fn deliver_reply(pending: &Waiting, generation: u64, frame: Value, mut bin: Opti
         .filter(|&n| n > 0)
         .map(|pushed| AfterPush { generation, pushed });
     let outcome = if frame["ok"] == true {
+        let result = frame.get_mut("result");
         let mut value = match answered {
-            Answered::Ipc => frame["result"].get("value").cloned(),
-            Answered::Method(None) => frame.get("result").cloned(),
-            Answered::Method(Some(tail)) => {
-                *tail.relock() = bin.take();
-                frame.get("result").cloned()
+            Answered::Ipc => result.and_then(|result| result.get_mut("value")),
+            Answered::Method(tail) => {
+                if let Some(tail) = tail {
+                    *tail.relock() = bin.take();
+                }
+                result
             }
-        };
+        }
+        .map(Value::take);
         if let (Some(v), Some(bytes)) = (&mut value, bin.as_deref())
             && let Err(err) = unpack_bin_refs(v, bytes)
         {
@@ -1655,6 +1671,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_large_frames_release_the_line_and_keep_the_next_frame_aligned() {
+        for size in [LARGE_JSON - 1, LARGE_JSON] {
+            let mut input = br#"{"event":"update","data":""#.to_vec();
+            let end = b"\",\"bin\":3}\r\n";
+            input.resize(size - end.len(), b'a');
+            input.extend_from_slice(end);
+            input.extend_from_slice(b"x\ny{\"id\":2}\n");
+            let mut reader = input.as_slice();
+            let mut line = Vec::new();
+            let (event, tail) = read_frame(&mut reader, &mut line).await.unwrap().unwrap();
+            assert_eq!(event["event"], "update");
+            assert_eq!(tail.as_deref(), Some(b"x\ny".as_slice()));
+            assert_eq!(line.capacity() == 0, size >= LARGE_JSON);
+            assert_eq!(
+                read_frame(&mut reader, &mut line).await.unwrap(),
+                Some((json!({"id": 2}), None))
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn outgoing_asks_leave_a_partially_received_reply_intact() {
         // The eight-byte pipe makes write_all of each longer fragment wait for the pump to read
         // part of it before the outgoing frame is sent. Neither a header nor a binary read restarts.
@@ -1821,6 +1858,55 @@ mod tests {
                 (1, Ok(Some(json!(1)))),
                 (2, Err(json!({"code":"gone", "message":"gone"})))
             ]
+        );
+    }
+
+    #[test]
+    fn successful_answers_move_the_value_and_preserve_missing_and_null() {
+        let answer = |kind, result: Option<Value>| {
+            let pending = Waiting::default();
+            let (reply, mut wait) = oneshot::channel();
+            pending.relock().insert(5, (reply, kind));
+            let mut frame = json!({"id": 5, "ok": true, "pushed": 8});
+            if let Some(result) = result {
+                frame["result"] = result;
+            }
+            deliver_reply(&pending, 19, frame, None);
+            let (after, result) = wait.try_recv().unwrap();
+            assert_eq!(
+                after,
+                Some(AfterPush {
+                    generation: 19,
+                    pushed: 8
+                })
+            );
+            result.unwrap()
+        };
+        for kind in [
+            Answered::Ipc,
+            Answered::Method(None),
+            Answered::Method(Some(Tail::default())),
+        ] {
+            let text = "a".repeat(LARGE_JSON);
+            let original = text.as_ptr();
+            let mut result = Value::Null;
+            match kind {
+                Answered::Ipc => result["value"] = Value::String(text),
+                Answered::Method(_) => result = Value::String(text),
+            }
+            let received = answer(kind, Some(result)).unwrap();
+            assert_eq!(received.as_str().unwrap().as_ptr(), original);
+        }
+        assert_eq!(answer(Answered::Ipc, None), None);
+        assert_eq!(answer(Answered::Ipc, Some(json!({}))), None);
+        assert_eq!(
+            answer(Answered::Ipc, Some(json!({"value": null}))),
+            Some(Value::Null)
+        );
+        assert_eq!(answer(Answered::Method(None), None), None);
+        assert_eq!(
+            answer(Answered::Method(None), Some(Value::Null)),
+            Some(Value::Null)
         );
     }
 

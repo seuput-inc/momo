@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import type { OmpTransport } from "../../shared/omp-api";
 import { PREVIEW_STREAM_PDF } from "../../shared/preview";
+import { WEB_HOST_CHANNELS } from "../../shared/web-host";
 import { loadLocale, setLanguageOverride, translate } from "../lib/i18n";
 import { sendWithReceipt } from "../lib/prompt-delivery";
 import { createMessagesStore, promptEcho } from "../stores/messages";
@@ -98,7 +99,7 @@ function setup(replies: Record<string, unknown> = {}, overrides: Partial<ShimEnv
 		pickFiles: async () => answers.pick,
 		...overrides,
 	});
-	return { web, invoked, sent, pushed, log, answers, channels, fetches, fetchReply };
+	return { web, transport, invoked, sent, pushed, log, answers, channels, fetches, fetchReply };
 }
 
 let unregister: (() => void) | null = null;
@@ -243,6 +244,7 @@ describe("the web shim", () => {
 			});
 			const small = await inline.web.api.fs.readBinary("/a.png", undefined, "t1");
 			expect(Array.from(small.data)).toEqual([97, 98, 99]);
+			expect(inline.sent).toEqual([]);
 
 			const blob = setup({
 				[C.FS_READ_BINARY]: { ok: true, mime: "video/mp4", size: 4, truncated: false, blobUrl: "/blob/tok?dl=0" },
@@ -252,6 +254,78 @@ describe("the web shim", () => {
 			expect(Array.from(big.data)).toEqual([1, 2, 3, 4]);
 			expect(blob.fetches[0]).toMatchObject({ url: "/blob/tok?dl=0" });
 			expect(blob.fetches[0]?.init?.credentials).toBe("same-origin");
+			expect(blob.sent).toEqual([{ channel: WEB_HOST_CHANNELS.BLOB_RELEASE, args: ["/blob/tok?dl=0"] }]);
+		});
+
+		it("keeps inline bytes, media streams and transcript pictures out of the one-use path", async () => {
+			const data = new Uint8Array([1, 2]);
+			const messages = [{ role: "user", content: [{ type: "image", data: "", blobUrl: "/blob/photo" }] }];
+			const { web, fetches, sent } = setup({
+				[C.FS_READ_BINARY]: { ok: true, data },
+				[C.FS_MEDIA_STREAM]: { ok: true, url: "/blob/stream" },
+				[C.SESSIONS_MESSAGES]: messages,
+			});
+			expect((await web.api.fs.readBinary("/a")).data).toBe(data);
+			await expect(web.api.fs.mediaStream("/a.mp4")).resolves.toMatchObject({ url: "/blob/stream" });
+			await expect(web.api.sessions.messages("/session")).resolves.toEqual(messages);
+			expect(fetches).toEqual([]);
+			expect(sent).toEqual([]);
+		});
+
+		it("releases a one-use copy after reading the body and before the save sheet", async () => {
+			const blobUrl = "/blob/copy";
+			const released = [{ channel: WEB_HOST_CHANNELS.BLOB_RELEASE, args: [blobUrl] }];
+			const { web, sent, fetchReply } = setup(
+				{ [C.FS_SAVE_COPY]: { ok: true, mime: "video/mp4", blobUrl } },
+				{
+					save: async () => {
+						expect(sent).toEqual(released);
+						return "cancelled";
+					},
+				},
+			);
+			fetchReply.current = () => {
+				const response = new Response();
+				response.arrayBuffer = async () => {
+					await Promise.resolve();
+					expect(sent).toEqual([]);
+					return new ArrayBuffer(1);
+				};
+				return response;
+			};
+			await expect(web.api.fs.saveCopy("/a.mp4")).resolves.toEqual({ ok: false, cancelled: true });
+			expect(sent).toEqual(released);
+		});
+
+		it("releases once on a 404, a failed fetch and an interrupted body", async () => {
+			const blobUrl = "/blob/file";
+			const { web, sent, fetchReply } = setup({ [C.FS_READ_BINARY]: { ok: true, blobUrl } });
+			fetchReply.current = () => new Response(null, { status: 404 });
+			await expect(web.api.fs.readBinary("/a")).resolves.toMatchObject({ ok: false, error: "blob 404" });
+			const failure = new Error("offline");
+			fetchReply.current = () => {
+				throw failure;
+			};
+			await expect(web.api.fs.readBinary("/a")).rejects.toBe(failure);
+			const aborted = new DOMException("aborted", "AbortError");
+			fetchReply.current = () =>
+				new Response(new ReadableStream({ start: controller => controller.error(aborted) }));
+			await expect(web.api.fs.readBinary("/a")).rejects.toBe(aborted);
+			expect(sent).toEqual(Array(3).fill({ channel: WEB_HOST_CHANNELS.BLOB_RELEASE, args: [blobUrl] }));
+		});
+
+		it("a broken release channel never replaces the bytes or a read error", async () => {
+			const { web, transport, fetchReply } = setup({ [C.FS_READ_BINARY]: { ok: true, blobUrl: "/blob/file" } });
+			const send = vi.spyOn(transport, "send").mockImplementation(() => {
+				throw new Error("disconnected");
+			});
+			fetchReply.current = () => new Response("a");
+			await expect(web.api.fs.readBinary("/a")).resolves.toMatchObject({ ok: true, data: new Uint8Array([97]) });
+			fetchReply.current = () => {
+				throw new Error("read failed");
+			};
+			await expect(web.api.fs.readBinary("/a")).rejects.toThrow("read failed");
+			expect(send).toHaveBeenCalledTimes(2);
 		});
 	});
 
