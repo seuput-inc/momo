@@ -55,6 +55,7 @@ tokio::task_local! {
     static QUEUED: VerifiedCaller;
 }
 struct ChildScope {
+    home_skills: bool,
     sources: Arc<std::sync::Mutex<Sources>>,
     caller: VerifiedCaller,
     budget: Arc<ExecutionBudget>,
@@ -63,6 +64,13 @@ struct ChildScope {
 pub(super) fn active() -> bool {
     CHILD.try_with(|_| ()).is_ok()
 }
+
+// Direct calls retain normal discovery. Inside a plan the permission belongs
+// only to the explicit home skill step, including both lookups made by match.
+pub(super) fn allows_home_skills() -> bool {
+    CHILD.try_with(|child| child.home_skills).unwrap_or(true)
+}
+
 // Capture the address from the very listing that supplied the excerpt.
 // Looking up its id later could bind an old excerpt to a replacement file.
 pub(super) fn remember_recalled(hits: &[Value], rows: &[super::types::StoredSession]) -> R<()> {

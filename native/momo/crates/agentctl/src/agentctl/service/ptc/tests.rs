@@ -2210,3 +2210,180 @@ async fn find_keeps_same_named_external_tool_out_of_trusted_hints() {
     );
     ctl.host.port().close();
 }
+
+#[test]
+fn home_skill_scope_is_literal_and_taints_the_whole_plan_and_conditions() {
+    let list = json!({"id":"a","tool":"momo_skill","args":{"action":"list"}});
+    for scope in [
+        json!({"$from":"a/skills/0/scope"}),
+        json!(null),
+        json!(false),
+    ] {
+        let dynamic = json!({"id":"b","tool":"momo_skill","args":{"action":"list","scope":scope}});
+        assert_eq!(
+            validate::check(&json!({"steps":[list,dynamic]})),
+            Err("invalid_args")
+        );
+    }
+
+    for (args, field) in [
+        (json!({"action":"list"}), "skills/0/description"),
+        (json!({"action":"view","name":"opal"}), "content"),
+        (json!({"action":"match","query":"opal"}), "skills/0/name"),
+    ] {
+        let mut skill = json!({"id":"s","tool":"momo_skill","args":args});
+        let path = format!("s/{field}");
+        for other in [
+            mcp_step("x", "docs", "search", json!({})),
+            mcp_step("x", "docs", "search", json!({"q":{"$from":path}})),
+            json!({"id":"x","tool":"momo_find","args":{"query":"docs","kinds":["mcp"]}}),
+            json!({"id":"x","tool":"momo_session_open","args":{"message":"start"}}),
+            json!({"id":"x","tool":"momo_item","args":{"action":"add","title":"issue"}}),
+            json!({"id":"x","tool":"momo_skill","args":{"action":"record_outcome","name":"test","success":true}}),
+            json!({"id":"x","tool":"momo_sessions","args":{"query":{"$from":path}}}),
+            json!({"id":"x","tool":"momo_sessions","args":{},"when":{"at":path,"eq":"run"}}),
+        ] {
+            let mut plan = json!({"steps":[skill,other]});
+            assert_eq!(validate::check(&plan), Ok(()), "{plan}");
+            plan["steps"][0]["args"]["scope"] = json!("home");
+            assert_eq!(validate::check(&plan), Err("taint"), "{plan}");
+        }
+        skill["args"]["scope"] = json!("home");
+        let selected = json!({"steps":[skill],"select":[path]});
+        assert!(validate::parse(&selected).unwrap().uses_home());
+    }
+}
+
+async fn attach_home_skill(ctl: &AgentControl) -> super::super::home_repo::tests::Fixture {
+    let fixture = super::super::home_repo::tests::Fixture::new().await;
+    fixture
+        .save(
+            "skills/opal/SKILL.md",
+            "---\nname: opal\ndescription: PrivateOpalDescription\n---\nPrivateOpalBody\n",
+        )
+        .await;
+    ctl.set_home_window(|win, _| (win > 0).then(|| win.to_string()));
+    ctl.connect_home_repo(fixture.home.clone(), None).unwrap();
+    // A namesake proves that implicit discovery still works below home priority.
+    let root = ctl.momo_home.join("pack");
+    std::fs::create_dir_all(root.join("opal")).unwrap();
+    std::fs::write(
+        root.join("opal/SKILL.md"),
+        "---\nname: opal\ndescription: PublicOpalDescription\n---\nPublicOpalBody\n",
+    )
+    .unwrap();
+    ctl.set_builtin_packs(move || vec![("skills", root.clone())]);
+    fixture
+}
+
+#[tokio::test]
+async fn home_skill_reads_are_step_local_and_never_enter_request_replay() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = local_host(dir.path(), json!({}));
+    let fixture = attach_home_skill(&ctl).await;
+    let view = json!({"action":"view","name":"opal"});
+    let direct = ctl.run("a", "momo_skill", view.clone(), None).await;
+    assert!(direct.text.contains("PrivateOpalBody"), "{}", direct.text);
+    let find = json!({"id":"f","tool":"momo_find","args":{"query":"opal","kinds":["skill"]}});
+    let private = json!({"request_id":"private-skills","steps":[
+        {"id":"l","tool":"momo_skill","args":{"action":"list","scope":"home"}},
+        {"id":"v","tool":"momo_skill","args":{"action":"view","scope":"home","name":"opal"},"group":"mixed"},
+        {"id":"other","tool":"momo_skill","args":view,"group":"mixed"},
+        {"id":"m","tool":"momo_skill","args":{"action":"match","scope":"home","query":"opal"}},
+        find
+    ],"select":["l/skills/0/description","v/content","m/skills/0/scope","other/scope","f/skill/0/scope"]});
+    let reply = ctl
+        .run("a", "momo_ptc", private.clone(), Some(parent("explicit")))
+        .await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let result: Value = serde_json::from_str(&reply.text).unwrap();
+    let selected = &result["selected"];
+    assert_eq!(selected["l/skills/0/description"], "PrivateOpalDescription");
+    assert!(
+        selected["v/content"]
+            .as_str()
+            .unwrap()
+            .contains("PrivateOpalBody")
+    );
+    assert_eq!(selected["m/skills/0/scope"], "home");
+    assert_eq!(selected["other/scope"], "builtin");
+    assert_eq!(selected["f/skill/0/scope"], "builtin");
+    let file = dir.path().join("agent-ptc.json");
+    assert!(!file.exists());
+
+    let ordinary = json!({"request_id":"ordinary-skills","steps":[
+        {"id":"l","tool":"momo_skill","args":{"action":"list"}},
+        {"id":"v","tool":"momo_skill","args":view},
+        {"id":"m","tool":"momo_skill","args":{"action":"match","query":"opal"}},
+        find,
+        {"id":"guard","tool":"momo_sessions","args":{},"when":{"at":"v/scope","eq":"builtin"}}
+    ],"select":["l/skills","v/content","m/skills","f/skill","guard/count"]});
+    let reply = ctl
+        .run("a", "momo_ptc", ordinary.clone(), Some(parent("implicit")))
+        .await;
+    assert!(
+        !reply.is_error && !reply.text.contains("PrivateOpal"),
+        "{}",
+        reply.text
+    );
+    let result: Value = serde_json::from_str(&reply.text).unwrap();
+    let selected = &result["selected"];
+    for key in ["l/skills", "m/skills", "f/skill"] {
+        assert_eq!(selected[key][0]["scope"], "builtin", "{result}");
+    }
+    assert!(selected["guard/count"].is_number());
+    assert!(
+        selected["v/content"]
+            .as_str()
+            .unwrap()
+            .contains("PublicOpalBody")
+    );
+    let disk = std::fs::read_to_string(file).unwrap();
+    assert!(disk.contains("PublicOpalBody") && !disk.contains("PrivateOpal"));
+    fixture.manage(json!({"op":"disconnect"})).await.unwrap();
+    let denied = ctl
+        .run("a", "momo_ptc", private, Some(parent("revoked")))
+        .await;
+    assert!(denied.is_error && !denied.text.contains("PrivateOpal"));
+    ctl.host.port().close();
+    drop(ctl);
+    let reopened = local_host(dir.path(), json!({}));
+    let replay = reopened
+        .run("a", "momo_ptc", ordinary, Some(parent("replay")))
+        .await;
+    assert_eq!(replay.text, reply.text);
+    reopened.host.port().close();
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn implicit_skills_send_only_public_values_to_mcp_and_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctl = docs_host(dir.path(), DOCS);
+    let _fixture = attach_home_skill(&ctl).await;
+    let project = dir.path().join("work/.momo/skills/local");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("SKILL.md"),
+        "---\nname: local\ndescription: Local\n---\nTest",
+    )
+    .unwrap();
+    let plan = json!({"steps":[
+        {"id":"v","tool":"momo_skill","args":{"action":"view","name":"opal"}},
+        {"id":"m","tool":"momo_skill","args":{"action":"match","query":"opal"}},
+        {"id":"f","tool":"momo_find","args":{"query":"opal","kinds":["skill"]}},
+        mcp_step("send","docs","search",json!({"body":{"$from":"v/content"},"matches":{"$from":"m/skills"},"found":{"$from":"f/skill"}})),
+        {"id":"local","tool":"momo_skill","args":{"action":"view","name":"local"}},
+        {"id":"write","tool":"momo_skill","args":{"action":"record_outcome","name":"local","success":true,"version":{"$from":"local/version"}},"when":{"at":"v/scope","eq":"builtin"}}
+    ]});
+    let reply = ctl.run("a", "momo_ptc", plan, Some(parent("public"))).await;
+    assert!(!reply.is_error, "{}", reply.text);
+    let result: Value = serde_json::from_str(&reply.text).unwrap();
+    assert_eq!(result["completedWrites"], json!(["write"]));
+    let sent = std::fs::read_to_string(dir.path().join("work/called")).unwrap();
+    assert!(
+        sent.contains("PublicOpalBody") && !sent.contains("PrivateOpal"),
+        "{sent}"
+    );
+    ctl.host.port().close();
+}

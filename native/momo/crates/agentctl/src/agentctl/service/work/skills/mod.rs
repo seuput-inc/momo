@@ -106,7 +106,7 @@ pub(crate) struct Args {
     accept_warning: Option<bool>,
 }
 
-fn valid_name(name: &str) -> bool {
+pub(in crate::agentctl::service) fn valid_name(name: &str) -> bool {
     bot_files::skill_name_ok(name)
         && name.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !matches!(name, "con" | "prn" | "aux" | "nul")

@@ -55,6 +55,9 @@ impl AgentControl {
         &self,
         caller: &ControlTab,
     ) -> Vec<(String, String)> {
+        if !crate::agentctl::service::ptc::allows_home_skills() {
+            return vec![];
+        }
         match self.home_access(caller).await {
             Ok(access) => access.home_skill_documents().await,
             Err(_) => vec![],

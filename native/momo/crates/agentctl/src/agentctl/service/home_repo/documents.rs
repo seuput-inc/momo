@@ -93,7 +93,7 @@ fn global_skill(p: &Proposal) -> bool {
 // intact and distinguish titles that would otherwise lose whole scripts.
 pub(super) fn skill_name(title: &str) -> String {
     let slug = slugify_name(title);
-    if title.is_ascii() && !slug.is_empty() && slug.len() <= 64 {
+    if title.is_ascii() && super::super::work::skills::valid_name(&slug) {
         return slug;
     }
     let prefix = if slug.is_empty() {

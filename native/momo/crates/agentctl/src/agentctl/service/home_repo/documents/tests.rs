@@ -490,3 +490,13 @@ fn synced_patches_extend_a_matching_procedure_without_replacing_owner_notes() {
     skill.proposal.resolution = "Unrelated procedure".into();
     assert_eq!(plan(query, &[skill]).unwrap_err(), Error::Forbidden);
 }
+
+#[test]
+fn reserved_device_titles_get_stable_portable_skill_names() {
+    for title in ["con", "PRN", "aux", "nul", "com0", "COM9", "lpt0", "LPT9"] {
+        let name = skill_name(title);
+        assert!(name.starts_with(&format!("{}-", title.to_ascii_lowercase())));
+        assert_eq!(skill_name(&name), name);
+    }
+    assert_eq!(skill_name("com10"), "com10");
+}

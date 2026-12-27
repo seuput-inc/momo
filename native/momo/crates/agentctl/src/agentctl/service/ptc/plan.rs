@@ -109,6 +109,7 @@ impl Step {
             self.tool,
             PtcTool::HomeSearch | PtcTool::HomeRead | PtcTool::HomeLinks
         ) || self.tool == PtcTool::Recall && self.args["include_home"] == true
+            || self.tool == PtcTool::Skill && self.args["scope"] == "home"
     }
 
     pub fn uses_mcp(&self) -> bool {
