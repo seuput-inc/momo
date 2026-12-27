@@ -195,7 +195,7 @@
 				"native/momo/crates/agentctl/src/sidecar/launch.rs",
 				"native/momo/crates/agentctl/src/sidecar/lane.rs"
 			],
-			"syncCommit": "7d6746f91a859c8173528234961cff7bb0d70dd0",
+			"syncCommit": "6c206f0e153ab02b8b4a05e127abdb4253a3c739",
 			"verifySkill": ".momo/skills/tab-session-verify/SKILL.md"
 		},
 		{
