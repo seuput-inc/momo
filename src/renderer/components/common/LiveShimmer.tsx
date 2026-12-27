@@ -15,16 +15,18 @@
  * animation, same duration, only the colours differ). Cost rules (components.css `.omp-live-text`): the light moves by
  * transform alone, so the compositor draws each frame and nothing repaints. It is a copy of the title's own words in a
  * masked window that slides across while the copy slides back (the letters stay put, the soft band passes over them).
- * It rests while the window is hidden (`data-paused`), and reduced motion draws still text; software compositing
+ * It rests off screen or while the window is hidden (`data-paused`), and reduced motion draws still text; software compositing
  * (`html[data-gpu="software"]`) keeps the sweep, held to ten frames a second by lib/cue-clock.ts.
  */
-import { type CSSProperties, type ReactElement, type ReactNode, useMemo, useSyncExternalStore } from "react";
+import { type ReactElement, type ReactNode, useSyncExternalStore } from "react";
+import { cueRef } from "../../lib/cue-visibility";
 import { cx } from "../../lib/format";
 
 export type LiveState = "turn" | "background" | "waiting";
 
 /** One sweep's period (components.css `--live-period`, both keyframes). */
 export const LIVE_PERIOD_MS = 3000;
+const watchTitle = cueRef("--live-delay", LIVE_PERIOD_MS);
 
 function subscribeVisibility(listener: () => void): () => void {
 	document.addEventListener("visibilitychange", listener);
@@ -35,26 +37,6 @@ const documentVisible = () => document.visibilityState !== "hidden";
 /** Whether the window is on screen; a hidden one has nothing to animate for. */
 export function useWindowVisible(): boolean {
 	return useSyncExternalStore(subscribeVisibility, documentVisible, () => true);
-}
-
-/**
- * The attributes a working element wears. The delay puts the sweep on the shared phase: an animation starts when the
- * attribute lands (now), so a delay of minus "now within the period" lines it up with every other sweep.
- */
-function useLiveAttrs(state: LiveState | null): {
-	"data-working"?: LiveState;
-	"data-paused"?: "";
-	style?: CSSProperties;
-} {
-	const visible = useWindowVisible();
-	const sweeping = state === "turn" || state === "background";
-	const style = useMemo(() => {
-		if (!sweeping) return undefined;
-		const now = Number(document.timeline?.currentTime ?? performance.now());
-		return { "--live-delay": `${-Math.round(now % LIVE_PERIOD_MS)}ms` } as CSSProperties;
-	}, [sweeping]);
-	if (state === null) return {};
-	return { "data-working": state, "data-paused": visible ? undefined : "", style };
 }
 
 /**
@@ -74,11 +56,11 @@ export function LiveText({
 	/** What the title renders when it is more than its words (an animated swap); `text` by default. */
 	children?: ReactNode;
 }): ReactElement {
-	const attrs = useLiveAttrs(state);
+	const sweeping = state === "turn" || state === "background";
 	return (
-		<span className={cx("omp-live-text", className)} {...attrs}>
+		<span className={cx("omp-live-text", className)} data-working={state} ref={sweeping ? watchTitle : undefined}>
 			{children ?? text}
-			{(state === "turn" || state === "background") && (
+			{sweeping && (
 				<span aria-hidden className="omp-live-shine">
 					<span className="omp-live-shine-window">
 						<span className="omp-live-shine-words" data-text={text} />

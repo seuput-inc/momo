@@ -15,13 +15,36 @@ import {
 /** An animation as the clock reads and writes it. */
 class FakeAnimation {
 	playState: AnimationPlayState = "running";
+	pending = false;
 	playbackRate = 1;
 	currentTime: number | null = 0;
 	constructor(
 		public startTime: number | null,
 		readonly iterations: number,
 	) {}
-	readonly effect = { getComputedTiming: () => ({ iterations: this.iterations }) };
+	readonly effect = { target: { isConnected: true }, getComputedTiming: () => ({ iterations: this.iterations }) };
+}
+
+/** In WebKit any of these reads after a write can force another style and compositing pass. */
+function tracedLoop(start: number, operations: string[]): FakeAnimation {
+	const loop = new FakeAnimation(start, Number.POSITIVE_INFINITY);
+	const read = (key: PropertyKey) => operations.push(`read ${String(key)}`);
+	const effect = new Proxy(loop.effect, {
+		get(target, key) {
+			read(key);
+			return Reflect.get(target, key);
+		},
+	});
+	return new Proxy(loop, {
+		get(target, key) {
+			read(key);
+			return key === "effect" ? effect : Reflect.get(target, key);
+		},
+		set(target, key, value) {
+			operations.push(`write ${String(key)}`);
+			return Reflect.set(target, key, value);
+		},
+	});
 }
 
 interface FakeEntry {
@@ -35,7 +58,8 @@ interface FakeEntry {
  */
 function fakeView(animations: FakeAnimation[], options: { frames?: boolean; entryTypes?: string[] } = {}) {
 	const now = { at: 1000 };
-	const attributeWatchers: Array<() => void> = [];
+	type Change = { attributeName: string; target?: { isConnected: boolean; hasAttribute: (name: string) => boolean } };
+	const attributeWatchers = new Map<(records: Change[]) => void, MutationObserverInit>();
 	const doc = Object.assign(new EventTarget(), {
 		visibilityState: "visible" as DocumentVisibilityState,
 		focused: true,
@@ -53,7 +77,14 @@ function fakeView(animations: FakeAnimation[], options: { frames?: boolean; entr
 	/** Main marks `html[data-gpu]`; the clock watches the attribute. */
 	const markGpu = (value: string | undefined) => {
 		doc.documentElement.dataset.gpu = value;
-		for (const watcher of attributeWatchers) watcher();
+		for (const [watcher, options] of attributeWatchers)
+			if (options.attributeFilter?.includes("data-gpu")) watcher([{ attributeName: "data-gpu" }]);
+	};
+	const markPaused = (paused: boolean) => {
+		const target = { isConnected: true, hasAttribute: (name: string) => name === "data-paused" && paused };
+		for (const [watcher, options] of attributeWatchers)
+			if (options.subtree && options.attributeFilter?.includes("data-paused"))
+				watcher([{ attributeName: "data-paused", target }]);
 	};
 	const frameRequests = new Map<number, (at: number) => void>();
 	let nextFrame = 1;
@@ -66,12 +97,12 @@ function fakeView(animations: FakeAnimation[], options: { frames?: boolean; entr
 		clearInterval: (id: number | undefined) => clearInterval(id),
 		performance: { now: () => now.at },
 		MutationObserver: class {
-			constructor(readonly callback: () => void) {}
-			observe() {
-				attributeWatchers.push(this.callback);
+			constructor(readonly callback: (records: Change[]) => void) {}
+			observe(_target: Element, options: MutationObserverInit) {
+				attributeWatchers.set(this.callback, options);
 			}
 			disconnect() {
-				attributeWatchers.splice(attributeWatchers.indexOf(this.callback), 1);
+				attributeWatchers.delete(this.callback);
 			}
 		},
 		...(options.frames && {
@@ -116,6 +147,7 @@ function fakeView(animations: FakeAnimation[], options: { frames?: boolean; entr
 		doc,
 		now,
 		markGpu,
+		markPaused,
 		paint,
 		report,
 		elapse,
@@ -127,6 +159,168 @@ function fakeView(animations: FakeAnimation[], options: { frames?: boolean; entr
 afterEach(() => vi.useRealTimers());
 
 describe("installCueClock", () => {
+	it("reads every loop before the first write on hold, join, tick and release", async () => {
+		vi.useFakeTimers();
+		const operations: string[] = [];
+		const loops = Array.from({ length: 100 }, (_, i) => tracedLoop(i, operations));
+		const page = fakeView(loops);
+		const checkBatch = (phase: string, rates: number, seeks: number, starts = 0) => {
+			const firstWrite = operations.findIndex(op => op.startsWith("write "));
+			expect(firstWrite, phase).toBeGreaterThan(0);
+			expect(operations.slice(firstWrite).filter(op => op.startsWith("read ")).length, phase).toBe(0);
+			expect(
+				operations.filter(op => op === "write playbackRate"),
+				phase,
+			).toHaveLength(rates);
+			expect(
+				operations.filter(op => op === "write currentTime"),
+				phase,
+			).toHaveLength(seeks);
+			expect(
+				operations.filter(op => op === "write startTime"),
+				phase,
+			).toHaveLength(starts);
+			operations.length = 0;
+		};
+		page.doc.focused = false;
+		const uninstall = installCueClock(page.view);
+		await page.elapse(0);
+		checkBatch("hold", 100, 100);
+		loops.push(tracedLoop(100, operations), tracedLoop(101, operations));
+		page.doc.dispatchEvent(new Event("animationstart"));
+		await page.elapse(0);
+		checkBatch("join", 2, 102);
+		await page.elapse(CUE_STEP_MS);
+		expect(operations.filter(op => op === "read playState")).toHaveLength(102);
+		checkBatch("tick", 0, 102);
+		page.doc.focused = true;
+		page.view.dispatchEvent(new Event("focus"));
+		await page.elapse(0);
+		checkBatch("release", 102, 0, 102);
+		expect(loops.map(loop => loop.startTime)).toEqual(loops.map((_, i) => i));
+		uninstall();
+	});
+
+	it("drops idle, finished and detached loops, stops the last timer and wakes for a new loop", async () => {
+		vi.useFakeTimers();
+		const loops = [0, 1, 2].map(start => new FakeAnimation(start, Number.POSITIVE_INFINITY));
+		const page = fakeView(loops);
+		page.doc.focused = false;
+		const uninstall = installCueClock(page.view);
+		await page.elapse(0);
+		expect(vi.getTimerCount()).toBe(1);
+		loops[0].playState = "idle";
+		loops[1].playState = "finished";
+		loops[2].effect.target.isConnected = false;
+		await page.elapse(CUE_STEP_MS);
+		expect(loops.map(loop => loop.currentTime)).toEqual([1000, 999, 998]);
+		expect(vi.getTimerCount()).toBe(0);
+
+		const next = new FakeAnimation(800, Number.POSITIVE_INFINITY);
+		loops.push(next);
+		page.doc.dispatchEvent(new Event("animationstart"));
+		await page.elapse(CUE_STEP_MS);
+		expect([next.playbackRate, next.currentTime, vi.getTimerCount()]).toEqual([0, 400, 1]);
+		expect(loops[2].currentTime).toBe(998);
+		uninstall();
+		expect([next.playbackRate, next.startTime, vi.getTimerCount()]).toEqual([1, 800, 0]);
+	});
+
+	it("leaves an owner's pause intact before, during and on release from a hold", async () => {
+		vi.useFakeTimers();
+		const before = new FakeAnimation(null, Number.POSITIVE_INFINITY);
+		before.playState = "paused";
+		before.playbackRate = 0.5;
+		before.currentTime = 50;
+		const during = new FakeAnimation(200, Number.POSITIVE_INFINITY);
+		const onRelease = new FakeAnimation(400, Number.POSITIVE_INFINITY);
+		const page = fakeView([before, during, onRelease]);
+		page.markGpu("software");
+		const uninstall = installCueClock(page.view);
+		await page.elapse(0);
+		expect([during.playbackRate, onRelease.playbackRate]).toEqual([0, 0]);
+		during.playState = "paused";
+		during.startTime = null;
+		await page.elapse(CUE_STEP_MS);
+		expect([during.playbackRate, during.currentTime, during.startTime]).toEqual([1, 800, null]);
+		onRelease.playState = "paused";
+		onRelease.startTime = null;
+		uninstall();
+		expect([before.playbackRate, before.currentTime, before.startTime]).toEqual([0.5, 50, null]);
+		expect([onRelease.playbackRate, onRelease.currentTime, onRelease.startTime]).toEqual([1, 700, null]);
+		expect([before, during, onRelease].map(loop => loop.playState)).toEqual(["paused", "paused", "paused"]);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("waits without an interval while every loop is paused or finite", async () => {
+		vi.useFakeTimers();
+		const loop = new FakeAnimation(100, Number.POSITIVE_INFINITY);
+		loop.playState = "paused";
+		const frozen = new FakeAnimation(100, Number.POSITIVE_INFINITY);
+		frozen.playbackRate = 0;
+		const page = fakeView([loop, frozen, new FakeAnimation(100, 1)]);
+		page.doc.focused = false;
+		const uninstall = installCueClock(page.view);
+		await page.elapse(0);
+		expect(vi.getTimerCount()).toBe(0);
+		uninstall();
+		expect([frozen.currentTime, frozen.playbackRate]).toEqual([0, 0]);
+	});
+
+	it("rejoins a resumed CSS cue on phase even if the last loop stopped the timer and play is pending", async () => {
+		vi.useFakeTimers();
+		const loop = new FakeAnimation(200, Number.POSITIVE_INFINITY);
+		const page = fakeView([loop]);
+		page.markGpu("software");
+		const uninstall = installCueClock(page.view);
+		await page.elapse(0);
+		loop.playState = "paused";
+		loop.startTime = null;
+		page.markPaused(true);
+		await page.elapse(CUE_STEP_MS);
+		expect([loop.currentTime, loop.playbackRate, vi.getTimerCount()]).toEqual([800, 1, 0]);
+		await page.elapse(500);
+		// The returning cue caught up with the document, but its CSS play has yet to resolve a start time.
+		loop.currentTime = page.now.at - 200;
+		loop.playState = "running";
+		loop.pending = true;
+		page.markPaused(false);
+		await page.elapse(0);
+		expect([loop.playbackRate, vi.getTimerCount()]).toEqual([0, 1]);
+		await page.elapse(CUE_STEP_MS);
+		expect(loop.currentTime).toBe(page.now.at - 200);
+		uninstall();
+		expect([loop.startTime, loop.playbackRate]).toEqual([200, 1]);
+		page.markPaused(false);
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
+	it("does not use the clock's own slow ticks to prolong a hold after a burst of jank", async () => {
+		vi.useFakeTimers();
+		const loop = new FakeAnimation(100, Number.POSITIVE_INFINITY);
+		const page = fakeView([loop], { entryTypes: ["long-animation-frame"] });
+		const uninstall = installCueClock(page.view);
+		await page.elapse(0);
+		page.report(...Array.from({ length: JANK_FRAMES }, (_, i): [number, number] => [i * 100, LONG_FRAME_MS]));
+		await page.elapse(0);
+		expect(loop.playbackRate).toBe(0);
+		const ticks: Array<[number, number]> = [];
+		Object.defineProperty(loop, "currentTime", {
+			set() {
+				ticks.push([page.now.at, LONG_FRAME_MS + 10]);
+				page.now.at += LONG_FRAME_MS + 10;
+			},
+		});
+		// The engine delivers each group of slow frames after the clock has stepped them.
+		for (let i = 0; i < 3; i++) {
+			await page.elapse(3 * CUE_STEP_MS);
+			page.report(...ticks.splice(0));
+		}
+		await page.elapse(CALM_MS - 9 * CUE_STEP_MS + 1);
+		expect([loop.playbackRate, loop.startTime]).toEqual([1, 100]);
+		uninstall();
+	});
+
 	it("holds every loop while the window is visible and unfocused and moves them together, ten times a second", async () => {
 		vi.useFakeTimers();
 		const loop = new FakeAnimation(400, Number.POSITIVE_INFINITY);
@@ -150,11 +344,15 @@ describe("installCueClock", () => {
 		await vi.advanceTimersByTimeAsync(CUE_STEP_MS);
 		expect([loop.currentTime, other.currentTime]).toEqual([850, 550]);
 
+		// A held animation's start time may have changed while its playback rate was zero.
+		loop.startTime = null;
+		other.startTime = 1200;
 		doc.focused = true;
 		view.dispatchEvent(new Event("focus"));
 		await vi.advanceTimersByTimeAsync(0);
 		// Its own pace again, on the phase it had all along.
 		expect([loop.playbackRate, loop.startTime]).toEqual([1, 400]);
+		expect([other.playbackRate, other.startTime]).toEqual([1, 700]);
 		now.at = 2000;
 		await vi.advanceTimersByTimeAsync(CUE_STEP_MS * 3);
 		expect(loop.currentTime).toBe(850);
