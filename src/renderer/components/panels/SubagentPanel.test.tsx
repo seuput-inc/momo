@@ -178,7 +178,7 @@ async function mount(element: ReactElement): Promise<void> {
 	await act(async () => {
 		root?.render(<I18nProvider>{element}</I18nProvider>);
 	});
-	for (let round = 0; round < 4; round++) await flush();
+	await act(async () => vi.dynamicImportSettled());
 }
 
 function view(): TestElement {

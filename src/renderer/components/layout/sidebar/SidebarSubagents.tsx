@@ -49,8 +49,8 @@ import { toggleSidebarSubagents, useSidebarSubagentsStore } from "../../../store
 import { useSubagentGraphStore } from "../../../stores/subagent-graph";
 import type { SubagentsStore } from "../../../stores/subagents";
 import { useUiStore } from "../../../stores/ui";
+import { useViewChunk, viewChunk } from "../../chat/view-chunk";
 import { anchorFromEvent, ContextMenu, type ContextMenuAnchor } from "../../common";
-import { SubagentTranscriptSheet } from "../../panels/SubagentTranscriptSheet";
 import { runSubagentAction } from "../../panels/subagent-actions";
 import { isLiveSubagentStatus, statusMeta, subagentElapsedMs, subagentPrimaryLabel } from "../../panels/subagent-graph";
 import { FamilyRow, type FamilyRowProps } from "./SidebarFamilyRow";
@@ -65,6 +65,11 @@ import {
 	subagentFamilyState,
 } from "./sidebar-family";
 import { useHeldList } from "./sidebar-hold";
+
+// Only a selected agent needs the chat renderer. A folded family must not bring it into the session list.
+const transcriptSheet = viewChunk(() =>
+	import("../../panels/SubagentTranscriptSheet").then(module => module.SubagentTranscriptSheet),
+);
 
 /** A session the agent of this family's parent opened, as the sidebar prepared its row. */
 export interface FamilyOpened {
@@ -468,7 +473,8 @@ function FamilyGroup({
 	const { hidden, kids } = useFamilyCounts(sessionKey, slice, opened);
 	const reveal = useSidebarSubagentsStore(s => s.reveal);
 	const expanded = useSidebarSubagentsStore(s => s.expanded.has(sessionKey));
-	const [viewingId, setViewingId] = useState<string | null>(null);
+	// Before the first open there is no sheet. After that, null lets the sheet play its exit.
+	const [viewingId, setViewingId] = useState<string | null>();
 	// The side panel's Subagent view showing one of this tab's agents marks its row selected.
 	const panelId = useUiStore(s =>
 		s.panelVisible && s.panelTab === "subagent" && s.panelSubagent?.tabId === tabId ? s.panelSubagent.agentId : null,
@@ -496,10 +502,11 @@ function FamilyGroup({
 
 	// The transcript stays open when its agent finishes;
 	// sheet and menu close only when the agent leaves the roster.
-	const viewing = viewingId !== null ? (subagents.get(viewingId) ?? null) : null;
+	const viewing = viewingId != null ? (subagents.get(viewingId) ?? null) : null;
+	const SubagentTranscriptSheet = useViewChunk(transcriptSheet, rpc !== null && viewing !== null);
 	const menuAgent = menu ? (subagents.get(menu.id) ?? null) : null;
 	useEffect(() => {
-		if (viewingId !== null && !subagents.has(viewingId)) setViewingId(null);
+		if (viewingId != null && !subagents.has(viewingId)) setViewingId(null);
 	}, [viewingId, subagents]);
 
 	// Whether the session has a family at all: "expand all" and the dock's reveal need to know.
@@ -578,7 +585,9 @@ function FamilyGroup({
 					{shownOpened.map(openedRow)}
 				</div>
 			)}
-			{rpc && <SubagentTranscriptSheet agent={viewing} onClose={() => setViewingId(null)} />}
+			{rpc && viewingId !== undefined && SubagentTranscriptSheet && (
+				<SubagentTranscriptSheet agent={viewing} onClose={() => setViewingId(null)} />
+			)}
 			{rpc && menu && menuAgent && (
 				<ContextMenu
 					ariaLabel={t("sidebar.subagents.menu")}

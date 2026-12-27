@@ -1,4 +1,4 @@
-import { dirname, resolve } from "node:path";
+import { basename, dirname, extname, resolve } from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "electron-vite";
 import { normalizePath, type Plugin, type Rollup } from "vite";
@@ -79,6 +79,25 @@ const RUNTIME_HELPER = /^\0(vite\/preload-helper|commonjsHelpers|commonjs-dynami
 const SESSION_LIST_MODULE = resolve(__dirname, "src/renderer/components/layout/sidebar/Sidebar.tsx");
 /** The parser and renderers that a restored chat may need before the session list opens. */
 const MARKDOWN_MODULE = resolve(__dirname, "src/renderer/lib/markdown-pipeline.tsx");
+const component = (file: string) => resolve(__dirname, "src/renderer/components", file);
+/** Everything a saved conversation and its controls need, even on the first reload without a connection. */
+const OFFLINE_TRANSCRIPT = [
+	MARKDOWN_MODULE,
+	...[
+		"chat/ChatStream.tsx",
+		"tools/tool-registry.tsx",
+		"tools/renderers/occasional-renderers.ts",
+		"chat/CustomMessageCard.tsx",
+		"chat/dock/WorkspaceDock.tsx",
+		"tools/media/FileCardDetails.tsx",
+		"panels/SubagentTranscriptSheet.tsx",
+		"layout/composer/composer-menu-views.ts",
+		"layout/composer/composer-menu-helpers.ts",
+		"layout/work-rail/RailChecks.tsx",
+		"layout/work-rail/BotRail.tsx",
+		"chat/subagent-transcript-views.ts",
+	].map(component),
+];
 /** The app itself. Its own chunk stays the entry (`main-*`), which the build checks and the service worker follow. */
 const APP_MODULE = resolve(__dirname, "src/renderer/main.tsx");
 /**
@@ -240,6 +259,48 @@ function chunkByModule({ getModuleIds, getModuleInfo }: Rollup.ManualChunkMeta):
 			getModuleInfo(id)?.importers.some(by => by.includes("/src/renderer/components/common/"));
 		chunks.set(id, boot.has(id) ? "boot-base" : pairing.has(id) || sharedStyle ? "app-base" : "app");
 	}
+	// The common barrel re-exports MarkdownComposer, whose controls in turn use the barrel. Keep that cycle local.
+	for (const file of ["common/index.ts", "common/MarkdownComposer.tsx"]) {
+		chunks.set(normalizePath(component(file)), "MarkdownComposer");
+	}
+	// Rollup gave even a single icon shared with a dialog its own file (119 assets for an 80-file cache).
+	// Group modules needed by the same offline views. Across a static import the set of readers can only
+	// grow, so a shared dependency cannot import back into its reader's chunk.
+	const readers = new Map<string, number[]>();
+	const entries = new Set(OFFLINE_TRANSCRIPT.map(normalizePath));
+	for (const [index, entry] of [...entries].entries()) {
+		for (const id of closure([entry])) {
+			if (chunks.has(id) || appModules.has(id) || boot.has(id) || pairing.has(id)) continue;
+			const uses = readers.get(id);
+			if (uses) uses.push(index);
+			else readers.set(id, [index]);
+		}
+	}
+	// A panel, picker or settings page can share helpers with ChatStream. Its idle preload must never
+	// fetch the whole virtual window for them.
+	const other = closure(
+		[...getModuleIds()].filter(id => !entries.has(id) && getModuleInfo(id)?.dynamicImporters.length),
+	);
+	const groupOf = (id: string, uses: number[]) => uses.join("-") + (other.has(id) ? "-shared" : "");
+	const groups = new Map<string, string>();
+	for (const entry of entries) {
+		const uses = readers.get(entry);
+		if (uses) groups.set(groupOf(entry, uses), basename(entry, extname(entry)));
+	}
+	for (const [id, uses] of readers) {
+		// Each view remains its own dynamic entry. A lookup in the icon set never needs an entire view.
+		if (id.includes("/node_modules/lucide-react/")) {
+			chunks.set(id, "transcript-icons");
+			continue;
+		}
+		const key = groupOf(id, uses);
+		let name = groups.get(key);
+		if (!name) {
+			name = `transcript-part-${groups.size + 1}`;
+			groups.set(key, name);
+		}
+		chunks.set(id, name);
+	}
 	chunkByModuleByBuild.set(getModuleInfo, chunks);
 	return chunks;
 }
@@ -297,7 +358,7 @@ function woff2OnlyFonts(): Plugin {
 
 /** Modules imported for their exports alone: unused, they are left out. */
 const NO_IMPORT_EFFECTS =
-	/[\\/]node_modules[\\/]katex[\\/]|[\\/]src[\\/]renderer[\\/](?:components[\\/]common[\\/][^\\/]+\.tsx?|lib[\\/]markdown\.tsx)$/;
+	/[\\/]node_modules[\\/]katex[\\/]|[\\/]src[\\/]renderer[\\/](?:components[\\/]common[\\/][^\\/]+\.tsx?|components[\\/]tools[\\/]index\.tsx|lib[\\/]markdown\.tsx)$/;
 
 export default defineConfig({
 	// `window.omp` for the Tauri host's pages: one classic script (`tauri.js`, from src/preload/tauri.ts) the host
@@ -330,9 +391,18 @@ export default defineConfig({
 			pwaPlugin({
 				entry: resolve(__dirname, "src/renderer/web/sw.ts"),
 				sessionList: SESSION_LIST_MODULE,
+				// The locale can finish before a worker is installed. Cache both for later offline visits.
 				offlineTranscript: [
-					MARKDOWN_MODULE,
-					resolve(__dirname, "src/renderer/components/tools/renderers/occasional-renderers.ts"),
+					...WEB_BOOT_MODULES.slice(1),
+					// main starts these before the first worker takes control. On a cold offline reload the
+					// runtime cache may have none of them, including the logic that rehydrates a focused tab.
+					...["cue-clock", "focus-modality", "motion-play", "tab-dehydration"].map(name =>
+						resolve(__dirname, `src/renderer/lib/${name}.ts`),
+					),
+					...OFFLINE_TRANSCRIPT,
+					component("tools/renderers/EditRenderer.tsx"),
+					component("tools/renderers/WriteRenderer.tsx"),
+					component("tools/renderers/SearchRenderers.ts"),
 				],
 				dialogs: resolve(__dirname, "src/renderer/components/dialogs/OnDemandDialogs.tsx"),
 			}),

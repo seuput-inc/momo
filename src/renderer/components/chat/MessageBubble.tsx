@@ -42,7 +42,7 @@ import {
 	InlineNotice,
 	MenuButton,
 } from "../common";
-import { A2uiChatCard } from "../tools";
+import { A2uiChatCard } from "../tools/A2uiCard";
 import { isAbsoluteChatPath } from "../tools/media/chat-media";
 import { ToolImage } from "../tools/media/ToolImage";
 import { type RunningIndicator, ToolCard } from "../tools/ToolCard";
@@ -50,8 +50,10 @@ import { AgentCommunication } from "./AgentCommunication";
 import { ItemNote, isBotMail, QuietReply, useBotChat } from "./bots/bot-card-kind";
 import { quietMarker, withoutNoReply } from "./bots/quiet-turns";
 import { ChatMarkdown } from "./ChatMarkdown";
-import { CustomMessageCard, isCustomMessageCardType, MailNote, MemoryRecallNote, RecapCard } from "./CustomMessageCard";
 import { DividerRow } from "./cards/DividerRow";
+import { CustomMessageCard, preloadCustomMessageCard } from "./custom-message-loader";
+import { isCustomMessageCardType } from "./custom-message-meta";
+import { MailNote, MemoryRecallNote, RecapCard } from "./custom-message-notes";
 import { useDisclosure } from "./disclosure-store";
 import { stripVisualDirectiveLines } from "./inline-visual-directive";
 import { type PromptFile, PromptFiles } from "./PromptFiles";
@@ -576,9 +578,9 @@ const computerUseLine = idleChunk(
 	eventLinePlace,
 );
 
-/** Loads the status-line chunk; also run in the first idle moment after start. */
+/** Prepare every status line and dedicated card before drawing a complete stored transcript. */
 export function preloadStatusLines(): Promise<unknown> {
-	return Promise.all([ciLine.preload(), computerUseLine.preload()]);
+	return Promise.all([ciLine.preload(), computerUseLine.preload(), preloadCustomMessageCard()]);
 }
 
 /**

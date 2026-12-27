@@ -51,6 +51,7 @@ it.each([true, false])("waits for the peek tab's model selection before sending 
 			root,
 			<SessionPeekSheet card={{ ...card, tab }} title={{ title: "Test" }} onOpen={vi.fn()} onClose={vi.fn()} />,
 		);
+		await act(async () => vi.dynamicImportSettled());
 		const input = document.querySelector<HTMLInputElement>("[data-board-send]")!;
 		const props = Object.keys(input).find(key => key.startsWith("__reactProps$"))!;
 		const type = (value: string) => act(async () => Reflect.get(input, props).onChange({ target: { value } }));
@@ -147,6 +148,7 @@ it.each([
 					)}
 				</SessionRuntimeProvider>,
 			);
+			await act(async () => vi.dynamicImportSettled());
 			expect(messages).toHaveBeenCalledExactlyOnceWith("/s/A.jsonl", undefined);
 			const sheet = document.querySelector('[data-board-peek-sheet="/s/A.jsonl"]')!;
 			expect(sheet.textContent).toContain("Earlier prompt");
@@ -215,6 +217,7 @@ it("leaves a remote journal's permissions and workspace paths on the recording d
 			root,
 			<SessionPeekSheet card={{ ...card, device: "remote" }} title={{ title: "A" }} onClose={vi.fn()} />,
 		);
+		await act(async () => vi.dynamicImportSettled());
 		expect(messages).toHaveBeenCalledExactlyOnceWith(card.sessionPath, "remote");
 		const sheet = document.querySelector("[data-board-peek-sheet]")!;
 		for (const selector of [

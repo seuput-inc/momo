@@ -2,7 +2,6 @@ import {
 	type CSSProperties,
 	type FocusEvent,
 	type ReactElement,
-	Suspense,
 	useCallback,
 	useEffect,
 	useRef,
@@ -11,7 +10,6 @@ import {
 import { createPortal } from "react-dom";
 import type { RpcContextReportResult } from "../../../../shared/rpc-types";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
-import { lazyChunk } from "../../../lib/chunk-load";
 import { useCompactionPoints } from "../../../lib/compaction-limits";
 import { type ContextTone, contextTone, contextUsageView, formatWindow } from "../../../lib/context-usage";
 import { cx, formatTokens } from "../../../lib/format";
@@ -19,6 +17,7 @@ import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
+import { useViewChunk, viewChunk } from "../../chat/view-chunk";
 import { Skeleton, Tooltip } from "../../common";
 import { popoverTabStops, tabOutOfPopover } from "../../common/popover-focus";
 import { ComposerSheet } from "./ComposerSheet";
@@ -31,7 +30,11 @@ interface AnchorPosition {
 	width: number;
 }
 
-const ContextUsageDetails = lazyChunk(() => import("./ContextUsageDetails"));
+const details = viewChunk(() => import("./ContextUsageDetails"));
+
+function preloadDetails() {
+	void details.preload().catch(() => {});
+}
 
 const POPOVER_WIDTH = 336;
 /** Long enough that a pointer crossing the ring toward the mic does not flash the breakdown (Orca's ring). */
@@ -69,6 +72,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 			? points?.bySelector.get(modelSelector)?.tokens
 			: undefined;
 	const [open, setOpen] = useState(false);
+	const ContextUsageDetails = useViewChunk(details, open)?.default;
 	const [pinned, setPinned] = useState(false);
 	const [anchor, setAnchor] = useState<AnchorPosition | null>(null);
 	const [report, setReport] = useState<RpcContextReportResult | null>(null);
@@ -153,6 +157,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 		pendingOpen.current = null;
 	}, []);
 	const revealAfterHover = useCallback(() => {
+		preloadDetails();
 		cancelPendingOpen();
 		cancelScheduledClose();
 		// The breakdown is not on screen yet, so its own Escape cannot cancel the open: a key listener does.
@@ -321,6 +326,8 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 							: "text-(--sc-text-muted) hover:bg-(--sc-hover) hover:text-(--sc-text)",
 					)}
 					data-context-ring={tone}
+					onFocus={preloadDetails}
+					onTouchStart={preloadDetails}
 					onBlur={sheet ? undefined : closeOnFocusOut}
 					// A readout: a press keeps the focus where it was, in the composer (Orca's ring), on every shell.
 					onMouseDown={keepFocus.onMouseDown}
@@ -372,7 +379,7 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 						role={sheet ? undefined : pinned ? "dialog" : "group"}
 						style={sheet ? undefined : popoverStyle}
 					>
-						<Suspense fallback={<Skeleton className="m-3 h-36" />}>
+						{ContextUsageDetails ? (
 							<ContextUsageDetails
 								sheet={sheet}
 								view={view}
@@ -387,7 +394,9 @@ export function ContextUsagePopover({ variant = "ring" }: { variant?: "ring" | "
 								onRetry={() => setAttempt(count => count + 1)}
 								onReady={focusBreakdown}
 							/>
-						</Suspense>
+						) : (
+							<Skeleton className="m-3 h-36" />
+						)}
 					</div>,
 				)}
 		</div>

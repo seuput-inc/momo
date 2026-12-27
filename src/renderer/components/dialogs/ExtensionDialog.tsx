@@ -48,7 +48,7 @@ import { useFocusedTabDevice } from "../../stores/remote";
 import { useRuntimeTabId, useTabCommand } from "../../stores/session-runtime-context";
 import { toast } from "../../stores/toast";
 import { Button, Card, ChoiceList, Kbd, TextArea } from "../common";
-import { A2uiWaitingRow } from "../tools";
+import { A2uiWaitingRow } from "../tools/A2uiCard";
 import { ApprovalCard } from "./prompt/ApprovalCard";
 import { useAskDock, useBelowEditorDock } from "./prompt/ask-dock";
 import { PromptCard, PromptQueueContext, splitTitle, TimeoutFooter, useActiveTabFocus } from "./prompt/PromptCard";

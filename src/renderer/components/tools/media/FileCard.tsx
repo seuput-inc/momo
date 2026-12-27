@@ -33,23 +33,23 @@ import {
 	Presentation,
 	Video,
 } from "lucide-react";
-import { type MouseEvent, useEffect, useRef, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import {
 	type IpcFsFilePreviewCountKind,
 	type IpcFsFilePreviewResult,
 	isRoomFilesTab,
 } from "../../../../shared/ipc-types";
 import { useNearViewport } from "../../../hooks/use-near-viewport";
-import { idleChunk } from "../../../lib/chunk-load";
 import { basename, formatBytes, formatPlayTime, uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useLinkMenu } from "../../../lib/link-menu";
 import { useRuntimeTabId, useWorkspaceAccess } from "../../../stores/session-runtime-context";
+import { useViewChunk, viewChunk } from "../../chat/view-chunk";
 import { Chip, LinkButton, Tooltip } from "../../common";
 import { detailViewerKind, fileExtension, fileIconKind, viewerKind } from "../../panels/viewers/file-kind";
-import { filePicture } from "../../panels/viewers/use-file-read";
-import type { FileCardLiveProps, FileCardPreviewProps } from "./FileCardPreviews";
 import { FileActions, useFileLink } from "./file-actions";
+
+export type { DrawnPreview } from "./FileCardDetails";
 
 export type FileCardKind =
 	| "folder"
@@ -145,19 +145,6 @@ const HOST_DRAWN = new Set<PreviewSource | null>(["host", "video", "model3d"]);
 /** Keep the existing ceiling for the renderer-side PDF, HTML and delimited readers. */
 const PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
 
-/** A host can return just a size and count, e.g. for an empty archive. Only actual content makes a card. */
-function drawablePreview(file: IpcFsFilePreviewResult) {
-	const title = file.title?.trim();
-	const lines = file.lines?.filter(line => line.trim()) ?? [];
-	const table = file.tableRows?.some(row => row.some(cell => cell.trim())) ? file.tableRows : undefined;
-	const thumbnail = filePicture(file);
-	if (!thumbnail && !title && !lines.length && !table) return undefined;
-	const count = file.countKind && file.count !== undefined ? { unit: file.countKind, count: file.count } : undefined;
-	return { title, lines, table, thumbnail, count };
-}
-
-export type DrawnPreview = NonNullable<ReturnType<typeof drawablePreview>>;
-
 export interface FileCardCount {
 	unit: IpcFsFilePreviewCountKind | "rows";
 	count: number;
@@ -171,34 +158,17 @@ type CardState =
 			status: "ready";
 			kind: FileCardKind;
 			size: number;
-			preview?: DrawnPreview;
-			/** How long a video runs. */
-			durationMs?: number;
+			preview?: IpcFsFilePreviewResult;
 	  };
 
 /** Shown running in the card: a video once it is pressed, a 3D model at once. */
 export type LiveSource = "video" | "model3d";
 
-function liveSource(source: PreviewSource | null): LiveSource | null {
-	return source === "video" || source === "model3d" ? source : null;
-}
+const fileDetails = viewChunk(() => import("./FileCardDetails"));
 
-// What the cards draw, in one chunk off the phone's first screen; the tile shows until it is there.
-const loadPreviews = () => import("./FileCardPreviews");
-const drawnPreview = idleChunk(
-	() => loadPreviews().then(module => module.FileCardPreview),
-	(_: FileCardPreviewProps) => null,
-);
-const livePreview = idleChunk(
-	() => loadPreviews().then(module => module.FileCardLive),
-	(_: FileCardLiveProps) => null,
-);
-const DrawnFile = drawnPreview.Component;
-const LiveFile = livePreview.Component;
-
-/** Loads what the cards draw; also run in the first idle moment after start. */
+/** Load the details up front for a caller that knows it will display them. */
 export function preloadFileCardPreviews(): Promise<unknown> {
-	return Promise.all([drawnPreview.preload(), livePreview.preload()]);
+	return fileDetails.preload();
 }
 
 /** Kinds named by their own extension ("ZIP", "MP3"): one word for many formats would say less. */
@@ -233,16 +203,6 @@ function chipIconFor(kind: FileCardKind, path: string): LucideIcon {
 		if (iconKind === "code" || iconKind === "json") return FileCode;
 	}
 	return KINDS[kind].icon;
-}
-
-/** The file's type as a tile (the meta line names it in words). */
-function KindTile({ kind }: { kind: FileCardKind }) {
-	const Icon = KINDS[kind].icon;
-	return (
-		<span aria-hidden className="omp-file-card-tile" data-kind={kind}>
-			<Icon className="omp-file-card-tile-icon" />
-		</span>
-	);
 }
 
 export interface FileCardProps {
@@ -288,9 +248,8 @@ function FileCardBody({
 	const pathKind = fileCardKind(path);
 	const previewSource = compact || row ? null : previewFor(path, pathKind);
 	const [state, setState] = useState<CardState>({ status: "idle" });
-	const [count, setCount] = useState<FileCardCount | undefined>(undefined);
+	const [readCount, setCount] = useState<FileCardCount>();
 	const [previewFailed, setPreviewFailed] = useState(false);
-	const [playing, setPlaying] = useState(false);
 
 	useEffect(() => {
 		if (!near) return;
@@ -304,7 +263,7 @@ function FileCardBody({
 				// A directory with an Office suffix or an older host still gets a normal stat below.
 				if (HOST_DRAWN.has(previewSource)) {
 					// A first poster can take its computer a second. The card that plays the file does not wait for it.
-					if (liveSource(previewSource))
+					if (previewSource === "video" || previewSource === "model3d")
 						void window.omp.fs.stat(path, tabId).then(
 							stat => {
 								if (!live || !stat.ok || stat.directory) return;
@@ -316,15 +275,7 @@ function FileCardBody({
 					const preview = await window.omp.fs.filePreview(path, tabId).catch(() => null);
 					if (!live) return;
 					if (preview?.ok) {
-						const content = drawablePreview(preview);
-						setCount(content?.count);
-						setState({
-							status: "ready",
-							kind: pathKind,
-							size: preview.size,
-							preview: content,
-							durationMs: preview.durationMs,
-						});
+						setState({ status: "ready", kind: pathKind, size: preview.size, preview });
 						return;
 					}
 				}
@@ -349,10 +300,24 @@ function FileCardBody({
 		if (state.status === "ready") onResolved?.(true);
 		else if (state.status === "missing") onResolved?.(false);
 	}, [state.status]);
-	if (hideMissing && state.status === "missing") return null;
-	const name = label || basename(path.replace(/[\\/]+$/, "")) || path;
 	const kind = state.status === "ready" ? state.kind : pathKind;
 	const dir = kind === "folder";
+	const host = state.status === "ready" ? state.preview : undefined;
+	const sizeLimited = previewSource === "pdf" || previewSource === "page" || previewSource === "csv";
+	const canPreview =
+		previewSource !== null &&
+		near &&
+		state.status === "ready" &&
+		!dir &&
+		!previewFailed &&
+		(previewSource !== "host" || host !== undefined) &&
+		(!sizeLimited || state.size <= PREVIEW_MAX_BYTES);
+	// The file name and its actions stay usable while the first visible preview loads.
+	const details = useViewChunk(fileDetails, canPreview);
+	const preview = useMemo(() => (host ? details?.drawablePreview(host) : undefined), [details, host]);
+	const count = preview?.count ?? readCount;
+	if (hideMissing && state.status === "missing") return null;
+	const name = label || basename(path.replace(/[\\/]+$/, "")) || path;
 	// Where Momo keeps a group's file says nothing to the person.
 	const place = isRoomFilesTab(runtimeTabId) ? name : path;
 	const missing = state.status === "missing";
@@ -364,7 +329,7 @@ function FileCardBody({
 					t(`fileCard.count.${count.unit}`, {
 						count: count.count.toLocaleString(uiLocale()),
 					}),
-				state.status === "ready" && state.durationMs ? formatPlayTime(state.durationMs) : null,
+				host?.durationMs ? formatPlayTime(host.durationMs) : null,
 				state.status === "ready" && !dir ? formatBytes(state.size) : null,
 			]
 				.filter(Boolean)
@@ -406,17 +371,8 @@ function FileCardBody({
 		);
 	}
 
-	const sizeLimited = previewSource === "pdf" || previewSource === "page" || previewSource === "csv";
-	const canPreview =
-		previewSource !== null &&
-		near &&
-		state.status === "ready" &&
-		!dir &&
-		!previewFailed &&
-		(previewSource !== "host" || state.preview !== undefined) &&
-		(!sizeLimited || state.size <= PREVIEW_MAX_BYTES);
-	const shape: "card" | "row" = canPreview ? "card" : "row";
-	const live = liveSource(previewSource);
+	const showPreview = canPreview && details && (previewSource !== "host" || preview !== undefined);
+	const shape = showPreview ? "card" : "row";
 	const ChipIcon = chipIconFor(kind, path);
 	const actions = <FileActions compact={shape === "row"} dir={dir} disabled={missing} name={name} path={path} />;
 	const tooltipContent = shape === "row" && meta ? `${place} · ${meta}` : place;
@@ -450,49 +406,19 @@ function FileCardBody({
 			ref={ref}
 			role="group"
 		>
-			{canPreview && live && (playing || live === "model3d") ? (
-				<span className="omp-file-card-view" data-live="" data-preview={previewSource}>
-					<LiveFile
-						name={name}
-						onFailed={() => {
-							setPlaying(false);
-							open();
-						}}
-						path={path}
-						preview={state.preview}
-						source={live}
-						tabId={tabId}
-					/>
-				</span>
-			) : shape === "card" ? (
-				<span className="omp-file-card-view" data-preview={previewSource}>
-					{/* controls-ok: the whole preview opens the file (its own buttons sit in the caption below) */}
-					<button
-						aria-label={t(live ? "fileCard.play" : "fileCard.previewName", { name })}
-						className="omp-file-card-open"
-						disabled={missing}
-						onClick={live ? () => setPlaying(true) : open}
-						// The name below opens the same preview; what plays in the card has only this.
-						tabIndex={live ? undefined : -1}
-						type="button"
-					>
-						<KindTile kind={kind} />
-					</button>
-					{/* What the file holds covers the tile once it is drawn; a click on it reaches the button below. */}
-					{canPreview && previewSource ? (
-						<span className="omp-file-card-drawn">
-							<DrawnFile
-								name={name}
-								onCount={setCount}
-								onFailed={() => setPreviewFailed(true)}
-								path={path}
-								preview={state.preview}
-								source={previewSource}
-								tabId={tabId}
-							/>
-						</span>
-					) : null}
-				</span>
+			{showPreview ? (
+				<details.FileCardDetails
+					icon={KINDS[kind].icon}
+					kind={kind}
+					name={name}
+					onCount={setCount}
+					onFailed={() => setPreviewFailed(true)}
+					onOpen={open}
+					path={path}
+					preview={preview}
+					source={previewSource}
+					tabId={tabId}
+				/>
 			) : (
 				<ChipIcon aria-hidden className="omp-file-card-chip-icon" />
 			)}

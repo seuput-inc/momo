@@ -1,4 +1,4 @@
-import { Ban, CircleCheck, CircleX } from "lucide-react";
+import { CircleCheck } from "lucide-react";
 import {
 	type ReactNode,
 	type RefObject,
@@ -21,13 +21,16 @@ import { useUiStore } from "../../stores/ui";
 import { BotCardsInRun, BotToolCard, botCardOf, useCardHidden } from "../chat/bots/bot-card-kind";
 import { useDisclosure } from "../chat/disclosure-store";
 import { stepIntent } from "../chat/work/work-steps";
-import { Badge, Collapse, DisclosureButton, Spinner, StatusDot } from "../common";
+import { Badge, Collapse, DisclosureButton } from "../common";
 import { type DiffStats, toolDiffStats } from "./diff-stats";
-import { getToolHeader, getToolRenderer } from "./index";
 import { PathLink } from "./media/PathLink";
 import { ToolResultMedia } from "./media/ToolMedia";
 import { DiagnosticsChip, type FileDiagnostics, resultDiagnostics } from "./renderers/Diagnostics";
 import { GenericRenderer } from "./renderers/GenericRenderer";
+import { ReadRenderer } from "./renderers/ReadRenderer";
+import { type RunningIndicator, ToolStatusIcon } from "./ToolStatusIcon";
+import { getToolHeader } from "./tool-header";
+import { ToolBodyPlaceholder, useToolRegistry } from "./tool-loader";
 
 export interface ToolRendererProps {
 	args: Record<string, unknown>;
@@ -68,6 +71,15 @@ export interface StepThoughts {
 	body: ReactNode;
 }
 
+/** Collapse mounts this on open. Resolving the registry leaves the header and its target measurements alone. */
+function ToolBody({ toolName, ...props }: ToolRendererProps & { toolName: string }) {
+	// A grouped read opens its individual file rows together. Show their own results in that same commit.
+	const registry = useToolRegistry(toolName !== "read");
+	const Renderer =
+		toolName === "read" ? ReadRenderer : (registry?.getToolRenderer(toolName, props.args) ?? ToolBodyPlaceholder);
+	return <Renderer {...props} />;
+}
+
 function shellExitCode(details: Record<string, unknown> | undefined): unknown {
 	if (details?.exitCode !== undefined) return details.exitCode;
 	const cells = details?.cells;
@@ -82,7 +94,7 @@ const COMMAND_TOOLS: Record<string, true> = { bash: true, eval: true, python: tr
 /** File-changing tools whose results carry stock's LSP `diagnostics`. */
 const DIAGNOSTIC_TOOLS: Record<string, true> = { edit: true, write: true, apply_patch: true };
 
-export type RunningIndicator = "spinner" | "dot";
+export { type RunningIndicator, ToolStatusIcon } from "./ToolStatusIcon";
 
 /**
  * Row chrome shared by every work step (tool rows, grouped reads) so they read as one aligned list: Orca's tool line
@@ -140,42 +152,6 @@ export function useSliverGuard(row: RefObject<HTMLElement | null>, text: string)
 		sliverObserver.observe(summary);
 		return () => sliverObserver?.unobserve(summary);
 	}, [row, text]);
-}
-
-/** The one status/kind icon slot of a step row: live, failed, stopped, or the kind icon when done. */
-export function ToolStatusIcon({
-	state,
-	runningIndicator,
-	kindIcon,
-}: {
-	state: "running" | "error" | "aborted" | "done";
-	runningIndicator: RunningIndicator;
-	kindIcon: ReactNode;
-}) {
-	return (
-		<span
-			aria-hidden
-			data-step-state={state}
-			className={cx(
-				"omp-tool-status-icon flex size-(--sc-icon-sm) shrink-0 items-center justify-center [&>svg]:size-(--sc-icon-sm)",
-				state === "error" ? "text-(--sc-danger)/70" : "text-(--sc-text-subtle)",
-			)}
-		>
-			{state === "running" ? (
-				runningIndicator === "spinner" ? (
-					<Spinner size="sm" spin />
-				) : (
-					<StatusDot decorative pulse={false} tone="working" />
-				)
-			) : state === "error" ? (
-				<CircleX />
-			) : state === "aborted" ? (
-				<Ban />
-			) : (
-				kindIcon
-			)}
-		</span>
-	);
 }
 
 /** File target: the name as a crisp mono chip, its folder muted — the whole path in the tooltip. */
@@ -346,7 +322,6 @@ export function ToolCard({
 	const isAborted = status === "aborted";
 	const now = useNowTick(isPartial);
 	const duration = entry ? durationBetween(entry.startTime, isPartial ? now : entry.endTime) : null;
-	const Renderer = getToolRenderer(toolName, args);
 	const cwd = useSessionStore(s => s.cwd);
 	const header = getToolHeader(toolName, args, cwd);
 	// While args stream in, `args` is still {} — surface the raw partial JSON
@@ -542,7 +517,8 @@ export function ToolCard({
 						<GenericRenderer args={args} result={null} interrupted />
 					) : (
 						<>
-							<Renderer
+							<ToolBody
+								toolName={toolName}
 								args={args}
 								result={entry?.result}
 								toolCallId={toolCallId}

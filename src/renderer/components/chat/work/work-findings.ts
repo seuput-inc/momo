@@ -10,7 +10,7 @@ import { resultText } from "../../../lib/format";
 import { xdevWriteTarget } from "../../../lib/xdev";
 import type { ToolEntry } from "../../../stores/tools";
 import { acpFileTitlePath, editArgumentPaths, projectPath } from "../../tools/edit-args";
-import { getToolActivity } from "../../tools/index";
+import { getToolActivity } from "../../tools/tool-header";
 import type { WorkTurn } from "../chat-stream-utils";
 import { isInterruptedError } from "./WorkStatus";
 import {

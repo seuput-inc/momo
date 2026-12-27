@@ -540,8 +540,10 @@ const LIT_MARKERS = ["litHtmlVersions", "litElementVersions", "reactiveElementVe
 // 12,000 bytes for the changes landing beside it.
 // #1081: a blank chat leaves Markdown to the first message. The bot list's projection, model picker controls and
 // the ask, image and todo tool bodies join their lazy views. Measured 2,105,669 → ~1,867,000 bytes in 14 files.
-// Leave about 8 KB of room while retaining at least 230,000 bytes of the saving.
-const WEB_FIRST_SCREEN_JS_BYTES = 1_875_000;
+// #1091: the virtual transcript, tool bodies, subagent sheet, dock and menus load when shown.
+// Measured 1,867,728 → ~1,425,000 bytes in 14 files. Keep ~10 KB for concurrent changes on dev.
+// The session list and the selected locale are measured separately below.
+const WEB_FIRST_SCREEN_JS_BYTES = 1_435_000;
 
 /** A name only zod's code carries: a schema library the first screen has no use for (see the note above). */
 const ZOD_MARKER = "$ZodType";
@@ -576,7 +578,14 @@ for (const name of ["tauri"]) {
 const A2UI_ENGINE_MARKER = "Surface not found for message";
 // JSZip's prebuilt browser entry embeds a second reader if the archive viewer also imports zipEntries.
 const ZIP_READER_MARKER = "Corrupted zip or bug: unexpected signature";
+// These DOM attributes survive minification and also catch code rolled into session-list under a different name.
+const transcriptViews = [
+	["ChatStream", "omp-transcript-canvas"],
+	["SubagentTranscriptSheet", "data-subagent-steer"],
+	["tool registry", "data-tool-body-placeholder"],
+] as const;
 const deferredLibraries = [
+	...transcriptViews,
 	["zod", ZOD_MARKER],
 	["zod 3", "invalid_intersection_types"],
 	["web_core", A2UI_ENGINE_MARKER],
@@ -586,10 +595,13 @@ const deferredLibraries = [
 	["mdast-util-to-markdown", "Cannot handle unknown node `"],
 ] as const;
 const deferredChunks = new Map<string, string[]>();
+const usageDictionaries = new Set<string>();
 let zipReaders = 0;
 for (const name of await fs.readdir(RENDERER_ASSETS)) {
 	if (!/\.m?js$/.test(name)) continue;
 	const code = await fs.readFile(RENDERER_ASSETS + name, "utf8");
+	// Match the translation declaration, not a component's lookup of the same key.
+	if (/["']usageView\.summary\.accounts["']\s*:/.test(code)) usageDictionaries.add(name);
 	if (code.includes(AXE_MARKER)) {
 		console.error(`out/renderer/assets/${name} bundles axe-core, which is for the e2e audit only.`);
 		process.exit(1);
@@ -641,15 +653,16 @@ if (!webEntry) {
 	process.exit(1);
 }
 const firstScreen = new Map<string, number>();
-const addChunk = async (name: string, followDynamic: boolean): Promise<void> => {
-	if (firstScreen.has(name)) return;
+const addChunk = async (name: string, followDynamic: boolean, into = firstScreen): Promise<void> => {
+	if (into.has(name)) return;
 	const code = await fs.readFile(RENDERER_ASSETS + name, "utf8");
-	firstScreen.set(name, Buffer.byteLength(code));
+	into.set(name, Buffer.byteLength(code));
 	for (const { path: specifier, kind } of transpiler.scanImports(code)) {
 		const file = specifier.startsWith("./") ? specifier.slice(2) : null;
 		if (!file?.endsWith(".js")) continue;
-		if (kind === "import-statement") await addChunk(file, false);
-		else if (followDynamic && kind === "dynamic-import" && file.startsWith("main-")) await addChunk(file, false);
+		if (kind === "import-statement") await addChunk(file, false, into);
+		else if (followDynamic && kind === "dynamic-import" && file.startsWith("main-"))
+			await addChunk(file, false, into);
 	}
 };
 // R9 P2-16: Count every relative `<script ... src="./...">` referenced by `web.html` (including
@@ -669,7 +682,8 @@ await addChunk(webEntry, true);
 for (const match of webHtml.matchAll(/<link\b(?=[^>]*\brel="modulepreload")[^>]*\bhref="\.\/assets\/([^"]+\.js)"/g)) {
 	await addChunk(match[1], false);
 }
-const firstScreenBytes = [...firstScreen.values()].reduce((total, size) => total + size, 0);
+const totalBytes = (files: Map<string, number>) => [...files.values()].reduce((total, size) => total + size, 0);
+const firstScreenBytes = totalBytes(firstScreen);
 // R8 P2-16: Also verify that `App.tsx` does NOT mount lazy chunks unconditionally inside `<Suspense>`
 // on the phone's first render (which would bypass the static import scan and still load on first paint!).
 const appTsx = await fs.readFile("src/renderer/App.tsx", "utf8");
@@ -717,22 +731,27 @@ for (const [library, chunks] of deferredChunks) {
 
 // What the web page loads before the app exists (the pairing screen, the UI language) shares the base chunks with it and
 // loads none of the app itself: the app's modules read `window.omp` as they evaluate, which the boot makes later.
-const beforeApp = new Set<string>();
-const addBeforeApp = async (name: string): Promise<void> => {
-	if (beforeApp.has(name)) return;
-	beforeApp.add(name);
-	for (const { path: specifier, kind } of transpiler.scanImports(await fs.readFile(RENDERER_ASSETS + name, "utf8")))
-		if (kind === "import-statement" && specifier.startsWith("./") && specifier.endsWith(".js"))
-			await addBeforeApp(specifier.slice(2));
-};
+const locales = new Map<string, Map<string, number>>();
 for (const root of ["pair-boot", "en", "ko"]) {
 	const chunk = (await fs.readdir(RENDERER_ASSETS)).find(name => name.startsWith(`${root}-`) && name.endsWith(".js"));
 	if (!chunk) {
 		console.error(`out/renderer has no ${root} chunk, so nothing checked what the web page loads before the app.`);
 		process.exit(1);
 	}
-	await addBeforeApp(chunk);
-	const app = [...beforeApp].find(name => /^(app|main)-(?!base-)/.test(name));
+	const beforeApp = new Map<string, number>();
+	await addChunk(chunk, false, beforeApp);
+	if (root !== "pair-boot") {
+		for (const file of usageDictionaries) {
+			if (beforeApp.has(file) && [...locales.values()].some(files => files.has(file))) {
+				console.error(
+					`Both languages load the usage dictionary in ${file}. Keep the locale declarations separate.`,
+				);
+				process.exit(1);
+			}
+		}
+		locales.set(root, beforeApp);
+	}
+	const app = [...beforeApp.keys()].find(name => /^(app|main)-(?!base-)/.test(name));
 	if (app) {
 		console.error(
 			`${chunk} loads the app (${app}) before the web page is ready for it: see electron.vite.config.ts.`,
@@ -769,10 +788,26 @@ if (sessionListFiles.length !== 1) {
 	);
 	process.exit(1);
 }
-const sessionListBytes = (await fs.stat(path.join(RENDERER, sessionListFiles[0] as string))).size;
+const withList = new Map(firstScreen);
+await addChunk(path.basename(sessionListFiles[0] as string), false, withList);
+for (const [view, marker] of transcriptViews) {
+	const files = deferredChunks.get(view);
+	const eager = files?.find(file => withList.has(file));
+	if (!files || eager) {
+		console.error(
+			eager
+				? `The session list loads ${view} (${eager}). Defer the view until opened.`
+				: `No asset carries "${marker}", so the ${view} check proves nothing.`,
+		);
+		process.exit(1);
+	}
+}
+const visits = [...locales].map(
+	([lang, files]) => `${lang} ${totalBytes(new Map([...withList, ...files])).toLocaleString("en-US")} bytes`,
+);
 
 console.log(
 	`The renderer ships no axe-core, no lit and no .woff/.ttf fonts; the phone's first screen loads ` +
 		`${firstScreenBytes.toLocaleString("en-US")} bytes of JavaScript in ${firstScreen.size} files, a first visit ` +
-		`${((firstScreenBytes + sessionListBytes) / 1e6).toFixed(2)} MB with the session list`,
+		`${(totalBytes(withList) / 1e6).toFixed(2)} MB with the session list, with locale ${visits.join(", ")}`,
 );

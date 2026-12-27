@@ -37,12 +37,13 @@ import { useSessionStore } from "../../stores/session";
 import { tabPicks, useTabsStore } from "../../stores/tabs";
 import { type PageDestination, setSidebarDrawerMode, showsPanel, showsStripTab, useUiStore } from "../../stores/ui";
 import { webRuntime } from "../../web/runtime";
+import { transcript } from "../chat/transcript-chunks";
 import { preloadPromptList } from "../chat/viewport/ConversationNavigator";
 import { preloadTranscriptFind } from "../chat/viewport/TranscriptFind";
 import { Button, IconButton, InlineNotice, Skeleton, Tooltip } from "../common";
 import { useFirstVisitTour } from "../onboarding/surface-tours";
 import { preloadComposerPickers } from "./composer/ComposerPickers";
-import { preloadComposerExtras } from "./composer/composer-extras";
+import { preloadComposerExtras, preloadComposerMenuViews } from "./composer/composer-extras";
 import { PanelContainer, preloadPanelViews } from "./PanelContainer";
 import { EdgeSwipeZone, SidebarDrawer } from "./SidebarDrawer";
 import { StatusBar } from "./status-bar/StatusBar";
@@ -157,6 +158,7 @@ function preloadForIntent(target: EventTarget | null): void {
 	// The composer's `@` sessions, paste links and pickers, before the first `@`, ⌃R or + menu lands.
 	else if (element?.closest("[data-composer-input]")) {
 		void preloadComposerExtras();
+		void preloadComposerMenuViews();
 		void preloadComposerPickers();
 	} else if (element?.closest("[data-prompt-list]")) void preloadPromptList();
 }
@@ -510,8 +512,11 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 						void preloadPanelViews().catch(() => {});
 						void preloadComposerExtras();
 						void preloadComposerPickers();
-						void preloadTranscriptFind();
-						void preloadPromptList();
+						// Find reads unmounted rows through MessageBubble. Leave that code cold on an empty Home.
+						if (transcript.current()) {
+							void preloadTranscriptFind();
+							void preloadPromptList();
+						}
 					});
 				}, IDLE_PRELOAD_TIMEOUT_MS);
 			},

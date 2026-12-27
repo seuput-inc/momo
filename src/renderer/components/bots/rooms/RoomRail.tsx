@@ -1,6 +1,6 @@
 /**
- * A group's work rail (#1049): the first line of its box, as a bot's chat has it (`layout/work-rail/WorkRail.tsx`, whose
- * frame, line and counts these are), over all members' work added up. It shows by the same rule: nothing beside the open
+ * A group's work rail (#1049) uses the session frame and the bot rail's counts over all members' work added up.
+ * It shows by the same rule as a bot's chat, with nothing beside the open
  * side panel, and nothing while no member has work to act on or watch. A narrow one is a line that opens the group's
  * items in a sheet (`RoomRailSheet`), a wide one's parts open them in the side panel.
  */
@@ -15,7 +15,8 @@ import { roomKey } from "../../../lib/rooms";
 import { listedBotItems, useBotsStore } from "../../../stores/bots";
 import { useUiStore } from "../../../stores/ui";
 import { PanelErrorBoundary } from "../../common";
-import { BotCounts, botRail, RailFrame, RatePart, SummaryLine } from "../../layout/work-rail/WorkRail";
+import { BotCounts, botRail, RatePart } from "../../layout/work-rail/BotRail";
+import { RailFrame, SummaryLine } from "../../layout/work-rail/WorkRail";
 import { botPageKey } from "../bot-page";
 import { rowPlace } from "../items/item-place";
 import { openItem } from "../items/item-store";

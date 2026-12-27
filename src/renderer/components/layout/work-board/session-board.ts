@@ -7,9 +7,8 @@
 import { type CheckKind, checkKind, checkKinds } from "../../../../../resources/gui-bridge/command-verdict-core";
 import type { CheckoutPeer, CheckoutPeers } from "../../../../../resources/gui-bridge/modes/checkout-peers-contracts";
 import { memoryRecallDetails } from "../../../../../resources/gui-bridge/modes/memory-recall-contracts";
-import type { AgentMessage, RpcAsyncJobItem, RpcGitUnlanded } from "../../../../shared/rpc-types";
+import type { AgentMessage, RpcGitUnlanded } from "../../../../shared/rpc-types";
 import { resultDetails } from "../../../lib/format";
-import { devServerUrl } from "../../../lib/panel-auto-open";
 import type { ToolEntry } from "../../../stores/tools";
 import type { BackgroundJobVerdict } from "../../chat/completion-events";
 import { type TurnScope, workVerdict } from "../../chat/work/work-checks";
@@ -313,21 +312,4 @@ export function turnSkills(messages: readonly AgentMessage[]): string[] {
 	return [...new Set(names)];
 }
 
-/** A running background job that serves a loopback address. */
-export interface DevServer {
-	/** The background job serving it (its Stop cancels the job). */
-	jobId: string;
-	url: string;
-	host: string;
-	command: string;
-}
-
-export function devServers(jobs: readonly RpcAsyncJobItem[]): DevServer[] {
-	const servers = new Map<string, DevServer>();
-	for (const job of jobs) {
-		const url = devServerUrl({ toolName: "bash", command: job.label, text: job.resultPreview ?? "" });
-		if (url && !servers.has(url))
-			servers.set(url, { jobId: job.id, url, host: new URL(url).host, command: job.label });
-	}
-	return [...servers.values()];
-}
+export { type DevServer, devServers } from "../work-rail/dev-servers";

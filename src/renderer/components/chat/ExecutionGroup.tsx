@@ -1,14 +1,5 @@
 import { BookMarked, BookOpen, Bot, Brain, ChevronRight, ListChecks, type LucideIcon, Wrench } from "lucide-react";
-import {
-	type ComponentPropsWithRef,
-	type ReactNode,
-	useCallback,
-	useEffect,
-	useLayoutEffect,
-	useMemo,
-	useRef,
-	useState,
-} from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { checkKind, commandProgram } from "../../../../resources/gui-bridge/command-verdict-core";
 import { formatChatDuration } from "../../../shared/chat/duration";
 import { type ToolRunCall, toolRunCategory, toolRunSentence } from "../../../shared/chat/tool-run-sentence";
@@ -32,10 +23,11 @@ import { useUiStore } from "../../stores/ui";
 import { CopyButton } from "../common";
 import { sessionCost } from "../layout/session-metrics";
 import { openPeer, peerOpen, peerOverlap } from "../layout/work-board/open-peer";
-import { getToolActivity } from "../tools/index";
+import { getToolActivity } from "../tools/tool-header";
 import type { WorkTurn } from "./chat-stream-utils";
 import { LiveStepPeek } from "./LiveStepPeek";
 import { formatTokenRate } from "./TurnOutputMeter";
+import { WorkFrame } from "./WorkPending";
 import { revealStep, type StepReveal, StepRevealContext } from "./work/reveal-step";
 import { durationUnits, runSentenceWords } from "./work/run-sentence-words";
 import { useRunOutcome, useRunStores, useTurnScope } from "./work/use-work-run";
@@ -121,9 +113,7 @@ function rememberTurnGoal(key: string, goal: string): void {
 	if (turnGoals.size > 512) turnGoals.delete(turnGoals.keys().next().value ?? "");
 }
 
-export function WorkFrame({ className, ...props }: ComponentPropsWithRef<"section">) {
-	return <section className={cx("omp-execution-group min-w-0", className)} {...props} />;
-}
+export { WorkFrame } from "./WorkPending";
 
 export function ExecutionGroup({
 	children,

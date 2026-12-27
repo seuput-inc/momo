@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Rollup } from "vite";
 import { describe, expect, it } from "vitest";
-import { selectPrecache } from "../src/renderer/web/sw-core";
+import { PRECACHE_LIMITS, selectPrecache } from "../src/renderer/web/sw-core";
 import { PWA_ICON_FILES } from "./brand-svgs";
-import { buildIdOf, precacheCandidates, pwaPlugin, withSessionListMeta } from "./pwa-plugin";
+import { buildIdOf, offlinePrecache, precacheCandidates, pwaPlugin, withSessionListMeta } from "./pwa-plugin";
 
 const PUBLIC_DIR = path.join(import.meta.dirname, "..", "src", "renderer", "public");
 
@@ -99,6 +99,47 @@ describe("precache list", () => {
 		expect(() => precacheCandidates(bundle(), HTML, [markdown])).toThrow("No chunk holds");
 	});
 
+	it("retains the lazy body and tool dependencies exactly once without importing them from Home", () => {
+		const body = "/repo/src/renderer/components/chat/ChatStream.tsx";
+		const tools = "/repo/src/renderer/components/tools/tool-registry.tsx";
+		const files = {
+			...bundle(),
+			// The actual dynamic entry is still needed when its implementation is already in a shared chunk.
+			"assets/row.js": chunk("assets/row.js", "row", { moduleIds: [tools] }),
+			"assets/chat.js": chunk("assets/chat.js", "chat", {
+				facadeModuleId: body,
+				imports: ["assets/virtual.js", "assets/row.js"],
+				dynamicImports: ["assets/tools.js", "assets/mermaid-fff.js"],
+			}),
+			"assets/tools.js": chunk("assets/tools.js", "tools", { facadeModuleId: tools, imports: ["assets/row.js"] }),
+			"assets/virtual.js": chunk("assets/virtual.js", "window"),
+		};
+		const home = precacheCandidates(files, HTML);
+		const offline = offlinePrecache(precacheCandidates(files, HTML, [body, tools]));
+		expect(offline.slice(home.length).map(entry => entry.url)).toEqual([
+			"/assets/chat.js",
+			"/assets/virtual.js",
+			"/assets/row.js",
+			"/assets/tools.js",
+		]);
+	});
+
+	it("rejects a worker that would trim an offline dependency at either limit", () => {
+		const { maxBytes, maxCount } = PRECACHE_LIMITS;
+		const full = Array.from({ length: maxCount }, (_, i) => ({
+			url: `/${i}.js`,
+			size: i ? 1 : maxBytes - maxCount + 1,
+		}));
+		expect(offlinePrecache(full)).toEqual(full);
+		expect(() => offlinePrecache([...full, { url: "/body.js", size: 0 }])).toThrow("Missing /body.js");
+		expect(() =>
+			offlinePrecache([
+				{ url: "/app.js", size: maxBytes },
+				{ url: "/tools.js", size: 1 },
+			]),
+		).toThrow("Missing /tools.js");
+	});
+
 	it("measures bytes and honors the byte and count caps", () => {
 		const candidates = precacheCandidates(bundle(), HTML);
 		expect(candidates.find(entry => entry.url === "/assets/main-ddd.js")?.size).toBe(1000);
@@ -176,6 +217,7 @@ describe("the service worker bundle", () => {
 		});
 		const emitted: { fileName?: string; source?: string | Uint8Array }[] = [];
 		const hook = plugin.generateBundle;
+		expect(hook).toMatchObject({ order: "post" });
 		const run = typeof hook === "function" ? hook : hook?.handler;
 		const files = {
 			...bundle(),

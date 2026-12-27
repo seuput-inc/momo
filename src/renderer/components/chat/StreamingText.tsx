@@ -38,7 +38,11 @@ function useFadeFrom(text: string): number {
 		const samples = shown.current;
 		// A new or replaced reply starts over: none of the old one is on screen.
 		if (samples.length > 0 && (samples.at(-1)?.length ?? 0) > text.length) samples.length = 0;
-		if (samples.at(-1)?.length !== text.length) samples.push({ at: now, length: text.length });
+		// A remount (FirstRows handing off to the virtual row) already has visible words. Starting them at
+		// transparent would blank a frame. Draw the initial text at once and fade only subsequent deltas.
+		if (text && samples.at(-1)?.length !== text.length) {
+			samples.push({ at: samples.length ? now : now - WORD_FADE_MS, length: text.length });
+		}
 		let settled = 0;
 		while (settled + 1 < samples.length && (samples[settled + 1]?.at ?? now) <= now - WORD_FADE_MS) settled++;
 		samples.splice(0, settled);

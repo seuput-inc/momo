@@ -12,7 +12,6 @@ import { errorDetail } from "../../lib/error-detail";
 import { basename, extractResultImages, resultDetails } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { pointerFocusMark } from "../../lib/pointer-focus";
-import { groupReadRows } from "../../lib/read-group";
 import { createExtensionUiStore } from "../../stores/extension-ui";
 import { createMessagesStore, type MessagesStore } from "../../stores/messages";
 import { createSessionStore, type SessionStore } from "../../stores/session";
@@ -30,22 +29,11 @@ import { createSubagentsStore } from "../../stores/subagents";
 import { createToolsStore, type ToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { withoutBareNoReply } from "../chat/bots/quiet-turns";
-import { ProcessGroup } from "../chat/ChatStream";
-import {
-	buildHistoryRowKeys,
-	buildHistoryRows,
-	type HistoryRow,
-	liveWorkTail,
-	reuseTranscriptRows,
-	type WorkTurnRow,
-	workTurns,
-} from "../chat/chat-stream-utils";
-import { MessageBubble } from "../chat/MessageBubble";
-import { FoldedReminders } from "../chat/TodoReminderNote";
+import type { HistoryRow, WorkTurnRow } from "../chat/chat-stream-utils";
+import type * as TranscriptViews from "../chat/subagent-transcript-views";
+import { FirstTranscriptRows } from "../chat/TranscriptSlot";
+import { useViewChunk, viewChunk } from "../chat/view-chunk";
 import { Banner, Button, EmptyState, JumpToLatest, SkeletonRows } from "../common";
-import { ToolImage } from "../tools/media/ToolImage";
-import { ToolResultMedia } from "../tools/media/ToolMedia";
-import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { toggleSetItem } from "./panel-hooks";
 import { useStickToBottom } from "./use-stick-to-bottom";
 import type { SubagentTranscriptState } from "./use-subagent-transcript";
@@ -53,6 +41,7 @@ import type { SubagentTranscriptState } from "./use-subagent-transcript";
 const PICTURE_CLASS = "max-h-48 max-w-64 rounded-(--sc-radius-md) border border-(--sc-line) object-contain";
 const NO_KEYS: ReadonlySet<string> = new Set();
 const LOADING_WIDTHS = [62, 88, 74, 45, 80, 58] as const;
+const transcriptViews = viewChunk(() => import("../chat/subagent-transcript-views"));
 
 interface PrivateStores {
 	tools: StoreApi<ToolsStore>;
@@ -111,9 +100,11 @@ function useSubagentRuntime({ messages, subagent }: SubagentTranscriptState, liv
 function SubagentToolMedia({
 	row,
 	results,
+	views: { ToolImage, ToolResultMedia },
 }: {
 	row: Extract<HistoryRow, { kind: "process" }>;
 	results: ReadonlyMap<string, { call: Record<string, unknown>; result: AgentMessage }>;
+	views: typeof TranscriptViews;
 }): ReactNode {
 	const parts: ReactNode[] = [];
 	for (const message of row.messages) {
@@ -182,33 +173,38 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 	const t = useT();
 	const { messages, loading, error } = transcript;
 	const runtime = useSubagentRuntime(transcript, live);
+	const views = useViewChunk(transcriptViews);
 	const detail = useUiStore(s => s.transcriptDetail);
 	const [expanded, setExpanded] = useState<ReadonlySet<string>>(NO_KEYS);
 	const stick = useStickToBottom();
 
 	const built = useRef<ReadonlyMap<string, HistoryRow>>(new Map());
 	const { rows, keys } = useMemo(() => {
-		const rowsNow = buildHistoryRows(withoutBareNoReply(messages), detail, NO_KEYS);
-		const grouped = detail === "compact" ? rowsNow : (groupReadRows(rowsNow) as HistoryRow[]);
-		const rowKeys = buildHistoryRowKeys(grouped);
-		const reused = reuseTranscriptRows(built.current, grouped, rowKeys);
+		if (!views) return { rows: [], keys: [] };
+		const rowsNow = views.buildHistoryRows(withoutBareNoReply(messages), detail, NO_KEYS);
+		const grouped = detail === "compact" ? rowsNow : (views.groupReadRows(rowsNow) as HistoryRow[]);
+		const rowKeys = views.buildHistoryRowKeys(grouped);
+		const reused = views.reuseTranscriptRows(built.current, grouped, rowKeys);
 		built.current = new Map(reused.map((row, index) => [rowKeys[index] ?? "", row]));
 		return { rows: reused, keys: rowKeys };
-	}, [messages, detail]);
+	}, [messages, detail, views]);
 
 	const results = useMemo(() => pairResults(messages), [messages]);
-	const { liveTail, lastWorkRow } = liveWorkTail(rows, live, false);
+	const { liveTail, lastWorkRow } = views?.liveWorkTail(rows, live, false) ?? { liveTail: false, lastWorkRow: -1 };
 	const currentWork = liveTail ? lastWorkRow : rows.findLastIndex(row => row.kind === "process");
 	const turnsRef = useRef<ReadonlyMap<HistoryRow, WorkTurnRow>>(new Map());
 	const turnOfRow = useMemo(() => {
-		turnsRef.current = workTurns(rows, live, messages, turnsRef.current);
+		if (views) turnsRef.current = views.workTurns(rows, live, messages, turnsRef.current);
 		return turnsRef.current;
-	}, [rows, live, messages]);
+	}, [rows, live, messages, views]);
 
 	const setProcessExpanded = useCallback(
 		(key: string, open: boolean) =>
 			setExpanded(current => (current.has(key) === open ? current : toggleSetItem(new Set(current), key))),
 		[],
+	);
+	const skeleton = (
+		<SkeletonRows className="px-3 py-3" label={t("subagent.loadingTranscript")} widths={LOADING_WIDTHS} />
 	);
 
 	return (
@@ -224,13 +220,7 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 					{...pointerFocusMark}
 				>
 					<div className="py-2" ref={stick.contentRef}>
-						{loading && messages.length === 0 && (
-							<SkeletonRows
-								className="px-3 py-3"
-								label={t("subagent.loadingTranscript")}
-								widths={LOADING_WIDTHS}
-							/>
-						)}
+						{loading && messages.length === 0 && skeleton}
 						{error &&
 							(messages.length === 0 ? (
 								<EmptyState
@@ -256,40 +246,48 @@ export const SubagentTranscript = memo(function SubagentTranscript({
 								{t("subagent.noEntries")}
 							</p>
 						)}
-						{rows.map((row, index) => {
-							const key = keys[index] ?? String(index);
-							return (
-								<div
-									className="omp-transcript-row w-full"
-									data-row-key={key}
-									data-transcript-kind={row.kind}
-									key={key}
-								>
-									{row.kind === "message" ? (
-										<>
-											<MessageBubble message={row.message} reaction={row.reaction} runningIndicator="dot" />
-											{row.repeats && <FoldedReminders repeats={row.repeats} />}
-										</>
-									) : row.kind === "readGroup" ? (
-										<ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
-									) : row.kind === "process" ? (
-										<>
-											<ProcessGroup
-												expanded={expanded.has(key)}
-												live={liveTail && index === lastWorkRow}
-												onExpandedChange={setProcessExpanded}
-												row={row}
-												rowKey={key}
-												superseded={index < currentWork}
-												turn={turnOfRow.get(row)?.turn}
-												endsTurn={turnOfRow.get(row)?.last ?? true}
-											/>
-											{!expanded.has(key) && <SubagentToolMedia results={results} row={row} />}
-										</>
-									) : null}
-								</div>
-							);
-						})}
+						{!views && messages.length > 0 && <FirstTranscriptRows messages={messages} fallback={skeleton} />}
+						{views &&
+							rows.map((row, index) => {
+								const key = keys[index] ?? String(index);
+								return (
+									<div
+										className="omp-transcript-row w-full"
+										data-row-key={key}
+										data-transcript-kind={row.kind}
+										key={key}
+									>
+										{row.kind === "message" ? (
+											<>
+												<views.MessageBubble
+													message={row.message}
+													reaction={row.reaction}
+													runningIndicator="dot"
+												/>
+												{row.repeats && <views.FoldedReminders repeats={row.repeats} />}
+											</>
+										) : row.kind === "readGroup" ? (
+											<views.ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
+										) : row.kind === "process" ? (
+											<>
+												<views.ProcessGroup
+													expanded={expanded.has(key)}
+													live={liveTail && index === lastWorkRow}
+													onExpandedChange={setProcessExpanded}
+													row={row}
+													rowKey={key}
+													superseded={index < currentWork}
+													turn={turnOfRow.get(row)?.turn}
+													endsTurn={turnOfRow.get(row)?.last ?? true}
+												/>
+												{!expanded.has(key) && (
+													<SubagentToolMedia results={results} row={row} views={views} />
+												)}
+											</>
+										) : null}
+									</div>
+								);
+							})}
 						{transcript.hasMore && (
 							<div className="flex justify-center px-(--sc-editorial-inset) py-2">
 								<Button

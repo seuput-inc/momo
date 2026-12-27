@@ -1,10 +1,10 @@
 import { PRODUCT_REPO } from "../../shared/product-repo";
-import { accountsOrchestrationKo } from "./accounts-orchestration";
-import { botAutonomyKo } from "./bot-autonomy";
-import { botItemsKo } from "./bot-items";
+import { accountsOrchestrationKo } from "./accounts-orchestration.ko";
+import { botAutonomyKo } from "./bot-autonomy.ko";
+import { botItemsKo } from "./bot-items.ko";
 import { memoryKo } from "./memory";
-import { trackersKo } from "./trackers";
-import { usageViewKo } from "./usage-view";
+import { trackersKo } from "./trackers.ko";
+import { usageViewKo } from "./usage-view.ko";
 export const ko: Record<string, string> = {
 	"tabs.scrollPrevious": "이전 탭 보기",
 	"tabs.scrollNext": "다음 탭 보기",

@@ -13,7 +13,7 @@ import { formatUsd } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useSessionStore } from "../../../stores/session";
-import { advisorSeverityLabel } from "../../chat/CustomMessageCard";
+import { advisorSeverityLabel } from "../../chat/custom-message-meta";
 import { SettingInfo } from "../../common";
 
 type Translate = (key: string, params?: Record<string, string | number>) => string;
@@ -151,8 +151,7 @@ export function AdvisorUsageRow({ usage }: { usage: AdvisorUsage | null }) {
 }
 
 /**
- * The Run popover's row, reading its own numbers when the popover renders it. `RunChip` loads this module lazily
- * (`lazyChunk`): the phone's first screen never shows it and has no room left in its JavaScript budget.
+ * The Run popover's row reads its own numbers only when mounted. RunChip can warm the code on hover or focus.
  */
 export function RunAdvisorRow({ open }: { open: boolean }) {
 	return <AdvisorUsageRow usage={useAdvisorUsage(open)} />;
