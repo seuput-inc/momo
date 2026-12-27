@@ -63,10 +63,7 @@ pub fn kinds() -> &'static [Kind] {
 /// every connection do.
 pub fn install() {
     set_kinds(kinds);
-    crate::sessions::ipc::install_publications(|key, write| match key {
-        "summaries" => Ok(session_summaries::current(write)),
-        _ => session_list::publication(key, write),
-    });
+    crate::sessions::ipc::install_publications(session_list::current, session_summaries::current);
     crate::lower_hooks::install();
     crate::web::layouts::install(|file, change| {
         crate::prefs::update(file, "webTabLayouts", change)

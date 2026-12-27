@@ -206,12 +206,9 @@ impl Services {
             broadcast("sessions:held-changed", held);
         }
         let refresh_projects = self.sessions.projects_dirty.swap(false, Ordering::AcqRel);
-        if ipc::ipc_sessions_list(
-            self.session_context(None),
-            vec![json!({"scope":"global","versioned":true})],
-        )
-        .await
-        .is_err()
+        if ipc::refresh_owner(self.session_context(None))
+            .await
+            .is_err()
         {
             // A failed scan may be temporary. No recipient may keep a
             // version that appears current when the source is unknown.
