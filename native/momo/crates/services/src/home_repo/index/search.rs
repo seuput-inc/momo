@@ -8,7 +8,9 @@ use serde_json::{Value, json};
 
 use super::graph::NEIGHBORHOOD;
 use super::terms::{Query, normalized};
-use super::{Error, Index, Result, excerpt, firewall, limit, markdown, path, validate_document};
+use super::{
+    Error, Index, Result, excerpt, firewall, limit, markdown, path, select, validate_document,
+};
 
 const REF_LIFETIME: Duration = Duration::from_secs(5 * 60);
 const MAX_REFS: usize = 1_024;
@@ -51,9 +53,10 @@ fn neighborhood(db: &Connection, near: Option<&str>) -> Result<HashMap<i64, u8>>
         return Ok(HashMap::new());
     };
     validate_document(path)?;
-    let mut stmt = db.prepare_cached(&format!(
-        "{NEIGHBORHOOD} SELECT id, min(depth) FROM neighborhood GROUP BY id"
-    ))?;
+    let mut stmt = select(
+        db,
+        &format!("{NEIGHBORHOOD} SELECT id, min(depth) FROM neighborhood GROUP BY id"),
+    )?;
     Ok(stmt
         .query_map(params![path, 2], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?)
@@ -100,7 +103,7 @@ fn candidates(
         return Ok(Vec::new());
     }
     let ids: Vec<_> = ranks.keys().copied().collect();
-    let mut stmt = db.prepare_cached(
+    let mut stmt = select(db,
         "SELECT s.id, d.id, d.path, d.blob_oid, s.heading, s.start_byte, s.end_byte, d.title,
                 EXISTS (SELECT 1 FROM scopes WHERE document_id=d.id AND applies_to IN (?2,'project/' || ?2)),
                 d.confidence,
@@ -155,7 +158,13 @@ fn candidates(
                 .map(|s| {
                     let term = normalized(s);
                     let value = term.split_once(':').map_or(term.as_str(), |(_, v)| v);
-                    label(&term, query).max(label(value, query))
+                    let mut score = label(&term, query).max(label(value, query));
+                    if term.starts_with("file:")
+                        && let Some((_, file)) = value.rsplit_once('/')
+                    {
+                        score = score.max(label(file, query));
+                    }
+                    score
                 })
                 .fold(0.0, f64::max))
         };
@@ -363,7 +372,8 @@ impl Index {
     }
 
     fn named_section(&self, path: &str, heading: Option<&str>) -> Result<Section> {
-        let mut stmt = self.db.prepare_cached(
+        let mut stmt = select(
+            &self.db,
             "SELECT d.blob_oid, s.heading, s.start_byte, s.end_byte FROM sections s
              JOIN documents d ON s.document_id=d.id
              WHERE d.path=? AND d.index_error IS NULL ORDER BY s.ordinal",

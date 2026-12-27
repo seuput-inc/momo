@@ -17,7 +17,7 @@ use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension};
+use rusqlite::{CachedStatement, Connection, ErrorCode, OptionalExtension};
 use serde_json::{Value, json};
 
 use super::{Error, Result, firewall, open_database};
@@ -74,7 +74,22 @@ fn initialize(db: &mut Connection) -> rusqlite::Result<bool> {
         tx.commit()?;
     } else if version == 2 {
         let check: String = db.query_row("PRAGMA quick_check(1)", [], |row| row.get(0))?;
-        if check != "ok" {
+        // quick_check verifies pages, but a missing projection table or
+        // state row is also unusable even with a valid SQLite header.
+        if check != "ok"
+            || !db.query_row(
+                "SELECT count(*)=11 FROM sqlite_schema WHERE type='table' AND name IN (
+                    'index_state','documents','sections','aliases','tags','scopes','edges',
+                    'document_fts','document_cjk_fts','vocabulary','usage')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+            || !db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM index_state WHERE id=1 AND schema_version=2)",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
             return Ok(false);
         }
     } else {
@@ -94,6 +109,17 @@ fn initialize(db: &mut Connection) -> rusqlite::Result<bool> {
          CREATE TEMP TABLE changed(lookup TEXT PRIMARY KEY, target INTEGER) WITHOUT ROWID;",
     )?;
     Ok(true)
+}
+
+// Reads share the binding's secured connection and prepared statement
+// cache with updates. Keep the query path read-only without reopening the
+// cache by pathname or toggling connection-wide settings between calls.
+fn select<'a>(db: &'a Connection, sql: &str) -> Result<CachedStatement<'a>> {
+    let stmt = db.prepare_cached(sql)?;
+    if !stmt.readonly() {
+        return Err(Error::Forbidden);
+    }
+    Ok(stmt)
 }
 
 impl Index {
@@ -137,23 +163,23 @@ impl Index {
     }
 
     pub(super) fn generation(&self) -> Result<u64> {
-        Ok(self
-            .db
-            .prepare_cached("SELECT generation FROM index_state WHERE id=1")?
-            .query_row([], |r| {
-                r.get::<_, i64>(0).map(|generation| generation as u64)
-            })?)
+        Ok(
+            select(&self.db, "SELECT generation FROM index_state WHERE id=1")?
+                .query_row([], |r| {
+                    r.get::<_, i64>(0).map(|generation| generation as u64)
+                })?,
+        )
     }
 
     /// Count the current documents, including skills published on another
     /// device. Receipts are local and can represent edits to the same skill.
     pub(super) fn auto_skills(&self) -> Result<u64> {
-        Ok(self.db.query_row(
+        Ok(select(
+            &self.db,
             "SELECT count(*) FROM documents
              WHERE path GLOB 'skills/*' AND status='active' AND index_error IS NULL",
-            [],
-            |row| row.get::<_, i64>(0).map(|count| count as u64),
-        )?)
+        )?
+        .query_row([], |row| row.get::<_, i64>(0).map(|count| count as u64))?)
     }
 
     pub(super) fn query(&self, request: &Value, binding: &str, epoch: u64) -> Result<Value> {
@@ -205,13 +231,12 @@ impl Index {
     fn current(&self, path: &str) -> Result<(String, String)> {
         let text = self.read(path)?;
         let blob = firewall::blob(text.as_bytes());
-        let indexed: Option<String> = self
-            .db
-            .prepare_cached(
-                "SELECT blob_oid FROM documents WHERE path = ? AND index_error IS NULL",
-            )?
-            .query_row([path], |r| r.get(0))
-            .optional()?;
+        let indexed: Option<String> = select(
+            &self.db,
+            "SELECT blob_oid FROM documents WHERE path = ? AND index_error IS NULL",
+        )?
+        .query_row([path], |r| r.get(0))
+        .optional()?;
         if indexed.as_deref() != Some(&blob) {
             return Err(Error::RevisionConflict);
         }
@@ -220,7 +245,8 @@ impl Index {
 
     fn outline(&self, path: &str) -> Result<Value> {
         self.current(path)?;
-        let mut stmt = self.db.prepare_cached(
+        let mut stmt = select(
+            &self.db,
             "SELECT heading, level, start_byte, end_byte FROM sections
              WHERE document_id = (SELECT id FROM documents WHERE path = ?)
              AND heading IS NOT NULL ORDER BY ordinal",

@@ -219,7 +219,13 @@ impl<'a> Context<'a> {
                 }
             }
         }
-        if words.is_empty() {
+        // When the only subject is a file, keep the full path in the
+        // search. Its stem may be shared by many unrelated files.
+        if words.iter().all(|word| {
+            context.files.iter().any(|path| {
+                source(path).is_some_and(|(stem, _)| stem.rsplit('/').next() == Some(*word))
+            })
+        }) {
             words = context.files.clone();
         }
         context.query = words.join(" ");
@@ -448,13 +454,15 @@ async fn ranked(
             Err(Error::Forbidden)
         };
     }
-    let result = ctx
-        .read(json!({
-            "op": "search", "query": terms, "project": ctx.project,
-            "near": "index.md", "automatic": automatic,
-            "limit": (limit * 3).min(50)
-        }))
-        .await?;
+    let mut request = json!({
+        "op": "search", "query": terms, "project": ctx.project,
+        "near": "index.md", "automatic": automatic,
+        "limit": (limit * 3).min(50)
+    });
+    if automatic {
+        request["folders"] = json!(AUTO_FOLDERS);
+    }
+    let result = ctx.read(request).await?;
     let mut seen = HashSet::new();
     let mut hits = Vec::new();
     let mut fresh = 0;

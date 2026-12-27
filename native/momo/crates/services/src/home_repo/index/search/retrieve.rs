@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use rusqlite::{Connection, params};
 use serde_json::Value;
 
-use super::{Query, Result, markdown};
+use super::{Error, Query, Result, markdown, select};
 
 #[derive(Default)]
 pub(super) struct Evidence {
@@ -27,6 +27,7 @@ struct Pool<'a> {
     db: &'a Connection,
     project: Option<&'a str>,
     automatic: bool,
+    folders: Option<String>,
     window: usize,
     saturated: bool,
     ranks: HashMap<i64, Evidence>,
@@ -40,7 +41,8 @@ const ELIGIBLE: &str = "
     AND (?2=0 OR (d.status='active' AND coalesce(d.confidence, 'medium') != 'low'))
     AND ((?3 IS NULL AND ?2=0)
          OR NOT EXISTS (SELECT 1 FROM scopes WHERE document_id=d.id AND applies_to LIKE 'project/%')
-         OR EXISTS (SELECT 1 FROM scopes WHERE document_id=d.id AND applies_to IN (?3, 'project/' || ?3)))";
+         OR EXISTS (SELECT 1 FROM scopes WHERE document_id=d.id AND applies_to IN (?3, 'project/' || ?3)))
+    AND (?4 IS NULL OR substr(d.path,1,instr(d.path,'/')-1) IN (SELECT value FROM json_each(?4)))";
 
 impl Pool<'_> {
     fn collect(&mut self, stream: Stream, expression: &str, weight: f64) -> Result<()> {
@@ -58,15 +60,19 @@ impl Pool<'_> {
             "FROM {table}
              CROSS JOIN sections s ON s.id={table}.rowid
              CROSS JOIN documents d ON d.id=s.document_id
-             WHERE {table} MATCH ?1 AND {ELIGIBLE} LIMIT (?4 + 1)"
+             WHERE {table} MATCH ?1 AND {ELIGIBLE} LIMIT (?5 + 1)"
         );
-        let mut stmt = self
-            .db
-            .prepare_cached(&format!("SELECT {table}.rowid, {score} {from}"))?;
+        let mut stmt = select(self.db, &format!("SELECT {table}.rowid, {score} {from}"))?;
         let scan = self.window * 3;
         let mut rows = stmt
             .query_map(
-                params![expression, self.automatic, self.project, scan as i64],
+                params![
+                    expression,
+                    self.automatic,
+                    self.project,
+                    self.folders,
+                    scan as i64
+                ],
                 |r| Ok((r.get::<_, i64>(0)?, r.get::<_, f64>(1)?)),
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -86,11 +92,15 @@ impl Pool<'_> {
         if saturated {
             self.saturated = true;
             let labels = format!("{columns} : ({expression})");
-            let mut meta = self
-                .db
-                .prepare_cached(&format!("SELECT {table}.rowid {from}"))?;
+            let mut meta = select(self.db, &format!("SELECT {table}.rowid {from}"))?;
             let ids = meta.query_map(
-                params![labels, self.automatic, self.project, self.window as i64],
+                params![
+                    labels,
+                    self.automatic,
+                    self.project,
+                    self.folders,
+                    self.window as i64
+                ],
                 |r| r.get::<_, i64>(0),
             )?;
             for id in ids {
@@ -104,28 +114,38 @@ impl Pool<'_> {
     // Seek the exact title, filename or alias in the name index and give
     // project-specific documents a chance against a common global term.
     fn priority(&mut self, query: &Query) -> Result<()> {
-        let mut exact = self.db.prepare_cached(&format!(
-            "SELECT s.id FROM aliases a
+        let mut exact = select(
+            self.db,
+            &format!(
+                "SELECT s.id FROM aliases a
              CROSS JOIN sections s ON s.document_id=a.document_id AND s.ordinal=0
              CROSS JOIN documents d ON d.id=a.document_id
              WHERE a.alias=?1 AND {ELIGIBLE} LIMIT 20"
-        ))?;
+            ),
+        )?;
         let name = markdown::name_key(&query.literal);
-        for id in exact.query_map(params![name, self.automatic, self.project], |r| r.get(0))? {
+        for id in exact.query_map(
+            params![name, self.automatic, self.project, self.folders],
+            |r| r.get(0),
+        )? {
             self.record(Stream::Primary, id?, 1.15);
         }
         if let Some(project) = self.project {
-            let mut scoped = self.db.prepare_cached(&format!(
-                "SELECT s.id FROM scopes p
+            let mut scoped = select(
+                self.db,
+                &format!(
+                    "SELECT s.id FROM scopes p
                  CROSS JOIN documents d ON d.id=p.document_id
                  CROSS JOIN sections s ON s.document_id=d.id
                  CROSS JOIN document_fts ON document_fts.rowid=s.id
                  WHERE p.applies_to IN (?3,'project/' || ?3)
                    AND document_fts MATCH ?1 AND {ELIGIBLE} LIMIT 20"
-            ))?;
-            for id in scoped.query_map(params![query.primary, self.automatic, project], |r| {
-                r.get(0)
-            })? {
+                ),
+            )?;
+            for id in scoped.query_map(
+                params![query.primary, self.automatic, project, self.folders],
+                |r| r.get(0),
+            )? {
                 self.record(Stream::Primary, id?, 1.0);
             }
         }
@@ -148,9 +168,26 @@ pub(super) fn lexical(
     request: &Value,
     limit: usize,
 ) -> Result<HashMap<i64, Evidence>> {
+    let automatic = request["automatic"] == true;
+    // Let the caller narrow the automatic pool before any LIMIT. This
+    // cannot relax project, status or confidence checks. The lane still
+    // checks the folder on the final hit before rendering it.
+    let folders = if automatic && let Some(names) = request["folders"].as_array() {
+        if names.len() > 16
+            || names
+                .iter()
+                .any(|v| v.as_str().is_none_or(|s| s.is_empty() || s.len() > 64))
+        {
+            return Err(Error::InvalidPath);
+        }
+        Some(request["folders"].to_string())
+    } else {
+        None
+    };
     let mut pool = Pool {
         db,
-        automatic: request["automatic"] == true,
+        automatic,
+        folders,
         project: request["project"].as_str(),
         window: (limit * 3).max(20),
         saturated: false,
@@ -194,8 +231,10 @@ pub(super) fn lexical(
 // never turn an approximate spelling into an automatic prompt injection.
 fn spellings(db: &Connection, word: &str) -> Result<String> {
     let prefix = &word[..2];
-    let mut stmt =
-        db.prepare_cached("SELECT term FROM vocabulary WHERE term >= ?1 AND term < ?2 LIMIT 96")?;
+    let mut stmt = select(
+        db,
+        "SELECT term FROM vocabulary WHERE term >= ?1 AND term < ?2 LIMIT 96",
+    )?;
     let mut terms = stmt.query(params![prefix, format!("{prefix}{{")])?;
     let mut alternatives = Vec::new();
     while alternatives.len() < 4
@@ -235,8 +274,10 @@ pub(super) fn related(
     documents: &[i64],
     project: Option<&str>,
 ) -> Result<HashMap<i64, Evidence>> {
-    let mut stmt = db.prepare_cached(&format!(
-        "WITH votes AS (
+    let mut stmt = select(
+        db,
+        &format!(
+            "WITH votes AS (
             SELECT DISTINCT source_document AS src, target_document AS dst
             FROM edges WHERE source_document IN (SELECT value FROM json_each(?1))
                 AND kind='wiki' AND target_document IS NOT NULL AND source_document!=target_document
@@ -252,10 +293,11 @@ pub(super) fn related(
                  AND r.target_document=v.src AND r.kind='wiki'
          ))
          ORDER BY count(*) DESC, d.path LIMIT 12"
-    ))?;
+        ),
+    )?;
     let ids = serde_json::to_string(documents).expect("document ids");
     Ok(stmt
-        .query_map(params![ids, true, project], |r| {
+        .query_map(params![ids, true, project, rusqlite::types::Null], |r| {
             Ok((r.get(0)?, Evidence::default()))
         })?
         .collect::<rusqlite::Result<_>>()?)

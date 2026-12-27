@@ -1,7 +1,7 @@
 use rusqlite::{Connection, Row, Rows, params, types::ValueRef};
 use serde_json::{Map, Value, json};
 
-use super::{Error, Index, Result, limit};
+use super::{Error, Index, Result, limit, select};
 
 #[cfg(test)]
 mod tests;
@@ -181,7 +181,7 @@ fn edges(
     context: bool,
 ) -> Result<(Value, bool)> {
     let sql = format!("{EDGE} WHERE {filter} ORDER BY e.id LIMIT (?2 + 1)");
-    let mut stmt = db.prepare_cached(&sql)?;
+    let mut stmt = select(db, &sql)?;
     page(
         stmt.query(params![value, limit as i64, context])?,
         edge,
@@ -196,10 +196,13 @@ impl Index {
         let offset = request["offset"].as_i64().unwrap_or_default().max(0);
         let limit = limit(request, 500, 10_000);
         // A BLOB sorts after every TEXT path when there is no upper bound.
-        let mut stmt = self.db.prepare_cached(&format!(
-            "{NODE} WHERE d.path >= ?1 AND d.path < coalesce(?2, x'')
+        let mut stmt = select(
+            &self.db,
+            &format!(
+                "{NODE} WHERE d.path >= ?1 AND d.path < coalesce(?2, x'')
              ORDER BY d.path LIMIT (?3 + 1) OFFSET ?4"
-        ))?;
+            ),
+        )?;
         let rows = stmt.query(params![prefix, prefix_end(prefix), limit as i64, offset])?;
         let (docs, truncated) = page(rows, node, None, limit)?;
         let mut result = json!({"op":"tree","truncated":truncated});
@@ -253,7 +256,7 @@ impl Index {
         } else {
             (NODE.to_owned(), "d.path")
         };
-        let mut stmt = self.db.prepare_cached(&format!(
+        let mut stmt = select(&self.db, &format!(
             "{from}
              WHERE (?3 IS NULL OR d.status=?3)
                AND (?4 IS NULL OR EXISTS (

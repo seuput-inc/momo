@@ -195,11 +195,14 @@ async fn file_mentions_disambiguate_and_recent_edits_never_override_decay() {
     for text in [
         "src/client/codec.rs에서 decodeFrame",
         r"src\client\codec.rs decodeFrame",
+        "src/client/codec.rs",
     ] {
         let page = evaluate(&ctx, &features(text)).await.unwrap();
         assert_eq!(page["hits"].as_array().unwrap().len(), 1, "{page}");
         assert_eq!(page["hits"][0]["path"], "lessons/client.md");
     }
+    let page = evaluate(&ctx, &features("codec.rs")).await.unwrap();
+    assert_eq!(page["hits"][0]["path"], "lessons/server.md", "{page}");
     fs::write(ctx.cwd.join("src/server/codec.rs"), "fn changed() {}").unwrap();
     let page = evaluate(&ctx, "decodeFrame").await.unwrap();
     assert_eq!(page["hits"][0]["path"], "lessons/client.md", "{page}");

@@ -6,7 +6,7 @@ use rusqlite::{CachedStatement, Connection, OptionalExtension, params};
 
 use super::markdown::{self, name_key, path_key};
 use super::terms::{cjk_terms, parts};
-use super::{Error, Index, Result, excerpt, firewall};
+use super::{Error, Index, Result, excerpt, firewall, select};
 
 impl Index {
     pub(in crate::home_repo) fn reconcile(
@@ -42,11 +42,11 @@ impl Index {
         // reconcile the complete working tree, even if it was a one-path save.
         let incremental = self.root.take().as_deref() == Some(root) && !rebuild;
         let tx = self.db.transaction()?;
-        let (generation, previous): (i64, Option<String>) = tx.query_row(
+        let (generation, previous): (i64, Option<String>) = select(
+            &tx,
             "SELECT generation, git_head FROM index_state WHERE id=1",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        )?
+        .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?;
         let empty = rebuild || generation == 0;
         let mut changed = empty || previous.as_deref() != head;
         if rebuild {
@@ -93,10 +93,10 @@ impl Index {
             } else {
                 resolve(&tx, false)?;
             }
-            tx.execute(
+            tx.prepare_cached(
                 "UPDATE index_state SET git_head = ?, generation = generation + 1 WHERE id=1",
-                [head],
-            )?;
+            )?
+            .execute([head])?;
         }
         tx.commit()?;
         self.root = Some(root.into());
@@ -108,6 +108,13 @@ impl Index {
 // resolves directly on insertion. For the curator preflight it starts
 // unresolved so the reassignment check sees only previously resolved edges.
 pub(super) fn resolve(db: &Connection, curator: bool) -> Result<()> {
+    // A body-only edit already resolved each of its outgoing edges on
+    // insertion. Avoid preparing or running any bulk edge update.
+    if !select(db, "SELECT EXISTS(SELECT 1 FROM changed)")?
+        .query_row([], |r| r.get::<_, bool>(0))?
+    {
+        return Ok(());
+    }
     db.execute_batch(
         "UPDATE changed SET target = (
              SELECT CASE WHEN count(*)=1 THEN min(document_id) END
@@ -291,8 +298,10 @@ impl<'db> Batch<'db> {
                     path_search.push_str(term);
                 }
                 let words = parts(&path_search);
-                path_search.push(' ');
-                path_search.push_str(&words);
+                if words != path_search {
+                    path_search.push(' ');
+                    path_search.push_str(&words);
+                }
             }
             let title = nfc.normalize(&title);
             let path_search = nfc.normalize(&path_search);

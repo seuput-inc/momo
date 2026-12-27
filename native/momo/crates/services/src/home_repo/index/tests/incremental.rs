@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn read_statements_reject_writes_and_incomplete_projections_are_rebuilt() {
+    let mut corpus = Corpus::new();
+    corpus.write("portable.md", "# Portable");
+    corpus.reconcile();
+    assert!(matches!(
+        select(&corpus.index.db, "DELETE FROM documents RETURNING path"),
+        Err(Error::Forbidden)
+    ));
+    for damage in ["DROP TABLE usage", "DELETE FROM index_state"] {
+        corpus.index.db.execute_batch(damage).unwrap();
+        drop(corpus.index);
+        corpus.index = Index::open(&corpus.db).unwrap();
+        assert_eq!(corpus.index.generation().unwrap(), 0);
+        corpus.reconcile();
+        assert_eq!(corpus.search("Portable")["hits"][0]["path"], "portable.md");
+    }
+}
+
+#[test]
 fn an_edit_does_not_rewrite_inbound_links_or_unchanged_sections() {
     let mut corpus = Corpus::new();
     let hub = "hub.md";

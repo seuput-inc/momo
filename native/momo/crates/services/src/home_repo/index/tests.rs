@@ -564,7 +564,9 @@ fn benchmark_ten_thousand_documents_and_thirty_thousand_links() {
         let at = Instant::now();
         let local = corpus.read(json!({"op":"graph","path":path,"hops":2}));
         let graph_time = at.elapsed();
-        assert!(!local["nodes"].as_array().unwrap().is_empty());
+        assert_eq!(local["truncated"], false);
+        assert_eq!(local["nodes"].as_array().unwrap().len(), 25);
+        assert_eq!(local["edges"].as_array().unwrap().len(), 36);
         corpus.write(&path, &(document(n) + "\nExternal edit\n"));
         let at = Instant::now();
         corpus.update(&[&path]);

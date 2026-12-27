@@ -5,6 +5,34 @@ fn reasons(hit: &Value) -> &[Value] {
 }
 
 #[test]
+fn automatic_folder_restrictions_apply_before_body_and_metadata_limits() {
+    let mut corpus = Corpus::new();
+    for n in 0..128 {
+        corpus.write(&format!("archive-{n:03}.md"), "# Recovery\nCheckpoints");
+    }
+    corpus.write("lessons/guide.md", "# Recovery guide\nCheckpoints");
+    corpus.write("lessons-extra/guide.md", "# Recovery\nCheckpoints");
+    corpus.write("skills/guide.md", "# Recovery\nCheckpoints");
+    corpus.write(
+        "lessons/other.md",
+        "---\napplies_to: [project/other]\n---\n# Recovery\nCheckpoints",
+    );
+    corpus.reconcile();
+    for query in ["Recovery", "Checkpoints"] {
+        let page = corpus.read(json!({
+            "op":"search", "automatic":true, "project":"editor",
+            "folders":["lessons"], "query":query
+        }));
+        assert_eq!(page["hits"].as_array().unwrap().len(), 1, "{page}");
+        assert_eq!(page["hits"][0]["path"], "lessons/guide.md");
+    }
+    assert_eq!(
+        corpus.search("Recovery")["hits"].as_array().unwrap().len(),
+        5
+    );
+}
+
+#[test]
 fn exact_name_and_same_project_survive_a_window_full_of_matching_titles() {
     let mut corpus = Corpus::new();
     for n in 0..120 {
