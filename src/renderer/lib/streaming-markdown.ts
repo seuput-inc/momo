@@ -17,36 +17,33 @@ interface FenceState {
 	length: number;
 }
 
-function openingFence(line: string): FenceState | null {
-	const match = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
-	const fence = match?.[1];
-	if (!fence) return null;
-	return { marker: fence[0] as "`" | "~", length: fence.length };
+/** As in agentctl/rules/rooms.rs, only an opener can have an info string. */
+function nextFence(line: string, open: FenceState | null): FenceState | null {
+	const match = /^ {0,3}(`{3,}|~{3,})(.*)$/s.exec(line);
+	if (!match) return open;
+	const [, marks, info] = match;
+	if (open) return marks[0] === open.marker && marks.length >= open.length && !info.trim() ? null : open;
+	if (marks[0] === "`" && info.includes("`")) return null;
+	return { marker: marks[0] as "`" | "~", length: marks.length };
 }
 
-function closesFence(line: string, fence: FenceState): boolean {
-	const candidate = line.replace(/^[ \t]{0,3}/, "");
-	let length = 0;
-	while (candidate[length] === fence.marker) length++;
-	return length >= fence.length && candidate.slice(length).trim().length === 0;
-}
 /**
  * Where the code fence `text` ends inside starts (the offset of its opening line), or null when every fence it opens
  * closes. A streaming render draws that fence as plain text until it closes (`MarkdownRenderer`'s `streaming`).
+ * Report each closed block, including its closing newline, so room mentions can skip it in the same pass.
  */
-export function openFenceStart(text: string): number | null {
+export function openFenceStart(text: string, onClosed?: (start: number, end: number) => void): number | null {
 	let fence: FenceState | null = null;
 	let start = 0;
 	for (let offset = 0; offset < text.length; ) {
 		const newline = text.indexOf("\n", offset);
 		const line = text.slice(offset, newline === -1 ? text.length : newline);
-		if (fence) {
-			if (closesFence(line, fence)) fence = null;
-		} else {
-			fence = openingFence(line);
-			if (fence) start = offset;
-		}
-		offset = newline === -1 ? text.length : newline + 1;
+		const end = newline === -1 ? text.length : newline + 1;
+		const next = nextFence(line, fence);
+		if (!fence && next) start = offset;
+		if (fence && !next) onClosed?.(start, end);
+		fence = next;
+		offset = end;
 	}
 	return fence ? start : null;
 }
@@ -128,13 +125,10 @@ export function segmentStreamingMarkdown(text: string): StreamingMarkdownSegment
 			pendingBoundary = null;
 		}
 
-		if (fence) {
-			if (closesFence(line, fence)) {
-				fence = null;
-				closedFence = true;
-			}
-		} else if (!displayMath) {
-			fence = openingFence(line);
+		if (!displayMath) {
+			const next = nextFence(line, fence);
+			closedFence = !!fence && !next;
+			fence = next;
 		}
 
 		if (!fence && !closedFence) {

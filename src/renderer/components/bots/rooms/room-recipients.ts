@@ -5,7 +5,6 @@
  */
 import type { Room, RoomMessage } from "../../../../shared/bots";
 import type { roomMembers } from "../../../lib/rooms";
-import { openFenceStart } from "../../../lib/streaming-markdown";
 import { mentionsIn, spokenText } from "./room-mentions";
 
 export type Member = ReturnType<typeof roomMembers>[number];
@@ -43,14 +42,6 @@ export function amongBots(message: RoomMessage, members: readonly Member[]): boo
 	return message.hops !== 1 || calledIn(spokenText(message.text), members).length > 0;
 }
 
-/** The words of `text` so far without its code, also code that is not closed yet. */
-function writtenWords(text: string): string {
-	const prose = text.slice(0, openFenceStart(text) ?? text.length);
-	// The last ticks of the line being written once more: they close a code span still open, and quote nothing otherwise.
-	const ticks = /`+(?=[^`\n]*$)/.exec(prose)?.[0] ?? "";
-	return spokenText(`${prose} ${ticks}`);
-}
-
 /**
  * Resolve the chain once for the question, then only read the words as they arrive.
  * Whom the words `bot` is writing in answer to `ask` are for: the members it called so far that it can still
@@ -77,7 +68,7 @@ export function writingTo(
 			: { bots: toMembers((lead ? members : open).filter(member => member.id === (lead ?? ask.author))) };
 	return text => {
 		if (!text.includes("@")) return fallback;
-		const calls = calledIn(writtenWords(text), members);
+		const calls = calledIn(spokenText(text, true), members);
 		const everyone = calls.find(mention => mention.everyone);
 		if (everyone && open.length > 0) return { everyone: everyone.name, bots: toMembers(open) };
 		const named = open.filter(member => calls.some(mention => mention.name === member.name.trim()));

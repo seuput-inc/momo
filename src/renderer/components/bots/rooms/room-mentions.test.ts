@@ -55,10 +55,35 @@ describe("the names in a room's words", () => {
 	});
 
 	it("are none in code, which a run of as many ticks closes (the core's cases)", () => {
-		for (const text of ["`@Ada`", "```\n@Ada @all\n```", "``a ` @Ada``"])
+		for (const text of ["`@Ada`", "```\n@Ada @all\n```", "``a ` @Ada``", "~~~md\n@Ada @all"])
 			expect(called(spokenText(text))).toEqual([]);
 		expect(called(spokenText("a ` stray tick @Ada"))).toEqual(["@Ada"]);
 		expect(called(spokenText("`x` @Ada `y`"))).toEqual(["@Ada"]);
+	});
+
+	it.each([
+		"   ~~~md\r\n@전체\r\n  ~~~~ \r\n@Ada",
+		"```md\n@all\n````\n@Ada",
+		"  ````md\n```\n~~~\n```` text\n@all\n````\n@Ada",
+		"```inline``` @Ada",
+		"    ~~~\n@Ada",
+		"\t~~~\n@Ada",
+		"stray ` @Ada\n~~~\n@all\n~~~\n`",
+	])("honour the core's fence boundaries in %j", text => {
+		expect(called(spokenText(text))).toEqual(["@Ada"]);
+	});
+
+	it("keeps code from joining the words of a longer member name", () => {
+		const text = "@Ada`x`Two\n~~~\n@전체\n~~~\n@에이다";
+		const prose = spokenText(text);
+		expect(called(prose)).toEqual(["@Ada", "@에이다"]);
+		expect(prose.indexOf("@에이다")).toBe(text.indexOf("@에이다"));
+	});
+
+	it("keeps the real everyone call between examples, even while the last span is being typed", () => {
+		const text = "~~~\n@all\n~~~\n@전체\n```\n@Ada\n````\nsee `@Ada";
+		expect(called(spokenText(text, true))).toEqual(["@전체"]);
+		expect(called(spokenText(text))).toEqual(["@전체", "@Ada"]);
 	});
 
 	it("go in the box apart from the words around them", () => {
