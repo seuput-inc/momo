@@ -747,6 +747,15 @@ async fn a_summary_that_saves_nothing_changes_nothing() {
 
 #[tokio::test]
 async fn a_refused_request_is_compacted_and_sent_again() {
+    check_replay_after_refusal(true).await;
+}
+
+#[tokio::test]
+async fn compaction_restores_an_unchanged_board_even_without_a_roster() {
+    check_replay_after_refusal(false).await;
+}
+
+async fn check_replay_after_refusal(with_roster: bool) {
     let dir = tempfile::tempdir().unwrap();
     let provider = Provider::new(vec![
         long("first answer"),
@@ -758,8 +767,18 @@ async fn a_refused_request_is_compacted_and_sent_again() {
     let mut session = adapter.start(spec(dir.path())).await.unwrap();
     send_text(&adapter, &session, "earlier").await;
     finished_turn(session.events_mut().unwrap()).await;
-    let mut turn = TurnInput::text("latest\nMembers:\n- 팀");
-    turn.abbreviate_roster("latest\n".len()..turn.prompt.len());
+    let mut turn = TurnInput::text("latest");
+    let mut delta = String::new();
+    if with_roster {
+        turn.prompt.push_str("\nMembers:\n- 팀");
+        turn.abbreviate_roster("latest\n".len()..turn.prompt.len());
+        delta = "\n\nRemoved from list: #1.".into();
+    }
+    turn.set_bot_work(
+        turn.prompt.len(),
+        delta,
+        "\n\nOpen items:\n- #2 점검 [working]".into(),
+    );
     adapter.send_turn(&session, turn).await.unwrap();
     let events = finished_turn(session.events_mut().unwrap()).await;
     assert_eq!(reported(&events), ["compacting", "compacted"]);
@@ -773,7 +792,11 @@ async fn a_refused_request_is_compacted_and_sent_again() {
     let sent = provider.messages();
     assert_eq!(sent.len(), 4);
     assert!(!sent[1].contains("팀"));
-    assert_eq!(sent[3].matches("팀").count(), 1);
+    assert_eq!(sent[1].contains("Removed from list: #1."), with_roster);
+    assert!(!sent[1].contains("점검"));
+    assert_eq!(sent[3].matches("팀").count(), usize::from(with_roster));
+    assert_eq!(sent[3].matches("점검").count(), 1);
+    assert!(!sent[3].contains("Removed from list: #1."));
     assert!(sent[3].contains("Go on") && sent[3].contains("latest"));
     assert!(!sent[3].contains("first answer"));
 }

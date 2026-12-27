@@ -1,9 +1,10 @@
 //! Only a delivered turn can advance the baseline. A send racing with a
 //! reset may fill its own receipt, never the replacement lane's receipt.
+use super::super::bot_rules::{Digest, split_note, with_note};
 use super::super::handoff::{MemoryRead, Recovery};
 use super::*;
 use crate::agentctl::trace::{Decision, PrefixHash};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, Weak};
 
 struct Delivered {
     cursor: Value,
@@ -18,16 +19,65 @@ pub(super) struct Memory {
     // The roster lives exactly as long as this lane's uncompacted context.
     roster: Option<mail::RosterReceipt>,
     pending_roster: Option<mail::RosterReceipt>,
+    pub(super) work: Option<Arc<Digest>>,
+    pending_work: Option<Arc<OnceLock<Arc<Digest>>>>,
 }
 
 impl Memory {
     pub(super) fn finish(&mut self, delivered: bool) {
         self.roster = self.pending_roster.take().filter(|_| delivered);
+        self.work = self
+            .pending_work
+            .take()
+            .and_then(Arc::into_inner)
+            .and_then(OnceLock::into_inner)
+            .filter(|_| delivered);
         if let Some(pending) = self.pending.take() {
             self.held = Arc::into_inner(pending)
                 .and_then(OnceLock::into_inner)
                 .filter(|_| delivered);
         }
+    }
+}
+
+/// Keep the feed that this turn actually took, even if a more recent board
+/// arrives while the model is working. A revoked send loses its receipt.
+pub(super) struct Work {
+    current: Arc<Digest>,
+    previous: Option<Arc<Digest>>,
+    receipt: Weak<OnceLock<Arc<Digest>>>,
+    replay: bool,
+}
+
+impl Work {
+    pub(super) fn inject(self, input: &mut TurnInput) {
+        let Some(receipt) = self.receipt.upgrade() else {
+            return;
+        };
+        let update = self
+            .previous
+            .as_ref()
+            .map_or_else(|| self.current.full(), |old| self.current.delta(old));
+        if self.replay {
+            // A skill marker or other hidden note already on this message
+            // belongs in both projections. Keep the owner's words untouched.
+            let start = split_note(&input.prompt).0.len();
+            let tail = &input.prompt[start..];
+            let live = if update.is_empty() {
+                tail.to_owned()
+            } else {
+                with_note(tail, &update)
+            };
+            let full = if self.previous.is_some() {
+                with_note(tail, &self.current.full())
+            } else {
+                live.clone()
+            };
+            input.set_bot_work(start, live, full);
+        } else if !update.is_empty() {
+            input.prompt = with_note(&input.prompt, &update);
+        }
+        let _ = receipt.set(self.current);
     }
 }
 
@@ -118,6 +168,27 @@ impl Prepared {
 }
 
 impl AgentBackend {
+    pub(super) fn prepare_bot_note(&mut self, input: &TurnInput) -> Option<Work> {
+        // Slash commands keep their words to themselves.
+        if input.prompt.trim_start().starts_with('/') || self.bot.is_none() {
+            return None;
+        }
+        let current = Arc::clone(self.bot_digest.as_ref()?);
+        let receipt = Arc::default();
+        let work = Work {
+            current,
+            previous: self.memory.work.take(),
+            receipt: Arc::downgrade(&receipt),
+            replay: matches!(
+                self.backend,
+                BackendId::DirectApi(_)
+                    | BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+            ),
+        };
+        self.memory.pending_work = Some(receipt);
+        Some(work)
+    }
+
     pub(super) fn prepare_input(
         &mut self,
         tab: &str,
@@ -128,6 +199,7 @@ impl AgentBackend {
         let mut input =
             context_compiler::standing(text, sections.iter().map(|s| s.text.as_str()), stable);
         let held = std::mem::take(&mut self.memory);
+        self.memory.work = held.work.filter(|_| !fresh);
         self.memory.pending_roster =
             self.prepare_roster(&mut input, held.roster.as_ref().filter(|_| !fresh));
         let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());

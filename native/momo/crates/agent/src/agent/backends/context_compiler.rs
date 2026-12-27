@@ -51,9 +51,21 @@ impl TurnInput {
         self.prompt.replace_range(range, &BUDGETS.roster_reference);
     }
 
+    /// Assemble last, after any skill marker. With no changes the suffix
+    /// may be empty, but a new conversation still needs the whole board.
+    pub fn set_bot_work(&mut self, start: usize, live: String, full: String) {
+        self.prompt.truncate(start);
+        self.prompt.push_str(&live);
+        self.bot_work = Some(Box::new((live, full)));
+    }
+
     /// Leave room for the full wake when fitting other mail before it.
     pub fn full_prompt_len(&self) -> usize {
         self.prompt.len()
+            + self
+                .bot_work
+                .as_deref()
+                .map_or(0, |(live, full)| full.len().saturating_sub(live.len()))
             + self.room_roster.as_deref().map_or(0, |(_, body)| {
                 body.len().saturating_sub(BUDGETS.roster_reference.len())
             })
@@ -67,10 +79,17 @@ impl TurnInput {
     }
 
     pub(super) fn prompt_after_compaction(&self) -> Cow<'_, str> {
+        let mut text = Cow::Borrowed(self.prompt.as_str());
+        if let Some((live, full)) = self.bot_work.as_deref() {
+            // Restore the suffix before expanding a roster earlier in the
+            // same prompt. Never search the owner's text for a marker.
+            let prefix = self.prompt.strip_suffix(live).unwrap_or(&self.prompt);
+            text = Cow::Owned(format!("{prefix}{full}"));
+        }
         let Some((start, body)) = self.room_roster.as_deref() else {
-            return Cow::Borrowed(&self.prompt);
+            return text;
         };
-        let mut text = self.prompt.clone();
+        let mut text = text.into_owned();
         if let Some(end) = start.checked_add(BUDGETS.roster_reference.len())
             && text.get(*start..end) == Some(&BUDGETS.roster_reference)
         {
@@ -256,6 +275,22 @@ mod tests {
             input.prompt_after_compaction(),
             format!("{}\n\n{roster}", input.prompt)
         );
+    }
+
+    #[test]
+    fn only_local_work_suffixes_expand_even_when_the_board_was_unchanged() {
+        for live in ["", "\n\nHost: RAM low."] {
+            let owner = "질문\n\nHost: RAM low.";
+            let full = "\n\nOpen items:\n- #1 확인 [working]\n\nHost: RAM low.";
+            let mut input = TurnInput::text(owner);
+            input.set_bot_work(owner.len(), live.to_owned(), full.to_owned());
+            input.prepend_mail("메일\n");
+            assert_eq!(input.prompt, format!("메일\n{owner}{live}"));
+            let restored = input.prompt_after_compaction();
+            assert_eq!(restored, format!("메일\n{owner}{full}"));
+            assert_eq!(input.full_prompt_len(), restored.len());
+            assert!(!serde_json::to_string(&input).unwrap().contains("확인"));
+        }
     }
 
     #[test]

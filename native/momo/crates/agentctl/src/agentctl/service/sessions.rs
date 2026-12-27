@@ -84,7 +84,68 @@ struct Row {
     // A hidden tab has a placeholder line but supplies no address to a later operation.
     id: Option<String>,
     kind: &'static str,
-    text: String,
+    line: ListLine,
+}
+
+#[derive(Default)]
+struct ListLine {
+    head: String,
+    details: Vec<Detail>,
+    answer: String,
+}
+
+#[derive(PartialEq)]
+enum Detail {
+    Shared(String),
+    Session(String),
+}
+use Detail::{Session, Shared};
+
+/// Lift only designated metadata from the visible rows on this page. Never
+/// parse rendered titles, answers or state lines for strings that look like fields.
+fn list_text<'a>(lines: impl Iterator<Item = &'a ListLine> + Clone) -> (String, String) {
+    let visible = lines.clone().filter(|line| !line.details.is_empty());
+    let mut common = Vec::new();
+    if let Some(first) = visible.clone().next() {
+        for detail in &first.details {
+            if let Shared(text) = detail
+                && !text.contains(['\n', '\r'])
+                && visible.clone().all(|line| line.details.contains(detail))
+            {
+                common.push(text.as_str());
+            }
+        }
+    }
+    let mut heading = String::new();
+    if !common.is_empty() {
+        let fields = common.join("; ");
+        let note = format!(" (visible rows: {fields})");
+        if note.len() < (fields.len() + 2) * visible.count() {
+            heading = note;
+        } else {
+            common.clear();
+        }
+    }
+    let mut text = String::new();
+    for line in lines {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&line.head);
+        let mut sep = "\n  ";
+        for detail in &line.details {
+            match detail {
+                Shared(value) if common.contains(&value.as_str()) => continue,
+                Shared(value) | Session(value) => {
+                    text.push_str(sep);
+                    text.push_str(value);
+                    sep = "; ";
+                }
+            }
+        }
+        text.push_str(&line.answer);
+    }
+    (heading, text)
 }
 
 /// A listing and a comparison expose the same address list. Charge each projection
@@ -261,9 +322,12 @@ impl AgentControl {
                     summary.status.as_str().to_owned()
                 };
                 let agents = running_agent_count(Some(&summary));
-                let mut parts = vec![state_text, format!("folder {}", summary.cwd)];
+                let mut parts = vec![
+                    Session(state_text),
+                    Shared(format!("folder {}", summary.cwd)),
+                ];
                 if agents > 0 {
-                    parts.push(format!("{agents} subagent(s) running"));
+                    parts.push(Session(format!("{agents} subagent(s) running")));
                 }
                 let id = summary
                     .session_id
@@ -279,16 +343,19 @@ impl AgentControl {
                     } else {
                         "idle"
                     },
-                    text: format!(
-                        "- {}{id} [{}]\n  {}",
-                        match title {
-                            Some(title) if !title.is_empty() =>
-                                format!("\"{}\"", one_line(title, 80)),
-                            _ => "(untitled)".to_owned(),
-                        },
-                        open_in_text(&computer, summary.open_for.as_deref()),
-                        parts.join("; ")
-                    ),
+                    line: ListLine {
+                        head: format!(
+                            "- {}{id} [{}]",
+                            match title {
+                                Some(title) if !title.is_empty() =>
+                                    format!("\"{}\"", one_line(title, 80)),
+                                _ => "(untitled)".to_owned(),
+                            },
+                            open_in_text(&computer, summary.open_for.as_deref()),
+                        ),
+                        details: parts,
+                        ..Default::default()
+                    },
                 });
             }
         }
@@ -349,14 +416,9 @@ impl AgentControl {
                 .take(limit)
                 .filter_map(|row| Some((row.id.as_deref()?, row.kind))),
         )?;
-        let shown = kept
-            .iter()
-            .take(limit)
-            .map(|row| row.text.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
+        let (common, shown) = list_text(kept.iter().take(limit).map(|row| &row.line));
         Ok(format!(
-            "{} session{} {where_}:\n{shown}{more}{others}\n{}",
+            "{} session{} {where_}{common}:\n{shown}{more}{others}\n{}",
             kept.len(),
             if kept.len() == 1 { "" } else { "s" },
             self.devices_line(&state)
@@ -391,7 +453,10 @@ impl AgentControl {
             return Row {
                 id: None,
                 kind: "idle",
-                text: format!("- {} (hidden from agents by the user){marked}", tab.tab_id),
+                line: ListLine {
+                    head: format!("- {} (hidden from agents by the user){marked}", tab.tab_id),
+                    ..Default::default()
+                },
             };
         }
         let Some(session) = self.session_snapshot(tab).await else {
@@ -399,13 +464,19 @@ impl AgentControl {
                 return Row {
                     id: None,
                     kind: "running",
-                    text: format!("- {}{marked}\n  {}", tab.tab_id, link.down_line()),
+                    line: ListLine {
+                        head: format!("- {}{marked}\n  {}", tab.tab_id, link.down_line()),
+                        ..Default::default()
+                    },
                 };
             }
             return Row {
                 id: None,
                 kind: "idle",
-                text: format!("- {} (visibility not confirmed){marked}", tab.tab_id),
+                line: ListLine {
+                    head: format!("- {} (visibility not confirmed){marked}", tab.tab_id),
+                    ..Default::default()
+                },
             };
         };
         let pace = match tab.session_path.as_deref().filter(|path| !path.is_empty()) {
@@ -415,45 +486,52 @@ impl AgentControl {
         let state = self.host.state();
         let line = self.state_line(&state, tab, &session);
         let mut parts = vec![
-            self.with_pickup(&state, caller, tab, &session, &line),
-            format!("folder {}", tab.cwd),
+            Session(self.with_pickup(&state, caller, tab, &session, &line)),
+            Shared(format!("folder {}", tab.cwd)),
         ];
         if let Some(worktree) = &tab.worktree {
-            parts.push(format!("worktree {}", worktree.branch));
+            parts.push(Session(format!("worktree {}", worktree.branch)));
         }
         if let Some(ports) = tab.process_tag.as_ref().and_then(|tag| ports.get(tag)) {
             let listed: Vec<String> = ports.iter().map(|port| format!(":{port}")).collect();
-            parts.push(format!("listening on {}", listed.join(", ")));
+            parts.push(Session(format!("listening on {}", listed.join(", "))));
         }
         if let Some(name) = tab.device_name.as_deref().filter(|name| !name.is_empty()) {
-            parts.push(format!("on {name}"));
+            parts.push(Shared(format!("on {name}")));
         }
         if let Some(model) = session
             .state
             .as_ref()
             .and_then(|state| state.model.as_ref())
         {
-            parts.push(format!("model {}/{}", model.provider, model.id));
+            parts.push(Shared(format!("model {}/{}", model.provider, model.id)));
         }
         if session.subagents > 0 {
-            parts.push(format!("{} subagent(s) running", session.subagents));
+            parts.push(Session(format!(
+                "{} subagent(s) running",
+                session.subagents
+            )));
         }
         if let Some(todos) = session
             .state
             .as_ref()
             .and_then(|state| todo_progress(&state.todo_phases))
         {
-            parts.push(todos);
+            parts.push(Session(todos));
         }
         if let Some(pace) = &pace {
-            parts.push(pace_short(pace));
+            parts.push(Session(pace_short(pace)));
         }
         if facts
             && tab.device.is_none()
             && let Some(path) = tab.session_path.as_deref()
         {
             let messages = self.transcript(tab, true);
-            parts.extend(self.work_facts(path, tab.user_touched, messages).await);
+            parts.extend(
+                self.work_facts(path, tab.user_touched, messages)
+                    .await
+                    .map(Session),
+            );
         }
         // The saved id is the session's on every computer and across relaunches; the tab id is this app's, this launch.
         let saved = saved_id_of_path(tab.session_path.as_deref());
@@ -495,7 +573,11 @@ impl AgentControl {
         Row {
             id: Some(tab.tab_id.clone()),
             kind,
-            text: format!("{head}\n  {}{answer}", parts.join("; ")),
+            line: ListLine {
+                head,
+                details: parts,
+                answer,
+            },
         }
     }
 
@@ -581,17 +663,21 @@ impl AgentControl {
                 .collect(),
         )
         .await;
-        let lines: Vec<String> = join::all(
+        let lines: Vec<ListLine> = join::all(
             shown
                 .iter()
                 .zip(&paces)
                 .map(|(row, pace)| {
                     join::boxed(async move {
                         if row.hidden {
-                            return format!("- {} (hidden from agents by the user)", row.id);
+                            return ListLine {
+                                head: format!("- {} (hidden from agents by the user)", row.id),
+                                ..Default::default()
+                            };
                         }
                         let title = stored_title(row);
-                        let elsewhere = open_elsewhere_text(row, self.stored_step(row).await.as_deref());
+                        let elsewhere =
+                            open_elsewhere_text(row, self.stored_step(row).await.as_deref());
                         let open = match (&row.tab_id, elsewhere.is_empty()) {
                             (_, false) => format!("; {elsewhere}"),
                             (Some(tab_id), true) => format!("; open in tab {tab_id}"),
@@ -617,15 +703,17 @@ impl AgentControl {
                             None
                         };
                         let facts = facts.map_or_else(String::new, |facts| format!("; {facts}"));
-                        format!(
-                            "- {} \"{}\"\n  folder {}; {} message(s); {}{facts}{pace}; changed {}{open}{hit}",
-                            row.id,
-                            one_line(&title, 80),
-                            row.cwd,
-                            row.messages,
-                            row.status,
-                            row.modified
-                        )
+                        ListLine {
+                            head: format!("- {} \"{}\"", row.id, one_line(&title, 80)),
+                            details: vec![
+                                Shared(format!("folder {}", row.cwd)),
+                                Session(format!(
+                                    "{} message(s); {}{facts}{pace}; changed {}{open}{hit}",
+                                    row.messages, row.status, row.modified,
+                                )),
+                            ],
+                            ..Default::default()
+                        }
                     })
                 })
                 .collect(),
@@ -649,15 +737,15 @@ impl AgentControl {
         } else {
             String::new()
         };
+        let (common, shown) = list_text(lines.iter());
         Ok(format!(
-            "{} session{} {where_}{}:\n{}{more}\nRead one with momo_session_read; open it again with momo_session_open {{\"reopen\":\"<id>\"}}.\n{}",
+            "{} session{} {where_}{}{common}:\n{shown}{more}\nRead one with momo_session_read; open it again with momo_session_open {{\"reopen\":\"<id>\"}}.\n{}",
             rows.len(),
             if rows.len() == 1 { "" } else { "s" },
             args.query
                 .as_deref()
                 .filter(|query| !query.is_empty())
                 .map_or_else(String::new, |query| format!(" matching \"{query}\"")),
-            lines.join("\n"),
             self.devices_line(&self.host.state())
         ))
     }
@@ -1346,4 +1434,84 @@ async fn session_ports(tabs: &[&ControlTab]) -> HashMap<String, Vec<u16>> {
         found.dedup();
     }
     ports
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn common_list_fields_come_only_from_the_visible_page() {
+    use super::tests::{message_state, port_for, rig_with_port, session_tab};
+
+    let folder = "/work/mobile/demo";
+    let mut tabs = Vec::new();
+    let mut stored = Vec::new();
+    for (id, cwd) in [
+        ("a", folder),
+        ("b", folder),
+        ("h", "/private"),
+        ("c", folder),
+        ("d", "/elsewhere"),
+    ] {
+        let mut tab = session_tab(id, &format!("/s/test_{id}.jsonl"));
+        tab["cwd"] = json!(cwd);
+        tab["hidden"] = json!(id == "h");
+        tabs.push(tab);
+        stored.push(json!({"id":id,"path":format!("/s/test_{id}.jsonl"),"cwd":cwd,"title":id,"hidden":id=="h","status":"complete"}));
+    }
+    let (control, _) = rig_with_port(
+        port_for(message_state(tabs)),
+        Default::default(),
+        &Default::default(),
+        Default::default(),
+        move |method, args| {
+            Ok(match method {
+                "args.parse" => json!({"ok":true,"args":args["args"]}),
+                "command" if args["command"]["type"] == "get_state" => {
+                    json!({"success":true,"data":{"model":{"provider":"example","id":"model"}}})
+                }
+                "command" => {
+                    json!({"success":true,"data":{"text":"Never remove folder /work/mobile/demo from this answer."}})
+                }
+                "stored" => json!(stored),
+                _ => Value::Null,
+            })
+        },
+    );
+    for scope in ["app", "stored"] {
+        let list = |limit| {
+            control.run(
+                "a",
+                "momo_sessions",
+                json!({"scope":scope,"limit":limit}),
+                None,
+            )
+        };
+        let page = list(4).await;
+        let (heading, body) = page.text.split_once('\n').unwrap();
+        assert!(
+            heading.contains("visible rows: folder /work/mobile/demo"),
+            "{}",
+            page.text
+        );
+        assert!(body.contains("- h (hidden from agents by the user)"));
+        assert!(!body.contains("/private") && !body.contains("/elsewhere"));
+        if scope == "app" {
+            assert!(heading.contains("model example/model"));
+            assert_eq!(
+                body.matches("Never remove folder /work/mobile/demo from this answer.")
+                    .count(),
+                3
+            );
+            assert!(
+                body.contains("(saved id a) [this session]") && body.contains("[opened by you]")
+            );
+            assert!(!body.contains("model example/model"));
+        } else {
+            assert!(!body.contains(folder));
+        }
+        let all = list(5).await;
+        assert!(!all.text.lines().next().unwrap().contains("folder "));
+        assert!(all.text.contains("folder /elsewhere"));
+        assert!(!all.text.contains("/private"));
+    }
+    control.host.port().close();
 }

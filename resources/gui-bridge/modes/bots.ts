@@ -16,12 +16,14 @@
  *   one of them anyway (a subagent's, an eval cell's or a tool command's call included).
  */
 import { randomUUID } from "node:crypto";
+import { type BotReceipt, botReceipt, hasBotReceipt, mainApprovalMode } from "../agent-control";
 import { armContextHook, type ContextHookHost, installContextHook } from "../context-hook";
 import { guardBotMcpScope } from "../extensions/mcp-bot-guard";
 import { botMcpScope, botMcpScopeTold, setBotMcpScope } from "../extensions/mcp-bot-scope";
 import { guard } from "../health";
 import { type JournalEntry, type PromptSectionHost, registerPromptSection } from "../prompt-sections";
 import { turnClock } from "../turn-clock";
+import { turnScope } from "../turn-scope";
 import { readBotFile } from "./bot-files";
 import { setBotTitleHome } from "./bot-home-title";
 import { guardBotWrites, holdBotFolder } from "./bot-write-guard";
@@ -37,7 +39,16 @@ import {
 	requireBotHome,
 	SOUL_FILE,
 } from "./bots-contracts";
-import { botNote, botSection, chatFacts, latestBot, latestNote, parseBotContext, sameBot } from "./bots-core";
+import {
+	type BotSnapshot,
+	botNote,
+	botScope,
+	botSection,
+	chatFacts,
+	latestBot,
+	parseBotContext,
+	sameBot,
+} from "./bots-core";
 import BUDGETS from "./context-compiler.json" with { type: "json" };
 import { boundEnv, record } from "./shared";
 
@@ -114,6 +125,42 @@ interface ContextReply {
 }
 const pending = new Map<string, (reply?: ContextReply) => void>();
 
+function receiptScope(ctx: WorkContext, context: BotContext) {
+	const approval = mainApprovalMode();
+	const held = turnScope();
+	const key = JSON.stringify([
+		botHomeOf(ctx.sessionManager),
+		botScope(context),
+		botMcpScope(),
+		approval,
+		held?.scope,
+		held?.bot,
+	]);
+	return { key, reusable: !!approval && !held };
+}
+
+/** At restart the spawn can already have narrower grants than the last journal entry. */
+function currentBoard(context: BotContext): BotContext {
+	if (!botMcpScopeTold()) return context;
+	const scope = botMcpScope();
+	return { ...context, hostMcp: scope && [...scope] };
+}
+
+/** The journal and the live conversation must both confirm the note. */
+function received(branch: readonly JournalEntry[], receipt: BotReceipt): boolean {
+	const last = branch.findLast(
+		entry => entry.type === "compaction" || (entry.type === "custom_message" && entry.customType === BOT_NOTE_TYPE),
+	);
+	if (last?.type !== "custom_message" || record(record(last).details).memoryId !== receipt.id) return false;
+	try {
+		const session = boundEnv()?.session();
+		return !!session && hasBotReceipt(session, receipt);
+	} catch {
+		// The session can detach before stock starts its next request.
+		return false;
+	}
+}
+
 /** Re-arm for the next request, leaving ordinary tool rounds off stock's context clone path. */
 function armWorkContext(ctx: WorkContext): void {
 	if (ctx.agent.kind === "main") armContextHook(WORK_CONTEXT, ctx.sessionManager)();
@@ -151,9 +198,10 @@ async function requestContext(
 				...(memory && { memory: true }),
 				...(memory && request.cursor && { cursor: request.cursor }),
 			});
-		} catch (error) {
+		} catch {
+			// Recheck ownership below even if the bridge disconnected. The
+			// journal still holds a board but no memory read was authorized.
 			finish();
-			throw error;
 		}
 		return { id, ...(await promise) };
 	};
@@ -192,7 +240,7 @@ export function install(pi: BotHost): void {
 	// The opaque cursor never leaves this instance except on an authorized
 	// core request. Journal only the matching receipt, never a second copy
 	// of MEMORY.md. A new instance, a fork or a lost note starts fresh.
-	let held: { id: string; bot: string; cursor: object } | undefined;
+	let held: { scope: string; receipt: BotReceipt; board: BotSnapshot; cursor: object } | undefined;
 	let generation = 0;
 	let projection: "restore" | "prompt" | undefined = "restore";
 	const reset = (_event: unknown, ctx: WorkContext) => {
@@ -216,9 +264,13 @@ export function install(pi: BotHost): void {
 		projection = undefined;
 		const at = generation;
 		const context = latestBot(ctx.sessionManager.getBranch());
+		const scope = context && receiptScope(ctx, context);
 		const result = await requestContext(ctx, context, { work: true, memory: restoring });
 		if (at !== generation || !result) return;
-		const content = [result.live, result.memory?.note].filter(Boolean).join("\n\n");
+		if (context && scope?.key !== receiptScope(ctx, context).key) return;
+		const restored =
+			restoring && context && result.memory ? botNote(currentBoard(context), [], "", result.memory.note) : null;
+		const content = [result.live, restored?.content].filter(Boolean).join("\n\n");
 		if (!content) return;
 		return {
 			messages: [
@@ -259,27 +311,49 @@ export function install(pi: BotHost): void {
 		const context = latestBot(branch);
 		const at = ++generation;
 		projection = undefined;
-		const previous =
-			held && held.bot === context?.bot.id && latestNote(branch).memoryId === held.id ? held : undefined;
+		// Consume the receipt before awaiting. Another queued prompt that wins
+		// the generation must start fresh even if both saw the same branch.
+		const prior = held;
+		held = undefined;
+		const scope = context && receiptScope(ctx, context);
+		const previous = prior && prior.scope === scope?.key && received(branch, prior.receipt) ? prior : undefined;
 		const result = context
 			? await requestContext(ctx, context, { memory: true, cursor: previous?.cursor })
 			: undefined;
-		if (at !== generation || (context && !result)) return;
+		if (at !== generation) return;
+		if (
+			context &&
+			(!result ||
+				receiptScope(ctx, context).key !== scope?.key ||
+				(previous && !received(ctx.sessionManager.getBranch(), previous.receipt)))
+		) {
+			projection = "restore";
+			armWorkContext(ctx);
+			return;
+		}
 		projection = "prompt";
 		armWorkContext(ctx);
 		const memory = result?.memory;
-		if (context && memory?.note) held = { id: memory.id, bot: context.bot.id, cursor: memory.cursor };
-		else held = memory ? previous : undefined;
+		// A paused bot may have a board but no permission to read memory.
+		// Deliver its current board in full without establishing a receipt.
+		const prompt = typeof event.prompt === "string" ? event.prompt : "";
 		const note = context
-			? botNote(context, branch, typeof event.prompt === "string" ? event.prompt : "", memory?.note)
+			? botNote(currentBoard(context), branch, prompt, memory?.note, memory && previous?.board)
 			: null;
 		const clock = turnClock();
+		const content = note ? `${clock}\n${note.content}` : clock;
+		if (scope?.reusable && memory) {
+			if (note) {
+				const receipt = botReceipt(memory.id, content, previous?.receipt);
+				held = { scope: scope.key, receipt, board: note.board, cursor: memory.cursor };
+			} else held = previous;
+		}
 		return {
 			message: {
 				customType: note ? BOT_NOTE_TYPE : "momo.turn-clock",
-				content: note ? `${clock}\n${note.content}` : clock,
+				content,
 				display: false,
-				details: note ? { digest: note.digest, ...(held && { memoryId: held.id }) } : undefined,
+				details: note && held ? { memoryId: held.receipt.id } : undefined,
 				attribution: "agent",
 			},
 		};

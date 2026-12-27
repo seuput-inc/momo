@@ -8,7 +8,6 @@ import { parseHostMcp, scopeLine } from "../extensions/mcp-bot-scope";
 import SECTION from "./bot-section.json" with { type: "json" };
 import {
 	BOT_ENTRY,
-	BOT_NOTE_TYPE,
 	type BotChatFacts,
 	type BotContext,
 	type BotItemBrief,
@@ -193,42 +192,138 @@ function itemStatus(entry: BotItemBrief & PlannedState): string {
 	return entry.ready && !entry.assigned ? READY : "planned";
 }
 
-function itemList(entries: BotItemBrief[], label: string, budget: number, suggestBatch = false): string {
+function itemList(entries: BotItemBrief[], label: string, budget: number, suggestBatch = false) {
 	let ready = 0;
-	const lines = entries.map(entry => {
+	const rows = entries.map(entry => {
 		const ask = entry.question
 			? ` — asks: ${entry.question.text}${entry.question.options.length ? ` (${entry.question.options.join(" / ")})` : ""}`
 			: "";
 		const status = itemStatus(entry);
 		if (entry.status === "planned" && status === READY) ready++;
-		return `- #${entry.number} ${entry.title} [${status}]${ask}`;
+		const { number, title } = entry;
+		return { number, title, status, ask, text: `- #${number} ${title} [${status}]${ask}` };
 	});
 	const hint = suggestBatch && ready >= 2 ? `\n${SECTION.readyHint}` : "";
-	return bounded(`${label}:\n${lines.join("\n")}`, budget - encoder.encode(hint).length) + hint;
+	const body = rows.length ? `${label}:\n${rows.map(row => row.text).join("\n")}` : "";
+	const kept = bounded(body, budget - encoder.encode(hint).length);
+	// Keep the bounded text and typed numbers, never the hidden question
+	// bodies beyond the budget. A cut list cannot serve as a row diff.
+	return { numbers: rows.map(row => row.number), rows: kept === body ? rows : undefined, text: kept + hint, hint };
 }
 
-/**
- * What the bot should know at this turn's start: its open items, what waits on the owner, its other chats at work and
- * the host's worker budget. The core renders the same digest for a bot chat on another backend (`bot_rules.rs`).
- */
-export function botDigest(context: TurnContext): string {
-	const parts = [
-		context.bot.paused ? "You are paused: nothing wakes you until the owner resumes you." : "",
-		context.items.length
-			? itemList(context.items, "Open items", BUDGETS.items, !context.bot.paused)
-			: "No open items.",
-		context.needsYou.length ? itemList(context.needsYou, "Waiting on the owner", BUDGETS.needsYou) : "",
-		context.live.length ? bounded(`Your other chats at work now: ${context.live.join("; ")}.`, BUDGETS.live) : "",
-		context.host ? bounded(`Host: ${context.host}.`, BUDGETS.host) : "",
-		scopeLine(context.hostMcp),
-		context.activeGoals?.length
+function digestSections(context: TurnContext) {
+	const waiting = new Set(context.needsYou.map(row => row.number));
+	const open = context.items.filter(row => row.status !== "needs_you" || !waiting.has(row.number));
+	return {
+		scope: botScope(context),
+		servers: scopeLine(context.hostMcp),
+		paused: context.bot.paused ? "You are paused: nothing wakes you until the owner resumes you." : "",
+		open: itemList(open, "Open items", BUDGETS.items, !context.bot.paused),
+		owner: itemList(context.needsYou, "Waiting on the owner", BUDGETS.needsYou),
+		live: context.live.length
+			? bounded(`Your other chats at work now: ${context.live.join("; ")}.`, BUDGETS.live)
+			: "",
+		host: context.host ? bounded(`Host: ${context.host}.`, BUDGETS.host) : "",
+		goals: context.activeGoals?.length
 			? bounded(`Active goals:\n${context.activeGoals.join("\n")}`, BUDGETS.activeGoals)
 			: "",
-		context.recentEvents?.length
+		events: context.recentEvents?.length
 			? bounded(`Recent events:\n${context.recentEvents.join("\n")}`, BUDGETS.recentEvents)
 			: "",
-	];
-	return parts.filter(Boolean).join("\n\n");
+	};
+}
+
+/** Keep changes keyed by number within each list. A move to the other list is
+ * an update there. A reorder of surviving rows needs a fresh snapshot. */
+function listChanges(
+	before: ReturnType<typeof itemList>,
+	next: ReturnType<typeof itemList>,
+	label: string,
+	budget: number,
+) {
+	if (!before.rows || !next.rows) return;
+	if (before.text === next.text) return "";
+	const old = new Map(before.rows.map((row, index) => [row.number, { ...row, index }]));
+	let last = -1;
+	const changed: string[] = [];
+	for (const row of next.rows) {
+		const prior = old.get(row.number);
+		if (prior) {
+			if (last >= prior.index) return;
+			last = prior.index;
+		}
+		if (row.text === prior?.text) continue;
+		changed.push(
+			prior && row.title === prior.title && !row.ask && !prior.ask ? `- #${row.number} [${row.status}]` : row.text,
+		);
+	}
+	const text = changed.length
+		? `${label}:\n${changed.join("\n")}${next.hint}`
+		: !before.hint && next.hint
+			? SECTION.readyHint
+			: "";
+	return encoder.encode(text).length <= budget ? text : undefined;
+}
+
+const NO_ITEMS = "No open items.";
+export type BotSnapshot = ReturnType<typeof digestSections>;
+
+export function botScope({ bot, hostMcp }: TurnContext): string {
+	return JSON.stringify([bot.id, bot.name, bot.folder, bot.home, bot.firstRun, hostMcp]);
+}
+
+/** Same full note and per-section updates as the native sidecar (`bot_rules.rs`).
+ * Only a received note in the same live conversation can supply `previous`. */
+export function botDigest(context: TurnContext, previous?: TurnContext): string {
+	return digestText(digestSections(context), previous && digestSections(previous));
+}
+
+function digestText(now: BotSnapshot, before?: BotSnapshot): string {
+	const empty = !now.open.text && !now.owner.text;
+	const full = (removed = "") =>
+		[
+			now.paused,
+			empty ? NO_ITEMS : now.open.text,
+			now.owner.text,
+			now.live,
+			now.host,
+			now.servers,
+			now.goals,
+			now.events,
+			removed,
+		]
+			.filter(Boolean)
+			.join("\n\n");
+	if (!before || before.scope !== now.scope) return full();
+	const ids = (parts: BotSnapshot) => [...parts.open.numbers, ...parts.owner.numbers];
+	const prior = ids(before);
+	const current = ids(now);
+	const seen = new Set(prior);
+	const kept = new Set(current);
+	const gone = [...seen].filter(number => !kept.has(number));
+	const removed = gone.length ? `Removed from list: ${gone.map(n => `#${n}`).join(", ")}.` : "";
+	const changed = before.open.text !== now.open.text || before.owner.text !== now.owner.text;
+	if (changed && (seen.size !== prior.length || kept.size !== current.length)) return full(removed);
+	const open = changed ? listChanges(before.open, now.open, "Open item updates", BUDGETS.items) : "";
+	const owner = changed
+		? listChanges(before.owner, now.owner, "Waiting on the owner (updates)", BUDGETS.needsYou)
+		: "";
+	if (open === undefined || owner === undefined) return full(removed);
+	const change = (key: "paused" | "live" | "host" | "goals" | "events", cleared: string) =>
+		now[key] === before[key] ? "" : now[key] || cleared;
+	return [
+		change("paused", "Resumed."),
+		open,
+		owner,
+		removed,
+		empty && prior.length ? NO_ITEMS : "",
+		change("live", "No other chats at work."),
+		change("host", "Host status unavailable."),
+		change("goals", "No active goals."),
+		change("events", "No recent events."),
+	]
+		.filter(Boolean)
+		.join("\n\n");
 }
 
 function text(content: unknown): string {
@@ -245,26 +340,6 @@ export function ownerPrompt(prompt: string): boolean {
 		!prompt.trimStart().startsWith("<momo-") &&
 		!/\[momo (?:dispatch|request) /.test(prompt)
 	);
-}
-
-/** Never reuse an old details.memory snapshot or look through a compaction.
- * Only an in-process cursor can refer to a note still present on this branch. */
-export function latestNote(branch: readonly unknown[]): { digest?: string; memoryId?: string } {
-	for (let i = branch.length - 1; i >= 0; i--) {
-		const entry = branch[i];
-		const type = field(entry, "type");
-		if (type === "compaction") break;
-		if (type === "custom_message" && field(entry, "customType") === BOT_NOTE_TYPE) {
-			const details = field(entry, "details");
-			const digest = field(details, "digest");
-			const memoryId = field(details, "memoryId");
-			return {
-				...(typeof digest === "string" ? { digest } : {}),
-				...(typeof memoryId === "string" ? { memoryId } : {}),
-			};
-		}
-	}
-	return {};
 }
 
 /** How many turns the owner typed on this branch before this one. */
@@ -394,11 +469,12 @@ export function botNote(
 	branch: readonly unknown[],
 	prompt: string,
 	memory?: string,
-): { content: string; digest: string } | null {
-	const digest = botDigest(context);
-	const changed = digest !== latestNote(branch).digest;
+	previous?: BotSnapshot,
+): { content: string; digest: string; board: BotSnapshot } | null {
+	const board = digestSections(context);
+	const digest = digestText(board, previous);
 	const remind = ownerPrompt(prompt) && (ownerTurns(branch) + 1) % OWNER_REMINDER_EVERY === 0;
-	if (!changed && !remind && !memory) return null;
-	const content = [changed ? digest : "", memory, remind ? OWNER_REMINDER : ""].filter(Boolean).join("\n\n");
-	return { content: `<momo-bot-note>\n${content}\n</momo-bot-note>`, digest };
+	if (!digest && !remind && !memory) return null;
+	const content = [digest, memory, remind ? OWNER_REMINDER : ""].filter(Boolean).join("\n\n");
+	return { content: `<momo-bot-note>\n${content}\n</momo-bot-note>`, digest, board };
 }

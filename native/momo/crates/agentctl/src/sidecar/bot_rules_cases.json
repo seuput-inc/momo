@@ -1,5 +1,5 @@
 {
-  "_comment": "Shared bridge/sidecar fixtures. Bot sections from bots-core.ts, SHA-256 of the UTF-8 momo-worker sections from agent-control.ts and a turn-note case.",
+  "_comment": "Shared bridge/sidecar fixtures. Bot sections from bots-core.ts, SHA-256 of the UTF-8 momo-worker sections from agent-control.ts and turn notes in delivery order.",
   "workerSha256": {
     "checkout": "2589243c2d454fe6b7d5dd3bc4180bc43efb3ca822b3a44d51aae5f4df3d0a99",
     "plain": "8de68ea1cb0e58c47f58b6a2da599a452fdea54f1bea4977f44f0bc440cc10d4",
@@ -74,5 +74,47 @@
       "host": "active workers 1/3 (all bots)"
     },
     "digest": "Open items:\n- #1 Schema [working]\n- #2 Docs [planned · ready]\n- #3 Migration [planned · after #1]\n- #4 Demo [planned · snoozed]\n- #5 Tests [planned]\n- #6 Review [planned]\n- #7 Lint [planned · queued]\n- #8 Build [planned · queued]\n- #9 Icons [planned · ready]\nStart all independent ready items in parallel this turn.\n\nHost: active workers 1/3 (all bots)."
-  }
+  },
+  "work": [
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[{"number":3,"title":"배포","status":"working"},{"number":4,"title":"DB","status":"needs_you","question":{"text":"Which?","options":["pg","sqlite"]}}],"needsYou":[{"number":4,"title":"DB","status":"needs_you","question":{"text":"Which?","options":["pg","sqlite"]}}],"host":"RAM low","live":["Planner"],"activeGoals":["Finish"],"recentEvents":["Review complete"]},
+      "digest": "Open items:\n- #3 배포 [working]\n\nWaiting on the owner:\n- #4 DB [needs_you] — asks: Which? (pg / sqlite)\n\nYour other chats at work now: Planner.\n\nHost: RAM low.\n\nActive goals:\nFinish\n\nRecent events:\nReview complete",
+      "delta": "Open items:\n- #3 배포 [working]\n\nWaiting on the owner:\n- #4 DB [needs_you] — asks: Which? (pg / sqlite)\n\nYour other chats at work now: Planner.\n\nHost: RAM low.\n\nActive goals:\nFinish\n\nRecent events:\nReview complete"
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[{"number":3,"title":"배포","status":"working"},{"number":4,"title":"DB","status":"needs_you","question":{"text":"Which?","options":["pg","sqlite"]}}],"needsYou":[{"number":4,"title":"DB","status":"needs_you","question":{"text":"Which?","options":["pg","sqlite"]}}],"host":"RAM normal","live":["Planner"],"activeGoals":["Finish"],"recentEvents":["Review complete"]},
+      "digest": "Open items:\n- #3 배포 [working]\n\nWaiting on the owner:\n- #4 DB [needs_you] — asks: Which? (pg / sqlite)\n\nYour other chats at work now: Planner.\n\nHost: RAM normal.\n\nActive goals:\nFinish\n\nRecent events:\nReview complete",
+      "delta": "Host: RAM normal."
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[{"number":4,"title":"DB","status":"working"},{"number":6,"title":"Tests","status":"planned","ready":true},{"number":7,"title":"Docs","status":"planned","ready":true}],"host":"RAM normal"},
+      "digest": "Open items:\n- #4 DB [working]\n- #6 Tests [planned · ready]\n- #7 Docs [planned · ready]\nStart all independent ready items in parallel this turn.\n\nHost: RAM normal.",
+      "delta": "Open item updates:\n- #4 DB [working]\n- #6 Tests [planned · ready]\n- #7 Docs [planned · ready]\nStart all independent ready items in parallel this turn.\n\nRemoved from list: #3.\n\nNo other chats at work.\n\nNo active goals.\n\nNo recent events."
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[{"number":4,"title":"DB","status":"working"},{"number":6,"title":"Tests","status":"working"},{"number":7,"title":"Docs for #6","status":"planned","ready":true}],"host":"RAM normal"},
+      "digest": "Open items:\n- #4 DB [working]\n- #6 Tests [working]\n- #7 Docs for #6 [planned · ready]\n\nHost: RAM normal.",
+      "delta": "Open item updates:\n- #6 [working]\n- #7 Docs for #6 [planned · ready]"
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[{"number":4,"title":"DB","status":"needs_you","question":{"text":"Which?","options":["pg","sqlite"]}}],"needsYou":[{"number":4,"title":"DB","status":"needs_you","question":{"text":"Which?","options":["pg","sqlite"]}}]},
+      "digest": "Waiting on the owner:\n- #4 DB [needs_you] — asks: Which? (pg / sqlite)",
+      "delta": "Waiting on the owner (updates):\n- #4 DB [needs_you] — asks: Which? (pg / sqlite)\n\nRemoved from list: #6, #7.\n\nHost status unavailable."
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[]},
+      "digest": "No open items.",
+      "delta": "Removed from list: #4.\n\nNo open items."
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[],"hostMcp":[]},
+      "digest": "No open items.\n\nYour owner allows you no host MCP servers; ask the owner if a task needs one.",
+      "delta": "No open items.\n\nYour owner allows you no host MCP servers; ask the owner if a task needs one."
+    },
+    {
+      "context": {"bot":{"id":"b1","name":"Ada","folder":"/x/ada","paused":false},"items":[],"hostMcp":[]},
+      "digest": "No open items.\n\nYour owner allows you no host MCP servers; ask the owner if a task needs one.",
+      "delta": ""
+    }
+  ]
 }

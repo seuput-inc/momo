@@ -177,6 +177,91 @@ fn host(
     )
 }
 
+#[test]
+fn only_matching_whole_id_lists_share_a_selected_session_array() {
+    let run = |ids: Value, rows: Value, select: Option<Value>| {
+        let mut args = json!({"steps":[read(0), read(1)]});
+        if let Some(select) = select {
+            args["select"] = select;
+        }
+        let plan = validate::parse(&args).unwrap();
+        let ops = [0, 1].map(|index| Op {
+            id: format!("s{index}"),
+            status: OpStatus::Succeeded,
+            data: Some(ControlData(json!({"ids":ids,"sessions":rows}))),
+            code: None,
+            write: false,
+        });
+        let out = finish(&plan, &ops, &ExecutionBudget::default(), None);
+        assert!(!out.is_error && out.text.len() <= OUTPUT);
+        serde_json::from_str::<Value>(&out.text).unwrap()
+    };
+    let rows = json!([{"id":"a","status":"idle"},{"id":"b","status":"running"}]);
+    let ids = json!(["a", "b"]);
+    let both = json!(["s0/ids", "s0/sessions"]);
+    for select in [both.clone(), json!(["s0/sessions", "s0/ids"])] {
+        let result = run(ids.clone(), rows.clone(), Some(select));
+        assert_eq!(result["selected"], json!({"s0/sessions":rows}));
+        assert_eq!(result["truncated"], false);
+    }
+    for other in [json!(["b", "a"]), json!(["a"]), json!(["a", "c"])] {
+        assert_eq!(
+            run(other.clone(), rows.clone(), Some(both.clone()))["selected"],
+            json!({"s0/ids":other,"s0/sessions":rows})
+        );
+    }
+    let separate = json!(["s0/ids", "s1/sessions", "s1/ids/0"]);
+    assert_eq!(
+        run(ids.clone(), rows.clone(), Some(separate))["selected"],
+        json!({"s0/ids":ids,"s1/sessions":rows,"s1/ids/0":"a"})
+    );
+    assert_eq!(
+        run(ids.clone(), rows.clone(), None)["selected"]["s0"],
+        json!({"ids":ids,"sessions":rows})
+    );
+    let too_large = json!([{"id":"a","status":"x".repeat(OUTPUT)}, {"id":"b"}]);
+    let result = run(ids.clone(), too_large, Some(both));
+    assert_eq!(result["truncated"], true);
+    assert_eq!(result["selected"], json!({"s0/ids":ids}));
+}
+
+#[tokio::test]
+async fn projected_ids_still_drive_conditions_references_and_replay_visibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let listing = dir.path().join("stored");
+    let mut rows = json!([
+        {"id":"alpha","path":"a_1.jsonl","title":"alpha","status":"complete"},
+        {"id":"beta","path":"b_2.jsonl","title":"beta","status":"ready"},
+        {"id":"private","path":"c_3.jsonl","hidden":true}
+    ]);
+    std::fs::write(&listing, rows.to_string()).unwrap();
+    let plan = json!({"request_id":"select-replay","steps":[
+        {"id":"all","tool":"momo_sessions","args":{"scope":"stored"}},
+        {"id":"one","tool":"momo_sessions",
+            "when":{"in":"all/ids","value":"beta"},
+            "args":{"scope":"stored","query":{"$from":"all/ids/0"}}}
+    ],"select":["all/ids","all/sessions","one/ids"]});
+    let ctl = local_host(dir.path(), json!({}));
+    let out = ctl
+        .run("a", "momo_ptc", plan.clone(), Some(parent("first")))
+        .await;
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(
+        serde_json::from_str::<Value>(&out.text).unwrap()["selected"],
+        json!({"all/sessions":[{"id":"alpha","status":"complete"},{"id":"beta","status":"ready"}],"one/ids":["alpha"]})
+    );
+    ctl.host.port().close();
+    drop(ctl);
+    let ctl = local_host(dir.path(), json!({}));
+    rows[1]["hidden"] = json!(true);
+    std::fs::write(&listing, rows.to_string()).unwrap();
+    let replay = ctl.run("a", "momo_ptc", plan, Some(parent("replay"))).await;
+    let result: Value = serde_json::from_str(&replay.text).unwrap();
+    assert!(replay.is_error && result["code"] == "hidden", "{result}");
+    assert_eq!(result["selected"], json!({}));
+    ctl.host.port().close();
+}
+
 #[tokio::test(start_paused = true)]
 async fn one_plan_per_tab_and_no_late_write_after_timeout() {
     let (control, mut lines) = host(Files::default());

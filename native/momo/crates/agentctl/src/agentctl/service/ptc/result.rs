@@ -159,6 +159,17 @@ fn prefix(text: &str, mut bytes: usize) -> &str {
     text
 }
 
+fn same_session_ids(ids: &Value, sessions: &Value) -> bool {
+    let (Some(ids), Some(rows)) = (ids.as_array(), sessions.as_array()) else {
+        return false;
+    };
+    ids.len() == rows.len()
+        && ids
+            .iter()
+            .zip(rows)
+            .all(|(id, row)| id.is_string() && row.get("id") == Some(id))
+}
+
 pub(super) fn finish(
     plan: &Plan,
     ops: &[Op],
@@ -181,10 +192,14 @@ pub(super) fn finish(
         // fields that fit, keeping every operation and write receipt intact.
         let mut remaining = OUTPUT.saturating_sub(size(&result) + 128);
         let mut add = |path: &str, value: &Value| {
+            if result["selected"].get(path).is_some() {
+                return true;
+            }
             let n = size(value) + size(&json!(path)) + 2;
             if n <= remaining {
                 result["selected"][path] = value.clone();
                 remaining -= n;
+                true
             } else {
                 result["truncated"] = json!(true);
                 let (id, _) = path.split_once('/').unwrap_or((path, ""));
@@ -205,21 +220,37 @@ pub(super) fn finish(
                     };
                     remaining = room - (size(&json!(clipped)) - 2);
                 }
+                false
             }
         };
         let mut issue = None;
         if let Some(selection) = &plan.select {
+            let mut fields = Vec::with_capacity(selection.len());
             for path in selection {
                 match selected(ops, path, budget) {
-                    Ok(v) => add(path, v),
+                    Ok(v) => fields.push((path.as_str(), v)),
                     Err("dependency") => {}
                     Err(code) => issue = Some(code),
                 }
             }
+            // Compact only the final receipt. Dependencies and visibility checks
+            // use the complete projections. Keep ids if the rows do not fit.
+            for &(path, value) in &fields {
+                if let Some(step) = path.strip_suffix("/ids")
+                    && let Some(&(key, rows)) = fields
+                        .iter()
+                        .find(|(k, _)| k.strip_suffix("/sessions") == Some(step))
+                    && same_session_ids(value, rows)
+                    && add(key, rows)
+                {
+                    continue;
+                }
+                add(path, value);
+            }
         } else {
             for op in ops {
                 if let Some(data) = &op.data {
-                    add(&op.id, &data.0)
+                    add(&op.id, &data.0);
                 }
             }
         }
