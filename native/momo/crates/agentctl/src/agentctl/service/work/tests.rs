@@ -8057,6 +8057,47 @@ async fn ptc_only_retries_the_item_blocked_after_a_successful_merge() {
 }
 
 #[tokio::test]
+async fn ptc_compare_counts_only_checks_for_the_current_assignment() {
+    for (old_exit, command, ready) in [
+        (0, "cat src/App.test.tsx", false),
+        (1, "momo check -- cargo test", true),
+    ] {
+        let page = json!({"success":true,"data":{"messages":[
+            {"role":"bashExecution","command":"cargo test old","exitCode":old_exit},
+            {"role":"user","content":"next assignment"},
+            {"role":"bashExecution","command":command,"exitCode":0},
+            {"role":"user","synthetic":true,"content":"reminder"},
+            {"role":"bashExecution","command":"rg 'cargo test' src","exitCode":old_exit}
+        ],"totalMessages":5}});
+        let (ctl, _) = rig(
+            family(),
+            Caps::default(),
+            main_of(move |method, args| {
+                (method == "command" && args["command"]["type"] == "get_transcript_page")
+                    .then(|| page.clone())
+            }),
+        );
+        let (out, error) = run_ptc(
+            &ctl,
+            "main0001",
+            json!({
+                "steps":[{"id":"compare","tool":"momo_compare","args":{"sessions":["alpha001"]}}],
+                "select":["compare/mergeReady","compare/sessions/0/checksPassed","compare/sessions/0/mergeReady"]
+            }),
+        )
+        .await;
+        assert!(!error, "{out}");
+        assert_eq!(
+            out["selected"],
+            json!({"compare/mergeReady":ready,"compare/sessions/0/checksPassed":ready,
+                "compare/sessions/0/mergeReady":ready}),
+            "{command}"
+        );
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
 async fn ptc_merge_readiness_needs_a_clean_prediction_checked_branch_and_settled_session() {
     for missing in ["checks", "pass", "prediction", "settled", "clean"] {
         let (ctl, _) = rig(

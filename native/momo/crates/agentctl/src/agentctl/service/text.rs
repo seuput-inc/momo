@@ -681,6 +681,52 @@ fn is_word(c: char) -> bool {
 
 /// `CHECK_COMMAND`: a command line that checks the work (tests, types, lint, build), as a compare reports it.
 pub fn is_check_command(command: &str) -> bool {
+    // A lookup can share a line with a real check. Separators in a quoted
+    // search pattern are data, even if the pattern itself names a command.
+    let mut quote = None;
+    let mut escaped = false;
+    command
+        .split(|c| {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' && quote != Some('\'') {
+                escaped = true;
+            } else if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none() {
+                if matches!(c, '\'' | '"') {
+                    quote = Some(c);
+                } else {
+                    return matches!(c, ';' | '&' | '|' | '\n');
+                }
+            }
+            false
+        })
+        .any(check_segment)
+}
+
+fn check_segment(command: &str) -> bool {
+    let mut words = command
+        .trim_start_matches([' ', '\t', '(', '{'])
+        .split_whitespace();
+    let Some(program) =
+        words.find(|w| !w.contains('=') && !matches!(*w, "env" | "time" | "command"))
+    else {
+        return false;
+    };
+    let name = program
+        .trim_matches(['\'', '"'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match name.strip_suffix(".exe").unwrap_or(&name) {
+        "git" => return words.take_while(|w| *w != "--").any(|w| w == "--check"),
+        "cat" | "bat" | "head" | "tail" | "less" | "more" | "nl" | "wc" | "ls" | "dir" | "rg"
+        | "grep" | "egrep" | "fgrep" | "find" | "fd" | "sed" | "awk" | "stat" | "echo"
+        | "printf" | "cd" | "get-content" | "select-string" => return false,
+        _ => {}
+    }
     const WORDS: [&str; 26] = [
         "test",
         "tests",

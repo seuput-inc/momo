@@ -36,7 +36,8 @@ use crate::relock::Relock;
 mod finish_check;
 pub(in crate::agentctl::service) use finish_check::{Closing, ClosingMark};
 
-fn assignment_messages(messages: &[AgentMessage]) -> &[AgentMessage] {
+/// Compare, automatic reports and finish reminders all judge the same assignment.
+pub(super) fn assignment_messages(messages: &[AgentMessage]) -> &[AgentMessage] {
     let start = messages
         .iter()
         .rposition(|m| {
@@ -62,12 +63,16 @@ fn turn_checks(messages: &[AgentMessage]) -> Option<Vec<super::super::types::Rep
 #[test]
 fn automatic_checks_only_include_the_last_assignment() {
     let messages = serde_json::from_value::<Vec<AgentMessage>>(json!([
-    {"role":"bashExecution","command":"cargo test old","exitCode":0},
-    {"role":"user","content":"next"},
-    {"role":"bashExecution","command":"cargo test","exitCode":0},
-    {"role":"bashExecution","command":"cargo clippy","exitCode":1}
+        {"role":"bashExecution","command":"cargo test old","exitCode":0},
+        {"role":"user","content":"next"},
+        {"role":"bashExecution","command":"cat app.test.tsx","exitCode":0},
+        {"role":"assistant","content":[{"type":"toolCall","name":"bash","id":"search","arguments":{"command":"rg 'test' src"}}]},
+        {"role":"toolResult","toolCallId":"search","isError":true},
+        {"role":"bashExecution","command":"cargo test","exitCode":0},
+        {"role":"bashExecution","command":"cargo clippy","exitCode":1}
     ]))
     .unwrap();
+    assert!(turn_checks(&messages[..5]).is_none());
     let checks = turn_checks(&messages).unwrap();
     assert_eq!(checks.len(), 2);
     assert_eq!(checks[0].command, "cargo test");

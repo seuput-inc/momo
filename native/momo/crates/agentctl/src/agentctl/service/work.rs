@@ -297,7 +297,7 @@ impl AgentControl {
         } else {
             answer = None;
         }
-        let checks = checks_run(&messages);
+        let checks = checks_run(auto::assignment_messages(&messages));
         let checks_passed = !checks.is_empty() && checks.iter().all(|check| check.passed);
         let check_line = if checks.is_empty() {
             "checks run: none seen in its transcript".to_owned()
