@@ -46,7 +46,7 @@ export function botRailModel<Item>(input: {
 }
 
 /** One sample per streaming worker session. Item lines may aggregate several workers, so never average those. */
-export function workerRate(workers: readonly BotWorker[]) {
+export function workerRate(workers: readonly Pick<BotWorker, "session" | "state" | "live">[]) {
 	const seen = new Set<string>();
 	let sum = 0;
 	let estimated = false;

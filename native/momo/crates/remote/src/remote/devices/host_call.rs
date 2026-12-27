@@ -19,7 +19,7 @@ use momo_base::relock::Relock;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::client::Client;
+use super::client::{Client, FeedAccess, FeedNotice};
 use super::tab::LinkError;
 use super::{Devices, INSTANCES, text};
 use crate::server::{Call, Fault, Registry, Reply};
@@ -29,6 +29,11 @@ pub const ACCOUNTS_TIMEOUT_MS: u64 = 120_000;
 
 /// The code a port answer without one reads as (`From<PortError> for Fault`): a plain `Error` in main.
 const UNCODED: &str = "port_error";
+
+pub const ITEMS_QUERY: &str = "host.bots.itemsV2";
+
+/// Only an authenticated notice and a server-side viewer identity can opt in to an automatic read.
+pub type FeedRefresh = (FeedNotice, FeedAccess);
 
 /// The client of host `device` in the devices instance that holds it, with the codes main said it knows.
 enum Found {
@@ -160,6 +165,72 @@ pub async fn fetch_stats(device: &str, params: Value) -> Value {
             failure["unavailable"] = false.into();
             failure
         })
+}
+
+/// A page's feed is scoped to its own profile even if another devices instance knows this host.
+pub async fn page_items(
+    profile: &std::path::Path,
+    device: &str,
+    params: Value,
+    refresh: Option<FeedRefresh>,
+) -> Result<Value, Fault> {
+    let devices = INSTANCES
+        .relock()
+        .values()
+        .filter(|instance| instance.user_data == profile)
+        .max_by_key(|instance| instance.id)
+        .cloned()
+        .ok_or_else(Fault::cancelled)?;
+    items_in(&devices, device, params, None, refresh)
+        .await
+        .map_err(page_fault)
+}
+
+/// Share only the raw response. Each mirror or page checks its owner again after the await
+/// and applies its own version, room localization and page filters.
+pub async fn items_in(
+    devices: &Devices,
+    device: &str,
+    params: Value,
+    expected_link: Option<u64>,
+    refresh: Option<FeedRefresh>,
+) -> Result<Value, Fault> {
+    let (client, known) = find_in(devices, device).client()?;
+    let offline = || {
+        Fault::new(
+            "remote_offline",
+            format!("{} is offline", client.host_name()),
+        )
+    };
+    let link = client
+        .current_link()
+        .filter(|id| expected_link.is_none_or(|expected| expected == *id))
+        .ok_or_else(offline)?;
+    if !client.item_owner_on(devices, link) {
+        return Err(offline());
+    }
+    let reply = if let Some((notice, access)) = refresh
+        && params["protocol"] == 2
+        && params["action"] == "itemsFeed"
+        && let Some(since) = params["since"].as_str()
+        && notice.client == client.id
+        && notice.link == link
+    {
+        client
+            .refresh_items(&devices.user_data, notice, access, since, None)
+            .await
+    } else if params["action"] == "botRates" {
+        client.bot_rates(link, params).await
+    } else {
+        client
+            .request_on(Some(link), ITEMS_QUERY, params, None)
+            .await
+    }
+    .map_err(|error| fault_of(error, &known))?;
+    if !client.item_owner_on(devices, link) {
+        return Err(offline());
+    }
+    Ok(reply)
 }
 
 /// `method` on host `device` of instance `devices`.

@@ -22,6 +22,7 @@ use std::future::Future;
 use std::sync::{LazyLock, Mutex};
 
 use momo_base::relock::Relock;
+use momo_remote::remote::devices::client::FeedNotice;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -46,6 +47,8 @@ struct Reader {
     latest: u64,
     /// A change before the first successful read: whether any asked for a reseed.
     dirty: Option<bool>,
+    /// A one-shot invitation from the current link. Never accept a caller-supplied generation on its own.
+    notice: Option<FeedNotice>,
 }
 
 struct Sources {
@@ -136,8 +139,47 @@ pub async fn read<F>(viewer: Viewer, device: Option<String>, query: F) -> Result
 where
     F: Future<Output = Result<Value, Fault>>,
 {
+    read_notified(viewer, device, None, |_| query).await
+}
+
+/// A cancelled IPC future must release its pending subscription, just like a failed read.
+struct PendingRead<'a> {
+    viewer: &'a Viewer,
+    device: &'a Option<String>,
+    generation: u64,
+}
+
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        let mut feeds = FEEDS.relock();
+        if let Some(sources) = feeds.viewers.get_mut(self.viewer)
+            && sources.generation == self.generation
+            && let Some(reader) = sources.readers.get_mut(self.device)
+        {
+            reader.pending -= 1;
+            if reader.pending == 0 && !reader.active {
+                sources.readers.remove(self.device);
+                if sources.readers.is_empty() {
+                    feeds.viewers.remove(self.viewer);
+                }
+            }
+        }
+    }
+}
+
+/// Match only this viewer's latest push. Admission, cancellation and supersession stay per viewer,
+/// even if several reads wait on the same peer request.
+pub(super) async fn read_notified<F>(
+    viewer: Viewer,
+    device: Option<String>,
+    token: Option<&str>,
+    query: impl FnOnce(Option<FeedNotice>) -> F,
+) -> Result<Value, Fault>
+where
+    F: Future<Output = Result<Value, Fault>>,
+{
     check_live(&viewer)?;
-    let (generation, ticket) = {
+    let (generation, ticket, automatic) = {
         let mut guard = FEEDS.relock();
         let feeds = &mut *guard;
         let sources = feeds.viewers.entry(viewer.clone()).or_insert_with(|| {
@@ -150,9 +192,23 @@ where
         let reader = sources.readers.entry(device.clone()).or_default();
         reader.latest += 1;
         reader.pending += 1;
-        (sources.generation, reader.latest)
+        let automatic = if reader.active
+            && reader
+                .notice
+                .is_some_and(|notice| token.is_some_and(|token| token == notice.token()))
+        {
+            reader.notice.take()
+        } else {
+            None
+        };
+        (sources.generation, reader.latest, automatic)
     };
-    let reply = query.await;
+    let _pending = PendingRead {
+        viewer: &viewer,
+        device: &device,
+        generation,
+    };
+    let reply = query(automatic).await;
     let mut notice = None;
     let outcome = {
         let mut feeds = FEEDS.relock();
@@ -168,34 +224,22 @@ where
             .readers
             .get_mut(&device)
             .expect("a reader in flight");
-        let outcome = match reply {
+        match reply {
             Ok(_) if reader.latest != ticket => Err(superseded()),
             Ok(value) => {
                 if !reader.active {
                     reader.active = true;
                     if let Some(reseed) = reader.dirty.take() {
-                        notice = Some(reseed);
+                        notice = Some(notice_of(device.as_deref(), reseed, reader.notice));
                     }
                 }
                 Ok(value)
             }
             Err(fault) => Err(fault),
-        };
-        reader.pending -= 1;
-        if reader.pending == 0 && !reader.active {
-            sources.readers.remove(&device);
-            if sources.readers.is_empty() {
-                feeds.viewers.remove(&viewer);
-            }
         }
-        outcome
     };
-    if let Some(reseed) = notice {
-        send(
-            &viewer,
-            ITEMS_V2_CHANGED,
-            &notice_of(device.as_deref(), reseed),
-        );
+    if let Some(notice) = notice {
+        send(&viewer, ITEMS_V2_CHANGED, &notice);
     }
     outcome
 }
@@ -204,12 +248,25 @@ fn superseded() -> Fault {
     Fault::new("failed", "Item feed read was superseded")
 }
 
-fn notice_of(device: Option<&str>, reseed: bool) -> Value {
-    json!({ "device": device, "reseed": reseed })
+fn notice_of(device: Option<&str>, reseed: bool, notice: Option<FeedNotice>) -> Value {
+    let mut data = json!({ "device": device, "reseed": reseed });
+    if let Some(notice) = notice {
+        data["notice"] = Value::String(notice.token());
+    }
+    data
 }
 
 /// `device`'s items changed (`None`: this computer's): every subscribed viewer of that source hears it.
 pub fn changed(device: Option<&str>, reseed: bool) {
+    notify(device, reseed, None);
+}
+
+/// The mirror and the viewers of this source were woken by one authenticated host notice.
+pub fn peer_changed(device: &str, notice: FeedNotice) {
+    notify(Some(device), false, Some(notice));
+}
+
+fn notify(device: Option<&str>, reseed: bool, notice: Option<FeedNotice>) {
     let key = device.map(str::to_owned);
     let mut hearing = Vec::new();
     {
@@ -218,6 +275,7 @@ pub fn changed(device: Option<&str>, reseed: bool) {
             let Some(reader) = sources.readers.get_mut(&key) else {
                 continue;
             };
+            reader.notice = notice.filter(|_| reader.dirty != Some(true));
             if reader.active {
                 hearing.push(viewer.clone());
             } else {
@@ -225,7 +283,7 @@ pub fn changed(device: Option<&str>, reseed: bool) {
             }
         }
     }
-    let notice = notice_of(device, reseed);
+    let notice = notice_of(device, reseed, notice);
     for viewer in hearing {
         send(&viewer, ITEMS_V2_CHANGED, &notice);
     }
@@ -433,6 +491,95 @@ mod tests {
         changed(Some("h"), false);
         assert!(pushes(&mut frames).is_empty());
         reset_for_test();
+    }
+
+    #[tokio::test]
+    async fn peer_notices_are_one_shot_per_subscriber_and_lose_to_reseed_or_forget() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        reset_for_test();
+        let mut frames = owner();
+        let device = Some("source".to_owned());
+        let viewer = Viewer::Window(7);
+        let stamp = |generation| FeedNotice {
+            client: 3,
+            link: 9,
+            generation,
+        };
+        let push = |generation| peer_changed("source", stamp(generation));
+        let token = stamp(2).token();
+        let mut first = Box::pin(read_notified(
+            viewer.clone(),
+            device.clone(),
+            Some(&token),
+            |notice| async move {
+                assert!(notice.is_none());
+                tokio::task::yield_now().await;
+                Ok(json!("seed"))
+            },
+        ));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        push(1);
+        push(2);
+        assert!(pushes(&mut frames).is_empty());
+        first.await.unwrap();
+        let notices = pushes(&mut frames);
+        assert_eq!(
+            notices,
+            [(
+                7,
+                ITEMS_V2_CHANGED.into(),
+                json!({"device":"source","reseed":false,"notice":token})
+            )]
+        );
+        let echo = |viewer, device, generation| async move {
+            let token = stamp(generation).token();
+            read_notified(viewer, device, Some(&token), |notice| async move {
+                Ok(json!(notice.map(|n| n.generation)))
+            })
+            .await
+            .unwrap()
+        };
+        assert_eq!(
+            echo(Viewer::Window(8), device.clone(), 2).await,
+            Value::Null
+        );
+        assert_eq!(
+            echo(viewer.clone(), Some("other".into()), 2).await,
+            Value::Null
+        );
+        assert_eq!(echo(viewer.clone(), device.clone(), 1).await, Value::Null);
+        assert_eq!(echo(viewer.clone(), device.clone(), 2).await, 2);
+        assert_eq!(echo(viewer.clone(), device.clone(), 2).await, Value::Null);
+        push(3);
+        changed(Some("source"), true);
+        assert_eq!(echo(viewer.clone(), device.clone(), 3).await, Value::Null);
+        push(4);
+        forget(&viewer);
+        assert_eq!(echo(viewer, device, 4).await, Value::Null);
+        reset_for_test();
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_pending_read_cannot_subscribe_or_forget_a_new_viewer() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        reset_for_test();
+        let viewer = Viewer::Window(15);
+        let pending = || {
+            Box::pin(read(
+                viewer.clone(),
+                Some("host".into()),
+                std::future::pending(),
+            ))
+        };
+        let mut old = pending();
+        assert!(futures_util::poll!(&mut old).is_pending());
+        forget(&viewer);
+        let mut current = pending();
+        assert!(futures_util::poll!(&mut current).is_pending());
+        drop(old);
+        assert!(FEEDS.relock().viewers.contains_key(&viewer));
+        drop(current);
+        assert!(FEEDS.relock().viewers.is_empty());
     }
 
     #[tokio::test]

@@ -89,6 +89,24 @@ impl Host {
         decode(method, reply)
     }
 
+    pub(crate) async fn peer_items(
+        &self,
+        profile: Option<&std::path::Path>,
+        device: &str,
+        params: Value,
+        refresh: Option<host_call::FeedRefresh>,
+    ) -> R<Value> {
+        if self.caps.services != Services::Desktop {
+            return self
+                .peer(device, host_call::ITEMS_QUERY, params, None)
+                .await;
+        }
+        let profile = profile.ok_or_else(|| Fail::other("Bots are not available yet"))?;
+        host_call::page_items(profile, device, params, refresh)
+            .await
+            .map_err(failed)
+    }
+
     /// Both opening and rotating use the bound desktop's stock worker. Never retry a failed
     /// create through another transport, as it may already have minted the journal.
     pub(crate) async fn stock_home<T: DeserializeOwned>(&self, cwd: &str, list: bool) -> R<T> {

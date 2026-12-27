@@ -35,6 +35,8 @@ export const ROOM_LIVE = "bots:roomLive";
 export interface ItemsV2Change {
 	device: string | null;
 	reseed: boolean;
+	/** Echo once on the automatic delta read this notification triggered, outside the peer query. */
+	notice?: string;
 }
 
 /** Days an open item may go untouched before it reads as stale, unless the bot says otherwise. */
@@ -895,7 +897,7 @@ export interface BotsApi {
 	/** Native owner only. Reads never opt in. Starting is idempotent for the life of this profile's service. */
 	decisionTrace(after?: number): Promise<BotDecisionTrace>;
 	startDecisionTrace(): Promise<BotDecisionTrace>;
-	itemsV2<R extends ItemsV2Request>(device: string | null, request: R): Promise<ItemsV2Reply<R>>;
+	itemsV2<R extends ItemsV2Request>(device: string | null, request: R, notice?: string): Promise<ItemsV2Reply<R>>;
 	itemChange(device: string | null, request: ItemChangeRequest): Promise<ItemChangeResult>;
 	onItemsV2Changed(callback: (change: ItemsV2Change) => void): () => void;
 	/** Which group's room this view shows (null: none): `onRoomLive` hears its working members, whole at first. */

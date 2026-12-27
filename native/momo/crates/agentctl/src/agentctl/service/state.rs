@@ -26,7 +26,13 @@ pub struct SessionState {
     pub subagents: usize,
 }
 
-/// A running worker's live activity snapshot, read once on the host for `itemsLive` and `botHome` (#109, #140).
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum WorkerRead {
+    Activity,
+    Rate,
+}
+
+/// A running worker's live activity snapshot, read once on the host.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveWorkerInfo {
     pub tool: Option<String>,
@@ -391,7 +397,11 @@ impl AgentControl {
     /// plan's progress (`todoPhases`) and how long its turn has run (`elapsed`, ms). Reads directly from the live
     /// `momo-core` lane when present on this host (instant, zero window dependency), and merges/falls back to
     /// `get_state` + `get_transcript_page` for OMP plans, paired-device tabs, and tests.
-    pub async fn live_worker_info(&self, tab: &ControlTab) -> LiveWorkerInfo {
+    pub(super) async fn live_worker_info(
+        &self,
+        tab: &ControlTab,
+        read: WorkerRead,
+    ) -> LiveWorkerInfo {
         let mut info = LiveWorkerInfo {
             elapsed: tab
                 .busy_since
@@ -410,26 +420,39 @@ impl AgentControl {
             None
         };
         if let Some(snap) = &lane_snap {
-            if let Some((name, args)) = &snap.tool {
-                let (tool, detail) = tool_activity_label(name, args, None);
-                info.tool = Some(tool);
-                info.detail = detail;
-            }
             info.phase = snap.phase.as_deref().and_then(active_turn_phase);
-            info.model = snap.model.clone();
-            info.speed = snap.speed;
-            info.total_tokens = snap.total_tokens.saturating_add(snap.pending_tokens);
             info.output_rate = snap.output_rate;
+            if read == WorkerRead::Rate {
+                // Even an incomplete OMP lane owns the rate. Only its missing phase needs a brief.
+                if info.phase.is_some() {
+                    return info;
+                }
+            } else {
+                if let Some((name, args)) = &snap.tool {
+                    let (tool, detail) = tool_activity_label(name, args, None);
+                    info.tool = Some(tool);
+                    info.detail = detail;
+                }
+                info.model = snap.model.clone();
+                info.speed = snap.speed;
+                info.total_tokens = snap.total_tokens.saturating_add(snap.pending_tokens);
+            }
             if snap.complete {
                 return info;
             }
         }
-        let call = |command| self.state_data(tab, command);
-        let (tokens, state, page) = tokio::join!(
-            self.worker_tokens(tab),
-            call(json!({ "type": "get_state", "brief": true })),
-            call(json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 8 })),
-        );
+        let brief = self.state_data(tab, json!({ "type": "get_state", "brief": true }));
+        let (tokens, state, page) = match read {
+            WorkerRead::Rate => (0, brief.await, None),
+            WorkerRead::Activity => tokio::join!(
+                self.worker_tokens(tab),
+                brief,
+                self.state_data(
+                    tab,
+                    json!({ "type": "get_transcript_page", "fromEnd": true, "limit": 8 })
+                ),
+            ),
+        };
         info.total_tokens = tokens;
         if lane_snap.is_some() {
             // OMP can finish a message while get_session_stats is in flight. Read
@@ -437,7 +460,11 @@ impl AgentControl {
             if let Some(lane) = tab.lane_tab.as_deref()
                 && let Some(current) = crate::sidecar::lane_live_snapshot(lane).await
             {
-                info.total_tokens = tokens.saturating_add(current.pending_tokens);
+                if read == WorkerRead::Rate {
+                    info.phase = current.phase.as_deref().and_then(active_turn_phase);
+                } else {
+                    info.total_tokens = tokens.saturating_add(current.pending_tokens);
+                }
                 info.output_rate = current.output_rate;
             }
         } else if let Some(state) = state.as_ref().filter(|s| s["isStreaming"] == true)
@@ -445,8 +472,32 @@ impl AgentControl {
         {
             info.output_rate = Some((rate, state["estimatedRate"] == true));
         }
+        let phase = |name: Option<&str>, compacting: bool| {
+            name.and_then(active_turn_phase)
+                .or_else(|| compacting.then(|| "compacting".to_owned()))
+        };
+        if read == WorkerRead::Rate {
+            // Skip deserializing the model, task list and tool arguments in a brief.
+            if info.phase.is_none()
+                && let Some(state) = state
+            {
+                info.phase = phase(
+                    state["turnState"]["phase"].as_str(),
+                    state["isCompacting"] == true,
+                );
+            }
+            return info;
+        }
         let parsed_state =
             state.and_then(|data| serde_json::from_value::<SessionStateInfo>(data).ok());
+        if info.phase.is_none() {
+            info.phase = parsed_state.as_ref().and_then(|state| {
+                phase(
+                    state.turn_state.as_ref().and_then(|ts| ts.phase.as_deref()),
+                    state.is_compacting,
+                )
+            });
+        }
         if let Some(state) = &parsed_state {
             // Older hosts only report enabled. An explicit inactive tier wins over a saved preference.
             info.speed = match state.fast_mode_active {
@@ -460,16 +511,6 @@ impl AgentControl {
         info.progress = parsed_state
             .as_ref()
             .and_then(|state| todo_progress(&state.todo_phases));
-        if info.phase.is_none() {
-            info.phase = parsed_state.as_ref().and_then(|state| {
-                state
-                    .turn_state
-                    .as_ref()
-                    .and_then(|ts| ts.phase.as_deref())
-                    .and_then(active_turn_phase)
-                    .or_else(|| state.is_compacting.then(|| "compacting".to_owned()))
-            });
-        }
         let model = parsed_state
             .as_ref()
             .and_then(|state| state.model.as_ref())

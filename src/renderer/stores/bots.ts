@@ -185,7 +185,13 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 	reset: () => set({ state: EMPTY, live: false, known: false }),
 }));
 
-const reads = new Map<string | null, { again: boolean; seed: boolean; promise: Promise<void> }>();
+interface FeedRead {
+	again: boolean;
+	seed: boolean;
+	notice?: string;
+	promise: Promise<void>;
+}
+const reads = new Map<string | null, FeedRead>();
 let stop: (() => void) | undefined;
 
 /** A failed read is tried again after this, doubling per failure in a row up to `RETRY_MAX_MS`. */
@@ -199,8 +205,8 @@ const retries = new Map<string | null, { timer?: ReturnType<typeof setTimeout>; 
  * window whose read of it succeeded, so no push ever comes, and the sidebar keeps the paired hosts' bots, whose links
  * come up later and read them again, without this computer's own.
  */
-function load(device: string | null, force: boolean): void {
-	void readFeed(device, force).then(
+function load(device: string | null, force: boolean, notice?: string): void {
+	void readFeed(device, force, notice).then(
 		() => cancelRetry(device),
 		() => retryLater(device, force),
 	);
@@ -271,14 +277,16 @@ function moveClosedBotTabs(previous: Bot[], current: Bot[], device: string | und
 	if (changed) useTabsStore.setState({ closedTabs: next });
 }
 
-function readFeed(device: string | null, force: boolean): Promise<void> {
+function readFeed(device: string | null, force: boolean, notice?: string): Promise<void> {
 	const prior = reads.get(device);
 	if (prior) {
+		// A pending manual read stays independent. Successive pushes use only the latest notice.
+		if (!prior.again || prior.notice) prior.notice = notice;
 		prior.again = true;
 		prior.seed ||= force;
 		return prior.promise;
 	}
-	const read = { again: false, seed: force, promise: Promise.resolve() };
+	const read: FeedRead = { again: false, seed: force, notice, promise: Promise.resolve() };
 	reads.set(device, read);
 	read.promise = (async () => {
 		const feed = source(device);
@@ -286,13 +294,14 @@ function readFeed(device: string | null, force: boolean): Promise<void> {
 			do {
 				read.again = false;
 				const since = read.seed ? undefined : feed.version;
+				const automatic = device && since && !since.startsWith("v1:") && read.notice;
+				read.notice = undefined;
 				read.seed = false;
 				try {
-					const next = await window.omp.bots.itemsV2(device, {
-						protocol: 2,
-						action: "itemsFeed",
-						...(since && { since }),
-					});
+					const request = { protocol: 2, action: "itemsFeed", ...(since && { since }) } as const;
+					const next = await (automatic
+						? window.omp.bots.itemsV2(device, request, automatic)
+						: window.omp.bots.itemsV2(device, request));
 					if (reads.get(device) !== read) return;
 					if (read.again) {
 						if (!since) read.seed = true;
@@ -390,8 +399,8 @@ function discover(notify = true) {
 
 export function ensureBots(): void {
 	if (stop || typeof window === "undefined" || !window.omp?.bots?.itemsV2) return;
-	const off = window.omp.bots.onItemsV2Changed(({ device, reseed }) => {
-		if (!device || hosts.has(device)) load(device, reseed);
+	const off = window.omp.bots.onItemsV2Changed(({ device, reseed, notice }) => {
+		if (!device || hosts.has(device)) load(device, reseed, notice);
 	});
 	const offPeers = useRemoteStore.subscribe((next, prev) => {
 		if (next.state?.hosts !== prev.state?.hosts) discover();

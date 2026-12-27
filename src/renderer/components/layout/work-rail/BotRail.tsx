@@ -1,9 +1,9 @@
 /** The work of a bot, or of a room's bots added together. A project session never needs these views. */
 import { GitMerge, Repeat } from "lucide-react";
 import { useMemo } from "react";
-import { type Bot, type BotWorker, itemsNeedingYou } from "../../../../shared/bots";
-import type { ListedItem } from "../../../../shared/items-v2";
-import { useBotHome } from "../../../hooks/use-bot-home";
+import { type Bot, itemsNeedingYou } from "../../../../shared/bots";
+import type { ListedItem, RateWorker } from "../../../../shared/items-v2";
+import { useBotRates } from "../../../hooks/use-bot-home";
 import { revealBotPanel } from "../../../hooks/use-chat-inspector";
 import { useWorkerItemTitles } from "../../../hooks/use-item-links";
 import { handToTab } from "../../../lib/composer-handoff";
@@ -18,7 +18,7 @@ import { type BotRailModel, botRailModel, workerRate } from "./bot-rail-model";
 import { BoardEnd, ChatLine, Part, RailFrame } from "./WorkRail";
 
 /** The average speed of the workers streaming now; nothing while none is. */
-export function RatePart({ workers, line, home }: { workers: readonly BotWorker[]; line: boolean; home: () => void }) {
+export function RatePart({ workers, line, home }: { workers: readonly RateWorker[]; line: boolean; home: () => void }) {
 	const t = useT();
 	const average = workerRate(workers);
 	if (!average) return null;
@@ -33,8 +33,8 @@ export function RatePart({ workers, line, home }: { workers: readonly BotWorker[
 /** Keep the live clock and its renders inside the meter, mounted only while the rail reports work. */
 function BotRate({ bot, line, home }: { bot: Bot; line: boolean; home: () => void }) {
 	const online = useBotsStore(s => s.hostLive(bot.device));
-	const snapshot = useBotHome(bot, { online, active: true, hasRunningWork: true });
-	return snapshot.fresh && <RatePart home={home} line={line} workers={snapshot.workers} />;
+	const workers = useBotRates(bot, online);
+	return workers && <RatePart home={home} line={line} workers={workers} />;
 }
 
 /** A bot's work as its rail counts it, from its listed items and its workers; a group's rail adds its members' up. */

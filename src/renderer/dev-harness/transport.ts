@@ -71,6 +71,7 @@ import {
 	ItemsV2DeviceSchema,
 	type ItemsV2Request,
 	ItemsV2RequestSchema,
+	parseItemsV2Reply,
 	projectLegacyItemsV2,
 } from "../../shared/items-v2";
 import type { LaunchProfile } from "../../shared/launch-profile";
@@ -1728,9 +1729,12 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 				if (!source) throw new Error("Unknown fixture device");
 				const request = ItemsV2RequestSchema.parse(args[1]);
 				if (request.action === "itemsLive" && !harness.bots) return quietLive();
-				if (request.action === "botHome" && !harness.bots) {
+				if ((request.action === "botHome" || request.action === "botRates") && !harness.bots) {
 					const found = source.bots.find(b => b.id === request.bot);
-					if (found) return quietScenario === "bot-group" ? groupBotHome(found) : quietBotHome(found);
+					if (found) {
+						const home = quietScenario === "bot-group" ? groupBotHome(found) : quietBotHome(found);
+						return request.action === "botRates" ? parseItemsV2Reply(request, home) : home;
+					}
 				}
 				const { legacy: _legacy, ...reply } = projectLegacyItemsV2(request, {
 					version: `fixture.${itemVersion}`,

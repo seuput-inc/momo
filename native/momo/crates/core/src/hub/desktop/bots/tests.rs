@@ -143,6 +143,16 @@ async fn peer_bot_mutations_use_the_host_registry_and_the_durable_quota_receipts
     let row = &whole["state"]["bots"][0];
     assert_eq!(row["peerPending"], "home");
     assert!(row.get("creationReceipt").is_none());
+    let rates = wire
+        .request(
+            items_feed::PEER_QUERY,
+            json!({"protocol":2,"action":"botRates","bot":row["id"]}),
+        )
+        .await;
+    assert_eq!(
+        rates["result"],
+        json!({"protocol":2,"bot":row["id"],"workers":[]})
+    );
     let changed = wire
         .request(
             items_feed::PEER_CHANGE,

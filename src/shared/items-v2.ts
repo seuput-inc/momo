@@ -86,6 +86,8 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 	}),
 	/** What the workers of a bot's items in progress do now (#109): read from their host each time, never cached. */
 	z.strictObject({ protocol, action: z.literal("itemsLive"), bot: key }),
+	/** The work rail reads only the session meters, once a second while workers run. */
+	z.strictObject({ protocol, action: z.literal("botRates"), bot: key }),
 	/** Host-authoritative bot Home snapshot (workers + live activity + routines + identity) (#140). */
 	z.strictObject({ protocol, action: z.literal("botHome"), bot: key }),
 	z.strictObject({
@@ -262,6 +264,10 @@ const worker = z.object({
 	reviewer: z.optional(z.literal(true)),
 	live: z.optional(workerLive),
 });
+const rateWorker = z.extend(z.pick(worker, { session: true, device: true, state: true, itemId: true }), {
+	live: z.optional(z.pick(workerLive, { phase: true, elapsed: true, tokensPerSecond: true, estimatedRate: true })),
+});
+export type RateWorker = z.infer<typeof rateWorker>;
 // One damaged link in a saved seed must not discard the bot or the whole launch cache.
 const sessionMap = (valueSchema: typeof sessionKey | typeof text) =>
 	z.transform((value: unknown): Record<string, string> | undefined => {
@@ -422,6 +428,7 @@ const reply = {
 		...meta,
 		live: z.array(z.object({ ...activity, item: key })),
 	}),
+	botRates: z.object({ ...meta, bot: key, workers: z.array(rateWorker) }),
 	botHome: z.object({
 		...meta,
 		bot: key,
@@ -496,7 +503,7 @@ export function parseItemsV2Reply<R extends ItemsV2Request>(request: R, raw: unk
 			(typeof request.id === "string" ? result.item.id : result.item.number) !== request.id)
 	)
 		throw new Error("Item detail scope mismatch");
-	if ("bot" in result && "routines" in result && (request.action !== "botHome" || result.bot !== request.bot))
+	if ("bot" in result && (!("bot" in request) || result.bot !== request.bot))
 		throw new Error("Bot home scope mismatch");
 	return result as ItemsV2Reply<R>;
 }
@@ -608,7 +615,7 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 	} else if (r.action === "itemsLive") {
 		// A previous host says nothing of what its workers do now; the rows keep their word.
 		value = { ...flags, live: [] };
-	} else if (r.action === "botHome") {
+	} else if (r.action === "botHome" || r.action === "botRates") {
 		const found = bots.find(b => b.id === r.bot);
 		if (!found) throw new Error("Bot not found");
 		const meant = linkedWorkerIndex(found.workers ?? []);
@@ -635,6 +642,7 @@ export function projectLegacyItemsV2<R extends ItemsV2Request>(r: R, raw: unknow
 					}
 				: w;
 		});
+		if (r.action === "botRates") return parseItemsV2Reply(r, { ...flags, bot: r.bot, workers });
 		value = {
 			...flags,
 			bot: r.bot,

@@ -8,37 +8,35 @@ type Query = Exclude<ItemsV2Request, { action: "itemsFeed" | "questionHistory" }
 const pending = new Map<string, Promise<ItemsV2Reply<Query>>>();
 
 function cacheKey(device: string | null, request: Query) {
-	const parts: unknown[] = ["items.v2", itemEpoch(device), request.action];
+	let parts: unknown[];
 	switch (request.action) {
 		case "itemsPage":
-			parts.push(
+			parts = [
 				request.id,
 				itemCounts(device ?? undefined, request.id)?.archiveRevision,
 				request.unreadSince,
 				request.before?.at,
 				request.before?.number,
-			);
+			];
 			break;
 		case "itemDetail":
-			parts.push(request.bot, request.id, request.beforeEvent, request.afterEvent);
+			parts = [request.bot, request.id, request.beforeEvent, request.afterEvent];
 			break;
 		case "itemsLinked":
-			parts.push(request.bot, request.sessions);
+			parts = [request.bot, request.sessions];
 			break;
-		case "itemReceipt":
-			throw new Error("A receipt must be read from its host");
-		case "itemsLive":
-		case "botHome":
-			throw new Error("Live lines must be read from their host");
+		default:
+			// Receipts and live reads (itemsLive, botHome and botRates) always go straight to their host.
+			return undefined;
 	}
-	return JSON.stringify(parts);
+	return JSON.stringify(["items.v2", itemEpoch(device), request.action, ...parts]);
 }
 
 /** Last real page for first paint/offline. Absence means not read, not an empty result. */
 export function cachedItemQuery<R extends Query>(device: string | null, request: R): ItemsV2Reply<R> | undefined {
-	if (request.action === "itemReceipt" || request.action === "itemsLive" || request.action === "botHome")
-		return undefined;
-	const saved = snapshots().read<unknown>("panel", snapshotNs(device), cacheKey(device, request))?.value;
+	const key = cacheKey(device, request);
+	if (key === undefined) return undefined;
+	const saved = snapshots().read<unknown>("panel", snapshotNs(device), key)?.value;
 	return cachedItemsReply(request, saved);
 }
 
@@ -62,9 +60,8 @@ function revision(device: string | null, request: Query) {
 
 /** Fresh pages always come from the host, including a negotiated previous host. Never persist a superseded read. */
 export async function queryItems<R extends Query>(device: string | null, request: R): Promise<ItemsV2Reply<R>> {
-	if (request.action === "itemReceipt" || request.action === "itemsLive" || request.action === "botHome")
-		return window.omp.bots.itemsV2(device, request);
 	const key = cacheKey(device, request);
+	if (key === undefined) return window.omp.bots.itemsV2(device, request);
 	const base = revision(device, request);
 	const flight = JSON.stringify([device, key, base]);
 	const shared = pending.get(flight);

@@ -7,7 +7,10 @@
  */
 import { useEffect, useMemo, useState } from "react";
 import { type Bot, type BotWorker, type BotWorkerLive, workerKey } from "../../shared/bots";
-import type { ItemsV2Reply } from "../../shared/items-v2";
+import { ipcErrorCode } from "../../shared/ipc-error-codes";
+import type { ItemsV2Reply, RateWorker } from "../../shared/items-v2";
+import { errorDetail } from "../lib/error-detail";
+import { pageKey } from "../lib/page-tab-memory";
 import { queryItems } from "../stores/item-query";
 import { LIVE_REVIEW_MS } from "./use-live-review";
 
@@ -92,7 +95,7 @@ function workerClocks(
 
 // Older hosts may omit the rate while a tool runs. Never carry it across
 // an idle worker, a changed item, or a turn whose elapsed clock restarted.
-function workingRates(workers: readonly HomeWorker[], previous: readonly HomeWorker[] | null | undefined) {
+function workingRates<T extends RateWorker>(workers: readonly T[], previous: readonly T[] | null | undefined) {
 	if (!previous) return workers;
 	const before = new Map(previous.map(worker => [workerKey(worker), worker]));
 	return workers.map(worker => {
@@ -106,6 +109,82 @@ function workingRates(workers: readonly HomeWorker[], previous: readonly HomeWor
 	});
 }
 
+/** One visible read at a time. Its result determines the next delay, or stops the clock until shown again. */
+function pollBot(read: (current: () => boolean) => Promise<number | undefined>, failed: () => void) {
+	let alive = true;
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let reading = false;
+	const schedule = (ms: number) => {
+		clearTimeout(timer);
+		timer = setTimeout(ask, ms);
+	};
+	async function ask() {
+		if (!alive || reading) return;
+		if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+		if (typeof window === "undefined" || !window.omp?.bots?.itemsV2) return;
+		reading = true;
+		try {
+			const delay = await read(() => alive);
+			if (alive && delay !== undefined) schedule(delay);
+		} catch {
+			if (alive) {
+				failed();
+				schedule(RETRY_MS);
+			}
+		} finally {
+			reading = false;
+		}
+	}
+	const shown = () => {
+		if (document.visibilityState !== "hidden") schedule(0);
+	};
+	if (typeof document !== "undefined") document.addEventListener("visibilitychange", shown);
+	void ask();
+	return () => {
+		alive = false;
+		clearTimeout(timer);
+		if (typeof document !== "undefined") document.removeEventListener("visibilitychange", shown);
+	};
+}
+
+/** The meter never needs Home's activity lines, background jobs, schedules or identity. */
+export function useBotRates({ id, device }: Bot, online: boolean): readonly RateWorker[] | null {
+	const [snap, setSnap] = useState<{ key: string; workers: readonly RateWorker[] }>();
+	const key = pageKey(id, device);
+	useEffect(() => {
+		if (!online) {
+			setSnap(undefined);
+			return;
+		}
+		let action: "botRates" | "botHome" = "botRates";
+		return pollBot(
+			async current => {
+				const reply = await queryItems(device ?? null, { protocol: 2, action, bot: id }).catch(error => {
+					// An older core refuses the new action. Remember it only for this poll's lifetime.
+					if (
+						!current() ||
+						action !== "botRates" ||
+						ipcErrorCode(error) ||
+						errorDetail(error) !== "Invalid protocol 2 item query."
+					)
+						throw error;
+					action = "botHome";
+					return queryItems(device ?? null, { protocol: 2, action, bot: id });
+				});
+				if (!current()) return;
+				if (reply.bot !== id || !Array.isArray(reply.workers)) throw new Error("Invalid bot rates reply");
+				setSnap(prev => ({
+					key,
+					workers: workingRates(reply.workers, prev?.key === key ? prev.workers : undefined),
+				}));
+				if (!reply.legacy) return reply.workers.some(w => w.state === "working") ? METER_MS : LIVE_REVIEW_MS;
+			},
+			() => setSnap(undefined),
+		);
+	}, [device, id, key, online]);
+	return online && snap?.key === key ? snap.workers : null;
+}
+
 export function useBotHome(
 	bot: Bot,
 	options: {
@@ -117,7 +196,7 @@ export function useBotHome(
 ): BotHomeModel {
 	const { online, active, hasRunningWork, refreshKey = "" } = options;
 	const [snap, setSnap] = useState<SnapshotState>();
-	const key = JSON.stringify([bot.device ?? null, bot.id]);
+	const key = pageKey(bot.id, bot.device);
 	const enabled = online && active;
 
 	// A pending poll does not end a working turn. Expire unconfirmed item
@@ -138,21 +217,10 @@ export function useBotHome(
 	useEffect(() => {
 		if (!enabled) return;
 		void refreshKey;
-		let alive = true;
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		let reading = false;
-		const schedule = (ms: number) => {
-			clearTimeout(timer);
-			timer = setTimeout(ask, ms);
-		};
-		async function ask() {
-			if (!alive || reading) return;
-			if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
-			if (typeof window === "undefined" || !window.omp?.bots?.itemsV2) return;
-			reading = true;
+		async function read(current: () => boolean) {
 			try {
 				const reply = await queryItems(bot.device ?? null, { protocol: 2, action: "botHome", bot: bot.id });
-				if (!alive) return;
+				if (!current()) return;
 				const now = Date.now();
 				setSnap(prev => {
 					const shown = prev?.key === key ? prev : undefined;
@@ -170,54 +238,30 @@ export function useBotHome(
 				});
 				const working = reply.live.length > 0 || reply.workers.some(w => w.state === "working");
 				const runningNow = hasRunningWork || working || (reply.backgroundTasks?.length ?? 0) > 0;
-				if (!reply.legacy && runningNow) schedule(working ? METER_MS : LIVE_REVIEW_MS);
-			} catch {
+				if (!reply.legacy && runningNow) return working ? METER_MS : LIVE_REVIEW_MS;
+			} catch (error) {
 				// Older paired host (or test mock) without `botHome`: fall back to `itemsLive` when work is running.
-				if (!alive) return;
-				if (hasRunningWork) {
-					try {
-						const liveReply = await queryItems(bot.device ?? null, {
-							protocol: 2,
-							action: "itemsLive",
-							bot: bot.id,
-						});
-						if (!alive) return;
-						const now = Date.now();
-						setSnap(prev => ({
-							key,
-							fresh: true,
-							workers: null,
-							liveByItem: itemLiveLines(liveReply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
-							routines: null,
-							backgroundTasks: NO_BACKGROUND,
-							identity: null,
-							authoritative: false,
-						}));
-						if (!liveReply.legacy) schedule(liveReply.live.length ? METER_MS : LIVE_REVIEW_MS);
-						return;
-					} catch {
-						// Fall through to retry timer.
-					}
-				}
-				if (alive) {
-					// Keep the last known activity and counters, but a past rate is no longer live.
-					setSnap(prev => (prev?.key === key ? { ...prev, fresh: false } : prev));
-					schedule(RETRY_MS);
-				}
-			} finally {
-				reading = false;
+				if (!current() || !hasRunningWork) throw error;
+				const liveReply = await queryItems(bot.device ?? null, { protocol: 2, action: "itemsLive", bot: bot.id });
+				if (!current()) return;
+				const now = Date.now();
+				setSnap(prev => ({
+					key,
+					fresh: true,
+					workers: null,
+					liveByItem: itemLiveLines(liveReply.live, prev?.key === key ? prev.liveByItem : NO_LIVE, now),
+					routines: null,
+					backgroundTasks: NO_BACKGROUND,
+					identity: null,
+					authoritative: false,
+				}));
+				if (!liveReply.legacy) return liveReply.live.length ? METER_MS : LIVE_REVIEW_MS;
 			}
 		}
-		const shown = () => {
-			if (typeof document !== "undefined" && document.visibilityState !== "hidden") schedule(0);
-		};
-		if (typeof document !== "undefined") document.addEventListener("visibilitychange", shown);
-		void ask();
-		return () => {
-			alive = false;
-			clearTimeout(timer);
-			if (typeof document !== "undefined") document.removeEventListener("visibilitychange", shown);
-		};
+		return pollBot(read, () => {
+			// Keep the last known activity and counters, but a past rate is no longer live.
+			setSnap(prev => (prev?.key === key ? { ...prev, fresh: false } : prev));
+		});
 	}, [bot.device, bot.id, enabled, hasRunningWork, key, refreshKey]);
 
 	return useMemo(() => {

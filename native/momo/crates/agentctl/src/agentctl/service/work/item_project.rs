@@ -6,25 +6,34 @@
 //! draws the picture the sidebar has for it. A bot's own folder and a project-less chat are no project: the row has no
 //! label.
 
+use std::collections::HashMap;
 use std::path::Path;
 
-use super::bots::worker_tab;
 use super::items::{linked_tab, work_tab};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::ItemRecord;
 use crate::agentctl::service::host::HostState;
+use crate::agentctl::service::types::ControlTab;
 use crate::remote::devices::tab::is_momo_worktree_folder;
 use crate::routines::sidebar_projects::{Listed, Shown};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TAB_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static WORKER_CANDIDATES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static PROJECT_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Where a session works: its folder, the repository's main checkout when it is a worktree of one, and the paired
 /// computer whose disk has them (none: this one).
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct Place<'a> {
     cwd: &'a str,
     base: Option<&'a str>,
     device: Option<&'a str>,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct ItemProject {
     pub name: String,
     /// None: only the name is left of it (a removed worktree's repository).
@@ -32,55 +41,137 @@ pub(super) struct ItemProject {
     pub device: Option<String>,
 }
 
-pub(super) fn item_project(
-    item: &ItemRecord,
-    bot: Option<&BotRecord>,
-    state: &HostState,
-    listed: &Listed,
-) -> Option<ItemProject> {
-    let of_tab = |tab: &'_ crate::agentctl::service::types::ControlTab| {
-        let place = Place {
+/// All keys keep the first matching tab in the host snapshot, including a
+/// former id that happens to precede a current id. Workers have a device;
+/// an ordinary session link has none and can only name a local path.
+#[derive(Default)]
+struct Tabs<'a> {
+    by_device: HashMap<(Option<&'a str>, &'a str), &'a ControlTab>,
+    links: HashMap<&'a str, &'a ControlTab>,
+}
+
+impl<'a> Tabs<'a> {
+    fn new(tabs: &'a [ControlTab]) -> Self {
+        let mut index = Self::default();
+        for tab in tabs {
+            #[cfg(test)]
+            TAB_CANDIDATES.set(TAB_CANDIDATES.get() + 1);
+            let device = tab.device.as_deref();
+            for id in std::iter::once(&tab.tab_id).chain(&tab.former_ids) {
+                index.by_device.entry((device, id)).or_insert(tab);
+                index.links.entry(id).or_insert(tab);
+            }
+            if let Some(path) = tab.session_path.as_deref() {
+                index.by_device.entry((device, path)).or_insert(tab);
+                if device.is_none() {
+                    index.links.entry(path).or_insert(tab);
+                }
+            }
+        }
+        index
+    }
+
+    /// The newest worker wins across both spellings. Do not prefer a direct
+    /// session match over a newer worker whose open tab has that id.
+    fn workers_of(&self, bot: &'a BotRecord) -> HashMap<&'a str, Place<'a>> {
+        let mut workers = HashMap::with_capacity(bot.workers.len());
+        for worker in bot.workers.iter().rev() {
+            #[cfg(test)]
+            WORKER_CANDIDATES.set(WORKER_CANDIDATES.get() + 1);
+            let device = worker.device.as_deref();
+            let session = worker.session.as_str();
+            let place = if let Some(&tab) = self.by_device.get(&(device, session)) {
+                let place = Place::of(tab);
+                workers.entry(tab.tab_id.as_str()).or_insert(place);
+                place
+            } else {
+                Place {
+                    cwd: &worker.cwd,
+                    base: None,
+                    device,
+                }
+            };
+            workers.entry(session).or_insert(place);
+        }
+        workers
+    }
+}
+
+impl<'a> Place<'a> {
+    fn of(tab: &'a ControlTab) -> Self {
+        Self {
             cwd: &tab.cwd,
             base: tab.worktree.as_ref().map(|tree| tree.base_cwd.as_str()),
             device: tab.device.as_deref(),
-        };
-        project_at(&place, bot, listed)
-    };
-    if let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work))
-        && let Some(project) = of_tab(tab)
-    {
-        return Some(project);
+        }
     }
-    let workers = bot.map_or(&[][..], |bot| &bot.workers);
-    let sessions = item
-        .links
-        .iter()
-        .rev()
-        .filter(|link| link.kind == "session");
-    let managed = item.work.as_ref().and_then(|work| work.session.as_deref());
-    managed
-        .into_iter()
-        .chain(sessions.map(|link| link.target.as_str()))
-        .find_map(|session| {
-            let Some(worker) = workers.iter().rev().find(|worker| {
-                worker.session == session
-                    || worker_tab(worker, &state.tabs).is_some_and(|tab| tab.tab_id == session)
-            }) else {
-                return linked_tab(state, item, session).and_then(of_tab);
+}
+
+/// One read only. Resolve each distinct place (including a miss) once.
+/// The bot's own folder can suppress a project that another bot shows.
+pub(super) struct ItemProjects<'a> {
+    pub state: &'a HostState,
+    listed: &'a Listed,
+    tabs: Option<Tabs<'a>>,
+    workers: HashMap<&'a str, HashMap<&'a str, Place<'a>>>,
+    resolved: HashMap<(Option<&'a str>, Place<'a>), Option<ItemProject>>,
+}
+
+impl<'a> ItemProjects<'a> {
+    pub fn new(state: &'a HostState, listed: &'a Listed) -> Self {
+        Self {
+            state,
+            listed,
+            tabs: None,
+            workers: HashMap::new(),
+            resolved: HashMap::new(),
+        }
+    }
+
+    pub fn get(&mut self, item: &ItemRecord, bot: Option<&'a BotRecord>) -> Option<ItemProject> {
+        let state = self.state;
+        let mut resolve = |place: Place<'a>| {
+            self.resolved
+                .entry((bot.map(|bot| bot.folder.as_str()), place))
+                .or_insert_with(|| project_at(&place, bot, self.listed))
+                .clone()
+        };
+        if let Some(tab) = item.work.as_ref().and_then(|work| work_tab(state, work))
+            && let Some(project) = resolve(Place::of(tab))
+        {
+            return Some(project);
+        }
+        let sessions = item
+            .links
+            .iter()
+            .rev()
+            .filter(|link| link.kind == "session")
+            .map(|link| link.target.as_str());
+        let managed = item.work.as_ref().and_then(|work| work.session.as_deref());
+        managed.into_iter().chain(sessions).find_map(|session| {
+            let tabs = self.tabs.get_or_insert_with(|| Tabs::new(&state.tabs));
+            let place = bot.and_then(|bot| {
+                self.workers
+                    .entry(&bot.id)
+                    .or_insert_with(|| tabs.workers_of(bot))
+                    .get(session)
+                    .copied()
+            });
+            let place = match place {
+                Some(place) => place,
+                // Keep managed-session aliases, released assignments, and
+                // native journal identity with the authoritative matcher.
+                None if item.work.is_some() => Place::of(linked_tab(state, item, session)?),
+                None => Place::of(*tabs.links.get(session)?),
             };
-            if let Some(tab) = worker_tab(worker, &state.tabs) {
-                return of_tab(tab);
-            }
-            let place = Place {
-                cwd: &worker.cwd,
-                base: None,
-                device: worker.device.as_deref(),
-            };
-            project_at(&place, bot, listed)
+            resolve(place)
         })
+    }
 }
 
 fn project_at(place: &Place, bot: Option<&BotRecord>, listed: &Listed) -> Option<ItemProject> {
+    #[cfg(test)]
+    PROJECT_READS.set(PROJECT_READS.get() + 1);
     let cwd = place.cwd.trim();
     if cwd.is_empty()
         || listed.is_home_ground(cwd)
@@ -258,7 +349,11 @@ mod tests {
                 ..ItemRecord::default()
             };
             item.work = work.map(|work| serde_json::from_value(work).unwrap());
-            Some(item_project(&item, Some(&bot), &state, &listed)?.name)
+            Some(
+                ItemProjects::new(&state, &listed)
+                    .get(&item, Some(&bot))?
+                    .name,
+            )
         };
         // By its session file or its tab, the newest that runs in a project first.
         assert_eq!(
@@ -282,6 +377,98 @@ mod tests {
         }
         // No tab holds it and no record names its folder: no label, never a guess.
         assert_eq!(linked(&["/s/gone.jsonl", "/s/home.jsonl"], None), None);
+    }
+
+    #[test]
+    fn a_project_keeps_the_first_tab_and_the_newest_worker_across_names_and_devices() {
+        use crate::agentctl::journal::bots::BotWorker;
+        use crate::agentctl::journal::items::ItemLink;
+
+        let state: HostState = serde_json::from_value(serde_json::json!({ "tabs": [
+            { "tabId": "first", "status": "ready", "cwd": "/far/first", "device": "desk",
+              "sessionPath": "shared", "formerIds": ["old", "older"] },
+            { "tabId": "old", "status": "ready", "cwd": "/far/second", "device": "desk",
+              "sessionPath": "shared" },
+            { "tabId": "third", "status": "ready", "cwd": "/far/third", "device": "other",
+              "sessionPath": "shared" },
+            { "tabId": "local", "status": "ready", "cwd": "/here/local", "sessionPath": "shared" },
+        ] }))
+        .unwrap();
+        // Compare both indexes with the single-lookup paths used outside the feed.
+        let index = Tabs::new(&state.tabs);
+        for target in ["first", "old", "older", "shared", "third", "missing"] {
+            assert_eq!(
+                index.links.get(target).copied(),
+                linked_tab(&state, &ItemRecord::default(), target)
+            );
+            for device in [None, Some("desk"), Some("other")] {
+                let worker = BotWorker {
+                    session: target.into(),
+                    device: device.map(str::to_owned),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    index.by_device.get(&(device, target)).copied(),
+                    super::super::bots::worker_tab(&worker, &state.tabs)
+                );
+            }
+        }
+        let worker = |session: &str, device: &str, cwd: &str| BotWorker {
+            session: session.into(),
+            device: Some(device.into()),
+            cwd: cwd.into(),
+            ..Default::default()
+        };
+        let bot = BotRecord {
+            id: "a".into(),
+            folder: "/bots/ada".into(),
+            workers: vec![
+                worker("first", "other", "/saved/direct"),
+                worker("shared", "other", "/saved/other"),
+                worker("old", "desk", "/saved/older"),
+                worker("shared", "desk", "/saved/newer"),
+                worker("closed", "desk", "/saved/closed"),
+                worker("closed", "desk", "/saved/newest"),
+            ],
+            ..Default::default()
+        };
+        let mut reversed = bot.clone();
+        reversed.id = "b".into();
+        reversed.workers.reverse();
+        let mut own = bot.clone();
+        own.id = "c".into();
+        own.folder = "/far/first".into();
+        let listed = Listed::of(&["/here/local"], &[], &[], &[]);
+        let mut projects = ItemProjects::new(&state, &listed);
+        let mut name = |bot, session: &str| {
+            let item = ItemRecord {
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: session.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            projects.get(&item, bot).map(|p| p.name)
+        };
+        // A previous tab id matches before a later current id. The worker's
+        // computer disambiguates the path; an unowned path is local only.
+        assert_eq!(name(Some(&bot), "old").as_deref(), Some("first"));
+        assert_eq!(name(None, "older").as_deref(), Some("first"));
+        assert_eq!(name(None, "shared").as_deref(), Some("local"));
+        for (session, newest, oldest) in [
+            ("first", "first", "direct"),
+            ("shared", "first", "third"),
+            ("closed", "newest", "closed"),
+        ] {
+            assert_eq!(name(Some(&bot), session).as_deref(), Some(newest));
+            assert_eq!(name(Some(&reversed), session).as_deref(), Some(oldest));
+        }
+        let reads = PROJECT_READS.get();
+        assert_eq!(name(Some(&own), "shared"), None);
+        assert_eq!(name(Some(&own), "old"), None);
+        assert_eq!(PROJECT_READS.get(), reads + 1);
+        assert_eq!(name(Some(&bot), "shared").as_deref(), Some("first"));
     }
 
     #[test]

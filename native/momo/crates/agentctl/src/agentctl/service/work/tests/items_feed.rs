@@ -1626,6 +1626,179 @@ async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_a_new_question_r
 }
 
 #[tokio::test]
+async fn bot_rates_project_old_home_replies_and_reject_bad_meters_without_negotiating() {
+    let mut world = bot_world("demo");
+    world["devices"] = json!([{"id":"peer","name":"Peer","state":"online"}]);
+    let (host, asked) = rig(world, Caps::default(), |method, args| {
+        assert_eq!(method, "remoteItemsQuery");
+        assert_eq!(args["request"]["action"], "botRates");
+        let mut home = json!({
+            "protocol":2,"bot":"b","identity":{"text":"private"},"routines":[], "live":[],
+            "workers":[{"session":"s","device":"desk","itemId":"i","state":"working",
+                "title":"work", "live":{"tool":"shell","model":"model","phase":"responding",
+                    "elapsed":1234,"tokensPerSecond":12.5,"estimatedRate":true}}]
+        });
+        match args["request"]["bot"].as_str().unwrap() {
+            "b" | "wrong" => {}
+            "broken" => {
+                home["bot"] = json!("broken");
+                home["workers"][0]["live"]["tokensPerSecond"] = json!(-1);
+            }
+            _ => unreachable!(),
+        }
+        Ok(home)
+    });
+    let query = |id: &str| json!({"protocol":2,"action":"botRates","bot":id,"device":"peer"});
+    assert_eq!(
+        host.items_query(query("b")).await.unwrap(),
+        json!({"protocol":2,"bot":"b","workers":[{"session":"s","device":"desk","itemId":"i",
+            "state":"working","live":{"phase":"responding","elapsed":1234,
+            "tokensPerSecond":12.5,"estimatedRate":true}}]})
+    );
+    for id in ["wrong", "broken"] {
+        let error = host.items_query(query(id)).await.unwrap_err();
+        assert_eq!(
+            error.message(),
+            "Invalid bot rates reply from the paired computer."
+        );
+    }
+    assert_eq!(asked.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn bot_rates_only_need_one_brief_per_busy_tab_and_none_with_a_lane_phase() {
+    use crate::agentctl::journal::bots::{BotWorker, WORKERS_KEPT};
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    let workers: Vec<_> = (0..8)
+        .map(|i| {
+            let session = if i == 0 {
+                "/s/work.jsonl".into()
+            } else {
+                format!("/s/{i}.jsonl")
+            };
+            tab(
+                &format!("work-{i}"),
+                json!({
+                    "sessionPath":session, "busy":true, "status":"running",
+                    "busySince":1, "backend":{"kind":"omp"}
+                }),
+            )
+        })
+        .collect();
+    world["tabs"] = json!(workers);
+    let (host, asked) = rig(
+        world,
+        Caps::default(),
+        main_of(|method, args| {
+            (method == "command" && args["command"]["type"] == "get_state").then(|| {
+                json!({"success":true,"data":{"isStreaming":true,"tokensPerSecond":14.5,
+                    "estimatedRate":true,"turnState":{"phase":"responding"}}})
+            })
+        }),
+    );
+    own_rows(&host, &root, "Rate test");
+    host.bots().change("b", |bot| {
+        bot.workers = (0..WORKERS_KEPT + 1)
+            .map(|i| BotWorker {
+                session: format!("closed-{i}"),
+                ..Default::default()
+            })
+            .collect();
+        for tab in &workers {
+            bot.workers.push(BotWorker {
+                session: tab["sessionPath"].as_str().unwrap().into(),
+                title: "Full worker metadata".into(),
+                ..Default::default()
+            });
+        }
+        // Two worker references to one tab must cost a single live read.
+        bot.workers.push(BotWorker {
+            session: "work-0".into(),
+            ..Default::default()
+        });
+    });
+    let home = host
+        .items_answer_from(&json!({"protocol":2,"action":"botHome","bot":"b"}))
+        .await
+        .unwrap();
+    let calls = || std::mem::take(&mut *asked.lock().unwrap());
+    let baseline = calls();
+    for command in [
+        "get_jobs",
+        "get_session_stats",
+        "get_transcript_page",
+        "get_state",
+    ] {
+        assert_eq!(
+            baseline
+                .iter()
+                .filter(|(m, a)| m == "command" && a["command"]["type"] == command)
+                .count(),
+            8,
+            "{command}"
+        );
+    }
+    assert!(baseline.iter().any(|(m, _)| m == "schedules.command"));
+    let request = json!({"protocol":2,"action":"botRates","bot":"b"});
+    let rates = host.items_answer_from(&request).await.unwrap();
+    let lean = calls();
+    assert_eq!(lean.len(), 8);
+    for (method, args) in lean {
+        assert_eq!(method, "command");
+        assert_eq!(args["command"], json!({"type":"get_state","brief":true}));
+    }
+    let rows = rates["workers"].as_array().unwrap();
+    assert_eq!(rates.as_object().unwrap().len(), 3);
+    assert_eq!(rows.len(), WORKERS_KEPT);
+    assert_eq!(rows[0], json!({"session":"closed-10","state":"closed"}));
+    for (worker, full) in rows.iter().zip(home["workers"].as_array().unwrap()) {
+        for key in ["session", "device", "state", "itemId"] {
+            assert_eq!(worker.get(key), full.get(key));
+        }
+        if worker["state"] == "working" {
+            let elapsed = worker["live"]["elapsed"].as_u64().unwrap();
+            assert_eq!(
+                worker["live"],
+                json!({"phase":"responding","elapsed":elapsed,
+                "tokensPerSecond":14.5,"estimatedRate":true})
+            );
+        }
+        assert!(worker.get("title").is_none());
+    }
+    assert_eq!(rows[WORKERS_KEPT - 1]["itemId"], "collision");
+
+    // Incomplete OMP snapshots have a current rate too. No stats or plan RPC is needed for it.
+    let lane = format!("test-bot-rates-{}", std::process::id());
+    let responder = crate::sidecar::register_test_live_lane(
+        &lane,
+        crate::sidecar::LaneLiveSnapshot {
+            phase: Some("tool_running".into()),
+            output_rate: Some((20.0, false)),
+            tool: Some(("shell".into(), json!({"command":"private"}))),
+            ..Default::default()
+        },
+    );
+    let mut world = bot_world("demo");
+    world["tabs"] = json!(workers);
+    for tab in world["tabs"].as_array_mut().unwrap() {
+        tab["laneTab"] = json!(lane);
+    }
+    crate::ports::apply_state(host.host.port(), 1, &world.to_string()).unwrap();
+    let rates = host
+        .items_query(json!({"protocol":2,"action":"botRates","bot":"b","device":null}))
+        .await
+        .unwrap();
+    crate::sidecar::unregister_test_lane(&lane);
+    responder.abort();
+    assert!(calls().is_empty());
+    let live = &rates["workers"][WORKERS_KEPT - 1]["live"];
+    assert_eq!(live["tokensPerSecond"], 20.0);
+    assert_eq!(live["phase"], "tool_running");
+    assert_eq!(live.as_object().unwrap().len(), 3);
+}
+
+#[tokio::test]
 async fn bot_home_returns_identical_host_authoritative_snapshot_for_local_and_peer() {
     let root = Scratch::new();
     let root_dir = root.0.to_string_lossy().into_owned();
@@ -2591,6 +2764,152 @@ async fn switched_bot_shared_original_is_never_aliased_and_explicit_open_rejoins
 }
 
 #[tokio::test]
+async fn project_resolution_indexes_tabs_and_worker_history_once_per_feed() {
+    use super::super::item_project::{PROJECT_READS, TAB_CANDIDATES, WORKER_CANDIDATES};
+    use crate::agentctl::journal::bots::BotWorker;
+
+    let root = Scratch::new();
+    let tabs: Vec<_> = (0..64)
+        .map(|i| {
+            json!({
+                "tabId": format!("tab-{i}"), "formerIds": [format!("old-{i}")],
+                "sessionPath": format!("live-{i}"), "status": "ready",
+                "device": "desk", "cwd": "/far/shop",
+            })
+        })
+        .collect();
+    let (host, _) = rig(json!({"tabs": tabs}), Caps::default(), main_of(|_, _| None));
+    host.bots().add(BotRecord {
+        id: "b".into(),
+        folder: root.0.to_string_lossy().into(),
+        workers: (0..256)
+            .map(|i| BotWorker {
+                session: format!("retired-{i}"),
+                device: Some("desk".into()),
+                ..Default::default()
+            })
+            .collect(),
+        ..Default::default()
+    });
+    host.items().new_board("b");
+    for i in 0..256 {
+        host.items()
+            .add(ItemRecord {
+                id: format!("item-{i}"),
+                bot: "b".into(),
+                number: i + 1,
+                status: "working".into(),
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: format!("old-{}", i % 64),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    // A link matches a tab, but no historical worker. Each miss used to try
+    // 256 workers × 64 tabs per row, then resolve the same project again.
+    let state = host.host.state();
+    let mut before = 0;
+    {
+        let bots = host.bots();
+        for item in host.items().bot_open("b") {
+            let target = &item.links[0].target;
+            for worker in bots.all()[0].workers.iter().rev() {
+                assert_ne!(&worker.session, target);
+                assert!(super::super::bots::worker_tab(worker, &state.tabs).is_none());
+                before += state.tabs.len();
+            }
+        }
+    }
+    assert_eq!(before, 4_194_304);
+    TAB_CANDIDATES.set(0);
+    WORKER_CANDIDATES.set(0);
+    PROJECT_READS.set(0);
+    let feed = peer_feed(&host, None);
+    let rows = feed["open"].as_array().unwrap();
+    assert_eq!(rows.len(), 256);
+    assert!(
+        rows.iter()
+            .all(|row| row["project"] == "shop" && row["projectDevice"] == "desk")
+    );
+    let probes = || {
+        (
+            TAB_CANDIDATES.get(),
+            WORKER_CANDIDATES.get(),
+            PROJECT_READS.get(),
+        )
+    };
+    let after = probes();
+    eprintln!(
+        "project tab probes before = {before}, after (tabs, workers, resolutions) = {after:?}"
+    );
+    assert_eq!(after, (64, 256, 1));
+    let unchanged = peer_feed(&host, Some(&feed["version"]));
+    assert_eq!(unchanged["kind"], "delta");
+    assert_eq!(unchanged["set"], json!([]));
+    assert_eq!(probes(), after);
+}
+
+#[tokio::test]
+async fn item_project_changes_invalidate_a_feed_even_with_unchanged_sessions() {
+    let root = Scratch::new();
+    let mut world = json!({"tabs": [{
+        "tabId": "new", "status": "ready", "cwd": "/far/one", "device": "desk",
+        "formerIds": ["old"], "sessionPath": "/s/work.jsonl",
+    }]});
+    let (host, _) = rig(world.clone(), Caps::default(), main_of(|_, _| None));
+    own_rows(&host, &root, "Moves");
+    host.items()
+        .change("collision", |item| {
+            item.links[0].target = "old".into();
+            item.version += 1;
+        })
+        .unwrap();
+    let mut feed = peer_feed(&host, None);
+    assert_eq!(feed["open"][0]["project"], "one");
+    let mut change = |seq, world: &Value, project: Value| {
+        crate::ports::apply_state(host.host.port(), seq, &world.to_string()).unwrap();
+        let next = peer_feed(&host, Some(&feed["version"]));
+        assert_eq!(next["kind"], "seed");
+        assert_ne!(next["version"], feed["version"]);
+        assert_eq!(next["open"][0]["project"], project);
+        feed = next;
+    };
+    world["tabs"][0]["cwd"] = json!("/far/two");
+    change(1, &world, json!("two"));
+    world["tabs"][0]["worktree"] = json!({"baseCwd":"/far/three", "branch":"b", "path":"/far/two"});
+    change(2, &world, json!("three"));
+    world["tabs"][0]["worktree"]["baseCwd"] = json!("/far/four");
+    change(3, &world, json!("four"));
+    world["tabs"][0]["formerIds"] = json!([]);
+    change(4, &world, Value::Null);
+
+    // An ordinary tab can become a viewer. That disqualifies it as a
+    // managed worker, even if its id, path and project did not change.
+    host.items()
+        .change("collision", |item| {
+            item.work = Some(
+                serde_json::from_value(json!({
+                    "generation": 1, "requestedBy": "b", "effectKey": "e",
+                    "device": "desk", "session": "/s/work.jsonl", "acceptedTab": "new",
+                }))
+                .unwrap(),
+            );
+            item.version += 1;
+        })
+        .unwrap();
+    let managed = peer_feed(&host, Some(&feed["version"]));
+    assert_eq!(managed["set"][0]["project"], "four");
+    world["tabs"][0]["viewing"] = json!(true);
+    crate::ports::apply_state(host.host.port(), 5, &world.to_string()).unwrap();
+    let viewer = peer_feed(&host, Some(&managed["version"]));
+    assert_eq!(viewer["kind"], "seed");
+    assert!(viewer["open"][0].get("project").is_none());
+}
+
+#[tokio::test]
 async fn a_row_names_the_project_its_work_runs_in_and_no_other_row_has_a_label() {
     let root = Scratch::new();
     let mut world = bot_world(root.0.to_str().unwrap());
@@ -2636,4 +2955,19 @@ async fn a_row_names_the_project_its_work_runs_in_and_no_other_row_has_a_label()
     };
     assert_eq!(row("collision")["project"], "shop");
     assert!(row("plain").get("project").is_none());
+    let detail = host
+        .items_query_from(
+            &json!({"protocol":2, "action":"itemDetail", "bot":"b", "id":"collision"}),
+        )
+        .unwrap();
+    host.items_change_from(&json!({"action":"item", "id":"collision", "status":"done"}))
+        .await
+        .unwrap();
+    let page = host
+        .items_query_from(&json!({"protocol":2, "action":"itemsPage", "id":"b"}))
+        .unwrap();
+    for same in [&detail["item"], &page["closed"][0]] {
+        assert_eq!(same["project"], "shop");
+        assert_eq!(same["projectFolder"], "/code/shop");
+    }
 }

@@ -3252,7 +3252,7 @@ fn named_worker<'a>(
 
 /// The newest item a worker's session or tab is linked to.
 pub(super) struct WorkerItem {
-    id: String,
+    pub(super) id: String,
     number: u32,
     title: String,
     /// The item's reservation is this session's or tab's: the item is its work.
@@ -3333,6 +3333,34 @@ pub(super) fn collect_worker_items(
     out
 }
 
+/// Home and its meter agree about a restored worker even before its first agent_start.
+pub(super) fn worker_state(tab: Option<&ControlTab>) -> (&'static str, Option<&'static str>) {
+    let startup = tab.and_then(ControlTab::worker_startup);
+    let state = match tab {
+        Some(tab) if tab.busy || tab.resuming || startup.is_some() => "working",
+        Some(_) => "idle",
+        None => "closed",
+    };
+    (state, startup)
+}
+
+/// In name priority order. A session and its tab can link the same item, but only one may hold it.
+pub(super) fn worker_links<'a>(
+    worker: &'a BotWorker,
+    tab: Option<&'a ControlTab>,
+    item_links: Option<&'a WorkerItems>,
+) -> impl Iterator<Item = &'a WorkerItem> + Clone {
+    let links = item_links.and_then(|links| links.get(&worker.device));
+    [
+        Some(worker.session.as_str()),
+        tab.and_then(|tab| tab.session_path.as_deref()),
+        tab.map(|tab| tab.tab_id.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(move |name| links?.get(name))
+}
+
 /// One of a bot's workers as the state carries it (`BotWorker` of `src/shared/bots.ts`): the record, what its tab on
 /// this computer does now (`working`, `idle`, or `closed` when no tab holds it), its worktree path, and the newest
 /// bot item linked to it (`itemId`, `itemNumber`, `itemTitle`, and `holdsItem` when that item is its work).
@@ -3342,15 +3370,9 @@ pub(super) fn worker_json(
     item_links: Option<&WorkerItems>,
 ) -> Value {
     let tab = worker_tab(worker, tabs);
-    let startup = tab.and_then(ControlTab::worker_startup);
     let mut value = serde_json::to_value(worker).unwrap_or(Value::Null);
-    value["state"] = json!(match tab {
-        // A restored worker is already continuing before its first agent_start.
-        // Calling it idle here invites a second dispatch while it is starting.
-        Some(tab) if tab.busy || tab.resuming || startup.is_some() => "working",
-        Some(_) => "idle",
-        None => "closed",
-    });
+    let (state, startup) = worker_state(tab);
+    value["state"] = json!(state);
     if let Some(startup) = startup {
         value["startup"] = json!(startup);
     }
@@ -3377,22 +3399,15 @@ pub(super) fn worker_json(
     {
         value["worktree"] = json!(worker.cwd);
     }
-    if let Some(links) = item_links.and_then(|links| links.get(&worker.device)) {
-        let names = [
-            Some(worker.session.as_str()),
-            tab.and_then(|tab| tab.session_path.as_deref()),
-            tab.map(|tab| tab.tab_id.as_str()),
-        ];
-        let known = || names.iter().flatten().filter_map(|name| links.get(*name));
-        if let Some(item) = known().next() {
-            value["itemId"] = json!(item.id);
-            value["itemNumber"] = json!(item.number);
-            value["itemTitle"] = json!(item.title);
-            if let Some(held) = known().find(|one| one.id == item.id && one.held) {
-                value["holdsItem"] = json!(true);
-                if held.review {
-                    value["reviewer"] = json!(true);
-                }
+    let mut links = worker_links(worker, tab, item_links);
+    if let Some(item) = links.clone().next() {
+        value["itemId"] = json!(item.id);
+        value["itemNumber"] = json!(item.number);
+        value["itemTitle"] = json!(item.title);
+        if let Some(held) = links.find(|one| one.id == item.id && one.held) {
+            value["holdsItem"] = json!(true);
+            if held.review {
+                value["reviewer"] = json!(true);
             }
         }
     }

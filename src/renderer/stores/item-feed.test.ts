@@ -60,7 +60,7 @@ function fixture() {
 	let changed: (value: ItemsV2Change) => void = () => {
 		throw new Error("No feed subscriber");
 	};
-	const itemsV2 = vi.fn<(...args: [string | null, ItemsV2Request]) => Promise<unknown>>();
+	const itemsV2 = vi.fn<(device: string | null, request: ItemsV2Request, notice?: string) => Promise<unknown>>();
 	const itemChange = vi.fn().mockResolvedValue({});
 	const legacy = vi.fn(() => {
 		throw new Error("v1 read or subscription");
@@ -84,7 +84,7 @@ function fixture() {
 		itemsV2,
 		itemChange,
 		legacy,
-		change: (device: string | null, reseed = false) => changed({ device, reseed }),
+		change: (device: string | null, reseed = false, notice?: string) => changed({ device, reseed, notice }),
 	};
 }
 // A fresh module graph models opening a renderer against the same origin's stored pages.
@@ -278,6 +278,128 @@ it("negotiates each device, keeps its rows offline and never routes a colliding 
 	await expect(s.command({ action: "item", id: "row-1", device: "peer", comment: "not here" })).rejects.toThrow();
 	expect(f.itemChange).toHaveBeenCalledTimes(1);
 	expect(f.legacy).not.toHaveBeenCalled();
+});
+
+describe("paired feed notification reads (#1093)", () => {
+	const full = { protocol: 2, action: "itemsFeed" };
+	const delta = { ...full, since: "peer.1" };
+	const paired = async (peer: Feed = seed([], delta.since)) => {
+		const f = fixture();
+		const remote = { device: "peer", name: "Desk", online: true };
+		f.itemsV2.mockImplementation(async device => (device ? peer : { ...seed([]), remote: [{ ...remote }] }));
+		const { ensureBots, syncBotFeed, useBotsStore } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		expect(f.itemsV2.mock.calls).toStrictEqual([
+			[null, full],
+			["peer", full],
+		]);
+		f.itemsV2.mockClear();
+		return { ...f, remote, syncBotFeed, useBotsStore };
+	};
+
+	afterEach(() => vi.useRealTimers());
+
+	it("echoes only the latest pending notice, outside the peer query, once", async () => {
+		const f = await paired();
+		const pending = Promise.withResolvers<Feed>();
+		f.itemsV2.mockReturnValueOnce(pending.promise).mockResolvedValue(seed([row(3)], "peer.3"));
+		f.change("peer", false, "first");
+		f.change("peer", false, "second");
+		f.change("peer", false, "third");
+		expect(f.itemsV2).toHaveBeenCalledOnce();
+		pending.resolve(seed([row(2)], "peer.2"));
+		await settleFeed();
+		expect(f.useBotsStore.getState().state.items.map(r => r.id)).toEqual(["row-3"]);
+		f.syncBotFeed("peer");
+		await settleFeed();
+		f.change("peer");
+		await settleFeed();
+		const fresh = { ...full, since: "peer.3" };
+		expect(f.itemsV2.mock.calls).toStrictEqual([
+			["peer", delta, "first"],
+			["peer", delta, "third"],
+			["peer", fresh],
+			["peer", fresh],
+		]);
+	});
+
+	it.each(["before", "after"])("keeps a manual refresh queued %s a push independent", async order => {
+		const f = await paired();
+		const pending = Promise.withResolvers<Feed>();
+		f.itemsV2.mockReturnValueOnce(pending.promise);
+		f.change("peer", false, "first");
+		if (order === "before") f.syncBotFeed("peer");
+		f.change("peer", false, "second");
+		if (order === "after") f.syncBotFeed("peer");
+		pending.resolve(seed([], "peer.2"));
+		await settleFeed();
+		expect(f.itemsV2.mock.calls).toStrictEqual([
+			["peer", delta, "first"],
+			["peer", delta],
+		]);
+	});
+
+	it("leaves recovery seeds, forced seeds and a new connection free of the previous notices", async () => {
+		const f = await paired();
+		f.itemsV2.mockResolvedValueOnce({
+			protocol: 2,
+			kind: "delta",
+			base: "gap.1",
+			version: "gap.2",
+			set: [],
+			remove: [],
+			counts: {},
+		});
+		f.change("peer", false, "gap");
+		await settleFeed();
+		f.change("peer", true, "forced");
+		await settleFeed();
+		const pending = Promise.withResolvers<Feed>();
+		f.itemsV2.mockReturnValueOnce(pending.promise);
+		f.change("peer", false, "old");
+		f.change("peer", false, "queued");
+		for (const online of [false, true]) {
+			f.remote.online = online;
+			f.change(null, true);
+			await settleFeed();
+		}
+		pending.resolve(seed([row(99)], "peer.99"));
+		await settleFeed();
+		expect(f.useBotsStore.getState().state.items).toEqual([]);
+		expect(f.itemsV2.mock.calls.filter(([device]) => device === "peer")).toStrictEqual([
+			["peer", delta, "gap"],
+			["peer", full],
+			["peer", full],
+			["peer", delta, "old"],
+			["peer", full],
+		]);
+	});
+
+	it("retries a failed notification read without its notice", async () => {
+		const f = await paired();
+		vi.useFakeTimers();
+		f.itemsV2.mockRejectedValueOnce(new Error("Disconnected"));
+		f.change("peer", false, "retry");
+		await vi.advanceTimersByTimeAsync(500);
+		expect(f.itemsV2.mock.calls).toStrictEqual([
+			["peer", delta, "retry"],
+			["peer", delta],
+		]);
+	});
+
+	it("never attaches a notice to a local or legacy cursor", async () => {
+		const since = "v1:desk.2";
+		const f = await paired({ ...seed([], since), legacy: true });
+		f.change(null, false, "local");
+		await settleFeed();
+		f.change("peer", false, "legacy");
+		await settleFeed();
+		expect(f.itemsV2.mock.calls).toStrictEqual([
+			[null, { ...full, since: "local.1" }],
+			["peer", { ...full, since }],
+		]);
+	});
 });
 
 it("restores a paired group's card-only reply and replaces it once when its host reconnects", async () => {

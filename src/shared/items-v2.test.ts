@@ -41,6 +41,32 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("protocol 2 across host versions", () => {
+	it("keeps only the worker identity, state and live meter in a botRates reply", () => {
+		const request = { protocol: 2, action: "botRates", bot: bot.id } as const;
+		expect(ItemsV2RequestSchema.parse(request)).toEqual(request);
+		expect(ItemsV2RequestSchema.safeParse({ ...request, device: "other" }).success).toBe(false);
+		const live = { phase: "responding", elapsed: 1234, tokensPerSecond: 37.5, estimatedRate: true };
+		const worker = { session: "/s", device: "other", state: "working", itemId: "i1", live };
+		const report = { protocol: 2, bot: bot.id, workers: [worker] };
+		expect(parseItemsV2Reply(request, report)).toEqual(report);
+		expect(() => parseItemsV2Reply(request, { ...report, bot: "another" })).toThrow();
+		for (const bad of [{ elapsed: -1 }, { tokensPerSecond: -1 }, { estimatedRate: "yes" }]) {
+			expect(() => parseItemsV2Reply(request, { ...report, workers: [{ ...worker, live: bad }] })).toThrow();
+		}
+		const full = {
+			...worker,
+			title: "Work",
+			cwd: "/work",
+			branch: null,
+			since: at,
+			live: { ...live, tool: "shell", model: "provider/id", usageTotal: 1234 },
+		};
+		const raw = { version: "old.1", state: { bots: [{ ...bot, workers: [full] }], items: [] } };
+		expect(projectLegacyItemsV2(request, raw)).toEqual({ ...report, legacy: true });
+		const home = projectLegacyItemsV2({ ...request, action: "botHome" }, raw);
+		expect(parseItemsV2Reply(request, home)).toEqual({ ...report, legacy: true });
+	});
+
 	it("keeps individual check receipts on details only, including superseded results and their report", () => {
 		const evidence = [
 			{ report: "m1", source: "review", command: "inspect", status: "unknown", generation: 0 },

@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use super::{accounts, item_feeds, room_feeds};
 use crate::ipc::{Handled, IpcContext};
 use crate::server::Fault;
+use momo_remote::remote::devices::client::FeedAccess;
 use momo_remote::web::uploads;
 
 pub fn ipc_schedules_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -276,20 +277,32 @@ pub fn ipc_bots_items_v2(ctx: IpcContext, args: Vec<Value>) -> Handled {
         let source = device.as_str().map(str::to_owned);
         request["device"] = device;
         let feed = request["action"] == "itemsFeed";
-        let query = async {
+        let query = |refresh| async {
             bot_service(&ctx)
                 .await?
-                .items_query(request)
+                .items_query_for(request, refresh)
                 .await
                 .map_err(|e| crate::agentctl::service::fault_of(&e))
         };
         if !feed {
-            return query.await.map(Some);
+            return query(None).await.map(Some);
         }
         // The first successful read subscribes this specific window or page (`item_feeds`).
         let viewer = item_feeds::viewer_of(&ctx)
             .ok_or_else(|| Fault::new("failed", "The requesting window closed"))?;
-        item_feeds::read(viewer, source, query).await.map(Some)
+        let access = match &viewer {
+            item_feeds::Viewer::Window(_) => Some(FeedAccess::Owner),
+            item_feeds::Viewer::Page(_) => ctx.caller.device_id.clone().map(FeedAccess::Web),
+        };
+        let notice = args.next();
+        item_feeds::read_notified(
+            viewer,
+            source,
+            notice.as_ref().and_then(Value::as_str),
+            |stamp| query(stamp.zip(access)),
+        )
+        .await
+        .map(Some)
     })
 }
 
