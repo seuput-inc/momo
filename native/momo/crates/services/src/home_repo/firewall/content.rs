@@ -1,23 +1,45 @@
+use std::borrow::Cow;
 use std::sync::LazyLock;
 
 use icu_normalizer::ComposingNormalizerBorrowed;
 use percent_encoding::percent_decode_str;
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use super::{FILE_LIMIT, Reason, Result};
 
-// Supplement the shared redactor with credential formats found outside log lines,
-// including split assignments, auth headers, temporary credentials and JWTs.
+mod sanitize;
+pub use sanitize::Redactor;
+
+// A split assignment covers the value line too, including a quoted string
+// that spans several lines. Never retain the tail of an unclosed string.
+static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?imx)
+        (?:
+            (?: (?P<credential> authorization | (?:set-)?cookie | api[-_\s]?key | private[-_\s]?key
+              | token | (?:client[-_\s]?)?secret | pass(?:word|wd|phrase) | pwd
+              | (?:account|access)[-_\s]?key | credential | x-amz-signature | 비밀번호 )
+              | \b (?: momo[-_][a-z0-9_-]+ | (?:session|device|agent|bot|task|work|item|binding|dispatch|op|proposal)[-_]?id
+                  | (?:task|item)[-_]?(?:number|no) | search[-_]?score | index[-_]?version
+                  | (?:세션|기기|작업)\s*(?:id|번호) | embeddings? | idempotency[-_]?key )
+            ) [\\'"]* \s* [:=]
+          | (?P<flag> --(?:api[-_]key|token|access[-_]token|password|client[-_]secret) ) \s+
+          | ^ [\x20\t]* ['"]? momo ['"]? \s* :
+        ) \s* (?P<value> " (?: [^"\\] | \\(?s:.) )* (?: " | \\? \z )
+                | ' [^']* (?: ' | \z )
+                | \x60 [^\x60]* (?: \x60 | \z )
+                | \S )
+    "#,
+    )
+    .expect("home private assignments")
+});
+
+// Supplement the shared redactor with auth headers, temporary credentials and JWTs.
 static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-        (?: authorization | (?:set-)?cookie | api[-_\s]?key | private[-_\s]?key
-          | token | (?:client[-_\s]?)?secret | pass(?:word|wd) | pwd | access[-_]?key
-          | credential | x-amz-signature | 비밀번호 )
-            [\\'"]* \s* [:=] \s* \S
-        | \bbearer \s+ \S+
-        | :// [^\s/?\#]+ @ [^\s/]
-        | ----- \s* begin [^\r\n-]* private \s+ key
+          \b (?: bearer | authorization \s* : \s* basic ) \s+ (?P<auth> \S+)
+        | :// (?P<userinfo> [^\s/?\#]+ ) @ [^\s/]
         | (?: gh[pousr]_ | github_pat_ | glpat- | sk- | [rs]k_(?:live|test)_
             | whsec_ | xox[baprs]- | xapp- | npm_ | pypi- | ya29\. ) [a-z0-9_-]{12,}
         | (?: AKIA | ASIA ) [a-z0-9]{16}
@@ -26,6 +48,19 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
     "#,
     )
     .expect("home credential patterns")
+});
+
+// Use the same boundaries during rejection and recovery. A clipped PEM key
+// has no end marker, so everything up to the end of the input is private.
+static PRIVATE_KEY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?isx)
+            ----- \s* begin [^\r\n-]* private \s+ key
+            .*? (?: ----- \s* end [^\r\n-]* private \s+ key [^\r\n-]* ----- | \z )
+          | (?P<orphan> ----- \s* end [^\r\n-]* private \s+ key )
+        ",
+    )
+    .expect("home private key boundaries")
 });
 
 // Email, international and domestic telephone numbers, Korean resident numbers,
@@ -47,31 +82,33 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("home personal information patterns")
 });
 
-// A bare macOS profile needs a boundary so projects/users/guide.md is portable.
+// A bare profile needs a boundary so projects/users/guide.md is portable.
 // Preserve the existing check for a nested path inside a profile.
 static PROFILE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
-          [a-z]:[/\\]+Users[/\\]+ [^\s/\\]
-        | (?: ^ | [^\w./\\-] | file:// ) /Users/ [^\s/\\]
-        | /Users/ [^\s/\\]+ [/\\]
+          (?:
+              (?P<windows> (?: file:/+ )? [a-z]:[/\\]+Users[/\\]+ )
+            | (?: (?P<edge> ^ | [^\w./\\-] ) | file:// ) /(?:Users|home)/+
+          ) [^\s/\\] [^\s/\\\x60"<>]*
+          (?P<extra> (?: [\x20]+ [^\s/\\\x60"<>]+ )* )
+          (?P<tail> [/\\]+ [^\s\x60"<>]* )?
+        | /Users/ [^\s/\\]+ (?P<nested> [/\\]+ [^\s\x60"<>]* )
     "#,
     )
     .expect("home profile paths")
 });
 
-// The repository contains portable knowledge only. These fields belong in the
-// local binding, index or receipt, even if they arrive inside quoted JSON.
+// Keep agent envelopes and their contents local.
 static INTERNAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"(?imx)
-        \b (?: momo[-_][a-z0-9_-]+ | (?:session|device|agent|bot|task|work|item|binding|dispatch|op|proposal)[-_]?id
-            | (?:task|item)[-_]?(?:number|no) | search[-_]?score | index[-_]?version
-            | (?:세션|기기|작업)\s*(?:id|번호) | embeddings? | idempotency[-_]?key )
-            [\\'"]* \s* [:=] \s* \S
-        | <momo-(?:agent-message|mail|worker)\b
+    Regex::new(
+        r"(?isx)
+          <momo-(?:agent-message|mail|worker)\b .*? (?: </momo-(?:agent-message|mail|worker)> | \z )
+        | </momo-(?:agent-message|mail|worker)\b
         | \bmomo://
-        | ^ [\x20\t]* ['"]? momo ['"]? \s* : \s* \S
-    "#).expect("home internal metadata patterns")
+    ",
+    )
+    .expect("home internal metadata patterns")
 });
 
 pub(super) fn invisible(c: char) -> bool {
@@ -99,34 +136,68 @@ pub fn validate_patch(text: &str) -> Result<()> {
 }
 
 fn validate_contents(text: &str) -> std::result::Result<(), Reason> {
-    if text
-        .chars()
-        .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
-    {
+    if text.contains(control) {
         return Err(Reason::InvalidText);
     }
-    inspect(text)?;
-    if text.contains('%') {
-        let decoded = percent_decode_str(text).decode_utf8_lossy();
-        if decoded != text {
-            inspect(&decoded)?;
+    inspect_views(text, inspect)
+}
+
+fn control(c: char) -> bool {
+    c.is_control() && !matches!(c, '\t' | '\r' | '\n')
+}
+
+fn strip(c: char) -> bool {
+    invisible(c) || control(c)
+}
+
+fn normalized(text: &str) -> Cow<'_, str> {
+    let mut plain = ComposingNormalizerBorrowed::new_nfkc().normalize(text);
+    if plain.contains(strip) {
+        plain.to_mut().retain(|c| !strip(c));
+    }
+    plain
+}
+
+// Check escaped forms too, before a proposal can go to the model. Markdown
+// headings used to get an additional check on parsing but plain prose did not.
+fn inspect_views(
+    text: &str,
+    mut visit: impl FnMut(&str) -> std::result::Result<(), Reason>,
+) -> std::result::Result<(), Reason> {
+    static ENTITY: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"&#(?:[xX][a-fA-F0-9]{1,6}|[0-9]{1,7});").unwrap());
+    let mut plain = normalized(text);
+    visit(&plain)?;
+    for _ in 0..2 {
+        if !plain.contains(['%', '&']) {
+            break;
         }
+        let decoded = percent_decode_str(&plain).decode_utf8_lossy();
+        let decoded = ENTITY.replace_all(&decoded, |m: &Captures<'_>| {
+            momo_base::web_peek::decode_entities(&m[0])
+        });
+        if decoded == plain {
+            break;
+        }
+        let view = normalized(&decoded);
+        visit(&view)?;
+        plain = Cow::Owned(view.into_owned());
     }
     Ok(())
 }
 
-fn inspect(text: &str) -> std::result::Result<(), Reason> {
-    let mut plain = ComposingNormalizerBorrowed::new_nfkc().normalize(text);
-    if plain.contains(invisible) {
-        plain.to_mut().retain(|c| !invisible(c));
-    }
-    if CREDENTIAL.is_match(&plain) || INTERNAL.is_match(&plain) {
+fn inspect(plain: &str) -> std::result::Result<(), Reason> {
+    if ASSIGNMENT.is_match(plain)
+        || CREDENTIAL.is_match(plain)
+        || PRIVATE_KEY.is_match(plain)
+        || INTERNAL.is_match(plain)
+    {
         return Err(Reason::Secret);
     }
-    if PROFILE.is_match(&plain) {
+    if PROFILE.is_match(plain) {
         return Err(Reason::PrivatePath);
     }
-    if PERSONAL.is_match(&plain) {
+    if PERSONAL.is_match(plain) {
         return Err(Reason::Personal);
     }
     let lines = plain.lines().map(str::to_owned).collect::<Vec<_>>();

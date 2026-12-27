@@ -157,6 +157,17 @@ describe("firewall diagnostics", () => {
 		expect(store().blocked).toBeNull();
 	});
 
+	it("keeps refusals of a replacement separate from the open repository", async () => {
+		const manage = vi.spyOn(api, "manage");
+		for (const op of ["connect", "organize"] as const) {
+			manage.mockResolvedValueOnce(refusal);
+			const request = { op, repository: "example/notes" };
+			await expect(store().manage(request)).rejects.toThrow(refusal.error);
+			expect(manage).toHaveBeenLastCalledWith(request);
+			expect(store()).toMatchObject({ snapshot, blocked: null, phase: "connected" });
+		}
+	});
+
 	it("retains a failed draft across background sync and clears its notice on retry or discard", async () => {
 		const save = vi.spyOn(api, "save");
 		for (const retry of [true, false]) {

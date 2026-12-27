@@ -17,24 +17,24 @@ fn portable_key(path: &str) -> String {
         .to_lowercase()
 }
 
-fn parse_tree(data: &[u8], blocked: &mut Blocked) -> Result<Tree> {
-    let mut tree = Tree::new();
-    let mut seen = BTreeSet::new();
-    let mut directories = BTreeMap::new();
+/// Even in a rejected snapshot, never dereference links, submodules,
+/// executable files or oversized objects. Paths are untrusted at this point.
+fn regular_blobs(data: &[u8], mut skip: impl FnMut(&str, Reason)) -> Result<Vec<(&str, String)>> {
+    let mut files = Vec::new();
     if data.is_empty() {
-        return Ok(tree);
+        return Ok(files);
     }
     let listing = data.strip_suffix(&[0]).ok_or(Error::InvalidPath)?;
-    'entries: for item in listing.split(|b| *b == 0) {
+    for item in listing.split(|b| *b == 0) {
         let Ok(item) = std::str::from_utf8(item) else {
-            blocked.add("", Reason::InvalidPath);
+            skip("", Reason::InvalidPath);
             continue;
         };
         let (meta, path) = item.split_once('\t').ok_or(Error::InvalidPath)?;
         let mut fields = meta.split_ascii_whitespace();
         let mode = fields.next();
         if mode != Some("100644") || fields.next() != Some("blob") {
-            blocked.add(
+            skip(
                 path,
                 if mode == Some("120000") {
                     Reason::Symlink
@@ -50,9 +50,19 @@ fn parse_tree(data: &[u8], blocked: &mut Blocked) -> Result<Tree> {
             .and_then(|s| s.parse::<usize>().ok())
             .ok_or(Error::InvalidPath)?;
         if size > firewall::FILE_LIMIT {
-            blocked.add(path, Reason::TooLarge);
+            skip(path, Reason::TooLarge);
             continue;
         }
+        files.push((path, blob));
+    }
+    Ok(files)
+}
+
+fn parse_tree(data: &[u8], blocked: &mut Blocked) -> Result<Tree> {
+    let mut tree = Tree::new();
+    let mut seen = BTreeSet::new();
+    let mut directories = BTreeMap::new();
+    'entries: for (path, blob) in regular_blobs(data, |path, reason| blocked.add(path, reason))? {
         if let Err(error) = firewall::check_path(path) {
             blocked.collect(error)?;
             continue;
@@ -93,7 +103,7 @@ impl Git {
         Ok(tree)
     }
 
-    fn list_tree(&self, root: &Path, oid: &str, blocked: &mut Blocked) -> Result<Tree> {
+    fn listing(&self, root: &Path, oid: &str) -> Result<Vec<u8>> {
         checked_oid(oid)?;
         let listing = self.raw_at(
             root,
@@ -103,7 +113,64 @@ impl Git {
         if listing.code != 0 {
             return Err(failure(&listing));
         }
-        parse_tree(&listing.stdout, blocked)
+        Ok(listing.stdout)
+    }
+
+    fn list_tree(&self, root: &Path, oid: &str, blocked: &mut Blocked) -> Result<Tree> {
+        parse_tree(&self.listing(root, oid)?, blocked)
+    }
+
+    /// Read the rejected source by object ID only. No checkout, filename
+    /// interpolation, path-based reads or transfer of its Git history.
+    pub fn import_markdown(
+        &self,
+        oid: &str,
+        mut accept: impl FnMut(&str, String) -> Result<()>,
+    ) -> Result<Skipped> {
+        let mut skipped = Skipped::default();
+        let data = self.listing(&self.root, oid)?;
+        let files = regular_blobs(&data, |_, reason| match reason {
+            Reason::TooLarge => skipped.large += 1,
+            _ => skipped.unsafe_file += 1,
+        })?;
+        let markdown: Vec<_> = files
+            .iter()
+            .filter_map(|(path, oid)| {
+                if path.rsplit_once('.').is_some_and(|(_, ext)| {
+                    ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown")
+                }) {
+                    Some((*path, oid.as_str()))
+                } else {
+                    skipped.other += 1;
+                    None
+                }
+            })
+            .collect();
+        // A credential can also be quoted without its label in an earlier
+        // document. Scan bounded blobs first without holding all the bodies.
+        let mut redactor = firewall::Redactor::default();
+        self.read_blobs(&markdown, |_, bytes| {
+            if let Ok(text) = std::str::from_utf8(bytes) {
+                redactor.observe(text)?;
+            }
+            Ok(())
+        })?;
+        self.read_blobs(&markdown, |path, bytes| {
+            let text = std::str::from_utf8(bytes)
+                .ok()
+                .and_then(|text| redactor.sanitize(text));
+            match text {
+                Some(text)
+                    if index::check_metadata("document.md", &text).is_ok()
+                        && index::check_replacement(None, &text).is_ok() =>
+                {
+                    accept(path, text)?
+                }
+                _ => skipped.unsafe_file += 1,
+            }
+            Ok(())
+        })?;
+        Ok(skipped)
     }
 
     /// The partial tree is private to preflight. Only entries with admitted
@@ -120,6 +187,16 @@ impl Git {
         &self,
         entries: &[(&str, &str)],
         mut consume: impl FnMut(&str, Result<&str>) -> Result<()>,
+    ) -> Result<()> {
+        self.read_blobs(entries, |path, content| {
+            consume(path, firewall::checked_file(path, content))
+        })
+    }
+
+    fn read_blobs(
+        &self,
+        entries: &[(&str, &str)],
+        mut consume: impl FnMut(&str, &[u8]) -> Result<()>,
     ) -> Result<()> {
         for group in entries.chunks(BLOB_GROUP) {
             let mut input = String::new();
@@ -153,7 +230,7 @@ impl Git {
                 if firewall::blob(content) != oid {
                     return Err(Error::RevisionConflict);
                 }
-                consume(path, firewall::checked_file(path, content))?;
+                consume(path, content)?;
                 bytes = &bytes[size + 1..];
             }
             if !bytes.is_empty() {
@@ -346,6 +423,14 @@ impl Git {
         self.cmd(&["update-ref", &self.branch, oid, old.unwrap_or("")])?;
         Ok(())
     }
+}
+
+/// Nothing identifying a skipped file leaves the import scan.
+#[derive(Default)]
+pub(in crate::home_repo) struct Skipped {
+    pub large: usize,
+    pub other: usize,
+    pub unsafe_file: usize,
 }
 
 #[cfg(test)]

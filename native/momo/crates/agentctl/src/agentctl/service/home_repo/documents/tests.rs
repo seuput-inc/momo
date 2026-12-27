@@ -214,9 +214,9 @@ impl CuratorPort for Writer {
     fn model(&self) -> Option<String> {
         self.answer.map(|_| "Fixture model".into())
     }
-    fn assist(&self, _: &Lease, proposals: &[Submission]) -> Option<Assistance> {
-        let home = self.home.upgrade()?;
-        let (_, _, access) = home.agent_binding().ok()?;
+    fn assist(&self, _: &Lease, proposals: &[Submission]) -> Result<Assistance> {
+        let home = self.home.upgrade().ok_or(Error::CuratorBusy)?;
+        let (_, _, access) = home.agent_binding()?;
         advise(&home, access, proposals, |prompt| {
             assert!(!prompt.contains("local-test-only"));
             assert!(!prompt.contains("Packaging check passed"));

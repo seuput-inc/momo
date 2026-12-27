@@ -42,6 +42,12 @@ struct Flight<'a> {
     asked: bool,
 }
 
+enum Advice {
+    Rules,
+    Apply(Engine, Vec<Edit>),
+    Reject(Error),
+}
+
 impl<'a> Flight<'a> {
     fn start(binding: &'a Binding) -> Result<Self> {
         // Even a sync that leaves HEAD unchanged supersedes pending advice.
@@ -55,9 +61,9 @@ impl<'a> Flight<'a> {
         })
     }
 
-    fn assist(&mut self, job: &Sync<'_>, claim: &Claim<'_>) -> Result<Option<(Engine, Vec<Edit>)>> {
+    fn assist(&mut self, job: &Sync<'_>, claim: &Claim<'_>, healed: bool) -> Result<Advice> {
         if self.asked || Engine::selected(job.port.model()) == Engine::Rules {
-            return Ok(None);
+            return Ok(Advice::Rules);
         }
         self.asked = true;
         let binding = self.binding;
@@ -81,19 +87,23 @@ impl<'a> Flight<'a> {
         }
         claim.check(Phase::Claim)?;
         binding.live(job.access)?;
-        // A bad model result never enters the deterministic refusal path.
-        // Replan the original submissions, including all their evidence.
-        let Some(advice) = advice else {
-            return Ok(None);
-        };
-        let engine = Engine::selected(Some(advice.model));
-        if engine == Engine::Rules {
-            return Ok(None);
-        }
-        Ok(binding
-            .validate_edits(advice.edits)
-            .ok()
-            .map(|edits| (engine, edits)))
+        // Ordinary batches retain their rules fallback. A repaired proposal
+        // has one shot: an unsafe answer is terminal for this proposal only.
+        Ok(
+            match advice.and_then(|advice| {
+                let engine = Engine::selected(Some(advice.model));
+                if engine == Engine::Rules {
+                    return Err(Error::Forbidden);
+                }
+                binding
+                    .validate_edits(advice.edits)
+                    .map(|edits| Advice::Apply(engine, edits))
+            }) {
+                Ok(plan) => plan,
+                Err(error) if healed && rejected(&error) => Advice::Reject(error),
+                Err(_) => Advice::Rules,
+            },
+        )
     }
 }
 
@@ -238,6 +248,40 @@ impl Binding {
             return Err(Error::RevisionConflict);
         }
         push.and(Err(Error::RemoteRejected))
+    }
+
+    /// A new destination can receive a chain of individually sealed batches
+    /// in one non-force push. Its entire history starts in this empty binding.
+    pub fn publish_import(&self, tip: String, job: &Sync<'_>) -> Result<()> {
+        self.git.check_destination()?;
+        self.git.unchanged(None, &Default::default(), &[])?;
+        self.git.inspect_remote(&Default::default(), &tip)?;
+        self.verify(job)?;
+        if self.git.remote_head()?.is_some() {
+            return Err(Error::RevisionConflict);
+        }
+        self.live(job.access)?;
+        let push = self.git.push(&tip);
+        // A lost response is safe only when the server has our exact tip.
+        if self.git.remote_head()?.as_ref() != Some(&tip) {
+            return push.and(Err(Error::RevisionConflict));
+        }
+        self.verify(job)?;
+        let plan = Publication {
+            oid: tip,
+            parent: None,
+            confirmed: true,
+            edits: Vec::new(),
+            keys: Vec::new(),
+            curator: None,
+        };
+        self.apply(&plan, job)?;
+        let _ = self
+            .local
+            .relock()
+            .inbox
+            .put("lastSyncAt", &momo_base::clock::wall_ms());
+        self.live(job.access)
     }
 
     fn reconcile(&self, job: &Sync<'_>) -> Result<()> {
@@ -426,7 +470,7 @@ impl Binding {
     /// Ok(Some(error)) reports a terminal proposal refusal to the caller
     /// without putting a healthy repository into the blocked state.
     fn curate(&self, job: &Sync<'_>, flight: &mut Flight<'_>) -> Result<Option<Error>> {
-        let (head, proposals) = {
+        let (head, (proposals, healed)) = {
             let local = self.local.relock();
             if local.inbox.dirty()? || local.sync != SyncState::Clean {
                 return Err(Error::RevisionConflict);
@@ -499,9 +543,10 @@ impl Binding {
                 .inbox
                 .transition(&claim, "claimed", "validated")?;
             self.live(job.access)?;
-            let prepared = match flight.assist(job, &claim)? {
-                Some(assisted) => Ok(assisted),
-                None => self
+            let prepared = match flight.assist(job, &claim, healed)? {
+                Advice::Apply(engine, edits) => Ok((engine, edits)),
+                Advice::Reject(error) => Err(error),
+                Advice::Rules => self
                     .prepare_edits(&claim, &claim.proposals)
                     .map(|edits| (Engine::Rules, edits)),
             };

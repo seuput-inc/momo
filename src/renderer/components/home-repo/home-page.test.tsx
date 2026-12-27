@@ -226,6 +226,43 @@ it("shows a read-only file at connect instead of treating every forbidden error 
 	expect(alert?.querySelector("[data-home-reason]")?.textContent).toBe("Read-only");
 	expect(container?.innerHTML).not.toContain("never-copy-this");
 	expect(container?.textContent).not.toContain("Public repos");
+	expect(container?.querySelector("[data-home-blocked] + [data-home-organize]")).not.toBeNull();
+	// A refusal of the copy itself must not offer another copy.
+	await press("[data-home-organize]");
+	expect(container?.querySelector("[data-home-blocked]")).not.toBeNull();
+	expect(container?.querySelector("[data-home-organize]")).toBeNull();
+});
+
+it("organizes only the refused source, once, then reads the new binding", async () => {
+	useHomeRepoStore.setState({ phase: "disconnected", snapshot: null });
+	const repository = "example/notes";
+	read.mockResolvedValueOnce({
+		op: "repositories",
+		repositories: [{ id: "private", repository, private: true, branch: "main" }],
+		hasMore: false,
+	});
+	const organized = Promise.withResolvers<{ snapshot: HomeSnapshot }>();
+	const manage = vi
+		.fn()
+		.mockResolvedValueOnce({
+			error: "secret_detected",
+			blocked: { total: 1, files: [{ path: "notes.md", reason: "secret" }] },
+		})
+		.mockReturnValueOnce(organized.promise);
+	Object.assign(window.omp.homeRepo, { manage });
+	await mount(<HomeOnboarding />);
+	await press("[data-home-connect]");
+	expect(container?.querySelector("[data-home-organize]")).toBeNull();
+	await press("[data-home-repositories] button");
+	await press("[data-home-organize]");
+	expect(container?.querySelector("[data-home-organize]")?.hasAttribute("disabled")).toBe(true);
+	expect(container?.querySelector("[data-home-onboarding] input")?.hasAttribute("disabled")).toBe(true);
+	await press("[data-home-organize]");
+	expect(manage.mock.calls).toEqual([[{ op: "connect", repository }], [{ op: "organize", repository }]]);
+	await act(async () => organized.resolve({ snapshot: FIRST }));
+	expect(read).toHaveBeenCalledWith({ op: "status" });
+	expect(container?.querySelector("[data-home-organize]")).toBeNull();
+	expect(useHomeRepoStore.getState().phase).toBe("connected");
 });
 
 function Probe({ onAnswer }: { onAnswer: (data: unknown) => void }) {
@@ -334,6 +371,7 @@ it("lets the computer alone connect a repository, whatever a paired page was gra
 		expect(container?.querySelector(`[data-home-${name}]`)?.getAttribute("aria-disabled")).toBe("true");
 	}
 	expect(container?.querySelector("[data-home-repositories]")).toBeNull();
+	expect(container?.querySelector("[data-home-organize]")).toBeNull();
 });
 
 it("refreshes status after GitHub sign-in without a manual connect, even with an old workspace open", async () => {

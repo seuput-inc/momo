@@ -47,7 +47,9 @@ pub(super) fn check_replacement(old: Option<&str>, new: &str) -> Result<()> {
             .ok_or(Error::RevisionConflict)
     };
     let prior = old.map(metadata).transpose()?.unwrap_or_default();
-    let next = metadata(new)?;
+    // A malformed generated page cannot be repaired by retrying the same
+    // revision. Keep revision conflicts for the owner's existing draft.
+    let next = metadata(new).map_err(|_| Error::InvalidPath)?;
     if prior.pinned
         || prior
             .custom

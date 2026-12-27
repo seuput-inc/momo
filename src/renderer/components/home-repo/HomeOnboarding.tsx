@@ -5,7 +5,7 @@
 import { ArrowLeft, GitBranchPlus, Link2, Lock } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { githubLoginLive } from "../../../shared/github-auth";
-import type { HomeRepository } from "../../../shared/home-repo";
+import type { HomeOpening, HomeRepository } from "../../../shared/home-repo";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { fill, useHomeWords } from "../../locales/home-repo";
@@ -65,36 +65,40 @@ export function HomeOnboarding() {
 	const words = useHomeWords();
 	const [way, setWay] = useState<Way | null>(null);
 	const [signIn, setSignIn] = useState(false);
-	const [failure, setFailure] = useState<unknown>(null);
+	const [failure, setFailure] = useState<{ error: unknown; request?: HomeOpening } | null>(null);
 	const [busy, setBusy] = useState(false);
 	const authenticated = useGithubAuthStore(state => state.state.status?.authenticated === true);
 	const allowed = mayConnect();
 	const pending = useHomeRepoStore(state => state.pendingRepository);
-	const blocked = homeBlocked(failure);
+	const blocked = homeBlocked(failure?.error);
+	const source = failure?.request?.op === "connect" ? failure.request.repository : null;
 
-	const failed = (error: unknown) => {
+	const failed = (error: unknown, request?: HomeOpening) => {
 		if (homeError(error) === "auth_required") {
 			// The sign-in may have run out since it was last checked.
 			void useGithubAuthStore.getState().refresh(true);
 			setSignIn(true);
 			setFailure(null);
-		} else setFailure(error);
+		} else setFailure({ error, request });
 	};
-	const submit = async (repository: string) => {
-		if (!way || busy || !repository) return;
+	const submit = async (repository: string, op: HomeOpening["op"] | null = way) => {
+		if (!allowed || !op || busy || !repository) return;
+		const request = { op, repository };
 		setBusy(true);
-		setFailure(null);
+		if (op !== "organize") setFailure(null);
 		try {
-			await useHomeRepoStore.getState().manage({ op: way, repository });
+			await useHomeRepoStore.getState().manage(request);
+			// A successful copy consumes this offer even if the status read needs a retry.
+			setFailure(null);
 		} catch (error) {
-			failed(error);
+			failed(error, request);
 		} finally {
 			setBusy(false);
 		}
 	};
 	const refusal = (error: unknown) => {
 		const code = homeError(error);
-		if (way === "connect" && code === "forbidden") return words.publicBlocked;
+		if (source && code === "forbidden") return words.publicBlocked;
 		if (way === "create" && code === "remote_rejected") return words.nameTaken;
 		return errorText(words, error);
 	};
@@ -112,7 +116,8 @@ export function HomeOnboarding() {
 				<GithubSignIn onSignedIn={() => setSignIn(false)} />
 			</div>
 		);
-	else if (way === "connect") body = <RepositoryPicker busy={busy} onFailed={failed} onPick={submit} />;
+	else if (way === "connect")
+		body = <RepositoryPicker busy={busy} onEdit={() => setFailure(null)} onFailed={failed} onPick={submit} />;
 	else if (way === "create") body = <CreateForm busy={busy} onSubmit={submit} />;
 	else
 		body = (
@@ -172,8 +177,22 @@ export function HomeOnboarding() {
 					(blocked ? (
 						<BlockedFiles blocked={blocked} />
 					) : (
-						<InlineNotice live title={refusal(failure)} tone="danger" />
+						<InlineNotice live title={refusal(failure.error)} tone="danger" />
 					))}
+				{!pending && allowed && blocked && source && (
+					<Button
+						aria-description={source}
+						data-home-organize
+						icon={<GitBranchPlus />}
+						loading={busy}
+						onClick={() => void submit(source, "organize")}
+						size="sm"
+						variant="primary"
+						wrap
+					>
+						{words.organize}
+					</Button>
+				)}
 				{body}
 			</div>
 		</div>
@@ -182,16 +201,17 @@ export function HomeOnboarding() {
 
 function RepositoryPicker({
 	busy,
+	onEdit,
 	onPick,
 	onFailed,
 }: {
 	busy: boolean;
+	onEdit: () => void;
 	onPick: (repository: string) => Promise<void>;
 	onFailed: (error: unknown) => void;
 }) {
 	const words = useHomeWords();
 	const [query, setQuery] = useState("");
-	const [picked, setPicked] = useState<string | null>(null);
 	const [found, setFound] = useState<{ repositories: HomeRepository[]; page: number; hasMore: boolean } | null>(null);
 	const [reading, setReading] = useState(false);
 	const alive = useRef(true);
@@ -229,7 +249,8 @@ function RepositoryPicker({
 		repository.toLowerCase().includes(typed.toLowerCase()),
 	);
 	const pick = (repository: string) => {
-		setPicked(repository);
+		// Keep the exact source visible when the firewall refuses the selected row.
+		setQuery(repository);
 		void onPick(repository);
 	};
 	return (
@@ -237,8 +258,12 @@ function RepositoryPicker({
 			<SearchField
 				autoFocus
 				controlSize="sm"
+				disabled={busy}
 				label={words.pickSearch}
-				onValueChange={setQuery}
+				onValueChange={value => {
+					onEdit();
+					setQuery(value);
+				}}
 				placeholder={words.pickSearch}
 				value={query}
 			/>
@@ -249,7 +274,7 @@ function RepositoryPicker({
 						disabled={busy}
 						key={id}
 						leading={<Lock aria-hidden className="size-(--sc-icon-sm)" />}
-						meta={busy && picked === repository ? words.connecting : undefined}
+						meta={busy && typed === repository ? words.connecting : undefined}
 						onClick={() => pick(repository)}
 						size="sm"
 						title={repository}
@@ -272,6 +297,7 @@ function RepositoryPicker({
 				{found?.hasMore && (
 					<Button
 						className="w-full"
+						disabled={busy}
 						loading={reading}
 						onClick={() => void load(found.page + 1)}
 						size="sm"

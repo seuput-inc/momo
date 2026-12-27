@@ -260,6 +260,8 @@ fn plan_assisted(
     if prompt.len() > 32 * 1024 {
         return Err(Error::TooLarge);
     }
+    // Check the final normalized, combined prompt at the last local boundary.
+    check_prose(&prompt)?;
     let (model, text) = ask(prompt).ok_or(Error::Offline)?;
     // Accept one explicitly labelled JSON block only when it occupies the
     // whole reply. Never search surrounding model prose for a usable object.
@@ -284,13 +286,18 @@ pub(in crate::agentctl::service::home_repo) fn advise(
     access: Authority,
     proposals: &[Submission],
     ask: impl FnOnce(String) -> Option<(String, String)>,
-) -> Option<Assistance> {
-    let query = reader(home, access.clone()).ok()?;
-    plan_assisted(Catalog(query), proposals, |prompt| {
+) -> Result<Assistance> {
+    let query = reader(home, access.clone())?;
+    let mut answered = false;
+    let plan = plan_assisted(Catalog(query), proposals, |prompt| {
         if !access() || !home.verified() {
             return None;
         }
-        ask(prompt)
-    })
-    .ok()
+        let response = ask(prompt);
+        answered = response.is_some();
+        response
+    });
+    // An unavailable helper or a batch unsuitable for model advice can
+    // still use local rules. Preserve actual answer refusals for the service.
+    if answered { plan } else { Err(Error::Offline) }
 }

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tokio::runtime::Handle;
 use tokio::sync::Notify;
 
-use super::curator::{CuratorPort, Engine, Submission, Unregistered};
+use super::curator::{Admission, CuratorPort, Engine, Submission, Unregistered};
 use super::repository::{Binding, SyncState};
 use super::sync::Sync as SyncJob;
 use super::{Error, Result, storage};
@@ -319,7 +319,7 @@ impl HomeRepo {
             let (repositories, more) = self.remote.list(page, self.scope.clone())?;
             return Ok(json!({"op":op,"repositories":repositories,"hasMore":more}));
         }
-        if channel == Channel::Manage && matches!(op.as_str(), "connect" | "create") {
+        if channel == Channel::Manage && matches!(op.as_str(), "connect" | "create" | "organize") {
             return self.connect_local(&request, access);
         }
         if channel == Channel::Manage && op == "disconnect" {
@@ -459,13 +459,15 @@ impl HomeRepo {
     /// work. Priority is a native scheduling hint, outside the proposal.
     pub async fn propose_priority(
         self: &Arc<Self>,
-        submission: Submission,
+        submission: impl Into<Admission> + Send + 'static,
         access: Authority,
         priority: bool,
     ) -> Result<String> {
         let home = self.clone();
         tokio::task::spawn_blocking(move || {
             let binding = home.binding()?;
+            binding.live(access.as_ref())?;
+            let admission = submission.into();
             let mut state = binding.local.relock();
             binding.live(access.as_ref())?;
             if let Some(error) = &state.blocked {
@@ -474,18 +476,28 @@ impl HomeRepo {
             if !binding.verified.load(Ordering::Acquire) || state.sync == SyncState::Blocked {
                 return Err(Error::Forbidden);
             }
-            let (key, changed) = state.inbox.propose(&submission, priority)?;
+            let (result, changed) = match admission {
+                Admission::Ready { submission, healed } => {
+                    let (key, changed) = state.inbox.propose(&submission, priority, healed)?;
+                    (Ok(key), changed)
+                }
+                Admission::Rejected { key, kind, error } => {
+                    let changed = error != Error::Forbidden
+                        && state.inbox.quarantine(&key, kind, error.code())?;
+                    (Err(error), changed)
+                }
+            };
             if !changed {
-                return Ok(key);
+                return result;
             }
-            let due = state.inbox.due()?;
+            let due = result.is_ok() && state.inbox.due()?;
             drop(state);
             binding.bump();
             home.notify(&binding);
             if due {
                 home.wake.notify_one();
             }
-            Ok(key)
+            result
         })
         .await
         .map_err(|_| Error::RemoteRejected)?

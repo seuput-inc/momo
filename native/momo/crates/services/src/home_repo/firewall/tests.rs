@@ -7,6 +7,12 @@ use tempfile::tempdir;
 
 use super::*;
 
+fn sanitize(text: &str) -> Option<String> {
+    let mut redactor = Redactor::default();
+    redactor.observe(text).ok()?;
+    redactor.sanitize(text)
+}
+
 #[test]
 fn only_portable_document_paths_and_the_root_ignore_file() {
     for path in [
@@ -145,6 +151,8 @@ fn contact_or_identifying_details_are_not_automatic_knowledge() {
         "0000000000000000",
         "/Users/example/history",
         "Profile: /Users/example",
+        "/home/example",
+        "Run /home/example/src/setup",
         "file:///Users/example",
         r"C:\Users\Example\history",
         r"C:\Users\Example",
@@ -158,7 +166,153 @@ fn contact_or_identifying_details_are_not_automatic_knowledge() {
         Ok(())
     );
     assert_eq!(validate_path("projects/users/overview.md"), Ok(()));
+    assert_eq!(validate_path("projects/home/overview.md"), Ok(()));
     assert_eq!(validate_text("https://example.invalid/users/list"), Ok(()));
+}
+
+#[test]
+fn sanitized_text_preserves_portable_prose_and_relative_paths() {
+    let original = "---\r\npinned: true\r\ncustom: ①\r\n---\r\n# 개발\r\n[[노트]]\r\n";
+    assert_eq!(sanitize(original).as_deref(), Some(original));
+    let input = concat!(
+        "Open /Users/example/project and /home/fixture/src/lib.rs.\n",
+        "In /home/example run cargo test.\n",
+        "In \"/Users/Example Person\" run cargo test.\n",
+        "In /Users/Example Person/my-app run cargo test.\n",
+        "In C:\\Users\\Example Person\\my-app\\src, run cargo test.\n",
+        "See file:///Users/example/bin/tool\n",
+        "session_id: fixture-value\n",
+        "momo:\n  request: fixture-value\n  lane: fixture-value\n",
+        "<momo-worker>\nfixture-value\n</momo-worker>\n",
+        "Run \x1b[32mcargo\x1b[0m\u{200b} check.\0\n",
+    );
+    let safe = sanitize(input).unwrap();
+    assert_eq!(
+        safe,
+        concat!(
+            "Open <home>/project and <home>/src/lib.rs.\n",
+            "In <home> run cargo test.\n",
+            "In \"<home>\" run cargo test.\n",
+            "In <home>/my-app run cargo test.\n",
+            "In <home>/my-app/src, run cargo test.\n",
+            "See <home>/bin/tool\n",
+            "Run cargo check.\n",
+        )
+    );
+    assert_eq!(validate_text(&safe), Ok(()));
+    assert_eq!(sanitize(&safe).as_deref(), Some(safe.as_str()));
+}
+
+#[test]
+fn sanitized_text_discards_complete_secret_and_personal_lines_before_admission() {
+    for secret in [
+        "API_KEY=fixture-value",
+        "ａｐｉ＿ｋｅｙ＝fixture-value",
+        "to\u{200b}ken = fixture-value",
+        "pass%77ord%3Afixture-value",
+        "pass%00word=fixture-value",
+        "pass&#119;ord: fixture-value",
+        "api%255fkey=fixture-value",
+        "access_token =\r\n  fixture-value",
+        "Authorization:\n\nBearer fixture-value",
+        "Authorization: Basic\n  fixture-value",
+        "account_key\n=\nfixture-value",
+        "export API_KEY=\\\n  fixture-value\\\n  more-fixture-value",
+        "Authorization: Bearer fixture\\\r\nvalue",
+        "Bearer fixture\\\nvalue",
+        "password: \"first\nfixture-value\nmore\"",
+        "secret: 'first\nfixture-value\nmore'",
+        "secret: \x60first\nfixture-value\nmore\x60",
+        "private_key:\n  \"first\nfixture-value\nmore\"",
+        "private_key: |\n  fixture-value\n  more-fixture-value",
+        "-----BEGIN OPENSSH PRIVATE KEY-----\nfixture-value\n-----END OPENSSH PRIVATE KEY-----",
+        "-----begin pgp private key block-----\nfixture-value\n-----end pgp private key block-----",
+        "-----BEGIN%20PRIVATE%20KEY-----\nfixture-value\n-----END%20PRIVATE%20KEY-----",
+        "https://sample:fixture-value@sample.invalid/notes",
+        "fixture-value@example.invalid",
+        "010-0000-0000",
+        "ghp_fixture_abcdefghijk",
+        "sk-fixture-abcdefghijk",
+    ] {
+        assert_eq!(
+            validate_text(secret),
+            Err(Error::SecretDetected),
+            "{secret}"
+        );
+        assert_eq!(sanitize(secret), None, "{secret}");
+        let input = format!("Reset the index.\n{secret}\nRun cargo test.");
+        let expected = "Reset the index.\nRun cargo test.";
+        assert_eq!(sanitize(&input).as_deref(), Some(expected), "{secret}");
+    }
+    let orphan = "sensitive-tail\n-----END PRIVATE KEY-----\nRun cargo test.";
+    assert_eq!(sanitize(orphan).as_deref(), Some("Run cargo test."));
+    let clipped = "Run cargo test.\n-----BEGIN PRIVATE KEY-----\nfixture-value\nmore";
+    assert_eq!(sanitize(clipped).as_deref(), Some("Run cargo test.\n"));
+    assert_eq!(sanitize(" \n---\nAPI_KEY=fixture-value\n---\n"), None);
+    assert_eq!(sanitize("```text\nAPI_KEY=fixture-value\n```"), None);
+    assert_eq!(sanitize("/home/example"), None);
+    assert_eq!(sanitize("token: \"first\nfixture-value"), None);
+    assert_eq!(sanitize("\x1bAPI_KEY=fixture-value"), None);
+    assert_eq!(sanitize("API_\x1b[31mKEY=fixture-value"), None);
+    assert_eq!(
+        sanitize("token=\n-----BEGIN PRIVATE KEY-----\nfixture-value"),
+        None
+    );
+}
+
+#[test]
+fn credential_echoes_are_also_private_outside_the_original_assignment() {
+    for declaration in [
+        "API_KEY=fixture-secret-value",
+        "API_\x1b[31mKEY=fixture-secret-value",
+        "deploy --token fixture-secret-value",
+        "login --password 'fixture-secret-value'",
+        "pass%77ord=fixture-secret-value",
+        "Authorization: Bearer fixture-secret-value",
+        "Authorization: Basic fixture-secret-value",
+        "https://sample:fixture-secret-value@sample.invalid/notes",
+        r#"{"client_secret":"fixture-secret-value"}"#,
+    ] {
+        let mut redactor = Redactor::default();
+        redactor.observe(declaration).unwrap();
+        for echo in [
+            "see fixture-secret-value.",
+            "copy: 'fixture-secret-value'",
+            "echo fixture%2Dsecret-value",
+        ] {
+            assert_eq!(redactor.sanitize(echo), None, "{declaration}");
+        }
+        assert_eq!(
+            redactor
+                .sanitize("Delete the cache.\nEcho: fixture-secret-value\nTry again.")
+                .as_deref(),
+            Some("Delete the cache.\nTry again.")
+        );
+    }
+}
+
+#[test]
+fn oversized_logs_are_cut_only_at_safe_line_boundaries() {
+    let log = "진단 ".repeat(FILE_LIMIT / 6);
+    let input = format!("Run cargo test.\n{log}\npassword=fixture-value");
+    assert_eq!(sanitize(&input).as_deref(), Some("Run cargo test.\n"));
+    let key =
+        format!("-----BEGIN PRIVATE KEY-----\n{log}\nfixture-value\n-----END PRIVATE KEY-----");
+    assert_eq!(sanitize(&key), None);
+    let input = "Review the output.\n".repeat(FILE_LIMIT / 10);
+    let safe = sanitize(&input).unwrap();
+    assert!(safe.ends_with("output.\n"));
+    assert!(safe.len() <= FILE_LIMIT);
+    assert_eq!(validate_text(&safe), Ok(()));
+    // A cut through a key must never produce a suffix without its marker.
+    let input = format!(
+        "Use the prepared index.\n-----BEGIN PRIVATE KEY-----\n{}",
+        "fixture-value\n".repeat(BATCH_LIMIT / 12)
+    );
+    assert_eq!(
+        sanitize(&input).as_deref(),
+        Some("Use the prepared index.\n")
+    );
 }
 
 #[test]

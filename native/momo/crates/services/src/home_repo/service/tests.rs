@@ -1,4 +1,4 @@
-//! Real Git transports to one local bare remote. Only GitHub's identity and
+//! Real Git transports to local bare remotes. Only GitHub's identity and
 //! visibility responses and the curator are substituted.
 use super::*;
 use crate::home_repo::{firewall, git::Prepared, inbox::Publication};
@@ -144,6 +144,20 @@ impl Remote {
         .await
         .unwrap()
     }
+}
+
+fn editor(remote: &Remote) -> PathBuf {
+    git(
+        remote.dir.path(),
+        &["clone", "--template=", "server.git", "editor"],
+    );
+    remote.dir.path().join("editor")
+}
+
+fn push(dir: &Path) {
+    git(dir, &["add", "-f", "--", "."]);
+    git(dir, &["commit", "-m", "Update documents"]);
+    git(dir, &["push", "origin", "HEAD:refs/heads/main"]);
 }
 
 async fn read(home: &Arc<HomeRepo>, req: Value) -> Result<Value> {
@@ -691,6 +705,7 @@ async fn only_the_binding_can_save_and_external_edits_and_staging_survive() {
 
 mod curator;
 mod diagnostics;
+mod organize;
 
 #[tokio::test]
 async fn disk_full_retry_rechecks_permissions_and_external_edits_and_coalesces_saves() {
@@ -785,11 +800,7 @@ async fn reject_oversized_batches_and_redirected_git_before_publication() {
 #[tokio::test]
 async fn remote_objects_are_admitted_before_checkout_and_existing_layout_is_untouched() {
     let remote = Remote::new();
-    let checkout = remote.dir.path().join("editor");
-    git(
-        remote.dir.path(),
-        &["clone", "--template=", "server.git", "editor"],
-    );
+    let checkout = editor(&remote);
     let publish = |name: &str, data: &[u8]| {
         std::fs::write(checkout.join(name), data).unwrap();
         git(&checkout, &["add", "--", name]);

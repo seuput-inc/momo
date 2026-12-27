@@ -495,6 +495,7 @@ mod tests {
                 "curator",
                 "connect",
                 "create",
+                "organize",
                 "disconnect",
                 "grant",
                 "repositories",
@@ -557,7 +558,7 @@ mod tests {
         assert!(allowed(wire.link, "host.homeRepo.save", &modified));
         modified["request"] = json!({"op":"revert"});
         assert!(allowed(wire.link, "host.homeRepo.manage", &modified));
-        for op in ["connect", "create", "disconnect"] {
+        for op in ["connect", "create", "organize", "disconnect"] {
             modified["request"] = json!({"op":op,"repository":"sample/home"});
             assert!(!grant.permits("home-repo:manage", Some(op)));
             assert!(!allowed(wire.link, "host.homeRepo.manage", &modified));

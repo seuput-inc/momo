@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::curator::{Claim, Engine, JitHits, Record, Submission};
+use super::curator::{Claim, Engine, JitHits, Kind, Proposal, Record, Submission};
 use super::{Error, Result, firewall, open_database};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -76,14 +76,31 @@ const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
 const BATCH: i64 = 10;
 // Keep the priority bit beside the existing journal. Corrections already
 // queued by earlier versions retain their urgency without a migration.
-const QUEUE: &str = "SELECT p.key, p.created, p.submission,
-    (priority.key IS NOT NULL OR json_extract(p.submission, '$.proposal.kind')='correction') AS urgent
+const QUEUE: &str = "SELECT p.key, p.created, p.submission, healed.key IS NOT NULL AS healed,
+    (healed.key IS NOT NULL OR priority.key IS NOT NULL OR json_extract(p.submission, '$.proposal.kind')='correction') AS urgent
     FROM proposals p LEFT JOIN state priority ON priority.key='curator.priority.'||p.key
+    LEFT JOIN state healed ON healed.key='curator.healed.'||p.key
     WHERE p.state='queued'";
 
 fn clear_priority(db: &Connection, key: &str) -> Result<()> {
     db.execute("DELETE FROM state WHERE key='curator.priority.'||?1", [key])?;
     Ok(())
+}
+
+fn placeholder(kind: Kind) -> Submission {
+    Submission {
+        source: "…".into(),
+        proof: "…".into(),
+        proposal: Proposal {
+            kind,
+            title: "…".into(),
+            problem: "…".into(),
+            resolution: "…".into(),
+            applies_to: Vec::new(),
+            evidence: vec!["…".into()],
+            suggested_links: Vec::new(),
+        },
+    }
 }
 
 fn integer(value: u64) -> Result<i64> {
@@ -244,11 +261,30 @@ impl Inbox {
         Ok(blob)
     }
 
-    pub fn propose(&mut self, submission: &Submission, priority: bool) -> Result<(String, bool)> {
+    /// Retain the reason locally, never the rejected document, credential or
+    /// attestation. An identical retry cannot generate another history row.
+    pub fn quarantine(&self, key: &str, kind: Kind, reason: &str) -> Result<bool> {
+        Ok(self.0.execute(
+            "INSERT INTO proposals(key,submission,created,state,reason) VALUES(?1,?2,?3,'rejected',?4)
+             ON CONFLICT(key) DO UPDATE SET submission=excluded.submission,
+                state='rejected', reason=excluded.reason WHERE proposals.state='queued'",
+            params![key,encoded(&placeholder(kind))?,integer(wall_ms())?,reason],
+        )? != 0)
+    }
+
+    pub fn propose(
+        &mut self,
+        submission: &Submission,
+        priority: bool,
+        healed: bool,
+    ) -> Result<(String, bool)> {
         let key = submission.key()?;
         let tx = self.0.transaction()?;
         let inserted = tx.execute("INSERT OR IGNORE INTO proposals(key,submission,created,state) VALUES(?1,?2,?3,'queued')",
             params![key,encoded(submission)?,integer(wall_ms())?])?;
+        if inserted != 0 && healed {
+            set(&tx, &format!("curator.healed.{key}"), &true)?;
+        }
         let promoted = priority
             && tx.execute(
                 "INSERT OR IGNORE INTO state SELECT 'curator.priority.'||key,'true'
@@ -305,8 +341,9 @@ impl Inbox {
     pub fn list(&self, history: bool, limit: usize, offset: usize) -> Result<Value> {
         let limit = limit.clamp(1, 100);
         let mut statement = self.0.prepare(
-            "SELECT p.submission,p.created,p.state,p.oid,p.reason,engine.value FROM proposals p
+            "SELECT p.submission,p.created,p.state,p.oid,p.reason,engine.value,healed.key IS NOT NULL FROM proposals p
              LEFT JOIN state engine ON engine.key='curator.engine.'||p.key
+             LEFT JOIN state healed ON healed.key='curator.healed.'||p.key
              WHERE (p.state IN ('published','rejected'))=?1
              ORDER BY p.created DESC,p.key LIMIT ?2 OFFSET ?3",
         )?;
@@ -326,8 +363,13 @@ impl Inbox {
                 break;
             }
             let submission: Submission = decoded(&data)?;
-            submission.check()?;
-            let mut receipt = json!({"proposal": submission.proposal, "created":row.get::<_,i64>(1)?,
+            // Older receipts may predate a stricter local privacy filter.
+            let proposal = if submission.check().is_ok() {
+                submission.proposal
+            } else {
+                placeholder(submission.proposal.kind).proposal
+            };
+            let mut receipt = json!({"proposal": proposal, "created":row.get::<_,i64>(1)?,
                 "state":row.get::<_,String>(2)?,"commit":row.get::<_,Option<String>>(3)?});
             if let Some(reason) = row.get::<_, Option<String>>(4)? {
                 firewall::validate_text(&reason)?;
@@ -340,6 +382,9 @@ impl Inbox {
                 }
                 receipt["curator"] = json!(engine);
             }
+            if row.get::<_, bool>(6)? {
+                receipt["healed"] = Value::Bool(true);
+            }
             entries.push(receipt);
         }
         Ok(
@@ -347,28 +392,53 @@ impl Inbox {
         )
     }
 
-    pub fn queued(&self) -> Result<Vec<Submission>> {
+    pub fn queued(&self) -> Result<(Vec<Submission>, bool)> {
         // A steady stream of corrections must not starve older submissions.
         let mut query = self.0.prepare(&format!(
-            "SELECT key,submission FROM ({QUEUE})
+            "SELECT key,submission,healed FROM ({QUEUE})
              ORDER BY CASE WHEN created<=?1 THEN 2 ELSE urgent END DESC,created,key LIMIT ?2"
         ))?;
         let mut rows = query.query([integer(wall_ms().saturating_sub(MAX_AGE_MS))?, BATCH])?;
         let mut proposals = Vec::new();
+        let mut rejected = Vec::new();
+        let mut repaired = false;
         let mut bytes = 0;
         while let Some(row) = rows.next()? {
+            // Keep one repaired proposal out of the normal batch. No prefix
+            // replay or model failure can affect unrelated submissions.
+            let healed = row.get::<_, bool>(2)?;
+            if healed && !proposals.is_empty() {
+                break;
+            }
             let data: String = row.get(1)?;
             bytes += data.len();
             if firewall::validate_batch(bytes).is_err() {
                 break;
             }
             let candidate: Submission = decoded(&data)?;
-            if candidate.key()? != row.get::<_, String>(0)? {
-                return Err(Error::Forbidden);
+            let key = row.get::<_, String>(0)?;
+            match candidate.key() {
+                // An older signed submission cannot be rewritten without
+                // invalidating its proof. Isolate it before electing a writer.
+                Err(error) => {
+                    rejected.push((key, candidate.proposal.kind, error));
+                    continue;
+                }
+                Ok(actual) if actual != key => return Err(Error::Forbidden),
+                Ok(_) => {}
             }
             proposals.push(candidate);
+            if healed {
+                repaired = true;
+                break;
+            }
         }
-        Ok(proposals)
+        drop(rows);
+        for (key, kind, error) in rejected {
+            self.quarantine(&key, kind, error.code())?;
+            clear_priority(&self.0, &key)?;
+        }
+        Ok((proposals, repaired))
     }
 
     pub fn reject(&mut self, key: &str, reason: &str) -> Result<()> {
@@ -528,4 +598,38 @@ impl Inbox {
         )?;
         Ok(())
     }
+}
+
+#[cfg(test)]
+#[test]
+fn older_unchecked_text_is_isolated_without_blocking_the_next_submission() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut inbox = Inbox::open(&dir.path().join("queue.sqlite")).unwrap();
+    let mut old = placeholder(Kind::Lesson);
+    old.proposal.resolution = "Inspect /home/old-account/src".into();
+    inbox
+        .0
+        .execute(
+            "INSERT INTO proposals(key,submission,created,state) VALUES('prior',?1,0,'queued')",
+            [encoded(&old).unwrap()],
+        )
+        .unwrap();
+    let mut good = placeholder(Kind::Correction);
+    good.proposal.resolution = "Check the revision before saving".into();
+    let (key, _) = inbox.propose(&good, false, false).unwrap();
+    assert!(
+        !inbox
+            .list(false, 10, 0)
+            .unwrap()
+            .to_string()
+            .contains("old-account")
+    );
+    let (queued, repaired) = inbox.queued().unwrap();
+    assert!(!repaired);
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].key().unwrap(), key);
+    assert_eq!(inbox.count().unwrap(), 1);
+    let receipt = inbox.list(true, 10, 0).unwrap();
+    assert_eq!(receipt["receipts"][0]["state"], "rejected");
+    assert!(!receipt.to_string().contains("old-account"));
 }

@@ -6,6 +6,130 @@ fn group(sources: &[u64]) -> Value {
 }
 
 #[tokio::test]
+async fn only_the_locally_repaired_solution_reaches_the_model_and_git() {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let f = with_adviser(Some(|input| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        let items = input["proposals"].as_array().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0]["resolution"],
+            "Refresh <home>/src/cache before rebuilding."
+        );
+        let sent = input.to_string();
+        for marker in [
+            "test-account",
+            "discard-me",
+            "PRIVATE KEY",
+            "sessionId",
+            "sk-",
+        ] {
+            assert!(!sent.contains(marker));
+        }
+        json!({"groups":[group(&[0])]})
+    }))
+    .await;
+    let private = "sk-synthetic-discard-me-123456789\n-----BEGIN PRIVATE KEY-----\ndiscard-me-material\n-----END PRIVATE KEY-----\nsessionId: discard-me-session";
+    let mut item = proposal(Kind::Lesson, "Recover the cache");
+    item.proposal.resolution = private.into();
+    for _ in 0..2 {
+        assert_eq!(
+            f.home.propose(item.clone(), Arc::new(|| true)).await,
+            Err(Error::SecretDetected)
+        );
+        f.publish_due().await;
+    }
+    assert_eq!(CALLS.load(Ordering::SeqCst), 0);
+    let rejected = f.read(json!({"op":"learning"})).await.unwrap();
+    assert_eq!(rejected["receipts"].as_array().unwrap().len(), 1);
+    assert_eq!(rejected["receipts"][0]["state"], "rejected");
+    assert!(!rejected.to_string().contains("discard-me"));
+
+    item.proposal
+        .problem
+        .push_str("\nCopied value: discard-me-repeat");
+    item.proposal.resolution = format!(
+        "api_key=discard-me-repeat\n{private}\nRefresh /Users/test-account/src/cache before rebuilding."
+    );
+    item.proposal.suggested_links = vec!["../outside.md".into()];
+    f.home
+        .propose(item.clone(), Arc::new(|| true))
+        .await
+        .unwrap();
+    let queued = f.read(json!({"op":"inbox"})).await.unwrap();
+    assert_eq!(queued["receipts"][0]["healed"], true);
+    assert_eq!(
+        queued["receipts"][0]["proposal"]["suggestedLinks"],
+        json!([])
+    );
+    assert!(!queued.to_string().contains("discard-me"));
+    f.publish_due().await;
+    f.home.propose(item, Arc::new(|| true)).await.unwrap();
+    f.publish_due().await;
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    let history = f.read(json!({"op":"learning"})).await.unwrap();
+    let applied = history["receipts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["state"] == "published")
+        .unwrap();
+    assert_eq!(applied["healed"], true);
+    assert_eq!(applied["curator"]["mode"], "ai");
+    let published = f.server(&["log", "--all", "-p"]);
+    assert!(published.contains("before rebuilding."));
+    for marker in [
+        "discard-me",
+        "test-account",
+        "PRIVATE KEY",
+        "sessionId",
+        "healed",
+        "outside.md",
+    ] {
+        assert!(!published.contains(marker));
+    }
+}
+
+#[tokio::test]
+async fn a_failed_repair_is_terminal_and_never_poisons_the_next_batch() {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let f = with_adviser(Some(|_| {
+        CALLS.fetch_add(1, Ordering::SeqCst);
+        let mut unsafe_group = group(&[0]);
+        unsafe_group["summary"] = json!("password: discard-this-answer");
+        json!({"groups":[unsafe_group]})
+    }))
+    .await;
+    let mut item = proposal(Kind::Lesson, "Bad answer");
+    item.proposal.problem.push_str("\nagent_id: local-only");
+    let earlier = f.server(&["rev-parse", "HEAD"]);
+    f.home
+        .propose(item.clone(), Arc::new(|| true))
+        .await
+        .unwrap();
+    assert_eq!(
+        f.manage(json!({"op":"runCurator"})).await,
+        Err(Error::SecretDetected)
+    );
+    f.home.propose(item, Arc::new(|| true)).await.unwrap();
+    f.manage(json!({"op":"runCurator"})).await.unwrap();
+    assert_eq!(CALLS.load(Ordering::SeqCst), 1);
+    assert_eq!(f.server(&["rev-parse", "HEAD"]), earlier);
+    assert!(f.home.verified());
+    let local = f.read(json!({"op":"learning"})).await.unwrap();
+    assert_eq!(local["receipts"][0]["state"], "rejected");
+    assert_eq!(local["receipts"][0]["healed"], true);
+    assert!(!local.to_string().contains("discard-this-answer"));
+    assert_eq!(
+        f.read(json!({"op":"status"})).await.unwrap()["snapshot"]["pendingProposals"],
+        0
+    );
+    // A normal proposal keeps the existing deterministic fallback.
+    integrate(&f, &[proposal(Kind::Lesson, "Healthy case")]).await;
+    assert_ne!(f.server(&["rev-parse", "HEAD"]), earlier);
+}
+
+#[tokio::test]
 async fn only_a_single_json_fence_can_wrap_a_complete_safe_answer() {
     let f = Fixture::new().await;
     let home = f.home.clone();
@@ -45,7 +169,7 @@ async fn only_a_single_json_fence_can_wrap_a_complete_safe_answer() {
             format!("```json\n{unsafe_answer}\n```"),
             "```json\n{broken}\n```".to_owned(),
         ] {
-            assert!(ask(invalid).is_none());
+            assert!(ask(invalid).is_err());
         }
     })
     .await
@@ -239,7 +363,7 @@ async fn malformed_or_incomplete_answers_never_supply_partial_edits_or_unauthori
                     "Test".into(),
                     text
                 )))
-                .is_none(),
+                .is_err(),
                 "{key}"
             );
         }
@@ -255,13 +379,13 @@ async fn malformed_or_incomplete_answers_never_supply_partial_edits_or_unauthori
                     "Test".into(),
                     response
                 )))
-                .is_none()
+                .is_err()
             );
         }
-        assert!(advise(&home, access.clone(), &items, |_| None).is_none());
+        assert!(advise(&home, access.clone(), &items, |_| None).is_err());
         let mut huge = items[0].clone();
         huge.proposal.resolution = "short ".repeat(6000);
-        assert!(advise(&home, access, &[huge], |_| panic!("oversized input")).is_none());
+        assert!(advise(&home, access, &[huge], |_| panic!("oversized input")).is_err());
     })
     .await
     .unwrap();

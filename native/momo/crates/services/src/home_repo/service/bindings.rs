@@ -6,6 +6,8 @@ use momo_base::clock::wall_ms;
 use momo_remote::remote::identity::is_device_id;
 use serde::Serialize;
 
+mod organize;
+
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Target {
@@ -300,13 +302,7 @@ impl HomeRepo {
                 true,
             )?),
         };
-        let job = SyncJob {
-            access,
-            device: &self.device,
-            port: self.port(),
-            background: false,
-        };
-        if let Err(error) = binding.sync(&job, &json!({"op":"sync"})) {
+        if let Err(error) = binding.sync(&self.owner_sync(access), &json!({"op":"sync"})) {
             // A verified re-connect must leave the owner a way to resolve
             // pending conflicts or inspect external changes after disconnect.
             if error != Error::RevisionConflict
@@ -325,6 +321,15 @@ impl HomeRepo {
         Ok(binding)
     }
 
+    fn owner_sync<'a>(&'a self, access: &'a Access<'a>) -> SyncJob<'a> {
+        SyncJob {
+            access,
+            device: &self.device,
+            port: self.port(),
+            background: false,
+        }
+    }
+
     pub(super) fn connect_local(&self, request: &Value, access: &Access<'_>) -> Result<Value> {
         let _guard = self.transition.relock();
         if self.active_binding().is_some() {
@@ -334,7 +339,14 @@ impl HomeRepo {
             .as_str()
             .filter(|n| !n.is_empty() && n.len() <= 140)
             .ok_or(Error::InvalidPath)?;
-        let binding = self.connect(name, request["op"] == "create", None, access)?;
+        let binding = if request["op"] == "organize" {
+            if request.get("ownerDevice").is_some() || request.get("binding").is_some() {
+                return Err(Error::Forbidden);
+            }
+            self.organize(name, access)?
+        } else {
+            self.connect(name, request["op"] == "create", None, access)?
+        };
         let record = self.local_record(State::Connected(Target::of(&binding)));
         self.commit_binding(record, Some(binding.clone()))?;
         Ok(json!({"snapshot":binding.snapshot()?}))
