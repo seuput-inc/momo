@@ -294,7 +294,7 @@
 				"native/momo/crates/core/src/pool/state.rs#forward_status",
 				"native/momo/crates/core/src/pool/windows.rs#tabs_for_window"
 			],
-			"syncCommit": "f5b622ca060afedd22a5585e024780276ab63857"
+			"syncCommit": "7d6746f91a859c8173528234961cff7bb0d70dd0"
 		},
 		{
 			"id": "away-calls",
