@@ -143,6 +143,13 @@ jobs:
               exit 0
             fi
             echo "::warning::$TAG already exists (dry run continues)."
+          else
+            TAG_STATUS=$?
+            # Only exit 2 from ls-remote --exit-code means the tag is absent.
+            if [ "$TAG_STATUS" -ne 2 ]; then
+              echo "::error::Failed to look up $TAG (git ls-remote exited $TAG_STATUS)."
+              exit "$TAG_STATUS"
+            fi
           fi
 
           HEADING=$(awk -v h="## [$V]" 'index($0, h) == 1 { print; exit }' CHANGELOG.md)
