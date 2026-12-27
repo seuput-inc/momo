@@ -28,6 +28,8 @@ import {
 	a2uiUnanswerable,
 	checkA2uiCall,
 } from "./a2ui-core";
+import { requestImageSnapshots, resolveImageSnapshots } from "./a2ui-images";
+import { emit, record } from "./shared";
 
 function result(text: string, details: A2uiToolDetails, isError = false) {
 	return { content: [{ type: "text" as const, text }], details, ...(isError ? { isError: true } : {}) };
@@ -64,24 +66,36 @@ export function registerA2ui(pi: ExtensionAPI): void {
 				validateJsonSchemaValue,
 			);
 			if (check.errors.length > 0) return refused(check.errors);
+			if (check.interactive) {
+				const unanswerable = a2uiUnanswerable(
+					pi.getActiveTools(),
+					ctx.hasUI && typeof ctx.ui.formDialog === "function",
+				);
+				if (unanswerable) return refused([unanswerable]);
+			}
+			const saved = await requestImageSnapshots(params.messages, signal, event =>
+				emit({
+					...event,
+					session: ctx.sessionManager.getSessionFile(),
+					sessionId: ctx.sessionManager.getSessionId(),
+				}),
+			);
+			if (saved && "errors" in saved) return refused(saved.errors);
 			if (!check.interactive) {
 				return result(`Shown to the person: ${check.touched.join(", ") || "nothing left"}. It needs no answer.`, {
 					shown: check.touched,
+					...saved,
 				});
 			}
-			const unanswerable = a2uiUnanswerable(
-				pi.getActiveTools(),
-				ctx.hasUI && typeof ctx.ui.formDialog === "function",
-			);
-			if (unanswerable) return refused([unanswerable]);
 			const answer = await ctx.ui.formDialog(a2uiMarkerForm(toolCallId), { signal });
 			if (signal?.aborted) throw new Error("Stopped before the person answered.");
-			if (!answer) return result("The person dismissed the surface without acting.", { dismissed: true });
+			if (!answer) return result("The person dismissed the surface without acting.", { dismissed: true, ...saved });
 			const { text, details } = a2uiAnswer(answer.data[A2UI_ANSWER_FIELD]);
-			return result(text, details);
+			return result(text, { ...details, ...saved });
 		},
 	});
 }
 
-/** The tool only (index.ts registers it); the area lists the feature for the compatibility check. */
-export const methods = guard("a2ui", {});
+export const methods = guard("a2ui", {
+	"momo_ui.images": async params => resolveImageSnapshots(record(params)),
+});

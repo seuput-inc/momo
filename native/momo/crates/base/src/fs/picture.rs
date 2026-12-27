@@ -24,6 +24,35 @@ const QUALITIES: [u8; 4] = [88, 80, 70, 58];
 
 static DECODING: Mutex<()> = Mutex::new(());
 
+/// A complete 1×1 PNG, as the shell returns it.
+#[cfg(any(test, feature = "test-support"))]
+pub const PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+
+#[cfg(any(test, feature = "test-support"))]
+pub fn pixel_png() -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    STANDARD.decode(PIXEL_PNG).unwrap()
+}
+
+/// A permanent chat attachment must be a complete, decodable raster, even when
+/// it is too small to need a thumbnail. Never persist an active document as a picture.
+pub fn valid_snapshot(bytes: &[u8]) -> bool {
+    let Ok(format) = image::guess_format(bytes) else {
+        return false;
+    };
+    let complete = match format {
+        ImageFormat::Png => bytes.ends_with(b"\0\0\0\0IEND\xaeB\x60\x82"),
+        ImageFormat::Jpeg => bytes.ends_with(b"\xff\xd9"),
+        ImageFormat::Gif => bytes.ends_with(b";"),
+        ImageFormat::WebP => bytes.get(4..8).is_some_and(|size| {
+            u32::from_le_bytes(size.try_into().unwrap()) as usize == bytes.len() - 8
+        }),
+        _ => false,
+    };
+    let _one = DECODING.relock();
+    complete && decode_raster(bytes, format, SIDE, ALLOC).is_some()
+}
+
 /// The box and the bytes a copy should fit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Fit {
@@ -210,6 +239,41 @@ mod tests {
         side: 64,
         bytes: 8 * 1024,
     };
+
+    #[test]
+    fn permanent_rasters_must_decode_and_fit_the_pixel_limits() {
+        let mut gif = Vec::new();
+        {
+            let mut encoder = image::codecs::gif::GifEncoder::new(&mut gif);
+            for red in [0, 255] {
+                let pixels = image::RgbaImage::from_pixel(2, 2, image::Rgba([red, 0, 0, 255]));
+                encoder.encode_frame(image::Frame::new(pixels)).unwrap();
+            }
+        }
+        // The viewer gets the original animation, even if it asks for a thumbnail.
+        assert!(shrink(&gif, Fit { side: 1, bytes: 1 }).is_none());
+        for bytes in [
+            gif,
+            pixel_png(),
+            shrink(&noisy(400, 200, 255), SMALL).unwrap().bytes,
+            shrink(
+                &noisy(300, 300, 90),
+                Fit {
+                    side: 32,
+                    bytes: 64 * 1024,
+                },
+            )
+            .unwrap()
+            .bytes,
+        ] {
+            assert!(valid_snapshot(&bytes));
+            assert!(!valid_snapshot(&bytes[..bytes.len() - 1]));
+        }
+        let mut corrupt = pixel_png();
+        corrupt[43] ^= 0x80;
+        assert!(!valid_snapshot(&corrupt));
+        assert!(!valid_snapshot(&noisy(SIDE + 1, 1, 255)));
+    }
 
     #[test]
     fn a_large_opaque_picture_becomes_a_jpeg_that_fits() {

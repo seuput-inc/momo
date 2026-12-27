@@ -75,6 +75,37 @@ pub enum Read {
     Range { offset: u64, length: u64 },
 }
 
+/// A chat picture is addressed on the computer that owns the tab. No path from the other
+/// computer is part of this reference. These originals outlive the outbox and the media cache.
+pub const IMAGE_SNAPSHOTS: &str = "chat-images";
+pub const IMAGE_REFERENCE: &str = "momo-image:";
+
+pub fn image_digest(name: &str) -> bool {
+    name.len() == 64
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn stored_image(store: &Path, file: &Path) -> Result<String, Fault> {
+    if file.parent() != Some(store)
+        || !file
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(image_digest)
+        || ![store, file]
+            .iter()
+            .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !disk::linked(&m)))
+    {
+        return Err(invalid_path());
+    }
+    real_file(
+        store.to_str(),
+        file.to_str().ok_or_else(invalid_path)?,
+        true,
+    )
+}
+
 /// Both the profile and the tab's working folder come from the host. Neither is a request field.
 /// Absolute pictures with a known suffix may live outside the tab (e.g. a screenshot in uploads).
 /// For a suffixless file, only the workspace and the profile's content-addressed store qualify.
@@ -89,22 +120,7 @@ fn image_path(
     if let Some(store) = profile.map(|p| p.join("agent-attachments"))
         && file.starts_with(&store)
     {
-        let name = file
-            .file_name()
-            .and_then(|s| s.to_str())
-            .ok_or_else(invalid_path)?;
-        if file.parent() != Some(&store)
-            || name.len() != 64
-            || !name
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-            || ![store.as_path(), file]
-                .iter()
-                .all(|p| std::fs::symlink_metadata(p).is_ok_and(|m| !disk::linked(&m)))
-        {
-            return Err(invalid_path());
-        }
-        return real_file(store.to_str(), path, true);
+        return stored_image(&store, file);
     }
     let in_workspace = root.is_some_and(|root| !root.is_empty() && file.starts_with(root));
     if file.extension().is_none() {
@@ -117,6 +133,37 @@ fn image_path(
     real_file(root, path, in_workspace)
 }
 
+/// A source must qualify for the same read a paired tab could make. A snapshot survives
+/// the caller, so disallow links in its path even when an ordinary preview could follow them.
+pub fn image_source(root: &str, profile: &Path, raw: &str) -> Result<PathBuf, Fault> {
+    let target = Value::from(raw);
+    checked_path(&target)?;
+    let path = read_path(Some(root), &target)?;
+    let resolved = image_path(Some(root), Some(profile), &path, raw, true)?;
+    let mut part = PathBuf::new();
+    for component in Path::new(&path).components() {
+        part.push(component);
+        if !matches!(component, Component::Normal(_)) {
+            continue;
+        }
+        // macOS exposes the system temporary folders through these two root aliases.
+        #[cfg(target_os = "macos")]
+        if part == Path::new("/var") || part == Path::new("/tmp") {
+            continue;
+        }
+        if !std::fs::symlink_metadata(&part).is_ok_and(|m| !disk::linked(&m)) {
+            return Err(invalid_path());
+        }
+    }
+    // Re-resolve the caller's spelling after checking its components. A link
+    // swapped into that path cannot select a different source.
+    let real = disk::realpath(&path).map_err(|_| invalid_path())?;
+    if disk::spelled(&real) != resolved {
+        return Err(invalid_path());
+    }
+    Ok(real)
+}
+
 fn image_url(
     root: Option<&str>,
     profile: Option<&Path>,
@@ -124,11 +171,21 @@ fn image_url(
     peer: bool,
 ) -> Result<Value, Fault> {
     let raw = checked_path(&request["path"])?;
-    let path = read_path(root, &request["path"])?;
-    let path = image_path(root, profile, &path, raw, peer)?;
+    let digest = raw.strip_prefix(IMAGE_REFERENCE);
+    let path = if let Some(name) = digest {
+        if !image_digest(name) {
+            return Err(invalid_path());
+        }
+        let store = profile.ok_or_else(invalid_path)?.join(IMAGE_SNAPSHOTS);
+        stored_image(&store, &store.join(name))?
+    } else {
+        let path = read_path(root, &request["path"])?;
+        image_path(root, profile, &path, raw, peer)?
+    };
     let reply = read::read_image(
         &read::ImageParams {
             path,
+            digest: digest.map(str::to_owned),
             known: request.get("known").filter(|_| peer).cloned(),
             // 16 MB of base64 plus the JSON envelope fits a 16 MiB link frame.
             cap: peer.then_some(12_000_000),
@@ -679,6 +736,58 @@ mod tests {
             );
             let peer = peer_image(root.clone(), Some(profile.clone()), request).await;
             assert_eq!(peer, local);
+        }
+    }
+
+    #[test]
+    fn snapshot_reads_require_a_host_profile_a_digest_and_the_matching_regular_file() {
+        let home = tempfile::tempdir().unwrap();
+        let profile = home.path().join("profile");
+        let store = profile.join(IMAGE_SNAPSHOTS);
+        std::fs::create_dir_all(&store).unwrap();
+        let png = crate::fs::picture::pixel_png();
+        let digest = crate::sha256_hex(&png);
+        let name = format!("{IMAGE_REFERENCE}{digest}");
+        let file = store.join(&digest);
+        std::fs::write(&file, &png).unwrap();
+        let read = |path: &str, peer| {
+            image_url(
+                None,
+                Some(&profile),
+                &json!({"path":path,"shown":true}),
+                peer,
+            )
+        };
+        for peer in [false, true] {
+            assert_eq!(read(&name, peer).unwrap()["mime"], "image/png");
+            assert!(image_url(None, None, &json!({"path":name,"userData":profile}), peer).is_err());
+            for bad in [
+                String::new(),
+                digest.to_uppercase(),
+                format!("../{digest}"),
+                format!("{digest}/.."),
+                format!("{digest}.png"),
+                "0".repeat(63),
+                "g".repeat(64),
+                "0".repeat(65),
+            ] {
+                assert!(
+                    read(&format!("{IMAGE_REFERENCE}{bad}"), peer).is_err(),
+                    "{bad}"
+                );
+            }
+        }
+        std::fs::write(&file, b"\x89PNG\r\n\x1a\nchanged").unwrap();
+        for peer in [false, true] {
+            assert_eq!(read(&name, peer).unwrap_err().code, "unsupported_image");
+        }
+        std::fs::remove_file(&file).unwrap();
+        let other = home.path().join("other.png");
+        std::fs::write(&other, png).unwrap();
+        if disk::test_symlink(&other, &file) {
+            for peer in [false, true] {
+                assert!(read(&name, peer).is_err());
+            }
         }
     }
 

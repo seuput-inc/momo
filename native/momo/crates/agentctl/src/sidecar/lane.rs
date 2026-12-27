@@ -2303,6 +2303,10 @@ impl Lane {
                                     .await;
                             });
                         }
+                    } else if frame.ty.as_deref() == Some("momo_ui_images") {
+                        if bridge && !self.quiet {
+                            self.snapshot_ui_images(frame.value);
+                        }
                     } else if frame.ty.as_deref() == Some("work_context") {
                         if bridge && !self.quiet {
                             self.resolve_work_context(&frame.value);
@@ -6228,6 +6232,52 @@ impl Lane {
             identity.session_id.as_deref()?,
             pinned.or(bot).map(str::to_owned),
         )
+    }
+
+    /// Hold the request to the stock session that sent it, even if this spawn
+    /// switched to another conversation before we received its bridge event.
+    fn snapshot_ui_images(&self, mut frame: Value) {
+        let (Some(run), Some(id)) = (
+            &self.running,
+            frame["id"].as_str().filter(|s| s.len() == 36),
+        ) else {
+            return;
+        };
+        let id = id.to_owned();
+        let messages = frame["messages"].take();
+        let bridge = run.bridge.clone();
+        let lane = self.tab.clone();
+        let session = self.held_session().filter(|session| {
+            frame["session"].as_str() == Some(session.as_str())
+                && self
+                    .session
+                    .as_ref()
+                    .and_then(|s| s.session_id.as_deref())
+                    .is_none_or(|id| frame["sessionId"].as_str() == Some(id))
+                && !run
+                    .pending
+                    .iter()
+                    .any(|p| SESSION_CHANGING_COMMANDS.contains(&p.command.ty.as_str()))
+        });
+        tokio::spawn(async move {
+            let params = match crate::agentctl::service::a2ui::bridge_images(
+                &lane,
+                session.as_deref(),
+                messages,
+            )
+            .await
+            {
+                Ok(images) => json!({"id": id, "imageSnapshots": images}),
+                Err(error) => json!({"id": id, "errors": [error]}),
+            };
+            let _ = bridge
+                .request(
+                    "momo_ui.images",
+                    serde_json::value::to_raw_value(&params).ok(),
+                    Some(Duration::from_secs(2)),
+                )
+                .await;
+        });
     }
 
     /// Private exchange with the requesting spawn only. No snapshot or journal

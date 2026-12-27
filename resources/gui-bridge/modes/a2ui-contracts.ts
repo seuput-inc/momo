@@ -73,13 +73,15 @@ export interface A2uiAction {
  * The tool result's `details`, one shape per outcome. `errors` rides a result marked `isError` and nothing was shown
  * (the renderer drops the call from its fold); a stopped call is a thrown error and carries no details.
  */
-export type A2uiToolDetails =
+type A2uiOutcome =
 	| { errors: A2uiError[] }
 	| { shown: string[] }
 	| { action: A2uiAction }
 	| { dismissed: true }
 	/** Free text from an Momo that drew the marker form as an ordinary ask. */
 	| { text: string };
+
+export type A2uiToolDetails = A2uiOutcome & { imageSnapshots?: Record<string, string> };
 
 function escapeAttribute(value: string): string {
 	return value.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -114,7 +116,7 @@ export function a2uiMarkerSurfaceId(marker: string | undefined): string | undefi
 	return marker?.startsWith(A2UI_SURFACE_MARKER_PREFIX) ? marker.slice(A2UI_SURFACE_MARKER_PREFIX.length) : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -153,25 +155,52 @@ function parseA2uiActionObject(value: unknown): A2uiAction | undefined {
 	};
 }
 
-/**
- * Extracts structured `A2uiToolDetails` from either an OMP tool result (`details`) or a non-OMP MCP/Direct API
- * text-only result (`content: [{ type: "text", text }]`).
- */
-export function parseA2uiToolResult(result: unknown, isError?: boolean): A2uiToolDetails | undefined {
-	if (isRecord(result) && isRecord(result.details)) {
-		const details = result.details;
-		if (Array.isArray(details.errors)) return { errors: details.errors as A2uiError[] };
-		if (isRecord(details.action)) {
-			const action = parseA2uiActionObject(details.action);
-			if (action) return { action };
-		}
-		if (details.dismissed === true) return { dismissed: true };
-		if (Array.isArray(details.shown)) return { shown: details.shown.map(String) };
-		if (typeof details.text === "string") return { text: details.text };
-	}
-	const text = extractText(result).trim();
-	if (!text) return undefined;
+const SNAPSHOTS = "\nMomo image snapshots: ";
+
+export function isImageSnapshot(value: unknown): value is string {
+	return typeof value === "string" && /^momo-image:[0-9a-f]{64}$/.test(value);
+}
+
+/** Stock carries the map in details. A native text-only result puts it after the answer's last line. */
+export function parseA2uiToolResult(result: unknown, isError?: boolean) {
+	const details = isRecord(result) && isRecord(result.details) ? result.details : undefined;
 	const failed = isError === true || (isRecord(result) && result.isError === true);
+	const structured = details && parseDetails(details);
+	let text = structured ? "" : extractText(result).trim();
+	let imageSnapshots = details?.imageSnapshots;
+	const marker = text.lastIndexOf(SNAPSHOTS);
+	if (!failed && marker >= 0 && text.lastIndexOf("\n") === marker && !isRecord(imageSnapshots)) {
+		try {
+			const map: unknown = JSON.parse(text.slice(marker + SNAPSHOTS.length));
+			if (isRecord(map) && Object.entries(map).some(([key, url]) => key.startsWith("/") && isImageSnapshot(url))) {
+				imageSnapshots = map;
+				text = text.slice(0, marker).trimEnd();
+			}
+		} catch {
+			// An ordinary answer can mention the marker too.
+		}
+	}
+	const outcome = structured ?? parseTextOutcome(text, failed);
+	if (failed || !isRecord(imageSnapshots) || (outcome && "errors" in outcome)) return outcome;
+	// Native display-only results have no structured outcome. The renderer checks each reference
+	// against the corresponding literal in the call before using it.
+	return { ...outcome, imageSnapshots };
+}
+
+function parseDetails(details: Record<string, unknown>): A2uiOutcome | undefined {
+	if (Array.isArray(details.errors)) return { errors: details.errors as A2uiError[] };
+	if (isRecord(details.action)) {
+		const action = parseA2uiActionObject(details.action);
+		if (action) return { action };
+	}
+	if (details.dismissed === true) return { dismissed: true };
+	if (Array.isArray(details.shown)) return { shown: details.shown.map(String) };
+	if (typeof details.text === "string") return { text: details.text };
+	return undefined;
+}
+
+function parseTextOutcome(text: string, failed: boolean): A2uiOutcome | undefined {
+	if (!text) return undefined;
 	if (failed) {
 		if (text.startsWith("Not shown:")) {
 			const errors: A2uiError[] = [];

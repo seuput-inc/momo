@@ -1859,6 +1859,7 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Register `momo_ui` on the main bind before stock builds the session. Its `legacyName` preserves existing approval restrictions. Check `getActiveTools` before showing a button and use `ctx.ui.formDialog` for the reply. The pi-ai root `validateJsonSchemaValue` resolves local refs only and treats `unevaluatedProperties` as permissive.",
 		files: [
 			"resources/gui-bridge/modes/a2ui.ts",
+			"resources/gui-bridge/modes/a2ui-images.ts",
 			"resources/gui-bridge/index.ts",
 			"resources/gui-bridge/modes/a2ui-core.ts",
 			"resources/gui-bridge/omp/pi-ai.ts",
@@ -1871,7 +1872,11 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"@oh-my-pi/pi-ai",
 			"tools/html-form/parse.ts parseHtmlForm",
 		],
-		tests: ["scripts/tooling/bridge-a2ui-stock.test.ts", "scripts/tooling/bridge-a2ui.test.ts"],
+		tests: [
+			"scripts/tooling/bridge-a2ui-stock.test.ts",
+			"scripts/tooling/bridge-a2ui.test.ts",
+			"scripts/tooling/bridge-a2ui-images.test.ts",
+		],
 	},
 	{
 		id: "B69",

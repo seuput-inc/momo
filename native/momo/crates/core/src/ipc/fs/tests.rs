@@ -1,10 +1,8 @@
 use super::*;
 use crate::ipc::{self, Caller};
 use crate::server::Events;
+use momo_base::fs::picture::{PIXEL_PNG, pixel_png};
 use tempfile::tempdir;
-
-// A complete 1×1 PNG, as the shell returns it.
-const PIXEL_PNG: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
 // Even a file_preview of an upload can ask the process-wide shell for a thumbnail.
 // Start detached and remove any mock before unlocking, including on a failed assertion.
@@ -43,46 +41,39 @@ fn ctx(profile: &std::path::Path) -> IpcContext {
     }
 }
 
-#[tokio::test]
-async fn desktop_phone_and_paired_host_read_the_same_report_image() {
-    use crate::agentctl::journal::attachments::AttachmentStore;
+fn report_image(file: &Path) -> Value {
     use crate::agentctl::service::a2ui::check_a2ui_call;
-    use base64::Engine;
 
-    let profile = tempdir().unwrap();
-    let store = profile.path().join("agent-attachments");
-    let png = base64::engine::general_purpose::STANDARD
-        .decode(PIXEL_PNG)
-        .unwrap();
-    let hash = AttachmentStore::new(Some(store.clone()))
-        .put_now(&png.into())
-        .unwrap();
-    let file = store.join(hash);
     let messages = json!([{"version":"1.0","createSurface":{
         "surfaceId":"report","components":[{"id":"root","component":"Image","url":file}]
     }}]);
     let checked = check_a2ui_call(Some(&messages), &[]);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
+    messages
+}
+
+async fn check_report_reads(profile: &Path, messages: &Value, shown: bool) {
+    let file = &messages[0]["createSurface"]["components"][0]["url"];
     let expected = format!("data:image/png;base64,{PIXEL_PNG}");
-    let desktop = ctx(profile.path());
+    let desktop = ctx(profile);
     let mut phone = desktop.clone();
     phone.caller.window = Some(-406);
     phone.caller.conn_id = Some("phone".into());
     phone.caller.device_id = Some("paired".into());
     phone.caller.native_window = Some(false);
-    let mut request = json!({"tabId":"~scratch","path":file,"userData":"ignored"});
+    let mut request = json!({"tabId":"~scratch","path":file,"shown":shown,"userData":"ignored"});
     for page in [desktop.clone(), phone] {
         let direct = read_image(page, vec![request.clone()])
             .await
             .unwrap()
             .unwrap();
-        assert_eq!(direct["dataUrl"], expected);
+        assert_eq!(direct["dataUrl"], expected, "{direct}");
     }
     let (events, _tx, _rx) = Events::capture();
     let peer = |params| {
         serve_peer(
             workspace::READ_IMAGE,
-            Some(profile.path().join("notes").to_string_lossy().into_owned()),
+            Some(profile.join("notes").to_string_lossy().into_owned()),
             params,
             1,
             &desktop,
@@ -90,11 +81,60 @@ async fn desktop_phone_and_paired_host_read_the_same_report_image() {
         )
     };
     let first = peer(request.clone()).await.unwrap();
-    assert_eq!(first["dataUrl"], expected);
+    assert_eq!(first["dataUrl"], expected, "{first}");
     request["known"] = json!({"mtimeMs":first["mtimeMs"],"size":first["size"]});
     let cached = peer(request).await.unwrap();
     assert_eq!(cached["unchanged"], true);
     assert!(cached["dataUrl"].is_null());
+}
+
+#[tokio::test]
+async fn desktop_phone_and_paired_host_read_the_same_report_image() {
+    use crate::agentctl::journal::attachments::AttachmentStore;
+
+    let profile = tempdir().unwrap();
+    let store = profile.path().join("agent-attachments");
+    let hash = AttachmentStore::new(Some(store.clone()))
+        .put_now(&pixel_png().into())
+        .unwrap();
+    let messages = report_image(&store.join(hash));
+    check_report_reads(profile.path(), &messages, false).await;
+}
+
+#[tokio::test]
+async fn desktop_phone_and_paired_host_read_a_saved_image_after_worktree_removal() {
+    use crate::agentctl::service::a2ui::snapshot_images;
+
+    let profile = tempdir().unwrap();
+    let bot = tempdir().unwrap();
+    let worktree = tempdir().unwrap();
+    let shot = worktree.path().join("shot.png");
+    let png = pixel_png();
+    std::fs::write(&shot, &png).unwrap();
+    let mut messages = report_image(&shot);
+    let cwd = bot.path().to_str().unwrap();
+    let links = snapshot_images(cwd, profile.path(), &mut messages).unwrap();
+    let saved = serde_json::to_vec(&messages).unwrap();
+    worktree.close().unwrap();
+
+    let restored: Value = serde_json::from_slice(&saved).unwrap();
+    let pointer = "/0/createSurface/components/0/url";
+    let url = format!("momo-image:{}", crate::sha256_hex(&png));
+    assert_eq!(links.get(pointer), Some(&url));
+    assert_eq!(restored.pointer(pointer), Some(&json!(url)));
+    for shown in [true, false] {
+        check_report_reads(profile.path(), &restored, shown).await;
+    }
+
+    // A requester cannot select a different host profile, even with the exact reference.
+    let other = tempdir().unwrap();
+    let request = json!({"tabId":"~scratch","path":url,"userData":profile.path()});
+    let refused = read_image(ctx(other.path()), vec![request])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(refused["ok"], false, "{refused}");
+    assert!(refused["dataUrl"].is_null());
 }
 
 #[tokio::test]
@@ -351,17 +391,16 @@ async fn a_bots_files_are_asked_of_the_computer_the_bot_is_on() {
 
 #[tokio::test]
 async fn nothing_outside_the_groups_files_is_reached_through_them() {
-    use base64::Engine;
     let _guard = isolated_shell().await;
     let profile = tempdir().unwrap();
     let ctx = ctx(profile.path());
     let folder = profile.path().join("room-files/room/one");
     std::fs::create_dir_all(&folder).unwrap();
-    let pixel = base64::engine::general_purpose::STANDARD.decode(PIXEL_PNG);
+    let pixel = pixel_png();
     let private = profile.path().join("private");
     std::fs::create_dir(&private).unwrap();
     for at in [&folder, &private] {
-        std::fs::write(at.join("a.png"), pixel.as_ref().unwrap()).unwrap();
+        std::fs::write(at.join("a.png"), &pixel).unwrap();
     }
     let text = |path: std::path::PathBuf| path.to_string_lossy().into_owned();
     let answers = async |path: &str| {
