@@ -120,7 +120,7 @@ Edit(p, v) ==
     /\ UNCHANGED <<hostPending, dirtyHost, conn, live, greeted, handoff, store, deciding, passed, released, bad, late, refused>>
 
 \* A fresh socket: the router serves a new connection (a new random id) for the page.
-\* @code native/momo/crates/remote/src/web/router.rs:1045-1088 attach_conn
+\* @code native/momo/crates/remote/src/web/router.rs:1151-1194 attach_conn
 Connect(p) ==
     /\ conn[p] < MaxConn
     /\ conn[p] = 0 \/ Current(p) \notin live
@@ -139,7 +139,7 @@ Greet(p) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, live, handoff, store, deciding, passed, released, edits, bad, late, refused>>
 
 \* The socket ends (closed, timed out, retired, revoked): the router's finish ends it and forgets its report, under one lock.
-\* @code native/momo/crates/remote/src/web/router.rs:1152-1194 finish: the connection leaves, its report is forgotten
+\* @code native/momo/crates/remote/src/web/router.rs:1258-1300 finish: the connection leaves, its report is forgotten
 Drop(c) ==
     /\ c \in live
     /\ live' = live \ {c}
@@ -147,9 +147,9 @@ Drop(c) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, greeted, q, handoff, deciding, passed, released, edits, bad, late, refused>>
 
 \* A report frame reaches the router: an ended connection refuses it; a live one records it in the same run.
-\* @code native/momo/crates/remote/src/web/router.rs:1483-1495 receive refuses an ended connection
-\* @code native/momo/crates/remote/src/web/router.rs:1619-1700 dispatch authorizes, then answers FILE_EDIT_REPORT itself
-\* @code native/momo/crates/remote/src/web/router.rs:1706-1725 file_edit_report: parse, record, answer
+\* @code native/momo/crates/remote/src/web/router.rs:1607-1619 receive refuses an ended connection
+\* @code native/momo/crates/remote/src/web/router.rs:1743-1824 dispatch authorizes, then answers FILE_EDIT_REPORT itself
+\* @code native/momo/crates/remote/src/web/router.rs:1830-1849 file_edit_report: parse, record, answer
 Deliver(c) ==
     /\ q[c] # <<>>
     /\ q' = [q EXCEPT ![c] = Tail(@)]
@@ -169,7 +169,7 @@ Handle(c) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, live, greeted, q, deciding, passed, released, edits, bad, late, refused>>
 
 \* An agent's close reads the tab (its `webEdits` from the store) and decides.
-\* @code native/momo/crates/core/src/pool/desktop_control.rs:267-278 snapshot_with reads each paired tab's current edit report
+\* @code native/momo/crates/core/src/pool/desktop_control.rs:268-279 snapshot_with reads each paired tab's current edit report
 \* @code native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs:282-345 close_tab and close_tab_now: snapshot, tab_close_step, keep or start the release
 CloseDecide(t) ==
     /\ t \notin released \cup deciding
@@ -203,9 +203,9 @@ HostRefuses(t) ==
     /\ UNCHANGED <<dirtyHost, edit, conn, live, greeted, q, handoff, store, passed, released, edits, bad, late, refused>>
 
 \* After the read or host ACK, the router holds its lock through removal. Reports may arrive during either await.
-\* @code native/momo/crates/core/src/pool/desktop_control/callbacks.rs:290-313 release: the guard names the page's router and device
+\* @code native/momo/crates/core/src/pool/desktop_control/callbacks.rs:304-327 release: the guard names the page's router and device
 \* @code native/momo/crates/core/src/pool/windows.rs:1456-1501 release_entry: removal inside unless_dirty
-\* @code native/momo/crates/remote/src/web/router.rs:680-696 unless_dirty: check and removal under the router's lock
+\* @code native/momo/crates/remote/src/web/router.rs:682-698 unless_dirty: check and removal under the router's lock
 CloseRelease(t) ==
     /\ t \in deciding
     /\ t # "t2" \/ t \in hostPending
