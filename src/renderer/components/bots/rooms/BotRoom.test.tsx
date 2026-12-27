@@ -483,6 +483,25 @@ describe("a room's reading position", () => {
 		expect(scroller().scrollTop).toBe(1400);
 	});
 
+	it("keeps the visible rows when the 25th post enables virtualization", async () => {
+		const history = Array.from({ length: 25 }, (_, i) => post(i + 1, "ada", `Answer ${i + 1}`));
+		const update = (count: number) => {
+			content = count * 108; // 88px row and 20px gap
+			return draw(<BotRoom room={room({ messages: history.slice(0, count), lastSeq: count, ownerSeen: count })} />);
+		};
+		await update(24);
+		await resize(scroller());
+		await scroll(19 * 108);
+		const row = $('[data-bot-room-post="20"]');
+		expect(row).not.toBeNull();
+		const before = writes;
+		await update(25);
+		expect($('[data-bot-room-post="20"]')).toBe(row);
+		expect($('[data-bot-room-post="1"]')).toBeNull();
+		expect(scroller().scrollTop).toBe(19 * 108);
+		expect(writes).toBe(before);
+	});
+
 	it("windows a long log with one fold observer and restores a reader away from the live edge", async () => {
 		const history = Array.from({ length: 200 }, (_, i) =>
 			post(i + 1, "ada", "@Rex hello\nnext\nmore", [turn("rex", "passed")]),
@@ -505,9 +524,21 @@ describe("a room's reading position", () => {
 				tops.set(scroller(), top);
 				scroller().dispatchEvent(new Event("scroll") as never);
 			});
+		const toggle = () => $('[data-bot-room-post="200"] [data-bot-room-fold]');
+		await click(toggle());
 		await move(5400);
 		expect($('[data-bot-room-post="51"]')).not.toBeNull();
 		expect($('[data-bot-room-post="200"]')).toBeNull();
+		// A turn changed while its post was outside the window.
+		const updated = history.with(199, { ...history[199], turns: [turn("rex", "replied")] });
+		await act(async () =>
+			useBotsStore.setState({
+				state: { ...answer, rooms: [room({ messages: updated, lastSeq: 200, ownerSeen: 200 })] },
+			}),
+		);
+		await move(content - height);
+		expect(toggle()?.getAttribute("aria-expanded")).toBe("true");
+		await move(5400);
 		await leave();
 		await show();
 		expect(scroller().scrollTop).toBe(5400);
@@ -767,6 +798,19 @@ describe("a room's live answers", () => {
 			["r1", undefined],
 		]);
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
+	});
+
+	it("preserves whitespace only for unfinished display math in a streaming reply", async () => {
+		const ask = post(1, "owner", "go", [turn("ada", "asked")]);
+		await draw(<BotRoom room={room({ messages: [ask], lastSeq: 1, ownerSeen: 1 })} />);
+		const push = (text: string) =>
+			live({ room: "r1", reset: true, live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text }] });
+		await push("- first\n- second");
+		expect($$("[data-bot-room-live] .omp-streaming-block li")).toHaveLength(2);
+		expect($("[data-bot-room-live] .omp-streaming-tail")).toBeNull();
+		expect($("[data-bot-room-live] .omp-streaming-tail--markdown")).toBeNull();
+		await push("$$\nx + y");
+		expect($("[data-bot-room-live] .omp-streaming-tail")?.textContent).toBe("$$\nx + y");
 	});
 
 	it("keeps posted rows on a read receipt and completed Markdown blocks as the tail changes", async () => {

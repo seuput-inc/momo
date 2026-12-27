@@ -502,7 +502,13 @@ function RoomHistory({
 	const count = messages.length;
 	const virtual = count > 24;
 	const history = useRef<HTMLDivElement>(null);
-	const [folds] = useState(() => new WeakMap<RoomMessage, Map<number, boolean>>());
+	const [folds] = useState(() => new Map<string, Map<number, boolean>>());
+	// A turn update replaces its post object. Keep choices until the post leaves history.
+	useEffect(() => {
+		if (!folds.size) return;
+		const retained = new Set(messages.map(message => message.id));
+		for (const id of folds.keys()) if (!retained.has(id)) folds.delete(id);
+	}, [folds, messages]);
 	const getItemKey = useCallback((i: number) => messages[i].id, [messages]);
 	const rangeExtractor = useCallback(
 		(range: Range) => {
@@ -530,6 +536,9 @@ function RoomHistory({
 		overscan: OVERSCAN,
 		initialRect: { width: 0, height: INITIAL_HEIGHT },
 		initialOffset: () => {
+			// A short room can cross the virtualization threshold while the reader is partway up.
+			const top = scroller.current?.scrollTop ?? 0;
+			if (top > 0) return top;
 			const index = saved?.anchor && messages.findIndex(message => String(message.seq) === saved.anchor?.post);
 			return typeof index === "number" && index >= 0 ? index * (ROW_ESTIMATE + ROW_GAP) : (saved?.top ?? 0);
 		},
@@ -635,7 +644,7 @@ const RoomPost = memo(
 		authorOn,
 		startOpen,
 	}: {
-		folds: WeakMap<RoomMessage, Map<number, boolean>>;
+		folds: Map<string, Map<number, boolean>>;
 		message: RoomMessage;
 		members: readonly Member[];
 		marks: MarkdownMarks;
@@ -699,12 +708,12 @@ const RoomPost = memo(
 										<Fragment key={at}>
 											{words && fold ? (
 												<RoomFold
-													startOpen={folds.get(message)?.get(at) ?? startOpen}
+													startOpen={folds.get(message.id)?.get(at) ?? startOpen}
 													text={text}
 													remember={open => {
-														const parts = folds.get(message) ?? new Map<number, boolean>();
+														const parts = folds.get(message.id) ?? new Map<number, boolean>();
 														parts.set(at, open);
-														folds.set(message, parts);
+														folds.set(message.id, parts);
 													}}
 												>
 													{words}
@@ -846,7 +855,7 @@ function RoomStream({ text, marks }: { text: string; marks: MarkdownMarks }) {
 				</div>
 			))}
 			{content.trim() && (
-				<div className="omp-streaming-tail">
+				<div className={mathOpen ? "omp-streaming-tail" : "omp-streaming-block"}>
 					{mathOpen ? content : <MarkdownRenderer content={content} marks={marks} streaming />}
 				</div>
 			)}
