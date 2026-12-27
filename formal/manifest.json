@@ -443,7 +443,7 @@
 				"native/momo/crates/agentctl/src/sessions/ipc/peer.rs:261-284"
 			],
 			"verifySkill": ".momo/skills/worker-reopen-verify/SKILL.md",
-			"syncCommit": "05abb128be0867b395001a1bbbb630376d9d69f3"
+			"syncCommit": "7d6746f91a859c8173528234961cff7bb0d70dd0"
 		}
 	]
 }
