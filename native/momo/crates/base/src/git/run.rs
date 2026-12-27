@@ -13,6 +13,7 @@
 //! folders that answer depends on stay as they were ([`Layout`]) and no git here changed a repository's layout.
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -20,9 +21,10 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{Notify, watch};
 
+use super::read::{self, Changes};
 use crate::fs::order::js_trim;
 use crate::run::{Exec, Opts, Output, Runner, Slots};
-use crate::server::{Fault, Scope};
+use crate::server::{Events, Fault, Scope};
 
 /// The gits of one request: main's runner, held to the request's scope, in the process's [`Traffic`].
 pub struct Git {
@@ -30,6 +32,8 @@ pub struct Git {
     traffic: &'static Traffic,
     /// The runner's digest ([`Key`]), made at its first git that may be shared.
     runner_digest: OnceLock<String>,
+    /// The shared diff listing whose first command must close it to later requests.
+    listing: Option<Arc<Gate<DiffKey, Changes>>>,
 }
 
 /// `GitCommandError`: git's stderr, else `git <command> exited with code <n>`. Its code is no app code: main's
@@ -58,6 +62,7 @@ impl Git {
             exec: Exec::new(runner, scope, "git"),
             traffic,
             runner_digest: OnceLock::new(),
+            listing: None,
         }
     }
 
@@ -67,6 +72,7 @@ impl Git {
             exec: self.exec.rescoped(scope),
             traffic: self.traffic,
             runner_digest: self.runner_digest.clone(),
+            listing: None,
         }
     }
 
@@ -125,12 +131,17 @@ impl Git {
         let at = command_at(args);
         let (command, rest) = at.map_or(("", &[][..]), |at| (args[at], &args[at + 1..]));
         let kind = kind(command, rest);
+        let taken = || {
+            if let Some(listing) = &self.listing {
+                listing.taken(self.exec.scope());
+            }
+        };
         if kind != Kind::Read && !KEEPS_LAYOUT.contains(&command) {
             let _moved = Moved::now(self.traffic);
-            return self.attempts(cwd, args, opts, kind, &nothing).await;
+            return self.attempts(cwd, args, opts, kind, &taken).await;
         }
         if opts.input.is_some() || !shared(command, rest) {
-            return self.attempts(cwd, args, opts, kind, &nothing).await;
+            return self.attempts(cwd, args, opts, kind, &taken).await;
         }
         let key = self.key(cwd, args, opts).await;
         if at == Some(0) && asks_where(command, rest) {
@@ -251,17 +262,10 @@ impl Git {
     /// spawn sets them: a later one wins), the timeout and the cap.
     async fn key(&self, cwd: &str, args: &[&str], opts: Opts<'_>) -> Key {
         let runner = self.exec.runner();
-        // The runner names only the overrides for spawnEnv. Hash the same sorted snapshot the
-        // rescoped process inherits, without keeping the environment in the path cache.
-        let resolved = self.exec.resolve().await;
-        let digest = self.runner_digest.get_or_init(|| {
-            let snapshot = runner.spawn_env.then_some(resolved);
-            let bytes = serde_json::to_vec(&(runner, snapshot)).expect("serializable git runner");
-            crate::sha256_hex(&bytes)
-        });
+        let digest = self.runner_key().await;
         let env: BTreeMap<&str, &str> = opts.env.iter().copied().collect();
         Key {
-            runner: digest.clone(),
+            runner: digest.to_owned(),
             cwd: folder_key(cwd).to_owned(),
             args: args.iter().map(|arg| (*arg).to_owned()).collect(),
             env: env
@@ -273,41 +277,122 @@ impl Git {
         }
     }
 
-    /// A read shared with every request that asks the same before its git starts ([`Flight`]): joins the one waiting,
-    /// else starts one (as `key` says: [`fly`]) that others may join. The answer is that git's, or this request's own
-    /// cancel; either comes once the git exited, as for a git of its own.
+    /// Resolve a spawnEnv snapshot before comparing runners. The digest includes the binary, prefix, limits
+    /// and the sorted environment the rescoped child actually inherits.
+    async fn runner_key(&self) -> &str {
+        let runner = self.exec.runner();
+        let resolved = self.exec.resolve().await;
+        self.runner_digest.get_or_init(|| {
+            let snapshot = runner.spawn_env.then_some(resolved);
+            let bytes = serde_json::to_vec(&(runner, snapshot)).expect("serializable git runner");
+            crate::sha256_hex(&bytes)
+        })
+    }
+
+    /// A read shared with every request that asks the same before its git starts ([`Flight`]).
     async fn joined(&self, cwd: &str, key: Key, kind: Kind) -> Result<Output, Fault> {
+        self.join(&self.traffic.flights, key, None, |landing| {
+            tokio::spawn(fly(
+                self.rescoped(Scope::detached()),
+                cwd.to_owned(),
+                landing,
+                kind,
+            ));
+        })
+        .await
+        .map(Arc::unwrap_or_clone)
+    }
+
+    /// Only an admitted `git.diff` call can share the listing. Each call still checks its own path and reads its
+    /// own file. Bind the commands to the validated physical folder in case a link moves while waiting.
+    pub(super) async fn diff_changes(
+        &self,
+        cwd: &str,
+        against: Option<&str>,
+        caller: &Events,
+    ) -> Result<Arc<Changes>, Fault> {
+        if self.exec.scope().cancelled() {
+            return Err(Fault::cancelled());
+        }
+        let real = tokio::fs::canonicalize(cwd).await.ok();
+        let Some(real) = real.filter(|path| path.to_str().is_some()) else {
+            // Preserve the original Git fault if this caller's working directory cannot be resolved.
+            return read::changes_for_diff(self, cwd, against)
+                .await
+                .map(Arc::new);
+        };
+        let key = DiffKey {
+            runner: self.runner_key().await.to_owned(),
+            cwd: crate::fs::disk::spelled(&real),
+            against: against.map(str::to_owned),
+        };
+        self.join(&self.traffic.lists, key, Some(caller), |landing| {
+            let (scope, gone) = Scope::watched();
+            let mut git = self.rescoped(scope);
+            git.listing = Some(Arc::clone(&landing.gate));
+            tokio::spawn(async move {
+                let gate = &landing.gate;
+                let run = read::changes_for_diff(&git, &gate.key.cwd, gate.key.against.as_deref());
+                let answer = gate.supervise(git.exec.scope(), run).await;
+                // A failed sibling of a try_join! may have dropped a running command's future.
+                drop(git);
+                gone.wait().await;
+                landing.finish(answer);
+            });
+        })
+        .await
+    }
+
+    /// A queued command and a queued listing use the same cancellation and admission boundary.
+    async fn join<K: Clone + Eq + Hash + 'static, T: 'static>(
+        &self,
+        flights: &'static Flights<K, T>,
+        key: K,
+        caller: Option<&Events>,
+        launch: impl FnOnce(Landing<K, T>),
+    ) -> Result<Arc<T>, Fault> {
         let scope = self.exec.scope();
         if scope.cancelled() {
             return Err(Fault::cancelled());
         }
         let (mut answer, _waiter) = {
-            let mut flights = lock(&self.traffic.flights);
-            let flight = flights.entry(key.clone()).or_insert_with(|| {
+            let mut queue = lock(flights);
+            if let Some(caller) = caller
+                && let Some(queued) = queue.get(&key)
+                && !queued
+                    .caller
+                    .as_ref()
+                    .is_some_and(|owner| owner.same_output(caller))
+            {
+                // A different connection runs privately. Its supervisor still owns its previous waiters.
+                queue.remove(&key);
+            }
+            let flight = queue.entry(key.clone()).or_insert_with(|| {
                 let flight = Arc::new(Flight {
+                    caller: caller.cloned(),
                     holders: Mutex::new(Vec::new()),
                     departed: Notify::new(),
                     answer: watch::channel(None).0,
                 });
-                let landing = Landing {
-                    traffic: self.traffic,
-                    key,
-                    flight: Arc::clone(&flight),
+                launch(Landing {
+                    gate: Arc::new(Gate {
+                        flights,
+                        key,
+                        flight: Arc::clone(&flight),
+                        running: OnceLock::new(),
+                    }),
                     answer: None,
-                };
-                tokio::spawn(fly(
-                    self.rescoped(Scope::detached()),
-                    cwd.to_owned(),
-                    landing,
-                    kind,
-                ));
+                });
                 flight
             });
             let waiter = Waiter {
                 flight: Arc::clone(flight),
-                scope: Arc::new(scope.clone()),
+                holder: Arc::new(Holder {
+                    scope: scope.clone(),
+                    listing: self.listing.clone(),
+                }),
             };
-            lock(&flight.holders).push(Arc::clone(&waiter.scope));
+            lock(&flight.holders).push(Arc::clone(&waiter.holder));
             (flight.answer.subscribe(), waiter)
         };
         let shared = answer
@@ -318,11 +403,7 @@ impl Git {
         if scope.cancelled() {
             return Err(Fault::cancelled());
         }
-        match shared.as_deref() {
-            Some(Ok(output)) => Ok(output.clone()),
-            Some(Err(fault)) => Err(fault.clone()),
-            None => Err(Fault::new("internal", "the shared git's supervisor failed")),
-        }
+        shared.unwrap_or_else(|| Err(Fault::new("internal", "the shared git's supervisor failed")))
     }
 
     /// `rev-parse` asked only where the repository is: the answer an earlier one gave while it is young, no git here
@@ -355,9 +436,6 @@ impl Git {
         Ok(output)
     }
 }
-
-/// What runs when a git that is nobody's to share takes its slot.
-fn nothing() {}
 
 /// A git's lane ([`Traffic`]).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -517,7 +595,8 @@ const PATHS_KEPT: usize = 512;
 /// the path answers kept a moment.
 struct Traffic {
     lanes: [Slots; 3],
-    flights: Mutex<HashMap<Key, Arc<Flight>>>,
+    flights: Flights<Key, Output>,
+    lists: Flights<DiffKey, Changes>,
     paths: Mutex<HashMap<Key, Kept>>,
     /// Counts the gits that may have changed which folder is a repository ([`Moved`]): a path answer from before the
     /// last one is not given again.
@@ -536,6 +615,7 @@ impl Traffic {
                 Slots::new(limits.network),
             ],
             flights: Mutex::new(HashMap::new()),
+            lists: Mutex::new(HashMap::new()),
             paths: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
             kept_for: limits.kept_for,
@@ -620,71 +700,146 @@ fn folder_key(cwd: &str) -> &str {
     }
 }
 
-/// One shared read, and the requests that wait on it. Listed in [`Traffic::flights`] until its git takes its slot (or
-/// every request that waits on it was cancelled): only then may another request join it.
-struct Flight {
-    /// The scopes of the requests that wait on it: each answers only once this git exited, as for a git of its own, and
-    /// the git ends once every one of them was cancelled ([`everyone_left`]).
-    holders: Mutex<Vec<Arc<Scope>>>,
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct DiffKey {
+    runner: String,
+    cwd: String,
+    against: Option<String>,
+}
+
+type Flights<K, T> = Mutex<HashMap<K, Arc<Flight<T>>>>;
+
+/// One queued read. Its answer belongs only to those who asked before its first git took a slot.
+struct Flight<T> {
+    caller: Option<Events>,
+    holders: Mutex<Vec<Arc<Holder>>>,
     departed: Notify,
-    answer: watch::Sender<Option<Arc<Result<Output, Fault>>>>,
+    answer: watch::Sender<Option<Result<Arc<T>, Fault>>>,
+}
+
+/// A command that contributes to a listing closes that listing's gate when it takes its slot, even when
+/// the command itself was queued by another read.
+struct Holder {
+    scope: Scope,
+    listing: Option<Arc<Gate<DiffKey, Changes>>>,
 }
 
 /// One call, even when several calls share the same request scope. Dropping a future does
 /// not cancel its request, so wake the supervisor even if no cancel frame ever comes.
-struct Waiter {
-    flight: Arc<Flight>,
-    scope: Arc<Scope>,
+struct Waiter<T> {
+    flight: Arc<Flight<T>>,
+    holder: Arc<Holder>,
 }
 
-impl Drop for Waiter {
+impl<T> Drop for Waiter<T> {
     fn drop(&mut self) {
-        lock(&self.flight.holders).retain(|scope| !Arc::ptr_eq(scope, &self.scope));
+        lock(&self.flight.holders).retain(|holder| !Arc::ptr_eq(holder, &self.holder));
         self.flight.departed.notify_one();
     }
 }
 
-/// A shared read's end ([`fly`]): it leaves the reads others may join, answers every request that waited on it (a
-/// supervisor that failed answers as one) and lets go of their scopes.
-struct Landing {
-    traffic: &'static Traffic,
-    key: Key,
-    flight: Arc<Flight>,
-    answer: Option<Result<Output, Fault>>,
+struct Gate<K: 'static, T: 'static> {
+    flights: &'static Flights<K, T>,
+    key: K,
+    flight: Arc<Flight<T>>,
+    running: OnceLock<Vec<Arc<Holder>>>,
 }
 
-impl Landing {
-    /// No later request joins it.
-    fn unlist(&self) {
-        unlist(&mut lock(&self.traffic.flights), &self.key, &self.flight);
+impl<K: Eq + Hash, T> Gate<K, T> {
+    fn unlist(&self, flights: &mut HashMap<K, Arc<Flight<T>>>) {
+        if flights
+            .get(&self.key)
+            .is_some_and(|listed| Arc::ptr_eq(listed, &self.flight))
+        {
+            flights.remove(&self.key);
+        }
+    }
+
+    /// Recheck at the slot boundary in case the slot and the last cancellation became ready in the
+    /// same poll. Retain every caller's scope until the command exits, even if its future is dropped.
+    fn taken(&self, scope: &Scope) {
+        if self.running.get().is_none() {
+            self.unlist(&mut lock(self.flights));
+        }
+        let holders = lock(&self.flight.holders);
+        for holder in holders.iter() {
+            if let Some(listing) = &holder.listing {
+                listing.taken(&holder.scope);
+            }
+        }
+        if holders.iter().all(|holder| holder.scope.cancelled()) {
+            scope.cancel();
+        }
+        self.running.get_or_init(|| holders.clone());
+    }
+
+    async fn supervise(
+        &self,
+        scope: &Scope,
+        run: impl Future<Output = Result<T, Fault>>,
+    ) -> Result<T, Fault> {
+        tokio::pin!(run);
+        tokio::select! {
+            answer = &mut run => answer,
+            () = self.everyone_left() => {
+                scope.cancel();
+                run.await
+            }
+        }
+    }
+
+    /// Wait for a live caller to leave, then check again under the same lock used to join.
+    async fn everyone_left(&self) {
+        loop {
+            let holder = {
+                let mut flights = lock(self.flights);
+                let holders = lock(&self.flight.holders);
+                let Some(holder) = holders.iter().find(|holder| !holder.scope.cancelled()) else {
+                    self.unlist(&mut flights);
+                    return;
+                };
+                Arc::clone(holder)
+            };
+            tokio::select! {
+                () = holder.scope.on_cancel() => {}
+                () = self.flight.departed.notified() => {}
+            }
+        }
     }
 }
 
-impl Drop for Landing {
+/// A shared read's end: leave the queue, answer every waiter and let go of their scopes.
+struct Landing<K: Eq + Hash + 'static, T: 'static> {
+    gate: Arc<Gate<K, T>>,
+    answer: Option<Result<T, Fault>>,
+}
+
+impl<K: Eq + Hash, T> Landing<K, T> {
+    fn finish(mut self, answer: Result<T, Fault>) {
+        self.answer = Some(answer);
+    }
+}
+
+impl<K: Eq + Hash, T> Drop for Landing<K, T> {
     fn drop(&mut self) {
-        self.unlist();
+        self.gate.unlist(&mut lock(self.gate.flights));
         let answer = self
             .answer
             .take()
             .unwrap_or_else(|| Err(Fault::new("internal", "the shared git's supervisor failed")));
-        self.flight.answer.send_replace(Some(Arc::new(answer)));
-        lock(&self.flight.holders).clear();
-    }
-}
-
-fn unlist(flights: &mut HashMap<Key, Arc<Flight>>, key: &Key, flight: &Arc<Flight>) {
-    if flights
-        .get(key)
-        .is_some_and(|listed| Arc::ptr_eq(listed, flight))
-    {
-        flights.remove(key);
+        self.gate
+            .flight
+            .answer
+            .send_replace(Some(answer.map(Arc::new)));
+        lock(&self.gate.flight.holders).clear();
     }
 }
 
 /// Runs a shared read's git as its key says (the first caller's folder, arguments, variables, timeout and cap), held
 /// to a scope of its own that is cancelled once every request that waits on it was.
-async fn fly(git: Git, cwd: String, mut landing: Landing, kind: Kind) {
-    let key = landing.key.clone();
+async fn fly(git: Git, cwd: String, landing: Landing<Key, Output>, kind: Kind) {
+    let gate = &landing.gate;
+    let key = &gate.key;
     let args: Vec<&str> = key.args.iter().map(String::as_str).collect();
     let env: Vec<(&str, &str)> = key
         .env
@@ -697,50 +852,11 @@ async fn fly(git: Git, cwd: String, mut landing: Landing, kind: Kind) {
         env: &env,
         input: None,
     };
-    let answer = {
-        // Once a git can start, keep the requests' scopes until it exits even if a
-        // caller drops its future. Recheck on the slot boundary in case both the
-        // slot and the last cancellation became ready in the same poll.
-        let running = OnceLock::new();
-        let taken = || {
-            landing.unlist();
-            let holders = lock(&landing.flight.holders);
-            if holders.iter().all(|scope| scope.cancelled()) {
-                git.exec.scope().cancel();
-            }
-            running.get_or_init(|| holders.clone());
-        };
-        let run = git.attempts(&cwd, &args, opts, kind, &taken);
-        tokio::pin!(run);
-        tokio::select! {
-            answer = &mut run => answer,
-            () = everyone_left(&landing) => {
-                git.exec.scope().cancel();
-                run.await
-            }
-        }
-    };
-    landing.answer = Some(answer);
-}
-
-/// Wait for a live caller to leave, then check again under the same lock used to join.
-async fn everyone_left(landing: &Landing) {
-    let flight = &landing.flight;
-    loop {
-        let holder = {
-            let mut flights = lock(&landing.traffic.flights);
-            let holders = lock(&flight.holders);
-            let Some(holder) = holders.iter().find(|scope| !scope.cancelled()) else {
-                unlist(&mut flights, &landing.key, flight);
-                return;
-            };
-            Arc::clone(holder)
-        };
-        tokio::select! {
-            () = holder.on_cancel() => {}
-            () = flight.departed.notified() => {}
-        }
-    }
+    let scope = git.exec.scope();
+    let taken = || gate.taken(scope);
+    let run = git.attempts(&cwd, &args, opts, kind, &taken);
+    let answer = gate.supervise(scope, run).await;
+    landing.finish(answer);
 }
 
 /// A git that may change which folder is a repository (a `worktree add`, an `init`, a `submodule update`): a path
@@ -1281,6 +1397,271 @@ pub mod tests {
         lock(&traffic.flights)
             .get(key)
             .map_or(0, |flight| lock(&flight.holders).len())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_poll_outside_a_repository_runs_one_git_and_sees_a_new_checkout() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().to_str().unwrap();
+        let log = temp.path().join("polls");
+        let runner = scripted(&format!(
+            "echo \"$1\" >> '{}'; exec git \"$@\"",
+            log.display()
+        ));
+        let traffic = traffic(1, 1, PATH_KEPT_FOR);
+        let git = Git::in_traffic(runner, Scope::detached(), traffic);
+        let poll = || crate::git::fingerprints::read(&git, cwd, cwd, None, false);
+        let outside = poll().await.unwrap();
+        // A first poll on macOS also tries to locate the folders to watch.
+        let start = lines(&log).len();
+        assert_eq!(poll().await.unwrap().result.get(), outside.result.get());
+        assert_eq!(&lines(&log)[start..], ["status"]);
+        crate::git::sh(temp.path(), &["init", "-q", "-b", "main"]);
+        let inside = poll().await.unwrap();
+        assert_ne!(inside.result.get(), outside.result.get());
+        assert_eq!(&lines(&log)[start..], ["status", "status", "rev-parse"]);
+
+        // An unreadable .git pointer or an ownership refusal cannot establish absence.
+        let unknown = scripted(
+            "echo \"$1\" >> unknown; echo 'fatal: detected dubious ownership' >&2; exit 128",
+        );
+        let git = Git::in_traffic(unknown, Scope::detached(), traffic);
+        read::fingerprint(&git, cwd, None).await.unwrap();
+        assert_eq!(lines(&temp.path().join("unknown")), ["status", "rev-parse"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn concurrent_diffs_share_the_change_list_until_its_first_git_takes_a_slot() {
+        let temp = tempfile::tempdir().unwrap();
+        let repo = temp.path().join("project");
+        let log = temp.path().join("calls");
+        let runner = scripted(&format!(
+            "echo \"$*\" >> '{}'; exec git \"$@\"",
+            log.display()
+        ));
+        let traffic = traffic(1, 1, PATH_KEPT_FOR);
+        crate::git::repo_at(&repo);
+        let paths = ["a.txt", "b.txt", "c.txt", "d.txt"];
+        for path in paths {
+            std::fs::write(repo.join(path), path).unwrap();
+        }
+        let cwd = repo.to_str().unwrap();
+        let slot = crate::run::test_support::hold_slot(traffic.lane(Kind::Read));
+        let (events, _sender, _receiver) = Events::capture();
+        let calls = paths.map(|path| {
+            let git = Git::in_traffic(runner.clone(), Scope::detached(), traffic);
+            let cwd = cwd.to_owned();
+            let events = events.clone();
+            tokio::spawn(async move {
+                let changes = git.diff_changes(&cwd, None, &events).await.unwrap();
+                let diff = read::diff_from(&git, path, &changes).await.unwrap();
+                let diff = serde_json::to_value(diff).unwrap();
+                assert_eq!(diff["path"], path);
+                assert!(diff["diff"].as_str().unwrap().contains(path));
+                changes
+            })
+        });
+        until(|| {
+            lock(&traffic.lists)
+                .values()
+                .any(|flight| lock(&flight.holders).len() == paths.len())
+        })
+        .await;
+        drop(slot);
+        let mut calls = calls.into_iter();
+        let first = calls.next().unwrap().await.unwrap();
+        for call in calls {
+            assert!(Arc::ptr_eq(&first, &call.await.unwrap()));
+        }
+        let log = lines(&log);
+        assert_eq!(
+            log.iter().filter(|line| *line == "remote").count(),
+            1,
+            "{log:?}"
+        );
+        assert_eq!(log.len(), 9, "{log:?}");
+        assert!(lock(&traffic.lists).is_empty());
+        // Even with the same list, a path that became a symlink or binary is checked again.
+        let git = Git::in_traffic(runner, Scope::detached(), traffic);
+        std::fs::write(repo.join("a.txt"), [0, 1]).unwrap();
+        std::fs::remove_file(repo.join("b.txt")).unwrap();
+        std::os::unix::fs::symlink(temp.path().join("calls"), repo.join("b.txt")).unwrap();
+        for (path, kind) in [("a.txt", "binary"), ("b.txt", "symlink")] {
+            let diff = read::diff_from(&git, path, &first).await.unwrap();
+            assert_eq!(serde_json::to_value(diff).unwrap()["kind"], kind);
+        }
+        let err = read::diff_from(&git, "README.md", &first)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "not_changed");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_diff_listing_belongs_to_one_runner_folder_connection_and_base() {
+        let temp = tempfile::tempdir().unwrap();
+        let one = temp.path().join("one");
+        let two = temp.path().join("two");
+        let link = temp.path().join("current");
+        crate::git::repo_at(&one);
+        crate::git::repo_at(&two);
+        std::os::unix::fs::symlink(&one, &link).unwrap();
+        let traffic = traffic(1, 1, PATH_KEPT_FOR);
+        let slot = crate::run::test_support::hold_slot(traffic.lane(Kind::Read));
+        let (a, _sender_a, _receiver_a) = Events::capture();
+        let (b, _sender_b, _receiver_b) = Events::capture();
+        let ask = |dir: &Path, events: &Events, base: Option<&'static str>, version: &str| {
+            let events = events.clone();
+            let cwd = dir.to_str().unwrap().to_owned();
+            let mut runner = runner();
+            let mut snapshot = std::mem::take(&mut runner.env);
+            snapshot.insert("VERSION".to_owned(), version.to_owned());
+            runner.spawn_env = true;
+            let git = Git::in_traffic(runner, Scope::detached(), traffic);
+            crate::run::test_support::resolve_with(&git.exec, snapshot);
+            tokio::spawn(async move { git.diff_changes(&cwd, base, &events).await.unwrap() })
+        };
+        let first = ask(&link, &a, None, "1");
+        let same = ask(&one, &a, None, "1");
+        let range = ask(&one, &a, Some("HEAD"), "1");
+        let env = ask(&one, &a, None, "2");
+        until(|| {
+            lock(&traffic.lists)
+                .values()
+                .map(|list| lock(&list.holders).len())
+                .sum::<usize>()
+                == 4
+        })
+        .await;
+        std::fs::remove_file(&link).unwrap();
+        std::os::unix::fs::symlink(&two, &link).unwrap();
+        let moved = ask(&link, &a, None, "1");
+        let connection = ask(&one, &b, None, "1");
+        until(|| {
+            let lists = lock(&traffic.lists);
+            lists.keys().any(|key| Path::new(&key.cwd).ends_with("two"))
+                && lists.values().any(|list| {
+                    list.caller
+                        .as_ref()
+                        .is_some_and(|caller| caller.same_output(&b))
+                })
+        })
+        .await;
+        drop(slot);
+        let first = first.await.unwrap();
+        assert!(Arc::ptr_eq(&first, &same.await.unwrap()));
+        for other in [range, env, connection] {
+            assert!(!Arc::ptr_eq(&first, &other.await.unwrap()));
+        }
+        let moved = moved.await.unwrap();
+        assert!(Path::new(first.root.as_deref().unwrap()).ends_with("one"));
+        assert!(Path::new(moved.root.as_deref().unwrap()).ends_with("two"));
+        assert!(lock(&traffic.lists).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_diff_asked_after_the_first_git_started_reads_a_fresh_list() {
+        let temp = tempfile::tempdir().unwrap();
+        let cwd = temp.path().to_str().unwrap();
+        let log = temp.path().join("started");
+        let script = format!(
+            "if [ \"$2\" = --verify ]; then echo run >> started; {}; fi; exit 1",
+            until_released(cwd)
+        );
+        let traffic = traffic(2, 1, PATH_KEPT_FOR);
+        let (events, _sender, _receiver) = Events::capture();
+        let ask = || {
+            let git = Git::in_traffic(scripted(&script), Scope::detached(), traffic);
+            let events = events.clone();
+            let cwd = cwd.to_owned();
+            tokio::spawn(async move { git.diff_changes(&cwd, None, &events).await.unwrap() })
+        };
+        let first = ask();
+        until(|| lines(&log).len() == 1).await;
+        assert!(lock(&traffic.lists).is_empty());
+        let second = ask();
+        until(|| lines(&log).len() == 2).await;
+        std::fs::write(temp.path().join("release"), "").unwrap();
+        assert!(!Arc::ptr_eq(&first.await.unwrap(), &second.await.unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_abandoned_diff_list_starts_no_git_when_its_slot_opens() {
+        let temp = tempfile::tempdir().unwrap();
+        let traffic = traffic(1, 1, PATH_KEPT_FOR);
+        let slot = crate::run::test_support::hold_slot(traffic.lane(Kind::Read));
+        let (events, _sender, _receiver) = Events::capture();
+        let ask = |scope| {
+            let git = Git::in_traffic(scripted("touch ran"), scope, traffic);
+            let cwd = temp.path().to_str().unwrap().to_owned();
+            let events = events.clone();
+            tokio::spawn(async move { git.diff_changes(&cwd, None, &events).await })
+        };
+        let scope = Scope::detached();
+        let first = ask(Scope::detached());
+        let second = ask(scope.clone());
+        until(|| {
+            lock(&traffic.lists)
+                .values()
+                .any(|list| lock(&list.holders).len() == 2)
+                && lock(&traffic.flights).len() == 2
+        })
+        .await;
+        first.abort();
+        assert!(first.await.err().unwrap().is_cancelled());
+        scope.cancel();
+        drop(slot);
+        assert_eq!(second.await.unwrap().err(), Some(Fault::cancelled()));
+        assert!(!temp.path().join("ran").exists());
+        assert!(lock(&traffic.lists).is_empty());
+        assert!(lock(&traffic.flights).is_empty());
+        assert_eq!(traffic.lane(Kind::Read).free(), 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_diff_listing_releases_its_scope_even_without_a_slot_or_after_a_spawn_failure() {
+        let temp = tempfile::tempdir().unwrap();
+        let real = temp.path().canonicalize().unwrap();
+        let cwd = real.to_str().unwrap();
+        crate::git::repo_at(temp.path());
+        let traffic = traffic(1, 1, PATH_KEPT_FOR);
+        let (events, _sender, _receiver) = Events::capture();
+        let bound = Duration::from_secs(30);
+        let (scope, gone) = Scope::watched();
+        let git = Git::in_traffic(runner(), scope, traffic);
+        // A cached root and a refused base need no process to unlist the read.
+        assert!(read::repo_root(&git, cwd).await.unwrap().is_some());
+        let slot = crate::run::test_support::hold_slot(traffic.lane(Kind::Read));
+        let error = tokio::time::timeout(bound, git.diff_changes(cwd, Some("--invalid"), &events))
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "not_changed");
+        drop(git);
+        tokio::time::timeout(bound, gone.wait()).await.unwrap();
+        assert!(lock(&traffic.lists).is_empty());
+        drop(slot);
+
+        let (scope, gone) = Scope::watched();
+        let mut missing = runner();
+        missing.bin = temp.path().join("missing").to_string_lossy().into_owned();
+        let git = Git::in_traffic(missing, scope, traffic);
+        let result = tokio::time::timeout(bound, git.diff_changes(cwd, None, &events))
+            .await
+            .unwrap();
+        assert!(result.is_err());
+        drop(git);
+        tokio::time::timeout(bound, gone.wait()).await.unwrap();
+        assert!(lock(&traffic.lists).is_empty());
+        assert!(lock(&traffic.flights).is_empty());
+        assert_eq!(traffic.lane(Kind::Read).free(), 1);
     }
 
     /// A script's wait for the test to write `release` in `at`. A test that failed before its release leaves no script

@@ -42,30 +42,43 @@ export function CombinedDiff({
 }) {
 	const t = useT();
 	const shown = files.slice(0, COMBINED_MAX);
-	const [diffs, setDiffs] = useState<Record<string, RpcGitDiff | string>>({});
+	// Scope only the results. Folding follows the path, but even the first frame of a new range needs fresh diffs.
+	const scope = JSON.stringify([root, against]);
+	const [diffs, setDiffs] = useState(() => new Map<string, RpcGitDiff | string>());
 	const [folded, setFolded] = useState<Set<string>>(() => new Set());
 	const paths = shown.map(file => file.path).join("\0");
 	// biome-ignore lint/correctness/useExhaustiveDependencies: `paths` names the files; `refresh` asks again.
 	useEffect(() => {
 		let active = true;
 		const queue = paths ? paths.split("\0") : [];
+		// Keep visible diffs through a refresh, but release text and errors that left the first page.
+		const visible = new Set(queue.map(path => scope + path));
+		setDiffs(previous => {
+			let kept: typeof previous | undefined;
+			for (const key of previous.keys()) {
+				if (visible.has(key)) continue;
+				kept ??= new Map(previous);
+				kept.delete(key);
+			}
+			return kept ?? previous;
+		});
 		const next = async () => {
 			const path = queue.shift();
 			if (path === undefined || !active) return;
 			const answer = await unwrapRpc<RpcGitDiff>(rpc.getGitDiff(path, against), t("rpc.failed")).catch(causeMessage);
-			if (active) setDiffs(previous => ({ ...previous, [path]: answer }));
+			if (active) setDiffs(previous => new Map(previous).set(scope + path, answer));
 			await next();
 		};
 		void Promise.all(Array.from({ length: READS_AT_ONCE }, next));
 		return () => {
 			active = false;
 		};
-	}, [rpc, paths, against, refresh]);
+	}, [rpc, paths, scope, against, refresh]);
 	return (
 		<div className="flex flex-col pb-3" data-combined-diff>
 			{shown.map(file => {
 				const open = !folded.has(file.path);
-				const entry = diffs[file.path];
+				const entry = diffs.get(scope + file.path);
 				const diff = typeof entry === "object" ? entry : null;
 				const error = typeof entry === "string" ? entry : null;
 				return (

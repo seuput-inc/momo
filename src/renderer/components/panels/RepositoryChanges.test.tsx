@@ -9,14 +9,16 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { afterEach, describe, expect, it, type Mock, vi } from "vitest";
-import type { RpcGitChanges } from "../../../shared/rpc-types";
+import type { RpcGitChanges, RpcGitDiff, RpcResponse } from "../../../shared/rpc-types";
 import { I18nProvider } from "../../lib/i18n";
+import { createTabRpc, type TabRpc } from "../../lib/tab-rpc";
 import { useReviewNotesStore } from "../../stores/review-notes";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { flushTimeout as flush } from "../../test-support/clock";
 import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import { RepositoryChanges } from "./RepositoryChanges";
+import { CombinedDiff } from "./scm/CombinedDiff";
 
 // What the panel last read of this checkout (lib/last-read.ts): a test seeds it; nothing is written back, so the
 // polling tests below count only the panel's own timers.
@@ -101,6 +103,84 @@ afterEach(async () => {
 		});
 	}
 	container?.remove();
+});
+
+describe("CombinedDiff", () => {
+	const reply = (path: string, kind: RpcGitDiff["kind"]): RpcResponse => ({
+		type: "response",
+		command: "get_git_diff",
+		success: true,
+		data: { path, kind, truncated: false, diff: "" },
+	});
+
+	function show(rpc: TabRpc, paths: string[], cwd = "/work", against?: string, refresh = 0) {
+		return mountWithI18n(
+			root,
+			<CombinedDiff
+				against={against}
+				files={changes(...paths).files}
+				notesOwner={null}
+				onOpen={() => {}}
+				refresh={refresh}
+				root={cwd}
+				rpc={rpc}
+				scroller={null}
+			/>,
+		);
+	}
+
+	it("keeps a refreshing diff only in its checkout and range and ignores replies from the last checkout", async () => {
+		({ root, container } = createDomRoot(document, createRoot));
+		const pending = Array.from({ length: 3 }, () => Promise.withResolvers<RpcResponse>());
+		const request = vi
+			.fn<() => Promise<RpcResponse>>()
+			.mockResolvedValueOnce(reply("a.ts", "binary"))
+			.mockReturnValueOnce(pending[0].promise)
+			.mockReturnValueOnce(pending[1].promise)
+			.mockReturnValueOnce(pending[2].promise);
+		const rpc = createTabRpc(request);
+		await show(rpc, ["a.ts"]);
+		await show(rpc, ["a.ts"], "/work", undefined, 1);
+		expect(bodyText()).toContain("Binary file");
+
+		await show(rpc, ["a.ts"], "/elsewhere", undefined, 1);
+		expect(request).toHaveBeenCalledTimes(3);
+		expect(bodyText()).not.toContain("Binary file");
+		await act(async () => pending[0].resolve(reply("a.ts", "large")));
+		expect(bodyText()).not.toContain("safe preview size");
+		await act(async () => pending[1].resolve(reply("a.ts", "symlink")));
+		expect(bodyText()).toContain("Symbolic link");
+
+		const disclosure = () => queryAll("[data-combined-file] [aria-expanded]")[0]!;
+		await click(disclosure());
+		await show(rpc, ["a.ts"], "/elsewhere", "base", 1);
+		expect(disclosure().getAttribute("aria-expanded")).toBe("false");
+		await click(disclosure());
+		expect(bodyText()).not.toContain("Symbolic link");
+		await act(async () => pending[2].resolve(reply("a.ts", "directory")));
+		expect(bodyText()).toContain("Directory or submodule");
+	});
+
+	it("forgets a file when it falls outside the first 60, even if it returns on the next read", async () => {
+		({ root, container } = createDomRoot(document, createRoot));
+		const next = Promise.withResolvers<RpcResponse>();
+		let reads = 0;
+		const rpc = createTabRpc(async command => {
+			if (command.type !== "get_git_diff") throw new Error(command.type);
+			if (command.path !== "a.ts") return reply(command.path, "directory");
+			return ++reads === 1 ? reply(command.path, "binary") : next.promise;
+		});
+		await show(rpc, ["a.ts"]);
+		expect(bodyText()).toContain("Binary file");
+		await show(rpc, [...Array.from({ length: 60 }, (_, i) => `file-${i}.ts`), "a.ts"]);
+		expect(queryAll("[data-combined-file]")).toHaveLength(60);
+		expect(reads).toBe(1);
+		await show(rpc, ["a.ts"]);
+		expect(reads).toBe(2);
+		expect(bodyText()).not.toContain("Binary file");
+		await act(async () => next.resolve(reply("a.ts", "symlink")));
+		expect(bodyText()).toContain("Symbolic link");
+	});
 });
 
 describe("RepositoryChanges", () => {
