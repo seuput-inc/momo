@@ -117,7 +117,7 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 
 	it.each([
 		["native-mac-clippy", "tests", "clippy-lib-test", "tauri-mac-clippy"],
-		["native-mac-targets", "targets", "clippy-targets", "bins-mac"],
+		["native-mac-targets", "targets", "clippy-targets", "native-mac-rest"],
 	])("requires %s on its own freed macOS runner before publication", (id, name, checks, donor) => {
 		const late = releaseWorkflow.jobs[id];
 		expect(late?.name).toBe(`native (macos arm64 clippy (${name}))`);

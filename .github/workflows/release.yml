@@ -879,10 +879,10 @@ jobs:
         run: cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml
         env:
           MOMO_PROFILE_TEST_ROOT: ${{ runner.temp }}/momo-profile
-      # On macOS this test used 36 s of the runner the longer native lint was waiting for.
-      # Run it on the host test runner, which already has the test-profile dependencies.
+      # The Clippy cache includes the WebDriver feature graph. On macOS this took 36 s
+      # in 52106119083 versus 128 s rebuilding it on the default host test runner in 52148040859.
       - name: Test the WebDriver test build's gate
-        if: (runner.os == 'Windows' && matrix.mode == 'clippy') || (runner.os == 'macOS' && matrix.mode == 'test')
+        if: matrix.mode == 'clippy'
         shell: bash
         run: cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml --features test-automation -- automation::tests
       - name: Exercise the real preload attachment and migration consumers
@@ -998,11 +998,11 @@ jobs:
             mode: clippy
     steps: *tauri-checks
 
-  # In 52106119083 the remaining unit tests freed a Mac at +274 s and packaging
-  # at +401 s. On verified CI reuse the skipped unit job leaves its slot free immediately.
+  # In 52148040859 bins-mac freed a Mac at +248 s and the remaining unit tests
+  # at +341 s. Give the earlier slot to the longer host tests, even on CI reuse.
   tauri-mac-test:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, native-mac-rest]
+    needs: [prepare, bins-mac]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1117,7 +1117,7 @@ jobs:
     steps: *native-checks
 
   # Each job takes one macOS slot its prerequisite freed, even if that prerequisite failed.
-  # Start the longer lint first. The shorter targets leg can wait for bins-mac.
+  # Start the longer lint first. The shorter targets leg can wait for the remaining unit tests.
   native-mac-clippy:
     name: native (macos arm64 clippy (tests))
     needs: [prepare, tauri-mac-clippy]
@@ -1140,7 +1140,7 @@ jobs:
 
   native-mac-targets:
     name: native (macos arm64 clippy (targets))
-    needs: [prepare, bins-mac]
+    needs: [prepare, native-mac-rest]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25

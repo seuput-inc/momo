@@ -48,12 +48,19 @@ export declare function parseTestList(stdout: string): string[];
 export declare function selectShard<T>(tests: T[], shard: number, total: number): T[];
 export declare function batchNames(names: string[], maxChars?: number): string[][];
 export declare function invocationBatches(names: string[], total: number, maxChars?: number): string[][];
+export declare function canSplitAgentctl(
+	platform: NodeJS.Platform,
+	unitCrates: string | undefined,
+	withIntegration: boolean,
+	total: number,
+): boolean;
 export declare function executionPlans(
 	target: TestBinary,
 	tests: string[],
 	mine: string[],
 	total: number,
 	lanes: number,
+	platform?: NodeJS.Platform,
 ): { target: TestBinary; tests: string[]; mine: string[]; batches: string[][] }[];
 export declare function orderPlans<T extends { target: Pick<TestBinary, "name" | "manifestPath">; tests: string[] }>(
 	plans: T[],
