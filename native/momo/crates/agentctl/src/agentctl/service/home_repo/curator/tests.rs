@@ -34,6 +34,7 @@ fn ballots_survive_restart_fence_owners_and_retain_ambiguous_commits() {
     };
     assert!(state.answer("a", members, &elect(1), 1).unwrap().1);
     assert!(state.answer("a", members, &check(1), 2).is_err());
+    assert!(state.active_actor(2).is_none());
     assert!(
         state
             .answer(
@@ -52,6 +53,8 @@ fn ballots_survive_restart_fence_owners_and_retain_ambiguous_commits() {
     assert!(state.answer("a", members, &check(1), 4).is_ok());
     let mut restored: Ballot =
         serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(restored.active_actor(5), Some(("a", members)));
+    assert!(restored.active_actor(1000).is_none());
     assert!(restored.answer("b", members, &elect(2), 5).is_err());
     assert!(restored.answer("b", members, &check(1), 6).is_err());
     assert!(restored.answer("a", members, &check(1), 1000).is_err());
@@ -132,6 +135,9 @@ struct Cluster {
 impl Peers for Cluster {
     fn members(&self, _: &HomeRepo, _: &str) -> Members {
         self.nodes.relock().keys().cloned().collect()
+    }
+    fn name(&self, peer: &str) -> Option<String> {
+        Some(format!("Computer {peer}"))
     }
     fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply> {
         let nodes = self.nodes.relock().clone();
@@ -235,7 +241,18 @@ async fn simultaneous_claims_share_one_quorum_and_partitions_cannot_publish() {
         (0, curator.acquire(e).unwrap())
     });
     let (leader, e) = &group[i];
+    assert!(leader.active_device(&binding).is_none());
     assert!(leader.current(&lease, e, Phase::Claim));
+    assert_eq!(json!(leader.active_device(&binding)), "local");
+    assert!(leader.active_device("unrelated").is_none());
+    for (peer, candidate) in &group {
+        if candidate.device != e.device && lease.votes.contains(&candidate.device) {
+            assert_eq!(
+                json!(peer.active_device(&binding)),
+                json!({"name":format!("Computer {}",e.device)})
+            );
+        }
+    }
     for (rival, other) in group.iter().filter(|(_, other)| other.device != e.device) {
         rival.candidates(other).unwrap();
         assert!(rival.acquire(other).is_err());
@@ -251,6 +268,11 @@ async fn simultaneous_claims_share_one_quorum_and_partitions_cannot_publish() {
     assert!(rival.acquire(other).is_err());
     offline.relock().clear();
     leader.release(&lease);
+    assert!(
+        group
+            .iter()
+            .all(|(c, _)| c.active_device(&binding).is_none())
+    );
     rival.candidates(other).unwrap();
     let newer = rival.acquire(other).unwrap();
     assert!(newer.generation > lease.generation);

@@ -175,7 +175,7 @@ pub(super) fn refresh_document(
     if curator && parsed.invalid_link {
         return Err(Error::Forbidden);
     }
-    parsed.validate()?;
+    parsed.validate(path)?;
     if let Some((id, _)) = previous {
         remove_contents(db, id)?;
     }

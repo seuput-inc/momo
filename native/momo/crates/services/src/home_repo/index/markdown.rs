@@ -52,7 +52,7 @@ impl Parsed {
     // Markdown entities, percent escapes and YAML quoting can produce a value
     // that was never present literally in the validated source. Check those
     // values before they become searchable metadata or link labels.
-    pub fn validate(&self) -> Result<()> {
+    pub fn validate(&self, path: &str) -> Result<()> {
         let m = &self.meta;
         for value in [&m.title, &m.status]
             .into_iter()
@@ -65,12 +65,12 @@ impl Parsed {
             .chain(&m.scopes)
             .chain(self.sections.iter().filter_map(|s| s.heading.as_ref()))
         {
-            firewall::validate_text(value)?;
+            firewall::check_text(path, value)?;
         }
         for link in &self.links {
-            firewall::validate_text(&link.lookup)?;
+            firewall::check_text(path, &link.lookup)?;
             if let Some(heading) = &link.heading {
-                firewall::validate_text(heading)?;
+                firewall::check_text(path, heading)?;
             }
         }
         Ok(())

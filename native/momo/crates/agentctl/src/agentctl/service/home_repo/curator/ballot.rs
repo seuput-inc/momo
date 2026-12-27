@@ -85,6 +85,10 @@ struct Vote {
     actor: String,
     term: Term,
     round: Round,
+    // A lone vote is not yet an elected curator. Older journals wait
+    // for the next successful quorum check before naming the device.
+    #[serde(default)]
+    fenced: bool,
     reserved: Option<String>,
 }
 
@@ -107,6 +111,11 @@ pub(super) fn majority(members: &Members, voters: &Members) -> bool {
 }
 
 impl Ballot {
+    pub(super) fn active_actor(&self, now: u64) -> Option<(&str, &Members)> {
+        let vote = self.active.as_ref()?;
+        (vote.fenced && vote.term.expires > now).then_some((&vote.actor, &vote.round.members))
+    }
+
     // actor comes from the authenticated link, never from the JSON body.
     pub fn answer(
         &mut self,
@@ -178,6 +187,7 @@ impl Ballot {
                     actor: actor.into(),
                     term: term.clone(),
                     round: round.clone(),
+                    fenced: false,
                     reserved: None,
                 });
                 Ok((reply, true))
@@ -200,7 +210,7 @@ impl Ballot {
                 {
                     return Err(Error::CuratorBusy);
                 }
-                let mut changed = false;
+                let mut changed = !vote.fenced;
                 if let Request::Reserve { oid, .. } = request {
                     if !digest(oid, 40) || vote.reserved.as_ref().is_some_and(|id| id != oid) {
                         return Err(Error::CuratorBusy);
@@ -219,6 +229,7 @@ impl Ballot {
                 {
                     return Err(Error::CuratorBusy);
                 }
+                vote.fenced = true;
                 if &self.members != roster {
                     self.members.clone_from(roster);
                     changed = true;

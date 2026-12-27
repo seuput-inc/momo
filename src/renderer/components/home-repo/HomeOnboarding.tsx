@@ -10,9 +10,10 @@ import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { useGithubAuthStore } from "../../stores/github-auth";
-import { homeError, readHome, useHomeRepoStore } from "../../stores/home-repo";
+import { homeBlocked, homeError, readHome, useHomeRepoStore } from "../../stores/home-repo";
 import { Banner, Button, IconButton, InlineNotice, Input, ListRow, SearchField } from "../common";
 import { GithubSignIn } from "../onboarding/GithubSignIn";
+import { BlockedFiles } from "./BlockedFiles";
 import { errorText, mayConnect } from "./home-actions";
 import { Rows } from "./Rows";
 
@@ -69,6 +70,7 @@ export function HomeOnboarding() {
 	const authenticated = useGithubAuthStore(state => state.state.status?.authenticated === true);
 	const allowed = mayConnect();
 	const pending = useHomeRepoStore(state => state.pendingRepository);
+	const blocked = homeBlocked(failure);
 
 	const failed = (error: unknown) => {
 		if (homeError(error) === "auth_required") {
@@ -140,11 +142,8 @@ export function HomeOnboarding() {
 		);
 
 	return (
-		<div
-			className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto p-4"
-			data-home-onboarding={way ?? ""}
-		>
-			<div className="flex w-full max-w-sm flex-col gap-2">
+		<div className="flex min-h-0 flex-1 justify-center overflow-y-auto p-4" data-home-onboarding={way ?? ""}>
+			<div className="my-auto flex w-full min-w-0 max-w-sm flex-col gap-2">
 				{!pending && way && (
 					<div className="flex items-center gap-1">
 						<IconButton
@@ -168,7 +167,13 @@ export function HomeOnboarding() {
 						/>
 					</div>
 				)}
-				{!pending && failure !== null && <InlineNotice live title={refusal(failure)} tone="danger" />}
+				{!pending &&
+					failure !== null &&
+					(blocked ? (
+						<BlockedFiles blocked={blocked} />
+					) : (
+						<InlineNotice live title={refusal(failure)} tone="danger" />
+					))}
 				{body}
 			</div>
 		</div>

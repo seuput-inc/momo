@@ -9,12 +9,12 @@ use super::{AgentControl, HomeRepo, documents, evidence};
 use crate::sidecar::single_shot;
 use ballot::{Ballot, Members, Receipts, Reply, Request, Round, Term, digest, majority};
 use momo_base::{clock::wall_ms, relock::Relock, sha256_hex};
-use momo_remote::remote::devices::{Devices, host_call};
+use momo_remote::remote::devices::{Devices, host_call, naming::device_name};
 use momo_services::home_repo::{
     Authority, Error, Result,
     curator::{
-        Assistance, Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase, Record,
-        Submission,
+        ActiveDevice, Assistance, Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase,
+        Record, Submission, check_prose,
     },
 };
 use serde_json::{Value, json};
@@ -25,12 +25,17 @@ use std::{
 
 trait Peers: Send + Sync {
     fn members(&self, home: &HomeRepo, binding: &str) -> Members;
+    fn name(&self, peer: &str) -> Option<String>;
     fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply>;
 }
 
 struct Paired(Option<Arc<Devices>>);
 
 impl Peers for Paired {
+    fn name(&self, peer: &str) -> Option<String> {
+        self.0.as_ref()?.paired_name(peer)
+    }
+
     fn members(&self, home: &HomeRepo, binding: &str) -> Members {
         let mut members = Members::from([home.owner_device().to_owned()]);
         if let Some(links) = &self.0 {
@@ -232,6 +237,29 @@ impl Curator {
 }
 
 impl CuratorPort for Curator {
+    fn active_device(&self, id: &str) -> Option<ActiveDevice> {
+        let (home, access) = self.binding(id).ok()?;
+        let (actor, members) = home
+            .curator_record(id, None, Record::Ballot, &access, |record: &mut Ballot| {
+                let active = record
+                    .active_actor(wall_ms())
+                    .map(|(actor, members)| (actor.to_owned(), members.clone()));
+                Ok((active, false))
+            })
+            .ok()??;
+        if self.peers.members(&home, id) != members || !access() {
+            return None;
+        }
+        if actor == home.owner_device() {
+            return Some(ActiveDevice::Local);
+        }
+        let name = device_name(&Value::String(self.peers.name(&actor)?))?;
+        if name == actor || name.chars().any(char::is_control) || check_prose(&name).is_err() {
+            return None;
+        }
+        Some(ActiveDevice::Peer { name })
+    }
+
     fn candidates(&self, e: &Election) -> Result<Vec<Candidate>> {
         let round = self.round(e)?;
         let replies = self.exchange(

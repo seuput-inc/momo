@@ -4,7 +4,7 @@ use icu_normalizer::ComposingNormalizerBorrowed;
 use percent_encoding::percent_decode_str;
 use regex::Regex;
 
-use super::{Error, FILE_LIMIT, Result};
+use super::{FILE_LIMIT, Reason, Result};
 
 // Supplement the shared redactor with credential formats found outside log lines,
 // including split assignments, auth headers, temporary credentials and JWTs.
@@ -29,9 +29,7 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 // Email, international and domestic telephone numbers, Korean resident numbers,
-// US social security numbers, payment card groups and local profile paths.
-// A bare macOS profile needs a boundary so projects/users/guide.md is portable.
-// Preserve the existing check for a nested path inside a profile.
+// US social security numbers and payment card groups.
 static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
@@ -44,12 +42,22 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
             | [0-9]{3} - [0-9]{2} - [0-9]{4}
             | (?: [0-9]{4} [\x20-]? ){3} [0-9]{4}
         ) (?:$|[^0-9])
-        | [a-z]:[/\\]+Users[/\\]+ [^\s/\\]
+    "#,
+    )
+    .expect("home personal information patterns")
+});
+
+// A bare macOS profile needs a boundary so projects/users/guide.md is portable.
+// Preserve the existing check for a nested path inside a profile.
+static PROFILE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?ix)
+          [a-z]:[/\\]+Users[/\\]+ [^\s/\\]
         | (?: ^ | [^\w./\\-] | file:// ) /Users/ [^\s/\\]
         | /Users/ [^\s/\\]+ [/\\]
     "#,
     )
-    .expect("home personal information patterns")
+    .expect("home profile paths")
 });
 
 // The repository contains portable knowledge only. These fields belong in the
@@ -73,8 +81,12 @@ pub(super) fn invisible(c: char) -> bool {
 
 /// Inspect a normalized view, never return or store that view as the document.
 pub fn validate_text(text: &str) -> Result<()> {
+    check(text).map_err(Reason::error)
+}
+
+pub(super) fn check(text: &str) -> std::result::Result<(), Reason> {
     if text.len() > FILE_LIMIT {
-        return Err(Error::TooLarge);
+        return Err(Reason::TooLarge);
     }
     validate_contents(text)
 }
@@ -83,15 +95,15 @@ pub fn validate_text(text: &str) -> Result<()> {
 /// the complete response as a batch, then apply the same content checks.
 pub fn validate_patch(text: &str) -> Result<()> {
     super::validate_batch(text.len())?;
-    validate_contents(text)
+    validate_contents(text).map_err(Reason::error)
 }
 
-fn validate_contents(text: &str) -> Result<()> {
+fn validate_contents(text: &str) -> std::result::Result<(), Reason> {
     if text
         .chars()
         .any(|c| c.is_control() && !matches!(c, '\t' | '\r' | '\n'))
     {
-        return Err(Error::InvalidPath);
+        return Err(Reason::InvalidText);
     }
     inspect(text)?;
     if text.contains('%') {
@@ -103,17 +115,23 @@ fn validate_contents(text: &str) -> Result<()> {
     Ok(())
 }
 
-fn inspect(text: &str) -> Result<()> {
+fn inspect(text: &str) -> std::result::Result<(), Reason> {
     let mut plain = ComposingNormalizerBorrowed::new_nfkc().normalize(text);
     if plain.contains(invisible) {
         plain.to_mut().retain(|c| !invisible(c));
     }
-    if CREDENTIAL.is_match(&plain) || PERSONAL.is_match(&plain) || INTERNAL.is_match(&plain) {
-        return Err(Error::SecretDetected);
+    if CREDENTIAL.is_match(&plain) || INTERNAL.is_match(&plain) {
+        return Err(Reason::Secret);
+    }
+    if PROFILE.is_match(&plain) {
+        return Err(Reason::PrivatePath);
+    }
+    if PERSONAL.is_match(&plain) {
+        return Err(Reason::Personal);
     }
     let lines = plain.lines().map(str::to_owned).collect::<Vec<_>>();
     if momo_base::redact::secret_lines(&lines) != lines {
-        return Err(Error::SecretDetected);
+        return Err(Reason::Secret);
     }
     Ok(())
 }

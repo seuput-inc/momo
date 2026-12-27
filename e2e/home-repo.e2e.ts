@@ -2,7 +2,7 @@
  * The home repo page (home-repo.md) on the dev harness with synthetic documents (`fixture-home-repo.ts`): connecting,
  * the three panes, wiki links and their suggestions under a Hangul input method, the graph, the inbox, conflicts, ⌘K
  * and the phone's one area. `MOMO_HOME_REPO_SHOTS=<dir>` writes the captures there. Add `MOMO_VARIANTS=1` for the
- * curator's desktop and phone views in both themes. home-page.test.tsx covers the individual controls.
+ * curator's and firewall's desktop and phone views in both themes. home-page.test.tsx covers the individual controls.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -111,6 +111,12 @@ async function shoot(page: Page, name: string): Promise<void> {
 
 const document = (page: Page) => page.locator("[data-home-document]");
 const showsDocument = (page: Page, file: string) => expect(document(page)).toHaveAttribute("data-home-document", file);
+const snapshot = (page: Page) =>
+	page.evaluate(async () => {
+		const reply = await window.omp.homeRepo.read({ op: "status" });
+		if (reply.op !== "status" || !reply.snapshot) throw new Error("no home repo");
+		return reply.snapshot;
+	});
 
 async function openDocument(page: Page, title: string): Promise<void> {
 	const filter = page.locator("[data-home-tree] input");
@@ -336,16 +342,10 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 
 test("offline, creates, edits and renames refresh the tree, graph and backlinks without a push", async () => {
 	const page = await openHome({ home: "connected&homeOffline=1" });
-	const status = () =>
-		page.evaluate(async () => {
-			const reply = await window.omp.homeRepo.read({ op: "status" });
-			if (reply.op !== "status" || !reply.snapshot) throw new Error("no home repo");
-			return reply.snapshot;
-		});
-	const { head, generation } = await status();
+	const { head, generation } = await snapshot(page);
 	expect(head).toBeTruthy();
 	const offlineAfter = async (before: number) => {
-		const current = await status();
+		const current = await snapshot(page);
 		expect(current).toMatchObject({ head, sync: "offline" });
 		expect(current.generation).toBeGreaterThan(before);
 		return current.generation;
@@ -504,6 +504,34 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await showsDocument(page, "references/glossary.md");
 });
 
+test("a refused save keeps the draft and shows only its safe path and reason in the inbox", async () => {
+	const page = await openHome();
+	await showsDocument(page, "index.md");
+	await page.locator("[data-home-edit]").click();
+	const editor = page.locator(".cm-content");
+	await expect(editor).toBeFocused();
+	// Synthetic marker recognized by the harness. The editor keeps it, no diagnostic may echo it.
+	const marker = ["AKIA", "EXAMPLE", "SENTINEL"].join("");
+	let leaked = false;
+	page.on("console", event => {
+		if (event.text().includes(marker)) leaked = true;
+	});
+	await page.keyboard.insertText(marker);
+	await page.keyboard.press("ControlOrMeta+s");
+	const firewall = page.locator('[data-home-firewall="blocked"]');
+	await expect(firewall).toBeVisible();
+	await firewall.click();
+	const list = page.locator("[data-home-inbox] [data-home-blocked]");
+	await expect(list.locator("li [data-path-text]")).toHaveText(["index.md"]);
+	await expect(list.locator('[data-home-reason="secret"]')).toHaveText("시크릿·인증 정보");
+	await expect(list.locator("[data-home-more]")).toHaveCount(0);
+	expect((await page.content()).includes(marker)).toBe(false);
+	await expect(page.locator("[data-home-device]")).toHaveText("로컬");
+	await page.locator('[data-tree-id="index.md"]').click();
+	await expect(editor).toContainText(marker);
+	expect(leaked).toBe(false);
+});
+
 for (const look of variants([
 	{ lang: "en", theme: "light", phone: false },
 	{ lang: "ko", theme: "light", phone: false },
@@ -513,6 +541,76 @@ for (const look of variants([
 ] as const)) {
 	const { lang, theme, phone } = look;
 	const name = `${phone ? "mobile" : "desktop"}-${theme}`;
+	test(`the firewall and activity fit on screen on connect and sync · ${name} ${lang}`, async () => {
+		const options = { reducedMotion: "reduce" } as const;
+		const checkBlocked = async (page: Page) => {
+			const list = page.locator("[data-home-blocked]");
+			await expect(list).toContainText(lang === "ko" ? "방화벽 차단 7건" : "Firewall blocked 7 files");
+			await expect(list.locator("li [data-path-text]")).toHaveText([
+				".cache/index.md",
+				"assets/logo.png",
+				"notes/dump.md",
+				"notes/login.md",
+				"team/setup.md",
+			]);
+			await expect(list.locator("li [data-home-reason]")).toHaveText(
+				lang === "ko"
+					? ["숨김 경로", "마크다운 아님", "256 KiB 초과", "시크릿·인증 정보", "개인 홈 경로"]
+					: ["Hidden path", "Not Markdown", "Over 256 KiB", "Secret or credential", "Home directory"],
+			);
+			await expect(list.locator("[data-home-more]")).toHaveText(lang === "ko" ? "외 2건" : "2 more");
+			await expect(list).toBeInViewport({ ratio: 1 });
+			expect(await list.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+		};
+		// A paired phone cannot connect. At phone width, exercise the owner's view of that refusal.
+		const onboarding = await openHome({ theme, lang, home: "none&homeBlocked=1", options });
+		await onboarding.locator("[data-home-connect]").click();
+		await onboarding.locator("[data-home-onboarding] input").fill("example/notes");
+		await onboarding.locator("[data-home-repositories] button", { hasText: "example/notes" }).click();
+		if (phone) await onboarding.setViewportSize({ width: 390, height: 844 });
+		await checkBlocked(onboarding);
+		await onboarding.mouse.move(0, 0);
+		if (lang === "ko") await shoot(onboarding, `${phone ? "narrow" : "desktop"}-${theme}-firewall`);
+
+		const page = await openHome({ ...look, home: "connected&homeBlocked=1", options });
+		await inboxTab(page, "proposals");
+		const chip = page.locator("[data-home-automation]");
+		await expect(chip).toBeInViewport({ ratio: 1 });
+		await expect(chip.locator("[data-home-sync-at]")).toHaveText(/\d{2}:\d{2}/);
+		await expect(chip.locator("[data-home-device]")).toHaveText("Mac Studio");
+		await expect(chip.locator("[data-home-jit]")).toHaveText("JIT 12");
+		await expect(chip.locator("[data-home-skills]")).toHaveText(lang === "ko" ? "스킬 3" : "Skills 3");
+		const oneLine = await chip.evaluate(el => {
+			const { left, right, top, height } = el.getBoundingClientRect();
+			const middle = top + height / 2;
+			const values = el.querySelectorAll(
+				"[data-home-sync-at], [data-home-device], [data-home-jit], [data-home-skills]",
+			);
+			return [...values].every(value => {
+				const box = value.getBoundingClientRect();
+				return box.width > 0 && box.left >= left && box.right <= right && box.top < middle && box.bottom > middle;
+			});
+		});
+		expect(oneLine, "all four values fit on a single line").toBe(true);
+		await page.mouse.move(0, 0);
+		if (lang === "ko") await shoot(page, `${name}-automation`);
+		await page.locator("[data-home-sync]").click();
+		await checkBlocked(page);
+		expect(await snapshot(page)).toMatchObject({ sync: "blocked", blocked: { total: 7 } });
+		await expect(
+			page.locator("[data-toast-stack]", {
+				hasText: lang === "ko" ? "쓸 수 없는 경로예요." : "This path can't be used.",
+			}),
+		).toHaveCount(0);
+		if (phone) await view(page, "document");
+		else await page.locator('[data-tree-id="index.md"]').click();
+		await expect(page.locator("[data-home-inbox]")).toHaveCount(0);
+		await view(page, "inbox");
+		await checkBlocked(page);
+		await expect(chip.locator("[data-home-device]")).toHaveText("Mac Studio");
+		await page.mouse.move(0, 0);
+		if (lang === "ko") await shoot(page, `${name}-sync-blocked`);
+	});
 	test(`the curator badge opens its role, follows a model change and keeps the commit's model · ${name} ${lang}`, async () => {
 		const page = await openHome({ ...look, options: { reducedMotion: "reduce" } });
 		const capture = async (view: string) => {

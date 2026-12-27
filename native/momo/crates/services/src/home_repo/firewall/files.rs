@@ -6,12 +6,15 @@ use momo_base::disk::tree::write_atomic_if;
 use momo_base::fs::disk::linked;
 use momo_base::{paths, sys};
 
-use super::{Error, FILE_LIMIT, Result, blob, component, validate_path, validate_text};
+use super::{Blocked, Error, FILE_LIMIT, Reason, Result, blob, check_path, check_text, component};
 use crate::home_repo::storage::disk_error;
 
-fn directory(meta: &Metadata) -> Result<()> {
-    if !meta.is_dir() || linked(meta) {
-        return Err(Error::InvalidPath);
+fn directory(meta: &Metadata, path: &str) -> Result<()> {
+    if linked(meta) {
+        return Err(Reason::Symlink.at(path));
+    }
+    if !meta.is_dir() {
+        return Err(Reason::Unsupported.at(path));
     }
     Ok(())
 }
@@ -19,23 +22,29 @@ fn directory(meta: &Metadata) -> Result<()> {
 fn root_dir(root: &Path) -> Result<PathBuf> {
     // lstat("link/") would inspect the destination.
     let root = paths::without_trailing_separators(root);
-    directory(&root.symlink_metadata()?)?;
+    directory(&root.symlink_metadata()?, "")?;
     Ok(root.canonicalize()?)
 }
 
-fn regular(meta: &Metadata) -> Result<()> {
-    if !meta.is_file() || linked(meta) {
-        return Err(Error::InvalidPath);
+fn regular(meta: &Metadata, path: &str) -> Result<()> {
+    if linked(meta) {
+        return Err(Reason::Symlink.at(path));
+    }
+    if !meta.is_file() {
+        return Err(Reason::Unsupported.at(path));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if meta.mode() & 0o111 != 0 || meta.nlink() != 1 {
-            return Err(Error::InvalidPath);
+        if meta.nlink() != 1 {
+            return Err(Reason::Hardlink.at(path));
+        }
+        if meta.mode() & 0o111 != 0 {
+            return Err(Reason::Unsupported.at(path));
         }
     }
     if meta.len() > FILE_LIMIT as u64 {
-        return Err(Error::TooLarge);
+        return Err(Reason::TooLarge.at(path));
     }
     Ok(())
 }
@@ -57,7 +66,7 @@ fn target(root: &Path, path: &str, create_dirs: bool) -> Result<Option<PathBuf>>
             }
         }
         match dir.symlink_metadata() {
-            Ok(meta) => directory(&meta)?,
+            Ok(meta) => directory(&meta, path)?,
             Err(error) if !create_dirs && error.kind() == io::ErrorKind::NotFound => {
                 return Ok(None);
             }
@@ -65,7 +74,7 @@ fn target(root: &Path, path: &str, create_dirs: bool) -> Result<Option<PathBuf>>
         }
     }
     if !dir.canonicalize()?.starts_with(root) {
-        return Err(Error::InvalidPath);
+        return Err(Reason::InvalidPath.at(path));
     }
     Ok(Some(dir.join(name)))
 }
@@ -81,7 +90,7 @@ fn existing(root: &Path, path: &str) -> Result<Option<(String, Metadata)>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error.into()),
     };
-    regular(&meta)?;
+    regular(&meta, path)?;
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
@@ -93,10 +102,10 @@ fn existing(root: &Path, path: &str) -> Result<Option<(String, Metadata)>> {
     std::os::windows::fs::OpenOptionsExt::custom_flags(&mut options, 0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     let handle = options.open(&file)?;
     let opened = handle.metadata()?;
-    regular(&opened)?;
+    regular(&opened, path)?;
     #[cfg(windows)]
     if sys::file_identity(&handle)?.2 != 1 {
-        return Err(Error::InvalidPath);
+        return Err(Reason::Hardlink.at(path));
     }
     #[cfg(unix)]
     if !momo_base::fs::disk::same_entry(&meta, &opened, "", "") {
@@ -107,30 +116,30 @@ fn existing(root: &Path, path: &str) -> Result<Option<(String, Metadata)>> {
         .take(FILE_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() > FILE_LIMIT {
-        return Err(Error::TooLarge);
+        return Err(Reason::TooLarge.at(path));
     }
     let after = handle.metadata()?;
     if after.len() != bytes.len() as u64 || opened.modified().ok() != after.modified().ok() {
         return Err(Error::RevisionConflict);
     }
-    let text = String::from_utf8(bytes).map_err(|_| Error::InvalidPath)?;
-    validate_text(&text)?;
+    let text = String::from_utf8(bytes).map_err(|_| Reason::InvalidText.at(path))?;
+    check_text(path, &text)?;
     Ok(Some((text, opened)))
 }
 
 pub fn read(root: &Path, path: &str) -> Result<Option<String>> {
-    validate_path(path)?;
+    check_path(path)?;
     Ok(existing(root, path)?.map(|(text, _)| text))
 }
 
 /// Preflight both sides of a rename before writing either one. The writer
 /// still compares the content and permissions immediately before replacement.
 pub fn writable_blob(root: &Path, path: &str) -> Result<Option<String>> {
-    validate_path(path)?;
+    check_path(path)?;
     existing(root, path)?
         .map(|(text, meta)| {
             if meta.permissions().readonly() {
-                return Err(Error::Forbidden);
+                return Err(Reason::ReadOnly.at(path));
             }
             Ok(blob(text.as_bytes()))
         })
@@ -140,45 +149,59 @@ pub fn writable_blob(root: &Path, path: &str) -> Result<Option<String>> {
 /// Opening a clone in Finder or a Markdown editor may leave local files.
 /// Ignore only those exact entries, never arbitrary patterns in .gitignore.
 pub fn files(root: &Path) -> Result<Vec<String>> {
-    walk(root, true)
+    checked_paths(root, true)
 }
 
 /// Git stages with -f in the private clone. Only .git itself is exempt there.
 pub fn staged_files(root: &Path) -> Result<Vec<String>> {
-    walk(root, false)
+    checked_paths(root, false)
 }
 
-fn walk(root: &Path, working_tree: bool) -> Result<Vec<String>> {
+fn checked_paths(root: &Path, working_tree: bool) -> Result<Vec<String>> {
+    let mut blocked = Blocked::default();
+    let paths = walk(root, working_tree, &mut blocked)?;
+    blocked.finish()?;
+    Ok(paths)
+}
+
+pub(in crate::home_repo) fn walk(
+    root: &Path,
+    working_tree: bool,
+    blocked: &mut Blocked,
+) -> Result<Vec<String>> {
     let root = root_dir(root)?;
     let mut todo = vec![(root.clone(), String::new())];
     let mut paths = Vec::new();
     while let Some((dir, prefix)) = todo.pop() {
-        directory(&dir.symlink_metadata()?)?;
+        directory(&dir.symlink_metadata()?, prefix.trim_end_matches('/'))?;
         if !dir.canonicalize()?.starts_with(&root) {
             return Err(Error::InvalidPath);
         }
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| Error::InvalidPath)?;
+            let Ok(name) = entry.file_name().into_string() else {
+                blocked.add("", Reason::InvalidPath);
+                continue;
+            };
             let path = format!("{prefix}{name}");
             let meta = entry.path().symlink_metadata()?;
-            if path == ".git"
+            let result = if path == ".git"
                 || (working_tree && matches!(name.as_str(), ".obsidian" | ".vscode" | ".idea"))
             {
-                directory(&meta)?;
+                directory(&meta, &path)
             } else if working_tree && matches!(name.as_str(), ".DS_Store" | "Thumbs.db") {
-                regular(&meta)?;
+                regular(&meta, &path)
             } else if meta.is_dir() {
-                directory(&meta)?;
-                component(&name)?;
-                todo.push((entry.path(), format!("{path}/")));
+                directory(&meta, &path)
+                    .and_then(|_| component(&name).map_err(|reason| reason.at(&path)))
+                    .map(|_| todo.push((entry.path(), format!("{path}/"))))
             } else {
-                validate_path(&path)?;
-                regular(&meta)?;
-                paths.push(path);
+                regular(&meta, &path)
+                    .and_then(|_| check_path(&path))
+                    .map(|_| paths.push(path))
+            };
+            if let Err(error) = result {
+                blocked.collect(error)?;
             }
         }
     }
@@ -208,9 +231,9 @@ pub(super) fn write_with(
     content: Option<&str>,
     replace: Replace,
 ) -> Result<()> {
-    validate_path(path)?;
+    check_path(path)?;
     if let Some(text) = content {
-        validate_text(text)?;
+        check_text(path, text)?;
     }
     let old = existing(root, path)?;
     let before = old.as_ref().map(|(text, _)| text.as_str());
@@ -224,7 +247,7 @@ pub(super) fn write_with(
         .as_ref()
         .is_some_and(|(_, meta)| meta.permissions().readonly())
     {
-        return Err(Error::Forbidden);
+        return Err(Reason::ReadOnly.at(path));
     }
     let file = target(root, path, old.is_none())?.ok_or(Error::RevisionConflict)?;
     let current = || match (existing(root, path), &old) {

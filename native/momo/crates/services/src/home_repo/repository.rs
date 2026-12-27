@@ -41,7 +41,7 @@ pub(super) struct Snapshot<'a> {
     pending_proposals: u64,
     index_ready: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    error: Option<Error>,
+    error: Option<&'a Error>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -182,12 +182,12 @@ impl Binding {
                 inbox,
                 index,
                 sync,
-                error: blocked,
+                error: blocked.clone(),
                 blocked,
                 index_ready: false,
             }),
             active: AtomicBool::new(true),
-            verified: AtomicBool::new(verified && blocked.is_none()),
+            verified: AtomicBool::new(verified && sync != SyncState::Blocked),
             flight: Mutex::default(),
             grants: Mutex::new(grants),
             grant_changes: Mutex::default(),
@@ -197,7 +197,7 @@ impl Binding {
             retries: Mutex::default(),
             _writer: writer,
         };
-        if blocked.is_none() {
+        if sync != SyncState::Blocked {
             let mut state = binding.local.relock();
             if let Err(error) = binding
                 .recover_save(&mut state)
@@ -234,10 +234,10 @@ impl Binding {
         }
         let local = self.local.relock();
         self.live(&|| true)?;
-        if let Some(error) = local.blocked
+        if let Some(error) = &local.blocked
             && grant != HomeRepoGrant::default()
         {
-            return Err(error);
+            return Err(error.clone());
         }
         let mut grants = self.grants.relock();
         let mut next = grants.clone();
@@ -276,7 +276,12 @@ impl Binding {
     }
 
     pub fn snapshot(&self) -> Result<Value> {
-        let state = self.local.relock();
+        self.snapshot_of(&self.local.relock())
+    }
+
+    /// Changes sent to subscribers have a fixed, path-free wire format.
+    /// The authorized status read adds its details under this same lock.
+    pub fn snapshot_of(&self, state: &Local) -> Result<Value> {
         let snapshot = Snapshot {
             binding: &self.id,
             generation: self.generation.load(Ordering::SeqCst),
@@ -284,7 +289,7 @@ impl Binding {
             sync: state.sync,
             pending_proposals: state.inbox.count()?,
             index_ready: state.index_ready,
-            error: state.error,
+            error: state.error.as_ref(),
         };
         Ok(json!(snapshot))
     }
@@ -307,14 +312,6 @@ impl Binding {
 
     pub fn read(&self, request: &Value) -> Result<Value> {
         let op = request["op"].as_str().ok_or(Error::Forbidden)?;
-        if request["automatic"] == true && !self.verified.load(Ordering::Acquire) {
-            return Err(Error::Forbidden);
-        }
-        if op == "status" {
-            return Ok(
-                json!({"op":"status","snapshot":self.snapshot()?,"repository":self.identity.repo}),
-            );
-        }
         let state = if request["automatic"] == true {
             // Automatic retrieval has a short local budget. Never wait behind
             // a full rebuild or a large incoming Git tree.
@@ -322,8 +319,8 @@ impl Binding {
         } else {
             self.local.relock()
         };
-        if let Some(error) = state.blocked {
-            return Err(error);
+        if let Some(error) = &state.blocked {
+            return Err(error.clone());
         }
         let limit = request["limit"].as_u64().unwrap_or(50) as usize;
         match op {
@@ -434,19 +431,19 @@ impl Binding {
             return Err(Error::InvalidPath);
         }
         let input = Save::deserialize(request).map_err(|_| Error::InvalidPath)?;
-        if input.op_id.trim().is_empty()
-            || input.op_id.len() > 128
-            || input.path == ".gitignore"
-            || input.rename_from.as_deref() == Some(".gitignore")
-        {
+        if input.op_id.trim().is_empty() || input.op_id.len() > 128 {
             return Err(Error::InvalidPath);
         }
+        if input.path == ".gitignore" || input.rename_from.as_deref() == Some(".gitignore") {
+            return Err(firewall::Reason::Protected.at(".gitignore"));
+        }
         firewall::validate_file(&input.path, input.markdown.as_bytes())?;
+        super::index::check_metadata(&input.path, &input.markdown)?;
         let fingerprint = sha256_hex(&serde_json::to_vec(&input).map_err(|_| Error::InvalidPath)?);
         let mut state = self.local.relock();
         self.live(access)?;
-        if let Some(error) = state.blocked {
-            return Err(error);
+        if let Some(error) = &state.blocked {
+            return Err(error.clone());
         }
         self.recover_save(&mut state)?;
         if let Some(blob) = state.inbox.receipt(&input.op_id, &fingerprint)? {
@@ -516,7 +513,7 @@ impl Binding {
             .chain(writes.iter().map(|(_, next)| next))
         {
             total = total.saturating_add(edit.text.as_ref().map_or(0, String::len));
-            firewall::validate_batch(total)?;
+            firewall::check_batch(&edit.path, total)?;
         }
         let intent = Intent {
             op_id: input.op_id,

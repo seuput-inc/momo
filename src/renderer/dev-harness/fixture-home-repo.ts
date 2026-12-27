@@ -2,23 +2,27 @@
  * The dev harness's home repo (`shared/home-repo.ts`), all of it invented: `?home=connected` opens a small knowledge
  * repository, `?home=signin` asks for a GitHub sign-in first and `?home=pending` awaits sign-in to a paired choice.
  * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
- * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale. Saves, renames, undo and the curator
- * change the state here and are announced as the native service announces them.
+ * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale.
+ * `?homeBlocked=1` refuses a connection or sync at the firewall. Saves, renames, undo and the curator change
+ * the state here and are announced as the native service announces them.
  */
 import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState } from "../../shared/github-auth";
 import type {
+	HomeBlocked,
 	HomeCommit,
 	HomeConflict,
 	HomeCurator,
 	HomeEdge,
 	HomeErrorCode,
 	HomeManage,
+	HomeManageResult,
 	HomeNode,
 	HomeRead,
 	HomeReadResult,
 	HomeReceipt,
 	HomeRepository,
 	HomeSave,
+	HomeSaveResult,
 	HomeSnapshot,
 } from "../../shared/home-repo";
 import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
@@ -30,6 +34,19 @@ const query = new URLSearchParams(location.search);
 const MODE = query.get("home");
 const EXTRA = Number(query.get("homeDocs") ?? 0);
 const OFFLINE = query.get("homeOffline") === "1";
+const BLOCKED: HomeBlocked | undefined =
+	query.get("homeBlocked") === "1"
+		? {
+				total: 7,
+				files: [
+					{ path: ".cache/index.md", reason: "hidden" },
+					{ path: "assets/logo.png", reason: "not_markdown" },
+					{ path: "notes/dump.md", reason: "too_large" },
+					{ path: "notes/login.md", reason: "secret" },
+					{ path: "team/setup.md", reason: "private_path" },
+				],
+			}
+		: undefined;
 const PUSH_MS = 300;
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -194,6 +211,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 	let connected = MODE === "connected";
 	let signedIn = MODE !== "signin" && MODE !== "pending";
 	let generation = 1;
+	let syncBlocked = false;
 	const repository: HomeRepository = { id: "home-1", repository: "example/home", branch: "main", private: true };
 	let pendingRepository = MODE === "pending" ? repository.repository : undefined;
 	const commits: (HomeCommit & { diff: string; undo?: [string, string | null][] })[] = [
@@ -285,6 +303,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		sync: conflicts.length > 0 ? "conflict" : head === commits[0]?.oid ? "clean" : OFFLINE ? "offline" : "pending",
 		pendingProposals: inbox.length,
 		indexReady: true,
+		...(syncBlocked && { sync: "blocked", error: "invalid_path" }),
 	});
 	const changed = (): HomeSnapshot => {
 		generation++;
@@ -336,7 +355,19 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		if (request.op === "status")
 			return {
 				op: "status",
-				snapshot: connected ? { ...snapshot(), curator: curator() } : null,
+				snapshot: connected
+					? {
+							...snapshot(),
+							curator: curator(),
+							...(syncBlocked && { blocked: BLOCKED }),
+							automation: {
+								lastSyncAt: NOW - 120_000,
+								curatorDevice: BLOCKED ? { name: "Mac Studio" } : "local",
+								jitHits: 12,
+								autoSkills: 3,
+							},
+						}
+					: null,
 				repository: connected ? repository : null,
 				pendingRepository,
 			};
@@ -486,11 +517,12 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		}
 	};
 
-	const manage = async (request: HomeManage) => {
+	const manage = async (request: HomeManage): Promise<HomeManageResult> => {
 		if (request.op === "connect" || request.op === "create") {
 			if (!signedIn) fail("auth_required");
 			// The service refuses a public repository; this one stands for them.
 			if (request.repository.endsWith("/public")) fail("forbidden");
+			if (BLOCKED && request.op === "connect") return { error: "invalid_path", blocked: BLOCKED };
 			if (request.op === "create" && request.repository === "taken") fail("remote_rejected");
 			connected = true;
 			repository.repository = request.repository.includes("/")
@@ -499,6 +531,11 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			return { snapshot: changed() };
 		}
 		if (!connected) fail("not_connected");
+		if (BLOCKED && request.op === "sync") {
+			syncBlocked = true;
+			changed();
+			return { error: "invalid_path", blocked: BLOCKED };
+		}
 		if (request.op === "disconnect") {
 			connected = false;
 			emit(IPC_EVENTS.HOME_REPO_CHANGED, { bindingChanged: true });
@@ -526,11 +563,14 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		return { snapshot: changed() };
 	};
 
-	const save = (request: HomeSave) => {
+	const save = (request: HomeSave): HomeSaveResult => {
 		if (!connected) fail("not_connected");
 		const { path, markdown, renameFrom } = request;
 		// Assembled here so the source holds no credential-shaped text.
-		if (markdown.includes(["AKIA", "EXAMPLE"].join(""))) fail("secret_detected");
+		if (markdown.includes(["AKIA", "EXAMPLE"].join(""))) {
+			if (!Object.hasOwn(DOCUMENTS, path)) fail("secret_detected");
+			return { error: "secret_detected", blocked: { total: 1, files: [{ path, reason: "secret" }] } };
+		}
 		const before = documents.get(renameFrom ?? path);
 		if ((before === undefined ? null : hash(before)) !== request.expectedBlob) fail("revision_conflict");
 		if (renameFrom && documents.has(path)) fail("revision_conflict");

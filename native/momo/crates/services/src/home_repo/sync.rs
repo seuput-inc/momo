@@ -115,13 +115,13 @@ impl Binding {
                     Ok(())
                 }
             });
-        if let Err(failure @ (Error::Forbidden | Error::AuthRequired)) = verified {
+        if let Err(failure @ (Error::Forbidden | Error::AuthRequired)) = &verified {
             self.verified.store(false, Ordering::Release);
             self.epoch.fetch_add(1, Ordering::SeqCst);
             let mut local = self.local.relock();
             local.sync = SyncState::Blocked;
-            local.blocked = Some(failure);
-            local.inbox.put("blocked", &failure)?;
+            local.blocked = Some(failure.clone());
+            local.inbox.put("blocked", failure)?;
         }
         verified?;
         self.live(job.access)?;
@@ -150,8 +150,7 @@ impl Binding {
         {
             return Err(Error::RevisionConflict);
         }
-        let target = self.git.tree(Some(oid))?;
-        self.git.inspect(&self.git.tree(base)?, &target, false)?;
+        self.git.inspect_remote(&self.git.tree(base)?, oid)?;
         Ok(latest)
     }
 
@@ -381,23 +380,33 @@ impl Binding {
     fn validate_edits(&self, proposals: Vec<DocumentEdit>) -> Result<Vec<Edit>> {
         let mut paths = BTreeSet::new();
         let mut edits = Vec::new();
+        let mut size = 0usize;
         for edit in proposals {
             firewall::validate_file(&edit.path, edit.markdown.as_bytes())?;
-            if !paths.insert(edit.path.clone())
-                || edit.path == ".gitignore"
+            size = size.saturating_add(edit.markdown.len());
+            firewall::check_batch(&edit.path, size)?;
+            if !paths.insert(edit.path.clone()) {
+                return Err(Error::Forbidden);
+            }
+            if edit.path == ".gitignore"
                 || edit
                     .path
                     .rsplit('/')
                     .next()
                     .is_some_and(|name| name.eq_ignore_ascii_case("AGENTS.md"))
             {
-                return Err(Error::Forbidden);
+                return Err(firewall::Reason::OwnerOnly.at(&edit.path));
             }
             let old = firewall::read(&self.git.root, &edit.path)?;
             if edit.expected_blob != old.as_deref().map(|text| firewall::blob(text.as_bytes())) {
                 return Err(Error::RevisionConflict);
             }
-            index::check_replacement(old.as_deref(), &edit.markdown)?;
+            index::check_replacement(old.as_deref(), &edit.markdown).map_err(
+                |error| match error {
+                    Error::Forbidden => firewall::Reason::OwnerOnly.at(&edit.path),
+                    other => other,
+                },
+            )?;
             edits.push(Edit {
                 path: edit.path,
                 text: Some(edit.markdown),
@@ -407,12 +416,6 @@ impl Binding {
         if edits.is_empty() {
             return Err(Error::Forbidden);
         }
-        let size = edits
-            .iter()
-            .filter_map(|edit| edit.text.as_deref())
-            .map(str::len)
-            .sum();
-        firewall::validate_batch(size)?;
         self.local
             .relock()
             .index
@@ -503,7 +506,7 @@ impl Binding {
                     .map(|edits| (Engine::Rules, edits)),
             };
             let (engine, edits) = match prepared {
-                Err(mut refusal) if rejected(refusal) => {
+                Err(mut refusal) if rejected(&refusal) => {
                     // A refusal belongs to a proposal, not to the binding. Replay
                     // prefixes only on failure to find the first addition that
                     // fails preflight, including conflicts within this batch.
@@ -512,7 +515,7 @@ impl Binding {
                         claim.check(Phase::Claim)?;
                         self.live(job.access)?;
                         match self.prepare_edits(&claim, &claim.proposals[..end]) {
-                            Err(error) if rejected(error) => {
+                            Err(error) if rejected(&error) => {
                                 refusal = error;
                                 index = end - 1;
                                 break;
@@ -616,7 +619,11 @@ impl Binding {
             Ok(())
         })();
         let mut state = self.local.relock();
-        if let Err(error) = outcome {
+        if outcome.is_ok() {
+            // A failed status write must never turn a completed publication into a failed sync.
+            let _ = state.inbox.put("lastSyncAt", &momo_base::clock::wall_ms());
+        }
+        if let Err(error) = &outcome {
             if matches!(error, Error::Offline | Error::RevisionConflict)
                 && state.blocked.is_none()
                 && self.watcher.relock().is_none()
@@ -624,8 +631,8 @@ impl Binding {
                 // Also cover network drives without a usable native file watch.
                 self.refresh(&mut state, false)?;
             }
-            if error != Error::CuratorBusy {
-                state.error = Some(error);
+            if *error != Error::CuratorBusy {
+                state.error = Some(error.clone());
                 state.sync = match error {
                     Error::Offline => SyncState::Offline,
                     Error::RevisionConflict => SyncState::Conflict,
@@ -644,10 +651,14 @@ impl Binding {
     }
 }
 
-fn rejected(error: Error) -> bool {
+fn rejected(error: &Error) -> bool {
     matches!(
         error,
-        Error::Forbidden | Error::SecretDetected | Error::TooLarge | Error::InvalidPath
+        Error::Forbidden
+            | Error::SecretDetected
+            | Error::TooLarge
+            | Error::InvalidPath
+            | Error::Firewall(_)
     )
 }
 

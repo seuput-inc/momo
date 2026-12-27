@@ -19,7 +19,7 @@ import {
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { HomeNode } from "../../../shared/home-repo";
 import { fill, useHomeWords } from "../../locales/home-repo";
-import { useHomeRepoStore } from "../../stores/home-repo";
+import { homeError, useHomeRepoStore } from "../../stores/home-repo";
 import {
 	Badge,
 	IconButton,
@@ -32,7 +32,7 @@ import {
 	type TreeNode,
 	TreeView,
 } from "../common";
-import { errorText, maySave } from "./home-actions";
+import { blockedTitle, errorText, maySave, showHomeView } from "./home-actions";
 import { filterDocuments, foldersOf, folderTree, type HomeFolder } from "./home-tree";
 import { Rows } from "./Rows";
 
@@ -211,17 +211,12 @@ function Views() {
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
 	const view = useHomeRepoStore(state => state.view);
 	const learning = useHomeRepoStore(state => state.inboxTab === "history");
-	const show = (...next: Parameters<ReturnType<typeof useHomeRepoStore.getState>["show"]>) => {
-		const { saveAll, show: go } = useHomeRepoStore.getState();
-		saveAll();
-		go(...next);
-	};
 	const icon = "size-(--sc-icon-sm)";
 	return (
 		<nav aria-label={words.views} className="shrink-0 px-1.5 pb-1">
 			<ListRow
 				leading={<Waypoints aria-hidden className={icon} />}
-				onClick={() => show("graph")}
+				onClick={() => showHomeView("graph")}
 				rowProps={{ "data-home-view": "graph" }}
 				selected={view === "graph"}
 				size="sm"
@@ -230,7 +225,7 @@ function Views() {
 			<ListRow
 				leading={<Inbox aria-hidden className={icon} />}
 				meta={pending > 0 ? <Badge size="xs">{pending}</Badge> : undefined}
-				onClick={() => show("inbox", "proposals")}
+				onClick={() => showHomeView("inbox", "proposals")}
 				rowProps={{ "data-home-view": "inbox" }}
 				selected={view === "inbox" && !learning}
 				size="sm"
@@ -238,7 +233,7 @@ function Views() {
 			/>
 			<ListRow
 				leading={<History aria-hidden className={icon} />}
-				onClick={() => show("inbox", "history")}
+				onClick={() => showHomeView("inbox", "history")}
 				rowProps={{ "data-home-view": "history" }}
 				selected={view === "inbox" && learning}
 				size="sm"
@@ -248,26 +243,46 @@ function Views() {
 	);
 }
 
-/** One line at the foot: the secret firewall and where the last commit is. */
+/** One line at the foot: the firewall, its details in the inbox, and where the last commit is. */
 function RepositoryState({ onPicked }: { onPicked?: () => void }) {
 	const words = useHomeWords();
 	const snapshot = useHomeRepoStore(state => state.snapshot);
 	const saveFailure = useHomeRepoStore(state => state.saveFailure);
+	const details = useHomeRepoStore(state => state.blocked);
+	const inInbox = useHomeRepoStore(state => state.view === "inbox");
 	if (!snapshot) return null;
 	const blocked =
+		!!details ||
 		snapshot.error === "secret_detected" ||
-		(saveFailure !== null && errorText(words, saveFailure.error) === words.errors.secret_detected);
+		(saveFailure !== null && homeError(saveFailure.error) === "secret_detected");
 	const Shield = blocked ? ShieldAlert : ShieldCheck;
 	const cause = snapshot.error ? words.errors[snapshot.error] : words.sync_[snapshot.sync];
+	const firewall = details
+		? blockedTitle(words, details)
+		: `${words.firewall} ${blocked ? words.firewallBlocked : words.firewallOn}`;
 	return (
 		<div
 			className="flex h-7 shrink-0 items-center gap-1.5 border-t border-(--sc-line) px-3 text-sc-xs text-(--sc-text-muted)"
 			data-home-state={snapshot.sync}
 		>
 			<Shield aria-hidden className={blocked ? "size-3.5 text-(--sc-danger)" : "size-3.5 text-(--sc-success)"} />
-			<span className="truncate" data-home-firewall={blocked ? "blocked" : "on"}>
-				{words.firewall} {blocked ? words.firewallBlocked : words.firewallOn}
-			</span>
+			{details && !inInbox ? (
+				<LinkButton
+					aria-label={`${firewall} · ${words.inbox}`}
+					className="truncate"
+					data-home-firewall="blocked"
+					onClick={() => {
+						showHomeView("inbox");
+						onPicked?.();
+					}}
+				>
+					{firewall}
+				</LinkButton>
+			) : (
+				<span className="truncate" data-home-firewall={blocked ? "blocked" : "on"}>
+					{firewall}
+				</span>
+			)}
 			<span className="ml-auto" />
 			<Tooltip content={cause}>
 				{snapshot.sync === "conflict" ? (

@@ -1,6 +1,6 @@
 //! Integration point for the on-demand curator. Implementations coordinate
 //! leases and generate proposals. All writes, fencing and publishing stay here.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -221,6 +221,7 @@ pub struct Candidate {
 /// request nor a tool argument can select an arbitrary journal key.
 pub enum Record<'a> {
     Ballot,
+    Jit,
     Signals(&'a str),
 }
 
@@ -228,6 +229,7 @@ impl Record<'_> {
     pub(super) fn key(&self) -> String {
         match self {
             Self::Ballot => "curator.ballot".into(),
+            Self::Jit => "curator.jit".into(),
             Self::Signals(project) => format!(
                 "curator.signals.{}",
                 momo_base::sha256_hex(project.as_bytes())
@@ -236,12 +238,52 @@ impl Record<'_> {
     }
 }
 
+/// This binding's delivered references over the last 24 hours. Minute
+/// buckets keep the journal bounded without retaining prompts or revisions.
+#[derive(Default, Serialize, Deserialize)]
+pub struct JitHits(BTreeMap<u64, u64>);
+
+impl JitHits {
+    fn window(now_ms: u64) -> std::ops::RangeInclusive<u64> {
+        let minute = now_ms / 60_000;
+        minute.saturating_sub(24 * 60 - 1)..=minute
+    }
+
+    pub fn record(&mut self, now_ms: u64, count: usize) {
+        let window = Self::window(now_ms);
+        self.0.retain(|minute, _| window.contains(minute));
+        let hits = self.0.entry(*window.end()).or_default();
+        *hits = hits.saturating_add(count as u64);
+    }
+
+    pub(super) fn recent(&self, now_ms: u64) -> u64 {
+        self.0
+            .range(Self::window(now_ms))
+            .fold(0, |sum, (_, n)| sum.saturating_add(*n))
+    }
+}
+
+/// Only a display name may leave the election, never the peer id or term.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ActiveDevice {
+    Local,
+    #[serde(untagged)]
+    Peer {
+        name: String,
+    },
+}
+
 /// Methods run on a blocking worker, never on the IPC or network event loop.
 /// A leader is eligible only while synchronized to the given head. The shared
 /// authority rechecks current device grants, term, quorum and durable receipts
 /// on every fence. A repeated key already published must never receive a lease.
 /// A result is acknowledged only after the Git ancestry check has succeeded.
 pub trait CuratorPort: Send + Sync {
+    /// Local observation only. No active majority lease means no device.
+    fn active_device(&self, _binding: &str) -> Option<ActiveDevice> {
+        None
+    }
     /// Return all known and ambiguous candidates for these keys, including
     /// a previous leader that lost its push response. Fail closed if offline.
     fn candidates(&self, election: &Election) -> Result<Vec<Candidate>>;
@@ -325,5 +367,25 @@ impl Claim<'_> {
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         self.port.release(&self.lease);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn jit_counts_expire_without_a_new_delivery_and_stay_bounded() {
+        let mut hits = JitHits::default();
+        let day = 24 * 60 * 60_000;
+        hits.record(day, 1);
+        hits.record(day + 1, 3);
+        hits.record(day + 60_000, 2);
+        assert_eq!(hits.recent(day * 2 - 1), 6);
+        assert_eq!(hits.recent(day * 2), 2);
+        assert_eq!(hits.recent(day * 3), 0);
+        hits.record(day * 3, 1);
+        assert_eq!(hits.0.len(), 1);
+        assert_eq!(hits.recent(day * 3), 1);
     }
 }

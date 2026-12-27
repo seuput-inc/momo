@@ -3,11 +3,13 @@
  * commit with its changes and an undo, conflicts to settle, and the gaps in what is written. Nothing here asks for an
  * approval: a proposal is applied by the curator, and a commit is undone by a commit that reverses it.
  */
-import { GitCommitHorizontal, Settings2, Sparkles, Undo2 } from "lucide-react";
+import { GitCommitHorizontal, RefreshCw, Settings2, Sparkles, Undo2 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { HomeConflict, HomeCurator, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
 import { useShellMode } from "../../hooks/use-shell-mode";
+import { formatClock, formatClockFull, uiLocale } from "../../lib/format";
 import { openSettingsOf } from "../../lib/settings-device";
+import { hidden, pollWhileVisible } from "../../lib/visible-poll";
 import { fill, type HomeWords, useHomeWords } from "../../locales/home-repo";
 import { type HomeInboxTab, useHomeRepoStore } from "../../stores/home-repo";
 import { toast } from "../../stores/toast";
@@ -26,6 +28,7 @@ import {
 	Tooltip,
 } from "../common";
 import { DiffLines, parseRepositoryDiff } from "../panels/scm/DiffLines";
+import { BlockedFiles } from "./BlockedFiles";
 import { CommitRow, useLearnedCommits } from "./DocumentAside";
 import { knowledgeGaps } from "./graph-model";
 import { errorText, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
@@ -42,6 +45,7 @@ export function InboxView({ leading, onMissing }: { leading: ReactNode; onMissin
 	const tab = useHomeRepoStore(state => state.inboxTab);
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
 	const conflicted = useHomeRepoStore(state => state.snapshot?.sync === "conflict");
+	const blocked = useHomeRepoStore(state => state.blocked);
 	const label: Record<HomeInboxTab, string> = {
 		proposals: words.proposals,
 		history: words.learning,
@@ -50,31 +54,74 @@ export function InboxView({ leading, onMissing }: { leading: ReactNode; onMissin
 	};
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-home-inbox={tab}>
-			<div className="flex shrink-0 items-center gap-1 px-1.5 pt-0.5">
-				{leading}
-				<div className="min-w-0 flex-1">
-					<Tabs
-						activeId={tab}
-						ariaLabel={words.inbox}
-						compact
-						onChange={id => useHomeRepoStore.getState().show("inbox", id as HomeInboxTab)}
-						tabs={(Object.keys(label) as HomeInboxTab[]).map(id => ({
-							id,
-							label: label[id],
-							badge:
-								id === "proposals" && pending > 0
-									? pending
-									: id === "conflicts" && conflicted
-										? "!"
-										: undefined,
-						}))}
-					/>
+			<div className="omp-home-inbox-top flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 px-1.5 pt-0.5">
+				<div className="flex min-w-0 items-center gap-1">
+					{leading}
+					<div className="min-w-0 flex-1">
+						<Tabs
+							activeId={tab}
+							ariaLabel={words.inbox}
+							compact
+							onChange={id => useHomeRepoStore.getState().show("inbox", id as HomeInboxTab)}
+							tabs={(Object.keys(label) as HomeInboxTab[]).map(id => ({
+								id,
+								label: label[id],
+								badge:
+									id === "proposals" && pending > 0
+										? pending
+										: id === "conflicts" && conflicted
+											? "!"
+											: undefined,
+							}))}
+						/>
+					</div>
 				</div>
+				<AutomationChip />
 			</div>
+			{blocked && (
+				<div className="max-h-[45%] shrink-0 overflow-y-auto border-b border-(--sc-line) px-3 py-1">
+					<BlockedFiles blocked={blocked} />
+				</div>
+			)}
 			{tab === "proposals" && <Proposals />}
 			{tab === "history" && <History />}
 			{tab === "conflicts" && <Conflicts />}
 			{tab === "gaps" && <Gaps onMissing={onMissing} />}
+		</div>
+	);
+}
+
+function AutomationChip() {
+	const words = useHomeWords();
+	const automation = useHomeRepoStore(state => state.snapshot?.automation);
+	// Leases and the rolling 24-hour counts can change without a document revision.
+	useEffect(() => {
+		const refresh = () => void useHomeRepoStore.getState().refresh();
+		if (!hidden()) refresh();
+		return pollWhileVisible(refresh, 60_000);
+	}, []);
+	if (!automation) return null;
+	const { lastSyncAt, curatorDevice, jitHits, autoSkills } = automation;
+	const device = curatorDevice === "local" ? words.localDevice : curatorDevice?.name || "—";
+	const hits = jitHits.toLocaleString(uiLocale());
+	const skills = autoSkills.toLocaleString(uiLocale());
+	const summary = fill(words.automation, { time: formatClockFull(lastSyncAt) || "—", device, hits, skills });
+	return (
+		<div className="flex min-w-0 max-w-md px-1.5">
+			<Chip data-home-automation icon={<RefreshCw aria-hidden />} tooltip={summary}>
+				<span aria-label={summary} className="flex items-center gap-1.5 tabular-nums" role="group">
+					<span data-home-sync-at>{formatClock(lastSyncAt) || "—"}</span>
+					<span aria-hidden>·</span>
+					<span>{words.curatorDevice}</span>
+					<bdi className="truncate" data-home-device>
+						{device}
+					</bdi>
+					<span aria-hidden>·</span>
+					<span data-home-jit>{fill(words.jitHits, { n: hits })}</span>
+					<span aria-hidden>·</span>
+					<span data-home-skills>{fill(words.autoSkills, { n: skills })}</span>
+				</span>
+			</Chip>
 		</div>
 	);
 }
@@ -141,6 +188,13 @@ function Proposals() {
 	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}`);
 	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
 	const { busy, run } = useHomeAction(words);
+	// While a manual run is waiting on the curator its lease may start and
+	// finish before the next minute tick. Never poll a hidden inbox.
+	useEffect(() => {
+		if (busy === "runCurator") {
+			return pollWhileVisible(() => void useHomeRepoStore.getState().refresh(), 3_000);
+		}
+	}, [busy]);
 	const receipts = inbox.data?.receipts ?? [];
 	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
 	return (
