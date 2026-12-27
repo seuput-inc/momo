@@ -717,7 +717,7 @@ describe("release-ci-verify", () => {
 		}
 	});
 
-	it("keeps all 53 jobs of the full release path, including the split Mac native checks (#1110)", () => {
+	it("keeps 55 jobs with 53 on the full release path, including the split Mac native checks (#1110, #1124)", () => {
 		const { jobs } = yaml("workflows/release.yml");
 		// Without prior CI only readers and the parent-CI Linux producer are inactive.
 		const gates = Object.keys(jobs).filter(id => !["publish", "prune", "readers", "bins-linux"].includes(id));
@@ -729,15 +729,17 @@ describe("release-ci-verify", () => {
 		const windows = yaml("workflows/windows-app-set.yml").jobs;
 		const shards = /release_set && '(\[[\d,]+\])'/.exec(windows["win-e2e"].strategy.matrix.shard);
 		expect(shards).not.toBeNull();
-		const count = gates.reduce((sum, id) => {
-			if (id === "tooling")
-				return sum + 1 + tooling.shard.strategy.matrix.shard.length + tooling.stock.strategy.matrix.shard.length;
-			if (id === "windows-app-set") return sum + 1 + JSON.parse(shards?.[1] ?? "[]").length;
-			const matrix = jobs[id].strategy?.matrix;
-			return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
-		}, 0);
+		const count = (ids: string[]) =>
+			ids.reduce((sum, id) => {
+				if (id === "tooling")
+					return sum + 1 + tooling.shard.strategy.matrix.shard.length + tooling.stock.strategy.matrix.shard.length;
+				if (id === "windows-app-set") return sum + 1 + JSON.parse(shards?.[1] ?? "[]").length;
+				const matrix = jobs[id].strategy?.matrix;
+				return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
+			}, 0);
 		expect(jobs.prune.needs).toContain("publish");
-		expect(count + 2).toBeGreaterThanOrEqual(53);
+		expect(count([...gates, "publish", "prune"])).toBe(53);
+		expect(count(Object.keys(jobs))).toBe(55);
 	});
 
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
@@ -911,12 +913,14 @@ describe("release-ci-verify", () => {
 			"windows-app-set / win-e2e (5)": "21:20:32",
 			"windows-app-set / win-e2e (6)": "21:20:30",
 		};
+		const bundleWait = "Wait for the checked app bundle";
 		function job(name: string, time: string) {
 			const completed_at = `2026-12-14T${time}Z`;
 			let step: string | undefined;
 			if (name === "mac" || name === "win") step = "Prove the shipped app has no WebDriver server";
 			if (name === "bins-mac") step = "Upload checked macOS binaries";
 			if (name.startsWith("bins-win (")) step = "Upload checked Windows binaries";
+			if (name.startsWith("windows-app-set /")) step = bundleWait;
 			return {
 				name,
 				status: "completed",
@@ -948,7 +952,8 @@ describe("release-ci-verify", () => {
 			expect(verify(rows.map(row => job(row.name, completed.build)))).toBe(0);
 		});
 
-		it.each(rows.filter(row => row.steps.length))("allows a slow cache save on $name", producer => {
+		const producers = rows.filter(row => row.steps.length && row.steps[0].name !== bundleWait);
+		it.each(producers)("allows a slow cache save on $name", producer => {
 			const late = job(producer.name, "21:32:00");
 			const post = { name: "Post Swatinem/rust-cache", conclusion: "success", completed_at: late.completed_at };
 			// Keep both job and cache completion fixed. Only the upload or verification moves.
@@ -996,6 +1001,19 @@ describe("release-ci-verify", () => {
 			expect(verify(completedAt("build", "21:18:09"))).not.toBe(0);
 			expect(verify(completedAt("bins-mac", "21:19:55"))).not.toBe(0);
 			expect(verify(completedAt("bins-win (windows, test-automation)", "21:20:01"))).not.toBe(0);
+		});
+
+		it.each([1, 2, 3, 4, 5, 6])("requires shard %i to join the latest successful build before taking out", n => {
+			const name = `windows-app-set / win-e2e (${n})`;
+			const check = (steps: (typeof rows)[number]["steps"]) =>
+				verify(rows.map(row => (row.name === name ? { ...row, steps } : row)));
+			// Even a late-finishing shard is stale if it took the bundle before a rebuild.
+			const [wait] = job(name, completed.build).steps;
+			expect(check([wait])).toBe(0);
+			expect(check(job(name, "21:13:58").steps)).not.toBe(0);
+			expect(check([])).not.toBe(0);
+			expect(check([wait, wait])).not.toBe(0);
+			expect(check([{ ...wait, conclusion: "skipped" }])).not.toBe(0);
 		});
 
 		it.each(["core", "test-automation", "memory"])(

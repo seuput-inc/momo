@@ -5,6 +5,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
+	canSplitAgentctl,
 	discoverTestBinaries,
 	executionPlans,
 	HEAVY_FIRST_CRATES,
@@ -153,13 +154,13 @@ describe("release.yml macOS critical path guards (#202)", () => {
 			).toBeLessThanOrEqual(macRunners(jobs[donor]));
 		expect(Object.fromEntries(takers)).toEqual({
 			"tauri-mac-clippy": ["native-mac-clippy"],
-			"bins-mac": ["native-mac-targets"],
-			"native-mac-rest": ["tauri-mac-test"],
+			"bins-mac": ["tauri-mac-test"],
+			"native-mac-rest": ["native-mac-targets"],
 			memory: ["release-update-mac"],
 		});
 	});
 
-	it("starts the slow native lint after just the macOS Tauri lint and keeps all four Tauri checks", () => {
+	it("runs the WebDriver tests once per OS on the Clippy cache and keeps all four Tauri checks (#1124)", () => {
 		const { jobs } = releaseWorkflow;
 		const first = jobs["tauri-mac-clippy"];
 		expect(first.steps).toEqual(jobs.tauri.steps);
@@ -173,14 +174,22 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(test["runs-on"]).toBe("macos-latest");
 		expect(test.strategy?.matrix?.include).toEqual([{ name: "macos arm64 test", mode: "test" }]);
 		expect(test.steps).toEqual(jobs.tauri.steps);
-		expect(test.if).toContain("!cancelled()");
-		expect(test.needs).toEqual(["prepare", "native-mac-rest"]);
+		expect(test.needs).toEqual(["prepare", "bins-mac"]);
+		expect(test.if).toBe(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched literally
+			"${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}",
+		);
+		expect(test.steps?.find(step => step.uses === "./.github/actions/native-toolchain")?.with?.["shared-key"]).toBe(
+			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched literally
+			"${{ matrix.mode == 'clippy' && 'tauri-check-clippy-debug0' || 'tauri-check-test-debug0' }}",
+		);
 		const automation = test.steps?.filter(step =>
 			step.run?.includes("--features test-automation -- automation::tests"),
 		);
 		expect(automation).toHaveLength(1);
-		expect(automation?.[0].if).toBe(
-			"(runner.os == 'Windows' && matrix.mode == 'clippy') || (runner.os == 'macOS' && matrix.mode == 'test')",
+		expect(automation?.[0].if).toBe("matrix.mode == 'clippy'");
+		expect(automation?.[0].run).toBe(
+			"cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml --features test-automation -- automation::tests",
 		);
 		expect(automation?.[0]["continue-on-error"]).toBeUndefined();
 		expect(first.steps?.find(step => step.name === "Check the native host")?.run).toContain(
@@ -250,6 +259,8 @@ describe("release.yml macOS critical path guards (#202)", () => {
 });
 
 describe("native-check parallel unit binary execution (#202)", () => {
+	const target = { name: "momo_agentctl", manifestPath: "agentctl/Cargo.toml", executable: "unit", kinds: ["lib"] };
+
 	it("runs unsharded cargo test (unit) through unit-shard.mjs 1/1 instead of serial cargo test --lib", () => {
 		const unitStep = nativeCheckAction.runs.steps.find(step => step.name === "cargo test (unit)");
 		expect(unitStep).toBeDefined();
@@ -284,7 +295,6 @@ describe("native-check parallel unit binary execution (#202)", () => {
 	});
 
 	it("runs every agentctl test once from the same executable, including uneven and multi-batch splits", async () => {
-		const target = { name: "momo_agentctl", manifestPath: "agentctl/Cargo.toml", executable: "unit", kinds: ["lib"] };
 		const tests = Array.from({ length: 2327 }, (_, i) => `module::tests::case_${i}_${"x".repeat(60)}`);
 		const plans = executionPlans(target, tests, tests, 1, 3);
 		expect(plans.map(plan => plan.mine.length)).toEqual([776, 776, 775]);
@@ -302,6 +312,38 @@ describe("native-check parallel unit binary execution (#202)", () => {
 			3,
 		);
 		expect(results).toEqual([false, true, false]);
+	});
+
+	it("only splits dedicated, unsharded Mac and Windows agentctl jobs (#1124)", () => {
+		for (const platform of ["win32", "darwin"] as const) {
+			expect(canSplitAgentctl(platform, "momo_agentctl", false, 1)).toBe(true);
+			expect(canSplitAgentctl(platform, "momo_agentctl", true, 1)).toBe(false);
+			expect(canSplitAgentctl(platform, "momo_agentctl", false, 2)).toBe(false);
+			for (const crates of [undefined, "", "momo_agent", "momo_agentctl,momo_core", "!momo_agentctl"])
+				expect(canSplitAgentctl(platform, crates, false, 1)).toBe(false);
+		}
+		expect(canSplitAgentctl("linux", "momo_agentctl", false, 1)).toBe(false);
+	});
+
+	it("shares the Windows agentctl binary without overlapping sidecar process fixtures (#1124)", () => {
+		const names = (prefix: string, count: number) =>
+			Array.from({ length: count }, (_, i) => `${prefix}::tests::case_${i}_${"x".repeat(60)}`);
+		const sidecar = [...names("sidecar", 300), ...names("sidecar::stop", 295)];
+		const tests = [...names("agentctl", 1725), ...sidecar].sort();
+		const plans = executionPlans(target, tests, tests, 1, 4, "win32");
+		expect(plans.map(plan => plan.mine.length)).toEqual([432, 431, 431, 431, 595]);
+		expect(plans.at(-1)?.mine).toEqual(sidecar.sort());
+		for (const plan of plans) {
+			expect(plan.target).toBe(target);
+			expect(plan.batches.length).toBeGreaterThan(1);
+			for (const [flag, ...batch] of plan.batches) {
+				expect(flag).toBe("--exact");
+				expect(batch.reduce((sum, name) => sum + name.length + 3, 0)).toBeLessThanOrEqual(MAX_BATCH_CHARS);
+			}
+		}
+		expect(plans.flatMap(plan => plan.batches.flatMap(batch => batch.slice(1))).sort()).toEqual(tests);
+		expect(executionPlans(target, tests, tests, 1, 1, "win32").map(plan => plan.batches)).toEqual([[[]]]);
+		expect(executionPlans(target, tests, tests, 1, 3, "darwin")).toHaveLength(3);
 	});
 
 	it("orders HEAVY_FIRST_CRATES first (LPT), then by descending test count without mutating input", () => {

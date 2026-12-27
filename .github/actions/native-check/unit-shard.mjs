@@ -265,14 +265,30 @@ export function invocationBatches(names, total, maxChars = MAX_BATCH_CHARS) {
 	return batchNames(names, maxChars).map(batch => ["--exact", ...batch]);
 }
 
-// In 52106119083 the dedicated Mac spent 412 s building one test binary, then 67 s
-// running it. Share that executable across the pool. A second job would repeat the build.
-export function executionPlans(target, tests, mine, total, lanes) {
+// In 52148040859 Windows spent 338 s building one test binary, then 259 s running it.
+// Only the dedicated jobs share one executable across the pool. Another job would repeat the build.
+export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
+	return (
+		(platform === "darwin" || platform === "win32") &&
+		unitCrates === "momo_agentctl" &&
+		!withIntegration &&
+		total === 1
+	);
+}
+
+export function executionPlans(target, tests, mine, total, lanes, platform = process.platform) {
 	if (lanes === 1) return [{ target, tests, mine, batches: invocationBatches(mine, total) }];
-	return Array.from({ length: Math.min(lanes, mine.length) }, (_, i) => {
-		const part = selectShard(mine, i + 1, lanes);
-		return { target, tests, mine: part, batches: invocationBatches(part, lanes) };
-	});
+	// Windows stand-in processes take turns via process-local locks (sidecar/tests.rs and stop.rs).
+	// Keep their batches sequential on the first worker to finish its other tests.
+	const sidecar = [];
+	const other = [];
+	for (const name of mine) {
+		if (platform === "win32" && name.startsWith("sidecar::")) sidecar.push(name);
+		else other.push(name);
+	}
+	const parts = Array.from({ length: Math.min(lanes, other.length) }, (_, i) => selectShard(other, i + 1, lanes));
+	if (sidecar.length) parts.push(sidecar);
+	return parts.map(part => ({ target, tests, mine: part, batches: invocationBatches(part, lanes) }));
 }
 
 /** Order test-binary plans heaviest-first (LPT) so `HEAVY_FIRST_CRATES` start at t=0, followed by remaining crates
@@ -369,9 +385,10 @@ function cargo(args) {
 
 // Cargo emits compiler-artifact only once a test executable is ready. Keep the full
 // workspace feature graph and one compile, without making earlier crates wait for momo-core.
-async function* buildBinaries(selection, env) {
+async function* buildBinaries(selection, env, onExit) {
 	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
 	const child = spawn("cargo", args, { env, stdio: ["ignore", "pipe", "inherit"] });
+	child.once("exit", onExit);
 	const finished = new Promise(resolve => {
 		child.on("error", resolve);
 		child.on("close", resolve);
@@ -491,8 +508,7 @@ async function main() {
 	const tag = `[native-check] shard ${shard}/${total}`;
 	const filter = parseCrateFilter(process.env.NATIVE_UNIT_CRATES);
 	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
-	const splitAgentctl =
-		process.platform === "darwin" && process.env.NATIVE_UNIT_CRATES === "momo_agentctl" && !withIntegration && total === 1;
+	const splitAgentctl = canSplitAgentctl(process.platform, process.env.NATIVE_UNIT_CRATES, withIntegration, total);
 	const parallel =
 		Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || (splitAgentctl ? os.availableParallelism() : DEFAULT_PARALLEL_BINARIES);
 	if (!Number.isSafeInteger(parallel) || parallel < 1) throw new Error(`${tag}: invalid parallelism ${parallel}`);
@@ -513,7 +529,13 @@ async function main() {
 	let discoveredTotal = 0;
 	let shardTotal = 0;
 	async function* plans() {
-		for await (const target of buildBinaries(selection, env)) {
+		// All workers can be running tests while this generator is suspended at yield.
+		// Stop the build clock when Cargo exits, before waiting for a free worker.
+		let buildSeconds;
+		const binaries = buildBinaries(selection, env, () => {
+			buildSeconds = Math.round((Date.now() - started) / 1000);
+		});
+		for await (const target of binaries) {
 			// The bins' and integration tests' harnesses of a NATIVE_UNIT_WITH_INTEGRATION build: the next step runs them.
 			if (withIntegration && !target.kinds.some(isLibKind)) continue;
 			targets.push(target);
@@ -545,7 +567,7 @@ async function main() {
 			yield* executionPlans(target, tests, mine, total, splitAgentctl && complete ? parallel : 1);
 		}
 		console.log(
-			`${tag}: built ${targets.length - standIns} workspace --lib test binaries and ${standIns} stand-ins in ${Math.round((Date.now() - started) / 1000)}s`,
+			`${tag}: built ${targets.length - standIns} workspace --lib test binaries and ${standIns} stand-ins in ${buildSeconds}s`,
 		);
 		const missing = missingLibBinaries(libManifests, targets);
 		if (targets.length === 0 || missing.length > 0)
