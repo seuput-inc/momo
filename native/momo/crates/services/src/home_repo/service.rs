@@ -344,11 +344,29 @@ impl HomeRepo {
         binding.live(access)?;
         let result = match channel {
             Channel::Read => {
-                let mut result = binding.read(&request)?;
-                if op == "status" {
-                    result["snapshot"]["curator"] = json!(Engine::selected(self.port().model()));
+                if request["automatic"] == true && !binding.verified.load(Ordering::Acquire) {
+                    return Err(Error::Forbidden);
                 }
-                return Ok(result);
+                if op != "status" {
+                    return binding.read(&request).map_err(Error::plain);
+                }
+                // The curator can read the ballot under the binding lock.
+                // Resolve it first, then take one snapshot of the local journal and index.
+                let curator = Engine::selected(self.port().model());
+                let device = self.port().active_device(&binding.id);
+                let local = binding.local.relock();
+                let mut snapshot = binding.snapshot_of(&local)?;
+                if let Some(blocked) = local.error.as_ref().and_then(Error::blocked) {
+                    snapshot["blocked"] = json!(blocked);
+                }
+                snapshot["curator"] = json!(curator);
+                snapshot["automation"] = json!({
+                    "lastSyncAt": local.inbox.get::<u64>("lastSyncAt").ok().flatten(),
+                    "curatorDevice": device,
+                    "jitHits": local.inbox.jit_hits().unwrap_or_default(),
+                    "autoSkills": local.index.auto_skills().unwrap_or_default(),
+                });
+                return Ok(json!({"op":op,"snapshot":snapshot,"repository":binding.identity.repo}));
             }
             Channel::Save => {
                 let result = binding.save(&request, access);
@@ -372,8 +390,8 @@ impl HomeRepo {
                     }
                     "reindex" => {
                         let mut local = binding.local.relock();
-                        if let Some(error) = local.blocked {
-                            return Err(error);
+                        if let Some(error) = &local.blocked {
+                            return Err(error.clone());
                         }
                         binding.refresh(&mut local, true)
                     }
@@ -450,8 +468,8 @@ impl HomeRepo {
             let binding = home.binding()?;
             let mut state = binding.local.relock();
             binding.live(access.as_ref())?;
-            if let Some(error) = state.blocked {
-                return Err(error);
+            if let Some(error) = &state.blocked {
+                return Err(error.clone());
             }
             if !binding.verified.load(Ordering::Acquire) || state.sync == SyncState::Blocked {
                 return Err(Error::Forbidden);

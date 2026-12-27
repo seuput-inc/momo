@@ -30,6 +30,17 @@ fn fault(error: Error) -> Fault {
     Fault::new(error.code(), error.code()).marked()
 }
 
+/// Fault messages are code-only across all transports. A refused mutation
+/// carries its bounded file list in the reply, never in a loggable message.
+fn refusal(channel: Channel, error: Error) -> R<Value> {
+    if channel != Channel::Read
+        && let Some(blocked) = error.blocked()
+    {
+        return Ok(json!({"error":error.code(),"blocked":blocked}));
+    }
+    Err(fault(error))
+}
+
 fn denied() -> Fault {
     fault(Error::Forbidden)
 }
@@ -246,10 +257,10 @@ impl Services {
                 None,
             );
         }
-        let mut result = home
-            .request(channel, request, check, pin)
-            .await
-            .map_err(fault)?;
+        let mut result = match home.request(channel, request, check, pin).await {
+            Ok(result) => result,
+            Err(error) => return refusal(channel, error),
+        };
         if status && let Some(repository) = home.pending_repository() {
             result["pendingRepository"] = json!(repository);
         }
@@ -294,6 +305,7 @@ impl Services {
             let home = home.clone();
             let peer = peer.clone();
             let binding = binding.clone();
+            let key = key.clone();
             Arc::new(move || {
                 let grant = home.peer_grant(&binding, &key);
                 links.allows_home_repo_peer(&peer, link, &method, &params, &binding, &grant)
@@ -309,10 +321,12 @@ impl Services {
                 .await
                 .map_err(fault);
         }
-        let answer = home
-            .request(channel, request, check, None)
-            .await
-            .map_err(fault)?;
+        let answer = match home.request(channel, request, check, None).await {
+            Ok(answer) => answer,
+            // A save or manage grant alone cannot disclose filenames.
+            Err(error) if !home.peer_grant(&binding, &key).read => return Err(fault(error)),
+            Err(error) => return refusal(channel, error),
+        };
         if channel == Channel::Read {
             self.home.peers.relock().insert(peer, (link, binding));
         }
@@ -542,6 +556,40 @@ mod tests {
             .home_page(ctx.clone(), json!({"op":"status"}), Channel::Read)
             .await
             .unwrap();
+        assert!(snapshot["snapshot"]["automation"]["lastSyncAt"].is_number());
+        let save = json!({"opId":"private","path":"plans.md","expectedBlob":null,
+            "markdown":"token=not-for-the-reply"});
+        let expected = json!({"error":"secret_detected",
+            "blocked":{"total":1,"files":[{"path":"plans.md","reason":"secret"}]}});
+        assert_eq!(
+            svc.home_page(ctx.clone(), save.clone(), Channel::Save)
+                .await
+                .unwrap(),
+            expected
+        );
+        let peer_save =
+            json!({"ownerDevice":wire.host,"binding":home.active_binding(),"request":save});
+        let denied = wire.request("host.homeRepo.save", peer_save.clone()).await;
+        assert_eq!(denied["ok"], false);
+        assert!(!denied.to_string().contains("plans.md"));
+        for read in [false, true] {
+            svc.home_page(
+                ctx.clone(),
+                json!({"op":"grant","peer":wire.peer,
+                "grant":{"read":read,"manage":false,"save":true}}),
+                Channel::Manage,
+            )
+            .await
+            .unwrap();
+            let refused = wire.request("host.homeRepo.save", peer_save.clone()).await;
+            if read {
+                assert_eq!(refused["result"], expected);
+            } else {
+                assert_eq!(refused["ok"], false);
+                assert!(!refused.to_string().contains("plans.md"));
+            }
+            assert!(!refused.to_string().contains("not-for-the-reply"));
+        }
         let round = json!({
             "head":snapshot["snapshot"]["head"],"members":[wire.host,wire.peer],
             "keys":["b".repeat(64)],

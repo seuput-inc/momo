@@ -5,6 +5,7 @@
  */
 import { create } from "zustand";
 import type {
+	HomeBlocked,
 	HomeChanged,
 	HomeConflict,
 	HomeErrorCode,
@@ -12,7 +13,9 @@ import type {
 	HomeNode,
 	HomeRead,
 	HomeReadResult,
+	HomeRefusal,
 	HomeRepository,
+	HomeSave,
 	HomeSnapshot,
 } from "../../shared/home-repo";
 import { type MergePart, merge3, mergedText } from "../components/home-repo/merge3";
@@ -39,6 +42,20 @@ const ERROR_CODES: readonly HomeErrorCode[] = [
 export function homeError(error: unknown): HomeErrorCode | null {
 	const message = error instanceof Error ? error.message : String(error);
 	return ERROR_CODES.find(code => new RegExp(`\\b${code}\\b`).test(message)) ?? null;
+}
+
+/** Only the code belongs in a thrown message or a toast. Details stay on the home page. */
+class FileRefusal extends Error {
+	constructor(
+		code: HomeErrorCode,
+		readonly blocked: HomeBlocked,
+	) {
+		super(code);
+	}
+}
+
+export function homeBlocked(error: unknown): HomeBlocked | null {
+	return error instanceof FileRefusal ? error.blocked : null;
 }
 
 type ReadOp = HomeRead["op"];
@@ -136,6 +153,7 @@ interface HomeRepoState {
 	phase: "unknown" | "failed" | "disconnected" | "connected";
 	failure: unknown;
 	snapshot: HomeSnapshot | null;
+	blocked: HomeBlocked | null;
 	repository: HomeRepository | null;
 	pendingRepository: string | null;
 	nodes: HomeNode[];
@@ -187,6 +205,7 @@ interface HomeRepoState {
 }
 
 const EMPTY = {
+	blocked: null,
 	nodes: [],
 	listed: false,
 	truncated: false,
@@ -239,6 +258,36 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 	// A paired computer can switch the binding while this window is editing.
 	// Keep unpublished drafts in memory only, for the same repository's return.
 	const parked = new Map<string, Pick<HomeRepoState, "drafts" | "clash">>();
+	// A rejected save is private to this window. A background sync cannot clear it.
+	let refusedSave: { path: string; blocked: HomeBlocked } | null = null;
+	const mutation = async <T extends { snapshot: HomeSnapshot | null }>(
+		at: number,
+		reply: Promise<T | HomeRefusal>,
+		path?: string,
+	): Promise<T> => {
+		const result = await reply;
+		if ("error" in result) {
+			if (at === era && get().snapshot) {
+				if (path !== undefined) refusedSave = { path, blocked: result.blocked };
+				set({ blocked: result.blocked });
+			}
+			throw new FileRefusal(result.error, result.blocked);
+		}
+		if (
+			at === era &&
+			path !== undefined &&
+			refusedSave &&
+			(refusedSave.path === path || !get().drafts[refusedSave.path])
+		) {
+			// A new file can be retried under a different name. The change event
+			// can also arrive before this successful reply.
+			refusedSave = null;
+			set({ blocked: get().snapshot?.blocked ?? null });
+		}
+		return result;
+	};
+	const saveFile = (at: number, request: HomeSave) =>
+		mutation(at, window.omp.homeRepo.save(request), request.renameFrom ?? request.path);
 	const binding = () => {
 		const id = get().snapshot?.binding;
 		if (!id) throw new Error("not_connected");
@@ -322,6 +371,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			if (before && Object.keys(drafts).length) parked.set(before.binding, { drafts, clash });
 			era++;
 			listRead = null;
+			refusedSave = null;
 		}
 		if (!snapshot) {
 			set({
@@ -339,16 +389,23 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			? { repository: status.repository, pendingRepository: status.pendingRepository ?? null }
 			: {};
 		if (before?.binding === snapshot.binding) {
-			// Only status knows the active model. A save or a push can overtake that read.
+			// Only status knows the active model and automation counters. A save or push can overtake it.
 			if (snapshot.generation < before.generation) {
-				if (status)
-					set({ ...details, snapshot: snapshot.curator ? { ...before, curator: snapshot.curator } : before });
+				if (status) set({ ...details, snapshot: { ...before, curator: snapshot.curator ?? before.curator } });
 				return;
 			}
-			if (!status && before.curator && !snapshot.curator) {
-				snapshot = { ...snapshot, curator: before.curator };
-				// An automatic run can rotate the pool without changing any setting.
-				if (snapshot.pendingProposals < before.pendingProposals) void readStatus();
+			if (!status) {
+				snapshot = {
+					...snapshot,
+					curator: snapshot.curator ?? before.curator,
+					automation: snapshot.automation ?? before.automation,
+				};
+				// An automatic run can rotate the pool or finish a sync without changing settings.
+				if (
+					snapshot.pendingProposals < before.pendingProposals ||
+					(get().view === "inbox" && snapshot.sync === "clean" && snapshot.generation > before.generation)
+				)
+					void readStatus();
 			}
 		}
 		set({
@@ -356,6 +413,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			phase: "connected",
 			failure: null,
 			snapshot,
+			blocked: snapshot.blocked ?? refusedSave?.blocked ?? null,
 			...details,
 		});
 		if (changed) parked.delete(snapshot.binding);
@@ -395,8 +453,15 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		if ("bindingChanged" in event) return void readStatus();
 		const { snapshot } = get();
 		if (snapshot?.binding === event.binding && event.generation <= snapshot.generation) return;
-		if (snapshot?.binding === event.binding && event.generation === snapshot.generation + 1) adopt(event);
-		else void readStatus();
+		// The cross-device change event never includes paths. A status read
+		// rechecks the current binding and read permission for diagnostics.
+		if (
+			event.sync === "blocked" ||
+			snapshot?.binding !== event.binding ||
+			event.generation !== snapshot.generation + 1
+		)
+			return void readStatus();
+		adopt(event);
 	};
 
 	/** Takes over what a save answered. A change that overtook the answer is in no read that still counts: read it. */
@@ -411,7 +476,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		const target = binding();
 		for (let retries = 0; ; retries++) {
 			try {
-				const { blob, snapshot } = await window.omp.homeRepo.save({
+				const { blob, snapshot } = await saveFile(at, {
 					opId: crypto.randomUUID(),
 					binding: target,
 					path,
@@ -566,24 +631,27 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			set({ editing });
 			if (!editing && path && drafts[path]) void get().save(path);
 		},
-		edit: (path, text) =>
-			set(state => {
-				const base = state.drafts[path]?.base ?? state.documents[path];
-				if (!base) return state;
-				// While a save is on its way its text is not the base's: going back to the base is an edit like any other.
-				return {
-					drafts:
-						text === base.markdown && !state.saving[path]
-							? without(state.drafts, path)
-							: { ...state.drafts, [path]: { text, base } },
-				};
-			}),
-		discard: path =>
+		edit: (path, text) => {
+			const state = get();
+			const base = state.drafts[path]?.base ?? state.documents[path];
+			if (!base) return;
+			// During a save, going back to the base is an edit like any other.
+			if (text === base.markdown && !state.saving[path]) {
+				if (refusedSave?.path === path && !state.clash) return state.discard(path);
+				return set({ drafts: without(state.drafts, path) });
+			}
+			set({ drafts: { ...state.drafts, [path]: { text, base } } });
+		},
+		discard: path => {
+			const clearNotice = refusedSave?.path === path;
+			if (clearNotice) refusedSave = null;
 			set(state => ({
+				...(clearNotice && { blocked: state.snapshot?.blocked ?? null }),
 				drafts: without(state.drafts, path),
 				clash: state.clash?.path === path ? null : state.clash,
 				saveFailure: state.saveFailure?.path === path ? null : state.saveFailure,
-			})),
+			}));
+		},
 		save: async path => {
 			const { drafts, saving, clash } = get();
 			const draft = drafts[path];
@@ -621,7 +689,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 				// Never use a newer file's blob to authorize the choice made against an older version.
 				const shown = conflict.workingTree ? conflict.remote : conflict.local;
 				if (at !== era || (current?.markdown ?? null) !== shown) throw new Error("revision_conflict");
-				const result = await window.omp.homeRepo.save({
+				const result = await saveFile(at, {
 					opId: crypto.randomUUID(),
 					path,
 					binding,
@@ -657,7 +725,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		},
 		create: async (path, markdown) => {
 			const at = era;
-			const { blob, snapshot } = await window.omp.homeRepo.save({
+			const { blob, snapshot } = await saveFile(at, {
 				opId: crypto.randomUUID(),
 				binding: binding(),
 				path,
@@ -675,7 +743,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			const document = get().drafts[path]?.base ?? get().documents[path];
 			if (!document) throw new Error("revision_conflict");
 			const markdown = get().drafts[path]?.text ?? document.markdown;
-			const { blob, snapshot } = await window.omp.homeRepo.save({
+			const { blob, snapshot } = await saveFile(at, {
 				opId: crypto.randomUUID(),
 				binding: binding(),
 				path: to,
@@ -707,7 +775,10 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		manage: async request => {
 			const at = era;
 			const opening = request.op === "connect" || request.op === "create";
-			const { snapshot } = await window.omp.homeRepo.manage(opening ? request : { binding: binding(), ...request });
+			const { snapshot } = await mutation(
+				at,
+				window.omp.homeRepo.manage(opening ? request : { binding: binding(), ...request }),
+			);
 			if (at !== era) return;
 			// A paired change may have overtaken this answer. Status names the current repository.
 			if (opening || request.op === "disconnect") await readStatus();
@@ -734,6 +805,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			unsubscribe = null;
 			era++;
 			listRead = null;
+			refusedSave = null;
 			documentReads.clear();
 			parked.clear();
 			set({

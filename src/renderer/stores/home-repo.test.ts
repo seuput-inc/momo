@@ -1,8 +1,17 @@
 /** The home repo page's state: typed text is never lost to a save, another device or a change of repository. */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { HomeChanged, HomeNode, HomeRead, HomeSave, HomeSnapshot } from "../../shared/home-repo";
+import type {
+	HomeChanged,
+	HomeManageResult,
+	HomeNode,
+	HomeRead,
+	HomeRefusal,
+	HomeSave,
+	HomeSaveResult,
+	HomeSnapshot,
+} from "../../shared/home-repo";
 import { flushTimeout } from "../test-support/clock";
-import { homeError, useHomeRepoStore } from "./home-repo";
+import { homeBlocked, homeError, useHomeRepoStore } from "./home-repo";
 
 const files = new Map<string, string>();
 let snapshot: HomeSnapshot | null;
@@ -63,7 +72,7 @@ const api = {
 				throw new Error("invalid_path");
 		}
 	},
-	save: async (request: HomeSave) => {
+	save: async (request: HomeSave): Promise<HomeSaveResult> => {
 		saves.push(request);
 		beforeSave?.(request);
 		const from = request.renameFrom ?? request.path;
@@ -74,7 +83,7 @@ const api = {
 		files.set(request.path, request.markdown);
 		return { snapshot: bump(), blob: blobOf(request.markdown) };
 	},
-	manage: async () => {
+	manage: async (): Promise<HomeManageResult> => {
 		snapshot = null;
 		return { snapshot: null };
 	},
@@ -127,6 +136,88 @@ afterEach(() => {
 it("reads the contract's code out of an error message", () => {
 	expect(homeError(new Error("Error invoking: secret_detected"))).toBe("secret_detected");
 	expect(homeError(new Error("not_connectedness"))).toBeNull();
+});
+
+describe("firewall diagnostics", () => {
+	const refusal: HomeRefusal = {
+		error: "secret_detected",
+		blocked: { total: 1, files: [{ path: "index.md", reason: "secret" }] },
+	};
+
+	it("keeps connect details out of the error message and away from other bindings", async () => {
+		await store().manage({ op: "disconnect" });
+		vi.spyOn(api, "manage").mockResolvedValueOnce(refusal);
+		const error = await store()
+			.manage({ op: "connect", repository: "example/home" })
+			.catch(e => e);
+		expect(error).toBeInstanceOf(Error);
+		expect(error.message).toBe("secret_detected");
+		expect(homeBlocked(error)).toEqual(refusal.blocked);
+		expect(homeBlocked(new Error(JSON.stringify(refusal)))).toBeNull();
+		expect(store().blocked).toBeNull();
+	});
+
+	it("retains a failed draft across background sync and clears its notice on retry or discard", async () => {
+		const save = vi.spyOn(api, "save");
+		for (const retry of [true, false]) {
+			save.mockResolvedValueOnce(refusal);
+			store().edit("index.md", "private draft");
+			expect(await store().save("index.md")).toBe(false);
+			expect(homeError(store().saveFailure?.error)).toBe(refusal.error);
+			emit(bump());
+			await settled();
+			expect(store().blocked).toEqual(refusal.blocked);
+			expect(store().drafts["index.md"]?.text).toBe("private draft");
+			if (retry) {
+				store().edit("index.md", "corrected");
+				expect(await store().save("index.md")).toBe(true);
+			} else store().discard("index.md");
+			expect(store().blocked).toBeNull();
+		}
+	});
+
+	it("adopts the sync refusal from a reply, re-reads on a path-free push and drops it on recovery", async () => {
+		vi.spyOn(api, "manage").mockResolvedValueOnce(refusal);
+		await expect(store().manage({ op: "sync" })).rejects.toThrow(refusal.error);
+		expect(store().blocked).toEqual(refusal.blocked);
+		emit(bump());
+		expect(store().blocked).toBeNull();
+		const event = { ...bump(), sync: "blocked" as const, error: refusal.error };
+		snapshot = { ...event, blocked: refusal.blocked };
+		reads.mockClear();
+		emit(event);
+		await settled();
+		expect(reads).toHaveBeenCalledWith("status");
+		expect(store().blocked).toEqual(refusal.blocked);
+		await store().manage({ op: "disconnect" });
+		expect(store().blocked).toBeNull();
+	});
+
+	it("clears a rejected create after correcting the filename and a draft on undo", async () => {
+		const save = vi.spyOn(api, "save").mockResolvedValueOnce(refusal);
+		await expect(store().create("bad.txt", "notes")).rejects.toThrow(refusal.error);
+		expect(store().blocked).toEqual(refusal.blocked);
+		await store().create("new.md", "notes");
+		expect(store().blocked).toBeNull();
+		save.mockResolvedValueOnce(refusal);
+		store().edit("new.md", "private draft");
+		expect(await store().save("new.md")).toBe(false);
+		expect(store().blocked).toEqual(refusal.blocked);
+		store().edit("new.md", "notes");
+		expect(store()).toMatchObject({ blocked: null, saveFailure: null, drafts: {} });
+	});
+
+	it("ignores a late refusal when a different repository has taken over", async () => {
+		const pending = Promise.withResolvers<HomeSaveResult>();
+		vi.spyOn(api, "save").mockReturnValueOnce(pending.promise);
+		store().edit("index.md", "private draft");
+		const saving = store().save("index.md");
+		snapshot = { ...bump(), binding: "other" };
+		await store().refresh();
+		pending.resolve(refusal);
+		expect(await saving).toBe(false);
+		expect(store()).toMatchObject({ blocked: null, saveFailure: null });
+	});
 });
 
 describe("saving", () => {
@@ -520,17 +611,19 @@ describe("changes from elsewhere", () => {
 
 	it("keeps the host-selected curator across saves and pushes for this binding only", async () => {
 		const curator = { mode: "ai", model: "Chosen" } as const;
-		snapshot = { ...bump(), curator };
+		const automation = { lastSyncAt: 1234, curatorDevice: { name: "Studio" }, jitHits: 3, autoSkills: 2 };
+		snapshot = { ...bump(), curator, automation };
 		await store().refresh();
-		snapshot = { ...snapshot, curator: undefined };
+		snapshot = { ...snapshot, curator: undefined, automation: undefined };
 		store().edit("index.md", "changed");
 		await store().save("index.md");
-		expect(store().snapshot?.curator).toEqual(curator);
+		expect(store().snapshot).toMatchObject({ curator, automation });
 		emit(bump());
-		expect(store().snapshot?.curator).toEqual(curator);
+		expect(store().snapshot).toMatchObject({ curator, automation });
 		snapshot = { ...snapshot, binding: "other" };
 		await store().refresh();
 		expect(store().snapshot?.curator).toBeUndefined();
+		expect(store().snapshot?.automation).toBeUndefined();
 	});
 
 	it("takes the newest role reading even when the repository changes during it", async () => {

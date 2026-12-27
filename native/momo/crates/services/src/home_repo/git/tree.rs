@@ -4,9 +4,12 @@ use std::path::Path;
 use icu_normalizer::ComposingNormalizerBorrowed;
 
 use super::{Error, Git, Result, checked_oid, failure, firewall};
+use crate::home_repo::firewall::{Blocked, Reason};
 use crate::home_repo::inbox::Edit;
+use crate::home_repo::index;
 
 pub(in crate::home_repo) type Tree = BTreeMap<String, String>;
+const BLOB_GROUP: usize = 16;
 
 fn portable_key(path: &str) -> String {
     ComposingNormalizerBorrowed::new_nfkc()
@@ -14,15 +17,32 @@ fn portable_key(path: &str) -> String {
         .to_lowercase()
 }
 
-fn parse_tree(data: &str) -> Result<Tree> {
+fn parse_tree(data: &[u8], blocked: &mut Blocked) -> Result<Tree> {
     let mut tree = Tree::new();
     let mut seen = BTreeSet::new();
     let mut directories = BTreeMap::new();
-    for item in data.split_terminator('\0') {
+    if data.is_empty() {
+        return Ok(tree);
+    }
+    let listing = data.strip_suffix(&[0]).ok_or(Error::InvalidPath)?;
+    'entries: for item in listing.split(|b| *b == 0) {
+        let Ok(item) = std::str::from_utf8(item) else {
+            blocked.add("", Reason::InvalidPath);
+            continue;
+        };
         let (meta, path) = item.split_once('\t').ok_or(Error::InvalidPath)?;
         let mut fields = meta.split_ascii_whitespace();
-        if fields.next() != Some("100644") || fields.next() != Some("blob") {
-            return Err(Error::InvalidPath);
+        let mode = fields.next();
+        if mode != Some("100644") || fields.next() != Some("blob") {
+            blocked.add(
+                path,
+                if mode == Some("120000") {
+                    Reason::Symlink
+                } else {
+                    Reason::Unsupported
+                },
+            );
+            continue;
         }
         let blob = checked_oid(fields.next().ok_or(Error::InvalidPath)?)?;
         let size = fields
@@ -30,9 +50,13 @@ fn parse_tree(data: &str) -> Result<Tree> {
             .and_then(|s| s.parse::<usize>().ok())
             .ok_or(Error::InvalidPath)?;
         if size > firewall::FILE_LIMIT {
-            return Err(Error::TooLarge);
+            blocked.add(path, Reason::TooLarge);
+            continue;
         }
-        firewall::validate_path(path)?;
+        if let Err(error) = firewall::check_path(path) {
+            blocked.collect(error)?;
+            continue;
+        }
         // A case-sensitive Git server can contain two spellings of a
         // directory, or a file that shadows another file's parent on macOS
         // and Windows. Reject the whole tree before materializing any prefix.
@@ -40,12 +64,14 @@ fn parse_tree(data: &str) -> Result<Tree> {
             let parent = &path[..end];
             let key = portable_key(parent);
             if seen.contains(&key) || *directories.entry(key).or_insert(parent) != parent {
-                return Err(Error::InvalidPath);
+                blocked.add(path, Reason::Collision);
+                continue 'entries;
             }
         }
         let key = portable_key(path);
         if directories.contains_key(&key) || !seen.insert(key) {
-            return Err(Error::InvalidPath);
+            blocked.add(path, Reason::Collision);
+            continue;
         }
         tree.insert(path.into(), blob);
     }
@@ -61,19 +87,41 @@ impl Git {
     }
 
     pub(super) fn tree_at(&self, root: &Path, oid: &str) -> Result<Tree> {
+        let mut blocked = Blocked::default();
+        let tree = self.list_tree(root, oid, &mut blocked)?;
+        blocked.finish()?;
+        Ok(tree)
+    }
+
+    fn list_tree(&self, root: &Path, oid: &str, blocked: &mut Blocked) -> Result<Tree> {
         checked_oid(oid)?;
-        let listing = self.at(root, &["ls-tree", "-r", "-l", "-z", "--full-tree", oid])?;
-        parse_tree(&listing)
+        let listing = self.raw_at(
+            root,
+            &["ls-tree", "-r", "-l", "-z", "--full-tree", oid],
+            None,
+        )?;
+        if listing.code != 0 {
+            return Err(failure(&listing));
+        }
+        parse_tree(&listing.stdout, blocked)
+    }
+
+    /// The partial tree is private to preflight. Only entries with admitted
+    /// modes, paths and lengths can ever reach cat-file.
+    pub fn inspect_remote(&self, from: &Tree, oid: &str) -> Result<()> {
+        let mut blocked = Blocked::default();
+        let to = self.list_tree(&self.root, oid, &mut blocked)?;
+        self.inspect_changes(from, &to, false, blocked)
     }
 
     /// Read object bytes without checkout filters. Inspect tree modes/sizes
     /// before asking cat-file for data. Bound each response even for a large vault.
-    pub fn blobs(
+    fn blobs(
         &self,
         entries: &[(&str, &str)],
-        mut consume: impl FnMut(&str, &str) -> Result<()>,
+        mut consume: impl FnMut(&str, Result<&str>) -> Result<()>,
     ) -> Result<()> {
-        for group in entries.chunks(16) {
+        for group in entries.chunks(BLOB_GROUP) {
             let mut input = String::new();
             for (_, oid) in group {
                 input.push_str(&checked_oid(oid)?);
@@ -95,18 +143,17 @@ impl Git {
                     .and_then(|s| s.parse::<usize>().ok())
                     .ok_or(Error::InvalidPath)?;
                 bytes = &bytes[end + 1..];
-                if size > firewall::FILE_LIMIT || bytes.get(size) != Some(&b'\n') {
-                    return Err(Error::TooLarge);
+                if size > firewall::FILE_LIMIT {
+                    return Err(Reason::TooLarge.at(path));
+                }
+                if bytes.get(size) != Some(&b'\n') {
+                    return Err(Error::RemoteRejected);
                 }
                 let content = &bytes[..size];
-                firewall::validate_file(path, content)?;
                 if firewall::blob(content) != oid {
                     return Err(Error::RevisionConflict);
                 }
-                consume(
-                    path,
-                    std::str::from_utf8(content).map_err(|_| Error::InvalidPath)?,
-                )?;
+                consume(path, firewall::checked_file(path, content))?;
                 bytes = &bytes[size + 1..];
             }
             if !bytes.is_empty() {
@@ -120,26 +167,56 @@ impl Git {
         let Some(oid) = oid else { return Ok(None) };
         let mut result = None;
         self.blobs(&[(path, oid)], |_, text| {
-            result = Some(text.to_owned());
+            result = Some(text?.to_owned());
             Ok(())
         })?;
         Ok(result)
     }
 
     pub fn inspect(&self, from: &Tree, to: &Tree, batch: bool) -> Result<()> {
+        self.inspect_changes(from, to, batch, Blocked::default())
+    }
+
+    fn inspect_changes(
+        &self,
+        from: &Tree,
+        to: &Tree,
+        batch: bool,
+        mut blocked: Blocked,
+    ) -> Result<()> {
         let mut size = 0;
         let changed: Vec<_> = to
             .iter()
             .filter(|(path, id)| from.get(*path) != Some(*id))
             .map(|(path, id)| (path.as_str(), id.as_str()))
             .collect();
-        self.blobs(&changed, |_, text| {
-            size += text.len();
-            if batch {
-                firewall::validate_batch(size)?;
+        // Healthy trees require a full check. Once rejected, read at most
+        // four more groups (16 MiB worst case) to diagnose other files.
+        let mut extra = 4;
+        for group in changed.chunks(BLOB_GROUP) {
+            if !blocked.is_empty() {
+                if extra == 0 {
+                    blocked.truncate();
+                    break;
+                }
+                extra -= 1;
             }
-            Ok(())
-        })
+            self.blobs(group, |path, text| {
+                let text = match text {
+                    Ok(text) => text,
+                    Err(error) => return blocked.collect(error),
+                };
+                size += text.len();
+                if batch {
+                    firewall::check_batch(path, size)?;
+                }
+                if let Err(error) = index::check_metadata(path, text) {
+                    blocked.collect(error)?;
+                }
+                Ok(())
+            })?;
+        }
+        blocked.finish()
     }
 
     /// A publication may add exactly one checked commit to the observed remote
@@ -186,15 +263,21 @@ impl Git {
             return Err(Error::RevisionConflict);
         }
         let expected = Self::overlay(tree.clone(), edits);
-        let actual = firewall::files(&self.root)?;
-        if actual.len() != expected.len() {
-            return Err(Error::RevisionConflict);
-        }
+        let mut blocked = Blocked::default();
+        let actual = firewall::walk(&self.root, true, &mut blocked)?;
+        let mut changed = actual.len() != expected.len();
         for path in actual {
-            let content = firewall::read(&self.root, &path)?.ok_or(Error::RevisionConflict)?;
-            if expected.get(&path) != Some(&firewall::blob(content.as_bytes())) {
-                return Err(Error::RevisionConflict);
+            match firewall::read(&self.root, &path) {
+                Ok(Some(content)) => {
+                    changed |= expected.get(&path) != Some(&firewall::blob(content.as_bytes()))
+                }
+                Ok(None) => changed = true,
+                Err(error) => blocked.collect(error)?,
             }
+        }
+        blocked.finish()?;
+        if changed {
+            return Err(Error::RevisionConflict);
         }
         Ok(())
     }
@@ -232,6 +315,7 @@ impl Git {
             .map(|(p, h)| (p.as_str(), h.as_str()))
             .collect();
         self.blobs(&writes, |path, text| {
+            let text = text?;
             if firewall::read(&self.root, path)?.as_deref() != Some(text) {
                 firewall::write(
                     &self.root,
@@ -269,9 +353,43 @@ mod tests {
     use super::*;
 
     #[test]
+    fn metadata_rejections_never_reach_the_blob_reader_or_expose_unsafe_names() {
+        let oid = "a".repeat(40);
+        let mut data = format!(
+            "100644 blob {oid} 1\tvalid.md\0\
+             120000 blob {oid} 12\tlink.md\0\
+             160000 commit {oid} -\tmodule\0\
+             100755 blob {oid} 2\ttoken=fixture-private.md\0"
+        )
+        .into_bytes();
+        data.extend_from_slice(b"100644 blob oid 1\tbad\xff.md\0");
+        let mut blocked = Blocked::default();
+        let admitted = parse_tree(&data, &mut blocked).unwrap();
+        assert_eq!(admitted, Tree::from([("valid.md".into(), oid)]));
+        assert_eq!(
+            serde_json::json!(blocked),
+            serde_json::json!({"total":4, "files":[
+                {"path":"link.md","reason":"symlink"},
+                {"path":"module","reason":"unsupported"},
+                {"path":"…","reason":"unsupported"},
+                {"path":"…","reason":"invalid_path"}
+            ]})
+        );
+        assert!(!format!("{blocked:?}").contains("fixture-private"));
+        for malformed in [b"partial".as_slice(), b"\0", b"\0\0"] {
+            assert_eq!(parse_tree(malformed, &mut blocked), Err(Error::InvalidPath));
+        }
+    }
+
+    #[test]
     fn portable_tree_rejects_case_aliases_and_parent_file_collisions_in_either_order() {
         let entry = |path: &str| format!("100644 blob {} 1\t{path}\0", "a".repeat(40));
-        assert!(parse_tree(&(entry("Docs/a.md") + &entry("Docs/b.md"))).is_ok());
+        let check = |data: String| {
+            let mut blocked = Blocked::default();
+            parse_tree(data.as_bytes(), &mut blocked)?;
+            blocked.finish()
+        };
+        assert!(check(entry("Docs/a.md") + &entry("Docs/b.md")).is_ok());
         for (a, b) in [
             ("Docs/a.md", "docs/b.md"),
             ("Notes.md", "notes.md/draft.md"),
@@ -279,9 +397,11 @@ mod tests {
             ("한글.md", "한글.md"),
         ] {
             for (first, second) in [(a, b), (b, a)] {
+                let error = check(entry(first) + &entry(second)).unwrap_err();
+                assert_eq!(error.code(), "invalid_path");
                 assert_eq!(
-                    parse_tree(&(entry(first) + &entry(second))),
-                    Err(Error::InvalidPath)
+                    serde_json::json!(error.blocked())["files"][0]["reason"],
+                    "collision"
                 );
             }
         }

@@ -1,5 +1,5 @@
 /** The home repo page's words. Its own dictionary, loaded with the page: the app's locale files are on the first visit. */
-import type { HomeErrorCode, HomeProposal, HomeReceipt, HomeSync } from "../../shared/home-repo";
+import type { HomeBlockReason, HomeErrorCode, HomeProposal, HomeReceipt, HomeSync } from "../../shared/home-repo";
 import { useLang } from "../lib/i18n";
 
 export { fillText as fill } from "../../shared/fill-text";
@@ -52,6 +52,10 @@ const en = {
 	firewall: "Firewall",
 	firewallOn: "On",
 	firewallBlocked: "Secret blocked",
+	blockedFiles: "Firewall blocked {n} file{nPlural}",
+	blockedMinimum: "Firewall blocked at least {n} file{nPlural}",
+	blockedMore: "{n} more",
+	blockedMoreMinimum: "At least {n} more",
 	showTree: "Files",
 	hideTree: "Hide files",
 	showAside: "Document info",
@@ -120,6 +124,11 @@ const en = {
 	curatorSettings: "Curator settings",
 	curatorRules: "Rule-based",
 	curatorAi: "AI · {model}",
+	curatorDevice: "Curator",
+	localDevice: "Local",
+	jitHits: "JIT {n}",
+	autoSkills: "Skills {n}",
+	automation: "Last sync {time}\nActive curator {device}\nJIT hits (24h) {hits}\nAutomatic skills {skills}",
 	noProposals: "No proposals waiting",
 	noHistory: "No history",
 	noConflicts: "No conflicts",
@@ -167,10 +176,28 @@ const errorsEn: Record<HomeErrorCode, string> = {
 	revision_conflict: "The document changed elsewhere.",
 	invalid_path: "This path can't be used.",
 	secret_detected: "The firewall found a secret. Remove it and save again.",
-	too_large: "The document is over 256 KB.",
+	too_large: "The document is over 256 KiB.",
 	remote_rejected: "GitHub refused the change.",
 	disk_full: "The disk is full.",
 	curator_busy: "The curator isn't available right now.",
+};
+const reasonsEn: Record<HomeBlockReason, string> = {
+	not_markdown: "Not Markdown",
+	hidden: "Hidden path",
+	invalid_path: "Invalid path",
+	too_large: "Over 256 KiB",
+	batch_too_large: "Batch over 1 MiB",
+	private_path: "Home directory",
+	secret: "Secret or credential",
+	personal: "Personal data",
+	symlink: "Symbolic link",
+	hardlink: "Hard link",
+	protected: "Protected file",
+	owner_only: "Owner edits only",
+	read_only: "Read-only",
+	invalid_text: "Invalid text",
+	collision: "Path collision",
+	unsupported: "Unsupported file",
 };
 const kindsEn: Record<HomeProposal["kind"], string> = {
 	lesson: "Lesson",
@@ -240,6 +267,10 @@ const ko: typeof en = {
 	firewall: "방화벽",
 	firewallOn: "정상",
 	firewallBlocked: "비밀값 차단됨",
+	blockedFiles: "방화벽 차단 {n}건",
+	blockedMinimum: "방화벽 차단 {n}건 이상",
+	blockedMore: "외 {n}건",
+	blockedMoreMinimum: "외 {n}건 이상",
 	showTree: "파일",
 	hideTree: "파일 접기",
 	showAside: "문서 정보",
@@ -308,6 +339,11 @@ const ko: typeof en = {
 	curatorSettings: "사서 설정",
 	curatorRules: "규칙 기반",
 	curatorAi: "AI · {model}",
+	curatorDevice: "사서",
+	localDevice: "로컬",
+	jitHits: "JIT {n}",
+	autoSkills: "스킬 {n}",
+	automation: "마지막 동기화 {time}\n활성 사서 {device}\nJIT 적중(24시간) {hits}\n자동 스킬 {skills}",
 	noProposals: "대기 중인 제안 없음",
 	noHistory: "이력 없음",
 	noConflicts: "충돌 없음",
@@ -354,10 +390,28 @@ const errorsKo: typeof errorsEn = {
 	revision_conflict: "다른 곳에서 문서가 바뀌었어요.",
 	invalid_path: "쓸 수 없는 경로예요.",
 	secret_detected: "방화벽이 비밀값을 찾았어요. 지우고 다시 저장하세요.",
-	too_large: "문서가 256KB를 넘어요.",
+	too_large: "문서가 256 KiB를 넘어요.",
 	remote_rejected: "GitHub가 변경을 거절했어요.",
 	disk_full: "디스크가 가득 찼어요.",
 	curator_busy: "지금은 사서를 쓸 수 없어요.",
+};
+const reasonsKo: typeof reasonsEn = {
+	not_markdown: "마크다운 아님",
+	hidden: "숨김 경로",
+	invalid_path: "잘못된 경로",
+	too_large: "256 KiB 초과",
+	batch_too_large: "합계 1 MiB 초과",
+	private_path: "개인 홈 경로",
+	secret: "시크릿·인증 정보",
+	personal: "개인정보",
+	symlink: "심볼릭 링크",
+	hardlink: "하드 링크",
+	protected: "보호 파일",
+	owner_only: "소유자만 편집",
+	read_only: "읽기 전용",
+	invalid_text: "잘못된 텍스트",
+	collision: "경로 충돌",
+	unsupported: "지원하지 않는 파일",
 };
 const kindsKo: typeof kindsEn = {
 	lesson: "교훈",
@@ -380,8 +434,8 @@ const statesKo: typeof statesEn = {
 };
 
 const WORDS = {
-	en: { ...en, sync_: syncEn, errors: errorsEn, kinds: kindsEn, states: statesEn },
-	ko: { ...ko, sync_: syncKo, errors: errorsKo, kinds: kindsKo, states: statesKo },
+	en: { ...en, sync_: syncEn, errors: errorsEn, reasons: reasonsEn, kinds: kindsEn, states: statesEn },
+	ko: { ...ko, sync_: syncKo, errors: errorsKo, reasons: reasonsKo, kinds: kindsKo, states: statesKo },
 };
 export type HomeWords = (typeof WORDS)["en"];
 

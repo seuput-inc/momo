@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::curator::{Claim, Engine, Submission};
+use super::curator::{Claim, Engine, JitHits, Record, Submission};
 use super::{Error, Result, firewall, open_database};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -28,7 +28,7 @@ impl Edit {
     pub fn check(&self) -> Result<()> {
         match &self.text {
             Some(text) => firewall::validate_file(&self.path, text.as_bytes()),
-            None => firewall::validate_path(&self.path),
+            None => firewall::check_path(&self.path),
         }
     }
 }
@@ -143,6 +143,13 @@ impl Inbox {
 
     pub fn put(&self, key: &str, value: &impl Serialize) -> Result<()> {
         set(&self.0, key, value)
+    }
+
+    pub fn jit_hits(&self) -> Result<u64> {
+        Ok(self
+            .get::<JitHits>(&Record::Jit.key())?
+            .unwrap_or_default()
+            .recent(wall_ms()))
     }
 
     pub fn remove(&self, key: &str) -> Result<()> {

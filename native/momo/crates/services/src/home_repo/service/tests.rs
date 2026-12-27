@@ -650,16 +650,21 @@ async fn only_the_binding_can_save_and_external_edits_and_staging_survive() {
         ".git/refs/main.md",
     ] {
         forbidden["path"] = json!(path);
-        assert_eq!(write(&a, forbidden.clone()).await, Err(Error::InvalidPath));
+        let error = write(&a, forbidden.clone()).await.unwrap_err();
+        assert!(error.blocked().is_some());
+        assert_eq!(error.code(), "invalid_path");
     }
     forbidden["path"] = json!("work.md");
     forbidden["markdown"] = json!("https://editor:password@example.invalid/notes");
     assert_eq!(
         write(&a, forbidden.clone()).await,
-        Err(Error::SecretDetected)
+        Err(firewall::Reason::Secret.at("work.md"))
     );
     forbidden["markdown"] = json!("a".repeat(firewall::FILE_LIMIT + 1));
-    assert_eq!(write(&a, forbidden).await, Err(Error::TooLarge));
+    assert_eq!(
+        write(&a, forbidden).await,
+        Err(firewall::Reason::TooLarge.at("work.md"))
+    );
     let mut missing = req.clone();
     missing.as_object_mut().unwrap().remove("expectedBlob");
     assert_eq!(write(&a, missing).await, Err(Error::InvalidPath));
@@ -685,6 +690,7 @@ async fn only_the_binding_can_save_and_external_edits_and_staging_survive() {
 }
 
 mod curator;
+mod diagnostics;
 
 #[tokio::test]
 async fn disk_full_retry_rechecks_permissions_and_external_edits_and_coalesces_saves() {
@@ -743,7 +749,7 @@ async fn reject_oversized_batches_and_redirected_git_before_publication() {
             json!({"opId":"oneMore","path":"extra.md","expectedBlob":null,"markdown":"x"})
         )
         .await,
-        Err(Error::TooLarge)
+        Err(firewall::Reason::BatchTooLarge.at("extra.md"))
     );
     let dir = a.binding().unwrap().git.root.clone();
     assert!(!dir.join("extra.md").exists());
@@ -801,7 +807,10 @@ async fn remote_objects_are_admitted_before_checkout_and_existing_layout_is_unto
         "custom.md",
         b"---\npassword: fixture-pass-not-for-storage\n---\n",
     );
-    assert_eq!(sync(&home).await, Err(Error::SecretDetected));
+    assert_eq!(
+        sync(&home).await,
+        Err(firewall::Reason::Secret.at("custom.md"))
+    );
     let dir = home.binding().unwrap().git.root.clone();
     assert_eq!(git(&dir, &["rev-parse", "HEAD"]), prior);
     assert_eq!(
@@ -809,9 +818,15 @@ async fn remote_objects_are_admitted_before_checkout_and_existing_layout_is_unto
         "# Existing"
     );
     publish("custom.md", b"binary\0data");
-    assert_eq!(sync(&home).await, Err(Error::InvalidPath));
+    assert_eq!(
+        sync(&home).await,
+        Err(firewall::Reason::InvalidText.at("custom.md"))
+    );
     publish("custom.md", &vec![b'x'; firewall::FILE_LIMIT + 1]);
-    assert_eq!(sync(&home).await, Err(Error::TooLarge));
+    assert_eq!(
+        sync(&home).await,
+        Err(firewall::Reason::TooLarge.at("custom.md"))
+    );
     publish("custom.md", b"# Safe");
     sync(&home).await.unwrap();
     assert_eq!(
@@ -825,7 +840,10 @@ async fn remote_objects_are_admitted_before_checkout_and_existing_layout_is_unto
         Err(Error::TooLarge)
     );
     publish("state.sqlite", b"Not Markdown");
-    assert_eq!(sync(&home).await, Err(Error::InvalidPath));
+    assert_eq!(
+        sync(&home).await,
+        Err(firewall::Reason::NotMarkdown.at("state.sqlite"))
+    );
     assert!(!dir.join("state.sqlite").exists());
 }
 
@@ -950,9 +968,15 @@ async fn denied_write_does_not_replay_or_block_an_unrelated_save() {
     std::fs::set_permissions(&file, locked).unwrap();
     let edit =
         json!({"opId":"denied","path":"guarded.md","expectedBlob":blob,"markdown":"Rejected"});
-    assert_eq!(write(&home, edit).await, Err(Error::Forbidden));
+    assert_eq!(
+        write(&home, edit).await,
+        Err(firewall::Reason::ReadOnly.at("guarded.md"))
+    );
     let rename = json!({"opId":"move","renameFrom":"guarded.md","path":"another.md","expectedBlob":blob,"markdown":"Rejected"});
-    assert_eq!(write(&home, rename).await, Err(Error::Forbidden));
+    assert_eq!(
+        write(&home, rename).await,
+        Err(firewall::Reason::ReadOnly.at("guarded.md"))
+    );
     assert!(!binding.git.root.join("another.md").exists());
     assert!(!binding.local.relock().inbox.dirty().unwrap());
     save(&home, "other.md", None, "Allowed").await;
@@ -1147,7 +1171,9 @@ async fn rebase_rechecks_the_combined_contents_without_publishing_or_losing_eith
         save(&right, path, Some(&base), &mine).await;
         sync(&left).await.unwrap();
         let tip = remote.tip();
-        assert_eq!(sync(&right).await, Err(expected));
+        let error = sync(&right).await.unwrap_err();
+        assert_eq!(json!(error.blocked())["files"][0]["path"], path);
+        assert_eq!(error.plain(), expected);
         assert_eq!(remote.tip(), tip);
         assert_eq!(
             remote.server(&["show", "HEAD:combined.md"]),

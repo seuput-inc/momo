@@ -5,7 +5,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { EMPTY_GITHUB_AUTH_STATE } from "../../../shared/github-auth";
 import type { HomeConflict, HomeCurator, HomeRead, HomeSave, HomeSnapshot } from "../../../shared/home-repo";
-import { flushTimeout } from "../../test-support/clock";
+import { advance, flushTimeout } from "../../test-support/clock";
 import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
 import type { WebRuntime } from "../../web/runtime";
 
@@ -28,6 +28,7 @@ const { createRoot } = await import("react-dom/client");
 const { useGithubAuthStore } = await import("../../stores/github-auth");
 const { useHomeRepoStore } = await import("../../stores/home-repo");
 const { useMachineSetupStore } = await import("../../stores/machine-setup");
+const { useToastStore } = await import("../../stores/toast");
 const { useUiStore } = await import("../../stores/ui");
 const { useTabsStore } = await import("../../stores/tabs");
 const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
@@ -37,6 +38,7 @@ const { InboxView } = await import("./InboxView");
 const { HomeRepoPage } = await import("./HomeRepoPage");
 const { HomeOnboarding } = await import("./HomeOnboarding");
 const initialUi = useUiStore.getState();
+const initialToast = useToastStore.getState();
 const initialTabs = useTabsStore.getState();
 
 const FIRST: HomeSnapshot = {
@@ -50,11 +52,18 @@ const FIRST: HomeSnapshot = {
 let conflicts: HomeConflict[] = [];
 let saves: HomeSave[] = [];
 let curator: HomeCurator | undefined;
+let automation: HomeSnapshot["automation"];
+let blocked: HomeSnapshot["blocked"];
 let applied: HomeCurator | undefined;
 let pendingRepository: string | undefined;
 const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 	if (request.op === "status")
-		return { op: "status", snapshot: { ...FIRST, curator }, repository: null, pendingRepository };
+		return {
+			op: "status",
+			snapshot: { ...FIRST, curator, automation, blocked },
+			repository: null,
+			pendingRepository,
+		};
 	if (request.op === "inbox") return { op: "inbox", receipts: [], truncated: false };
 	if (request.op === "learning")
 		return { op: "learning", receipts: [{ commit: "1", state: "published", curator: applied }], truncated: false };
@@ -92,6 +101,8 @@ beforeEach(() => {
 	conflicts = [];
 	saves = [];
 	curator = undefined;
+	automation = undefined;
+	blocked = undefined;
 	applied = undefined;
 	pendingRepository = undefined;
 	read.mockClear();
@@ -99,14 +110,122 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	await act(async () => root?.unmount());
+	vi.useRealTimers();
+	Reflect.deleteProperty(document, "visibilityState");
 	container?.remove();
 	setWebRuntime(null as unknown as WebRuntime);
 	setFocusedSessionRuntime(null);
 	useTabsStore.setState(initialTabs);
 	useUiStore.setState(initialUi);
+	useToastStore.setState(initialToast);
 	useHomeRepoStore.getState().reset();
 	useGithubAuthStore.getState().reset();
 	useMachineSetupStore.getState().reset();
+});
+
+it("refreshes the active device and delivered hits while the inbox is visible without a revision change", async () => {
+	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+	automation = { lastSyncAt: null, curatorDevice: null, jitHits: 0, autoSkills: 0 };
+	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	const value = (key: string) => container?.querySelector(`[data-home-${key}]`)?.textContent;
+	expect(value("sync-at")).toBe("—");
+	expect(value("device")).toBe("—");
+	expect(value("jit")).toBe("JIT 0");
+	expect(value("skills")).toBe("Skills 0");
+	const visible = async (value: DocumentVisibilityState) =>
+		act(async () => {
+			Object.defineProperty(document, "visibilityState", { value, configurable: true });
+			document.dispatchEvent(new Event("visibilitychange"));
+		});
+	await visible("hidden");
+	read.mockClear();
+	automation = { lastSyncAt: Date.now(), curatorDevice: "local", jitHits: 4, autoSkills: 2 };
+	await advance(60_000);
+	expect(read).not.toHaveBeenCalled();
+	await visible("visible");
+	expect(value("device")).toBe("Local");
+	expect(value("sync-at")).toMatch(/\d+:\d+/);
+	automation = { ...automation, curatorDevice: { name: "Studio" }, jitHits: 5 };
+	await advance(60_000);
+	expect(value("device")).toBe("Studio");
+	expect(value("jit")).toBe("JIT 5");
+	expect(value("skills")).toBe("Skills 2");
+	await act(async () => root?.unmount());
+	read.mockClear();
+	await advance(60_000);
+	expect(read).not.toHaveBeenCalled();
+});
+
+it("links a blocked path to the inbox and treats a bounded scan's total as a minimum", async () => {
+	blocked = {
+		total: 8,
+		truncated: true,
+		files: [
+			{ path: "a.md", reason: "symlink" },
+			{ path: "b.md", reason: "hardlink" },
+			{ path: "…", reason: "personal" },
+			{ path: "…", reason: "secret" },
+			{ path: ".gitignore", reason: "protected" },
+		],
+	};
+	await mount(<HomeRepoPage />);
+	await press('button[data-home-firewall="blocked"]');
+	expect(container?.querySelector("[data-home-inbox]")).not.toBeNull();
+	expect(container?.querySelector("[data-home-blocked]")?.textContent).toContain("at least 8 files");
+	expect(container?.querySelector("[data-home-more]")?.textContent).toBe("At least 3 more");
+	const reasons = container?.querySelectorAll("[data-home-reason]") ?? [];
+	expect(Array.from(reasons, row => row.textContent)).toEqual([
+		"Symbolic link",
+		"Hard link",
+		"Personal data",
+		"Secret or credential",
+		"Protected file",
+	]);
+	blocked = undefined;
+	await act(async () => useHomeRepoStore.getState().refresh());
+	expect(container?.querySelector("[data-home-blocked]")).toBeNull();
+	expect(container?.querySelector('[data-home-firewall="on"]')).not.toBeNull();
+});
+
+it("offers a sync failure shortcut only outside the inbox and never opens another binding", async () => {
+	Object.assign(window.omp.homeRepo, { manage: async () => ({ error: "invalid_path", blocked }) });
+	useUiStore.setState({ destination: "home" });
+	await mount(<HomeRepoPage />);
+	blocked = { total: 1, files: [{ path: "data.csv", reason: "not_markdown" }] };
+	await press("[data-home-sync]");
+	const notice = useToastStore.getState().toasts.at(-1);
+	expect(notice).toMatchObject({ message: "Firewall blocked 1 file", action: { label: "Inbox" } });
+	await act(async () => notice?.action?.run());
+	expect(container?.querySelector("[data-home-blocked]")?.textContent).toContain("data.csv");
+	useToastStore.setState(initialToast);
+	await press("[data-home-sync]");
+	expect(useToastStore.getState().toasts).toHaveLength(0);
+	await act(async () => useHomeRepoStore.setState({ snapshot: { ...FIRST, binding: "other" }, view: "document" }));
+	await act(async () => notice?.action?.run());
+	expect(useHomeRepoStore.getState().view).toBe("document");
+});
+
+it("shows a read-only file at connect instead of treating every forbidden error as a public repo", async () => {
+	useHomeRepoStore.setState({ phase: "disconnected", snapshot: null });
+	read.mockResolvedValueOnce({
+		op: "repositories",
+		repositories: [{ id: "private", repository: "example/private", private: true, branch: "main" }],
+		hasMore: false,
+	});
+	Object.assign(window.omp.homeRepo, {
+		manage: async () => ({
+			error: "forbidden",
+			blocked: { total: 1, files: [{ path: "locked.md", reason: "read_only", detail: "never-copy-this" }] },
+		}),
+	});
+	await mount(<HomeOnboarding />);
+	await press("[data-home-connect]");
+	await press("[data-home-repositories] button");
+	const alert = container?.querySelector('[role="alert"]');
+	expect(alert?.querySelector("[data-path-text]")?.textContent).toBe("locked.md");
+	expect(alert?.querySelector("[data-home-reason]")?.textContent).toBe("Read-only");
+	expect(container?.innerHTML).not.toContain("never-copy-this");
+	expect(container?.textContent).not.toContain("Public repos");
 });
 
 function Probe({ onAnswer }: { onAnswer: (data: unknown) => void }) {

@@ -431,7 +431,7 @@ fn unsafe_or_out_of_space_refresh_rolls_back_the_whole_batch_and_converges() {
     corpus.write("z.md", "password: dummyFixture\n");
     assert_eq!(
         corpus.index.reconcile(&corpus.root, None),
-        Err(Error::SecretDetected)
+        Err(firewall::Reason::Secret.at("z.md"))
     );
     assert_eq!(corpus.index.generation().unwrap(), 1);
     assert_eq!(
@@ -593,7 +593,7 @@ fn derived_metadata_is_checked_after_markdown_and_url_decoding() {
         corpus.write("page.md", content);
         assert_eq!(
             corpus.index.reconcile(&corpus.root, None),
-            Err(Error::SecretDetected)
+            Err(firewall::Reason::Secret.at("page.md"))
         );
         assert_eq!(corpus.index.generation().unwrap(), 0);
     }

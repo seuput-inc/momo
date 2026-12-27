@@ -96,7 +96,7 @@ fn blocks_credentials_and_internal_fields_before_they_reach_markdown_or_git() {
         let markdown = format!("# 회고\n\n{unsafe_text}\n");
         assert_eq!(
             validate_file("test.md", markdown.as_bytes()),
-            Err(Error::SecretDetected)
+            Err(Reason::Secret.at("test.md"))
         );
     }
     for prefix in [
@@ -167,12 +167,18 @@ fn limits_are_inclusive_byte_counts_and_binary_never_becomes_text() {
     assert_eq!(text.len(), FILE_LIMIT);
     assert_eq!(validate_file("x.md", text.as_bytes()), Ok(()));
     text.push('!');
-    assert_eq!(validate_file("x.md", text.as_bytes()), Err(Error::TooLarge));
+    assert_eq!(
+        validate_file("x.md", text.as_bytes()),
+        Err(Reason::TooLarge.at("x.md"))
+    );
     assert_eq!(validate_batch(BATCH_LIMIT), Ok(()));
     assert_eq!(validate_batch(BATCH_LIMIT + 1), Err(Error::TooLarge));
     assert_eq!(validate_batch(usize::MAX), Err(Error::TooLarge));
     for bytes in [b"\0".as_slice(), b"hello\x1b[0m", b"\xff", b"\x7f"] {
-        assert_eq!(validate_file("x.md", bytes), Err(Error::InvalidPath));
+        assert_eq!(
+            validate_file("x.md", bytes),
+            Err(Reason::InvalidText.at("x.md"))
+        );
     }
 }
 
@@ -182,23 +188,23 @@ fn reads_and_mutations_check_the_actual_file_on_disk() {
     let root = dir.path();
     let path = root.join("test.md");
     for (content, refusal) in [
-        (b"password=example".to_vec(), Error::SecretDetected),
-        (vec![0], Error::InvalidPath),
-        (vec![b' '; FILE_LIMIT + 1], Error::TooLarge),
+        (b"password=example".to_vec(), Reason::Secret),
+        (vec![0], Reason::InvalidText),
+        (vec![b' '; FILE_LIMIT + 1], Reason::TooLarge),
     ] {
         fs::write(&path, &content).unwrap();
-        assert_eq!(read(root, "test.md"), Err(refusal));
+        assert_eq!(read(root, "test.md"), Err(refusal.at("test.md")));
         for change in [Some("new"), None] {
             assert_eq!(
                 write(root, "test.md", Some(&blob(&content)), change),
-                Err(refusal)
+                Err(refusal.at("test.md"))
             );
             assert_eq!(fs::read(&path).unwrap(), content);
         }
     }
     assert_eq!(
         write(root, "new/note.md", None, Some("password=example")),
-        Err(Error::SecretDetected)
+        Err(Reason::Secret.at("new/note.md"))
     );
     assert!(!root.join("new").exists());
 }
@@ -215,31 +221,32 @@ fn no_follow_applies_to_the_root_directories_leaves_and_discovery() {
     if !test_symlink(&outside, &root.join("link")) {
         return;
     }
-    for (folder, path) in [
-        (root.as_path(), "link/private.md"),
-        (&root.join("link/"), "private.md"),
-    ] {
-        refuses_link(folder, path);
-    }
+    refuses_link(&root, "link/private.md", "link/private.md");
+    refuses_link(&root.join("link/"), "private.md", "");
     assert_eq!(
         write(&root, "link/new/note.md", None, Some("text")),
-        Err(Error::InvalidPath)
+        Err(Reason::Symlink.at("link/new/note.md"))
     );
     assert!(!outside.join("new").exists());
     let other = dir.path().join("second");
     fs::create_dir(&other).unwrap();
     assert!(test_symlink(&file, &other.join("note.md")));
-    refuses_link(&other, "note.md");
+    refuses_link(&other, "note.md", "note.md");
     assert_eq!(fs::read_to_string(file).unwrap(), "private");
 }
 
-fn refuses_link(root: &Path, path: &str) {
-    assert_eq!(files(root), Err(Error::InvalidPath));
-    assert_eq!(read(root, path), Err(Error::InvalidPath));
+fn refuses_link(root: &Path, path: &str, expected: &str) {
+    let reason = files(root).unwrap_err();
+    assert_eq!(reason.code(), "invalid_path");
+    assert_eq!(
+        serde_json::json!(reason.blocked())["files"][0]["reason"],
+        "symlink"
+    );
+    assert_eq!(read(root, path), Err(Reason::Symlink.at(expected)));
     for change in [Some("new"), None] {
         assert_eq!(
             write(root, path, Some(&blob(b"private")), change),
-            Err(Error::InvalidPath)
+            Err(Reason::Symlink.at(expected))
         );
     }
 }
@@ -254,7 +261,7 @@ fn junctions_are_links_even_without_symlink_privileges() {
     fs::create_dir(&outside).unwrap();
     fs::write(outside.join("private.md"), "private").unwrap();
     momo_base::sys::junction(&outside, &root.join("link")).unwrap();
-    refuses_link(&root, "link/private.md");
+    refuses_link(&root, "link/private.md", "link/private.md");
     assert_eq!(
         fs::read_to_string(outside.join("private.md")).unwrap(),
         "private"
@@ -273,7 +280,9 @@ fn discovery_never_hides_unapproved_files_or_a_second_git_directory() {
         let file = dir.path().join(path);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, "text").unwrap();
-        assert_eq!(files(dir.path()), Err(Error::InvalidPath));
+        let error = files(dir.path()).unwrap_err();
+        assert_eq!(error.code(), "invalid_path");
+        assert!(error.blocked().is_some());
     }
 }
 
@@ -291,10 +300,15 @@ fn opening_a_vault_is_safe_but_editor_state_never_reaches_git() {
         fs::write(root.join(name), [0]).unwrap();
     }
     assert_eq!(files(root).unwrap(), [".gitignore", "index.md"]);
-    assert_eq!(staged_files(root), Err(Error::InvalidPath));
-    assert_eq!(read(root, ".obsidian/private.md"), Err(Error::InvalidPath));
+    let error = staged_files(root).unwrap_err();
+    assert_eq!(error.code(), "invalid_path");
+    assert_eq!(serde_json::json!(error.blocked())["total"], 5);
+    assert_eq!(
+        read(root, ".obsidian/private.md"),
+        Err(Reason::Hidden.at(".obsidian/private.md"))
+    );
     fs::write(root.join("queue.sqlite"), []).unwrap();
-    assert_eq!(files(root), Err(Error::InvalidPath));
+    assert_eq!(files(root), Err(Reason::NotMarkdown.at("queue.sqlite")));
 }
 
 #[cfg(unix)]
@@ -340,10 +354,10 @@ fn other_hard_links_never_expose_or_separate_external_files() {
     fs::create_dir(&root).unwrap();
     fs::write(&file, "private").unwrap();
     fs::hard_link(&file, root.join("note.md")).unwrap();
-    assert_eq!(read(&root, "note.md"), Err(Error::InvalidPath));
+    assert_eq!(read(&root, "note.md"), Err(Reason::Hardlink.at("note.md")));
     assert_eq!(
         write(&root, "note.md", Some(&blob(b"private")), None),
-        Err(Error::InvalidPath)
+        Err(Reason::Hardlink.at("note.md"))
     );
     assert_eq!(fs::read_to_string(file).unwrap(), "private");
 }
@@ -357,8 +371,11 @@ fn executable_and_special_files_are_refused_before_opening() {
     let file = root.join("runnable.md");
     fs::write(&file, "text").unwrap();
     fs::set_permissions(file, fs::Permissions::from_mode(0o700)).unwrap();
-    assert_eq!(read(root, "runnable.md"), Err(Error::InvalidPath));
-    assert_eq!(files(root), Err(Error::InvalidPath));
+    assert_eq!(
+        read(root, "runnable.md"),
+        Err(Reason::Unsupported.at("runnable.md"))
+    );
+    assert_eq!(files(root), Err(Reason::Unsupported.at("runnable.md")));
     assert!(
         std::process::Command::new("mkfifo")
             .arg(root.join("pipe.md"))
@@ -366,7 +383,10 @@ fn executable_and_special_files_are_refused_before_opening() {
             .unwrap()
             .success()
     );
-    assert_eq!(read(root, "pipe.md"), Err(Error::InvalidPath));
+    assert_eq!(
+        read(root, "pipe.md"),
+        Err(Reason::Unsupported.at("pipe.md"))
+    );
 }
 
 #[test]
@@ -455,4 +475,49 @@ fn patch_budget_covers_multiple_files_without_relaxing_content_checks() {
         Err(Error::SecretDetected)
     );
     assert_eq!(validate_patch(&patch.repeat(4)), Err(Error::TooLarge));
+}
+
+#[test]
+fn only_safe_relative_paths_and_categories_leave_the_firewall() {
+    use serde_json::json;
+
+    for (text, reason) in [
+        ("API_KEY=fixture-value", "secret"),
+        ("Profile: /Users/fixture-value/private", "private_path"),
+        (r#"C:\Users\fixture-value\Desktop"#, "private_path"),
+        ("fixture-value@example.invalid", "personal"),
+        ("pass%77ord%3Dfixture-value", "secret"),
+        ("\u{0}fixture-value", "invalid_text"),
+    ] {
+        let error = validate_file("회의 기록/요약.md", text.as_bytes()).unwrap_err();
+        assert_eq!(
+            json!(error.blocked()),
+            json!({"total":1,"files":[{"path":"회의 기록/요약.md","reason":reason}]})
+        );
+        assert_eq!(json!(error), error.code());
+        assert!(!format!("{error:?}").contains("fixture-value"));
+    }
+    for path in [
+        "ghp_abcdefghijklmnop.txt",
+        "private/fixture-value@example.invalid.md",
+        "private/to\u{200b}ken=fixture-value.md",
+        "private/ＡＰＩ＿ＫＥＹ＝fixture-value.md",
+        "private/token%3Dfixture-value.txt",
+        "/Users/fixture-value/Documents/note.md",
+        "USERS/fixture-value/Documents/note.md",
+        "home/fixture-value/private.md",
+        r"C:\Users\fixture-value\Desktop\note.md",
+        "../fixture-value/escape.md",
+        "notes/\u{202e}private.md",
+        "notes/line\nend.md",
+        "notes/line\u{2028}end.md",
+    ] {
+        // Size/mode checks can refuse before path validation, too.
+        let error = Reason::TooLarge.at(path);
+        assert_eq!(
+            json!(error.blocked()),
+            json!({"total":1,"files":[{"path":"…","reason":"too_large"}]})
+        );
+        assert!(!format!("{error:?}").contains("fixture-value"));
+    }
 }

@@ -28,6 +28,17 @@ pub(super) struct Index {
     references: RefCell<VecDeque<search::Reference>>,
 }
 
+/// Apply the index's decoded-value checks before accepting a save or checking
+/// out a changed blob. Incomplete frontmatter can still be saved as a draft.
+pub(super) fn check_metadata(path: &str, text: &str) -> Result<()> {
+    if path != ".gitignore"
+        && let Some(parsed) = markdown::parse(path, text)
+    {
+        parsed.validate(path)?;
+    }
+    Ok(())
+}
+
 /// Automatic edits must preserve fields owned by other Markdown tools.
 pub(super) fn check_replacement(old: Option<&str>, new: &str) -> Result<()> {
     let metadata = |text: &str| {
@@ -114,6 +125,17 @@ impl Index {
             .query_row("SELECT generation FROM index_state WHERE id=1", [], |r| {
                 r.get::<_, i64>(0).map(|generation| generation as u64)
             })?)
+    }
+
+    /// Count the current documents, including skills published on another
+    /// device. Receipts are local and can represent edits to the same skill.
+    pub(super) fn auto_skills(&self) -> Result<u64> {
+        Ok(self.db.query_row(
+            "SELECT count(*) FROM documents
+             WHERE path GLOB 'skills/*' AND status='active' AND index_error IS NULL",
+            [],
+            |row| row.get::<_, i64>(0).map(|count| count as u64),
+        )?)
     }
 
     pub(super) fn query(&self, request: &Value, binding: &str, epoch: u64) -> Result<Value> {

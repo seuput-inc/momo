@@ -8,7 +8,7 @@ use super::{HomeAccess, jit};
 use momo_base::{clock::wall_ms, relock::Relock, sha256_hex};
 use momo_services::home_repo::{
     Error, Result,
-    curator::{Kind, Record, Submission},
+    curator::{JitHits, Kind, Record, Submission},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -110,6 +110,25 @@ impl Signals {
 }
 
 impl HomeAccess {
+    /// Delivery is confirmed by the lane, never by an explicit search,
+    /// synthetic replay, or a lookup whose excerpts were dropped.
+    pub(crate) async fn note_jit(&self, count: usize) {
+        let ctx = self.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            ctx.home.curator_record(
+                &ctx.binding,
+                None,
+                Record::Jit,
+                &ctx.access,
+                |hits: &mut JitHits| {
+                    hits.record(wall_ms(), count);
+                    Ok(((), true))
+                },
+            )
+        })
+        .await;
+    }
+
     async fn signals<T: Send + 'static>(
         &self,
         action: impl FnOnce(&mut Signals) -> (T, bool) + Send + 'static,

@@ -5,6 +5,38 @@ export type HomeTarget = { ownerDevice?: string; binding?: string };
 export type HomeGrant = { read: boolean; save: boolean; manage: boolean };
 export type HomeSync = "clean" | "pending" | "offline" | "conflict" | "blocked";
 export type HomeCurator = { mode: "rules" } | { mode: "ai"; model: string };
+export type HomeBlockReason =
+	| "not_markdown"
+	| "hidden"
+	| "invalid_path"
+	| "too_large"
+	| "batch_too_large"
+	| "private_path"
+	| "personal"
+	| "secret"
+	| "symlink"
+	| "hardlink"
+	| "protected"
+	| "owner_only"
+	| "read_only"
+	| "invalid_text"
+	| "collision"
+	| "unsupported";
+/** The native firewall supplies up to five display-safe relative paths. Never include matched text. */
+export type HomeBlocked = {
+	files: { path: string; reason: HomeBlockReason }[];
+	total: number;
+	/** The count is a lower bound when the diagnostic scan exhausted its budget. */
+	truncated?: boolean;
+};
+export type HomeAutomation = {
+	/** Unix milliseconds of the last successful sync of this binding. */
+	lastSyncAt: number | null;
+	curatorDevice: "local" | { name: string } | null;
+	/** References actually delivered over the last 24 hours. */
+	jitHits: number;
+	autoSkills: number;
+};
 export type HomeErrorCode =
 	| "not_connected"
 	| "auth_required"
@@ -27,11 +59,15 @@ export type HomeSnapshot = {
 	pendingProposals: number;
 	/** Selected on the repository's computer. Only a status read includes it. */
 	curator?: HomeCurator;
+	automation?: HomeAutomation;
 	indexReady: boolean;
 	error?: HomeErrorCode;
+	blocked?: HomeBlocked;
 };
-/** A local binding change or a generation gap requires a fresh status read. */
-export type HomeChanged = (HomeSnapshot | { bindingChanged: true }) & { ownerDevice?: string };
+/** Broadcasts carry no file names. Read status for a block, binding change or generation gap. */
+export type HomeChanged = (Omit<HomeSnapshot, "blocked" | "curator" | "automation"> | { bindingChanged: true }) & {
+	ownerDevice?: string;
+};
 export type HomeRepository = { id: string; repository: string; branch: string; private: true };
 export type HomeHit = {
 	ref: string;
@@ -145,7 +181,9 @@ export type HomeManage = HomeTarget &
 		| { op: "grant"; peer: string; grant: HomeGrant }
 		| { op: "revert"; oid: string; expectedHead: string }
 	);
-export type HomeManageResult = { snapshot: HomeSnapshot | null };
+/** Mutations report file refusals as data so transports never have to parse diagnostic strings. */
+export type HomeRefusal = { error: HomeErrorCode; blocked: HomeBlocked };
+export type HomeManageResult = { snapshot: HomeSnapshot | null } | HomeRefusal;
 /** Null expectedBlob creates a file. For a rename expectedBlob belongs to
  * renameFrom, and path must be unused. Resolve only against the head shown. */
 export type HomeSave = HomeTarget & {
@@ -156,7 +194,7 @@ export type HomeSave = HomeTarget & {
 	renameFrom?: string;
 	remoteHead?: string;
 };
-export type HomeSaveResult = { snapshot: HomeSnapshot; blob: string };
+export type HomeSaveResult = { snapshot: HomeSnapshot; blob: string } | HomeRefusal;
 
 export interface HomeRepoApi {
 	read(request: HomeRead): Promise<HomeReadResult>;

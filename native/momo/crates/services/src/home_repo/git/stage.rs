@@ -84,7 +84,7 @@ impl Git {
         let to = self.tree(Some(latest))?;
         let mut conflicts = Vec::new();
         for path in paths {
-            firewall::validate_path(path)?;
+            firewall::check_path(path)?;
             let edit = edits
                 .iter()
                 .find(|e| e.path == *path)
@@ -121,7 +121,7 @@ impl Git {
         for edit in edits {
             edit.check()?;
             total = total.saturating_add(edit.text.as_ref().map_or(0, String::len));
-            firewall::validate_batch(total)?;
+            firewall::check_batch(&edit.path, total)?;
         }
         let stage = self.stage(base.or(latest))?;
         let root = &stage.0;
@@ -251,7 +251,7 @@ impl Git {
                     return Err(Error::RevisionConflict);
                 }
                 size += content.len();
-                firewall::validate_batch(size)?;
+                firewall::check_batch(path, size)?;
             }
         }
         let mut args = vec!["commit-tree", &tree, "-m", subject];

@@ -111,13 +111,14 @@ impl Memory {
         } = self.pending.take()?;
         // Drop all outstanding weak send handles before recording the turn.
         let turn = Arc::into_inner(receipt)?.into_inner()?;
-        if reason.delivered() && turn.sent.load(Ordering::Acquire) {
+        let injected = reason.delivered() && turn.sent.load(Ordering::Acquire);
+        if injected {
             self.held.extend_from_slice(&turn.versions);
             self.held.drain(..self.held.len().saturating_sub(32));
         }
-        if reason != TurnFinishReason::Completed
-            || (!turn.correction && checks.outcomes().is_empty())
-        {
+        let learn = reason == TurnFinishReason::Completed
+            && (turn.correction || !checks.outcomes().is_empty());
+        if !injected && !learn {
             return None;
         }
         // The same live identity that read the index must authorize learning.
@@ -126,20 +127,22 @@ impl Memory {
                 ctx,
                 query,
                 correction,
-                sent,
                 versions,
+                ..
             } = turn;
             if !(ctx.access)() {
                 return Err(Error::Forbidden);
             }
+            if injected {
+                ctx.note_jit(versions.len()).await;
+            }
+            if !learn {
+                return Ok(());
+            }
             if checks.outcomes().is_empty() {
                 ctx.note_correction(&query).await;
             }
-            ctx.delivered(if sent.load(Ordering::Acquire) {
-                &versions
-            } else {
-                &[]
-            });
+            ctx.delivered(if injected { &versions } else { &[] });
             for (index, passed) in checks.outcomes().iter().enumerate() {
                 ctx.note_outcome(&query, *passed, correction && index == 0)
                     .await;
@@ -302,10 +305,43 @@ mod tests {
                     .await;
                 assert_eq!(text.matches("lessons/").count(), count, "{backend:?}");
                 assert!(text.len() <= 400, "{backend:?}");
-                assert!(memory.finish(TurnFinishReason::Completed).is_none());
+                memory
+                    .finish(TurnFinishReason::Completed)
+                    .unwrap()
+                    .await
+                    .unwrap();
                 assert_eq!(memory.held.len(), count);
             }
         }
+        // Neither preparing an excerpt nor starting a cancelled send
+        // counts as delivery.
+        for started in [false, true] {
+            let mut memory = Memory::default();
+            let request = memory.start(Some(&owner), backends[0], &input).unwrap();
+            let reference = lookup(ctx.clone(), &request.text, &[], request.receipt)
+                .await
+                .unwrap()
+                .inject();
+            let reason = if started {
+                assert!(
+                    !reference
+                        .scope(async { TurnReference::test_current_text() })
+                        .await
+                        .is_empty()
+                );
+                TurnFinishReason::Interrupted
+            } else {
+                TurnFinishReason::Completed
+            };
+            assert!(memory.finish(reason).is_none());
+            assert!(memory.held.is_empty());
+        }
+        let status = fixture.read(json!({"op":"status"})).await.unwrap();
+        assert_eq!(status["snapshot"]["automation"]["jitHits"], 4 * (1 + 2 + 3));
+        assert_eq!(
+            fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+            json!([])
+        );
 
         // Let the real preparation start, then advance the clock while it is
         // resolving the local project. The send boundary must see no excerpt.

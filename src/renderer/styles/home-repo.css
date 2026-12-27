@@ -38,6 +38,11 @@
 	fill: currentColor;
 }
 
+/* Leave room for all four tabs. In a narrower pane only the status chip moves to the next line. */
+.omp-home-inbox-top > :first-child {
+	flex: 1 0 min(100%, 23rem);
+}
+
 .omp-home-version {
 	max-height: 16rem;
 	overflow: auto;

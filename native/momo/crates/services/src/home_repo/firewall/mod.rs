@@ -1,8 +1,9 @@
 //! Admission policy shared by proposals, document I/O, indexing and Git objects.
-//! Refusals never carry text, paths, credentials or details of the host.
+//! Refusals may carry a sanitized relative path, never contents or host paths.
 
 mod content;
 mod files;
+mod report;
 #[cfg(test)]
 mod tests;
 
@@ -10,7 +11,9 @@ use sha1::{Digest, Sha1};
 
 use super::{Error, Result};
 pub(super) use content::{validate_patch, validate_text};
-pub(super) use files::{files, read, staged_files, writable_blob, write};
+pub(super) use files::{files, read, staged_files, walk, writable_blob, write};
+pub use report::Blocked;
+pub(super) use report::Reason;
 
 pub(super) const FILE_LIMIT: usize = 256 * 1024;
 pub(super) const BATCH_LIMIT: usize = 1024 * 1024;
@@ -31,19 +34,35 @@ pub(super) fn validate_batch(size: usize) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn check_batch(path: &str, size: usize) -> Result<()> {
+    validate_batch(size).map_err(|_| Reason::BatchTooLarge.at(path))
+}
+
+pub(super) fn check_text(path: &str, text: &str) -> Result<()> {
+    content::check(text).map_err(|reason| reason.at(path))
+}
+
 pub(super) fn validate_file(path: &str, bytes: &[u8]) -> Result<()> {
-    validate_path(path)?;
+    checked_file(path, bytes).map(|_| ())
+}
+
+pub(super) fn checked_file<'a>(path: &str, bytes: &'a [u8]) -> Result<&'a str> {
+    check_path(path)?;
     if bytes.len() > FILE_LIMIT {
-        return Err(Error::TooLarge);
+        return Err(Reason::TooLarge.at(path));
     }
-    validate_text(std::str::from_utf8(bytes).map_err(|_| Error::InvalidPath)?)
+    let text = std::str::from_utf8(bytes).map_err(|_| Reason::InvalidText.at(path))?;
+    check_text(path, text)?;
+    Ok(text)
 }
 
 /// Apply the same rules on every device, even if this disk has no DOS device
 /// names, alternate streams, short-name aliases or case folding.
-fn component(name: &str) -> Result<()> {
+fn component(name: &str) -> std::result::Result<(), Reason> {
+    if name.starts_with('.') && !matches!(name, "." | "..") {
+        return Err(Reason::Hidden);
+    }
     if name.is_empty()
-        || name.starts_with('.')
         || name.ends_with('.')
         || name.trim() != name
         || name.contains(['\\', ':', '*', '?', '"', '<', '>', '|'])
@@ -51,7 +70,7 @@ fn component(name: &str) -> Result<()> {
             .chars()
             .any(|c| c.is_control() || content::invisible(c))
     {
-        return Err(Error::InvalidPath);
+        return Err(Reason::InvalidPath);
     }
     let stem = name
         .split('.')
@@ -70,23 +89,31 @@ fn component(name: &str) -> Result<()> {
             .rsplit_once('~')
             .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
     {
-        return Err(Error::InvalidPath);
+        return Err(Reason::InvalidPath);
     }
     Ok(())
 }
 
 pub(super) fn validate_path(path: &str) -> Result<()> {
+    check_path(path).map_err(Error::plain)
+}
+
+pub(super) fn check_path(path: &str) -> Result<()> {
     if path == ".gitignore" {
         return Ok(());
     }
-    if path.len() > 4096
-        || !path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
-    {
-        return Err(Error::InvalidPath);
+    if path.len() > 4096 {
+        return Err(Reason::InvalidPath.at(path));
     }
-    path.split('/').try_for_each(component)?;
+    path.split('/')
+        .try_for_each(component)
+        .map_err(|reason| reason.at(path))?;
+    if !path
+        .rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
+    {
+        return Err(Reason::NotMarkdown.at(path));
+    }
     // Paths appear both in published trees and in search results.
-    validate_text(path)
+    check_text(path, path)
 }

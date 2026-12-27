@@ -15,6 +15,46 @@ fn recovery() -> Proposal {
 }
 
 #[tokio::test]
+async fn automation_counts_only_active_skills_and_references_delivered_to_the_bound_repository() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    for (path, body) in [
+        ("skills/parcel.md", "# Parcel parser"),
+        ("skills/formatter/SKILL.md", "# Format sources"),
+        ("skills/old.md", "---\nstatus: archived\n---\n# Old"),
+        ("skills/invalid.md", "---\npinned: maybe\n---\n# Incomplete"),
+        (
+            "lessons/rebuild.md",
+            "# Parcel parser\n\nRebuild the cache.",
+        ),
+    ] {
+        fixture.save(path, body).await;
+    }
+    let status = async || {
+        fixture.read(json!({"op":"status"})).await.unwrap()["snapshot"]["automation"].clone()
+    };
+    assert_eq!(status().await["autoSkills"], 2);
+    let page = jit::search(&ctx, "Parcel parser", 3, false).await.unwrap();
+    assert_eq!(page["hasHits"], true);
+    assert_eq!(status().await["jitHits"], 0);
+
+    let mut stale = ctx.clone();
+    stale.binding = "unrelated".into();
+    stale.note_jit(3).await;
+    stale = ctx.clone();
+    stale.access = std::sync::Arc::new(|| false);
+    stale.note_jit(3).await;
+    assert_eq!(status().await["jitHits"], 0);
+
+    ctx.note_jit(2).await;
+    let automation = status().await;
+    assert_eq!(automation["jitHits"], 2);
+    assert!(automation["curatorDevice"].is_null());
+    assert!(!automation.to_string().contains("Parcel"));
+    assert!(!automation.to_string().contains("skills/"));
+}
+
+#[tokio::test]
 async fn gaps_keep_counts_only_and_replay_real_published_recoveries_without_extra_searches() {
     let fixture = Fixture::new().await;
     let ctx = fixture.access().await;

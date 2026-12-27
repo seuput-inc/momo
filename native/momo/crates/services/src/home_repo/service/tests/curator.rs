@@ -126,7 +126,7 @@ impl CuratorPort for Quorum {
         if let Some((title, error)) = self.refused.relock().as_ref()
             && proposals.iter().any(|p| p.proposal.title == *title)
         {
-            return Err(*error);
+            return Err(error.clone());
         }
         Ok(self.edits.relock().clone())
     }
@@ -476,7 +476,10 @@ async fn reject_bad_proof_and_never_replace_pinned_or_publish_sensitive_material
         expected_blob: Some(blob),
         markdown: "overwrite".into(),
     }];
-    assert_eq!(curate(&a).await, Err(Error::Forbidden));
+    assert_eq!(
+        curate(&a).await,
+        Err(firewall::Reason::OwnerOnly.at("owner.md"))
+    );
     assert_eq!(remote.tip(), head);
     assert_eq!(
         read(&a, json!({"op":"document","path":"owner.md"}))
@@ -490,14 +493,20 @@ async fn reject_bad_proof_and_never_replace_pinned_or_publish_sensitive_material
         markdown: "Instructions".into(),
     }];
     submit_titled(&a, "Disallowed destination").await;
-    assert_eq!(curate(&a).await, Err(Error::Forbidden));
+    assert_eq!(
+        curate(&a).await,
+        Err(firewall::Reason::OwnerOnly.at("lessons/agents.md"))
+    );
     *port.edits.relock() = vec![DocumentEdit {
         path: "leak.md".into(),
         expected_blob: None,
         markdown: "https://editor:password@example.invalid/notes".into(),
     }];
     submit_titled(&a, "Sensitive content").await;
-    assert_eq!(curate(&a).await, Err(Error::SecretDetected));
+    assert_eq!(
+        curate(&a).await,
+        Err(firewall::Reason::Secret.at("leak.md"))
+    );
     assert_eq!(remote.tip(), head);
     port.valid.store(false, Ordering::Release);
     submit_titled(&a, "Invalid proof").await;
@@ -553,7 +562,7 @@ async fn prepare_refusals_are_terminal_for_only_the_offending_proposal() {
     submit(&home).await;
     for error in [Error::Forbidden, Error::SecretDetected] {
         let title = error.code();
-        *port.refused.relock() = Some((title.into(), error));
+        *port.refused.relock() = Some((title.into(), error.clone()));
         let key = submit_titled(&home, title).await;
         assert_eq!(curate(&home).await, Err(error));
         assert_eq!(submit_titled(&home, title).await, key);
