@@ -41,7 +41,7 @@ mod unlanded;
 pub mod worktree;
 
 pub use fingerprints::forget as forget_fingerprints;
-pub use orphans::momo_made_below;
+pub use orphans::{momo_made_below, workspace_roots};
 #[cfg(any(test, feature = "test-support"))]
 pub use scm::test_support::{repo_at, sh};
 
@@ -787,7 +787,7 @@ pub fn register(registry: &mut Registry) {
     with_git!(registry, "git.landingFacts", WorktreeParams { git, worktree }
         => branches::landing_facts(&git, &worktree));
     with_git!(registry, "git.dropPublishedWork", PublishedWork { git, cwd, branch, accepted }
-        => branches::drop_landed_remote(&git, &cwd, &branch, Some(&accepted)));
+        => branches::drop_landed_remote(&git, &cwd, &branch, &accepted));
     with_git!(registry, "git.mergeBranch", MergeParams { git, worktree, base_branch, label }
         => branches::merge(&git, &worktree, &base_branch, &label));
     with_git!(registry, "git.removeSafeWorktree", SafeRemoveParams { git, worktree, keep_branch, archive }

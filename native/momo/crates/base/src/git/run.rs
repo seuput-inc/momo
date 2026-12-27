@@ -76,6 +76,10 @@ impl Git {
         }
     }
 
+    pub(crate) fn scope(&self) -> &Scope {
+        self.exec.scope()
+    }
+
     /// A variable of the environment (a `spawnEnv` runner's spawn environment once its first git read it).
     pub fn env(&self, name: &str) -> Option<&str> {
         self.exec.env(name)

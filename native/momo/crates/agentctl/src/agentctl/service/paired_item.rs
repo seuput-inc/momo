@@ -125,6 +125,7 @@ impl Receipts {
             }
             if let Some((_, Some(tree))) = &row.worktree {
                 users.worktrees.insert(tree.path.clone());
+                users.branches.insert(tree.branch.clone());
             }
         }
         Some(())
@@ -910,6 +911,7 @@ mod tests {
         let mut users = crate::agentctl::service::work::BuildUsers::default();
         receipts.protect_builds(&mut users).unwrap();
         assert!(users.worktrees.contains("/host/tree"));
+        assert!(users.uses_branch("item"));
         assert!(users.sessions.contains(&tab));
         assert!(
             receipts

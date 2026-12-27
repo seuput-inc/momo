@@ -5,9 +5,14 @@ use crate::server::Closing;
 use std::path::PathBuf;
 
 pub(super) fn bind() {
-    crate::disk::bind_desktop(sessions, crate::pool::sweep_artifacts, |channel, view| {
-        crate::pages::send(&crate::web::router::paired_windows(), channel, view);
-    });
+    crate::disk::bind_desktop(
+        sessions,
+        crate::pool::sweep_artifacts,
+        crate::pool::sweep_worktrees,
+        |channel, view| {
+            crate::pages::send(&crate::web::router::paired_windows(), channel, view);
+        },
+    );
 }
 
 fn sessions(profile: PathBuf) -> Closing<'static, Option<Vec<String>>> {

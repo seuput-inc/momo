@@ -224,6 +224,83 @@ async fn resolve(git: &Git, cwd: &str, rev: &str) -> Result<Option<String>, Faul
     Ok((output.code == 0 && !sha.is_empty()).then_some(sha))
 }
 
+/// A parent's current checkout can be another worker. Only an integration
+/// ref can vouch for automatic removal. Read the remote default locally.
+pub async fn worker_bases(git: &Git, cwd: &str) -> Result<Vec<String>, Fault> {
+    Ok(integration_bases(
+        crate::disk::cleanup::default_base(git, cwd).await?,
+    ))
+}
+
+fn integration_bases(default: Option<String>) -> Vec<String> {
+    let mut bases = vec!["refs/heads/dev".to_owned(), "refs/heads/main".to_owned()];
+    if let Some(default) = default
+        && let Some(name) = default.strip_prefix("refs/remotes/origin/")
+        && !name.is_empty()
+        && !super::agent_branch(name)
+        && !crate::disk::saved_branch(name)
+    {
+        bases.push(default);
+    }
+    bases
+}
+
+/// Unlike a comparison, retirement needs every commit, even an empty
+/// commit or one whose patch was squashed or reverted. Never follow a
+/// replacement object or use a symbolic branch as its own proof.
+pub async fn worker_integrated(
+    git: &Git,
+    cwd: &str,
+    branch: &str,
+    tip: &str,
+) -> Result<bool, Fault> {
+    let default = crate::disk::cleanup::default_base(git, cwd).await?;
+    if !branch.starts_with("momo/agent/")
+        || default
+            .as_deref()
+            .and_then(crate::disk::cleanup::default_branch_name)
+            == Some(branch)
+    {
+        return Ok(false);
+    }
+    let reference = format!("refs/heads/{branch}");
+    let row = git
+        .raw(
+            cwd,
+            &[
+                "--no-replace-objects",
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)%00%(symref)",
+                &reference,
+            ],
+        )
+        .await?;
+    if row.code != 0 || row.truncated || row.text().trim() != format!("{reference}\0{tip}\0") {
+        return Ok(false);
+    }
+    for base in integration_bases(default) {
+        if git.raw(cwd, &["symbolic-ref", "-q", &base]).await?.code != 1 {
+            continue;
+        }
+        let proof = git
+            .raw(
+                cwd,
+                &[
+                    "--no-replace-objects",
+                    "merge-base",
+                    "--is-ancestor",
+                    tip,
+                    &base,
+                ],
+            )
+            .await?;
+        if proof.code == 0 && !proof.truncated {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What a child's work lands in: the parent checkout's branch (none while detached) and HEAD, and the tip of that
 /// branch's `@{upstream}`, else of `origin`'s default branch as last fetched. Agents push there while the parent's own
 /// checkout stays where it was, so only this ref knows their work landed.
@@ -409,13 +486,7 @@ struct Landing {
 /// left), else the upstream when it holds the parent's HEAD (a stale local branch never lends the child the upstream's
 /// newer commits), else the parent's HEAD. A tip in no base's history has still landed when a base holds its changes;
 /// the work is then measured from the tip itself.
-async fn landing(
-    git: &Git,
-    cwd: &str,
-    base: &Base,
-    tip: &str,
-    worker: Option<&str>,
-) -> Result<Landing, Fault> {
+async fn landing(git: &Git, cwd: &str, base: &Base, tip: &str) -> Result<Landing, Fault> {
     let Base { head, upstream, .. } = base;
     let in_upstream = async {
         match upstream {
@@ -445,38 +516,8 @@ async fn landing(
             diff_base: head.clone(),
         });
     }
-    // A separate integration session can switch the parent away from the default branch.
-    let mut default = None;
-    if let Some(branch) = worker
-        && let Some(reference) = crate::disk::cleanup::default_base(git, cwd).await?
-        && reference != format!("refs/heads/{branch}")
-        && let Some(oid) = resolve(git, cwd, &reference).await?
-        && &oid != head
-        && Some(&oid) != upstream.as_ref()
-    {
-        if contains(git, cwd, &oid, tip).await? {
-            return Ok(Landing {
-                landed: true,
-                squashed: false,
-                diff_base: oid,
-            });
-        }
-        default = Some(oid);
-    }
-    for target in upstream.iter().chain([head]).chain(default.iter()) {
+    for target in upstream.iter().chain([head]) {
         if merged_by_tree(git, cwd, target, tip).await? {
-            // An empty commit or reverted series also merges cleanly but proves no integration.
-            let delta = [
-                "diff",
-                "--quiet",
-                "--no-ext-diff",
-                "--merge-base",
-                target,
-                tip,
-            ];
-            if worker.is_some() && git.raw(cwd, &delta).await?.code != 1 {
-                continue;
-            }
             return Ok(Landing {
                 landed: true,
                 squashed: true,
@@ -521,7 +562,7 @@ async fn measure_from(
 ) -> Result<Measure, Fault> {
     let Landing {
         landed, diff_base, ..
-    } = landing(git, &worktree.path, &base, &tip, None).await?;
+    } = landing(git, &worktree.path, &base, &tip).await?;
     // A tip that is its own diff base (squash-landed, or the base's tip itself) is its own merge base.
     let merge_base = if same_commit(&diff_base, &tip) {
         tip.clone()
@@ -1013,10 +1054,7 @@ async fn judge_landing(
         };
         return Ok((facts, None, Protect::All));
     };
-    let (base, created) = tokio::try_join!(
-        read_base(git, &worktree.base_cwd),
-        created_at(git, &worktree.base_cwd, &worktree.branch),
-    )?;
+    let created = created_at(git, &worktree.base_cwd, &worktree.branch).await?;
     let has_work = created.is_some_and(|created| created != tip);
     let args = [
         "status",
@@ -1024,24 +1062,17 @@ async fn judge_landing(
         "--untracked-files=all",
         "--ignore-submodules=none",
     ];
-    let (state, status) = tokio::join!(
-        landing(
-            git,
-            &worktree.base_cwd,
-            &base,
-            &tip,
-            retiring_worker.then_some(worktree.branch.as_str())
-        ),
-        git.run(&worktree.path, &args, slow()),
-    );
-    let Landing {
-        landed, squashed, ..
-    } = state?;
-    let protect = if retiring_worker && has_work && !squashed {
-        Protect::NonIgnored
-    } else {
-        Protect::All
+    let judge = async {
+        if retiring_worker {
+            let landed = worker_integrated(git, &worktree.base_cwd, &worktree.branch, &tip).await?;
+            return Ok::<_, Fault>((landed, false, Protect::Worker { cutoff: u64::MAX }));
+        }
+        let base = read_base(git, &worktree.base_cwd).await?;
+        let state = landing(git, &worktree.base_cwd, &base, &tip).await?;
+        Ok((state.landed, state.squashed, Protect::All))
     };
+    let (state, status) = tokio::join!(judge, git.run(&worktree.path, &args, slow()));
+    let (landed, squashed, protect) = state?;
     let facts = LandingFacts {
         has_work,
         landed,
@@ -1150,7 +1181,7 @@ impl OrphanPass {
         let (landed, squashed, commits_ahead) = if self.snapshot.merged.contains(&tip) {
             (true, false, 0)
         } else {
-            let state = landing(git, base_cwd, base, &tip, None).await?;
+            let state = landing(git, base_cwd, base, &tip).await?;
             let ahead = if state.landed || branch.is_none() {
                 0
             } else {
@@ -1303,8 +1334,24 @@ pub async fn delete_at(
     if !unused_by_checkouts(&linked, reference) {
         return Ok(Removal::BranchKept);
     }
+    // A rebase or bisect detaches HEAD. Neither %(worktreepath) nor the
+    // branch fields above then identify the ref the operation still owns.
+    if reference.starts_with("refs/heads/momo/agent/") {
+        for row in linked.text().split("\0\0") {
+            let mut fields = row.split('\0');
+            let path = fields.next().and_then(|s| s.strip_prefix("worktree "));
+            if fields.any(|field| field == "detached") {
+                let Some(path) = path else {
+                    return Ok(Removal::BranchKept);
+                };
+                if crate::disk::in_progress(git, path).await?.is_some() {
+                    return Ok(Removal::BranchKept);
+                }
+            }
+        }
+    }
     let deleted = git
-        .raw(primary, &["update-ref", "-d", reference, tip])
+        .raw(primary, &["update-ref", "--no-deref", "-d", reference, tip])
         .await?;
     Ok(if deleted.code == 0 {
         Removal::Removed
@@ -1373,14 +1420,8 @@ fn on_origin(output: &Output) -> Option<String> {
         .filter(|name| !name.is_empty() && name != "HEAD")
 }
 
-/// Where a child's work lands on `origin`: the branch the parent's branch tracks there, else `origin`'s default branch
-/// as last fetched, else the parent's own branch. Every one of them is protected: none is ever deleted.
-struct RemoteBase {
-    base: Option<String>,
-    protected: Vec<String>,
-}
-
-async fn remote_base(git: &Git, cwd: &str) -> Result<RemoteBase, Fault> {
+/// The parent's local, upstream and default branches are never published work to retire.
+async fn protected_on_origin(git: &Git, cwd: &str) -> Result<Vec<String>, Fault> {
     let symbolic = git
         .raw(cwd, &["symbolic-ref", "--short", "-q", "HEAD"])
         .await?;
@@ -1397,26 +1438,16 @@ async fn remote_base(git: &Git, cwd: &str) -> Result<RemoteBase, Fault> {
         &git.raw(cwd, &["symbolic-ref", "-q", "refs/remotes/origin/HEAD"])
             .await?,
     );
-    let base = tracked
-        .clone()
-        .or_else(|| default.clone())
-        .or_else(|| own.clone());
-    Ok(RemoteBase {
-        base,
-        protected: [tracked, default, own].into_iter().flatten().collect(),
-    })
+    Ok([tracked, default, own].into_iter().flatten().collect())
 }
 
-/// Delete `branch`'s copy on `origin` once its work landed there: only when the tip `origin` holds is in the tip of
-/// `origin/<base>` it holds now, by ancestry or by content (`merged_by_tree`), never judged against a local branch,
-/// so a merge here that was never pushed keeps it. The push deletes with a lease on the very tip judged, so a copy that
-/// moved since stays. None when there is no `origin` or it holds no such branch; else what happened and why. Never
-/// deletes any other branch, nor the base.
+/// Only the separate publication operation calls this. Require its exact
+/// accepted tip on origin/dev, and delete with a lease on that tip.
 pub(super) async fn drop_landed_remote(
     git: &Git,
     cwd: &str,
     branch: &str,
-    accepted_on_dev: Option<&str>,
+    accepted_on_dev: &str,
 ) -> Result<Option<RemoteCopy>, Fault> {
     let remotes = git.raw(cwd, &["remote"]).await?;
     if !remotes
@@ -1461,27 +1492,15 @@ pub(super) async fn drop_landed_remote(
     // Several `url`s: git fetches from the first and pushes to every one, so one URL each way, the same, or keep.
     let (fetch_urls, push_urls) = (urls(false).await?, urls(true).await?);
     let push_elsewhere = fetch_urls.len() != 1 || fetch_urls != push_urls;
-    let RemoteBase { base, protected } = if accepted_on_dev.is_some() {
-        if !super::agent_branch(branch) {
-            return kept(RemoteOutcome::Base, "not an agent work branch".to_owned());
-        }
-        let primary = read::primary_root(git, cwd).await?;
-        let mut destination = remote_base(git, &primary).await?;
-        destination.base = Some("dev".to_owned());
-        destination
-    } else {
-        let mut destination = remote_base(git, cwd).await?;
-        if super::momo_origin(git, cwd).await? {
-            destination.base = Some("dev".to_owned());
-        }
-        destination
-    };
+    if !super::agent_branch(branch) {
+        return kept(RemoteOutcome::Base, "not an agent work branch".to_owned());
+    }
+    let primary = read::primary_root(git, cwd).await?;
+    let protected = protected_on_origin(git, &primary).await?;
     let copy = format!("refs/heads/{branch}");
-    let base_ref = base.as_ref().map(|base| format!("refs/heads/{base}"));
-    let wanted: Vec<&str> = [Some(copy.as_str()), base_ref.as_deref()]
-        .into_iter()
-        .flatten()
-        .collect();
+    let base = "dev";
+    let base_ref = "refs/heads/dev";
+    let wanted = [copy.as_str(), base_ref];
     let tips = match remote_tips(git, cwd, &wanted).await? {
         Ok(tips) => tips,
         Err(words) => {
@@ -1494,7 +1513,7 @@ pub(super) async fn drop_landed_remote(
     let Some(tip) = tips.get(&copy).cloned() else {
         return Ok(None);
     };
-    if accepted_on_dev.is_some_and(|accepted| accepted != tip) {
+    if accepted_on_dev != tip {
         return kept(
             RemoteOutcome::Moved,
             "it no longer holds the accepted work tip".to_owned(),
@@ -1512,24 +1531,19 @@ pub(super) async fn drop_landed_remote(
             "it is the branch work lands in".to_owned(),
         );
     }
-    let base_tip = base_ref.and_then(|name| tips.get(&name).cloned());
-    let (Some(base), Some(base_tip)) = (base.as_deref(), base_tip) else {
-        let on = base
-            .as_deref()
-            .map_or_else(|| "no base branch".to_owned(), |base| format!("no {base}"));
+    let Some(base_tip) = tips.get(base_ref).cloned() else {
         return kept(
             RemoteOutcome::NoBase,
-            format!("origin has {on} to judge it against"),
+            format!("origin has no {base} to judge it against"),
         );
     };
     if !both_present(git, cwd, &tip, &base_tip).await? {
-        let base_ref = format!("refs/heads/{base}");
         let args = [
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
             ORIGIN,
-            &base_ref,
+            base_ref,
             &copy,
         ];
         if let Err(words) = over_network(git, cwd, &args).await? {
@@ -1545,9 +1559,7 @@ pub(super) async fn drop_landed_remote(
             );
         }
     }
-    let landed = contains(git, cwd, &base_tip, &tip).await?
-        || (accepted_on_dev.is_none() && merged_by_tree(git, cwd, &base_tip, &tip).await?);
-    if !landed {
+    if !contains(git, cwd, &base_tip, &tip).await? {
         let short = tip.get(..9).unwrap_or(&tip);
         return kept(
             RemoteOutcome::NotLanded,
@@ -1584,30 +1596,15 @@ pub(super) async fn drop_landed_remote(
     }
 }
 
-/// `drop_landed_remote` that never fails what it follows (a merge, a removal): a git that failed reads as kept. A
-/// cancel still fails.
-async fn remote_copy(git: &Git, cwd: &str, branch: &str) -> Result<Option<RemoteCopy>, Fault> {
-    match drop_landed_remote(git, cwd, branch, None).await {
-        Err(fault) if !is_cancel(&fault) => Ok(Some(RemoteCopy {
-            outcome: RemoteOutcome::Failed,
-            message: format!(
-                "Its copy on origin ({branch}) stays: git failed ({}).",
-                fault.message
-            ),
-        })),
-        outcome => outcome,
-    }
-}
-
 async fn removable_tip(
     git: &Git,
     worktree: &WorktreeRef,
     retiring_worker: bool,
-) -> Result<Option<(String, Protect, bool)>, Fault> {
+) -> Result<Option<(String, Protect)>, Fault> {
     let (facts, tip, protect) = judge_landing(git, worktree, retiring_worker).await?;
     Ok(tip
         .filter(|_| facts.landed && facts.clean)
-        .map(|tip| (tip, protect, facts.squashed)))
+        .map(|tip| (tip, protect)))
 }
 
 /// A repository with an archive hook must run it under the host's supervisor before removal.
@@ -1642,9 +1639,7 @@ pub async fn remove_or_archive(
 /// repository at `base_cwd`, still on its branch at the tip judged, with no uncommitted or untracked file and whose
 /// work has landed in the parent's HEAD or upstream goes (another clone's worktree at a reused path never does).
 /// `judge_landing` is the one judge of landed; the branch goes with `update-ref -d` against the tip it judged, never
-/// `branch -d`, and its copy on `origin` once it landed in `origin/<base>` (`drop_landed_remote`). `keep_branch` keeps
-/// both: the local branch and its copy on `origin`. A worktree holding files git ignores that no other copy has, or a
-/// submodule, stays (the one removal, `disk::removal`).
+/// `branch -d`. Remote deletion requires separate authorization. A protected local file or submodule keeps the tree.
 pub async fn remove_safe(
     git: &Git,
     worktree: &WorktreeRef,
@@ -1674,8 +1669,7 @@ async fn remove_landed(
     retiring_worker: bool,
     go: crate::disk::removal::Go<'_>,
 ) -> Result<Option<SafeRemoval>, Fault> {
-    let Some((tip, protect, squashed)) = removable_tip(git, worktree, retiring_worker).await?
-    else {
+    let Some((tip, protect)) = removable_tip(git, worktree, retiring_worker).await? else {
         return Ok(None);
     };
     let expected = crate::disk::Expected {
@@ -1688,18 +1682,22 @@ async fn remove_landed(
     else {
         return Ok(None);
     };
-    // A squash preserves files but leaves unique commits. Keep both refs.
-    if keep_branch || (retiring_worker && squashed) {
-        return Ok(Some(SafeRemoval {
-            removal: Removal::BranchKept,
-            remote: None,
-        }));
-    }
-    // Finish local cleanup before any potentially slow network operation.
     let reference = format!("refs/heads/{}", worktree.branch);
-    let removal = delete_at(git, &removed.primary, &reference, &tip).await?;
-    let remote = remote_copy(git, &removed.primary, &worktree.branch).await?;
-    Ok(Some(SafeRemoval { removal, remote }))
+    let removal = if keep_branch
+        || retiring_worker
+            && !worker_integrated(git, &removed.primary, &worktree.branch, &tip).await?
+    {
+        Removal::BranchKept
+    } else {
+        delete_at(git, &removed.primary, &reference, &tip).await?
+    };
+    if retiring_worker {
+        super::worktree::prune_retired(git, &removed.primary).await?;
+    }
+    Ok(Some(SafeRemoval {
+        removal,
+        remote: None,
+    }))
 }
 
 /// A worktree an open just made and nobody used, as its `prepare` hears of it.
@@ -1803,8 +1801,7 @@ impl Merged {
 
 /// `git merge --no-ff` of the branch into the parent checkout's current branch `base_branch`, with a merge commit
 /// that names `label`. One that fails is aborted, so the parent's checkout is never left half merged: with conflicted
-/// files it is a conflict, else a `branch_error` with git's words. After a merge the branch's copy on `origin` goes
-/// when it already landed in `origin/<base>` (`drop_landed_remote`; the merge itself pushes nothing).
+/// files it is a conflict, else a `branch_error` with git's words. A local merge never changes a remote.
 pub async fn merge(
     git: &Git,
     worktree: &WorktreeRef,
@@ -1863,12 +1860,11 @@ pub async fn merge(
     }
     let sha = text(git, cwd, &["rev-parse", "--short", "HEAD"]).await?;
     let summary = text(git, cwd, &["diff", "--shortstat", "HEAD~1", "HEAD"]).await?;
-    let remote = remote_copy(git, cwd, &worktree.branch).await?;
     Ok(Merged::Done {
         merged: true,
         sha,
         summary,
-        remote,
+        remote: None,
     })
 }
 
@@ -2588,6 +2584,79 @@ pub mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    #[tokio::test]
+    async fn a_detached_rebase_still_holds_its_worker_branch() {
+        use crate::disk::removal_tests_support::run;
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        crate::git::repo_at(&repo);
+        let worker = home.path().join("worker");
+        let name = "momo/agent/rebasing";
+        let reference = format!("refs/heads/{name}");
+        run(
+            &repo,
+            &["worktree", "add", "-qb", name, worker.to_str().unwrap()],
+        );
+        let tip = run(&worker, &["rev-parse", "HEAD"]);
+        run(&worker, &["checkout", "-q", "--detach"]);
+        let admin = run(&worker, &["rev-parse", "--absolute-git-dir"]);
+        let rebase = std::path::Path::new(admin.trim()).join("rebase-merge");
+        std::fs::create_dir(&rebase).unwrap();
+        std::fs::write(rebase.join("head-name"), &reference).unwrap();
+        let git = crate::git::run::test_support::git();
+        let repo = repo.to_str().unwrap();
+        assert_eq!(
+            delete_at(&git, repo, &reference, tip.trim()).await.unwrap(),
+            Removal::BranchKept
+        );
+        assert!(has_branch(std::path::Path::new(repo), name));
+    }
+
+    #[tokio::test]
+    async fn retirement_needs_integration_history_and_leaves_origins_copy_alone() {
+        use crate::disk::removal_tests_support::run;
+        let root = two_clones("worker-default");
+        let repo = root.join("a");
+        let path = root.join("child");
+        let tree = WorktreeRef {
+            path: path.to_string_lossy().into_owned(),
+            branch: "momo/agent/landed".into(),
+            base_cwd: repo.to_string_lossy().into_owned(),
+        };
+        let git = crate::git::run::test_support::git();
+        run(&repo, &["worktree", "add", "-qb", &tree.branch, &tree.path]);
+        run(&path, &["commit", "--allow-empty", "-qm", "worker"]);
+        run(&repo, &["checkout", "-qb", "feature", &tree.branch]);
+        run(&repo, &["push", "-q", "origin", &tree.branch, "feature"]);
+        // Neither arbitrary parent HEAD nor a pushed copy makes the worker disposable.
+        assert!(
+            retire_worker(&git, &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(path.exists());
+        run(&repo, &["remote", "set-head", "origin", "feature"]);
+        let away = root.join("away");
+        run(
+            &repo,
+            &["worktree", "add", "-qb", "personal", away.to_str().unwrap()],
+        );
+        std::fs::rename(&away, root.join("offline")).unwrap();
+        let removed = retire_worker(&git, &tree, None, &|| true)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(removed.removal, Removal::Removed);
+        assert!(removed.remote.is_none());
+        assert!(!path.exists() && !has_branch(&repo, &tree.branch));
+        assert!(on_origin(&root, &tree.branch));
+        assert!(
+            run(&repo, &["worktree", "list", "--porcelain"]).contains("branch refs/heads/personal")
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// `fees.rs` with two functions that share the same lines around the fee each one sets.
     fn fees(retail: u32, wholesale: u32) -> String {
         let block = |fee: u32| {
@@ -2691,8 +2760,7 @@ pub mod tests {
             panic!("the merge conflicted");
         };
         assert!(merged);
-        let outcome = remote.map(|copy| copy.outcome);
-        assert_eq!(outcome, Some(RemoteOutcome::NotLanded));
+        assert!(remote.is_none());
         assert!(on_origin(&root, "topic"), "origin lost topic");
         let _ = std::fs::remove_dir_all(&root);
     }

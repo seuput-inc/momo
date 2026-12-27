@@ -33,6 +33,7 @@ it.skipIf(!existsSync(omp)).each([false, true])(
 			expect(body.includes("Work only in this session's folder")).toBe(mode !== "yolo");
 			expect(body.includes("worktree: false")).toBe(mode === "yolo");
 			expect(body.includes("OS temp roots (/tmp, %TEMP%, $TMPDIR)")).toBe(bot && mode === "yolo");
+			expect(body.includes("Never ask or set needs_you for Momo disk care")).toBe(bot && mode === "yolo");
 			expect(body).toContain("Provider safety approvals always require interactive confirmation.");
 		}
 	},

@@ -1108,7 +1108,13 @@ mod peer_tests {
             .await
             .unwrap();
         }
-        Box::pin(peer_services::tests::worktrees(&mut wire, home.path())).await;
+        let control = managed::tests::control(&profile, &momo_base::paths::momo_home(), &events);
+        Box::pin(peer_services::tests::worktrees(
+            &mut wire,
+            home.path(),
+            &control.agent,
+        ))
+        .await;
     }
 
     #[tokio::test]

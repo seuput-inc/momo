@@ -22,13 +22,28 @@ use crate::server::Fault;
 const INSPECT_CONCURRENCY: usize = 4;
 
 /// The real paths of the folders Momo's worktrees are in; either may be missing (never made, unreadable).
-#[derive(Deserialize, Clone, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct Roots {
     /// `~/momo/workspaces`: `<repo>/<name>` below it.
     pub workspaces: Option<String>,
     /// An older Momo's `~/.omp/wt`: `gui-<name>-<hash7>` below it.
     pub legacy: Option<String>,
+}
+
+/// Resolve the home first. Resolving a linked workspaces folder itself
+/// would authorize its destination for automatic build cleanup.
+pub async fn workspace_roots(home: &Path) -> Roots {
+    let name = |path: PathBuf| path.to_string_lossy().into_owned();
+    Roots {
+        workspaces: crate::fs::disk::real(home)
+            .await
+            .and_then(|home| super::worktree::workspace_root(&home))
+            .map(name),
+        legacy: crate::fs::disk::real(crate::paths::legacy_worktrees_root(home))
+            .await
+            .map(name),
+    }
 }
 
 fn gui_name(name: &OsStr) -> bool {
@@ -57,19 +72,10 @@ fn momo_made(roots: &Roots, real: &str) -> bool {
 /// cleanup that knows only a session's folder may offer git's safe removal. A person's own linked worktree elsewhere,
 /// and a folder or root that cannot be read, are not.
 pub async fn momo_made_below(home: &Path, folder: &Path) -> bool {
-    async fn real(path: PathBuf) -> Option<String> {
-        crate::fs::disk::real(path)
-            .await
-            .map(|real| real.to_string_lossy().into_owned())
-    }
-    let Some(folder) = real(folder.to_path_buf()).await else {
+    let Some(folder) = crate::fs::disk::real(folder).await else {
         return false;
     };
-    let roots = Roots {
-        workspaces: real(crate::paths::workspaces_root(home)).await,
-        legacy: real(crate::paths::legacy_worktrees_root(home)).await,
-    };
-    momo_made(&roots, &folder)
+    momo_made(&workspace_roots(home).await, &folder.to_string_lossy())
 }
 
 // The old readdir checked names, not file types. An unreadable root contributed nothing.
@@ -801,6 +807,13 @@ mod tests {
             let link = root.path().join("link");
             std::os::unix::fs::symlink(&made, &link).unwrap();
             assert!(momo_made_below(&home, &link).await);
+            let workspaces = crate::paths::workspaces_root(&home);
+            let other = root.path().join("outside");
+            std::fs::rename(&workspaces, &other).unwrap();
+            std::os::unix::fs::symlink(&other, &workspaces).unwrap();
+            assert!(workspace_roots(&home).await.workspaces.is_none());
+            assert!(!momo_made_below(&home, &made).await);
+            assert!(momo_made_below(&home, &legacy).await);
         }
     }
 

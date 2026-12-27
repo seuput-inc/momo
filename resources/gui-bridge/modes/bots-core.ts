@@ -174,6 +174,7 @@ export function botSection(bot: BotContext["bot"], soul: string | null): string 
 		SECTION.tools,
 		SECTION.extensions,
 		SECTION.tempCleanup,
+		SECTION.worktreeCleanup,
 		...SECTION.rules,
 		"",
 		fillSection(SECTION.intro, { name: bot.name, folder: bot.folder }),

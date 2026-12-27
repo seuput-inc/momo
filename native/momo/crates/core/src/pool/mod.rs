@@ -45,7 +45,7 @@ mod desktop_watch;
 pub(crate) use desktop_watch::close_finished_tabs;
 mod desktop_worktree;
 pub(crate) mod peer;
-pub(crate) use desktop_gui::repository::sweep_artifacts;
+pub(crate) use desktop_gui::repository::{retired::sweep_worktrees, sweep_artifacts};
 mod desktop_launch;
 mod desktop_paired;
 pub(crate) use desktop_paired::connect_restored_tabs;

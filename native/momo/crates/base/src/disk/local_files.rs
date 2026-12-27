@@ -105,22 +105,6 @@ fn is_regenerable_cache_entry(worktree: &Path, entry: &str) -> bool {
     is_regenerable_cache_path(entry) || has_cachedir_tag(worktree, entry)
 }
 
-// Require the Python environment marker. A directory named .venv alone
-// is not evidence that its contents can be rebuilt.
-fn virtual_environment(root: &Path, entry: &str) -> bool {
-    // A trailing slash would make lstat follow a directory link.
-    if !entry.ends_with('/') || !Path::new(entry).ends_with(".venv") {
-        return false;
-    }
-    let dir = root.join(entry.trim_end_matches('/'));
-    dir.symlink_metadata()
-        .is_ok_and(|m| !crate::fs::disk::linked(&m) && m.is_dir())
-        && dir
-            .join("pyvenv.cfg")
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file())
-}
-
 /// What removing a worktree would lose of the files git ignores.
 #[derive(Debug, Default, PartialEq)]
 pub struct LocalFiles {
@@ -136,21 +120,10 @@ enum Verdict {
     Unchecked,
 }
 
-/// Lists the ignored files of `worktree` excluding regenerable build and dependency caches.
-/// First runs a collapsed `git status --ignored=traditional` so git never walks huge ignored trees like
-/// `node_modules/` or `target/` when listing non-cache ignored files (`private_files`).
-/// Returns `None` when either git listing failed or truncated (fail closed).
-pub async fn list_non_cache_ignored(
+/// Git's collapsed ignored entries. Unreadable output never grants removal.
+pub(super) async fn ignored_entries(
     git: &Git,
     worktree: &str,
-) -> Result<Option<Vec<String>>, Fault> {
-    ignored_except_caches(git, worktree, false).await
-}
-
-pub(super) async fn ignored_except_caches(
-    git: &Git,
-    worktree: &str,
-    worker: bool,
 ) -> Result<Option<Vec<String>>, Fault> {
     let status = git
         .capped(
@@ -166,7 +139,7 @@ pub(super) async fn ignored_except_caches(
             STATUS_MAX_BYTES,
         )
         .await?;
-    if status.code != 0 || status.truncated {
+    if status.code != 0 || status.truncated || std::str::from_utf8(&status.stdout).is_err() {
         return Ok(None);
     }
     let ignored_entries: Vec<String> = status
@@ -175,6 +148,20 @@ pub(super) async fn ignored_except_caches(
         .filter_map(|entry| entry.strip_prefix("!! "))
         .map(str::to_owned)
         .collect();
+    Ok(Some(ignored_entries))
+}
+
+/// Lists the ignored files of `worktree` excluding regenerable build and dependency caches.
+/// First runs a collapsed `git status --ignored=traditional` so git never walks huge ignored trees like
+/// `node_modules/` or `target/` when listing non-cache ignored files (`private_files`).
+/// Returns `None` when either git listing failed or truncated (fail closed).
+pub async fn list_non_cache_ignored(
+    git: &Git,
+    worktree: &str,
+) -> Result<Option<Vec<String>>, Fault> {
+    let Some(ignored_entries) = ignored_entries(git, worktree).await? else {
+        return Ok(None);
+    };
     if ignored_entries.is_empty() {
         return Ok(Some(Vec::new()));
     }
@@ -182,10 +169,7 @@ pub(super) async fn ignored_except_caches(
     let excluded: Vec<String> = blocking(move || {
         ignored_entries
             .into_iter()
-            .filter(|entry| {
-                is_regenerable_cache_entry(&root, entry)
-                    || (worker && virtual_environment(&root, entry))
-            })
+            .filter(|entry| is_regenerable_cache_entry(&root, entry))
             .collect()
     })
     .await?;
@@ -202,16 +186,7 @@ pub(super) async fn ignored_except_caches(
 
 /// The ignored files of `worktree` its removal would lose, judged against the main checkout at `main`.
 pub async fn unsaved(git: &Git, worktree: &str, main: &str) -> Result<LocalFiles, Fault> {
-    unsaved_except_caches(git, worktree, main, false).await
-}
-
-pub(super) async fn unsaved_except_caches(
-    git: &Git,
-    worktree: &str,
-    main: &str,
-    worker: bool,
-) -> Result<LocalFiles, Fault> {
-    let Some(names) = ignored_except_caches(git, worktree, worker).await? else {
+    let Some(names) = list_non_cache_ignored(git, worktree).await? else {
         // The listing failed: nothing was judged, which is not the same as nothing at risk.
         return Ok(LocalFiles {
             paths: Vec::new(),
@@ -312,21 +287,6 @@ mod tests {
             std::fs::write(path, text).unwrap();
         }
         dir
-    }
-
-    #[test]
-    fn a_link_to_a_python_environment_is_not_a_regenerable_directory() {
-        let worktree = tree(&[("real/.venv/pyvenv.cfg", "home = python")]);
-        let root = worktree.path();
-        let target = root.join("real/.venv");
-        let link = root.join(".venv");
-        #[cfg(windows)]
-        crate::sys::junction(&target, &link).unwrap();
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert!(virtual_environment(root, "real/.venv/"));
-        assert!(link.join("pyvenv.cfg").is_file());
-        assert!(!virtual_environment(root, ".venv/"));
     }
 
     #[test]

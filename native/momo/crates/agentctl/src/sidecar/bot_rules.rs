@@ -44,6 +44,7 @@ struct Section {
     tools: String,
     extensions: String,
     temp_cleanup: String,
+    worktree_cleanup: String,
     intro: String,
     rules: Vec<String>,
     ready_hint: String,
@@ -96,10 +97,10 @@ pub(super) fn plain_worker_contract(bot: bool) -> &'static str {
     let [plain, delegated] = PLAIN.get_or_init(|| {
         let words = contract_words();
         let scope = format!("{}\n- {}", words.plain, words.cleanup);
+        let section = section_text();
         let delegated = format!(
-            "{scope}\n{}\n{}",
-            words.finished,
-            section_text().temp_cleanup
+            "{scope}\n{}\n{}\n{}",
+            words.finished, section.temp_cleanup, section.worktree_cleanup
         );
         [scope, delegated].map(|scope| words.text.replace("{scope}", &scope))
     });
@@ -302,10 +303,11 @@ fn common_rules() -> &'static str {
     RULES.get_or_init(|| {
         let words = section_text();
         format!(
-            "<momo-bot>\n{}\n{}\n{}\n{}",
+            "<momo-bot>\n{}\n{}\n{}\n{}\n{}",
             words.tools,
             words.extensions,
             words.temp_cleanup,
+            words.worktree_cleanup,
             words.rules.join("\n")
         )
     })
@@ -1075,7 +1077,6 @@ mod tests {
             "call `momo_item done` in that same turn",
             "Stalled worker notice",
             "read it with momo_session_read",
-            "Unmerged worktrees/branches with unmerged commits are protected and NOT deleted while unmerged",
             "put each recipient's draft in its own plain ```text code block with no Markdown formatting",
         ] {
             assert!(text.contains(required), "missing rule: {required}");
@@ -1097,23 +1098,36 @@ mod tests {
         ] {
             assert!(temp.contains(required), "missing OS temp rule: {required}");
         }
-        assert!(bot.contains(temp));
-        assert!(plain_worker_contract(true).contains(temp));
-        for other in [
-            worker_contract(),
-            plain_worker_contract(false),
-            cleanup_guidance(),
+        let worktree = &section_text().worktree_cleanup;
+        for required in [
+            "Never ask or set needs_you for Momo disk care",
+            "idle rebuildable caches (target/, .next*, node_modules, out/, dist/)",
+            "clean, idle Momo worktrees under workspaces/ and their local momo/agent/* branches",
+            "fully merged into dev/main or the remote default (git merge-base --is-ancestor)",
+            "No active session, process, open item, recent change, symlinked path, edits or untracked data",
+            "Missing session history and past owner input are OK",
         ] {
-            assert!(!other.contains(temp));
+            assert!(
+                worktree.contains(required),
+                "missing worktree rule: {required}"
+            );
+        }
+        for rule in [temp, worktree] {
+            assert!(bot.contains(rule));
+            assert!(plain_worker_contract(true).contains(rule));
+            for other in [
+                worker_contract(),
+                plain_worker_contract(false),
+                cleanup_guidance(),
+            ] {
+                assert!(!other.contains(rule));
+            }
         }
         for required in [
-            "Delegate automatic cleanup by exact path to a Full Access worktree: false worker",
-            "Never ask the owner, set needs_you or hold a merge for it.",
-            "rebuildable worktree output (target/, .next*, node_modules, out/, dist/)",
-            "its sessions' own temp folders outside OS temp",
-            "only if every momo_sessions row (folder=worktree, scope app then stored) confirms idle, item done or canceled and no owner input. Otherwise skip.",
-            "Protect uncommitted changes, unmerged commits, .env files and local data.",
-            "deletion outside automatic cleanup (project files, user data, local DBs/settings, app removal)",
+            "Delegate cache/temp cleanup by exact path to a Full Access worktree: false worker",
+            "Never ask or hold a merge.",
+            "Outside OS temp send item/session only if all momo_sessions rows (folder=worktree, app then stored) confirm idle, done/canceled and no owner input. Else skip.",
+            "deletion outside automatic cleanup (unmerged worktrees/branches, edits, untracked files, .env, project files, user data, local DBs/settings, app removal, remote branches)",
         ] {
             assert!(
                 bot.contains(required),

@@ -126,7 +126,12 @@ pub(in crate::hub::desktop) async fn check(wire: &mut Loopback, root: &Path) {
 }
 
 /// Another computer's session gets a worktree of a project here, lands it and gives it back.
-pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path) {
+pub(in crate::hub::desktop) async fn worktrees(
+    wire: &mut Loopback,
+    home: &Path,
+    control: &crate::agentctl::service::AgentControl,
+) {
+    use crate::agentctl::journal::items::{ItemLink, ItemRecord};
     use crate::git::sh;
     let repo = home.join("project");
     std::fs::create_dir_all(&repo).unwrap();
@@ -165,6 +170,35 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
         .await;
     assert_eq!(merged["result"]["merged"], true, "{merged}");
     assert!(repo.join("work.txt").is_file());
+    // A successful merge on the requesting computer does not release an
+    // open item on the host that owns the checkout.
+    control
+        .items()
+        .add(ItemRecord {
+            id: "local".into(),
+            bot: "host".into(),
+            session: "home".into(),
+            status: "waiting".into(),
+            links: vec![ItemLink {
+                kind: "file".into(),
+                target: folder.join("work.txt").to_string_lossy().into_owned(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let held = wire
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session}),
+        )
+        .await;
+    assert_eq!(held["ok"], true, "{held}");
+    assert!(held["result"].is_null() && folder.exists(), "{held}");
+    control
+        .items()
+        .change("local", |item| item.status = "done".into())
+        .unwrap();
     let gone = wire
         .request(
             "host.git.retire",
@@ -173,6 +207,7 @@ pub(in crate::hub::desktop) async fn worktrees(wire: &mut Loopback, home: &Path)
         .await;
     assert_eq!(gone["result"]["removal"], "removed", "{gone}");
     assert!(!folder.exists());
+    assert!(sh(&repo, &["branch", "--list", "momo/agent/far"]).is_empty());
 
     // A session that never opened gives its untouched worktree back.
     let mut unused = input;

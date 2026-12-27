@@ -3,14 +3,14 @@ pub(in crate::pool) mod retired;
 
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
-    git::{branches, project::default_git_runner, read, run::Git, worktree},
+    git::{branches, project::default_git_runner, read, run::Git, workspace_roots, worktree},
     pool::{AutoCloseTurn, checkout, desktop_control, removing::Claim, state::Entry},
     server::{Events, Scope},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use momo_base::fs::disk;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::Path,
     sync::{Arc, LazyLock},
     time::Instant,
@@ -611,7 +611,19 @@ pub(in crate::pool) async fn worker_worktree(
     method: &str,
     args: &Value,
 ) -> R<Value> {
-    let tree: branches::WorktreeRef =
+    worker_worktree_on(ctx, method, args, || {
+        crate::agentctl::service::instance(desktop_control::PORT)
+    })
+    .await
+}
+
+async fn worker_worktree_on(
+    ctx: &super::Ctx,
+    method: &str,
+    args: &Value,
+    control: impl FnOnce() -> R<crate::agentctl::service::AgentControl>,
+) -> R<Value> {
+    let mut tree: branches::WorktreeRef =
         serde_json::from_value(args["worktree"].clone()).map_err(Fault::invalid_params)?;
     let runner = default_git_runner()
         .await
@@ -639,15 +651,48 @@ pub(in crate::pool) async fn worker_worktree(
         .ok_or_else(super::super::no_desktop)?;
     // Windows has no process cwd inventory. Only the worker's own retirement
     // after its session exit receipt can use Git's held-folder retry there.
+    let control = control()?;
+    let Some(home) = disk::real(&control.momo_home).await else {
+        return Ok(Value::Null);
+    };
+    // Creation uses the configured home (e.g. /var), while Git reports
+    // its real path (/private/var). Resolve only that trusted prefix.
+    if let Ok(relative) = Path::new(&tree.path).strip_prefix(&control.momo_home) {
+        tree.path = disk::spelled(&home.join(relative));
+    }
     let path = Path::new(&path);
+    let Some(identity) = worktree::managed_worker(&home, &repo, Path::new(&tree.path)) else {
+        return Ok(Value::Null);
+    };
     let session = args["session"].as_str().map(str::to_owned);
+    let users = BuildSweep::for_control(ctx, control).await?;
+    if !momo_base::paths::same_folder(path, Path::new(&tree.path))
+        || users.working.uses_branch(&tree.branch)
+        || session
+            .as_deref()
+            .is_some_and(|id| users.working.uses_session(id))
+        || users
+            .occupied
+            .iter()
+            .any(|cwd| crate::disk::cleanup_holds(&tree.path, cwd))
+    {
+        return Ok(Value::Null);
+    }
     if !cfg!(windows) || session.is_none() {
         unused(&events, path).await?;
     }
     // Whoever opens the worker again goes first until git deletes the folder: an open already at the fence, or one
     // still on its way there.
     let claim = claim(ctx, path, true).await?;
-    let go = last_word(&claim, session);
+    let commit = last_word(&claim, session);
+    let current = users.recheck();
+    let port = ctx.out.id();
+    let go = || {
+        current()
+            && !crate::pool::windows_lifecycle::pending_exit_in(port, &tree.path)
+            && worktree::managed_worker(&home, &repo, path).as_ref() == Some(&identity)
+            && commit()
+    };
     let saved = dir
         .to_str()
         .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
@@ -771,17 +816,24 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
 /// Held by the one reclaim that runs.
 static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// Working items hold incremental builds. An idle tab or a saved transcript still holds the checkout itself.
+/// Open items hold incremental builds. Even an idle tab holds the checkout itself.
 struct BuildSweep<'a> {
     ctx: &'a super::Ctx,
     control: crate::agentctl::service::AgentControl,
     working: crate::agentctl::service::work::BuildUsers,
-    occupied: Vec<String>,
+    occupied: HashSet<String>,
 }
 
 impl<'a> BuildSweep<'a> {
     async fn read(ctx: &'a super::Ctx) -> R<Self> {
         let control = crate::agentctl::service::instance(desktop_control::PORT)?;
+        Self::for_control(ctx, control).await
+    }
+
+    async fn for_control(
+        ctx: &'a super::Ctx,
+        control: crate::agentctl::service::AgentControl,
+    ) -> R<Self> {
         let working = control
             .build_users()
             .ok_or_else(|| Fault::new("items_unknown", "Cannot check worker assignments"))?;
@@ -791,11 +843,13 @@ impl<'a> BuildSweep<'a> {
         } else {
             desktop_control::stored_sessions(ctx).await?
         };
-        let held = control.working_folders(
+        let mut occupied = control.working_folders(
             &working,
             catalog.as_array().ok_or_else(super::super::no_desktop)?,
         );
-        let occupied = real_folders(held.into_iter().collect()).await;
+        // An item can link to a symlink. Keep both its checkout and its destination.
+        let real = real_folders(occupied.iter().cloned().collect()).await;
+        occupied.extend(real);
         Ok(Self {
             ctx,
             control,
@@ -806,6 +860,13 @@ impl<'a> BuildSweep<'a> {
 
     fn current(&self) -> bool {
         self.control.build_users().as_ref() == Some(&self.working)
+    }
+
+    /// The final git check can run off the pool thread. Only take the item bindings with it.
+    fn recheck(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
+        let control = self.control.clone();
+        let working = self.working.clone();
+        move || control.build_users().as_ref() == Some(&working)
     }
 
     /// Check the same turns on the pool thread before each move and at confirmation. An unfamiliar path means
@@ -1061,11 +1122,6 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<(u64, usize)>
     Ok(total)
 }
 
-async fn workspace_roots(home: &Path) -> Value {
-    json!({"workspaces":disk::real(momo_base::paths::workspaces_root(home)).await,
-           "legacy":disk::real(momo_base::paths::legacy_worktrees_root(home)).await})
-}
-
 pub(super) async fn stored(ctx: &super::Ctx, events: &Events, cwd: &str, c: &Value) -> R<Value> {
     let runner = default_git_runner()
         .await
@@ -1159,7 +1215,7 @@ mod tests {
     use crate::pool::removing;
 
     // The desktop pool and the checkout request ledger live for the life of the process.
-    fn isolated(test: &str) -> bool {
+    pub(super) fn isolated(test: &str) -> bool {
         const CHILD: &str = "MOMO_TEST_CHECKOUT_CHILD";
         if std::env::var_os(CHILD).is_some() {
             return true;
@@ -1267,8 +1323,11 @@ mod tests {
     fn retired() -> Retired {
         use crate::git::{repo_at, sh};
         let root = tempfile::tempdir().unwrap();
-        let base = root.path().join("repo");
-        let tree = root.path().join("worker").to_string_lossy().into_owned();
+        let home = std::path::PathBuf::from(disk::spelled(&root.path().canonicalize().unwrap()));
+        let base = home.join("repo");
+        let folder = momo_base::paths::workspaces_root(&home).join("repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let tree = folder.join("worker").to_string_lossy().into_owned();
         let file = root
             .path()
             .join("worker.jsonl")
@@ -1294,9 +1353,13 @@ mod tests {
 
     impl Retired {
         async fn remove(&self) -> Value {
-            worker_worktree(&self.ctx, "removeSafeWorktree", &self.args)
-                .await
-                .unwrap()
+            let control = own_control(&self.ctx, Some(self._dirs[0].path().to_owned()));
+            let removed = worker_worktree_on(&self.ctx, "removeSafeWorktree", &self.args, || {
+                Ok(control.clone())
+            })
+            .await;
+            control.host.port().close();
+            removed.unwrap()
         }
 
         async fn reopen(&self) -> Result<(), &'static str> {
@@ -1371,6 +1434,36 @@ mod tests {
         assert!(!worker.asked(), "the tab holds the session now");
     }
 
+    #[tokio::test]
+    async fn an_exited_worker_cannot_remove_an_open_items_folder() {
+        use crate::agentctl::journal::items::{ItemLink, ItemRecord};
+        let worker = retired();
+        let control = own_control(&worker.ctx, Some(worker._dirs[0].path().to_owned()));
+        control
+            .items()
+            .add(ItemRecord {
+                id: "other".into(),
+                bot: "bot".into(),
+                session: "home".into(),
+                status: "needs_you".into(),
+                links: vec![ItemLink {
+                    kind: "file".into(),
+                    target: worker.tree.clone(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let result = worker_worktree_on(&worker.ctx, "removeSafeWorktree", &worker.args, || {
+            Ok(control.clone())
+        })
+        .await
+        .unwrap();
+        control.host.port().close();
+        assert!(result.is_null());
+        assert!(Path::new(&worker.tree).join(".git").exists());
+    }
+
     /// F23: a failed open's worktree is taken back while somebody opens a tab in it. The tab gets it.
     #[tokio::test]
     async fn an_open_goes_before_the_discard_of_a_failed_opens_worktree() {
@@ -1433,7 +1526,7 @@ mod tests {
     }
 
     #[cfg(unix)]
-    struct BuildControl(crate::agentctl::service::AgentControl);
+    pub(super) struct BuildControl(crate::agentctl::service::AgentControl);
 
     #[cfg(unix)]
     impl Drop for BuildControl {
@@ -1443,31 +1536,49 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn build_control(ctx: &super::super::Ctx) -> BuildControl {
+    pub(super) fn own_control(
+        ctx: &super::super::Ctx,
+        home: Option<std::path::PathBuf>,
+    ) -> crate::agentctl::service::AgentControl {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(7_910_000);
+        test_control(ctx, NEXT.fetch_add(1, Ordering::Relaxed), home)
+    }
+
+    fn test_control(
+        ctx: &super::super::Ctx,
+        port: u64,
+        momo_home: Option<std::path::PathBuf>,
+    ) -> crate::agentctl::service::AgentControl {
         use crate::agentctl::{
             journal::system_clock,
-            service::{self, AgentControl, Files},
+            service::{AgentControl, Files},
         };
         let desktop = ctx.with(|p| {
             let desktop = p.desktop.as_ref().unwrap();
             (desktop.events.clone(), desktop.profile.clone())
         });
         let state = serde_json::from_value(json!({"enabled":true,"tabs":[]})).unwrap();
-        let port = crate::ports::Port::open(&desktop.0, desktop_control::PORT, state).unwrap();
+        let port = crate::ports::Port::open(&desktop.0, port, state).unwrap();
         let files = Files {
             items: Some(desktop.1.join("items.json")),
+            momo_home,
             ..Default::default()
         };
-        let control = AgentControl::new(
+        AgentControl::new(
             port,
             Default::default(),
             &files,
             Default::default(),
             system_clock(),
         )
-        .unwrap();
-        service::test_register(desktop_control::PORT, control.clone());
+        .unwrap()
+    }
+
+    #[cfg(unix)]
+    pub(super) fn build_control(ctx: &super::super::Ctx) -> BuildControl {
+        let control = test_control(ctx, desktop_control::PORT, None);
+        crate::agentctl::service::test_register(desktop_control::PORT, control.clone());
         BuildControl(control)
     }
 
@@ -2201,6 +2312,11 @@ mod tests {
             fs::create_dir_all(dir.join("target/debug")).unwrap();
             fs::write(dir.join("Cargo.toml"), "[workspace]").unwrap();
             fs::write(dir.join("target/debug/app"), "binary").unwrap();
+            fs::write(
+                dir.join("target/CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            )
+            .unwrap();
         }
         sh(&wt, &["add", "-A"]);
         sh(&wt, &["commit", "-qm", "work"]);
@@ -2300,6 +2416,20 @@ mod tests {
         );
         assert!(wt.join("native/momo/target/debug/app").exists());
         sh(&wt, &["restore", "native/momo/Cargo.toml"]);
+        // Other ignored folders are not proof of regenerable build output.
+        assert!(
+            remove_worker(&git, &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_null()
+        );
+        for name in [".cache", ".generated"] {
+            fs::remove_dir_all(wt.join(name)).unwrap();
+        }
+        #[cfg(windows)]
+        for folder in ["native/momo", "native/momo/crates/tauri-shell"] {
+            fs::remove_dir_all(wt.join(folder).join("target")).unwrap();
+        }
         assert_eq!(
             remove_worker(&git, &tree, None, &|| true).await.unwrap()["removal"],
             "removed"

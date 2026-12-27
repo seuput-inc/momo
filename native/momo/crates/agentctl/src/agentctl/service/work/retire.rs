@@ -196,11 +196,12 @@ enum Judged {
     Held,
 }
 
-/// The bindings disk care must still see unchanged at the instant it takes build output.
-#[derive(Default, PartialEq, Eq)]
+/// The bindings disk care must still see unchanged before removing a checkout or its build output.
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct BuildUsers {
     pub sessions: HashSet<String>,
     pub(in crate::agentctl::service) worktrees: HashSet<String>,
+    pub(in crate::agentctl::service) branches: HashSet<String>,
 }
 
 impl BuildUsers {
@@ -213,11 +214,16 @@ impl BuildUsers {
                     || lists_conversation(s, path)
             })
     }
+
+    /// A local worker's branch can outlive its checkout and its catalog entry.
+    pub fn uses_branch(&self, name: &str) -> bool {
+        self.branches.contains(name)
+    }
 }
 
 impl AgentControl {
-    /// Local workers that still need their incremental builds, including a working item's linked sessions.
-    /// A closed tab can outlive its catalog row in the bot's worker links or in the session fates.
+    /// Waiting for a dependency or an owner decision still holds the item's work. A linked file
+    /// can be the only remaining reference to a checkout after a worker's tab and catalog row are gone.
     pub fn build_users(&self) -> Option<BuildUsers> {
         let mut users = BuildUsers::default();
         self.peer_receipts.relock().protect_builds(&mut users)?;
@@ -225,25 +231,36 @@ impl AgentControl {
         for item in self
             .items()
             .all_open()
-            .filter(|item| item.status == "working")
+            .filter(|item| matches!(item.status.as_str(), "working" | "waiting" | "needs_you"))
         {
             if let Some(work) = item.work.as_ref().filter(|work| work.device.is_none()) {
                 sessions.extend(work.accepted_tab.iter().chain(&work.session).cloned());
             }
-            for link in item.links.iter().filter(|link| link.kind == "session") {
-                if !item
-                    .work
-                    .as_ref()
-                    .is_some_and(|work| work.device.is_some() && work.names(&link.target))
+            for link in &item.links {
+                if link.kind == "file" && Path::new(&link.target).is_absolute() {
+                    users.worktrees.insert(link.target.clone());
+                } else if link.kind == "session"
+                    && !item
+                        .work
+                        .as_ref()
+                        .is_some_and(|work| work.device.is_some() && work.names(&link.target))
                 {
                     sessions.insert(link.target.clone());
+                }
+            }
+        }
+        if !users.sessions.is_empty() {
+            for worker in self.bots().all().iter().flat_map(|bot| &bot.workers) {
+                if worker.device.is_none() && users.uses_session(&worker.session) {
+                    users.worktrees.insert(worker.cwd.clone());
+                    users.branches.extend(worker.branch.iter().cloned());
                 }
             }
         }
         Some(users)
     }
 
-    /// The directories a working item can still name without a live tab. Missing records add no hold. A paired
+    /// The local paths an active item can still name without a live tab. Missing records add no hold. A paired
     /// worker's item is on another host, so its local checkout stays while that host holds the session.
     pub fn working_folders(
         &self,
@@ -262,13 +279,6 @@ impl AgentControl {
                 && let Some(cwd) = row["cwd"].as_str()
             {
                 folders.insert(cwd.to_owned());
-            }
-        }
-        for bot in self.bots().all() {
-            for worker in &bot.workers {
-                if worker.device.is_none() && users.uses_session(&worker.session) {
-                    folders.insert(worker.cwd.clone());
-                }
             }
         }
         let fates = self.fates();

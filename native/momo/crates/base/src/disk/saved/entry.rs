@@ -50,7 +50,7 @@ pub(in crate::disk) fn directory(dir: &Path) -> io::Result<File> {
 }
 
 #[cfg(windows)]
-fn windows_directory(dir: &Path, access: u32) -> io::Result<File> {
+pub(in crate::disk) fn windows_directory(dir: &Path, access: u32) -> io::Result<File> {
     use std::os::windows::fs::OpenOptionsExt;
     // Deny write and delete sharing so a checked directory cannot become a junction or be replaced.
     let file = File::options()
