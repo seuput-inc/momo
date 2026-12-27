@@ -219,6 +219,36 @@ it("sends only changed sections and marks removals, falling back when a receipt 
 	await firstTurn(b);
 });
 
+it("sends check-only changes once, then restores the current flags with the board on compaction", async () => {
+	const b = bridge();
+	const rows = Array.from({ length: 50 }, (_, i) => ({
+		number: i + 1,
+		title: `작업 ${i + 1} #99 🚀`,
+		status: i === 3 ? "waiting" : "working",
+	}));
+	const turn = async (items: object[]) => {
+		b.payload({ items, needsYou: [] });
+		const pending = b.start();
+		await b.memory(null, cursor);
+		const { message } = (await pending)!;
+		b.deliver(message);
+		// The session clock precedes the note and is independent of the board budget.
+		return { ...message, content: message.content.split("\n").slice(1).join("\n") };
+	};
+	const before = await turn(rows);
+	const flagged = rows.map(row => ({ ...row, needsCheck: row.number === 3 || row.number === 4 }));
+	const change = await turn(flagged);
+	const line = "Check #3 (no active worker). Recheck #4 (wait due).";
+	expect(change.content).toBe(`<momo-bot-note>\n${line}\n</momo-bot-note>`);
+	expect(Buffer.byteLength(change.content) * 5).toBeLessThan(Buffer.byteLength(before.content));
+	expect((await turn(flagged)).customType).toBe("momo.turn-clock");
+	b.compact();
+	const restored = await turn(flagged);
+	expect(restored.content).toContain("Open items:\n- #1 작업 1 #99 🚀 [working]");
+	expect(restored.content).toContain(line);
+	expect((await turn(rows)).content).toBe("<momo-bot-note>\nBoard flags cleared.\n</momo-bot-note>");
+});
+
 it.each(["", "error", "aborted"])("never builds on a note without a successful response (%s)", async reason => {
 	const b = bridge();
 	await firstTurn(b);

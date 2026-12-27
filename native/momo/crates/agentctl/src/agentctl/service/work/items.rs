@@ -26,7 +26,7 @@ use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::ptc::{self, OpStatus};
 use super::super::types::ReportCheck;
-use super::super::types::{ControlTab, ItemArgs, TabStatus};
+use super::super::types::{ControlTab, DeviceState, ItemArgs, TabStatus};
 use super::super::util::{Flight, join};
 use super::auto::same_worker_session;
 use super::bots::new_id;
@@ -725,6 +725,42 @@ pub(super) fn read_facts(
     (stale, limit, startup)
 }
 
+/// Compute the signal on the board's clock. A journal replay must not age
+/// the previous snapshot, or the deadline crossing disappears from the delta.
+pub(super) fn needs_check(state: &HostState, item: &ItemRecord, bot: &BotRecord, now: f64) -> bool {
+    match item.status.as_str() {
+        "waiting" => {
+            // An explicit deadline takes precedence over the bot's inactivity threshold.
+            let due = item
+                .wait
+                .as_ref()
+                .and_then(|wait| wait.until.as_deref())
+                .and_then(parse_iso)
+                .or_else(|| stale_at(item, bot.stale_days?, false));
+            if due.is_none_or(|at| at > now) {
+                return false;
+            }
+        }
+        "working" => {}
+        _ => return false,
+    }
+    // Reservations, termination and an unreachable worker host are not evidence of abandonment.
+    if let Some(work) = item.work.as_ref().filter(|work| !work.released)
+        && (work.revoked
+            || work.session.is_none()
+            || work.device.as_deref().is_some_and(|id| {
+                state
+                    .device(id)
+                    .is_none_or(|device| device.state != DeviceState::Online)
+            }))
+    {
+        return false;
+    }
+    !item_sessions(state, item)
+        .iter()
+        .any(|(tab, _)| tab.recovering() || matches!(session_state(tab), "working" | "waiting"))
+}
+
 /// Only fields projected by `bot_context` warrant another pass over the chats.
 fn context_changed(old: &ItemRecord, new: &ItemRecord, now: f64) -> bool {
     if old.status == new.status
@@ -732,6 +768,8 @@ fn context_changed(old: &ItemRecord, new: &ItemRecord, now: f64) -> bool {
         && old.question == new.question
         && old.snoozed_until == new.snoozed_until
         && (old.status != "planned" || old.after == new.after)
+        && (old.status != "waiting" || (old.wait == new.wait && old.touched == new.touched))
+        && (!matches!(old.status.as_str(), "working" | "waiting") || old.links == new.links)
     {
         return false;
     }

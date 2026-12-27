@@ -86,9 +86,11 @@ it.skipIf(!existsSync(omp))(
 		const cursor = { scope: "stock", lines: ["hash"] };
 		writeFileSync(resolve(session.root, "MEMORY.md"), "- unapproved local file");
 		const bot = { id: "ada", name: "Ada", folder: session.root };
-		const open = { number: 1, title: "Board-1090", status: "working" };
+		const open = { number: 1, title: "Board-1090", status: "working", needsCheck: true };
+		const due = { number: 3, title: "Wait-1101", status: "waiting", needsCheck: true };
+		const checks = "Check #1 (no active worker). Recheck #3 (wait due).";
 		const waiting = { number: 2, title: "Owner-1090", status: "needs_you", question: { text: "Ship?" } };
-		await session.bridge.request(BOT_METHOD, { bot, items: [open, waiting], needsYou: [waiting] });
+		await session.bridge.request(BOT_METHOD, { bot, items: [open, waiting, due], needsYou: [waiting] });
 		const connect = (current: typeof session) =>
 			current.bridge.onEvent(event => {
 				if (event.type !== "work_context") return;
@@ -104,12 +106,14 @@ it.skipIf(!existsSync(omp))(
 		]);
 		expect(provider.bodies.at(-1)).toContain("snapshot-958");
 		expect(provider.bodies.at(-1)?.match(/Owner-1090/g)).toHaveLength(1);
-		await session.bridge.request(BOT_METHOD, { bot, items: [open], host: "busy-1090" });
+		expect(provider.bodies.at(-1)).toContain(checks);
+		await session.bridge.request(BOT_METHOD, { bot, items: [open, due], host: "busy-1090" });
 		await session.turn("Continue ".repeat(10000));
 		expect(requests[1]).toMatchObject({ cursor });
 		expect(provider.bodies.at(-1)?.match(/snapshot-958/g)).toHaveLength(1);
 		expect(provider.bodies.at(-1)).toContain("delta-958");
 		expect(provider.bodies.at(-1)?.match(/Board-1090/g)).toHaveLength(1);
+		expect(provider.bodies.at(-1)?.split(checks)).toHaveLength(2);
 		expect(provider.bodies.at(-1)).toContain("Removed from list: #2.");
 		expect(provider.bodies.at(-1)).toContain("Host: busy-1090.");
 		const compact = await session.send({ type: "compact" });
@@ -118,7 +122,8 @@ it.skipIf(!existsSync(omp))(
 		expect(requests).toHaveLength(3);
 		expect(requests[2]).not.toHaveProperty("cursor");
 		expect(provider.bodies.at(-1)).toContain("snapshot-958");
-		expect(provider.bodies.at(-1)).toContain("Open items:\\n- #1 Board-1090 [working]\\n\\nHost: busy-1090.");
+		const board = `Open items:\\n- #1 Board-1090 [working]\\n- #3 Wait-1101 [waiting]\\n${checks}\\n\\nHost: busy-1090.`;
+		expect(provider.bodies.at(-1)).toContain(board);
 		await Promise.all(replies);
 		await session.quit();
 		const resumed = await startOmp({ ...options, resume: session.root });
@@ -126,9 +131,7 @@ it.skipIf(!existsSync(omp))(
 		await resumed.turn("After relaunch");
 		expect(requests).toHaveLength(4);
 		expect(requests[3]).not.toHaveProperty("cursor");
-		expect(
-			provider.bodies.at(-1)?.match(/Open items:\\n- #1 Board-1090 \[working\]\\n\\nHost: busy-1090\./g),
-		).toHaveLength(2);
+		expect(provider.bodies.at(-1)?.split(board)).toHaveLength(3);
 		await Promise.all(replies);
 	},
 	180_000,

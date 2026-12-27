@@ -50,6 +50,9 @@ struct Section {
     intro: String,
     rules: Vec<String>,
     ready_hint: String,
+    idle_hint: String,
+    wait_hint: String,
+    checks_cleared: String,
     soul: String,
     no_soul: String,
     soul_max: usize,
@@ -461,6 +464,7 @@ struct DigestItem {
     status: String,
     ask: String,
     ready: bool,
+    needs_check: bool,
 }
 
 impl DigestItem {
@@ -574,6 +578,7 @@ fn digest_item(value: &Value) -> Option<DigestItem> {
         status,
         ask,
         ready,
+        needs_check: value["needsCheck"] == true,
     })
 }
 
@@ -587,12 +592,54 @@ struct ItemList {
     numbers: Vec<u64>,
     text: String,
     rows: Option<Vec<DigestItem>>,
-    hint: bool,
+    batch: bool,
+    checks: Option<String>,
+}
+
+/// A sample of the board's own item numbers, even if the titles below are clipped.
+fn check_hint(rows: &[DigestItem], status: &str, template: &str) -> String {
+    let mut flagged = rows
+        .iter()
+        .filter(|row| row.status == status && row.needs_check);
+    let mut ids = flagged
+        .by_ref()
+        .take(3)
+        .map(|row| format!("#{}", row.number))
+        .collect::<Vec<_>>()
+        .join(", ");
+    if ids.is_empty() {
+        return String::new();
+    }
+    let more = flagged.count();
+    if more > 0 {
+        write!(ids, " (+{more})").unwrap();
+    }
+    fill(template, &[("items", &ids)])
+}
+
+fn hint_line(batch: bool, checks: &str) -> String {
+    match (batch, checks.is_empty()) {
+        (false, _) => checks.to_owned(),
+        (true, true) => section_text().ready_hint.clone(),
+        (true, false) => format!("{} {checks}", section_text().ready_hint),
+    }
 }
 
 impl ItemList {
     fn new(rows: Vec<DigestItem>, label: &str, budget: usize, suggest: bool) -> Self {
-        let hint = suggest && rows.iter().filter(|row| row.ready).count() >= 2;
+        let batch = suggest && rows.iter().filter(|row| row.ready).count() >= 2;
+        let checks = suggest.then(|| {
+            let words = section_text();
+            [
+                check_hint(&rows, "working", &words.idle_hint),
+                check_hint(&rows, "waiting", &words.wait_hint),
+            ]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+        });
+        let hint = hint_line(batch, checks.as_deref().unwrap_or_default());
         let mut text = String::new();
         if !rows.is_empty() {
             text.push_str(label);
@@ -601,16 +648,12 @@ impl ItemList {
                 row.append(&mut text, None);
             }
         }
-        let limit = if hint {
-            budget - section_text().ready_hint.len() - 1
-        } else {
-            budget
-        };
+        let limit = budget - hint.len() - usize::from(!hint.is_empty());
         let truncated = text.len() > limit;
         text = bounded(text, limit);
-        if hint {
+        if !hint.is_empty() {
             text.push('\n');
-            text.push_str(&section_text().ready_hint);
+            text.push_str(&hint);
         }
         if truncated {
             text.shrink_to_fit();
@@ -619,7 +662,8 @@ impl ItemList {
             numbers: rows.iter().map(|row| row.number).collect(),
             text,
             rows: (!truncated).then_some(rows),
-            hint,
+            batch,
+            checks,
         }
     }
 
@@ -643,7 +687,8 @@ impl ItemList {
                     return None; // reordered survivors
                 }
                 last = Some(i);
-                if row == prior {
+                // The hint reports check changes independently of the visible row.
+                if row.title == prior.title && row.status == prior.status && row.ask == prior.ask {
                     continue;
                 }
             }
@@ -653,11 +698,22 @@ impl ItemList {
             }
             row.append(&mut text, prior.map(|(_, row)| row));
         }
-        if self.hint && (!text.is_empty() || !old.hint) {
+        let checks = match self.checks.as_deref() {
+            Some(current) if self.checks != old.checks && !rows.is_empty() => {
+                if current.is_empty() && old.checks.is_some() {
+                    &section_text().checks_cleared
+                } else {
+                    current
+                }
+            }
+            _ => "",
+        };
+        let hint = hint_line(self.batch && (!text.is_empty() || !old.batch), checks);
+        if !hint.is_empty() {
             if !text.is_empty() {
                 text.push('\n');
             }
-            text.push_str(&section_text().ready_hint);
+            text.push_str(&hint);
         }
         (text.len() <= budget).then_some(text)
     }
@@ -1218,12 +1274,38 @@ mod tests {
         let rules = common_rules();
         for required in [
             &[
+                "plan step",
+                "follow-up",
+                "future batch",
+                "before dispatch",
+                "momo_item add",
+                "done_means",
+                "after",
+                "wait",
+                "until",
+            ][..],
+            &[
+                "new chat",
+                "rollover",
+                "restart",
+                "resume authorized ready work",
+                "Open items",
+                "momo_item show",
+            ],
+            &[
+                "past releases",
+                "resolved waits",
+                "duplicates",
+                "obsolete",
+                "momo_item cancel",
+            ],
+            &[
                 "momo_item set",
                 "ask",
                 "options",
                 "zero-based",
                 "Never guess",
-            ][..],
+            ],
             &[
                 "momo_item withdraw",
                 "question id",
@@ -1413,6 +1495,49 @@ mod tests {
         context["bot"]["paused"] = false.into();
         context["items"].as_array_mut().unwrap().pop();
         assert!(!digest(&context).full().contains(hint));
+    }
+
+    #[test]
+    fn board_checks_share_one_bounded_line_and_only_changes_cost_another_note() {
+        let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
+        let mut rows: Vec<_> = (1..=50)
+            .map(|number| json!({"number":number,"title":format!("작업 {number} #99 🚀"),"status":"working"}))
+            .collect();
+        let board = |rows: &[Value]| digest(&json!({"items":rows}));
+        let before = board(&rows);
+        rows[2]["needsCheck"] = true.into();
+        let flagged = board(&rows);
+        let change = flagged.delta(&before);
+        assert_eq!(change, "Check #3 (no active worker).");
+        assert!(change.len() * 5 <= flagged.full().len());
+        assert_eq!(flagged.delta(&flagged), "");
+        rows[3]["status"] = "waiting".into();
+        assert_eq!(
+            board(&rows).delta(&flagged),
+            "Open item updates:\n- #4 [waiting]"
+        );
+
+        for (i, row) in rows.iter_mut().enumerate() {
+            row["title"] = "미리🚀".repeat(100).into();
+            row["status"] = match i {
+                0..=1 => "planned",
+                2..=45 => "working",
+                _ => "waiting",
+            }
+            .into();
+            row["ready"] = (i < 2).into();
+            row["needsCheck"] = (i >= 42).into();
+        }
+        let clipped = board(&rows).full();
+        assert!(clipped.len() <= BUDGETS.items);
+        assert_eq!(
+            crate::sha256_hex(clipped.as_bytes()),
+            cases["checksOverflowSha256"]
+        );
+        assert!(clipped.contains(&BUDGETS.truncated));
+        assert!(clipped.ends_with(
+            "Check #43, #44, #45 (+1) (no active worker). Recheck #47, #48, #49 (+1) (wait due)."
+        ));
     }
 
     /// The bridge's `botDigest` for the same context (bots-core.ts): a bot chat on another backend gets the items,

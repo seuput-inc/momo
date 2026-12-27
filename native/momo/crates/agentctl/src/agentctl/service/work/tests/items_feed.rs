@@ -1614,7 +1614,8 @@ async fn bot_changes_skip_legacy_events_without_a_subscriber() {
 }
 
 #[tokio::test]
-async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_a_new_question_reaches_it() {
+async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_wait_deadlines_and_questions_reach_it()
+ {
     let root = Scratch::new();
     let (sent, mut digests) = tokio::sync::mpsc::unbounded_channel();
     let main = bots_main(Mails::default(), move |method, args| {
@@ -1629,7 +1630,7 @@ async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_a_new_question_r
     let initial = digests.try_recv().unwrap();
     assert_eq!(
         initial["items"],
-        json!([{"number":1,"title":"work","status":"working"}])
+        json!([{"number":1,"title":"work","status":"working","needsCheck":true}])
     );
     assert_eq!(initial["needsYou"], json!([]));
     let before = host.items().full_reads();
@@ -1657,6 +1658,23 @@ async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_a_new_question_r
         .items_query_from(&json!({"protocol":2,"action":"itemDetail","bot":"b","id":1}))
         .unwrap();
     assert_eq!(detail["events"][1]["text"], "kept in detail");
+    // Extending an overdue wait changes only its flag. The status and title stay the same.
+    for (offset, due) in [(-86_400_000.0, true), (86_400_000.0, false)] {
+        let until = crate::aimemory::value::iso((host.now() + offset) as u64);
+        let result = tool(json!({
+            "action":"set", "item":"#1", "wait":"private condition", "until":until
+        }))
+        .await;
+        assert!(!result.is_error, "{}", result.text);
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), digests.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let row = &next["items"][0];
+        assert_eq!(row["status"], "waiting");
+        assert_eq!(row["needsCheck"] == true, due);
+        assert!(row.get("wait").is_none());
+    }
     let result = tool(
         json!({"action":"set","item":"#1","ask":"Which?","options":["A","B"],"recommended":1}),
     )
@@ -1669,6 +1687,7 @@ async fn a_numeric_bot_comment_leaves_the_chat_digest_alone_but_a_new_question_r
     assert_eq!(next["needsYou"], next["items"]);
     let row = &next["items"][0];
     assert_eq!(row["status"], "needs_you");
+    assert!(row.get("needsCheck").is_none());
     assert_eq!(row["question"]["text"], "Which?");
     assert_eq!(row["question"]["options"], json!(["A", "B"]));
     assert_eq!(row["question"]["recommended"], 1);

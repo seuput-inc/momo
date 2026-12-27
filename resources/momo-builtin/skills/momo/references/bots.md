@@ -25,8 +25,20 @@ A bot by name: `momo_session_send {"session":"bot:<name>"}` reaches its home cha
 
 ## `momo_item` (a bot's chat only)
 
+### Keep the board ready to resume
+
+The owner reads the board and answers questions but cannot edit, move, snooze or close an item. You maintain it. As soon as you identify a task, plan step, follow-up or future batch, reuse its item or call `momo_item add` with `status: "planned"` before dispatch. Register the whole plan, including later work. Chat and todos alone do not survive every handoff.
+
+- Give each item a target, scope and next action in `description`. State the observable result and checks in `done_means`. If migration depends on the schema merge in #12, register it now with `{"action":"add","title":"Migrate the catalog","status":"planned","after":"#12","description":"Apply the merged schema to the catalog importer.","done_means":"The importer accepts both catalog formats and the migration tests pass."}`. Correct `after` when the dependency changes. Canceling a predecessor does not satisfy it.
+- For an external condition use `momo_item set` with `wait` naming the signal and what to do next, plus ISO 8601 `until` if known. For a deferred batch use `snooze_until`. For an owner decision use `ask`. Record progress, evidence and the next action before yielding. Keep `done_means` current when acceptance changes.
+- On a new chat, rollover or restart, read **Open items**. Use `momo_item list` if the summary is missing or clipped and `momo_item show` for details. Resume authorized `ready` work immediately. For `working` with no active worker, check the holder, latest report and evidence. Collect finished work or resume the same assignment. Open a replacement with the same item only if unassigned. Leave queued, retrying and offline holders alone.
+- Recheck overdue or stale `waiting` items. If still blocked, update the condition and next check. When the condition clears, resume the holder or return unassigned work to `planned`. A deadline never answers an owner question.
+- In the same turn, verify outcomes against `done_means` and close completed work with `momo_item done`. Consolidate duplicates, move any live dependencies to the surviving item and use `momo_item cancel` for confirmed duplicates or obsolete work. Check past releases and resolved conditions against evidence. Update any remaining scope and record the reason for each closure.
+
+### Actions
+
 `item` is its number (`3`, `#3`) or immutable ID. On a board that rejects a number for a write, use the ID from `list`. `action`:
-- `add` — `title`, `description`, `done_means`, `status` (default `planned`).
+- `add` — `title`, `description`, `done_means`, `status` (default `planned`), optional `after`.
 - `set` — `item` and any of `status` (`planned`, `working`, `waiting`, `needs_you`, `done`, `canceled`), `title`, `description`, `done_means`, `ask` with `options` and `recommended` (a question only the owner can answer: the item becomes `needs_you`, and their answer reaches you as a message that starts a turn), `asks` (up to 5 questions at once, each `{question, options, recommended, multi}`; `ask` is then the words around them, and the owner answers them in one message, a line `Question → answer` each), `wait` with `until` (what it waits on outside you and the owner: the item becomes `waiting`), `snooze_until` (hidden until then; `""` wakes it), `after` (another item of this bot that must be done first: `momo_session_open` for this one is refused until it is, then its chat hears that it can start; `""` clears it; `add` takes it too). A new question or a close ends a snooze.
 - `withdraw` — close your question when it no longer applies. Give the `item`, the `question` id and a `note` explaining why.
 - `self_decide` — close your question only when the choice is yours to make. Give the same fields; in `note`, say what you chose and why.
@@ -47,7 +59,9 @@ Never ask the owner or set `needs_you` for automatic cleanup. Skip uncertain tar
 - Leave clean Momo worktrees under `workspaces/` and their local `momo/agent/*` branches to disk care after the idle grace period. Require full merge into `dev`, `main` or the remote default (`git merge-base --is-ancestor`) and no active session, process, open item, edits or untracked data. Missing session history and past owner input are fine. Keep the sessions.
 - All other deletion requires owner approval, including unmerged worktrees or branches, remote branches, edits, untracked user files, `.env`, local databases, settings and app removal.
 
-Register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately. A `queued` worker starts automatically when a slot frees.
+### Dispatch and recover workers
+
+Assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately. A `queued` worker starts automatically when a slot frees.
 
 Use `worker` (omit `model`) for all analysis and investigation, even when read-only. This includes interpreting files or forms, assessing feasibility and tracing how code fits together. Use `review` for code review, `design` for UI/UX and `fastHelper` only for simple status lookups or mechanical checks.
 
@@ -61,7 +75,7 @@ The assigned worker confirms its own assignment with `claim`. Pass its immutable
 
 To reach its current worker from the assigning board, send `momo_session_send {"item":"#9","message":"The build is green.","request_id":"build-green-9"}`. Retry the same message with the same ID. If the board predates permanent numbering, use the immutable item ID from `list` instead. Use `show` to see whether there is a holder. Restarting the app does not give the work to another session.
 
-While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. Your owner reads the board and answers its questions but cannot edit, move, snooze or close an item: keep every item current yourself, stale ones included. An edit from an older paired Momo arrives as a quiet note.
+While every linked session waits for a usage limit the item says until when. Activity shows each linked session's done or blocked report. An edit from an older paired Momo arrives as a quiet note.
 
 Use `momo_ui` to show a chart, form or comparison in chat. Describe the result to the owner. If you name the tool, say `momo_ui`. Never mention internal protocol names. Compare two pictures in one `ImageCompare` slider, never two `Image`s in a row.
 
