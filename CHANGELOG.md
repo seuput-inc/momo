@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.18.49] - 2026-12-27
+
+봇마다 홈 채팅이 하나로 정리됐고, 긴 그룹 채팅에서도 메시지가 빨리 뜨고 입력이 더 부드러워졌습니다.
+
+- **봇 홈** — 사이드바에서 봇을 누르면 바로 홈 채팅이 열립니다. 봇 아래의 채팅 목록과 새 채팅 메뉴를 없앴습니다. 기존 대화와 작업 기록은 그대로 남고, 새 창은 봇 폴더 밖에서 열립니다.
+- **그룹 채팅** — 긴 대화도 화면에 보이는 메시지부터 표시합니다. 맨 아래에서는 ↓ 버튼이 사라지고, 새 메시지나 ‘생각하는 중...’ 표시가 뜨거나 답변이 이어지면 화면이 자동으로 내려갑니다. 위로 스크롤하면 읽던 위치를 지킵니다. 코드 블록 안의 `@all`은 다른 봇을 부르지 않습니다.
+- **대화에 남는 이미지** — `momo_ui`로 보여 준 로컬 이미지를 대화가 저장된 기기에 보관합니다. 원래 작업 폴더를 정리한 뒤에도 대화를 다시 열거나 연결된 컴퓨터와 휴대폰에서 볼 수 있습니다.
+- **첫 화면과 애니메이션** — 첫 화면에 필요한 JavaScript를 1.87 MB에서 1.43 MB로 줄였습니다. 진행 표시를 한꺼번에 갱신하고 화면 밖에서는 애니메이션을 멈춰 CPU 사용량을 줄였습니다.
+- **파일과 대화 목록** — 큰 파일을 주고받을 때 메모리를 덜 쓰고, 연결된 기기에서 긴 대화 목록을 더 빨리 갱신합니다. 같은 Git 변경 목록을 여러 곳에서 요청해도 한 번만 읽습니다.
+- **작업 보드와 속도 표시** — 연결된 기기에서 여러 화면이 동시에 요청한 보드 변경 내역을 한 번만 가져옵니다. 화면에 보이는 워커의 속도만 조회하고, 작업이 많을 때도 프로젝트 이름을 더 빨리 찾습니다.
+- **토큰 사용량** — Direct API가 요청 앞부분을 캐시에서 재사용하기 쉬워졌습니다. 파일을 읽거나 명령과 MCP 도구를 실행할 때, 표에서 행을 고르거나 대화 목록을 조회할 때 반복해서 보내는 정보도 줄였습니다. 봇이 이미 확인한 업무 목록은 변경분만 보내 테스트에서 전송량이 81% 줄었습니다.
+- **작업 폴더 정리** — Momo가 작업용으로 만든 Git 작업 트리와 로컬 브랜치는 변경 내용이 모두 병합되고 사용이 끝난 것을 확인한 뒤 자동으로 정리합니다. 저장된 대화와 원격 브랜치는 유지합니다.
+- **검색과 검증** — 이전 대화에서 관련 내용을 찾을 때 중복을 먼저 걸러 더 다양한 결과를 보여 줍니다. 워커가 현재 맡은 작업에서 실행한 검사만 증빙으로 인정합니다. 중첩된 Rust 테스트도 인식하고 버전 태그 조회에 실패하면 배포를 중단합니다. KaTeX를 0.19.3, Biome을 2.6.12로 업데이트했습니다.
+
+<!-- en -->
+
+Each bot now has one home chat, and long group conversations are faster to read and type in.
+
+- **Bot home** — Select a bot in the sidebar to open its home chat directly. We removed the nested chat list and new chat menu. Existing conversations and work history are preserved, and new windows open outside bot folders.
+- **Group chats** — Long conversations display the messages in view first. At the bottom, the chat follows new messages, thinking indicators and replies as they stream in, and hides the ↓ button. Scroll up and your place stays put. Writing `@all` inside a code block no longer calls other bots.
+- **Images in chat** — Momo saves local images shown with `momo_ui` on the device that holds the conversation. You can reopen them on that device, a paired computer or your phone even after the original work folder is gone.
+- **Startup and animations** — The first screen loads 1.43 MB of JavaScript, down from 1.87 MB. Momo updates progress indicators together and pauses offscreen animations to reduce CPU use.
+- **Files and conversation lists** — Large file transfers use less memory, and long conversation lists refresh faster on paired devices. Views that request the same Git change list share one read.
+- **Work board and speed indicators** — When several views on a paired device request the same board changes, Momo fetches them once. Momo checks speeds only for visible workers and finds project names faster on large boards.
+- **Token use** — Direct API requests now share a more consistent prefix for caching. File reads, command output, MCP results, selected rows and session listings contain less repeated information. Bots receive only changes to a work list they’ve already acknowledged, reducing the data sent by 81% in tests.
+- **Workspace cleanup** — Momo automatically removes worktrees and local branches it created after checking that all changes are merged and the workspace is clean and idle. Saved conversations and remote branches stay intact.
+- **Search and checks** — When recalling earlier conversations, Momo filters out duplicates before counting results. Only checks run for a worker’s current assignment count as evidence. Momo now recognizes nested Rust tests and stops a release if the version tag lookup fails. We updated KaTeX to 0.19.3 and Biome to 2.6.12.
+
 ## [0.18.48] - 2026-12-27
 
 Momo가 더 빨리 열리고, 봇 그룹 채팅에서 다른 탭에 다녀와도 읽던 곳부터 이어 볼 수 있습니다.
