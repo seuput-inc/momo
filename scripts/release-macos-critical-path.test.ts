@@ -13,6 +13,7 @@ import {
 	MAX_BATCH_CHARS,
 	missingLibBinaries,
 	orderPlans,
+	runPlans,
 	runPool,
 	watchBatch,
 } from "../.github/actions/native-check/unit-shard.mjs";
@@ -344,6 +345,28 @@ describe("native-check parallel unit binary execution (#202)", () => {
 		expect(plans.flatMap(plan => plan.batches.flatMap(batch => batch.slice(1))).sort()).toEqual(tests);
 		expect(executionPlans(target, tests, tests, 1, 1, "win32").map(plan => plan.batches)).toEqual([[[]]]);
 		expect(executionPlans(target, tests, tests, 1, 3, "darwin")).toHaveLength(3);
+	});
+
+	it("finishes Windows home receipt checks before competing binaries and retains their failures (#1125)", async () => {
+		const home = Array.from({ length: 7 }, (_, i) => `agentctl::service::work::tests::home_repo::case_${i}`);
+		const tests = [...home, "agentctl::service::work::other", "sidecar::one", "sidecar::two"].sort();
+		const plans = executionPlans(target, tests, tests, 1, 4, "win32");
+		expect(plans[0].batches).toEqual([["--exact", ...home]]);
+		expect(plans.flatMap(plan => plan.mine).sort()).toEqual(tests);
+		expect(plans.at(-1)?.mine).toEqual(["sidecar::one", "sidecar::two"]);
+		let finished = false;
+		const results = await runPlans(plans, 4, async plan => {
+			if (plan !== plans[0]) {
+				expect(finished).toBe(true);
+				return false;
+			}
+			await new Promise<void>(resolve => setImmediate(resolve));
+			finished = true;
+			return true;
+		});
+		expect(results).toEqual([true, false, false]);
+		expect(executionPlans(target, tests, tests, 1, 4, "darwin")).toHaveLength(4);
+		expect(executionPlans(target, tests, tests, 1, 1, "win32").map(plan => plan.batches)).toEqual([[[]]]);
 	});
 
 	it("orders HEAVY_FIRST_CRATES first (LPT), then by descending test count without mutating input", () => {

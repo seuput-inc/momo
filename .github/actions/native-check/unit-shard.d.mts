@@ -54,6 +54,13 @@ export declare function canSplitAgentctl(
 	withIntegration: boolean,
 	total: number,
 ): boolean;
+interface TestPlan {
+	target: TestBinary;
+	tests: string[];
+	mine: string[];
+	batches: string[][];
+	beforePool?: boolean;
+}
 export declare function executionPlans(
 	target: TestBinary,
 	tests: string[],
@@ -61,7 +68,12 @@ export declare function executionPlans(
 	total: number,
 	lanes: number,
 	platform?: NodeJS.Platform,
-): { target: TestBinary; tests: string[]; mine: string[]; batches: string[][] }[];
+): TestPlan[];
+export declare function runPlans(
+	plans: TestPlan[] | AsyncIterable<TestPlan>,
+	limit: number,
+	run: (plan: TestPlan) => Promise<boolean>,
+): Promise<boolean[]>;
 export declare function orderPlans<T extends { target: Pick<TestBinary, "name" | "manifestPath">; tests: string[] }>(
 	plans: T[],
 ): T[];

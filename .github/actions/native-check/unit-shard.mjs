@@ -278,17 +278,29 @@ export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
 
 export function executionPlans(target, tests, mine, total, lanes, platform = process.platform) {
 	if (lanes === 1) return [{ target, tests, mine, batches: invocationBatches(mine, total) }];
+	// These checks launch nested Cargo suites and resolve the project through Git.
+	// In 52171004818 Home access failed in three of four concurrent Windows
+	// libtest processes. Keep other suites off the 500 ms Git lookup path.
+	const home = [];
 	// Windows stand-in processes take turns via process-local locks (sidecar/tests.rs and stop.rs).
 	// Keep their batches sequential on the first worker to finish its other tests.
 	const sidecar = [];
 	const other = [];
 	for (const name of mine) {
-		if (platform === "win32" && name.startsWith("sidecar::")) sidecar.push(name);
+		if (platform === "win32" && name.startsWith("agentctl::service::work::tests::home_repo::")) home.push(name);
+		else if (platform === "win32" && name.startsWith("sidecar::")) sidecar.push(name);
 		else other.push(name);
 	}
 	const parts = Array.from({ length: Math.min(lanes, other.length) }, (_, i) => selectShard(other, i + 1, lanes));
+	if (home.length) parts.unshift(home);
 	if (sidecar.length) parts.push(sidecar);
-	return parts.map(part => ({ target, tests, mine: part, batches: invocationBatches(part, lanes) }));
+	return parts.map(part => ({
+		target,
+		tests,
+		mine: part,
+		batches: invocationBatches(part, lanes),
+		beforePool: part === home,
+	}));
 }
 
 /** Order test-binary plans heaviest-first (LPT) so `HEAVY_FIRST_CRATES` start at t=0, followed by remaining crates
@@ -416,6 +428,20 @@ export async function* schedulePlans(plans, platform) {
 		else deferred.push(plan);
 	}
 	yield* orderPlans(deferred);
+}
+
+export async function runPlans(plans, limit, run) {
+	const first = [];
+	async function* tasks() {
+		for await (const plan of plans) {
+			// All pool workers pull from this one generator. Await the initial
+			// batch here so none can start another binary before it finishes.
+			if (plan.beforePool) first.push(await run(plan));
+			else yield () => run(plan);
+		}
+	}
+	const rest = await runPool(tasks(), limit);
+	return first.concat(rest);
 }
 
 async function execute(plan, tag) {
@@ -574,16 +600,13 @@ async function main() {
 			throw new Error(`${tag}: workspace lib crates without a unit-test binary: ${missing.join(", ") || "(all)"}`);
 		if (discoveredTotal === 0) throw new Error("Zero unit tests discovered across workspace --lib binaries");
 	}
-	async function* tasks() {
-		for await (const plan of schedulePlans(plans(), process.platform)) {
-			if (HEAVY_FIRST_CRATES.includes(plan.target.name))
-				console.log(`${tag}: starting ${plan.target.name} at ${Math.round((Date.now() - started) / 1000)}s`);
-			yield () => execute(plan, tag);
-		}
-	}
 	let results;
 	try {
-		results = await runPool(tasks(), parallel);
+		results = await runPlans(schedulePlans(plans(), process.platform), parallel, plan => {
+			if (HEAVY_FIRST_CRATES.includes(plan.target.name))
+				console.log(`${tag}: starting ${plan.target.name} at ${Math.round((Date.now() - started) / 1000)}s`);
+			return execute(plan, tag);
+		});
 	} finally {
 		// Gone, the stand-in source makes cargo rebuild every stand-in from the crate's own source on its next build.
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
