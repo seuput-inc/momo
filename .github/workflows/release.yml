@@ -1475,10 +1475,10 @@ jobs:
           mode: ${{ matrix.mode }}
           expected-version: ${{ needs.prepare.outputs.version }}
 
-  # Install dependencies, download Chromium and select each shard's tests while bins-win builds. The six shards join
-  # the producers before download. The called workflow also checks the union of their Playwright results.
+  # In 52148040859 shard 6 started at +112 s and spent 240 s checking out. Start setup
+  # with build. All six shards require its success before downloading this run's out/.
   windows-app-set:
-    needs: [prepare, build]
+    needs: prepare
     permissions:
       contents: read
       actions: read
@@ -1545,7 +1545,7 @@ jobs:
         with:
           name: release-notes
           path: notes
-      # A selective rerun of a packaging job can replace an upload without
+      # A selective rerun of a build or packaging job can replace an upload without
       # rescheduling its parallel consumers. Never publish with stale evidence.
       # GitHub gives reused jobs the new attempt number but keeps their original
       # completion times (run 49394112227). Consumers can finish while a producer
@@ -1570,9 +1570,12 @@ jobs:
               if (.jobs | type) == "array" and .total_count == (.jobs | length) then .
               else error("Incomplete list of release jobs") end |
               ([windows("core"), windows("test-automation"), windows("memory")] | max) as $built |
-              completed("mac") >= completed("build") and
+              completed("build") as $bundle |
+              def currentShard($name):
+                joined($name; "Wait for the checked app bundle") >= $bundle and completed($name) >= $built;
+              completed("mac") >= $bundle and
               completed("mac") >= joined("bins-mac"; "Upload checked macOS binaries") and
-              completed("win") >= completed("build") and
+              completed("win") >= $bundle and
               completed("mac-smoke") >= verified("mac") and
               completed("win-smoke") >= verified("win") and
               completed("win-smoke") >= windows("test-automation") and
@@ -1584,8 +1587,12 @@ jobs:
                 completed("win-update-real (feed)") >= verified("win") and
                 completed("win-update-real (installer)") >= verified("win")
               )) and
-              ([completed("windows-app-set / win-e2e (1)"), completed("windows-app-set / win-e2e (2)"), completed("windows-app-set / win-e2e (3)"),
-                completed("windows-app-set / win-e2e (4)"), completed("windows-app-set / win-e2e (5)"), completed("windows-app-set / win-e2e (6)")] | min) >= $built'
+              currentShard("windows-app-set / win-e2e (1)") and
+              currentShard("windows-app-set / win-e2e (2)") and
+              currentShard("windows-app-set / win-e2e (3)") and
+              currentShard("windows-app-set / win-e2e (4)") and
+              currentShard("windows-app-set / win-e2e (5)") and
+              currentShard("windows-app-set / win-e2e (6)")'
       - name: Check assets
         run: |
           set -euo pipefail

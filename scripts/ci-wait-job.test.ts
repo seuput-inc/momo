@@ -27,13 +27,14 @@ ${readFileSync(join(import.meta.dirname, "ci-wait-job.sh"), "utf8")}`;
 	});
 	afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-	function wait(name: string, step: string, first: object, last?: object, consumer = "win-e2e") {
+	function wait(name: string, step: string, first: object | undefined, last?: object, consumer = "win-e2e") {
 		for (const [id, data] of [
 			["first", first],
 			["last", last],
 		] as const)
 			writeFileSync(join(dir, `${id}.json`), JSON.stringify({ jobs: data ? [{ name, ...data }] : [] }));
-		return spawnSync("bash", ["-s", "--", name, "30", step, "--required"], {
+		const args = step === "--require-success" ? [step] : [step, "--required"];
+		return spawnSync("bash", ["-s", "--", name, "30", ...args], {
 			input: script,
 			cwd: dir,
 			encoding: "utf8",
@@ -45,6 +46,23 @@ ${readFileSync(join(import.meta.dirname, "ci-wait-job.sh"), "utf8")}`;
 			},
 		});
 	}
+
+	it("waits for the whole build even when out has uploaded", () => {
+		const check = wait(
+			"build",
+			"--require-success",
+			{ status: "in_progress", steps: [{ name: "Upload out", conclusion: "success" }] },
+			{ status: "completed", conclusion: "success" },
+		);
+		expect(check.status, check.stderr).toBe(0);
+		expect(Number(readFileSync(join(dir, "pause"), "utf8"))).toBeGreaterThan(0);
+	});
+
+	it.each(["failure", "cancelled", "skipped"])("fails closed on a missing then %s build", conclusion => {
+		const check = wait("build", "--require-success", undefined, { status: "completed", conclusion });
+		expect(check.status).toBe(1);
+		expect(check.stdout).toContain("No successful completion for build in run 1");
+	});
 
 	it.each([
 		[job, upload, 12, "win-e2e"],

@@ -28,10 +28,29 @@ const release = workflow("release");
 const windows = workflow("windows-app-set");
 const steps: Step[] = windows["win-e2e"].steps;
 
+it("prepares all six shards with build and requires its success before downloading out (#1124)", () => {
+	const caller = release["windows-app-set"];
+	expect(caller.needs).toBe("prepare");
+	expect(caller.if).toBe("needs.prepare.outputs.release == 'true'");
+	expect(caller.permissions).toEqual({ contents: "read", actions: "read" });
+	expect(caller.with.release_set).toBe(true);
+	const download = steps.findIndex(step => step.with?.name === "out");
+	const wait = steps[download - 1];
+	expect(wait).toMatchObject({
+		name: "Wait for the checked app bundle",
+		if: "inputs.release_set",
+		shell: "bash",
+		env: { GH_TOKEN: expect.stringMatching(/^\$\{\{ github\.token \}\}$/) },
+		run: "bash scripts/ci-wait-job.sh build 1800 --require-success",
+	});
+	expect(wait["continue-on-error"]).toBeUndefined();
+	expect(steps[download]["continue-on-error"]).toBeUndefined();
+	expect(steps.findIndex(step => step.run?.includes("ci-wait-job.sh"))).toBe(download - 1);
+	expect(release.publish.needs).toContain("build");
+	expect(release.publish.if).toContain("needs.build.result == 'success'");
+});
+
 it("checks same-run inputs on Windows without compiling another release copy", () => {
-	expect(release["windows-app-set"].needs).toEqual(["prepare", "build"]);
-	expect(release["windows-app-set"].permissions.actions).toBe("read");
-	expect(release["windows-app-set"].with.release_set).toBe(true);
 	const producer = release["bins-win"];
 	expect(producer.strategy["fail-fast"]).toBe(false);
 	const binaries: Step[] = producer.steps;
@@ -60,7 +79,7 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	]);
 	expect(downloads[0].with).toEqual({ name: "out", path: "out" });
 	for (const step of downloads) expect(step.if).toBe("inputs.release_set");
-	expect(downloads[0].uses).toMatch(/^actions\/download-artifact@/);
+	expect(downloads[0].uses).toBe(RUN_ARTIFACT);
 	for (const { kind, path } of uploads) {
 		const download = downloads.find(step => step.with?.name === `windows-app-${kind}`)!;
 		expect(download.uses).toBe(RUN_ARTIFACT);
@@ -226,8 +245,8 @@ it("downloads through run-artifact wherever a step waited on another job's uploa
 			expect(next.uses, `${where}: the download after step ${i}`).toBe(RUN_ARTIFACT);
 		});
 	}
-	// update-candidate, the Mac core, three Windows package inputs, the test host and three Windows app set inputs.
-	expect(joins).toBe(9);
+	// update-candidate, the Mac core, three Windows package inputs, the test host and four Windows app set inputs.
+	expect(joins).toBe(10);
 });
 
 /** The release set's shard numbers, read from the matrix expression `inputs.release_set && '[…]' || '[1]'`. */
@@ -261,11 +280,11 @@ it("requires one independent report per release shard before publishing and keep
 	expect(gate.steps.at(-1).run).toContain(`node scripts/windows-release-reporter.mjs reports ${shards.length}\n`);
 	expect(gate.steps.at(-1).run).toContain('test "$SHARDS" = success');
 	expect(release.publish.if).toContain("needs.windows-app-set.result == 'success'");
-	// A rerun publishes only when every shard finished after the binaries it tested.
+	// A rerun requires each shard's bundle wait and the three checked binary uploads.
 	const rerun = release.publish.steps.find(
 		(step: Step) => step.name === "Match parallel gates to the latest producers",
 	);
-	const named = [...(rerun?.run ?? "").matchAll(/completed\("windows-app-set \/ win-e2e \((\d+)\)"\)/g)];
+	const named = [...(rerun?.run ?? "").matchAll(/currentShard\("windows-app-set \/ win-e2e \((\d+)\)"\)/g)];
 	expect(named.map(match => Number(match[1]))).toEqual(shards);
 });
 

@@ -9,7 +9,7 @@ on:
         type: string
         default: "@smoke"
 # Inherit the caller's read-only token. Only release.yml grants actions: read
-# for the binary producer checks. A diagnostic run needs only contents: read.
+# for the bundle and binary producer checks. A diagnostic run needs only contents: read.
 jobs:
   win-e2e:
     runs-on: windows-latest
@@ -43,11 +43,6 @@ jobs:
         uses: ./.github/actions/memory
       - if: inputs.release_set
         uses: ./.github/actions/install-omp
-      - if: inputs.release_set
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: out
-          path: out
       # None of this needs the joined binaries, so it runs while `bins-win (windows, core)` still builds: in v0.18.14
       # (run 50175500484) the shards idled 174-181 s in the join, then spent 19-78 s on it after.
       - name: Stage Chromium and select the release tests while the binary producers build
@@ -82,6 +77,19 @@ jobs:
             throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
+      # Playwright --list needs only the sources. Require the whole build to pass
+      # before taking out/, including on reruns where an older upload may still exist.
+      - name: Wait for the checked app bundle
+        if: inputs.release_set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-wait-job.sh build 1800 --require-success
+      - if: inputs.release_set
+        uses: ./.github/actions/run-artifact
+        with:
+          name: out
+          path: out
       # In 52106119083 the test host and memory uploaded by +46 s, the core at +457 s.
       # Download each checked input as it arrives. Publish still needs every producer's final result.
       - name: Wait for the checked Windows test host
