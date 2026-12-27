@@ -225,6 +225,9 @@ pub(super) fn arguments(tool: PtcTool, args: &mut Value, deferred: bool) -> Chec
         {
             return Err("not_in_plan");
         }
+        PtcTool::Skill if args.get("scope").is_some_and(|v| !v.is_string()) => {
+            return Err("invalid_args");
+        }
         PtcTool::Memory if args["action"] != "read" => return Err("not_in_plan"),
         PtcTool::Recall if args.get("include_home").is_some_and(|v| !v.is_boolean()) => {
             return Err("invalid_args");

@@ -145,11 +145,11 @@ impl Memory {
                     .await;
             }
             let mut result = Ok(());
-            for proposal in checks.proposals(correction) {
+            for (run, proposal) in checks.proposals(correction) {
                 if !(ctx.access)() {
                     return Err(Error::Forbidden);
                 }
-                if let Err(error) = ctx.verified_recovery(&query, proposal).await {
+                if let Err(error) = ctx.verified_recovery(&query, proposal, &run).await {
                     result = Err(error);
                 }
             }
@@ -372,7 +372,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_lane_events_publish_one_private_lesson_and_recall_it_next_turn() {
+    async fn accepted_lane_events_publish_one_lesson_and_skill_and_recall_only_the_lesson() {
         use super::super::AgentBackend;
         use crate::agent::{AgentEvent, ProviderCliKind};
 
@@ -447,9 +447,13 @@ mod tests {
             }
         }
         let inbox = fixture.read(json!({"op":"inbox"})).await.unwrap();
-        assert_eq!(inbox["receipts"].as_array().unwrap().len(), 1, "{inbox}");
-        let proposal = &inbox["receipts"][0]["proposal"];
-        assert_eq!(proposal["kind"], "lesson");
+        let receipts = inbox["receipts"].as_array().unwrap();
+        assert_eq!(receipts.len(), 2, "{inbox}");
+        let proposal = &receipts
+            .iter()
+            .find(|r| r["proposal"]["kind"] == "lesson")
+            .unwrap()["proposal"];
+        assert!(receipts.iter().any(|r| r["proposal"]["kind"] == "skill"));
         let title = proposal["title"].as_str().unwrap();
         assert!(title.contains("E0308") && title.encode_utf16().count() <= 80);
         let units = ["problem", "resolution"]
@@ -460,13 +464,16 @@ mod tests {
         assert!(!inbox.to_string().contains("private-"));
         assert!(fixture.inbox_exists());
         // The miss makes its verified resolution due on the first background
-        // pass, even with only one proposal. Never expedite it by hand.
+        // pass, below the batch threshold. Never expedite it by hand.
         fixture.publish_due().await;
         let history = fixture.read(json!({"op":"learning"})).await.unwrap();
-        let receipt = &history["receipts"][0];
-        assert_eq!(receipt["state"], "published", "{history}");
-        assert_eq!(receipt["curator"], json!({"mode":"rules"}));
-        assert_eq!(receipt["commit"], fixture.server(&["rev-parse", "HEAD"]));
+        let published = history["receipts"].as_array().unwrap();
+        assert_eq!(published.len(), 2);
+        for receipt in published {
+            assert_eq!(receipt["state"], "published", "{history}");
+            assert_eq!(receipt["curator"], json!({"mode":"rules"}));
+            assert_eq!(receipt["commit"], fixture.server(&["rev-parse", "HEAD"]));
+        }
         assert_eq!(fixture.server(&["rev-list", "--count", "HEAD"]), "2");
         let tree = fixture
             .read(json!({"op":"tree","prefix":"lessons/"}))

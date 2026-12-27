@@ -10,7 +10,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) use assist::advise;
 pub(super) use markdown::contains_solution;
 
-use momo_base::sha256_hex;
+use momo_base::{git::parse::slugify_name, sha256_hex};
 use momo_services::{
     care::curate::{CuratePage, candidate_pairs, code_verdict, terms_of},
     home_repo::{
@@ -85,6 +85,31 @@ fn decisions(proposal: &Proposal) -> impl Iterator<Item = &String> {
         .filter(|path| path.starts_with("decisions/"))
 }
 
+fn global_skill(p: &Proposal) -> bool {
+    p.kind == Kind::Skill && p.applies_to.is_empty()
+}
+
+// Agent Skills use portable lowercase names. Keep existing canonical names
+// intact and distinguish titles that would otherwise lose whole scripts.
+pub(super) fn skill_name(title: &str) -> String {
+    let slug = slugify_name(title);
+    if title.is_ascii() && super::super::work::skills::valid_name(&slug) {
+        return slug;
+    }
+    let prefix = if slug.is_empty() {
+        "skill"
+    } else {
+        &slug[..slug.len().min(50)]
+    };
+    let hash = sha256_hex(title.as_bytes());
+    format!(
+        "{}-{}-{}",
+        prefix.trim_end_matches('-'),
+        &hash[..8],
+        &hash[8..12]
+    )
+}
+
 fn normalized(mut p: Proposal) -> Proposal {
     sorted(&mut p.applies_to);
     sorted(&mut p.suggested_links);
@@ -94,6 +119,13 @@ fn normalized(mut p: Proposal) -> Proposal {
     }
     p.title = markdown::one_line(&p.title);
     p.problem = markdown::one_line(&p.problem);
+    if global_skill(&p) {
+        p.resolution = p
+            .resolution
+            .trim_end_matches(['\n', '\r'])
+            .replace("\r\n", "\n");
+        return p;
+    }
     p.resolution = if matches!(p.kind, Kind::Playbook | Kind::Skill) {
         p.resolution
             .lines()
@@ -125,7 +157,11 @@ fn merge(submissions: &[Submission]) -> Result<Vec<Proposal>> {
         submission.key()?;
         let p = normalized(submission.proposal.clone());
         pages.push(CuratePage {
-            project: project(&p.applies_to)?.into(),
+            project: if global_skill(&p) {
+                String::new()
+            } else {
+                project(&p.applies_to)?.into()
+            },
             title: p.title.clone(),
             markdown: p.problem.clone(),
             terms: terms_of(&p.title, &p.problem),
@@ -144,6 +180,7 @@ fn merge(submissions: &[Submission]) -> Result<Vec<Proposal>> {
     for (index, p) in proposals.into_iter().enumerate() {
         let duplicate = kept.iter_mut().find(|(i, other)| {
             p.kind == other.kind
+                && (p.kind != Kind::Skill || skill_name(&p.title) == skill_name(&other.title))
                 && p.resolution == other.resolution
                 && p.applies_to == other.applies_to
                 && (!matches!(p.kind, Kind::Decision | Kind::Correction)
@@ -180,7 +217,7 @@ fn destination(p: &Proposal, replaces: Option<&str>) -> Result<String> {
         Kind::Correction | Kind::Lesson => "lessons",
         Kind::Decision => "decisions",
         Kind::Playbook => "playbooks",
-        Kind::Skill => "skills",
+        Kind::Skill => return Ok(format!("skills/{}/SKILL.md", skill_name(&p.title))),
         Kind::Reference => "references",
     };
     // Stable even if another attempt gives the same failure a new title.
@@ -213,6 +250,7 @@ struct Draft {
     extend: Option<Page>,
     overview: String,
     variants: Vec<Proposal>,
+    lessons: Vec<String>,
 }
 
 impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
@@ -249,7 +287,7 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
         let mut scopes: Vec<String> =
             serde_json::from_value(node["appliesTo"].clone()).map_err(|_| Error::Forbidden)?;
         sorted(&mut scopes);
-        if project(&scopes)? != scope {
+        if !(scope.is_empty() && scopes.is_empty()) && project(&scopes)? != scope {
             return Err(Error::Forbidden);
         }
         Ok(Page {
@@ -262,7 +300,14 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
     fn target(&self, p: &Proposal, replaces: Option<&str>, overview: &str) -> Result<Page> {
         let path = destination(p, replaces)?;
         if let Some(node) = self.metadata(&path)? {
-            return self.page(&node, project(&p.applies_to)?);
+            return self.page(
+                &node,
+                if global_skill(p) {
+                    ""
+                } else {
+                    project(&p.applies_to)?
+                },
+            );
         }
         Ok(Page {
             title: p.title.clone(),
@@ -290,6 +335,11 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
     fn predecessor(&self, p: &Proposal, project: &str) -> Result<Option<Page>> {
         let mut predecessor = None;
         for path in &p.suggested_links {
+            // Promotion can name a lesson in the same batch. Validate
+            // these links against the final lesson edits in render().
+            if p.kind == Kind::Skill && path.starts_with("lessons/") {
+                continue;
+            }
             let node = self.metadata(path)?.ok_or(Error::Forbidden)?;
             if !super::eligible(&node, project) {
                 return Err(Error::Forbidden);
@@ -326,18 +376,50 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
     }
 
     fn drafts(&self, proposals: &[Submission]) -> Result<Vec<Draft>> {
-        merge(proposals)?
-            .into_iter()
-            .map(|proposal| {
-                Ok(Draft {
-                    previous: self.predecessor(&proposal, project(&proposal.applies_to)?)?,
-                    proposal,
-                    extend: None,
-                    overview: String::new(),
-                    variants: Vec::new(),
-                })
-            })
-            .collect()
+        let mut drafts: Vec<Draft> = Vec::new();
+        for proposal in merge(proposals)? {
+            let previous = if global_skill(&proposal) {
+                if !proposal.suggested_links.is_empty()
+                    || skill_name(&proposal.title) != proposal.title
+                {
+                    return Err(Error::Forbidden);
+                }
+                None
+            } else {
+                self.predecessor(&proposal, project(&proposal.applies_to)?)?
+            };
+            let mut lessons = Vec::new();
+            if proposal.kind == Kind::Skill {
+                lessons.extend(
+                    proposal
+                        .suggested_links
+                        .iter()
+                        .filter(|s| s.starts_with("lessons/"))
+                        .cloned(),
+                );
+                if let Some(draft) = drafts.iter_mut().find(|d| {
+                    d.proposal.kind == Kind::Skill
+                        && skill_name(&d.proposal.title) == skill_name(&proposal.title)
+                }) {
+                    if draft.proposal.applies_to != proposal.applies_to {
+                        return Err(Error::Forbidden);
+                    }
+                    draft.lessons.extend(lessons);
+                    combine_references(&mut draft.proposal, &proposal);
+                    draft.variants.push(proposal);
+                    continue;
+                }
+            }
+            drafts.push(Draft {
+                proposal,
+                previous,
+                extend: None,
+                overview: String::new(),
+                variants: Vec::new(),
+                lessons,
+            });
+        }
+        Ok(drafts)
     }
 }
 
@@ -355,12 +437,15 @@ fn render(
 ) -> Result<Vec<DocumentEdit>> {
     let mut edits = BTreeMap::new();
     let mut index = catalog.index()?;
+    let mut lesson_projects = BTreeMap::new();
+    let mut backlinks = Vec::new();
     for Draft {
         proposal: p,
         previous: mut old,
         extend,
         overview,
         variants,
+        lessons,
     } in drafts
     {
         let Page {
@@ -383,9 +468,22 @@ fn render(
             return Err(Error::Forbidden);
         }
         let path = doc.path.clone();
+        if path.starts_with("lessons/") {
+            lesson_projects.insert(path.clone(), project(&scopes)?.to_owned());
+        }
+        for lesson in lessons {
+            backlinks.push((lesson, project(&scopes)?.to_owned(), path.clone()));
+        }
+        if p.kind == Kind::Skill && doc.expected_blob.is_some() {
+            markdown::extend_skill(&mut doc, &p, &overview)?;
+        }
         markdown::enrich(&mut doc, &p)?;
         for variant in variants {
-            markdown::append_case(&mut doc, &variant, "");
+            if global_skill(&variant) {
+                markdown::extend_skill(&mut doc, &variant, "")?;
+            } else {
+                markdown::append_case(&mut doc, &variant, "");
+            }
         }
         if edits.insert(path.clone(), doc).is_some() {
             return Err(Error::Forbidden);
@@ -407,6 +505,19 @@ fn render(
                 return Err(Error::Forbidden);
             }
         }
+    }
+    for (lesson, scope, skill) in backlinks {
+        if !edits.contains_key(&lesson) {
+            let node = catalog.metadata(&lesson)?.ok_or(Error::Forbidden)?;
+            let page = catalog.page(&node, &scope)?;
+            lesson_projects.insert(lesson.clone(), scope.clone());
+            edits.insert(lesson.clone(), page.doc);
+        }
+        if lesson_projects.get(&lesson) != Some(&scope) {
+            return Err(Error::Forbidden);
+        }
+        let doc = edits.get_mut(&lesson).ok_or(Error::Forbidden)?;
+        markdown::related(&mut doc.markdown, [&skill[..]]);
     }
     if let Some(index) = index {
         edits.insert(INDEX.into(), index);

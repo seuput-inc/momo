@@ -7,6 +7,8 @@ use super::{Result, firewall, terms::normalized};
 #[derive(Default)]
 pub(super) struct Metadata {
     pub title: String,
+    skill_name: Option<String>,
+    description: Option<String>,
     pub status: String,
     pub confidence: Option<String>,
     pub updated: Option<String>,
@@ -56,6 +58,8 @@ impl Parsed {
             .into_iter()
             .chain(&m.confidence)
             .chain(&m.updated)
+            .chain(&m.skill_name)
+            .chain(&m.description)
             .chain(&m.aliases)
             .chain(&m.tags)
             .chain(&m.scopes)
@@ -164,6 +168,8 @@ fn metadata(header: &str) -> Option<Metadata> {
     Some(Metadata {
         custom,
         title: value("title").unwrap_or_default(),
+        skill_name: value("name"),
+        description: value("description"),
         status: value("status").unwrap_or_default().to_ascii_lowercase(),
         confidence: value("confidence").map(|s| s.to_ascii_lowercase()),
         updated: value("updated"),
@@ -287,6 +293,9 @@ fn link(source: &str, raw: &str, kind: &'static str, offset: usize) -> Option<Li
 
 pub(super) fn parse(path: &str, text: &str) -> Option<Parsed> {
     let (mut meta, start) = frontmatter(text)?;
+    if path.starts_with("skills/") && path.ends_with("/SKILL.md") && meta.title.is_empty() {
+        meta.title = meta.skill_name.clone().unwrap_or_default();
+    }
     let mut sections = Vec::new();
     let mut links = Vec::new();
     let mut invalid_link = false;

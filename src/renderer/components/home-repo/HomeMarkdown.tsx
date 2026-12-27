@@ -18,8 +18,8 @@ import { cx } from "../../lib/format";
 import { MarkdownImage, type MarkdownMarks, MarkdownRenderer } from "../../lib/markdown";
 import { isExternalWebUrl, openExternal } from "../../lib/open-external";
 import { useHomeWords } from "../../locales/home-repo";
-import { type SessionRuntime, SessionRuntimeProvider } from "../../stores/session-runtime-context";
 import { HoverCard } from "../common";
+import { DocumentMarkdown } from "./DocumentMarkdown";
 import { readFrontmatter } from "./frontmatter";
 import { Rows } from "./Rows";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
@@ -29,19 +29,6 @@ const LINK =
 	"text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]";
 /** Characters of a page a hover shows. */
 const PREVIEW_CHARS = 900;
-
-/** An empty tab id: nothing in the text falls back to the session behind the page. */
-const DOCUMENT_RUNTIME: SessionRuntime = {
-	readOnly: true,
-	tabId: "",
-	command: async request => ({
-		type: "response",
-		command: request.type,
-		success: false,
-		error: "A document has no session.",
-	}),
-	stores: new Map(),
-};
 
 export interface DocumentLinks {
 	/** The document the text belongs to. */
@@ -154,10 +141,8 @@ export const HOME_MARKS: MarkdownMarks = { key: "home-repo", remark: [remarkWiki
 export function HomeMarkdown({ text, links }: { text: string; links: DocumentLinks }): ReactNode {
 	const body = useMemo(() => text.slice(readFrontmatter(text).bodyStart), [text]);
 	return (
-		<SessionRuntimeProvider runtime={DOCUMENT_RUNTIME}>
-			<LinksContext.Provider value={links}>
-				<MarkdownRenderer content={body} marks={HOME_MARKS} />
-			</LinksContext.Provider>
-		</SessionRuntimeProvider>
+		<LinksContext.Provider value={links}>
+			<DocumentMarkdown content={body} marks={HOME_MARKS} />
+		</LinksContext.Provider>
 	);
 }

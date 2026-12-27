@@ -459,9 +459,10 @@ impl AgentControl {
         let mode = approval(self, caller).await;
         let control = self.clone();
         let target = caller.clone();
+        let home = self.tab_home_skills(caller).await;
         let entries = tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
-            let skills = control.skill_capabilities(&target)?;
+            let skills = control.skill_capabilities(&target, home)?;
             let (source, bot) = source(&control, &target);
             let mcp = projection(&source, &target, mode, Purpose::Session);
             let mut rows = mcp.server_capabilities(target.backend.unwrap_or(BackendId::Omp));

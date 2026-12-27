@@ -6,7 +6,7 @@ use momo_base::sha256_hex;
 use momo_checks::check::{Receipt, Receipts};
 use momo_services::home_repo::{
     Error, Result,
-    curator::{Proposal, Submission},
+    curator::{Kind, Proposal, Submission},
 };
 use momo_services::upkeep::distill::{DigestPrompt, parse_proposals};
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,7 @@ struct Attestation {
     proof: Proof,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Proof {
     /// Exact runs issued to this lane, still current for their input files.
@@ -117,9 +117,14 @@ impl HomeAccess {
         {
             return Err(Error::Forbidden);
         }
-        proposal
-            .applies_to
-            .push(format!("project/{}", self.project));
+        // Only native global saves can submit skills without a project.
+        let global =
+            proof.is_none() && proposal.kind == Kind::Skill && proposal.suggested_links.is_empty();
+        if !global {
+            proposal
+                .applies_to
+                .push(format!("project/{}", self.project));
+        }
         let mut submission = Submission {
             proposal,
             source: format!("host-{}", super::digest_label(&self.owner)),
@@ -146,7 +151,7 @@ impl HomeAccess {
             proof: proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key))),
         })
         .map_err(|_| Error::Forbidden)?;
-        if let Some(path) = super::documents::learned_path(&submission.proposal) {
+        if !global && let Some(path) = super::documents::learned_path(&submission.proposal) {
             // Capture before waking the curator. Replaying the same proposal
             // cannot clear a revalidation flag on an already published page.
             self.decayed(&path, &submission.proposal.applies_to).await;
@@ -191,10 +196,59 @@ impl HomeAccess {
         Ok(key)
     }
 
+    pub(crate) async fn sync_skill(
+        &self,
+        name: &str,
+        description: &str,
+        body: &str,
+    ) -> Result<String> {
+        if super::documents::skill_name(name) != name {
+            return Err(Error::InvalidPath);
+        }
+        let proposal = Proposal {
+            kind: Kind::Skill,
+            title: name.to_owned(),
+            problem: description.to_owned(),
+            resolution: body.to_owned(),
+            applies_to: vec![],
+            evidence: vec!["Validated local SKILL.md saved by the skill tool.".into()],
+            suggested_links: vec![],
+        };
+        self.submit(proposal, None, false).await
+    }
+
+    async fn repair(
+        &self,
+        query: &str,
+        mut lesson: Proposal,
+        proof: Option<Proof>,
+        run: &str,
+    ) -> Result<String> {
+        let key = self.record(query, lesson.clone(), proof.clone()).await?;
+        let execution = sha256_hex(run.as_bytes());
+        if !run.is_empty() && self.repeated_repair(key.clone(), execution).await? {
+            lesson.applies_to.push(format!("project/{}", self.project));
+            let path = super::documents::learned_path(&lesson).ok_or(Error::InvalidPath)?;
+            lesson.applies_to.pop();
+            lesson.kind = Kind::Skill;
+            lesson.suggested_links.push(path);
+            lesson.resolution = format!(
+                "{}\nRun the same verification again and confirm that it passes.",
+                lesson.resolution
+            );
+            lesson
+                .evidence
+                .push("Verified on separate recovery runs.".into());
+            self.submit(lesson, proof, false).await?;
+        }
+        Ok(key)
+    }
+
     pub(crate) async fn verified_recovery(
         &self,
         query: &str,
         mut proposal: Proposal,
+        run: &str,
     ) -> Result<String> {
         // The input is the local feature digest for this turn. A verified
         // fix is project knowledge, never a global preference or a quote
@@ -225,7 +279,7 @@ impl HomeAccess {
             .pop()
             .ok_or(Error::Forbidden)?;
         proposal.title = page.title;
-        self.record(query, proposal, None).await
+        self.repair(query, proposal, None, run).await
     }
 }
 
@@ -262,7 +316,7 @@ impl AgentControl {
         let tab = tab.clone();
         let report = report.to_owned();
         let text = text.to_owned();
-        let Ok(Some((proof, proposal))) = tokio::task::spawn_blocking(move || {
+        let Ok(Some((proof, proposal, run))) = tokio::task::spawn_blocking(move || {
             skills::home_recovery(&control, &tab, &report, text)
         })
         .await
@@ -271,7 +325,7 @@ impl AgentControl {
         };
         let query = proposal.problem.clone();
         let _ = ctx
-            .record(&query, proposal, Some(Proof::Report(proof)))
+            .repair(&query, proposal, Some(Proof::Report(proof)), &run)
             .await;
     }
 }

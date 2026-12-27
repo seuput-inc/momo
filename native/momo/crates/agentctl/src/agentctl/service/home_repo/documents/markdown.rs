@@ -54,6 +54,9 @@ fn relation(from: &str, to: &str) -> String {
 
 fn core(p: &Proposal) -> String {
     let problem = literal(&p.problem);
+    if super::global_skill(p) {
+        return format!("**Procedure**\n\n{}", p.resolution);
+    }
     if matches!(p.kind, Kind::Playbook | Kind::Skill) {
         let mut body = format!("**Problem** {problem}\n\n**Procedure**\n");
         for (index, step) in p.resolution.lines().enumerate() {
@@ -95,6 +98,10 @@ pub(super) fn new_document(
         "title":p.title, "status":"active", "confidence":"high",
         "applies_to":p.applies_to, "updated":&date[..10]
     });
+    if p.kind == Kind::Skill {
+        metadata["name"] = json!(super::skill_name(&p.title));
+        metadata["description"] = json!(&p.problem[..p.problem.floor_char_boundary(1024)]);
+    }
     if let Some(old) = replaces {
         metadata["supersedes"] = json!(relation(path, old));
     }
@@ -163,6 +170,45 @@ pub(super) fn append_case(doc: &mut DocumentEdit, p: &Proposal, overview: &str) 
     }
 }
 
+/// Local patches append troubleshooting notes. Apply only the missing
+/// suffix of a known procedure, never replace a divergent home copy.
+pub(super) fn extend_skill(doc: &mut DocumentEdit, p: &Proposal, overview: &str) -> Result<()> {
+    let (start, end, _) = frontmatter(&doc.markdown)?;
+    let header = &doc.markdown[start..end];
+    let map = yaml::parse(header)
+        .ok()
+        .and_then(|d| d.as_mapping())
+        .ok_or(Error::Forbidden)?;
+    let name = super::skill_name(&p.title);
+    if map
+        .get("name")
+        .is_none_or(|n| n.to_string().trim().trim_matches(['\'', '"']) != name)
+    {
+        return Err(Error::Forbidden);
+    }
+    let date = clock::iso(clock::wall_ms());
+    let changed = yaml::edit(header, &json!({}), &json!({"updated":&date[..10]}))
+        .map_err(|_| Error::Forbidden)?;
+    doc.markdown.replace_range(start..end, &changed);
+    if super::global_skill(p) && !same_solution(doc, p) {
+        let lf = newline(&doc.markdown);
+        let body = core(p).replace('\n', lf);
+        let marker = format!("{lf}{lf}## Troubleshooting{lf}");
+        let (at, offset) = body
+            .rmatch_indices(&marker)
+            .find_map(|(i, _)| {
+                doc.markdown
+                    .find(&format!("{lf}{}{lf}", &body[..i]))
+                    .map(|start| (start + lf.len() + i, i))
+            })
+            .ok_or(Error::Forbidden)?;
+        doc.markdown.insert_str(at, &body[offset..]);
+    } else {
+        append_case(doc, p, overview);
+    }
+    Ok(())
+}
+
 pub(super) fn enrich(doc: &mut DocumentEdit, p: &Proposal) -> Result<()> {
     if doc.expected_blob.is_some() && !same_solution(doc, p) {
         // A prior solution edited by the owner is no longer verified by the
@@ -180,12 +226,18 @@ pub(super) fn enrich(doc: &mut DocumentEdit, p: &Proposal) -> Result<()> {
         .map(String::as_str)
         .filter(|target| *target != doc.path)
         .chain([super::INDEX]);
-    list(
-        &mut doc.markdown,
-        "Related",
-        links.map(|path| format!("- [[{}]]", target(path))),
-    );
+    related(&mut doc.markdown, links);
     Ok(())
+}
+
+pub(super) fn related<'a>(text: &mut String, links: impl IntoIterator<Item = &'a str>) {
+    list(
+        text,
+        "Related",
+        links
+            .into_iter()
+            .map(|path| format!("- [[{}]]", target(path))),
+    );
 }
 
 fn frontmatter(text: &str) -> Result<(usize, usize, usize)> {

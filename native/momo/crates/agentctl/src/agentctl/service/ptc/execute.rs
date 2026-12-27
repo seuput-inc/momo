@@ -479,6 +479,7 @@ async fn one(
         return Op::stopped(step, "caller_revoked");
     }
     let child = Arc::new(ChildScope {
+        home_skills: ctx.home_scope.is_some() && step.tool == PtcTool::Skill && step.uses_home(),
         sources: ctx.sources.clone(),
         caller: ctx.caller.clone(),
         budget: ctx.budget.clone(),

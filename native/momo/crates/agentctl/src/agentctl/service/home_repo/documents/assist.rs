@@ -118,7 +118,8 @@ fn choices(
             continue;
         }
         let page = catalog.page(&node, scope)?;
-        let may_merge = page.scopes == p.applies_to
+        let may_merge = p.kind != Kind::Skill
+            && page.scopes == p.applies_to
             && known.get(path).is_some_and(|prior| {
                 prior.kind == p.kind
                     && prior.applies_to == p.applies_to
@@ -166,7 +167,8 @@ fn grouped(
         let p = &mut draft.proposal;
         for &id in others {
             let other = take(id)?.proposal;
-            if p.kind != other.kind
+            if p.kind == Kind::Skill
+                || p.kind != other.kind
                 || p.applies_to != other.applies_to
                 || (matches!(p.kind, Kind::Decision | Kind::Correction)
                     && decisions(p).ne(decisions(&other)))
@@ -234,7 +236,11 @@ fn plan_assisted(
     ask: impl FnOnce(String) -> Option<(String, String)>,
 ) -> Result<Assistance> {
     let drafts = catalog.drafts(proposals)?;
-    if drafts.is_empty() {
+    if drafts.is_empty()
+        || drafts
+            .iter()
+            .any(|d| global_skill(&d.proposal) || !d.variants.is_empty())
+    {
         return Err(Error::Forbidden);
     }
     let known = published(&catalog)?;

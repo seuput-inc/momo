@@ -29,7 +29,7 @@ pub(crate) struct Tracker {
     epoch: usize,
     file: Option<String>,
     failures: HashMap<String, (usize, Option<Diagnostic>)>,
-    passed: BTreeMap<String, (&'static str, Option<Diagnostic>)>,
+    passed: BTreeMap<String, (&'static str, Option<Diagnostic>, String)>,
     outcomes: Vec<bool>,
 }
 
@@ -183,9 +183,11 @@ impl Tracker {
                             version < epoch && diagnosis.is_some()
                         })
                     {
-                        self.passed
-                            .entry(run.key)
-                            .or_insert((run.name, issue.and_then(|(_, diagnostic)| diagnostic)));
+                        self.passed.entry(run.key).or_insert((
+                            run.name,
+                            issue.and_then(|(_, diagnostic)| diagnostic),
+                            id.to_owned(),
+                        ));
                     }
                 } else {
                     self.passed.remove(&run.key);
@@ -199,7 +201,7 @@ impl Tracker {
         &self.outcomes
     }
 
-    pub(crate) fn proposals(&self, correction: bool) -> Vec<Proposal> {
+    pub(crate) fn proposals(&self, correction: bool) -> Vec<(String, Proposal)> {
         let Some(file) = &self.file else {
             return Vec::new();
         };
@@ -208,7 +210,7 @@ impl Tracker {
         }
         self.passed
             .values()
-            .filter_map(|(name, issue)| {
+            .filter_map(|(name, issue, id)| {
                 let diagnosis = issue
                     .or((correction && self.failures.is_empty()).then_some(check::CORRECTION))?;
                 let evidence = if issue.is_some() {
@@ -224,22 +226,25 @@ impl Tracker {
                     format!("{name} {} in {}", diagnosis.name, file.rsplit('/').next()?);
                 // Keep the check and diagnostic even for long source names.
                 title.truncate(title.floor_char_boundary(80));
-                Some(Proposal {
-                    kind: if correction {
-                        Kind::Correction
-                    } else {
-                        Kind::Lesson
+                Some((
+                    id.clone(),
+                    Proposal {
+                        kind: if correction {
+                            Kind::Correction
+                        } else {
+                            Kind::Lesson
+                        },
+                        title,
+                        problem: format!("{} before editing {file}.", diagnosis.name),
+                        resolution: format!(
+                            "{} Verify changes to {file} with {name}.",
+                            diagnosis.advice
+                        ),
+                        applies_to: vec![format!("file:{file}")],
+                        evidence: vec![evidence],
+                        suggested_links: Vec::new(),
                     },
-                    title,
-                    problem: format!("{} before editing {file}.", diagnosis.name),
-                    resolution: format!(
-                        "{} Verify changes to {file} with {name}.",
-                        diagnosis.advice
-                    ),
-                    applies_to: vec![format!("file:{file}")],
-                    evidence: vec![evidence],
-                    suggested_links: Vec::new(),
-                })
+                ))
             })
             .collect()
     }

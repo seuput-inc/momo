@@ -278,3 +278,41 @@ async fn an_invalid_answer_still_publishes_the_verified_rule_plan_and_labels_it_
     assert_eq!(history["receipts"][0]["curator"], json!({"mode":"rules"}));
     assert!(read(&f, &path).await.contains("Packaging check passed"));
 }
+
+#[tokio::test]
+async fn skills_keep_their_standard_path_and_link_the_published_lesson() {
+    let f = with_adviser(Some(|_| json!({"groups":[group(&[0])]}))).await;
+    let legacy = "skills/old-build-aabbccdd_abcd.md";
+    let old = "# Earlier workflow\n\nKeep this legacy note.\n";
+    f.save(legacy, old).await;
+    f.manage(json!({"op":"sync"})).await.unwrap();
+    let lesson = proposal(Kind::Lesson, "Build assets");
+    let source = learned_path(&lesson.proposal).unwrap();
+    integrate(&f, &[lesson]).await;
+
+    let mut skill = proposal(Kind::Skill, "Bundle assets");
+    skill.proposal.suggested_links.push(source.clone());
+    integrate(&f, std::slice::from_ref(&skill)).await;
+    let path = "skills/bundle-assets/SKILL.md";
+    let body = read(&f, path).await;
+    assert!(body.contains("Verify assets before publishing."));
+    assert!(body.contains("name: bundle-assets"));
+    assert!(body.contains(&format!("[[{source}]]")));
+    assert!(read(&f, &source).await.contains(&format!("[[{path}]]")));
+    let graph = f.read(json!({"op":"links","path":path})).await.unwrap();
+    assert!(
+        graph["backlinks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["kind"] == "wiki" && e["source"] == source)
+    );
+
+    skill.proposal.resolution = "Review the compiled assets".into();
+    integrate(&f, &[skill]).await;
+    let revised = read(&f, path).await;
+    assert!(revised.contains("Regenerate the dependency manifest"));
+    assert!(revised.contains("Review the compiled assets"));
+    assert_eq!(revised.matches(&format!("[[{source}]]")).count(), 1);
+    assert_eq!(read(&f, legacy).await, old);
+}
