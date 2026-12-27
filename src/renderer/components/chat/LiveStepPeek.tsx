@@ -32,14 +32,15 @@ import { type SubagentNode, type SubagentsStore, useSubagentsStore } from "../..
 import { useTabsStore } from "../../stores/tabs";
 import type { TodoSnapshot } from "../../stores/todo";
 import { selectToolEntry, type ToolEntry, type ToolsStore, useToolsStore } from "../../stores/tools";
-import { CopyButton, LiveText } from "../common";
+import { CopyButton } from "../common";
 import { toolDiffStats } from "../tools/diff-stats";
 import { replacementEdit } from "../tools/edit-args";
-import { getToolHeader, getToolRenderer, type ToolHeader } from "../tools/index";
 import { isSilentCommand } from "../tools/renderers/BashRenderer";
 import { GenericRenderer, ToolArgumentPath, visibleToolArgs } from "../tools/renderers/GenericRenderer";
 import { lastNonBlankLine } from "../tools/renderers/live-lines";
-import { DiffStatChip, ToolPathTarget, ToolStatusIcon } from "../tools/ToolCard";
+import { DiffStatChip, ToolPathTarget } from "../tools/ToolCard";
+import { getToolHeader, type ToolHeader } from "../tools/tool-header";
+import { ToolBodyPlaceholder, useToolRegistry } from "../tools/tool-loader";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
 import { CoordinationSub } from "./work/CoordinationSub";
 import { isCoordination } from "./work/coordination";
@@ -138,29 +139,7 @@ export function useStageCall(): string | null {
 	return useStore(useContext(StageCallContext) ?? NO_STAGE_CALL, state => state.key);
 }
 
-/** The same single line before the first event and between tool calls. */
-export function WorkProgress({ wait }: { wait?: string | null }) {
-	const t = useT();
-	return (
-		<div className="omp-thinking-block omp-thinking-block--pulse flex items-center text-sc-sm text-(--sc-text-subtle)">
-			<ToolStatusIcon kindIcon={null} runningIndicator="dot" state="running" />
-			{wait ? (
-				<span data-model-wait>{wait}</span>
-			) : (
-				<LiveText className="omp-thinking-state" state="turn" text={t("chat.thinking.live")} />
-			)}
-		</div>
-	);
-}
-
-export function WorkCardPending() {
-	const modelWait = useModelWait();
-	return (
-		<div className="omp-live-step omp-execution-group-body" data-state="running" data-pending>
-			<WorkProgress wait={modelWait} />
-		</div>
-	);
-}
+export { WorkCardPending, WorkProgress } from "./WorkPending";
 
 /**
  * One head, stable agent lanes, and a fixed-height stage shared by every step.
@@ -648,6 +627,7 @@ export function LiveStepPeek({
 		(!shownAgent && !showSurface) ||
 		(canAutoFollow && !!shownAgent && !waitingFor);
 	const stageCall = useContext(StageCallContext);
+	const registry = useToolRegistry(showSurface && !!entry);
 	const onStage = !nested && stageOpen && showSurface && running ? surfaceKey : null;
 	useLayoutEffect(() => {
 		// An agent lane's own card inside the stage says nothing here: its mount or leave must not clear the card's call.
@@ -879,7 +859,7 @@ export function LiveStepPeek({
 		const entry = selectToolEntry(tools.getState(), id);
 		const partial = tools.getState().partialResults.get(id);
 		const header = entry ? getToolHeader(entry.toolName, entry.args, cwd) : null;
-		const Renderer = entry ? getToolRenderer(entry.toolName, entry.args) : null;
+		const Renderer = entry ? (registry?.getToolRenderer(entry.toolName, entry.args) ?? ToolBodyPlaceholder) : null;
 		const Icon = header?.icon ?? Brain;
 		const kind = header?.tool ?? "thinking";
 		const headingLabel = header?.labelKey

@@ -33,8 +33,9 @@ import {
 	useTabsStore,
 } from "../../stores/tabs";
 import { type PanelSubagent, useUiStore } from "../../stores/ui";
-import { ChatStream } from "../chat/ChatStream";
-import { WorkspaceDock } from "../chat/dock/WorkspaceDock";
+import { DockSlot } from "../chat/dock/DockSlot";
+import { TranscriptSlot } from "../chat/TranscriptSlot";
+import { preloadTranscript } from "../chat/transcript-chunks";
 import { IconButton, SessionTitle, Spinner } from "../common";
 import { DeviceChip } from "../remote/DeviceChip";
 import { RemoteTabBanner } from "../remote/RemoteTabBanner";
@@ -264,6 +265,11 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 				data-pane-key={tabId}
 				data-active={active ? "true" : "false"}
 				data-tab-status={tab.status}
+				onInputCapture={event => {
+					// The first real keystroke can get ahead of a very fast reply. Autofocus alone leaves Home cold.
+					if (event.target instanceof Element && event.target.matches("[data-composer-input]"))
+						preloadTranscript();
+				}}
 				onPointerDownCapture={() => {
 					if (!active) void useTabsStore.getState().focusPane(tabId);
 				}}
@@ -276,10 +282,10 @@ function SessionPane({ tabId, split, parts }: { tabId: string; split: boolean; p
 				{tab.device !== undefined && <RemoteTabBanner deviceId={tab.device} />}
 				<SidecarBanner />
 				<div className="relative flex min-h-0 flex-1 flex-col">
-					<ChatStream />
+					<TranscriptSlot />
 					<div data-composer-placeholder className="omp-composer-region relative shrink-0 bg-transparent pt-2">
 						<div className="omp-composer-shell relative w-full">
-							<WorkspaceDock />
+							<DockSlot />
 						</div>
 					</div>
 				</div>

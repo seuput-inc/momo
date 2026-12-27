@@ -62,7 +62,7 @@ interface Derived {
 
 let root: Root | undefined;
 /** One stable getter: a new one each render would derive the menu again. */
-const NO_SESSIONS = () => [];
+const sessions = () => [{ title: "Mercury", id: "s123", child: true }];
 let latest: Derived;
 
 function Probe({ text, filePaths, commands }: { text: string; filePaths: string[]; commands: AvailableCommand[] }) {
@@ -73,7 +73,7 @@ function Probe({ text, filePaths, commands }: { text: string; filePaths: string[
 	const hint = useCompletionMenu({
 		text,
 		filePaths,
-		sessions: NO_SESSIONS,
+		sessions,
 		commands,
 		emojiAutocomplete: false,
 		textareaRef: ref,
@@ -233,6 +233,14 @@ describe("the @ menu", () => {
 		"src/renderer/App.tsx",
 		"src/renderer/InputArea.tsx",
 	];
+
+	it("adds a matching session when typing beats the menu preload, without another keystroke", async () => {
+		await derive("@mercury");
+		await act(async () => {
+			await vi.dynamicImportSettled();
+		});
+		expect(labels(latest.menu)).toEqual(["Mercury"]);
+	});
 
 	it("ranks by file name and gives the spans to highlight", async () => {
 		const { menu } = await derive("@app", files);

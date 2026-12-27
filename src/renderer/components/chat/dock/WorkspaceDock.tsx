@@ -17,15 +17,12 @@
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
-import { usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
-import { useSubagentRosterPoll } from "../../../hooks/use-subagent-roster-poll";
 import { useT } from "../../../lib/i18n";
-import { useSessionStore } from "../../../stores/session";
-import { selectTodoCardVisible, useTodoStore } from "../../../stores/todo";
 import { PanelErrorBoundary } from "../../common";
+import { DockFrame, useDockCards } from "./DockFrame";
 import { GoalDockBar } from "./GoalDockBar";
 import { TodoDockCard } from "./TodoDockCard";
-import { useWorkspaceDockFocus, WorkspaceDockFocusProvider } from "./WorkspaceDockFocus";
+import { useWorkspaceDockFocus } from "./WorkspaceDockFocus";
 import { WorkspaceIsland } from "./WorkspaceIsland";
 
 const FOCUS_MIN_HEIGHT = 200;
@@ -44,17 +41,12 @@ function defaultFocusHeight(): number {
 	return clampFocusHeight(Math.min(window.innerHeight / 2, window.innerHeight - 300));
 }
 
-function WorkspaceDockContent() {
+export function DockCards({ goalVisible, todoVisible }: ReturnType<typeof useDockCards>) {
 	const { focusedCard } = useWorkspaceDockFocus();
 	const t = useT();
-	const goalVisible = useSessionStore(state => state.goal !== null);
-	const todoVisible = useTodoStore(selectTodoCardVisible);
 	// A card that ends stays for its fade-out (`fast`, the exit class's own duration), then the stack closes up.
 	const todo = useOverlayPresence(todoVisible, "fast");
 	const cardsVisible = todo.mounted;
-	// One fact, one place (#48): beside the open side panel (whose Work view lists the todos) the todo card's one-line
-	// peek steps aside (`data-panel-holds`, components.css); a card the person opened to edit stays.
-	const panelHolds = usePanelHoldsWork();
 
 	// Focused-card height: user-resizable via the drag handle above the stack,
 	// persisted across launches. null = fall back to the viewport-derived cap.
@@ -127,15 +119,7 @@ function WorkspaceDockContent() {
 		: "min(40vh, 320px)";
 
 	return (
-		<div
-			className="flex flex-col gap-2 pb-2 empty:hidden"
-			data-focused-card={focusedCard ?? undefined}
-			data-panel-holds={panelHolds || undefined}
-			data-workspace-dock
-		>
-			<PanelErrorBoundary>
-				<WorkspaceIsland />
-			</PanelErrorBoundary>
+		<>
 			{cardsVisible && (
 				<>
 					{focusedCard && (
@@ -182,15 +166,16 @@ function WorkspaceDockContent() {
 					<GoalDockBar />
 				</PanelErrorBoundary>
 			)}
-		</div>
+		</>
 	);
 }
 
+export { IslandView } from "./WorkspaceIsland";
+
 export function WorkspaceDock() {
-	useSubagentRosterPoll();
 	return (
-		<WorkspaceDockFocusProvider>
-			<WorkspaceDockContent />
-		</WorkspaceDockFocusProvider>
+		<DockFrame island={<WorkspaceIsland />}>
+			<DockCards {...useDockCards()} />
+		</DockFrame>
 	);
 }

@@ -3,7 +3,9 @@ import type { AgentMessage } from "../../../../shared/rpc-types";
 import { formatAgo, formatClock } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Badge, Collapse, LinkButton } from "../../common";
-import { advisorSeverityLabel, CustomMessageCard, workNoteSummary } from "../CustomMessageCard";
+import { CustomMessageCard } from "../custom-message-loader";
+import { advisorSeverityLabel } from "../custom-message-meta";
+import { workNoteLabel, workNoteSummary } from "../custom-message-notes";
 import { TodoReminderNote } from "../TodoReminderNote";
 import { parseTodoReminder } from "../todo-reminder";
 import { useRestartCuts } from "./use-restart-cuts";
@@ -46,19 +48,7 @@ export function WorkNotes({ messages, live = false }: { messages: readonly Agent
 						message,
 						cuts.deliveries.get(message),
 					);
-					const label =
-						source ??
-						(message.customType === "advisor"
-							? t("chat.custom.advisor")
-							: message.customType === "async-result" || message.customType === "launch-completion"
-								? t("chat.workNotes.job")
-								: message.customType === "lsp-late-diagnostic"
-									? t("chat.custom.lateDiagnostics")
-									: message.customType === "skill-prompt"
-										? t("chat.custom.skill")
-										: message.customType === "handoff"
-											? t("chat.custom.handoff")
-											: t("chat.custom.prompt"));
+					const label = source ?? workNoteLabel(message.customType, t);
 					const age = formatAgo(message.timestamp);
 					return (
 						<li key={key} className={itemClass}>

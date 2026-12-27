@@ -7,7 +7,7 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import { emptyOrchestrationConfig } from "../../../../shared/orchestration";
 import type { AgentMessage, MessagesPage, RpcCommand, RpcResponse } from "../../../../shared/rpc-types";
 import * as sessionHydration from "../../../hooks/session-hydration";
@@ -58,6 +58,7 @@ import { CoordinatorModelPicker } from "../../dialogs/CoordinatorModelPicker";
 // Loaded up front: the first picture otherwise waits for its chunk, longer than a flush on a busy machine.
 import "./attach-image";
 import { preloadDictationViews } from "./ComposerUnderField";
+import { preloadComposerExtras, preloadComposerMenuViews } from "./composer-extras";
 import { InputArea } from "./InputArea";
 import * as imageUtils from "./input-area-utils";
 import { clearMentionFiles } from "./input-area-utils";
@@ -72,6 +73,11 @@ globals.HTMLElement = HTMLElement;
 globals.Node = Node;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = requestFrame;
+
+// This fixture mounts the field without AppShell, which warms both menus on focus.
+beforeAll(async () => {
+	await Promise.all([preloadComposerExtras(), preloadComposerMenuViews()]);
+});
 
 const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
 if (typeof elementPrototype.focus !== "function") elementPrototype.focus = () => {};

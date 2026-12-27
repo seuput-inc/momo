@@ -17,7 +17,7 @@ import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useModelStore } from "../../../stores/model";
 import { compactModelLabel, compactModelLabels, compactModelText } from "../../settings/providers/provider-marks";
-import { composerExtras } from "./composer-extras";
+import { composerExtras, preloadComposerExtras } from "./composer-extras";
 import { fileMentionFor } from "./composer-files";
 import {
 	MAX_LIST_MENU_ITEMS,
@@ -226,8 +226,8 @@ export function useCompletionMenu({
 	/** Contextual argument hint under the composer (TUI ghost-text parity). */
 	const [argHint, setArgHint] = useState("");
 	const [selection, setSelection] = useState("");
-	/** Bumped when a folder listing of a cut-off `@` walk lands, so the menu is derived again with it. */
-	const [dirTick, setDirTick] = useState(0);
+	/** Derive the current `@` token again as its folder listing or mention helpers arrive. */
+	const [mentionTick, setMentionTick] = useState(0);
 	useEffect(() => {
 		const el = textareaRef.current;
 		if (!el) return;
@@ -457,6 +457,16 @@ export function useCompletionMenu({
 		// stock's mention parser reads whole.
 		const mention = mentionToken(before);
 		if (mention) {
+			const refresh = () => {
+				if (!cancelled) setMentionTick(tick => tick + 1);
+			};
+			const extras = composerExtras();
+			if (!extras) {
+				// A restored draft can beat the focus preload. Even a query with no file hits may match a session.
+				void preloadComposerExtras().then(() => {
+					if (composerExtras()) refresh();
+				});
+			}
 			// macOS file names may be decomposed (NFD) while typed Hangul is composed (NFC).
 			const q = mention.query.normalize("NFC");
 			const listing = mentionListingOf(filePaths);
@@ -473,16 +483,14 @@ export function useCompletionMenu({
 					truncated = loaded.truncated;
 				} else {
 					timer = window.setTimeout(() => {
-						void listing.loadDir(dir).then(() => {
-							if (!cancelled) setDirTick(tick => tick + 1);
-						});
+						void listing.loadDir(dir).then(refresh);
 					}, MENTION_DIR_DEBOUNCE_MS);
 				}
 			}
 			const { matches, total } = searchMentionFiles(q, sources);
 			// This computer's bots first (Orca lists them above the files), then the files.
 			const items: CompletionItem[] = [
-				...(composerExtras()?.botMentionItems(q, {
+				...(extras?.botMentionItems(q, {
 					paused: t("bots.row.paused"),
 					bot: t("input.mention.bot"),
 				}) ?? []),
@@ -494,7 +502,7 @@ export function useCompletionMenu({
 			];
 			const lowerQuery = q.toLowerCase();
 			const sessionItems =
-				composerExtras()?.sessionMentionItems(sessions(), q, {
+				extras?.sessionMentionItems(sessions(), q, {
 					child: t("input.mention.childSession"),
 					session: t("input.mention.session"),
 				}) ?? [];
@@ -606,7 +614,7 @@ export function useCompletionMenu({
 		setMenu,
 		t,
 		rpc,
-		dirTick,
+		mentionTick,
 	]);
 	return argHint;
 }

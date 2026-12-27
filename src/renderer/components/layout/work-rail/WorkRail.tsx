@@ -34,9 +34,8 @@
  * rail marks its pane (`data-work-rail`) so the dock's twins of what it says (the todo card's peek, the island) step
  * aside without a `:has()` on the pane.
  */
-import { Bot as BotIcon, Check, ChevronUp, FileDiff, GitBranch, GitMerge, Repeat, X } from "lucide-react";
+import { Bot as BotIcon, Check, ChevronUp, FileDiff, GitBranch, X } from "lucide-react";
 import {
-	lazy,
 	type MouseEvent,
 	type ReactNode,
 	type RefObject,
@@ -47,54 +46,43 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { type Bot, type BotWorker, itemsNeedingYou } from "../../../../shared/bots";
-import type { ListedItem } from "../../../../shared/items-v2";
+import type { Bot } from "../../../../shared/bots";
 import { PHONE_WIDTH_PX } from "../../../hooks/shell-queries";
 import { useBackgroundJobs } from "../../../hooks/use-background-jobs";
-import { useBotHome } from "../../../hooks/use-bot-home";
-import { revealBotPanel } from "../../../hooks/use-chat-inspector";
-import { useWorkerItemTitles } from "../../../hooks/use-item-links";
 import { useOpenedChildren } from "../../../hooks/use-opened-children";
 import { railSaysWorkers, usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { useBotsAvailable } from "../../../lib/bots-source";
-import { idleChunk } from "../../../lib/chunk-load";
-import { handToTab } from "../../../lib/composer-handoff";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { useReviewOnMount } from "../../../stores/agent-review";
-import { botOfFolder, botOfSession, listedBotItems, useBotsStore } from "../../../stores/bots";
+import { botOfFolder, botOfSession, useBotsStore } from "../../../stores/bots";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { revealSidebarSubagents } from "../../../stores/sidebar-subagents";
 import { useSubagentsStore } from "../../../stores/subagents";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
+import { useToolsStore } from "../../../stores/tools";
 import { type InspectorTab, useUiStore } from "../../../stores/ui";
 import { useWorkBoardStore } from "../../../stores/work-board";
-import { botAutomations, useSchedulesOf } from "../../bots/bot-automations";
-import { workerDisplayTitle } from "../../bots/bot-workers";
-import { ItemStatusIcon } from "../../bots/items/ItemStatusGlyph";
-import { isClosed } from "../../bots/items/item-model";
-import { showBotItemInPanel } from "../../bots/items/item-place";
+import { useViewChunk, viewChunk } from "../../chat/view-chunk";
 import { PanelErrorBoundary, StatusDot, WorkingArc } from "../../common";
+import { isLiveSubagentStatus } from "../../panels/subagent-graph";
 import { type Repository, repositoryDiff, useRepository } from "../../panels/use-repository";
 import { useBoardStatus } from "../work-board/board-status";
-import { devServers } from "../work-board/session-board";
-import { useRecentChecks } from "../work-board/use-turn-check";
-import { type BotRailModel, botRailModel, sessionRailActive, todoRail, workerRate } from "./work-rail-model";
+import { devServers } from "./dev-servers";
+import type { RailCheck } from "./RailChecks";
+import { sessionRailActive, todoRail } from "./work-rail-model";
 
 // The sheet holds the panel's views (BotInspectorHome, WorkSummaryPanel) and the board: loaded on the first tap, never
 // on a phone's first screen.
-const WorkRailSheet = lazy(() => import("./WorkRailSheet"));
-// The wide rail's board disclosure (the compact line mounts none): off the phone's first screen, loaded at the first
-// idle moment so a desktop pane draws it without waiting (scripts/check-main-bundle.ts).
-const WorkBoardHost = idleChunk(
-	() => import("../work-board/WorkBoard").then(module => module.WorkBoardHost),
-	() => null,
-).Component;
-
-/** Subagent statuses at work or waiting for a follow-up: the agents the island counted. */
-const LIVE_AGENT: Record<string, true> = { started: true, running: true, pending: true, idle: true, parked: true };
+const WorkRailSheet = lazyChunk(() => import("./WorkRailSheet"));
+// Only a wide rail needs the disclosure. Loading the board on idle would fetch its work-card logic even on Home.
+const board = viewChunk(() => import("../work-board/WorkBoard"));
+const botRailChunk = viewChunk(() => import("./BotRail"));
+const railChecksChunk = viewChunk(() => import("./RailChecks"));
+const NO_CHECKS: readonly RailCheck[] = [];
 
 /** The bot whose chat this pane shows, if any (`useInspectorBot` follows the focused tab; the rail follows its pane). */
 function usePaneBot(tabId: string | null): Bot | undefined {
@@ -113,7 +101,7 @@ function openPanel(tab: InspectorTab): void {
 }
 
 /** One part of the rail: a button among the desktop parts, a plain span inside the summary line's one button. */
-function Part({
+export function Part({
 	children,
 	name,
 	flex,
@@ -234,7 +222,7 @@ export function SummaryLine({
 }
 
 /** The summary line of a session's or a bot's chat: the board's own words are its status, its sheet holds the board. */
-function ChatLine({ children, bot }: { children: ReactNode; bot?: Bot }) {
+export function ChatLine({ children, bot }: { children: ReactNode; bot?: Bot }) {
 	// The saved folds are read before the first open: the sheet's board starts each zone as they leave it.
 	useEffect(() => {
 		void useWorkBoardStore.getState().hydrate();
@@ -254,8 +242,9 @@ function ChatLine({ children, bot }: { children: ReactNode; bot?: Bot }) {
 export const COMPACT_RAIL_PX = PHONE_WIDTH_PX;
 
 /** Whether the rail is narrower than `COMPACT_RAIL_PX`, read before the first paint and again on every resize. */
-function useNarrowRail(root: RefObject<HTMLElement | null>): boolean {
-	const [narrow, setNarrow] = useState(false);
+function useNarrowRail(root: RefObject<HTMLElement | null>): boolean | undefined {
+	// Measure before mounting either layout. Starting wide would request the board on every compact rail.
+	const [narrow, setNarrow] = useState<boolean>();
 	useLayoutEffect(() => {
 		const element = root.current;
 		if (!element) return;
@@ -310,166 +299,15 @@ export function RailFrame({
 			ref={root}
 			role="group"
 		>
-			{compact ? line : parts}
+			{compact === undefined ? null : compact ? line : parts}
 		</div>
 	);
 }
 
 /** The board's disclosure, a wide rail's last part. */
-function BoardEnd() {
-	return (
-		<span className="omp-work-rail-end">
-			<WorkBoardHost />
-		</span>
-	);
-}
-
-/** The average speed of the workers streaming now; nothing while none is. */
-export function RatePart({ workers, line, home }: { workers: readonly BotWorker[]; line: boolean; home: () => void }) {
-	const t = useT();
-	const average = workerRate(workers);
-	if (!average) return null;
-	const rate = `${average.estimated ? "~" : ""}${average.rate}`;
-	return (
-		<Part name="rate" line={line} label={t("chat.meter.average", { rate })} onClick={home}>
-			<span className="text-(--sc-text-muted) tabular-nums">{t("chat.meter.rate", { rate })}</span>
-		</Part>
-	);
-}
-
-/** Keep the live clock and its renders inside the meter, mounted only while the rail reports work. */
-function BotRate({ bot, line, home }: { bot: Bot; line: boolean; home: () => void }) {
-	const online = useBotsStore(s => s.hostLive(bot.device));
-	const snapshot = useBotHome(bot, { online, active: true, hasRunningWork: true });
-	return snapshot.fresh && <RatePart home={home} line={line} workers={snapshot.workers} />;
-}
-
-/** A bot's work as its rail counts it, from its listed items and its workers; a group's rail adds its members' up. */
-export function botRail(items: readonly ListedItem[], bot: Bot, routines = 0): BotRailModel<ListedItem> {
-	const listed = items.filter(item => !item.closedAt && !isClosed(item.status));
-	const needs = itemsNeedingYou(listed, null, Date.now());
-	const working = listed.filter(item => item.status === "working").length;
-	const waiting = listed.filter(item => item.status === "planned" || item.status === "waiting").length;
-	return botRailModel({ waiting, needs, workers: bot.workers ?? [], routines, working });
-}
-
-/** What a bot, or a group's members together, have at hand: running, needing the person, waiting and to merge. */
-export function BotCounts({
-	model,
-	line,
-	home,
-	onReply,
-	onMerge,
-}: {
-	model: Pick<BotRailModel<unknown>, "running" | "needs" | "waiting" | "mergeable">;
-	/** Facts of the summary line, never buttons of their own. */
-	line: boolean;
-	home: () => void;
-	/** The wide rail's two actions, where there is something to act on. */
-	onReply?: () => void;
-	onMerge?: () => void;
-}) {
-	const t = useT();
-	return (
-		<>
-			{model.running > 0 && (
-				<Part line={line} label={t("workRail.running", { count: model.running })} name="running" onClick={home}>
-					<ItemStatusIcon status="working" live />
-					<b>{model.running}</b>
-				</Part>
-			)}
-			{model.needs.length > 0 && (
-				<Part line={line} label={t("workRail.needs", { count: model.needs.length })} name="needs" onClick={home}>
-					<ItemStatusIcon status="needs_you" />
-					<b>{model.needs.length}</b>
-				</Part>
-			)}
-			{!line && onReply && (
-				<Part act name="reply" onClick={onReply}>
-					{t("workRail.reply")}
-				</Part>
-			)}
-			{model.waiting > 0 && (
-				<Part line={line} label={t("dock.island.waiting", { count: model.waiting })} name="waiting" onClick={home}>
-					<ItemStatusIcon status="waiting" />
-					<span>{model.waiting}</span>
-				</Part>
-			)}
-			{model.mergeable.length > 0 && (
-				<Part
-					line={line}
-					label={t("workRail.mergeReady", { count: model.mergeable.length })}
-					name="merge-ready"
-					onClick={home}
-				>
-					<GitMerge aria-hidden className="omp-work-rail-icon text-(--sc-success)" />
-					<span>{model.mergeable.length}</span>
-				</Part>
-			)}
-			{!line && onMerge && (
-				<Part act name="merge" onClick={onMerge}>
-					{t("workRail.merge")}
-				</Part>
-			)}
-		</>
-	);
-}
-
-function BotRail({ bot, tabId }: { bot: Bot; tabId: string | null }) {
-	const t = useT();
-	// The state itself, not the filtered list: a fresh array per read would re-render without end.
-	const botsState = useBotsStore(state => state.state);
-	const items = useMemo(() => listedBotItems(botsState, bot.device, bot.id), [botsState, bot.device, bot.id]);
-	const schedules = useSchedulesOf(bot.device);
-	const routines = botAutomations(bot, schedules).length;
-	const model = useMemo(() => botRail(items, bot, routines), [items, bot, routines]);
-	const itemTitle = useWorkerItemTitles(bot, model.mergeable);
-	const first = model.needs.find(item => !item.question);
-	if (model.empty) return null;
-	const home = () => revealBotPanel(bot);
-	const reply = () => {
-		if (first) showBotItemInPanel(bot, first.id);
-	};
-	const mergeable = model.mergeable[0];
-	const merge = () => {
-		if (!mergeable || !tabId) return;
-		const title = workerDisplayTitle(mergeable, itemTitle(mergeable), t("bots.chats.untitled"));
-		handToTab(tabId, {
-			text: t("bots.inspector.workerMergeAsk", { title, branch: mergeable.branch ?? "" }),
-			mode: "append",
-		});
-	};
-	const counts = (line: boolean) => (
-		<>
-			<BotCounts
-				home={home}
-				line={line}
-				model={model}
-				onMerge={mergeable && tabId ? merge : undefined}
-				onReply={first ? reply : undefined}
-			/>
-			{!line && model.routines > 0 && (
-				<Part label={t("workRail.routines", { count: model.routines })} name="routines" onClick={home}>
-					<Repeat aria-hidden className="omp-work-rail-icon text-(--sc-text-subtle)" />
-					<span>{model.routines}</span>
-				</Part>
-			)}
-			{bot.workers?.some(worker => worker.state === "working") && <BotRate bot={bot} line={line} home={home} />}
-		</>
-	);
-	return (
-		<RailFrame
-			line={<ChatLine bot={bot}>{counts(true)}</ChatLine>}
-			parts={
-				<>
-					{counts(false)}
-					<span aria-hidden className="omp-work-rail-fill" />
-					<BoardEnd />
-				</>
-			}
-			workersOf={model.workers > 0 ? tabId : null}
-		/>
-	);
+export function BoardEnd() {
+	const WorkBoardHost = useViewChunk(board)?.WorkBoardHost;
+	return <span className="omp-work-rail-end">{WorkBoardHost && <WorkBoardHost />}</span>;
 }
 
 function ChecksMark({ failed, running }: { failed: boolean; running: boolean }) {
@@ -479,12 +317,25 @@ function ChecksMark({ failed, running }: { failed: boolean; running: boolean }) 
 }
 
 function SessionRail({ tabId }: { tabId: string | null }) {
+	// A session without tools has no check to show. Mount the reader beside the rail so its arrival never
+	// replaces an existing line or closes its open sheet.
+	const hasTools = useToolsStore(state => state.finishedTools.size > 0 || state.liveTools.size > 0);
+	const RailChecks = useViewChunk(railChecksChunk, hasTools)?.RailChecks;
+	const [checks, setChecks] = useState(NO_CHECKS);
+	return (
+		<>
+			{hasTools && RailChecks && <RailChecks publish={setChecks} />}
+			<SessionFacts tabId={tabId} checks={hasTools ? checks : NO_CHECKS} />
+		</>
+	);
+}
+
+function SessionFacts({ tabId, checks }: { tabId: string | null; checks: readonly RailCheck[] }) {
 	const t = useT();
 	const rpc = useTabRpc();
 	const repository: Repository = useRepository(rpc);
 	const phases = useTodoStore(state => state.phases);
 	const todo = useMemo(() => todoRail(phases), [phases]);
-	const checks = useRecentChecks();
 	const jobs = useBackgroundJobs();
 	const port = useMemo(() => devServers(jobs)[0], [jobs]);
 	const opened = useOpenedChildren(tabId);
@@ -493,7 +344,7 @@ function SessionRail({ tabId }: { tabId: string | null }) {
 	useReviewOnMount(tabId);
 	const subagents = useSubagentsStore(state => {
 		let count = 0;
-		for (const agent of state.subagents.values()) if (LIVE_AGENT[agent.status]) count++;
+		for (const agent of state.subagents.values()) if (isLiveSubagentStatus(agent.status)) count++;
 		return count;
 	});
 	// The sessions this one opened that run or wait: the transcript's lines per child, which the rail replaces.
@@ -657,7 +508,9 @@ function PaneRail() {
 	const activeTabId = useTabsStore(state => state.activeTabId);
 	const tabId = runtimeTabId ?? activeTabId;
 	const bot = usePaneBot(tabId);
-	return bot ? <BotRail bot={bot} tabId={tabId} /> : <SessionRail tabId={tabId} />;
+	const BotRail = useViewChunk(botRailChunk, !!bot)?.BotRail;
+	if (!bot) return <SessionRail tabId={tabId} />;
+	return BotRail ? <BotRail bot={bot} tabId={tabId} /> : null;
 }
 
 /** The composer's first line while the side panel is closed; nothing (0 px) while it shows. */

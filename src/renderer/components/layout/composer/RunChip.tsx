@@ -1,31 +1,39 @@
 /** Run settings use the current approval shield as the toolbar button at every width. */
 
 import { useEffect, useRef, useState } from "react";
-import { idleChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
+import { useViewChunk, viewChunk } from "../../chat/view-chunk";
 import { IconButton, Popover, Skeleton, Tooltip } from "../../common";
 import { APPROVAL_ICONS, ApprovalModeField, FullAccessConfirmDialog } from "./ApprovalControl";
 import { DelegationField, useDelegation } from "./DelegationField";
 import { useSpeedState } from "./use-model-label";
 
-// Warm the code off the first screen. The mounted sections still own their live reads.
-const RunSettings = idleChunk(
-	() => import("./RunSettings").then(m => m.default),
-	() => <Skeleton className="h-14" />,
-).Component;
-const OrchestrationSection = idleChunk(
-	() => import("./ComposerOrchestrationSection").then(m => m.default),
-	() => <Skeleton className="h-24" />,
-).Component;
-// A session with no advisor activity has no row to reserve space for.
-const RunAdvisorRow = idleChunk(
-	() => import("./AdvisorUsageRow").then(m => m.RunAdvisorRow),
-	() => null,
-).Component;
+// The shield and permission controls are ready immediately. Keep the role picker and advisor schema off the
+// startup path, even on browsers that report an idle moment while the first screen is still arriving.
+const settings = viewChunk(() => import("./RunSettings"));
+const orchestration = viewChunk(() => import("./ComposerOrchestrationSection"));
+const advisor = viewChunk(() => import("./AdvisorUsageRow"));
+
+function preloadRunSections() {
+	void Promise.all([settings.preload(), orchestration.preload(), advisor.preload()]).catch(() => {});
+}
+
+function RunSections({ open, onClose }: { open: boolean; onClose: () => void }) {
+	const RunSettings = useViewChunk(settings, open)?.default;
+	const OrchestrationSection = useViewChunk(orchestration, open)?.default;
+	const RunAdvisorRow = useViewChunk(advisor, open)?.RunAdvisorRow;
+	return (
+		<>
+			{RunAdvisorRow && <RunAdvisorRow open={open} />}
+			{OrchestrationSection ? <OrchestrationSection onClose={onClose} /> : <Skeleton className="h-24" />}
+			{RunSettings ? <RunSettings onClose={onClose} /> : <Skeleton className="h-14" />}
+		</>
+	);
+}
 
 export function RunChip() {
 	const t = useT();
@@ -71,6 +79,9 @@ export function RunChip() {
 					data-run-settings-trigger
 					icon={<ApprovalGlyph aria-hidden />}
 					label={label}
+					onFocus={preloadRunSections}
+					onPointerEnter={preloadRunSections}
+					onTouchStart={preloadRunSections}
 					onClick={open ? close : show}
 					ref={triggerRef}
 					size="sm"
@@ -95,9 +106,7 @@ export function RunChip() {
 					{delegation.mode !== null && (
 						<DelegationField mode={delegation.mode} onPick={next => void delegation.pick(next)} />
 					)}
-					<RunAdvisorRow open={open} />
-					<OrchestrationSection onClose={close} />
-					<RunSettings onClose={close} />
+					<RunSections onClose={close} open={open} />
 				</div>
 			</Popover>
 			<FullAccessConfirmDialog onClose={() => setConfirmFullAccess(false)} open={confirmFullAccess} />

@@ -1,31 +1,21 @@
 /**
- * The composer's helpers a person reaches only by acting (the `@` menu's sessions, links kept in a paste), kept off the
- * phone's first screen. They load in an idle moment after start (AppShell) and when the composer takes focus
- * (AppShell's `preloadForIntent`), so they are in place before the first `@` or paste; until then the `@` menu lists
- * files only and a paste goes in as plain text.
+ * AppShell warms mention and paste helpers on idle. The menu views wait for intent on the field or a real
+ * menu opening. The field, its keyboard actions and its live region are always ready.
  */
-import type * as MentionSessions from "./mention-sessions";
-import type * as PastedLinks from "./pasted-links";
+import { useViewChunk, viewChunk } from "../../chat/view-chunk";
 
-type ComposerExtras = typeof MentionSessions & typeof PastedLinks;
+const helpers = viewChunk(() => import("./composer-menu-helpers"));
+const menus = viewChunk(() => import("./composer-menu-views"));
+export const composerExtras = helpers.current;
 
-let loaded: ComposerExtras | undefined;
-let loading: Promise<void> | undefined;
-
-/** Loads the helpers once; a failed load (a dropped link) is tried again on the next call. */
-export function preloadComposerExtras(): Promise<void> {
-	loading ??= Promise.all([import("./mention-sessions"), import("./pasted-links")]).then(
-		([mentions, links]) => {
-			loaded = { ...mentions, ...links };
-		},
-		() => {
-			loading = undefined;
-		},
-	);
-	return loading;
+export function useComposerMenuViews(wanted: boolean) {
+	return useViewChunk(menus, wanted);
 }
 
-/** The helpers once loaded. */
-export function composerExtras(): ComposerExtras | undefined {
-	return loaded;
+export async function preloadComposerExtras(): Promise<void> {
+	await helpers.preload().catch(() => {});
+}
+
+export async function preloadComposerMenuViews(): Promise<void> {
+	await menus.preload().catch(() => {});
 }

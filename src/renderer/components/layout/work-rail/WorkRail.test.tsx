@@ -3,15 +3,19 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotWorker } from "../../../../shared/bots";
+import type { AgentMessage } from "../../../../shared/rpc-types";
 import { PHONE_QUERY } from "../../../hooks/shell-queries";
 import { useRailHoldsWorkers } from "../../../hooks/use-panel-holds-work";
 import { resetShellModeForTests } from "../../../hooks/use-shell-mode";
 import { I18nProvider } from "../../../lib/i18n";
 import { useAgentReviewStore } from "../../../stores/agent-review";
+import { useMessagesStore } from "../../../stores/messages";
 import { useTabsStore } from "../../../stores/tabs";
 import { useTodoStore } from "../../../stores/todo";
+import { useToolsStore } from "../../../stores/tools";
 import { useUiStore } from "../../../stores/ui";
-import { botRailModel, sessionRailActive, todoRail, workerRate } from "./work-rail-model";
+import { botRailModel, workerRate } from "./bot-rail-model";
+import { sessionRailActive, todoRail } from "./work-rail-model";
 
 const { document, window, Element, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
 Object.assign(globalThis as Record<string, unknown>, {
@@ -58,20 +62,20 @@ vi.mock("./WorkRailSheet", () => ({
 	},
 }));
 
-// The checks the turn ran (use-turn-check tests read them from the tools); none unless a test sets them.
-const turnChecks = vi.hoisted(() => ({ value: [] as { state: string }[] }));
-vi.mock("../work-board/use-turn-check", () => ({ useRecentChecks: () => turnChecks.value }));
-
 // The rail's laid-out width (linkedom lays nothing out) and the observer that reports its changes.
 const layout = vi.hoisted(() => ({ width: 0, observers: [] as ((width: number) => void)[] }));
 
 // The checkout as git would answer it.
 const repo = vi.hoisted(() => ({
 	value: { changes: null, compare: null } as { changes: unknown; compare: unknown },
+	renders: 0,
 }));
 vi.mock("../../panels/use-repository", async original => ({
 	...(await original<typeof import("../../panels/use-repository")>()),
-	useRepository: () => repo.value,
+	useRepository: () => {
+		repo.renders++;
+		return repo.value;
+	},
 }));
 
 // A bot chat: the pane's tab is the bot's, with its items and workers.
@@ -157,6 +161,7 @@ async function mount(): Promise<void> {
 			</I18nProvider>,
 		);
 	});
+	if (bots.bot) await act(() => vi.dynamicImportSettled());
 }
 
 /** Whether the transcript's lines per child step aside for this tab's rail (ChildrenAtWork reads the same). */
@@ -184,7 +189,6 @@ const rail = () => pane.querySelector("[data-work-rail-line]");
 const part = (name: string) => pane.querySelector<HTMLElement>(`[data-rail-part="${name}"]`);
 
 beforeEach(() => {
-	turnChecks.value = [];
 	layout.width = 0;
 	layout.observers = [];
 	useUiStore.setState({ panelVisible: false, panelTab: "terminal" });
@@ -200,6 +204,8 @@ afterEach(async () => {
 	vi.useRealTimers();
 	await act(async () => root?.unmount());
 	container?.remove();
+	useToolsStore.getState().reset();
+	useMessagesStore.getState().reset();
 	useTodoStore.getState().reset();
 	useTabsStore.getState().reset();
 	useUiStore.setState({ panelVisible: false });
@@ -317,6 +323,7 @@ describe("WorkRail: one fact, one place", () => {
 		expect(actions.handToTab.mock.calls[0]?.[1].text).toContain("Session cleanup");
 		// A worker a bot item names is asked for by that item's title (#71).
 		linked.titles = { s2: "#2 Release notes" };
+		await act(async () => root.unmount());
 		await mount();
 		await act(async () => part("merge")?.click());
 		expect(actions.handToTab.mock.calls[1]?.[1].text).toContain("#2 Release notes");
@@ -717,12 +724,108 @@ describe("WorkRail: its own width is the one switch, on a phone and a desktop al
 		}
 	});
 
-	it("says a failing check or a port on the line when it has nothing else to say", async () => {
+	it("loads checks on the first tool, and drops a build cut off by a stop when its evidence arrives", async () => {
 		layout.width = 560;
-		turnChecks.value = [{ state: "passed" }, { state: "failed" }];
 		await mount();
+		expect(rail()).toBeNull();
+		const messages: AgentMessage[] = [
+			{ role: "user", content: "go", timestamp: 1_000 },
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "test", name: "bash", arguments: { command: "bunx vitest run" } }],
+				stopReason: "toolUse",
+				timestamp: 2_000,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "test",
+				toolName: "bash",
+				content: [],
+				details: { exitCode: 0 },
+				timestamp: 3_000,
+			},
+			{
+				role: "assistant",
+				content: [{ type: "toolCall", id: "build", name: "bash", arguments: { command: "bun run build" } }],
+				stopReason: "toolUse",
+				timestamp: 4_000,
+			},
+			{
+				role: "toolResult",
+				toolCallId: "build",
+				toolName: "bash",
+				content: [{ type: "text", text: "Command exited with code 130" }],
+				details: { exitCode: 130 },
+				isError: true,
+				timestamp: 9_000,
+			},
+		];
+		await act(async () => {
+			useMessagesStore.setState({ messages });
+			useToolsStore.getState().hydrateMessages(messages);
+		});
+		await act(() => vi.dynamicImportSettled());
 		expect(part("checks")?.textContent).toBe("Checks 1/2");
 		expect(opener()).not.toBeNull();
+		await act(async () =>
+			useMessagesStore.setState({
+				messages: [
+					...messages,
+					{
+						role: "assistant",
+						content: [],
+						stopReason: "aborted",
+						errorMessage: "Request was aborted",
+						timestamp: 9_200,
+					},
+				],
+			}),
+		);
+		expect(rail()).toBeNull();
+	});
+
+	it("keeps the same open sheet when the rail starts reading tool receipts", async () => {
+		layout.width = 560;
+		useTodoStore.getState().setPhases(PLAN);
+		await mount();
+		const line = opener();
+		await act(async () => line?.click());
+		expect(line?.getAttribute("aria-expanded")).toBe("true");
+		await act(async () => {
+			useToolsStore.setState({
+				liveTools: new Map([
+					[
+						"check",
+						{
+							toolName: "bash",
+							args: { command: "bun run build" },
+							status: "running",
+							streamingArgs: "",
+							result: null,
+							isError: false,
+							startTime: 1_000,
+							endTime: null,
+						},
+					],
+				]),
+			});
+		});
+		await act(() => vi.dynamicImportSettled());
+		expect(opener()).toBe(line);
+		expect(line?.getAttribute("aria-expanded")).toBe("true");
+		await resizeRail(800);
+		expect(part("checks")?.textContent).toBe("0/1");
+		const renders = repo.renders;
+		const check = useToolsStore.getState().liveTools.get("check");
+		if (!check) throw new Error("missing running check");
+		for (let tick = 0; tick < 4; tick++) {
+			await act(async () => {
+				useToolsStore.setState({ liveTools: new Map([["check", { ...check, streamingArgs: String(tick) }]]) });
+			});
+		}
+		expect(repo.renders - renders).toBe(0);
+		await act(async () => useToolsStore.getState().reset());
+		expect(part("checks")).toBeNull();
 	});
 });
 

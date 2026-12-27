@@ -25,7 +25,6 @@ import { useUiStore } from "../../../stores/ui";
 import { AskDockSlot, BelowEditorDockSlot } from "../../dialogs/prompt/ask-dock";
 import { useFirstRunActive } from "../../onboarding/FirstRunSlot";
 import { WorkRail } from "../work-rail/WorkRail";
-import { CompletionList, CompletionStatus } from "./CompletionList";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerExpandedHeader, useExternalEditor } from "./ComposerExpandedHeader";
 import { ComposerField, ComposerFieldHint } from "./ComposerField";
@@ -37,8 +36,8 @@ import { ComposerEditBanner, useComposerQueueEdit } from "./ComposerQueueEdit";
 import { ComposerRestoredQueue } from "./ComposerRestoredQueue";
 import { ComposerToolbar } from "./ComposerToolbar";
 import { ComposerUnderField } from "./ComposerUnderField";
+import { useComposerMenuViews } from "./composer-extras";
 import { NextPromptChips, type NextPromptChipsHandle } from "./NextPromptChips";
-import { PasteMenu } from "./PasteMenu";
 import { useComposerAttach } from "./use-composer-attach";
 import { useComposerCommands } from "./use-composer-commands";
 import { useComposerDictation } from "./use-composer-dictation";
@@ -175,6 +174,7 @@ export function InputArea() {
 	const drop = useOverlayPresence(dragActive, "fast");
 	const paste = useComposerPaste({ text, textareaRef, placeDraft, attachFiles, runtimeTabId });
 	const pasteMenu = paste.pending;
+	const menus = useComposerMenuViews(menu !== null || pasteMenu !== null);
 	const chipsRef = useRef<NextPromptChipsHandle>(null);
 	/** Runner-up suggestions: only over an empty, idle composer with nothing else open. */
 	/** The suggestion row's place is kept while a draft is typed (its chips hide): the transcript never resizes on a keystroke. */
@@ -408,25 +408,33 @@ export function InputArea() {
 				{/* Anchoring context for completion/history overlays: they sit directly
 				    above the input box instead of the surrounding composer region. */}
 				<div className="omp-composer-anchor relative">
-					<PasteMenu
-						active={paste.active}
-						menuRef={paste.menuRef}
-						onCancel={() => {
-							paste.cancel();
-							textareaRef.current?.focus();
-						}}
-						onInline={paste.chooseInline}
-						onSaveFile={paste.chooseSaveFile}
-						onWrap={paste.chooseWrapped}
-						paste={pasteMenu}
-					/>
-					<CompletionList
-						menu={menu}
-						menuId={menuId}
-						onHover={index => menu && setMenu({ ...menu, index })}
-						onPick={insertCompletion}
-					/>
-					<CompletionStatus count={menu?.items.length ?? 0} empty={menuEmpty} />
+					{/* Keep the loaded views mounted through their exits. */}
+					{menus && (
+						<>
+							<menus.PasteMenu
+								active={paste.active}
+								menuRef={paste.menuRef}
+								onCancel={() => {
+									paste.cancel();
+									textareaRef.current?.focus();
+								}}
+								onInline={paste.chooseInline}
+								onSaveFile={paste.chooseSaveFile}
+								onWrap={paste.chooseWrapped}
+								paste={pasteMenu}
+							/>
+							<menus.CompletionList
+								menu={menu}
+								menuId={menuId}
+								onHover={index => menu && setMenu({ ...menu, index })}
+								onPick={insertCompletion}
+							/>
+						</>
+					)}
+					{/* A live region announces changes only if it was mounted before the first completion. */}
+					<div aria-live="polite" className="sr-only" data-completion-status role="status">
+						{menu ? t("input.menu.count", { count: menu.items.length }) : menuEmpty ? t("input.menu.none") : ""}
+					</div>
 
 					<ComposerPickers
 						closeHistory={() => setHistorySearchOpen(false)}

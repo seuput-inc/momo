@@ -1,24 +1,9 @@
 import { type Range, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
+import { History, ListTodo } from "lucide-react";
 import {
-	BookOpen,
-	Bug,
-	CirclePause,
-	Code2,
-	History,
-	Languages,
-	Lightbulb,
-	ListTodo,
-	PenLine,
-	SearchCode,
-	Sparkles,
-	WifiOff,
-} from "lucide-react";
-import {
-	lazy,
 	memo,
 	type MouseEvent as ReactMouseEvent,
 	type RefObject,
-	Suspense,
 	useCallback,
 	useEffect,
 	useLayoutEffect,
@@ -27,47 +12,31 @@ import {
 	useState,
 } from "react";
 import { shallow } from "zustand/vanilla/shallow";
-import type { AgentMessage, MessagesPage, SidecarStatus } from "../../../shared/rpc-types";
+import type { AgentMessage, MessagesPage } from "../../../shared/rpc-types";
 import { hydrateTabSession, loadOlderTranscript } from "../../hooks/session-hydration";
 import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { currentShellMode } from "../../hooks/use-shell-mode";
-import { compactionRunningKey } from "../../lib/compaction-action";
 import { useDisplayPreference } from "../../lib/display-preferences";
-import { cx, formatClock, formatDuration, formatElapsed } from "../../lib/format";
+import { cx, formatClock } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { prewarmMarkdown } from "../../lib/markdown";
-import { abortActiveTurn, describeTurnError, isRenderableMessageText } from "../../lib/messages";
-import { useNowTick } from "../../lib/now-tick";
+import { isRenderableMessageText } from "../../lib/messages";
 import { pointerFocusMark } from "../../lib/pointer-focus";
 import { collapsibleReadTarget, groupReadRows, type ReadGroupEntry } from "../../lib/read-group";
-import { renderableTail } from "../../lib/streaming-markdown";
-import { useTabRpc } from "../../lib/tab-rpc";
 import { summarizeMessagesUsage } from "../../lib/turn-meter";
-import { chromePlatform } from "../../lib/window-chrome";
-import { useFirstRunStore } from "../../stores/first-run";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "../../stores/messages";
-import { useHostView } from "../../stores/remote";
 import { type TranscriptView, useSessionStore } from "../../stores/session";
 import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
-import { useActiveTabKind, useAwaitingConnection, useCutOff, useResuming, useTabsStore } from "../../stores/tabs";
-import { toastError } from "../../stores/toast";
+import { useAwaitingConnection, useCutOff, useResuming, useTabsStore } from "../../stores/tabs";
 import { type TodoSnapshot, useTodoStore } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { webRuntime } from "../../web/runtime";
-import { Button, Card, Collapse, DisclosureButton, Kbd, SettingInfo, Skeleton, Spinner } from "../common";
+import { Button, Collapse, DisclosureButton } from "../common";
 import { createGalleryRows, GalleryRowsContext } from "../common/gallery-rows";
-import { FirstRunSetupSlot, useFirstRunActive } from "../onboarding/FirstRunSlot";
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
-import {
-	compactBotHistory,
-	hasStreamingReply,
-	quietMarker,
-	streamingReplyText,
-	withoutBareNoReply,
-} from "./bots/quiet-turns";
+import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
 import { ChatFilePreview } from "./ChatFilePreview";
 import {
 	buildTranscriptHistory,
@@ -91,16 +60,24 @@ import {
 	workTurns,
 } from "./chat-stream-utils";
 import { TODO_STATUS_LABEL_KEY, TodoStatusIcon } from "./dock/TodoStatusIcon";
-import { ExecutionGroup, WorkFrame } from "./ExecutionGroup";
-import { withoutPendingVisualDirectiveTail } from "./inline-visual-directive";
-import { createStageCall, StageCallContext, WorkCardPending } from "./LiveStepPeek";
+import { ExecutionGroup } from "./ExecutionGroup";
+import { createStageCall, StageCallContext } from "./LiveStepPeek";
 import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
 import { installPaneKeys } from "./pane-keys";
 import { ReasoningRow } from "./reasoning/ReasoningRow";
+// Every transcript mounts its selection handler. Ship it with the deferred body so an offline restore can't
+// lose the entire chat to a rejected React.lazy import after the worker's network timeout.
+import SelectionQuotePopover from "./SelectionQuotePopover";
 import { StreamingText } from "./StreamingText";
 import { FoldedReminders } from "./TodoReminderNote";
-import { TurnEndAnnouncer } from "./TurnEndAnnouncer";
+import { StreamingReply, showsReplyText, TurnStatusRow, WORK_TURN_CLASS } from "./TranscriptLive";
+import {
+	shouldSuppressTranscriptContextMenu,
+	TranscriptHistoryStatus,
+	TranscriptStart,
+	useEmptyTranscriptProbe,
+} from "./TranscriptStart";
 import { type TurnUsage, turnUsageRows } from "./turn-usage";
 import { ChatJumpPill } from "./viewport/ChatJumpPill";
 import { ConversationNavigator, useConversationRailWake } from "./viewport/ConversationNavigator";
@@ -133,11 +110,6 @@ import { REVEAL_STEP_EVENT, type RevealStepRequest, revealStep, type StepReveal 
 import { type LiveCard, StepGroups } from "./work/StepGroups";
 import { turnGoals } from "./work/work-run";
 import { messageTimestampMs } from "./work/work-turn";
-
-/** Selection-to-quote popover over the transcript (Wave A3, Orca parity), loaded off the first screen. */
-const SelectionQuotePopover = lazy(() => import("./SelectionQuotePopover"));
-/** A bot's Slack thread chat's mirror bar (`bots/SlackThreadBar.tsx`), loaded only in a bot's chat. */
-const SlackThreadBar = lazy(() => import("../bots/SlackThreadBar"));
 
 /** How close the latest output may sit below the view before "Jump to latest" is offered (Orca's 48 px). */
 const LATEST_NEARBY_PX = 48;
@@ -234,9 +206,6 @@ function useStreamingMessage(live = true) {
 	return useMessagesStore(select);
 }
 
-/** Statuses whose session reads its transcript by itself. One that ended or waits for the person has its own banner. */
-const HISTORY_COMES: ReadonlySet<SidecarStatus> = new Set(["ready", "asleep", "restarting"]);
-
 function SessionTranscript({
 	botChat,
 	homeName,
@@ -286,28 +255,8 @@ function SessionTranscript({
 	const collapseCompacted = useDisplayPreference("collapseCompacted");
 	const transcriptDetail = useUiStore(s => s.transcriptDetail);
 	const switchPending = useSessionStore(s => s.switchPending);
-	// A tab that opens a session file that exists has history coming: its empty start is not "a new chat".
-	const knownSession = useTabsStore(state => {
-		const tab = state.tabs.find(entry => entry.id === tabId);
-		return Boolean(tab?.sessionPath ?? tab?.pendingSessionPath);
-	});
-	// Nor does it look like one while its transcript is still being read (#996). A new session has a file too as soon as
-	// its omp is up; nobody wrote to it, so its start screen waits for nothing.
 	const historyRead = useMessagesStore(s => s.historyRead);
-	const historyPending =
-		useTabsStore(state => {
-			const tab = state.tabs.find(entry => entry.id === tabId);
-			return Boolean(tab?.pendingSessionPath || (tab?.sessionPath && !tab.unstarted && !tab.placeholder));
-		}) && !historyRead;
-	const shownEmpty = knownSession && displayMessages.length === 0;
-	useEffect(() => {
-		if (!shownEmpty || !tabId) return;
-		// A diagnostic line only: a chunk that fails to load loses the line, never the pane.
-		import("../../hooks/empty-transcript-probe").then(
-			probe => probe.reportEmptyTranscript(tabId),
-			() => {},
-		);
-	}, [shownEmpty, tabId]);
+	useEmptyTranscriptProbe(tabId, displayMessages.length === 0);
 	const savedView = useSessionStore(s => s.transcriptView);
 	const saveView = useSessionStore(s => s.saveTranscriptView);
 	// A transcript of this tab still on screen (a split re-parents the pane) knows the view better than the save.
@@ -564,26 +513,6 @@ function SessionTranscript({
 		followTailRef.current = true;
 	}, []);
 
-	const STARTERS = [
-		{ icon: Code2, title: t("chat.starter.understand.title"), prompt: t("chat.starter.understand.prompt") },
-		{ icon: Bug, title: t("chat.starter.fix.title"), prompt: t("chat.starter.fix.prompt") },
-		{ icon: Sparkles, title: t("chat.starter.build.title"), prompt: t("chat.starter.build.prompt") },
-		{ icon: SearchCode, title: t("chat.starter.review.title"), prompt: t("chat.starter.review.prompt") },
-	] as const;
-	const CHAT_STARTERS = [
-		{ icon: BookOpen, title: t("chat.starter.explain.title"), prompt: t("chat.starter.explain.prompt") },
-		{ icon: PenLine, title: t("chat.starter.draft.title"), prompt: t("chat.starter.draft.prompt") },
-		{ icon: Lightbulb, title: t("chat.starter.brainstorm.title"), prompt: t("chat.starter.brainstorm.prompt") },
-		{ icon: Languages, title: t("chat.starter.translate.title"), prompt: t("chat.starter.translate.prompt") },
-	] as const;
-	/** Chat tabs get a conversation-oriented empty state (agent starters assume a project). */
-	const isChat = useActiveTabKind() === "chat";
-	const starters = isChat ? CHAT_STARTERS : STARTERS;
-	// Provider setup is window-wide. It belongs to ordinary empty sessions, including when the
-	// person switches to a bot on a different host with its own accounts.
-	const firstRunActive = useFirstRunActive() && !homeName;
-	const firstRunOpen = useFirstRunStore(state => state.phase) !== "idle" && !homeName;
-
 	// A history page about to be prepended (see `capturePrependAnchor`): until the
 	// effect below has positioned it, the row the reader is on stays where it is.
 	const prependAnchorRef = useRef<PrependAnchor | null>(null);
@@ -649,6 +578,9 @@ function SessionTranscript({
 	const getItemKey = useCallback((index: number) => rowKeys[index] ?? index, [rowKeys]);
 	const virtualizer = useVirtualizer({
 		count: rows.length,
+		// Before the scroller attaches a zero-height range skips rangeExtractor entirely, dropping a live reply for
+		// one commit when the virtual window replaces FirstRows. Seed a nonempty range so it pins the live row.
+		initialRect: { width: 0, height: 1 },
 		paddingEnd: 8, // --sc-space-2; include the composer gap in tail-following and restored measurements.
 		initialOffset: restoreView?.pinned ? 0 : (restoreView?.scrollOffset ?? 0),
 		initialMeasurementsCache: restoredLayout,
@@ -1352,254 +1284,183 @@ function SessionTranscript({
 
 	return (
 		<GalleryRowsContext.Provider value={galleryRows}>
-			<div className="omp-transcript-editorial relative min-h-0 flex-1 bg-transparent">
-				<TurnEndAnnouncer />
-				{botChat && tabId ? (
-					<Suspense fallback={null}>
-						<SlackThreadBar tabId={tabId} />
-					</Suspense>
-				) : null}
+			<div
+				ref={parentRef}
+				aria-label={t("chat.transcript.label")}
+				onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
+					if (shouldSuppressTranscriptContextMenu(event)) event.preventDefault();
+				}}
+				onScroll={handleScroll}
+				onWheel={handleWheel}
+				onTouchMove={releaseTailPin}
+				onTouchEnd={endScrollGesture}
+				onPointerDown={handleScrollPointerDown}
+				onPointerUp={endScrollGesture}
+				onPointerCancel={event => {
+					// Native touch scrolling cancels the pointer before the finger lifts.
+					if (event.pointerType !== "touch") endScrollGesture();
+				}}
+				onTouchCancel={endScrollGesture}
+				onKeyDown={handleScrollKeyDown}
+				{...pointerFocusMark}
+				tabIndex={0}
+				className="omp-transcript-scroll h-full overflow-y-auto overscroll-contain"
+			>
+				<TranscriptHistoryStatus
+					error={pageError}
+					loading={isLoadingPage}
+					onRetry={() => void retryPage()}
+					updating={restoredAt !== null || switchPending !== null}
+				/>
+				{rows.length === 0 && <TranscriptStart homeName={homeName} />}
 				<div
-					ref={parentRef}
-					aria-label={t("chat.transcript.label")}
-					onContextMenu={(event: ReactMouseEvent<HTMLDivElement>) => {
-						if (shouldSuppressTranscriptContextMenu(event)) event.preventDefault();
-					}}
-					onScroll={handleScroll}
-					onWheel={handleWheel}
-					onTouchMove={releaseTailPin}
-					onTouchEnd={endScrollGesture}
-					onPointerDown={handleScrollPointerDown}
-					onPointerUp={endScrollGesture}
-					onPointerCancel={event => {
-						// Native touch scrolling cancels the pointer before the finger lifts.
-						if (event.pointerType !== "touch") endScrollGesture();
-					}}
-					onTouchCancel={endScrollGesture}
-					onKeyDown={handleScrollKeyDown}
-					{...pointerFocusMark}
-					tabIndex={0}
-					className="omp-transcript-scroll h-full overflow-y-auto overscroll-contain"
+					ref={canvasRef}
+					className="omp-transcript-canvas"
+					style={{ boxSizing: "content-box", height: totalSize, position: "relative", width: "100%" }}
 				>
-					<TranscriptHistoryStatus
-						error={pageError}
-						loading={isLoadingPage}
-						onRetry={() => void retryPage()}
-						updating={restoredAt !== null || switchPending !== null}
-					/>
-					{(status === "starting"
-						? knownSession
-						: historyPending && !pageError && !firstRunActive && !isStreaming && HISTORY_COMES.has(status)) &&
-						!firstRunOpen &&
-						rows.length === 0 &&
-						!switchPending && <TranscriptSkeleton />}
-					{/* An open first-run step stays up while omp starts (right after machine setup installed it): its
-				    providers fill in when the session is ready. */}
-					{(status !== "starting" || firstRunOpen) &&
-						rows.length === 0 &&
-						!isStreaming &&
-						!switchPending &&
-						firstRunActive && <FirstRunSetupSlot />}
-					{(status !== "starting" || (!knownSession && !firstRunOpen)) &&
-						rows.length === 0 &&
-						!isStreaming &&
-						!switchPending &&
-						!(pageError && knownSession) &&
-						!historyPending &&
-						!firstRunActive && (
-							// `safe`: taller than a short pane, plain centring spilled
-							// the top over the scroller's edge, out of reach, and left a sliver of the logo under the strip.
-							<div className="omp-empty-canvas flex min-h-full flex-col justify-center-safe py-6">
-								<div className="omp-empty-head flex flex-col items-center gap-3 text-center">
-									<h1 className="text-sc-md font-medium text-(--sc-text)">
-										{homeName
-											? t("bots.chats.homeOf", { name: homeName })
-											: t(isChat ? "chat.empty.title.chat" : "chat.empty.title")}
-									</h1>
-								</div>
-								{/* Cards in a row stretch to one height, and their content centres in it: pinned to the top, a
-							    one-line card beside a two-line one (English) kept ~25 px of empty bottom. */}
-								{!homeName && (
-									<div className="omp-starter-grid mt-6 grid grid-cols-2 gap-2.5 max-sm:grid-cols-1">
-										{starters.map(({ icon: Icon, title, prompt }) => (
-											<Card
-												as="button"
-												key={title}
-												onClick={() =>
-													window.dispatchEvent(
-														new CustomEvent("omp:fill-composer", { detail: { text: prompt, tabId } }),
-													)
-												}
-												className="omp-starter-card group"
-												padding="md"
-												radius="lg"
-											>
-												<span className="omp-starter-icon">
-													<Icon aria-hidden className="size-(--sc-icon-sm)" />
-												</span>
-												<span className="min-w-0">
-													<span className="block text-sc-md font-medium text-(--sc-text)">{title}</span>
-													<span className="omp-starter-description mt-0.5 line-clamp-2 text-sc-sm text-(--sc-text-muted)">
-														{prompt}
-													</span>
-												</span>
-											</Card>
-										))}
-									</div>
-								)}
-							</div>
-						)}
-					<div
-						ref={canvasRef}
-						className="omp-transcript-canvas"
-						style={{ boxSizing: "content-box", height: totalSize, position: "relative", width: "100%" }}
-					>
-						{/* The rows' containing block keeps one size: the canvas height changes with every
+					{/* The rows' containing block keeps one size: the canvas height changes with every
 					    measurement and page, and as the rows' containing block it laid every mounted
 					    row out again each time. */}
-						<div
-							className="omp-transcript-rows"
-							style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 0 }}
-						>
-							{virtualItems.map(item => {
-								const row = rows[item.index];
-								if (!row) return null;
-								const rowKey = rowKeys[item.index] ?? String(item.key);
-								return (
-									<div
-										key={item.key}
-										data-index={item.index}
-										data-row-key={rowKey}
-										data-transcript-kind={row.kind}
-										ref={virtualizer.measureElement}
-										style={{
-											position: "absolute",
-											top: 0,
-											left: 0,
-											width: "100%",
-											transform: `translateY(${item.start}px)`,
-										}}
-									>
-										<div className="omp-transcript-row w-full">
-											{rowKey === newRowKey && (
-												<div
-													aria-label={t("chat.newSince")}
-													className="omp-transcript-new"
-													data-transcript-new
-													role="separator"
-												>
-													<span aria-hidden className="omp-transcript-new-pill">
-														<span className="omp-transcript-new-dot" />
-														{t("chat.newSince")}
-													</span>
-												</div>
-											)}
-											{row.kind === "message" ? (
-												<>
-													<MailWorkProvider value={mailWorkOf(item.index)}>
-														<MessageBubble
-															clockRepeats={repeatedClocks.has(row)}
-															actionsFollowed={item.index < rows.length - 1}
-															latestResponse={row === latestResponse}
-															message={row.message}
-															reaction={row.reaction}
-															runningIndicator="dot"
-															turnUsage={turnUsage.get(row)}
-														/>
-													</MailWorkProvider>
-													{mailBotCards(item.index)}
-													{row.repeats && <FoldedReminders repeats={row.repeats} />}
-												</>
-											) : row.kind === "readGroup" ? (
-												<ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
-											) : foldedWork.has(item.index) ? null : row.kind === "streaming" &&
-												mailFolds.get(item.index - 1) === item.index ? (
-												// The run's first step draws inside the mail above; only its words stream here.
-												<StreamingRows />
-											) : row.kind === "process" ? (
-												<ProcessGroup
-													expanded={expandedProcessKeys.has(rowKey)}
-													live={item.index === tailRowIndex}
-													onExpandedChange={updateProcessExpanded}
-													reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
-													row={row}
-													rowKey={rowKey}
-													superseded={item.index < currentWorkRow}
-													turn={turnOfRow.get(row)?.turn}
-													endsTurn={turnOfRow.get(row)?.last ?? true}
-													turnGoal={goalOfRow.get(row)}
-												/>
-											) : row.kind === "streaming" && transcriptDetail === "compact" && !liveTail ? (
-												// The in-flight reply's work renders through the same component and
-												// frame, under the same row key, as the process row it finalizes into:
-												// the card keeps its React identity across message_end.
-												<ProcessGroup
-													answerFirst={answerFirst}
-													expanded={expandedProcessKeys.has(rowKey)}
-													live
-													onExpandedChange={updateProcessExpanded}
-													reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
-													row={streamingWork}
-													rowKey={rowKey}
-													streaming
-												/>
-											) : row.kind === "streaming" ? (
-												<StreamingRows />
-											) : row.kind === "todoSnapshot" ? (
-												<TodoSnapshotCard entry={row.entry} />
-											) : row.kind === "expander" ? (
-												<HistoryExpander
-													count={row.count}
-													onOpen={() => setPreCompactionOpen(true)}
-													scroller={parentRef}
-												/>
-											) : (
-												<>
-													<TurnStatusRow attached={liveTail} />
-													{isStreaming ? null : (
-														<ChildrenAtWork className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" />
-													)}
-												</>
-											)}
-										</div>
+					<div
+						className="omp-transcript-rows"
+						style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 0 }}
+					>
+						{virtualItems.map(item => {
+							const row = rows[item.index];
+							if (!row) return null;
+							const rowKey = rowKeys[item.index] ?? String(item.key);
+							return (
+								<div
+									key={item.key}
+									data-index={item.index}
+									data-row-key={rowKey}
+									data-transcript-kind={row.kind}
+									ref={virtualizer.measureElement}
+									style={{
+										position: "absolute",
+										top: 0,
+										left: 0,
+										width: "100%",
+										transform: `translateY(${item.start}px)`,
+									}}
+								>
+									<div className="omp-transcript-row w-full">
+										{rowKey === newRowKey && (
+											<div
+												aria-label={t("chat.newSince")}
+												className="omp-transcript-new"
+												data-transcript-new
+												role="separator"
+											>
+												<span aria-hidden className="omp-transcript-new-pill">
+													<span className="omp-transcript-new-dot" />
+													{t("chat.newSince")}
+												</span>
+											</div>
+										)}
+										{row.kind === "message" ? (
+											<>
+												<MailWorkProvider value={mailWorkOf(item.index)}>
+													<MessageBubble
+														clockRepeats={repeatedClocks.has(row)}
+														actionsFollowed={item.index < rows.length - 1}
+														latestResponse={row === latestResponse}
+														message={row.message}
+														reaction={row.reaction}
+														runningIndicator="dot"
+														turnUsage={turnUsage.get(row)}
+													/>
+												</MailWorkProvider>
+												{mailBotCards(item.index)}
+												{row.repeats && <FoldedReminders repeats={row.repeats} />}
+											</>
+										) : row.kind === "readGroup" ? (
+											<ReadGroupCard entries={row.entries} runningIndicator="dot" usage={row.usage} />
+										) : foldedWork.has(item.index) ? null : row.kind === "streaming" &&
+											mailFolds.get(item.index - 1) === item.index ? (
+											// The run's first step draws inside the mail above; only its words stream here.
+											<StreamingRows />
+										) : row.kind === "process" ? (
+											<ProcessGroup
+												expanded={expandedProcessKeys.has(rowKey)}
+												live={item.index === tailRowIndex}
+												onExpandedChange={updateProcessExpanded}
+												reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
+												row={row}
+												rowKey={rowKey}
+												superseded={item.index < currentWorkRow}
+												turn={turnOfRow.get(row)?.turn}
+												endsTurn={turnOfRow.get(row)?.last ?? true}
+												turnGoal={goalOfRow.get(row)}
+											/>
+										) : row.kind === "streaming" && transcriptDetail === "compact" && !liveTail ? (
+											// The in-flight reply's work renders through the same component and
+											// frame, under the same row key, as the process row it finalizes into:
+											// the card keeps its React identity across message_end.
+											<ProcessGroup
+												answerFirst={answerFirst}
+												expanded={expandedProcessKeys.has(rowKey)}
+												live
+												onExpandedChange={updateProcessExpanded}
+												reveal={stepReveal?.rowKey === rowKey ? stepReveal : null}
+												row={streamingWork}
+												rowKey={rowKey}
+												streaming
+											/>
+										) : row.kind === "streaming" ? (
+											<StreamingRows />
+										) : row.kind === "todoSnapshot" ? (
+											<TodoSnapshotCard entry={row.entry} />
+										) : row.kind === "expander" ? (
+											<HistoryExpander
+												count={row.count}
+												onOpen={() => setPreCompactionOpen(true)}
+												scroller={parentRef}
+											/>
+										) : (
+											<>
+												<TurnStatusRow attached={liveTail} />
+												{isStreaming ? null : (
+													<ChildrenAtWork className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" />
+												)}
+											</>
+										)}
 									</div>
-								);
-							})}
-						</div>
+								</div>
+							);
+						})}
 					</div>
 				</div>
-				<div aria-live="polite" className="sr-only">
-					{newRowKey ? t("chat.newSinceAnnouncement") : null}
-				</div>
-				<ChatJumpPill
-					className="bottom-5"
-					onClick={jumpToLatest}
-					pinned={pinned || latestNearby}
-					streaming={isStreaming}
-					unreadCount={unreadWhileUnpinned}
-				/>
-				<TranscriptFind
-					firstRowInView={firstRowInView}
-					mountedKey={`${rows.length}:${virtualItems[0]?.index ?? -1}:${virtualItems.at(-1)?.index ?? -1}`}
-					rows={rows}
-					rowKeys={rowKeys}
-					scrollBy={scrollFindBy}
-					scrollerRef={parentRef}
-					showRow={showFindRow}
-					tabId={tabId}
-				/>
-				<Suspense fallback={null}>
-					<SelectionQuotePopover rootRef={parentRef} tabId={tabId} />
-				</Suspense>
-				<ConversationNavigator
-					activeIndex={activeConversationIndex}
-					anchors={conversationAnchors}
-					onNavigate={jumpToConversation}
-					onReaderScroll={handleRailReaderScroll}
-					railRef={railWake.railRef}
-					scrollRef={parentRef}
-				/>
 			</div>
+			<div aria-live="polite" className="sr-only">
+				{newRowKey ? t("chat.newSinceAnnouncement") : null}
+			</div>
+			<ChatJumpPill
+				className="bottom-5"
+				onClick={jumpToLatest}
+				pinned={pinned || latestNearby}
+				streaming={isStreaming}
+				unreadCount={unreadWhileUnpinned}
+			/>
+			<TranscriptFind
+				firstRowInView={firstRowInView}
+				mountedKey={`${rows.length}:${virtualItems[0]?.index ?? -1}:${virtualItems.at(-1)?.index ?? -1}`}
+				rows={rows}
+				rowKeys={rowKeys}
+				scrollBy={scrollFindBy}
+				scrollerRef={parentRef}
+				showRow={showFindRow}
+				tabId={tabId}
+			/>
+			<SelectionQuotePopover rootRef={parentRef} tabId={tabId} />
+			<ConversationNavigator
+				activeIndex={activeConversationIndex}
+				anchors={conversationAnchors}
+				onNavigate={jumpToConversation}
+				onReaderScroll={handleRailReaderScroll}
+				railRef={railWake.railRef}
+				scrollRef={parentRef}
+			/>
 		</GalleryRowsContext.Provider>
 	);
 }
@@ -1641,10 +1502,6 @@ function liveProcessParts(streamingMessage: AgentMessage, liveTools: ReadonlyMap
 	return { toolCalls, streamTools, allCards };
 }
 
-/** A work row's turn frame; the pending card takes the same one so the run fills it in place. */
-const WORK_TURN_CLASS =
-	"omp-process-turn ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) pt-(--sc-prompt-gap) pb-0.5";
-
 /** The in-flight reply's row before message_end: nothing finalized yet, its work is all live. */
 export const STREAMING_WORK_ROW: Extract<HistoryRow, { kind: "process" }> = {
 	kind: "process",
@@ -1654,29 +1511,6 @@ export const STREAMING_WORK_ROW: Extract<HistoryRow, { kind: "process" }> = {
 	toolCallIds: [],
 	toolNames: [],
 };
-
-// The first visible reply mounts with its text. StreamingText holds back a bare numbered
-// list marker or an unfinished visual directive, even though either can contain letters or digits.
-function showsReplyText(state: MessagesStore): boolean {
-	if (!state.streamingMessage) return false;
-	if (!/^\s*(?:\d|::)/.test(state.streamingText)) return hasStreamingReply(state);
-	const text = streamingReplyText(state);
-	// Only the last line can be held back. Avoid rescanning a growing numbered list on each delta.
-	const newline = text.indexOf("\n");
-	if (newline >= 0 && isRenderableMessageText(text.slice(0, newline))) return true;
-	return isRenderableMessageText(withoutPendingVisualDirectiveTail(renderableTail(text)));
-}
-
-/** The in-flight reply's text as its own answer turn, where its finalized answer row lands. */
-function StreamingReply() {
-	return (
-		<div className="omp-streaming-turn omp-assistant-turn group flex px-6">
-			<div className="omp-transcript-content min-w-0">
-				<StreamingText />
-			</div>
-		</div>
-	);
-}
 
 /**
  * Memoized: the transcript re-renders on every virtual range change while the
@@ -1906,293 +1740,6 @@ export const StreamingRows = memo(function StreamingRows() {
 });
 
 /**
- * Live status row for the windows where the agent is busy but the transcript
- * has nothing to show yet — the GUI counterpart of the TUI's loader line:
- *
- * - retry: `Retrying (a/b) in Ns…` for the auto-retry delay/attempt window,
- *   with the humanized reason ("Can't connect") and the raw failure detail.
- *   Enhancement over the TUI: N counts down live instead of freezing at the
- *   initial delay.
- * - compaction: what is happening to the conversation in plain words and
- *   how long it has run ("Summarizing the conversation so far · 42s"), with
- *   the why, what stays and how long the last one took behind its (i).
- * - waiting: between turn_start and the first streamed event, only a
- *   spinner — on the turn's last work row when there is one (`attached`, so
- *   this row renders nothing), else in place of the reply about to stream.
- *
- * Retry and compaction carry the Esc interrupt hint (App routes Esc →
- * rpc.abort), matching the TUI's `[esc]` / `(esc to cancel)` suffixes; retry
- * also offers recovery: change model, or stop the response.
- */
-export function TurnStatusRow({ attached = false }: { attached?: boolean }) {
-	const t = useT();
-	const rpc = useTabRpc();
-	const tabId = useRuntimeTabId();
-	const retryInfo = useSessionStore(s => s.retryInfo);
-	const compactionInfo = useSessionStore(s => s.compactionInfo);
-	const awaitingConnection = useAwaitingConnection();
-	const resuming = useResuming();
-	const cutOff = useCutOff();
-	const waitHost = useHostView(useTabsStore(s => s.tabs.find(tab => tab.id === awaitingConnection)?.device));
-	const awaitingModelSince = useSessionStore(s => s.awaitingModelSince);
-	const now = Date.now();
-	// The shared once-a-second clock, only while a compaction runs: its elapsed time.
-	const compactingNow = useNowTick(compactionInfo != null);
-	const compactionRuns = useSessionStore(s => s.compactionRuns);
-	// Clock for the retry countdown only; it never runs for a model wait (the row
-	// is mounted for the whole session).
-	const [, setNowTick] = useState(0);
-	useEffect(() => {
-		if (!retryInfo) return;
-		const timer = setTimeout(() => setNowTick(tick => tick + 1), 1000);
-		return () => clearTimeout(timer);
-	});
-
-	let text: string;
-	let reason: string | null = null;
-	let detail: string | null = null;
-	let elapsed = "";
-	let about: string | null = null;
-	let announcement: string;
-
-	// A turn that ended on a network error while offline (or just after a wake) is not a failure:
-	// main (or the paired host running the tab) continues it once the connection is back, and this
-	// is the only thing to say meanwhile.
-	if (awaitingConnection !== null) {
-		// A paired host's tab waits for the host's connection, not this computer's (turn-resume.ts).
-		const waitText = waitHost ? t("chat.connectionWaitHost", { device: waitHost.name }) : t("chat.connectionWait");
-		return (
-			<div
-				className="omp-status-turn flex flex-col gap-1.5 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
-				data-connection-wait
-			>
-				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
-					{waitText}
-				</span>
-				<div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-					<WifiOff aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-					<span className="text-(--sc-text-secondary)">{waitText}</span>
-				</div>
-				<div className="flex flex-wrap items-center gap-2 ps-6">
-					<Button
-						onClick={() => {
-							window.omp.resume
-								.cancelWait(awaitingConnection)
-								.catch((cause: unknown) =>
-									toastError({ title: t("chat.connectionWaitCancelFailed"), error: cause }),
-								);
-						}}
-						size="sm"
-						variant="ghost"
-					>
-						{t("common.cancel")}
-					</Button>
-				</div>
-			</div>
-		);
-	}
-	// A relaunch continues this tab's interrupted work (main's turn-resume): one calm row, the only resume
-	// indicator (no toast), with the Stop the old toast offered; the turn's own rows replace it once it starts.
-	if (resuming) {
-		const resumeText = t("chat.resuming");
-		return (
-			<div
-				className="omp-status-turn flex flex-wrap items-center gap-x-2.5 gap-y-1 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
-				data-resuming
-			>
-				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
-					{resumeText}
-				</span>
-				<History aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-				<span className="text-(--sc-text-secondary)">{resumeText}</span>
-				<Button
-					onClick={() => {
-						window.omp.resume
-							.stop(resuming)
-							.catch((cause: unknown) => toastError({ title: t("chat.resumingStopFailed"), error: cause }));
-					}}
-					size="sm"
-					variant="ghost"
-				>
-					{t("input.abort")}
-				</Button>
-			</div>
-		);
-	}
-	// A cut-off turn that did not go on by itself (automatic continuation off, an omp that kept dying, continuing
-	// failed): the person decides. Continue runs the continuation main would have run; Dismiss leaves it cut.
-	if (cutOff && !retryInfo && !compactionInfo) {
-		const cutText = t(`chat.cutOff.${cutOff.cutOff}`);
-		const failed = (cause: unknown) => toastError({ title: t("chat.cutOff.failedAction"), error: cause });
-		return (
-			<div
-				className="omp-status-turn flex flex-wrap items-center gap-x-2.5 gap-y-1 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
-				data-cut-off={cutOff.cutOff}
-			>
-				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
-					{cutText}
-				</span>
-				<CirclePause aria-hidden className="size-(--sc-icon-sm) shrink-0" />
-				<span className="text-(--sc-text-secondary)">{cutText}</span>
-				<Button
-					data-cut-off-continue
-					onClick={() => {
-						window.omp.resume.continueCut(cutOff.tabId).catch(failed);
-					}}
-					size="sm"
-					variant="secondary"
-				>
-					{t("chat.cutOff.continue")}
-				</Button>
-				<Button
-					onClick={() => {
-						window.omp.resume.dismissCut(cutOff.tabId).catch(failed);
-					}}
-					size="sm"
-					variant="ghost"
-				>
-					{t("chat.cutOff.dismiss")}
-				</Button>
-			</div>
-		);
-	}
-	if (retryInfo) {
-		const remainingSeconds = Math.max(0, Math.ceil((retryInfo.startedAt + retryInfo.delayMs - now) / 1000));
-		text =
-			remainingSeconds >= 60
-				? t("chat.retry.scheduled", {
-						attempt: retryInfo.attempt,
-						maxAttempts: retryInfo.maxAttempts,
-						time: formatClock(retryInfo.startedAt + retryInfo.delayMs),
-					})
-				: remainingSeconds > 0
-					? t("chat.retry.pending", {
-							attempt: retryInfo.attempt,
-							maxAttempts: retryInfo.maxAttempts,
-							seconds: remainingSeconds,
-						})
-					: t("chat.retry.inflight", { attempt: retryInfo.attempt, maxAttempts: retryInfo.maxAttempts });
-		const cause = describeTurnError(retryInfo.errorMessage);
-		reason = cause.kind === "unknown" ? null : t(cause.titleKey);
-		detail = retryInfo.errorMessage || null;
-		announcement = t("chat.retry.inflight", { attempt: retryInfo.attempt, maxAttempts: retryInfo.maxAttempts });
-	} else if (compactionInfo?.cancelling) {
-		text = t("chat.compaction.cancelling");
-		announcement = text;
-	} else if (compactionInfo) {
-		const kind = compactionRunningKey(compactionInfo.action);
-		const what = t(kind);
-		elapsed = formatElapsed(compactingNow - compactionInfo.startedAt);
-		text = elapsed ? what : `${what}…`;
-		// Announced once: the ticking time stays out of the live region.
-		announcement = `${what}…`;
-		// A manual /compact (`compact`) and stock's automatic one (`context-full`, `remote`) are the same kind of pass.
-		const last = compactionRuns.findLast(run => compactionRunningKey(run.action) === kind);
-		about = [
-			compactionInfo.reason === "manual" ? null : t("chat.compaction.detail.auto"),
-			t("chat.compaction.detail.kept"),
-			last
-				? t("chat.compaction.detail.lastTook", { duration: formatDuration(last.endedAt - last.startedAt) })
-				: null,
-		]
-			.filter(Boolean)
-			.join(" ");
-	} else if (awaitingModelSince != null) {
-		if (attached) return null;
-		// Keep the pending line in the same frame as the first live step.
-		return (
-			<div className={WORK_TURN_CLASS} data-awaiting-card>
-				<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
-					{t("chat.awaitingModel.announcement")}
-				</span>
-				<WorkFrame data-state="running">
-					<WorkCardPending />
-				</WorkFrame>
-			</div>
-		);
-	} else {
-		return null;
-	}
-
-	return (
-		<div
-			className="omp-status-turn flex flex-col gap-1.5 ps-(--sc-editorial-inset) pe-(--sc-editorial-edge) py-4 text-sc-md text-(--sc-text-muted)"
-			data-compaction-status={compactionInfo && !retryInfo ? "" : undefined}
-		>
-			<span aria-atomic="true" aria-live="polite" className="sr-only" role="status">
-				{announcement}
-			</span>
-			<div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-				<span aria-hidden className="flex size-(--sc-icon-sm) shrink-0 items-center justify-center">
-					<Spinner size="sm" />
-				</span>
-				<span className="text-(--sc-text-secondary)">{text}</span>
-				{elapsed ? (
-					<span className="tabular-nums" data-compaction-elapsed>
-						· {elapsed}
-					</span>
-				) : null}
-				{about ? <SettingInfo label={t("chat.compaction.about")} text={about} /> : null}
-				{reason ? <span>· {reason}</span> : null}
-				{compactionInfo?.cancelling ? null : (
-					<span className="flex items-center gap-1.5 text-sc-sm text-(--sc-text-subtle)">
-						<Kbd shortcut="Esc" />
-						{t("chat.interruptHint")}
-					</span>
-				)}
-			</div>
-			{detail ? (
-				<div className="max-w-full truncate ps-6 text-sc-xs text-(--sc-text-subtle)" title={detail}>
-					{detail}
-				</div>
-			) : null}
-			{compactionInfo?.reason === "manual" && !retryInfo ? (
-				<div className="flex flex-wrap items-center gap-2 ps-6">
-					<Button
-						disabled={compactionInfo.cancelling === true}
-						onClick={() => void abortActiveTurn(rpc, tabId, "status-row")}
-						size="sm"
-						variant="ghost"
-					>
-						{t("common.cancel")}
-					</Button>
-				</div>
-			) : null}
-			{retryInfo ? (
-				<div className="flex flex-wrap items-center gap-2 ps-6">
-					<Button onClick={() => useUiStore.getState().openModelPicker()} size="sm" variant="secondary">
-						{t("turnError.action.changeModel")}
-					</Button>
-					<Button onClick={() => void abortActiveTurn(rpc, tabId, "status-row")} size="sm" variant="ghost">
-						{t("chat.status.stop")}
-					</Button>
-				</div>
-			) : null}
-		</div>
-	);
-}
-
-/**
- * The message rows whose clock reads the same as the last clock drawn above them: they keep it in their action row.
- * A row that draws no clock (a tool-only reply, a card) is skipped, so the clock a reader last saw is the one compared.
- * The clock text carries the date off today, so the same minute on another day still shows.
- */
-/**
- * Suppress WebKit's default "Inspect Element" context menu on chat transcripts in production native macOS desktop
- * builds while keeping paired web browser Copy menus, Momo's own child context menus (`defaultPrevented`),
- * editable controls, and dev builds intact.
- */
-export function shouldSuppressTranscriptContextMenu(
-	event: { defaultPrevented: boolean; target: EventTarget | null },
-	isProd = Boolean((import.meta as ImportMeta & { env?: { PROD?: boolean } }).env?.PROD),
-	isNativeWebKit = webRuntime() === null && chromePlatform() === "darwin",
-): boolean {
-	if (!isProd || !isNativeWebKit || event.defaultPrevented) return false;
-	const el = event.target as Element | null;
-	return !el?.closest?.('input,textarea,[contenteditable="true"],[contenteditable=""]');
-}
-
-/**
  * The reply that keeps its controls in view (Orca's latest response); earlier replies show theirs on hover. While a turn
  * works there is none: Orca hides the working turn's controls, so a reply finished before more work (or the previous
  * turn's) never keeps them in view over the one being written.
@@ -2204,6 +1751,11 @@ export function latestResponseRow(rows: readonly HistoryRow[], working: boolean)
 	);
 }
 
+/**
+ * The message rows whose clock reads the same as the last clock drawn above them: they keep it in their action row.
+ * A row that draws no clock (a tool-only reply, a card) is skipped, so the clock a reader last saw is the one compared.
+ * The clock text carries the date off today, so the same minute on another day still shows.
+ */
 export function repeatedClockRows(rows: readonly HistoryRow[]): ReadonlySet<HistoryRow> {
 	const repeated = new Set<HistoryRow>();
 	let previous = "";
@@ -2282,85 +1834,6 @@ const TodoSnapshotCard = memo(function TodoSnapshotCard({ entry }: { entry: Todo
 	);
 });
 
-/**
- * Quiet notes over the top of the transcript, never a spinner and never in the flow (nothing moves when one comes or
- * goes): `updating` is the last known rows waiting for the live read (hidden for its first 0.7 s, so a fast read
- * shows nothing), `loading` the older page streaming in above the viewport, and the failure with Retry (an alert, so
- * a screen reader hears it).
- */
-export function TranscriptHistoryStatus({
-	loading,
-	error,
-	onRetry,
-	updating = false,
-}: {
-	loading: boolean;
-	error: string | null;
-	onRetry: () => void;
-	updating?: boolean;
-}) {
-	const t = useT();
-	if (!loading && !error && !updating) return null;
-	return (
-		<div
-			data-testid="transcript-history-status"
-			role={error ? "alert" : "status"}
-			className={cx(
-				"pointer-events-none absolute inset-x-0 top-0 z-10 flex items-center justify-center gap-2 py-1.5 text-sc-xs text-(--sc-text-muted)",
-				// An older page and an update both wait 0.7 s before they show (no-loading-screens.md): a fast one never flashes.
-				!error && "omp-updating-hint",
-			)}
-		>
-			{error ? (
-				// On its own surface: it lies over the first row (the failed page's place), and bare text there read as
-				// part of the message under it (the owner's Windows PC, 4 Nov 2026).
-				<span className="pointer-events-auto flex items-center gap-2 rounded-(--sc-radius-full) border border-(--sc-line) bg-(--sc-surface-popover) py-1 pr-1 pl-3 shadow-(--sc-shadow-sm)">
-					<span>{t("chat.history.failed")}</span>
-					<Button size="sm" onClick={onRetry}>
-						{t("common.retry")}
-					</Button>
-				</span>
-			) : (
-				<span className="rounded-(--sc-radius-full) bg-(--sc-surface-elevated) px-2.5 py-0.5">
-					{loading ? t("chat.history.loading") : t("chat.history.updating")}
-				</span>
-			)}
-		</div>
-	);
-}
-
-/**
- * What an existing session's transcript looks like before anything of it is known (a first visit to it on this
- * device): the same column, a prompt and a reply's lines per turn. Still; it is replaced by the rows in place.
- */
-export function TranscriptSkeleton() {
-	const t = useT();
-	return (
-		<div
-			aria-label={t("chat.history.loading")}
-			className="mx-auto flex w-full flex-col gap-8 px-(--sc-column-pad) pt-10"
-			data-testid="transcript-skeleton"
-			role="status"
-			style={{ maxWidth: "calc(var(--sc-column-reading) + 2 * var(--sc-column-pad))" }}
-		>
-			{[
-				[34, [92, 78, 52]],
-				[48, [96, 88, 70, 38]],
-				[28, [90, 64]],
-			].map(([prompt, lines], turn) => (
-				<div aria-hidden className="flex flex-col gap-3" key={turn}>
-					<Skeleton className="ml-auto h-9 rounded-(--sc-radius-lg)" style={{ width: `${prompt}%` }} />
-					<div className="flex flex-col gap-2">
-						{(lines as number[]).map((width, line) => (
-							<Skeleton className="h-3" key={line} style={{ width: `${width}%` }} />
-						))}
-					</div>
-				</div>
-			))}
-		</div>
-	);
-}
-
 export type { HistoryRow, Row, TimelineMarkerSeed } from "./chat-stream-utils";
 // Re-export transcript helpers for consumers/tests that import them from ChatStream.
 export {
@@ -2376,6 +1849,8 @@ export {
 	nextTranscriptIdentity,
 	ROW_ENTRANCE_TAIL_ROWS,
 } from "./chat-stream-utils";
+export { TurnStatusRow } from "./TranscriptLive";
+export { shouldSuppressTranscriptContextMenu, TranscriptHistoryStatus, TranscriptSkeleton } from "./TranscriptStart";
 export {
 	buildConversationAnchors,
 	conversationReadingRowIndex,

@@ -209,16 +209,3 @@ export const CompletionList = memo(function CompletionList({
 		</div>
 	);
 });
-
-/**
- * The polite status that goes with the listbox: "N suggestions" while a menu is open, "No suggestions" once a
- * trigger found nothing and the menu closed. Always mounted (a live region announces what changes inside it).
- */
-export function CompletionStatus({ count, empty }: { count: number; empty: boolean }) {
-	const t = useT();
-	return (
-		<div aria-live="polite" className="sr-only" data-completion-status role="status">
-			{count > 0 ? t("input.menu.count", { count }) : empty ? t("input.menu.none") : ""}
-		</div>
-	);
-}

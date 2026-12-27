@@ -567,6 +567,7 @@ describe("InputArea inline ghost text", () => {
 				preventDefault: () => {},
 			}),
 		);
+		await act(() => vi.dynamicImportSettled());
 		expect(document.querySelector('[role="dialog"]')).not.toBeNull();
 		await advance(5000);
 		expect(completeInline).not.toHaveBeenCalled();

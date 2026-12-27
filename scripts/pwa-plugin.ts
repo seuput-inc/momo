@@ -6,7 +6,7 @@
  * The precache is the files `web.html` loads at once (its entry chunk, the chunks and styles it preloads) plus
  * what the entry imports dynamically one level down (the app itself, `../main`), then the session list's chunk
  * (`sessionList`, which a phone loads once the page idles and a docked list needs at the first frame), then what a
- * restored transcript needs offline, cut by `PRECACHE_LIMITS` (bytes and count). Other lazy chunks stay on the
+ * restored transcript needs offline. All must fit `PRECACHE_LIMITS` (bytes and count). Other lazy chunks stay on the
  * network. The build id hashes the list and the page, so a new build makes a new cache and the old one is deleted
  * when the new worker activates. This file is a `BUILD_SCRIPTS` input of scripts/build-cache.ts.
  */
@@ -54,15 +54,15 @@ function firstScreenFiles(bundle: Record<string, BundleEntry>, html: string): Se
 
 function chunkForModule(bundle: Record<string, BundleEntry>, file: string): string {
 	const id = file.replaceAll("\\", "/");
-	// An entry with only re-exports (occasional-renderers) may have no rendered code of its own.
-	const chunk = Object.values(bundle).find(
-		entry =>
-			entry.type === "chunk" &&
-			(entry.facadeModuleId?.replaceAll("\\", "/") === id ||
-				entry.moduleIds.some(moduleId => moduleId.replaceAll("\\", "/") === id)),
-	);
-	if (!chunk) throw new Error(`No chunk holds ${file}`);
-	return chunk.fileName;
+	// import() fetches the facade first, even when all its code moved to a shared chunk earlier in the bundle.
+	let implementation: string | undefined;
+	for (const entry of Object.values(bundle)) {
+		if (entry.type !== "chunk") continue;
+		if (entry.facadeModuleId?.replaceAll("\\", "/") === id) return entry.fileName;
+		if (entry.moduleIds.some(moduleId => moduleId.replaceAll("\\", "/") === id)) implementation = entry.fileName;
+	}
+	if (!implementation) throw new Error(`No chunk holds ${file}`);
+	return implementation;
 }
 
 /**
@@ -96,6 +96,20 @@ export function precacheCandidates(
 	});
 }
 
+/** A skipped dependency breaks a whole offline import. Fail the build instead of silently trimming a restored row. */
+export function offlinePrecache(candidates: readonly PrecacheEntry[]): PrecacheEntry[] {
+	const entries = selectPrecache(candidates, PRECACHE_LIMITS);
+	if (entries.length !== candidates.length) {
+		const kept = new Set(entries.map(entry => entry.url));
+		const dropped = candidates.filter(entry => !kept.has(entry.url)).map(entry => entry.url);
+		const bytes = candidates.reduce((sum, entry) => sum + entry.size, 0);
+		throw new Error(
+			`Offline shell needs ${candidates.length}/${PRECACHE_LIMITS.maxCount} files, ${bytes}/${PRECACHE_LIMITS.maxBytes} bytes. Missing ${dropped.join(", ")}`,
+		);
+	}
+	return entries;
+}
+
 export function buildIdOf(precache: readonly PrecacheEntry[], html: string): string {
 	const hash = createHash("sha256").update(html);
 	for (const entry of precache) hash.update(`\n${entry.url}:${entry.size}`);
@@ -121,59 +135,61 @@ export function pwaPlugin(options: PwaPluginOptions): Plugin {
 		name: "omp-pwa-service-worker",
 		apply: "build",
 		enforce: "post",
-		async generateBundle(_output, bundle) {
-			if (options.dialogs) {
-				const id = options.dialogs.replaceAll("\\", "/");
-				const chunks = Object.values(bundle).filter(
-					(entry): entry is Rollup.OutputChunk =>
-						entry.type === "chunk" && entry.facadeModuleId?.replaceAll("\\", "/") === id,
-				);
-				const chunk = chunks[0];
-				if (chunks.length !== 1 || !chunk?.isDynamicEntry || !chunk.exports.includes("OnDemandDialogs"))
-					throw new Error(`No dynamic OnDemandDialogs export for ${options.dialogs}`);
-				for (const name of new Set(["index.html", page])) {
-					const entry = bundle[name];
-					if (entry?.type !== "asset") throw new Error(`No renderer page ${name}`);
-					const source =
-						typeof entry.source === "string" ? entry.source : Buffer.from(entry.source).toString("utf8");
-					entry.source = source.replace(
-						"</head>",
-						`  <meta name="${ON_DEMAND_DIALOGS_META}" content="./${chunk.fileName}" />\n  </head>`,
+		// Vite adds preload maps to the scripts in its own generateBundle hook. Measure the final code in the
+		// post hook so the worker's byte limit and build id cover those maps too.
+		generateBundle: {
+			order: "post",
+			async handler(_output, bundle) {
+				if (options.dialogs) {
+					const id = options.dialogs.replaceAll("\\", "/");
+					const chunks = Object.values(bundle).filter(
+						(entry): entry is Rollup.OutputChunk =>
+							entry.type === "chunk" && entry.facadeModuleId?.replaceAll("\\", "/") === id,
 					);
+					const chunk = chunks[0];
+					if (chunks.length !== 1 || !chunk?.isDynamicEntry || !chunk.exports.includes("OnDemandDialogs"))
+						throw new Error(`No dynamic OnDemandDialogs export for ${options.dialogs}`);
+					for (const name of new Set(["index.html", page])) {
+						const entry = bundle[name];
+						if (entry?.type !== "asset") throw new Error(`No renderer page ${name}`);
+						const source =
+							typeof entry.source === "string" ? entry.source : Buffer.from(entry.source).toString("utf8");
+						entry.source = source.replace(
+							"</head>",
+							`  <meta name="${ON_DEMAND_DIALOGS_META}" content="./${chunk.fileName}" />\n  </head>`,
+						);
+					}
 				}
-			}
-			const html = bundle[page];
-			if (html?.type !== "asset") return;
-			const built = typeof html.source === "string" ? html.source : Buffer.from(html.source).toString("utf8");
-			const source = options.sessionList ? withSessionListMeta(bundle, built, options.sessionList) : built;
-			const precache = selectPrecache(
-				precacheCandidates(bundle, source, options.offlineTranscript),
-				PRECACHE_LIMITS,
-			);
-			const id = buildIdOf(precache, source);
-			// The page and the host read the build from here (shared/web-protocol.ts `WEB_BUILD_META`).
-			html.source = source.replace("</head>", `  <meta name="${WEB_BUILD_META}" content="${id}" />\n  </head>`);
-			const result = await build({
-				configFile: false,
-				logLevel: "silent",
-				publicDir: false,
-				define: {
-					__SW_BUILD__: JSON.stringify(id),
-					__SW_PRECACHE__: JSON.stringify(precache),
-				},
-				build: {
-					write: false,
-					minify: "esbuild",
-					target: "es2020",
-					lib: { entry: options.entry, formats: ["iife"], name: "ompServiceWorker", fileName: () => "sw.js" },
-				},
-			});
-			const outputs = (Array.isArray(result) ? result : [result]).flatMap(item =>
-				"output" in item ? item.output : [],
-			);
-			const worker = outputs.find(item => item.type === "chunk");
-			if (worker?.type !== "chunk") throw new Error("The service worker build produced no script");
-			this.emitFile({ type: "asset", fileName: "sw.js", source: worker.code });
+				const html = bundle[page];
+				if (html?.type !== "asset") return;
+				const built = typeof html.source === "string" ? html.source : Buffer.from(html.source).toString("utf8");
+				const source = options.sessionList ? withSessionListMeta(bundle, built, options.sessionList) : built;
+				const precache = offlinePrecache(precacheCandidates(bundle, source, options.offlineTranscript));
+				const id = buildIdOf(precache, source);
+				// The page and the host read the build from here (shared/web-protocol.ts `WEB_BUILD_META`).
+				html.source = source.replace("</head>", `  <meta name="${WEB_BUILD_META}" content="${id}" />\n  </head>`);
+				const result = await build({
+					configFile: false,
+					logLevel: "silent",
+					publicDir: false,
+					define: {
+						__SW_BUILD__: JSON.stringify(id),
+						__SW_PRECACHE__: JSON.stringify(precache),
+					},
+					build: {
+						write: false,
+						minify: "esbuild",
+						target: "es2020",
+						lib: { entry: options.entry, formats: ["iife"], name: "ompServiceWorker", fileName: () => "sw.js" },
+					},
+				});
+				const outputs = (Array.isArray(result) ? result : [result]).flatMap(item =>
+					"output" in item ? item.output : [],
+				);
+				const worker = outputs.find(item => item.type === "chunk");
+				if (worker?.type !== "chunk") throw new Error("The service worker build produced no script");
+				this.emitFile({ type: "asset", fileName: "sw.js", source: worker.code });
+			},
 		},
 	};
 }

@@ -1,10 +1,10 @@
 import { PRODUCT_REPO } from "../../shared/product-repo";
-import { accountsOrchestrationEn } from "./accounts-orchestration";
-import { botAutonomyEn } from "./bot-autonomy";
-import { botItemsEn } from "./bot-items";
+import { accountsOrchestrationEn } from "./accounts-orchestration.en";
+import { botAutonomyEn } from "./bot-autonomy.en";
+import { botItemsEn } from "./bot-items.en";
 import { memoryEn } from "./memory";
-import { trackersEn } from "./trackers";
-import { usageViewEn } from "./usage-view";
+import { trackersEn } from "./trackers.en";
+import { usageViewEn } from "./usage-view.en";
 export const en: Record<string, string> = {
 	"tabs.scrollPrevious": "Show previous tabs",
 	"tabs.scrollNext": "Show next tabs",
