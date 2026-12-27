@@ -74,6 +74,7 @@ const DOCUMENTS: Record<string, string> = {
 			applies_to: "[project/atlas]",
 			confidence: "high",
 			updated: "2026-12-20",
+			aliases: "[검색 순위 규칙]",
 			supersedes: "[../archive/search-by-date.md]",
 		},
 		"# 검색 순위 결정\n\n제목과 별칭 일치를 본문 일치보다 먼저 보여 준다. 근거는 [[검색 품질 측정]]에 있고, 한글은 [[한글 입력 교훈#조합 중 확정 금지|조합 중 확정 금지]] 규칙을 따른다.\n\n## 순서\n\n1. 정확한 이름과 별칭\n2. 제목의 앞부분\n3. 본문과 태그\n\n> [!NOTE]\n> 최신 순 정렬은 폐기했다. 이전 결정은 [날짜순 검색](../archive/search-by-date.md)에 남아 있다.\n\n## 구현\n\n```ts\n// [[코드 안의 괄호]]는 링크가 아니다\nconst rank = (hit: Hit) => hit.title * 4 + hit.body;\n```\n\n인라인 코드 `[[예시]]`도 그대로 둔다. 다음 단계는 [[용량 계획]]이다.\n\n## 확인\n\n| 질문 | 첫 결과 |\n| --- | --- |\n| 배포 되돌리기 | 배포 플레이북 |\n| 조합 입력 | 한글 입력 교훈 |\n",
@@ -92,7 +93,13 @@ const DOCUMENTS: Record<string, string> = {
 		"# 한글 입력 교훈\n\n## 조합 중 확정 금지\n\n조합 중 Enter는 입력기의 것이다. [[검색 순위 결정]]의 자동완성에도 적용한다.\n",
 	),
 	"lessons/search-quality.md": page(
-		{ title: "검색 품질 측정", status: "active", tags: "[검색, 측정]", applies_to: "[project/atlas]" },
+		{
+			title: "검색 품질 측정",
+			status: "active",
+			tags: "[검색, 측정]",
+			applies_to: "[project/atlas]",
+			updated: "2026-12-18",
+		},
 		"# 검색 품질 측정\n\n질문 40개로 [[검색 순위 결정]]의 전후를 비교했다.\n",
 	),
 	"playbooks/release.md": page(
@@ -101,11 +108,11 @@ const DOCUMENTS: Record<string, string> = {
 	),
 	"playbooks/reindex.md": page(
 		{ title: "색인 재구축", status: "draft", tags: "[검색, 운영]", applies_to: "[project/orbit]" },
-		"# 색인 재구축\n\n[[오프라인 동기화]]가 끝난 뒤에 실행한다.\n",
+		"# 색인 재구축\n\n[[오프라인 동기화]]가 끝난 뒤에 실행한다.\n\n```sh\n# 검색 순위 결정\n```\n\n다시 만든 뒤에는 `검색 순위 결정`의 예시로 첫 결과를 확인하고, 검색 순위 결정을 바꾼 날에도 한 번 더 돌린다.\n",
 	),
 	"references/conflict-order.md": page(
 		{ title: "충돌 해결 순서", status: "active", tags: "[동기화]" },
-		"# 충돌 해결 순서\n\n원격, 로컬, 이전 판을 나란히 비교한다. [[오프라인 동기화]] 참고.\n",
+		"# 충돌 해결 순서\n\n원격, 로컬, 이전 판을 나란히 비교한다. [[오프라인 동기화]] 참고.\n\n목록의 순서는 검색 순위 규칙과 같다.\n",
 	),
 	"references/glossary.md": page(
 		{ title: "용어집", status: "active", tags: "[참고]" },

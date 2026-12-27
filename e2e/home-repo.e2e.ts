@@ -6,7 +6,16 @@
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { type Browser, type BrowserContextOptions, chromium, devices, expect, type Page, test } from "@playwright/test";
+import {
+	type Browser,
+	type BrowserContextOptions,
+	chromium,
+	devices,
+	expect,
+	type Locator,
+	type Page,
+	test,
+} from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
 import { POST_COMPOSITION_MS } from "../src/renderer/lib/ime";
 import { freePort } from "./fixture/test-ports";
@@ -95,6 +104,10 @@ async function openHome({
 		"HomeMarkdown",
 		"InboxView",
 		"HomeRepoPage",
+		"HomePaletteParts",
+		"DocumentPeek",
+		"MiniGraph",
+		"use-mentions",
 		"home-mcp-snippet",
 	])
 		expect(asked(page, `/home-repo/${part}`), part).toEqual([]);
@@ -125,6 +138,22 @@ async function openDocument(page: Page, title: string): Promise<void> {
 	// A phone's sheet closes with the pick.
 	if (!(await page.locator("html").getAttribute("data-shell"))?.startsWith("phone")) await filter.fill("");
 }
+const setMode = (page: Page, mode: "read" | "edit" | "split") => page.locator(`[data-home-mode="${mode}"]`).click();
+const showsMode = (page: Page, mode: "read" | "edit" | "split") =>
+	expect(page.locator("[data-home-body]")).toHaveAttribute("data-home-body", mode);
+/** Enter as an input method sends it while a syllable is open. */
+const pressComposingEnter = (editor: Locator) =>
+	editor.evaluate(element =>
+		element.dispatchEvent(
+			new KeyboardEvent("keydown", {
+				key: "Enter",
+				keyCode: 229,
+				isComposing: true,
+				bubbles: true,
+				cancelable: true,
+			}),
+		),
+	);
 const showsRow = (page: Page, title: string) =>
 	expect(page.locator('[data-home-tree] [role="treeitem"]', { hasText: title })).toBeVisible();
 const view = (page: Page, name: "document" | "graph" | "inbox" | "history") =>
@@ -266,12 +295,12 @@ test("the outline moves the text, backlinks lead back, and both side panes fold 
 	await aside.getByRole("button", { name: "확인", exact: true }).click();
 	await expect(document(page).getByRole("heading", { name: "확인" })).toBeFocused();
 	await expect(aside.locator('[data-panel-section="home-related"]')).toContainText("색인 재구축");
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "edit");
 	await expect(page.locator(".cm-content")).toBeFocused();
 	await aside.getByRole("button", { name: "구현", exact: true }).click();
 	await page.keyboard.press("Shift+End");
 	expect(await page.evaluate(() => getSelection()?.toString())).toBe("## 구현");
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "read");
 	await aside.getByRole("button", { name: "프로젝트 지도", exact: true }).click();
 	await showsDocument(page, "projects/project-map.md");
 
@@ -298,7 +327,7 @@ test("the outline moves the text, backlinks lead back, and both side panes fold 
 test("suggestions after [[ leave a composed syllable alone and write the link once it is done", async () => {
 	const page = await openHome();
 	await openDocument(page, "배포 플레이북");
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "edit");
 	const editor = page.locator(".cm-content");
 	await expect(editor).toBeFocused();
 	await page.keyboard.press("ControlOrMeta+End");
@@ -311,17 +340,7 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 		await cdp.send("Input.imeSetComposition", { text, selectionStart: 1, selectionEnd: 1 });
 	await expect(list.getByRole("option").first()).toContainText("검색");
 	await shoot(page, "autocomplete-dark");
-	await editor.evaluate(element =>
-		element.dispatchEvent(
-			new KeyboardEvent("keydown", {
-				key: "Enter",
-				keyCode: 229,
-				isComposing: true,
-				bubbles: true,
-				cancelable: true,
-			}),
-		),
-	);
+	await pressComposingEnter(editor);
 	await expect(editor).toContainText("[[검");
 	await expect(editor).not.toContainText("[[search-");
 	await cdp.send("Input.insertText", { text: "검" });
@@ -334,7 +353,7 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 
 	await page.keyboard.press("ControlOrMeta+s");
 	await expect(page.locator("[data-home-draft]")).toHaveCount(0);
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "read");
 	await expect(
 		document(page).locator('[data-wiki-link^="decisions/search"], [data-wiki-link^="lessons/search"]').last(),
 	).toBeVisible();
@@ -365,7 +384,7 @@ test("offline, creates, edits and renames refresh the tree, graph and backlinks 
 	await showsRow(page, "바뀐 제목");
 	await expect(page.locator("[data-home-state]")).toHaveAttribute("data-home-state", "offline");
 	const edited = await offlineAfter(created);
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "read");
 	await page.getByRole("button", { name: "문서 메뉴" }).click();
 	await page.getByRole("menuitem", { name: "이름 변경·이동" }).click();
 	await dialog.locator("input").fill("lessons/이동한 메모");
@@ -406,7 +425,7 @@ test("offline, creates, edits and renames refresh the tree, graph and backlinks 
 test("another device's edit joins typed text, and a line both changed waits for a choice", async () => {
 	const page = await openHome();
 	await openDocument(page, "용어집");
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "edit");
 	const editor = page.locator(".cm-content");
 	await expect(editor).toBeFocused();
 	const text = await page.evaluate(async () => {
@@ -634,7 +653,7 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 test("a refused save keeps the draft and shows only its safe path and reason in the inbox", async () => {
 	const page = await openHome();
 	await showsDocument(page, "index.md");
-	await page.locator("[data-home-edit]").click();
+	await setMode(page, "edit");
 	const editor = page.locator(".cm-content");
 	await expect(editor).toBeFocused();
 	// Synthetic marker recognized by the harness. The editor keeps it, no diagnostic may echo it.
@@ -872,6 +891,191 @@ test("⌘K finds documents here and commands after >", async () => {
 	await palette.locator("input").fill(">설정");
 	await expect(palette.locator('[data-command-name^="home-document:"]')).toHaveCount(0);
 	await expect(palette.getByRole("option").first()).toBeVisible();
+});
+
+test("three views follow ⌘E and keep the reading place; split draws what is typed", async () => {
+	const page = await openHome({ options: { viewport: { width: 1440, height: 420 } } });
+	await openDocument(page, "검색 순위 결정");
+	await showsDocument(page, "decisions/search-ranking.md");
+	const aside = page.locator("[data-home-aside]");
+	const active = aside.locator('[data-panel-section="home-outline"] [aria-current]');
+	await expect(active).toHaveText("검색 순위 결정");
+	const drawn = page.locator("[data-home-drawn]");
+	await drawn.hover();
+	await expect(async () => {
+		await page.mouse.wheel(0, 120);
+		await expect(active).toHaveText("구현", { timeout: 200 });
+	}).toPass();
+	await page.keyboard.press("ControlOrMeta+e");
+	await showsMode(page, "edit");
+	const editor = page.locator(".cm-content");
+	await expect(editor.locator(".cm-line", { hasText: "구현" })).toBeInViewport();
+	await expect(drawn).toHaveCount(0);
+	await page.keyboard.press("ControlOrMeta+e");
+	await showsMode(page, "split");
+	const [left, right] = [await page.locator(".cm-editor").boundingBox(), await drawn.boundingBox()];
+	if (!left || !right) throw new Error("no split");
+	expect(left.x + left.width).toBeLessThanOrEqual(right.x + 1);
+	await expect(document(page).getByRole("heading", { name: "구현" })).toBeInViewport();
+
+	await editor.click();
+	await page.keyboard.press("ControlOrMeta+ArrowDown");
+	await page.keyboard.type("\n## 새 절\n\n바로 [[용어집]] 보기");
+	await expect(document(page).getByRole("heading", { name: "새 절" })).toBeInViewport();
+	await expect(document(page).locator('[data-wiki-link="references/glossary.md"]')).toBeVisible();
+	await expect(document(page).locator("pre")).toContainText("[[코드 안의 괄호]]");
+	await page.keyboard.press("ControlOrMeta+s");
+	await expect(page.locator("[data-home-draft]")).toHaveCount(0);
+	await page.keyboard.press("ControlOrMeta+e");
+	await showsMode(page, "read");
+	// The chosen way of editing is kept for the next document.
+	await setMode(page, "split");
+	await expect(editor).toBeFocused();
+	await openDocument(page, "용어집");
+	await showsDocument(page, "references/glossary.md");
+	await showsMode(page, "split");
+	await page.keyboard.press("ControlOrMeta+[");
+	await showsDocument(page, "decisions/search-ranking.md");
+	await page.keyboard.press("ControlOrMeta+]");
+	await showsDocument(page, "references/glossary.md");
+
+	// Two columns need room: a narrow pane puts the drawn text under the editor.
+	await page.setViewportSize({ width: 900, height: 700 });
+	await expect(async () => {
+		const [above, below] = [await page.locator(".cm-editor").boundingBox(), await drawn.boundingBox()];
+		expect(above && below && above.y + above.height <= below.y + 1).toBe(true);
+	}).toPass();
+});
+
+test("[[document#heading]] and #tag complete, and brackets in code offer nothing", async () => {
+	const page = await openHome();
+	await openDocument(page, "배포 플레이북");
+	await setMode(page, "edit");
+	const editor = page.locator(".cm-content");
+	const list = page.locator("[data-wiki-suggestions]");
+	await expect(editor).toBeFocused();
+	await page.keyboard.press("ControlOrMeta+ArrowDown");
+	await page.keyboard.type("\n[[검색 순위 결정#확");
+	await expect(list.getByRole("option")).toHaveText([/확인/]);
+	await page.keyboard.press("Enter");
+	await expect(editor).toContainText("[[검색 순위 결정#확인]]");
+	await page.keyboard.type(" #");
+	await expect(list).toBeVisible();
+	const cdp = await page.context().newCDPSession(page);
+	for (const text of ["ㅊ", "츠", "측"])
+		await cdp.send("Input.imeSetComposition", { text, selectionStart: 1, selectionEnd: 1 });
+	await expect(list.getByRole("option").first()).toContainText("측정");
+	await pressComposingEnter(editor);
+	await expect(editor).toContainText("#측");
+	await expect(editor).not.toContainText("#측정");
+	await cdp.send("Input.insertText", { text: "측" });
+	await expect(list).toBeVisible();
+	await page.waitForTimeout(POST_COMPOSITION_MS * 2);
+	await page.keyboard.press("Enter");
+	await expect(editor).toContainText("#측정");
+	await expect(list).toHaveCount(0);
+	await page.keyboard.type(" `[[검색");
+	await expect(editor).toContainText("`[[검색");
+	await expect(list).toHaveCount(0);
+});
+
+test("one press links an unlinked mention and leaves code as it is; the small graph leads on", async () => {
+	const page = await openHome();
+	await openDocument(page, "검색 순위 결정");
+	const aside = page.locator("[data-home-aside]");
+	const mentions = aside.locator("[data-home-mention]");
+	await expect(mentions).toHaveCount(2);
+	const reindex = aside.locator('[data-home-mention="playbooks/reindex.md"]');
+	await expect(reindex).toContainText("검색 순위 결정을 바꾼 날에도");
+	const graph = aside.locator("[data-home-mini-graph]");
+	await expect(graph.locator('[data-home-neighbour="playbooks/reindex.md"]')).toHaveCount(0);
+	expect(asked(page, "graph.worker")).toEqual([]);
+	if (SHOTS) {
+		await setMode(page, "split");
+		await page.locator(".cm-content").click({ position: { x: 5, y: 5 } });
+		await expect(document(page)).toBeVisible();
+		await shoot(page, "desktop-dark-split");
+		await setMode(page, "read");
+	}
+	await reindex.locator("[data-home-link-mention]").click();
+	await expect(mentions).toHaveCount(1);
+	await expect(aside.locator('[data-panel-section="home-backlinks"]')).toContainText("색인 재구축");
+	const text = await page.evaluate(async () => {
+		const reply = await window.omp.homeRepo.read({ op: "document", path: "playbooks/reindex.md" });
+		return reply.op === "document" ? reply.markdown : "";
+	});
+	expect(text).toContain("[[검색 순위 결정]]을 바꾼 날에도");
+	expect(text).toContain("# 검색 순위 결정\n```");
+	expect(text).toContain("`검색 순위 결정`의 예시");
+	expect(text.match(/\[\[검색 순위 결정\]\]/g)).toHaveLength(1);
+
+	const neighbour = graph.locator('[data-home-neighbour="playbooks/reindex.md"]');
+	await expect(neighbour).toBeVisible();
+	await aside.locator("[data-home-mini-toggle]").click();
+	await expect(graph).toHaveCount(0);
+	await aside.locator("[data-home-mini-toggle]").click();
+	await neighbour.click();
+	await showsDocument(page, "playbooks/reindex.md");
+	expect(asked(page, "graph.worker")).toEqual([]);
+});
+
+test("the hover shows a document's marks and words, the outline follows, starred and recent files lead the tree", async () => {
+	const page = await openHome({ theme: "light" });
+	for (const title of ["배포 플레이북", "오프라인 동기화", "검색 순위 결정"]) {
+		await openDocument(page, title);
+		if (title !== "오프라인 동기화") await page.locator(".omp-home-favourite").click();
+	}
+	const tree = page.locator("[data-home-tree]");
+	await expect(tree.locator('[data-folder-count="decisions"]')).toHaveText("2");
+	const link = document(page).locator('[data-wiki-link="lessons/search-quality.md"]');
+	await link.hover();
+	const peek = page.locator("[data-wiki-preview]");
+	await expect(peek).toContainText("검색 품질 측정");
+	await expect(peek).toContainText("#측정");
+	await expect(peek).toContainText(/수정 \d{4}-\d{2}-\d{2}/);
+	await expect(peek).toContainText("질문 40개로 검색 순위 결정의 전후를 비교했다.");
+	await expect(peek).not.toContainText("[[");
+	await shoot(page, "desktop-light-doc");
+});
+
+test("⌘K narrows by type, project and tag, and shows the words of the focused result", async () => {
+	const page = await openHome();
+	await page.keyboard.press("ControlOrMeta+k");
+	const palette = page.getByRole("dialog");
+	const input = palette.locator("input");
+	await expect(palette.locator("[data-home-filters]")).toHaveCSS("display", "flex");
+	await palette.locator('[data-home-filter="type:decision"]').click();
+	await expect(input).toHaveValue("type:decision ");
+	await expect(palette.getByRole("option")).toHaveText([/오프라인 동기화/, /검색 순위 결정/]);
+	await input.focus();
+	await input.fill("type:decision #검");
+	await palette.locator('[data-home-filter="tag:검색"]').click();
+	await expect(input).toHaveValue("type:decision #검색 ");
+	await expect(palette.getByRole("option")).toHaveText([/검색 순위 결정/]);
+	const preview = palette.locator("[data-home-palette-preview]");
+	await expect(preview).toContainText("제목과 별칭 일치를");
+	await input.fill("project:atlas type:decision ");
+	await expect(palette.getByRole("option")).toHaveCount(2);
+	await expect(preview).toContainText("저장은 로컬 커밋이 먼저다");
+	await page.keyboard.press("ArrowDown");
+	await expect(preview).toContainText("제목과 별칭 일치를");
+	await shoot(page, "desktop-dark-palette");
+	await page.keyboard.press("Enter");
+	await showsDocument(page, "decisions/search-ranking.md");
+});
+
+test("a phone reads and edits in one column", async () => {
+	const page = await openHome({ phone: true });
+	await page.locator('[data-home-toggle="tree"]').click();
+	await openDocument(page, "검색 순위 결정");
+	await showsDocument(page, "decisions/search-ranking.md");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await expect(page.locator('[data-home-mode="split"]')).toHaveCount(0);
+	await shoot(page, "mobile-dark-doc");
+	await setMode(page, "edit");
+	await expect(page.locator(".cm-content")).toBeVisible();
+	await setMode(page, "read");
+	await showsDocument(page, "decisions/search-ranking.md");
 });
 
 test("a phone shows one area and puts the side panes in sheets", async () => {

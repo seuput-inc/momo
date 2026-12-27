@@ -1,10 +1,11 @@
 ---
-description: "Momo rules: the home repo page (a private GitHub repository of Markdown knowledge): onboarding, the three panes, wiki links, the editor, the knowledge graph, the inbox, conflicts, ⌘K, what stays off the first screen. Read before changing these files."
+description: "Momo rules: the home repo page (a private GitHub repository of Markdown knowledge): onboarding, the three panes, wiki links, the editor and its split preview, unlinked mentions, the knowledge graph, the inbox, conflicts, ⌘K, what stays off the first screen. Read before changing these files."
 globs:
   - "src/renderer/components/home-repo/**"
   - "src/renderer/stores/home-repo*"
   - "src/renderer/locales/home-repo.ts"
   - "src/renderer/styles/home-repo.css"
+  - "src/renderer/styles/home-repo-editor.css"
   - "src/renderer/dev-harness/fixture-home-repo.ts"
   - "e2e/home-repo*"
 ---
@@ -36,8 +37,9 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 ## Page
 
 - `home` is a destination of its own (`stores/ui.ts`), so sessions and tabs stay as they are. The rail icon sits after Questions and shows by default.
-- Three panes: files (filter with the ⌘K hint, graph, inbox with its count, learning history, favourites, recents, tree, firewall and sync state), document, and info (outline, backlinks with their sentence, related documents, history). Both sides fold and resize by pointer or arrow keys, files 220 to 260 px and info 240 to 300 px (`PANE_LIMITS`). List rows are 28 px, bars 36 to 44 px. A phone shows one area and puts the sides in sheets.
+- Three panes: files (filter with the ⌘K hint, graph, inbox with its count, learning history, favourites, recents, tree, firewall and sync state), document, and info (small graph, outline, backlinks with their sentence, unlinked mentions, related documents, history). Both sides fold and resize by pointer or arrow keys, files 220 to 260 px and info 240 to 300 px (`PANE_LIMITS`). List rows are 28 px, bars 36 to 44 px. A phone shows one area and puts the sides in sheets.
 - The graph and the inbox are reached from the files pane. On a phone, or with that pane folded, the header holds the switch instead. The pane's toggle stands in all three views.
+- Favourites and the five newest recents stand above the tree. A folder shows how many documents are under it at any depth.
 - The tree starts with `projects`, `decisions`, `lessons`, `playbooks`, `skills`, then other folders by name.
 - Related documents (`related.ts`) are the ones this one links to, then the ones that share its tags or projects, rare marks first. Backlinks are not repeated there, and retired documents show only when linked.
 - `stores/home-repo.ts` outlives the page. Favourites and recents are kept per repository binding, pane sizes per device.
@@ -54,6 +56,21 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 - Each document read has a ticket (`newestRead`). An answer that a later read or a save has overtaken is dropped.
 - Settling a conflict with GitHub starts from the draft, when there is one, and then drops it (`resolveConflict`).
 - A change event one generation ahead is taken as it is. A gap reads the status again. Events with `ownerDevice` belong to another computer's repository and are ignored.
+
+## Reading and editing
+
+- Three views: reading, editing, and both side by side (split). `⌘E` goes through them, `⌘S` saves now, `⌘[` and `⌘]` (`nav.back` / `nav.forward`) walk the documents. `use-document-keys.ts` hears them in the capture phase, ahead of CodeMirror's own `⌘[`. The chosen way of editing and the small graph's fold are kept per device (`reading-place.ts`). A phone has reading and editing only.
+- **The app menu owns ⌘E (Export HTML)** and takes the key before the page does. On this page `App.tsx` leaves `export-html` to `useDocumentKeys`: with the command key down it changes the view, picked with the pointer it still exports the session.
+- A change of view keeps the place: `carried` maps offsets in the text to heights in its picture between the headings both share. In split the picture follows the editor. It is drawn from a deferred value, so typing never waits for it. A pane under 560 px stacks the two.
+- The outline marks the heading being read. A picked heading stays marked until the person scrolls, because the last ones never reach the top.
+- `[[name#` completes headings, the open document's from the text being typed. `#` completes tags the repository has (`tag-query.ts`), plain in the YAML `tags`. A `#` at the start of a line is a heading until a letter follows. Code offers nothing.
+
+## Unlinked mentions and the look at a document
+
+- **Unlinked mentions** (`mentions.ts`, `use-mentions.ts`) are places in prose that name the open document by its title or an alias. The Markdown tree decides what is prose: code, links, headings, HTML, formulas and YAML never count. A Korean particle may follow the name. A name two documents share, one letter or digits alone is not searched for. Documents that link here already and retired ones are left out.
+- One press writes the link over the version it read (`expectedBlob`). A newer version is read again and searched again, three times at most. A draft of that document takes the link into its text and is saved with it.
+- The small graph (`mini-graph.ts`) is plain SVG without a worker: at most eight neighbours, missing ones dashed, replaced ones hollow. Its names are the buttons, so the keyboard reaches them.
+- A link's hover and the ⌘K preview share `DocumentPeek` and one cache keyed by path and blob (`document-cache.ts`). A document already read is not asked for again.
 
 ## Graph
 
@@ -73,8 +90,10 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 
 On this page the palette finds documents: names first, then text matches from the index. A leading `>` brings the commands (`use-home-palette.ts`). Documents never enter the recent commands.
 
+`#tag`, `project:`, `type:` and `status:` narrow the list, here and in the files filter (`document-filter.ts`). Types and states join with or, tags and projects with and. The chips write the same text into the field and offer only what the repository has. The focused row shows its marks and two lines, or the sentence the search matched.
+
 ## First screen
 
 The page adds **no** bytes to the phone's first screen (`scripts/check-main-bundle.ts`). `AppShell` imports only `home-repo/load.ts`, which holds the page's file list. The page is not in the idle preload. Onboarding, graph, inbox, editor and worker are chunks of their own. Its words live in `locales/home-repo.ts`, not in the app's locale files.
 
-Pinned by `home-text.test.ts`, `graph.test.ts`, `GraphCanvas.test.tsx`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|organized|none|signin|pending`, `homeConflict=1`, `homeOffline=1` (saves are never pushed) and `homeDocs=<n>`.
+Pinned by `home-text.test.ts`, `home-editor.test.ts`, `graph.test.ts`, `GraphCanvas.test.tsx`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|organized|none|signin|pending`, `homeConflict=1`, `homeOffline=1` (saves are never pushed) and `homeDocs=<n>`.

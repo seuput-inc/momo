@@ -458,6 +458,30 @@ describe("on the home repo page", () => {
 		expect(useHomeRepoStore.getState()).toMatchObject({ path: "b.md", heading: "Order" });
 	});
 
+	it("narrows by filters in the text and searches for the words beside them", async () => {
+		useHomeRepoStore.setState({
+			nodes: [
+				{ ...node("lessons/a.md", "First page"), tags: ["ime"] },
+				{ ...node("decisions/b.md", "Second"), tags: ["ime"] },
+				node("lessons/c.md", "Third"),
+			],
+			marks: { favourites: [], recents: [] },
+		});
+		seedTab("agent");
+		await mount();
+		await typeQuery("type:lesson");
+		expect(labels()).toEqual(["home-document:lessons/a.md", "home-document:lessons/c.md"]);
+		await typeQuery("type:lesson #ime");
+		expect(labels()).toEqual(["home-document:lessons/a.md"]);
+		read.mockClear();
+		await typeQuery("#ime second");
+		expect(labels()).toEqual(["home-document:decisions/b.md"]);
+		await vi.waitFor(async () => {
+			await act(async () => flush());
+			expect(read.mock.calls.filter(([request]) => request.op === "search")).toMatchObject([[{ query: "second" }]]);
+		});
+	});
+
 	it("runs commands after a leading >", async () => {
 		seedTab("agent");
 		await mount();

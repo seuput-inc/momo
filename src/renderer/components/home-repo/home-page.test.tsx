@@ -37,6 +37,11 @@ const { useHomeRead, useHomeRevision } = await import("./use-home-read");
 const { InboxView } = await import("./InboxView");
 const { HomeRepoPage } = await import("./HomeRepoPage");
 const { HomeOnboarding } = await import("./HomeOnboarding");
+const { linkMention } = await import("./use-mentions");
+const { useDocumentKeys, useViewCycle } = await import("./use-document-keys");
+const { linkIndex } = await import("./wiki-links");
+const exportSessionHtml = vi.hoisted(() => vi.fn(async () => {}));
+vi.mock("../../lib/export-session", () => ({ exportSessionHtml }));
 const initialUi = useUiStore.getState();
 const initialToast = useToastStore.getState();
 const initialTabs = useTabsStore.getState();
@@ -404,4 +409,96 @@ it("refreshes status after GitHub sign-in without a manual connect, even with an
 	expect(manage).not.toHaveBeenCalled();
 	expect(useHomeRepoStore.getState()).toMatchObject({ pendingRepository: null, snapshot: FIRST });
 	expect(container?.querySelector("[data-home-pending]")).toBeNull();
+});
+
+const MENTION = { path: "t.md", names: ["Target page"] };
+const NOTE = {
+	path: "note.md",
+	title: "Note",
+	blob: "one",
+	status: "active",
+	pinned: false,
+	tags: [],
+	appliesTo: [],
+};
+const mentionIndex = linkIndex([NOTE, { ...NOTE, path: "t.md", title: "Target page" }]);
+
+it("links a mention over the version it read, and reads again when another device saved first", async () => {
+	const texts = ["see Target page", "newer words, see Target page"];
+	read.mockImplementation(async request => {
+		if (request.op !== "document") return { op: "status", snapshot: FIRST, repository: null };
+		const at = Math.min(saves.length, 1);
+		return { op: "document", path: request.path, blob: `v${at}`, markdown: texts[at] };
+	});
+	const homeRepo = (window as unknown as { omp: { homeRepo: { save: typeof save } } }).omp.homeRepo;
+	homeRepo.save = async request => {
+		if (saves.push(request) === 1) throw new Error("revision_conflict");
+		return { blob: "v2", snapshot: { ...FIRST, generation: 2 } } as Awaited<ReturnType<typeof save>>;
+	};
+	expect(await linkMention("note.md", MENTION, mentionIndex)).toBe(true);
+	expect(saves).toMatchObject([
+		{ path: "note.md", expectedBlob: "v0", markdown: "see [[Target page]]" },
+		{ path: "note.md", expectedBlob: "v1", markdown: "newer words, see [[Target page]]" },
+	]);
+	expect(saves[0]?.opId).not.toBe(saves[1]?.opId);
+});
+
+it("gives up on a mention after three newer versions, and writes nothing when it is gone", async () => {
+	let text = "see Target page";
+	read.mockImplementation(async request => ({ op: request.op, path: "note.md", blob: "v", markdown: text }));
+	const homeRepo = (window as unknown as { omp: { homeRepo: { save: typeof save } } }).omp.homeRepo;
+	homeRepo.save = async request => {
+		saves.push(request);
+		throw new Error("revision_conflict");
+	};
+	await expect(linkMention("note.md", MENTION, mentionIndex)).rejects.toThrow("revision_conflict");
+	expect(saves).toHaveLength(3);
+	text = "see `Target page`";
+	expect(await linkMention("note.md", MENTION, mentionIndex)).toBe(false);
+	expect(saves).toHaveLength(3);
+});
+
+it("joins a link to the text already typed in that document", async () => {
+	const base = { path: "note.md", blob: "local", markdown: "see Target page" };
+	useHomeRepoStore.setState({
+		documents: { "note.md": base },
+		drafts: { "note.md": { text: "typed, see Target page", base } },
+	});
+	expect(await linkMention("note.md", MENTION, mentionIndex)).toBe(true);
+	expect(saves).toMatchObject([{ expectedBlob: "local", markdown: "typed, see [[Target page]]" }]);
+});
+
+function Keys({ pane }: { pane?: () => void }) {
+	useDocumentKeys();
+	return pane ? <Pane next={pane} /> : null;
+}
+function Pane({ next }: { next: () => void }) {
+	useViewCycle(next);
+	return null;
+}
+
+it("takes the menu's ⌘E for the document while the key is down, and exports for a pointer or beside the graph", async () => {
+	let menu: (action: string) => void = () => {};
+	const omp = (window as unknown as { omp: Record<string, unknown> }).omp;
+	omp.events = {
+		onMenuAction: (listener: typeof menu) => {
+			menu = listener;
+			return () => {};
+		},
+	};
+	const cycled = vi.fn();
+	const key = (type: string, metaKey: boolean) =>
+		window.dispatchEvent(Object.assign(new Event(type), { key: "Meta", code: "MetaLeft", metaKey, ctrlKey: false }));
+	exportSessionHtml.mockClear();
+	await mount(<Keys pane={cycled} />);
+	key("keydown", true);
+	menu("export-html");
+	expect([cycled.mock.calls.length, exportSessionHtml.mock.calls.length]).toEqual([1, 0]);
+	key("keyup", false);
+	menu("export-html");
+	expect([cycled.mock.calls.length, exportSessionHtml.mock.calls.length]).toEqual([1, 1]);
+	await mountWithI18n(root as Root, <Keys />);
+	key("keydown", true);
+	menu("export-html");
+	expect([cycled.mock.calls.length, exportSessionHtml.mock.calls.length]).toEqual([1, 2]);
 });

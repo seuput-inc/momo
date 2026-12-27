@@ -366,6 +366,16 @@ const PANE_DIRECTION: Record<"pane.focusUp" | "pane.focusDown" | "pane.focusLeft
 		"pane.focusRight": "right",
 	};
 
+/** Menu actions that open one page of the settings. */
+const SETTINGS_PAGES: Partial<Record<MenuAction, string>> = {
+	"open-capabilities": "agent",
+	"open-hotkeys": "keyboard",
+	"open-workspace-dirs": "workspace",
+	"open-model-roles": "models:roles",
+	"open-extensions": "tools:skills",
+	"open-inventory": "tools:plugins",
+};
+
 export function App({ desktopBar }: { desktopBar: ReactNode }) {
 	useRpcEvents();
 	useModelWaitTogetherSync();
@@ -970,6 +980,11 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				ui.openSettings();
 				return;
 			}
+			const page = SETTINGS_PAGES[action];
+			if (page) {
+				ui.openSettings(page);
+				return;
+			}
 			if (action === "check-updates") {
 				// Claude-style: check in place; the sidebar card reports the outcome.
 				void checkForUpdatesInPlace();
@@ -995,10 +1010,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				ui.openSessionTree();
 				return;
 			}
-			if (action === "open-capabilities") {
-				ui.openSettings("agent");
-				return;
-			}
 			if (action === "open-git") {
 				ui.setPanelTab("diff");
 				return;
@@ -1009,10 +1020,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 			}
 			if (action === "open-command-center") {
 				ui.openCommandPalette();
-				return;
-			}
-			if (action === "open-context-report") {
-				ui.openSessionInfo();
 				return;
 			}
 			if (action === "open-jobs") {
@@ -1027,20 +1034,12 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				ui.openFeedback();
 				return;
 			}
-			if (action === "open-hotkeys") {
-				ui.openSettings("keyboard");
-				return;
-			}
-			if (action === "open-session-info") {
+			if (action === "open-session-info" || action === "open-context-report") {
 				ui.openSessionInfo();
 				return;
 			}
 			if (action === "open-share-session") {
 				ui.openShareSession();
-				return;
-			}
-			if (action === "open-workspace-dirs") {
-				ui.openSettings("workspace");
 				return;
 			}
 			if (action === "open-agent-hub") {
@@ -1055,18 +1054,6 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				ui.openProviders();
 				return;
 			}
-			if (action === "open-model-roles") {
-				ui.openSettings("models:roles");
-				return;
-			}
-			if (action === "open-extensions") {
-				ui.openSettings("tools:skills");
-				return;
-			}
-			if (action === "open-inventory") {
-				ui.openSettings("tools:plugins");
-				return;
-			}
 			if (action === "open-pr-center") {
 				ui.openAgents("prs");
 				return;
@@ -1075,6 +1062,8 @@ export function App({ desktopBar }: { desktopBar: ReactNode }) {
 				ui.openDebug();
 				return;
 			}
+			// ⌘E is the document's on the home repo page, which answers this action itself (use-document-keys.ts).
+			if (action === "export-html" && ui.destination === "home") return;
 			// Menu commands below read or mutate the selected sidecar: after a new tab main has not answered yet, and in
 			// the short selected-vs-routed gap, they wait instead of reaching the old tab or being dropped.
 			if (waitForActiveTab(() => void run(action))) return;

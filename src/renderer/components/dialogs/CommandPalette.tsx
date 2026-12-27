@@ -27,12 +27,13 @@ import {
 	Wrench,
 	X,
 } from "lucide-react";
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent as ReactKeyboardEvent, Suspense, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { AvailableCommand } from "../../../shared/rpc-types";
 import { commandsFor } from "../../../shared/terminal-commands";
 import { useBotHomeName } from "../../hooks/use-bot-home-name";
 import { hydrateSession, hydrateTabSession } from "../../hooks/use-rpc-events";
 import { useBotsAvailable } from "../../lib/bots-source";
+import { lazyChunk } from "../../lib/chunk-load";
 import {
 	buildCommandMenu,
 	type CommandAffordance,
@@ -62,6 +63,11 @@ import { botPaletteItems, botTemplatePaletteItems } from "../bots/bot-palette";
 import { Button, EmptyState, Kbd, KeyHints, OptionGroup, OptionRow, SearchField, Spinner } from "../common";
 import { useHomePalette } from "../home-repo/use-home-palette";
 import { PickerModal, RetryNotice, requireRpc, useSidecarLoader } from "./picker-shell";
+
+// Part of the home repo page: other pages' palettes never load them.
+const homeParts = () => import("../home-repo/HomePaletteParts");
+const PaletteFilters = lazyChunk(() => homeParts().then(m => ({ default: m.PaletteFilters })));
+const PalettePreview = lazyChunk(() => homeParts().then(m => ({ default: m.PalettePreview })));
 
 const RECENT_KEY = "omp.palette.recent";
 const RECENT_LIMIT = 5;
@@ -163,7 +169,7 @@ export function CommandPalette() {
 	const [submenu, setSubmenu] = useState<CommandMenuItem | null>(null);
 	const home = useHomePalette(open && !submenu, typed);
 	const documents = home?.documents ?? null;
-	const query = home && !documents ? home.query : typed;
+	const query = home ? home.query : typed;
 	const inputRef = useRef<HTMLInputElement>(null);
 	const listRef = useRef<HTMLDivElement>(null);
 	const listboxId = useId();
@@ -365,6 +371,7 @@ export function CommandPalette() {
 
 	let flatIndex = -1;
 	const activeItem = flatList[activeIndex];
+	const look = documents && home ? home.lookOf(activeItem) : null;
 	const armedMessage =
 		armed && activeItem?.name === armed
 			? t(commandGuard(activeItem) === "destructive" ? "palette.confirmDestructive" : "palette.confirmTurn")
@@ -445,6 +452,11 @@ export function CommandPalette() {
 			ariaLabel={t("palette.searchLabel")}
 			footer={
 				<>
+					{look && (
+						<Suspense fallback={<div className="omp-home-palette-preview" />}>
+							<PalettePreview {...look} />
+						</Suspense>
+					)}
 					<KeyHints
 						hints={[
 							{ keys: ["↑", "↓"], label: t("palette.hintMove") },
@@ -504,14 +516,27 @@ export function CommandPalette() {
 			showEsc={false}
 			showOptions={flatList.length > 0}
 			subHeader={
-				commandsError !== null &&
-				!documents && (
-					<RetryNotice
-						className="border-b border-(--sc-line) px-3.5 py-1.5"
-						failure={commandsError}
-						onRetry={refreshCommands}
-						retryIcon={undefined}
-					/>
+				documents && home ? (
+					<Suspense fallback={null}>
+						<PaletteFilters
+							nodes={home.nodes}
+							onQuery={value => {
+								setQuery(value);
+								resetSelection();
+								inputRef.current?.focus();
+							}}
+							query={typed}
+						/>
+					</Suspense>
+				) : (
+					commandsError !== null && (
+						<RetryNotice
+							className="border-b border-(--sc-line) px-3.5 py-1.5"
+							failure={commandsError}
+							onRetry={refreshCommands}
+							retryIcon={undefined}
+						/>
+					)
 				)
 			}
 		>

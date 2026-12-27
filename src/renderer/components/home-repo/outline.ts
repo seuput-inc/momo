@@ -44,7 +44,8 @@ export function draftOutline(text: string): OutlineItem[] {
 	return items;
 }
 
-const slug = (text: string) =>
+/** The index's second name for a heading: its words with hyphens, without punctuation. */
+export const slug = (text: string) =>
 	normalized(text)
 		.replace(/[^\p{L}\p{M}\p{N}_ -]/gu, "")
 		.replace(/ /g, "-");
@@ -56,12 +57,14 @@ export function findHeading(items: readonly OutlineItem[], heading: string): num
 	return exact >= 0 ? exact : items.findIndex(item => slug(item.heading) === slug(heading));
 }
 
-/** The rendered heading of outline item `index`: the same words, counted from the top. */
-export function headingElement(root: ParentNode, items: readonly OutlineItem[], index: number): HTMLElement | null {
-	const name = items[index]?.heading;
-	if (name === undefined) return null;
+/** The rendered heading of every outline item, top to bottom: the same words, counted from the top. */
+export function headingElements(root: ParentNode, items: readonly OutlineItem[]): (HTMLElement | null)[] {
 	const words = (text: string) => slug(text.replace(/[`*_~[\]]/g, ""));
-	const same = items.slice(0, index).filter(item => words(item.heading) === words(name)).length;
 	const elements = [...root.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")];
-	return elements.filter(element => words(element.textContent ?? "") === words(name))[same] ?? elements[index] ?? null;
+	const named = new Map<string, HTMLElement[]>();
+	for (const element of elements) {
+		const name = words(element.textContent ?? "");
+		named.set(name, [...(named.get(name) ?? []), element]);
+	}
+	return items.map(({ heading }, index) => named.get(words(heading))?.shift() ?? elements[index] ?? null);
 }

@@ -15,20 +15,17 @@ import {
 import type { Components } from "react-markdown";
 import type { HomeEdge } from "../../../shared/home-repo";
 import { cx } from "../../lib/format";
-import { MarkdownImage, type MarkdownMarks, MarkdownRenderer } from "../../lib/markdown";
+import { MarkdownImage, type MarkdownMarks } from "../../lib/markdown";
 import { isExternalWebUrl, openExternal } from "../../lib/open-external";
 import { useHomeWords } from "../../locales/home-repo";
 import { HoverCard } from "../common";
 import { DocumentMarkdown } from "./DocumentMarkdown";
+import { DocumentPeek } from "./DocumentPeek";
 import { readFrontmatter } from "./frontmatter";
-import { Rows } from "./Rows";
-import { useHomeRead, useHomeRevision } from "./use-home-read";
-import { decoded, type LinkTarget, linkTarget, remarkWikiLinks, WIKI_HREF } from "./wiki-links";
+import { decoded, linkTarget, remarkWikiLinks, WIKI_HREF } from "./wiki-links";
 
 const LINK =
 	"text-[var(--sc-md-link)] underline decoration-[var(--sc-md-link-url)] hover:decoration-[var(--sc-md-link)]";
-/** Characters of a page a hover shows. */
-const PREVIEW_CHARS = 900;
 
 export interface DocumentLinks {
 	/** The document the text belongs to. */
@@ -71,7 +68,17 @@ function DocumentLink({ node: _node, href, children, ...props }: ComponentPropsW
 		else links.missing?.(decoded(raw.split("#", 1)[0] ?? "").trim());
 	};
 	return (
-		<HoverCard content={target.path ? <LinkPreview target={target} /> : words.missingPage}>
+		<HoverCard
+			content={
+				target.path ? (
+					<div data-wiki-preview>
+						<DocumentPeek heading={target.heading} path={target.path} />
+					</div>
+				) : (
+					words.missingPage
+				)
+			}
+		>
 			<a
 				className={cx(LINK, "omp-wiki-link")}
 				data-wiki-link={target.path ?? ""}
@@ -82,33 +89,6 @@ function DocumentLink({ node: _node, href, children, ...props }: ComponentPropsW
 				{children}
 			</a>
 		</HoverCard>
-	);
-}
-
-/** What a link points to: the section it names, else the start of the page. Its own links stay text. */
-function LinkPreview({ target }: { target: LinkTarget }) {
-	const words = useHomeWords();
-	const revision = useHomeRevision();
-	const section = useHomeRead(
-		target.path && target.heading ? { op: "section" as const, path: target.path, heading: target.heading } : null,
-		revision,
-	);
-	// The heading may be gone while the page stays.
-	const whole = !target.heading || section.error !== null;
-	const page = useHomeRead(target.path && whole ? { op: "document" as const, path: target.path } : null, revision);
-	if (whole && page.error !== null) return <span className="text-(--sc-text-muted)">{words.readFailed}</span>;
-	const text = whole ? page.data?.markdown.slice(readFrontmatter(page.data.markdown).bodyStart) : section.data?.text;
-	if (text === undefined) return <Rows count={3} />;
-	return (
-		<div className="max-h-72 overflow-hidden" data-wiki-preview>
-			<div className="truncate text-sc-xs text-(--sc-text-muted)">
-				{target.path}
-				{target.heading && section.error !== null && ` · ${words.missingHeading}`}
-			</div>
-			<LinksContext.Provider value={null}>
-				<MarkdownRenderer content={text.slice(0, PREVIEW_CHARS)} marks={HOME_MARKS} />
-			</LinksContext.Provider>
-		</div>
 	);
 }
 
