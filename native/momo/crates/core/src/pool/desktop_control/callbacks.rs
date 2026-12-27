@@ -17,6 +17,20 @@ mod attachment;
 mod bot_delete;
 mod bot_move;
 
+pub(super) fn home_window(profile: std::path::PathBuf) -> impl Fn(i64, bool) -> Option<String> {
+    move |win, write| {
+        if win > 0 {
+            return Some(win.to_string());
+        }
+        // A computer peer is not a local tab. Its only curator ingress
+        // is the authenticated, binding-specific computer channel.
+        if win == super::super::peer::HOST {
+            return None;
+        }
+        crate::web::router::home_repo_window(&profile, win, write)
+    }
+}
+
 fn gone() -> Fault {
     Fault::new("tab_closed", service::TAB_GONE)
 }

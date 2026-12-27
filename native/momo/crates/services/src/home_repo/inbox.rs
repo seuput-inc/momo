@@ -2,6 +2,7 @@
 //! local file replacement and remote publication. Never discard it on an
 //! indexing failure or use a transport error as evidence that a push failed.
 use std::path::Path;
+use std::time::Duration;
 
 use momo_base::clock::wall_ms;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -68,6 +69,20 @@ pub(super) struct Publication {
 }
 
 pub(super) struct Inbox(Connection);
+
+const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
+const BATCH: i64 = 10;
+// Keep the priority bit beside the existing journal. Corrections already
+// queued by earlier versions retain their urgency without a migration.
+const QUEUE: &str = "SELECT p.key, p.created, p.submission,
+    (priority.key IS NOT NULL OR json_extract(p.submission, '$.proposal.kind')='correction') AS urgent
+    FROM proposals p LEFT JOIN state priority ON priority.key='curator.priority.'||p.key
+    WHERE p.state='queued'";
+
+fn clear_priority(db: &Connection, key: &str) -> Result<()> {
+    db.execute("DELETE FROM state WHERE key='curator.priority.'||?1", [key])?;
+    Ok(())
+}
 
 fn integer(value: u64) -> Result<i64> {
     i64::try_from(value).map_err(|_| Error::InvalidPath)
@@ -220,11 +235,30 @@ impl Inbox {
         Ok(blob)
     }
 
-    pub fn propose(&self, submission: &Submission) -> Result<String> {
+    pub fn propose(&mut self, submission: &Submission, priority: bool) -> Result<(String, bool)> {
         let key = submission.key()?;
-        self.0.execute("INSERT OR IGNORE INTO proposals(key,submission,created,state) VALUES(?1,?2,?3,'queued')",
+        let tx = self.0.transaction()?;
+        let inserted = tx.execute("INSERT OR IGNORE INTO proposals(key,submission,created,state) VALUES(?1,?2,?3,'queued')",
             params![key,encoded(submission)?,integer(wall_ms())?])?;
-        Ok(key)
+        let promoted = priority
+            && tx.execute(
+                "INSERT OR IGNORE INTO state SELECT 'curator.priority.'||key,'true'
+             FROM proposals WHERE key=?1 AND state='queued'",
+                [&key],
+            )? != 0;
+        tx.commit()?;
+        Ok((key, inserted != 0 || promoted))
+    }
+
+    /// Fold a manual trigger into the current batch. If it publishes before
+    /// the next wake, the same transaction clears the retry.
+    pub fn expedite(&self) -> Result<bool> {
+        Ok(self.0.execute(
+            "INSERT OR IGNORE INTO state SELECT 'curator.priority.'||key,'true'
+             FROM proposals WHERE state NOT IN ('published','rejected')
+             ORDER BY state='queued',created,key LIMIT 1",
+            [],
+        )? != 0)
     }
 
     pub fn count(&self) -> Result<u64> {
@@ -236,14 +270,27 @@ impl Inbox {
         u64::try_from(count).map_err(|_| Error::RemoteRejected)
     }
 
+    pub fn remaining(&self, now: u64) -> Result<Option<Duration>> {
+        let (oldest, ready): (Option<i64>, bool) = self.0.query_row(
+            &format!("SELECT min(created),count(*)>=?1 OR coalesce(max(urgent),0) FROM ({QUEUE} LIMIT ?1)"),
+            [BATCH],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let oldest = oldest
+            .map(u64::try_from)
+            .transpose()
+            .map_err(|_| Error::RemoteRejected)?;
+        Ok(oldest.map(|created| {
+            if ready {
+                Duration::ZERO
+            } else {
+                Duration::from_millis(created.saturating_add(MAX_AGE_MS).saturating_sub(now))
+            }
+        }))
+    }
+
     pub fn due(&self) -> Result<bool> {
-        Ok(self.0.query_row(
-            "SELECT count(*)>=10 OR coalesce(min(created)<=?1,0)
-            OR count(*) FILTER (WHERE json_extract(submission,'$.proposal.kind')='correction')>0
-            FROM proposals WHERE state='queued'",
-            [integer(wall_ms().saturating_sub(6 * 60 * 60 * 1000))?],
-            |r| r.get(0),
-        )?)
+        Ok(self.remaining(wall_ms())? == Some(Duration::ZERO))
     }
 
     pub fn list(&self, history: bool, limit: usize, offset: usize) -> Result<Value> {
@@ -281,8 +328,12 @@ impl Inbox {
     }
 
     pub fn queued(&self) -> Result<Vec<Submission>> {
-        let mut query=self.0.prepare("SELECT key,submission FROM proposals WHERE state='queued' ORDER BY created,key LIMIT 10")?;
-        let mut rows = query.query([])?;
+        // A steady stream of corrections must not starve older submissions.
+        let mut query = self.0.prepare(&format!(
+            "SELECT key,submission FROM ({QUEUE})
+             ORDER BY CASE WHEN created<=?1 THEN 2 ELSE urgent END DESC,created,key LIMIT ?2"
+        ))?;
+        let mut rows = query.query([integer(wall_ms().saturating_sub(MAX_AGE_MS))?, BATCH])?;
         let mut proposals = Vec::new();
         let mut bytes = 0;
         while let Some(row) = rows.next()? {
@@ -300,11 +351,14 @@ impl Inbox {
         Ok(proposals)
     }
 
-    pub fn reject(&self, key: &str, reason: &str) -> Result<()> {
-        self.0.execute(
+    pub fn reject(&mut self, key: &str, reason: &str) -> Result<()> {
+        let tx = self.0.transaction()?;
+        tx.execute(
             "UPDATE proposals SET state='rejected',reason=?2 WHERE key=?1 AND state='queued'",
             params![key, reason],
         )?;
+        clear_priority(&tx, key)?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -315,6 +369,7 @@ impl Inbox {
                 "UPDATE proposals SET state='published',oid=?2 WHERE key=?1 AND state='queued'",
                 params![key, oid],
             )?;
+            clear_priority(&tx, key)?;
         }
         tx.commit()?;
         Ok(())
@@ -415,6 +470,9 @@ impl Inbox {
         let oid = plan.oid.as_str();
         let tx = self.0.transaction()?;
         tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
+        for key in &plan.keys {
+            clear_priority(&tx, key)?;
+        }
         set(&tx, "head", &oid)?;
         for edit in &plan.edits {
             tx.execute(

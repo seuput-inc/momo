@@ -280,6 +280,7 @@ pub fn mutates(tool: Tool, args: &Value) -> bool {
         | Tool::Stop
         | Tool::Merge
         | Tool::App
+        | Tool::HomePropose
         | Tool::GenerateImage
         | Tool::GenerateSound => true,
         Tool::Schedule => action != Some("list"),
@@ -677,6 +678,30 @@ pub struct CheckRun {
 
 fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// A successful process that only describes or enumerates a check cannot
+/// verify a change, even when invoked through the native check runner.
+pub(super) fn verifies_work(command: &str) -> bool {
+    let command = command.strip_prefix("momo check -- ").unwrap_or(command);
+    !command.contains([';', '&', '|', '\n', '\r'])
+        && is_check_command(command)
+        && !command.split_whitespace().any(|w| {
+            matches!(
+                w.split('=').next().unwrap_or(w),
+                "-h" | "-V"
+                    | "--help"
+                    | "--version"
+                    | "--no-run"
+                    | "--dry-run"
+                    | "--list"
+                    | "--collect-only"
+                    | "--listTests"
+                    | "--showConfig"
+                    | "--passWithNoTests"
+                    | "--watch"
+            )
+        })
 }
 
 /// `CHECK_COMMAND`: a command line that checks the work (tests, types, lint, build), as a compare reports it.

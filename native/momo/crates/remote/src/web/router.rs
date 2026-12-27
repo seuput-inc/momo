@@ -774,19 +774,44 @@ pub fn allows_home_repo(ctx: &crate::ipc::IpcContext, channel: &str, op: Option<
     else {
         return false;
     };
+    home_repo_grants(&router, &device, profile)
+        .is_some_and(|grants| home_repo_permitted(&grants, channel, op))
+}
+
+/// A tool has a verified tab window, but no page IPC context. Bind the
+/// result to the same live web connection and policy as a page read. A
+/// reconnect invalidates prepared data and references from the old turn.
+pub fn home_repo_window(profile: &std::path::Path, win: i64, write: bool) -> Option<String> {
+    let (host, device) = window_of(win)?;
+    let router = host_of(host)?;
+    let grants = home_repo_grants(&router, &device, profile)?;
+    if !home_repo_permitted(&grants, "home-repo:read", Some("search"))
+        || write
+            && (!home_repo_permitted(&grants, "home-repo:save", None)
+                || !home_repo_permitted(&grants, "home-repo:manage", Some("runCurator")))
+    {
+        return None;
+    }
+    let connection = {
+        let state = router.state();
+        state.devices.get(&device)?.iter().find_map(|id| {
+            let page = state.conns.get(id)?;
+            (!page.closed && !page.awaiting_hello && page.device == device).then_some(*id)
+        })?
+    };
+    (window_of(win).as_ref() == Some(&(host, device.clone())))
+        .then(|| format!("{host}/{connection}/{device}"))
+}
+
+fn home_repo_grants(router: &Host, device: &str, profile: &std::path::Path) -> Option<Vec<String>> {
     let events = router.events.relock().clone();
     if super::owner_host(profile, &events) != Some(router.host) {
-        return false;
+        return None;
     }
-    let Some((users, _)) = crate::tailscale::mobile_policy(profile, &events) else {
-        return false;
-    };
+    let (users, _) = crate::tailscale::mobile_policy(profile, &events)?;
     let stores = super::store::stores(profile);
-    let Some(record) = stores.devices.get(&device) else {
-        return false;
-    };
-    home_repo_user(&record, &users, stores.blocks.as_ref(), router.now())
-        && home_repo_permitted(&record.grants, channel, op)
+    let record = stores.devices.get(device)?;
+    home_repo_user(&record, &users, stores.blocks.as_ref(), router.now()).then_some(record.grants)
 }
 
 /// A push the core made to a paired device's window (`pages.rs`), under the rules of main's (`deliver_push`). A

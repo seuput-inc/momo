@@ -52,6 +52,9 @@ fn loose(s: &Value, v: &mut Value) {
 fn matches_pattern(key: &str, v: &str) -> bool {
     let clean = |s: &str| !s.is_empty() && !s.chars().any(char::is_whitespace);
     match key {
+        "ref" | "suggested_links" => {
+            v.len() == 32 && v.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        }
         "since" => {
             (2..=10).contains(&v.len())
                 && matches!(v.as_bytes().last(), Some(b's' | b'm' | b'h' | b'd' | b'w'))
@@ -180,7 +183,9 @@ fn check_value(key: &str, s: &Value, v: &mut Value, deferred: bool) -> bool {
                 *text = text.trim().to_owned();
             }
             // Group names follow the native room editor's Unicode character limit.
-            let length = if s["x-chars"] == true {
+            let length = if s["x-bytes"] == true {
+                text.len()
+            } else if s["x-chars"] == true {
                 text.chars().count()
             } else {
                 text.encode_utf16().count()
@@ -215,6 +220,20 @@ fn refined(tool: &str, v: &Value) -> bool {
     }
     let has = |k: &str| v.get(k).is_some();
     match tool {
+        "momo_home_search" => {
+            v["query"]
+                .as_str()
+                .is_none_or(|query| !query.contains('\0'))
+                && (has("query") || v["insights"] == true)
+        }
+        "momo_home_propose" => v["applies_to"].as_array().is_none_or(|tags| {
+            tags.iter().all(|tag| {
+                tag.as_str().is_some_and(|s| {
+                    s.get(..8)
+                        .is_none_or(|p| !p.eq_ignore_ascii_case("project/"))
+                })
+            })
+        }),
         "momo_room" => match v["action"].as_str() {
             Some("create") => {
                 has("name") && !has("room") && !has("bot") && !has("text") && !has("limit")
@@ -332,6 +351,70 @@ pub(in crate::agentctl::service) fn parse(request: &Value) -> Value {
         json!({"ok":false,"error":"Expected an object with an action"})
     } else {
         json!({"ok":false,"error":format!("Invalid arguments for {name}")})
+    }
+}
+
+#[test]
+fn home_tools_require_current_refs_and_structured_bounded_proposals() {
+    use crate::agentctl::service::{text::mutates, types::Tool};
+    let ticket = "0123456789abcdef".repeat(2);
+    for loose in [false, true] {
+        let valid = |tool: Tool, args: Value| {
+            parse(&json!({"tool":tool.name(),"args":args,"loose":loose}))["ok"] == true
+        };
+        assert!(valid(
+            Tool::Recall,
+            json!({"query":"memo","include_home":true})
+        ));
+        assert!(valid(Tool::HomeSearch, json!({"query":"memo","limit":5})));
+        assert!(valid(Tool::HomeSearch, json!({"insights":true})));
+        for args in [
+            json!({}),
+            json!({"query":" "}),
+            json!({"insights":false}),
+            json!({"query":"memo","limit":6}),
+            json!({"query":"memo","project":"another"}),
+        ] {
+            assert!(!valid(Tool::HomeSearch, args));
+        }
+        for tool in [Tool::HomeRead, Tool::HomeLinks] {
+            assert!(valid(tool, json!({"ref":ticket})));
+            for wrong in [
+                "lessons/file.md",
+                "../index.md",
+                &ticket.to_uppercase(),
+                &ticket[1..],
+            ] {
+                assert!(!valid(tool, json!({"ref":wrong})));
+            }
+            assert!(!valid(tool, json!({"ref":ticket,"path":"index.md"})));
+            assert!(!mutates(tool, &Value::Null));
+        }
+        let args = json!({"kind":"lesson","title":"A","problem":"B","resolution":"C",
+            "applies_to":["file:src/lib.rs","symbol:target"],"evidence":["test passed"],"suggested_links":[ticket]});
+        assert!(valid(Tool::HomePropose, args.clone()));
+        assert!(mutates(Tool::HomePropose, &args));
+        for (key, value) in [
+            ("path", json!(".gitignore")),
+            ("git", json!("push")),
+            ("verified", json!(true)),
+            ("kind", json!("shell")),
+            ("title", json!("가".repeat(171))),
+            ("problem", json!(" ".repeat(3))),
+            ("resolution", json!("x".repeat(4097))),
+            ("evidence", json!([])),
+            ("evidence", json!(["한".repeat(107)])),
+            ("evidence", json!(vec!["x"; 9])),
+            ("applies_to", json!(["project/foreign"])),
+            ("applies_to", json!(["Project/foreign"])),
+            ("applies_to", json!(vec!["x"; 17])),
+            ("suggested_links", json!(["decisions/foreign.md"])),
+            ("suggested_links", json!(vec![&ticket; 9])),
+        ] {
+            let mut altered = args.clone();
+            altered[key] = value;
+            assert!(!valid(Tool::HomePropose, altered), "{key}");
+        }
     }
 }
 

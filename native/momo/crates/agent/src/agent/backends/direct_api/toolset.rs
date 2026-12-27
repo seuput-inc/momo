@@ -55,6 +55,8 @@ impl Profile {
             "momo_report" => matches!(role, Worker | Review | FastHelper),
             "momo_find" => true,
             "momo_recall" => role == FastHelper || self.stage == Stage::Recovery,
+            "momo_home_search" => matches!(role, Coordinator | Worker | Review | FastHelper),
+            "momo_home_propose" => role == Coordinator,
             MOMO_UI => matches!(role, Coordinator | Chat),
             "momo_skill" | "momo_memory" => role == Coordinator,
             "momo_item" => matches!(role, Coordinator | Worker | Review),
@@ -284,7 +286,9 @@ impl Toolset {
         for tool in ordered {
             let name = tool.name.as_str();
             if spec.disable_tools
-                || (profile.read_only && !is_read_only_tool(name))
+                || (profile.read_only
+                    && !is_read_only_tool(name)
+                    && !(spec.hosted && !spec.ephemeral && super::super::home_read_tool(name)))
                 || (spec.bot_coordinator && crate::agent::bot_guard::mcp_writer(name))
                 || input
                     .permission_scope
@@ -390,6 +394,71 @@ mod tests {
 
     fn has(schemas: &[ToolSchema], name: &str) -> bool {
         schemas.iter().any(|tool| tool.name == name)
+    }
+
+    #[test]
+    fn home_discovery_is_role_aware_and_restricted_turns_cannot_load_proposals() {
+        let catalog = [
+            "momo_find",
+            "momo_home_search",
+            "momo_home_read",
+            "momo_home_links",
+            "momo_home_propose",
+        ]
+        .map(|name| ToolSchema {
+            name: name.into(),
+            description: name.into(),
+            input_schema: json!({"type":"object"}),
+        });
+        let mut input = TurnInput::text("inspect");
+        let mut spec = SessionSpec::new("home", ".");
+        spec.hosted = true;
+        let mut tools = Toolset::new(Default::default(), &input);
+        for role in [
+            Role::Chat,
+            Role::Worker,
+            Role::FastHelper,
+            Role::Review,
+            Role::Coordinator,
+        ] {
+            input.tool_role = role;
+            tools.refresh(&catalog, &spec, &input, Stage::Start);
+            assert_eq!(has(&tools.schemas, "momo_home_search"), role != Role::Chat);
+            assert_eq!(
+                has(&tools.schemas, "momo_home_propose"),
+                role == Role::Coordinator
+            );
+            for name in ["momo_home_read", "momo_home_links"] {
+                assert!(tools.deferred.contains(name));
+            }
+        }
+        let request = json!({"names":["momo_home_propose"]});
+        let mcp = DirectMcp::default();
+        input.tool_role = Role::Worker;
+        tools.refresh(&catalog, &spec, &input, Stage::Start);
+        assert!(!tools.load(&request, &mcp).is_error);
+        for (mode, scope) in [
+            (ApprovalMode::ReadOnly, None),
+            (
+                ApprovalMode::FullAccess,
+                Some(TurnPermissionScope::MemoryUpkeep),
+            ),
+        ] {
+            spec.approval_mode = mode;
+            input.permission_scope = scope;
+            tools.refresh(&catalog, &spec, &input, Stage::Recovery);
+            if mode == ApprovalMode::ReadOnly {
+                assert!(has(&tools.schemas, "momo_home_search"));
+                assert!(tools.deferred.contains("momo_home_links"));
+                assert!(tools.deferred.contains("momo_home_read"));
+            }
+            assert!(
+                !json!(tools.schemas)
+                    .to_string()
+                    .contains("momo_home_propose")
+            );
+            assert!(tools.load(&request, &mcp).is_error);
+        }
     }
 
     struct MediaTools;

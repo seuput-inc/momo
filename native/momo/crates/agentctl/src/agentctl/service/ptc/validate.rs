@@ -75,6 +75,42 @@ fn path(known: &[Step], raw: &str) -> Checked<usize> {
             ],
         ) => index(i),
         (PtcTool::Recall, ["hits" | "notes"]) => true,
+        (PtcTool::Recall, ["hits", i, "ref"]) => step.uses_home() && index(i),
+        (PtcTool::HomeSearch, ["hits" | "hasHits"]) => true,
+        (PtcTool::HomeSearch, ["hits", i, "reason", j]) => index(i) && index(j),
+        (
+            PtcTool::HomeSearch,
+            ["hits", i]
+            | [
+                "hits",
+                i,
+                "ref" | "title" | "excerpt" | "heading" | "reason" | "needsRevalidation",
+            ],
+        ) => index(i),
+        (
+            PtcTool::HomeSearch,
+            ["insights"]
+            | [
+                "insights",
+                "gaps" | "evaluated" | "top3Hits" | "leaks" | "repeatFailureRate" | "firstPassRate",
+            ],
+        ) => step.args["insights"] == true,
+        (
+            PtcTool::HomeSearch,
+            ["insights", "gaps", i]
+            | [
+                "insights",
+                "gaps",
+                i,
+                "topic" | "misses" | "repeats" | "corrections" | "resolved",
+            ],
+        ) => step.args["insights"] == true && index(i),
+        (PtcTool::HomeRead, ["ref" | "heading" | "text"]) => true,
+        (PtcTool::HomeLinks, ["ref" | "links" | "backlinks"]) => true,
+        (
+            PtcTool::HomeLinks,
+            ["links" | "backlinks", i] | ["links" | "backlinks", i, "ref" | "title"],
+        ) => index(i),
         (
             PtcTool::Recall,
             ["hits", i]
@@ -128,6 +164,11 @@ pub(super) fn guarded_server(known: &[Step], step: &Step) -> bool {
 
 fn dependency(known: &[Step], raw: &str) -> Checked<usize> {
     let index = path(known, raw)?;
+    // Home content is selectable evidence only. Only opaque references can
+    // flow to the arguments of another Home read.
+    if known[index].uses_home() && !raw.ends_with("/ref") {
+        return Err("taint");
+    }
     if known[index].tool == PtcTool::Find
         && let Some((_, tail)) = raw.split_once('/')
         && tail.split('/').next() == Some("mcp")
@@ -185,6 +226,9 @@ pub(super) fn arguments(tool: PtcTool, args: &mut Value, deferred: bool) -> Chec
             return Err("not_in_plan");
         }
         PtcTool::Memory if args["action"] != "read" => return Err("not_in_plan"),
+        PtcTool::Recall if args.get("include_home").is_some_and(|v| !v.is_boolean()) => {
+            return Err("invalid_args");
+        }
         PtcTool::Item if !args["action"].is_string() => return Err("invalid_args"),
         PtcTool::Mcp => {
             if !["server", "tool"]
@@ -263,6 +307,10 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
             return Err("duplicate_id");
         }
         expression(known, &step.args, 0, &mut dependencies)?;
+        let follows_ref = matches!(step.tool, PtcTool::HomeRead | PtcTool::HomeLinks);
+        if follows_ref && dependencies.iter().any(|&index| !known[index].uses_home()) {
+            return Err("taint");
+        }
         // The host's batch open is internally concurrent. Keep the single-write
         // boundary, including after references resolve.
         if step.tool == PtcTool::SessionOpen
@@ -278,7 +326,12 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
                 Condition::Equals { at, eq } => (at, eq),
                 Condition::Member { path, value } => (path, value),
             };
-            dependencies.push(if guarded_server(known, step) {
+            // A boolean presence check can skip an empty lookup. Home
+            // text and titles may never control a conditional operation.
+            let guard_hit = follows_ref
+                && matches!(condition, Condition::Equals { eq, .. } if eq.is_boolean())
+                && at.ends_with("/hasHits");
+            dependencies.push(if guard_hit || guarded_server(known, step) {
                 path(known, at)?
             } else {
                 dependency(known, at)?
@@ -289,6 +342,9 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
             // Include conditions as well as nested arguments. No intermediate
             // Momo read can launder external data into a later write.
             let source = &known[index];
+            if source.uses_home() && !follows_ref {
+                return Err("taint");
+            }
             if source.tool == PtcTool::Mcp
                 && (step.tool != PtcTool::Mcp || source.args["server"] != step.args["server"])
             {
@@ -307,6 +363,16 @@ pub(super) fn parse(raw: &Value) -> Checked<Plan> {
     }
     if writes > WRITES {
         return Err("max_writes");
+    }
+    // Check the whole plan before any operation. Even an independent write
+    // or server lookup could disclose a conditional Home result.
+    if plan.uses_home()
+        && plan
+            .steps
+            .iter()
+            .any(|s| s.effect() != Effect::Read || s.uses_mcp())
+    {
+        return Err("taint");
     }
     for key in plan.select.iter().flatten() {
         path(&plan.steps, key)?;

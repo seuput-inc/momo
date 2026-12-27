@@ -1822,11 +1822,15 @@ pub enum Tool {
     Room,
     Memory,
     Recall,
+    HomeSearch,
+    HomeRead,
+    HomeLinks,
+    HomePropose,
     A2ui,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 25] = [
+    pub const ALL: [Tool; 29] = [
         Tool::Find,
         Tool::Ptc,
         Tool::List,
@@ -1851,6 +1855,10 @@ impl Tool {
         Tool::Room,
         Tool::Memory,
         Tool::Recall,
+        Tool::HomeSearch,
+        Tool::HomeRead,
+        Tool::HomeLinks,
+        Tool::HomePropose,
         Tool::A2ui,
     ];
 
@@ -1880,8 +1888,19 @@ impl Tool {
             Tool::Room => "momo_room",
             Tool::Memory => "momo_memory",
             Tool::Recall => "momo_recall",
+            Tool::HomeSearch => "momo_home_search",
+            Tool::HomeRead => "momo_home_read",
+            Tool::HomeLinks => "momo_home_links",
+            Tool::HomePropose => "momo_home_propose",
             Tool::A2ui => super::a2ui::A2UI_MCP_TOOL,
         }
+    }
+
+    /// Shared by MCP discovery and momo_find. Mixed-action tools can write,
+    /// even when a particular invocation would skip the call journal.
+    pub fn read_only(self) -> bool {
+        matches!(self, Self::List | Self::Read | Self::AppList | Self::Recall)
+            || crate::agent::backends::home_read_tool(self.name())
     }
 
     pub fn from_name(name: &str) -> Option<Tool> {

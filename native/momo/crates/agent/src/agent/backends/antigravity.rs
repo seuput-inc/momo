@@ -1347,6 +1347,10 @@ pub fn awaiting_activity_input(title: &str, input: Option<&Value>) -> bool {
             "momo_skill"
                 | "momo_memory"
                 | "momo_recall"
+                | "momo_home_search"
+                | "momo_home_read"
+                | "momo_home_links"
+                | "momo_home_propose"
                 | "view_file"
                 | "read"
                 | "read_file"
@@ -4780,6 +4784,7 @@ impl AgentAdapter for AntigravityCliAdapter {
             // A continuation replays only the history before this journal message.
             let turn_input = runtime.journal.transcript.relock().turn_input();
 
+            let reference = super::context_compiler::TurnReference::current();
             let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
             let replay_limit = media::REPLAY_BYTES
                 .saturating_sub(instructions.standing.as_ref().map_or(0, String::len))
@@ -5089,6 +5094,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                 let mut recoveries = 0;
                 let mut closing: Vec<AgentEvent> = Vec::new();
                 loop {
+                    // Bot refusal recovery carries its own instructions only.
+                    if recoveries == 0 {
+                        reference.append(&mut prompt_text);
+                    }
                     let prompt_frame = acp_prompt_with_context(
                         lease.next_id(),
                         &acp_session_id,

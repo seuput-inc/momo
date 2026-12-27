@@ -1,4 +1,7 @@
-use super::super::ToolOutcome;
+use super::super::{
+    ToolOutcome,
+    fail::{Fail, R},
+};
 use super::{budget::*, evaluate::selected, plan::*};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -159,6 +162,83 @@ fn prefix(text: &str, mut bytes: usize) -> &str {
     text
 }
 
+// Preserve complete references, highest-ranked hits first. Build just the
+// visible prefix, even when the PTC intermediate is hundreds of KiB.
+fn compact_home(value: &Value, limit: usize) -> Option<Value> {
+    let mut row = match value {
+        Value::Array(_) => json!([]),
+        Value::Object(fields) => {
+            let mut row = json!({});
+            for (key, field) in fields {
+                row[key] = match key.as_str() {
+                    "text" => json!(""),
+                    "hits" | "links" | "backlinks" | "gaps" => json!([]),
+                    _ => field.clone(),
+                };
+            }
+            if let Some(gaps) = row.pointer_mut("/insights/gaps") {
+                *gaps = json!([]);
+            }
+            row
+        }
+        _ => return None,
+    };
+    if let Some(text) = value["text"].as_str() {
+        if size(&row) >= limit {
+            row.as_object_mut()?.remove("heading");
+        }
+        row["text"] = json!(prefix(text, limit.checked_sub(size(&row))?));
+        return Some(row);
+    }
+    let mut room = limit.checked_sub(size(&row))?;
+    for path in [
+        "",
+        "/hits",
+        "/links",
+        "/backlinks",
+        "/insights/gaps",
+        "/gaps",
+    ] {
+        let Some(items) = value.pointer(path).and_then(Value::as_array) else {
+            continue;
+        };
+        let list = row.pointer_mut(path)?.as_array_mut()?;
+        for item in items {
+            let Some(left) = room.checked_sub(size(item) + usize::from(!list.is_empty())) else {
+                break;
+            };
+            list.push(item.clone());
+            room = left;
+        }
+    }
+    Some(row)
+}
+
+/// Apply the final wire budget only at the model boundary. A PTC child
+/// retains its full result for later selection under the intermediate caps.
+pub(in crate::agentctl::service) fn home_response(raw: String) -> R<String> {
+    if raw.len() <= OUTPUT {
+        return Ok(raw);
+    }
+    let oversized = || {
+        Fail::Tool(format!(
+            "Home result exceeds the {OUTPUT}-byte response limit."
+        ))
+    };
+    let mut row: Value = serde_json::from_str(&raw).map_err(|_| oversized())?;
+    let obj = row.as_object_mut().ok_or_else(oversized)?;
+    obj.insert("truncated".into(), json!(true));
+    obj.insert("reason".into(), json!("response_byte_limit"));
+    obj.insert("limitBytes".into(), json!(OUTPUT));
+    let out = compact_home(&row, OUTPUT)
+        .ok_or_else(oversized)?
+        .to_string();
+    if out.len() > OUTPUT {
+        return Err(oversized());
+    }
+    Ok(out)
+}
+
 fn same_session_ids(ids: &Value, sessions: &Value) -> bool {
     let (Some(ids), Some(rows)) = (ids.as_array(), sessions.as_array()) else {
         return false;
@@ -195,22 +275,39 @@ pub(super) fn finish(
             if result["selected"].get(path).is_some() {
                 return true;
             }
-            let n = size(value) + size(&json!(path)) + 2;
+            let overhead = size(&json!(path)) + 2;
+            let n = size(value) + overhead;
             if n <= remaining {
                 result["selected"][path] = value.clone();
                 remaining -= n;
                 true
             } else {
                 result["truncated"] = json!(true);
-                let (id, _) = path.split_once('/').unwrap_or((path, ""));
-                // A selected skill body can exceed the receipt by itself. Return
-                // its UTF-8 prefix under the same budget as an MCP text result.
-                if plan.steps.iter().any(|s| {
-                    s.id == id
-                        && (s.tool == PtcTool::Mcp
-                            || (s.tool == PtcTool::Skill && path.ends_with("/content")))
-                }) && let Some(text) = value.as_str().or_else(|| value["output"].as_str())
-                    && let Some(room) = remaining.checked_sub(n - size(&json!(text)) + 2)
+                let (id, field) = path.split_once('/').unwrap_or((path, ""));
+                let step = plan.steps.iter().find(|s| s.id == id);
+                if step.is_some_and(Step::uses_home)
+                    && matches!(
+                        field,
+                        "" | "hits" | "links" | "backlinks" | "insights" | "insights/gaps"
+                    )
+                {
+                    if let Some(room) = remaining.checked_sub(overhead)
+                        && let Some(row) = compact_home(value, room)
+                    {
+                        remaining = room - size(&row);
+                        result["selected"][path] = row;
+                    }
+                    return false;
+                }
+                let body = match (step.map(|s| s.tool), field) {
+                    (Some(PtcTool::Mcp), "") => &value["output"],
+                    (Some(PtcTool::HomeRead), "text")
+                    | (Some(PtcTool::Mcp), "output")
+                    | (Some(PtcTool::Skill), "content") => value,
+                    _ => return false,
+                };
+                if let Some(text) = body.as_str()
+                    && let Some(room) = remaining.checked_sub(n - size(body) + 2)
                 {
                     let clipped = prefix(text, room);
                     result["selected"][path] = if value.is_string() {
@@ -267,6 +364,10 @@ pub(super) fn finish(
             )
         });
         result["status"] = json!(if progress { "partial" } else { "failed" });
+    }
+    if result["truncated"] == true && plan.uses_home() {
+        result["reason"] = json!("response_byte_limit");
+        result["limitBytes"] = json!(OUTPUT);
     }
     let text = result.to_string();
     debug_assert!(text.len() <= OUTPUT);

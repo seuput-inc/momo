@@ -1,0 +1,376 @@
+//! One short-lived curator per private binding. Only term data, proposal
+//! hashes and candidate commit IDs cross the authenticated device channel.
+mod ballot;
+#[cfg(test)]
+mod tests;
+
+use super::super::Inner;
+use super::{AgentControl, HomeRepo, documents, evidence};
+use ballot::{Ballot, Members, Receipts, Reply, Request, Round, Term, digest, majority};
+use momo_base::{clock::wall_ms, relock::Relock, sha256_hex};
+use momo_remote::remote::devices::{Devices, host_call};
+use momo_services::home_repo::{
+    Authority, Error, Result,
+    curator::{Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase, Record, Submission},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex, Weak},
+};
+
+trait Peers: Send + Sync {
+    fn members(&self, home: &HomeRepo, binding: &str) -> Members;
+    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply>;
+}
+
+struct Paired(Option<Arc<Devices>>);
+
+impl Peers for Paired {
+    fn members(&self, home: &HomeRepo, binding: &str) -> Members {
+        let mut members = Members::from([home.owner_device().to_owned()]);
+        if let Some(links) = &self.0 {
+            for row in links.paired_peers().as_array().into_iter().flatten() {
+                if let Some(peer) = row["deviceId"].as_str()
+                    && let Some(key) = links.home_repo_peer_key(peer)
+                {
+                    let grant = home.peer_grant(binding, &key);
+                    // Count authorized offline members, too. Only their
+                    // votes, never our membership, depend on a live link.
+                    if grant.read && grant.manage {
+                        members.insert(peer.to_owned());
+                    }
+                }
+            }
+        }
+        members
+    }
+
+    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply> {
+        let Some(links) = &self.0 else {
+            return BTreeMap::new();
+        };
+        let calls = peers.iter().map(|peer| async move {
+            let link = links.home_repo_link(peer)?;
+            let params = json!({"ownerDevice":peer,"binding":binding,
+                "request":{"op":"curator","message":question}});
+            let answer =
+                host_call::request_in(links, peer, "host.homeRepo.manage", params, Some(3000))
+                    .await
+                    .ok()?;
+            if links.home_repo_link(peer) != Some(link) {
+                return None;
+            }
+            Some((peer.clone(), serde_json::from_value::<Reply>(answer).ok()?))
+        });
+        tokio::runtime::Handle::current()
+            .block_on(futures_util::future::join_all(calls))
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+}
+
+struct Survey {
+    binding: String,
+    round: Round,
+    generation: u64,
+    receipts: Receipts,
+}
+
+pub(super) struct Curator {
+    control: Weak<Inner>,
+    home: Weak<HomeRepo>,
+    peers: Box<dyn Peers>,
+    survey: Mutex<Option<Survey>>,
+}
+
+impl Curator {
+    pub fn new(control: Weak<Inner>, home: Weak<HomeRepo>, devices: Option<Arc<Devices>>) -> Self {
+        Self {
+            control,
+            home,
+            peers: Box::new(Paired(devices)),
+            survey: Mutex::default(),
+        }
+    }
+
+    fn binding(&self, id: &str) -> Result<(Arc<HomeRepo>, Authority)> {
+        let home = self.home.upgrade().ok_or(Error::NotConnected)?;
+        let (active, _, access) = home.agent_binding()?;
+        if active != id {
+            return Err(Error::Forbidden);
+        }
+        Ok((home, access))
+    }
+
+    /// A page cannot select the actor or send a vote for this computer.
+    pub fn handle(
+        &self,
+        peer: &str,
+        id: &str,
+        message: Value,
+        access: &Authority,
+    ) -> Result<Value> {
+        let (home, verified) = self.binding(id)?;
+        if !access()
+            || peer == home.owner_device()
+            || serde_json::to_vec(&message).map_or(true, |v| v.len() > 16 * 1024)
+        {
+            return Err(Error::Forbidden);
+        }
+        let request = serde_json::from_value(message).map_err(|_| Error::Forbidden)?;
+        let permission = access.clone();
+        let live: Authority = Arc::new(move || verified() && permission());
+        let reply = self.answer(&home, peer, id, &request, &live)?;
+        if !live() {
+            return Err(Error::Forbidden);
+        }
+        serde_json::to_value(reply).map_err(|_| Error::CuratorBusy)
+    }
+
+    fn answer(
+        &self,
+        home: &HomeRepo,
+        actor: &str,
+        id: &str,
+        request: &Request,
+        access: &Authority,
+    ) -> Result<Reply> {
+        let roster = self.peers.members(home, id);
+        if !roster.contains(actor) {
+            return Err(Error::Forbidden);
+        }
+        let head = request.round().map(|r| r.head.as_str());
+        home.curator_record(id, head, Record::Ballot, access, |record: &mut Ballot| {
+            record.answer(actor, &roster, request, wall_ms())
+        })
+    }
+
+    fn round(&self, e: &Election) -> Result<Round> {
+        let (home, _) = self.binding(&e.binding)?;
+        if home.owner_device() != e.device {
+            return Err(Error::Forbidden);
+        }
+        Ok(Round {
+            head: e.head.clone(),
+            keys: e.keys.clone(),
+            members: self.peers.members(&home, &e.binding),
+        })
+    }
+
+    /// No local state lock spans a network exchange. Re-read both the
+    /// authority and the roster after waiting for every pinned peer.
+    fn exchange(
+        &self,
+        id: &str,
+        request: &Request,
+        voters: &Members,
+    ) -> Result<BTreeMap<String, Reply>> {
+        let (home, access) = self.binding(id)?;
+        let actor = home.owner_device();
+        let local = self.answer(&home, actor, id, request, &access)?;
+        let mut others = voters.clone();
+        others.remove(actor);
+        let mut replies = self.peers.ask(id, &others, request);
+        replies.retain(|key, _| others.contains(key));
+        replies.insert(actor.to_owned(), local);
+        let received = replies.keys().cloned().collect();
+        if !access()
+            || request.round().is_some_and(|round| {
+                round.members != self.peers.members(&home, id)
+                    || !majority(&round.members, &received)
+                    || replies
+                        .values()
+                        .any(|reply| !majority(&reply.previous, &received))
+            })
+        {
+            return Err(Error::CuratorBusy);
+        }
+        Ok(replies)
+    }
+
+    fn fence(&self, lease: &Lease, e: &Election, publish: bool, oid: Option<&str>) -> Result<()> {
+        let round = self.round(e)?;
+        let voters: Members = lease.votes.iter().cloned().collect();
+        if lease.device != e.device
+            || lease.binding != e.binding
+            || lease.head != e.head
+            || lease.expires_at <= wall_ms()
+            || lease.members.iter().ne(round.members.iter())
+            || !voters.contains(&lease.device)
+            || !voters.is_subset(&round.members)
+            || !majority(&round.members, &voters)
+        {
+            return Err(Error::CuratorBusy);
+        }
+        let term = Term::from(lease);
+        let request = match oid {
+            Some(id) => Request::Reserve {
+                round,
+                term,
+                voters: voters.clone(),
+                oid: id.to_owned(),
+            },
+            None => Request::Fence {
+                round,
+                term,
+                voters: voters.clone(),
+                publish,
+            },
+        };
+        self.exchange(&e.binding, &request, &voters)?;
+        if lease.expires_at <= wall_ms() {
+            return Err(Error::CuratorBusy);
+        }
+        Ok(())
+    }
+}
+
+impl CuratorPort for Curator {
+    fn candidates(&self, e: &Election) -> Result<Vec<Candidate>> {
+        let round = self.round(e)?;
+        let replies = self.exchange(
+            &e.binding,
+            &Request::Inspect {
+                round: round.clone(),
+            },
+            &round.members,
+        )?;
+        let mut survey = Survey {
+            binding: e.binding.clone(),
+            round,
+            generation: 0,
+            receipts: Receipts::new(),
+        };
+        let mut candidates = BTreeMap::<String, Vec<String>>::new();
+        for reply in replies.into_values() {
+            survey.generation = survey.generation.max(reply.generation);
+            for (key, oids) in reply.receipts {
+                if !e.keys.contains(&key) || !oids.iter().all(|oid| digest(oid, 40)) {
+                    return Err(Error::CuratorBusy);
+                }
+                for oid in oids {
+                    if survey
+                        .receipts
+                        .entry(key.clone())
+                        .or_default()
+                        .insert(oid.clone())
+                    {
+                        candidates.entry(oid).or_default().push(key.clone());
+                    }
+                }
+            }
+        }
+        *self.survey.relock() = Some(survey);
+        Ok(candidates
+            .into_iter()
+            .map(|(oid, keys)| Candidate {
+                binding: e.binding.clone(),
+                keys,
+                oid,
+            })
+            .collect())
+    }
+
+    fn acquire(&self, e: &Election) -> Result<Lease> {
+        let round = self.round(e)?;
+        let survey = self
+            .survey
+            .relock()
+            .take()
+            .filter(|s| {
+                s.binding == e.binding
+                    && s.round.head == round.head
+                    && s.round.members == round.members
+                    && e.keys.iter().all(|key| s.round.keys.contains(key))
+            })
+            .ok_or(Error::CuratorBusy)?;
+        let mut bytes = [0u8; 32];
+        momo_base::sys::random(&mut bytes).map_err(|_| Error::CuratorBusy)?;
+        let now = wall_ms();
+        let mut lease = Lease {
+            device: e.device.clone(),
+            binding: e.binding.clone(),
+            head: e.head.clone(),
+            generation: now.max(survey.generation.saturating_add(1)),
+            token: sha256_hex(&bytes),
+            // Leave room for small clock offsets without extending a remote vote.
+            expires_at: now.saturating_add(ballot::TERM_MS - 30_000),
+            members: round.members.iter().cloned().collect(),
+            votes: Vec::new(),
+        };
+        let result = self.exchange(
+            &e.binding,
+            &Request::Vote {
+                round: round.clone(),
+                term: Term::from(&lease),
+            },
+            &round.members,
+        );
+        if let Ok(replies) = result
+            && lease.expires_at > wall_ms()
+            && replies.values().all(|r| {
+                r.generation == lease.generation
+                    && r.receipts.iter().all(|(k, oids)| {
+                        survey
+                            .receipts
+                            .get(k)
+                            .is_some_and(|seen| oids.is_subset(seen))
+                    })
+            })
+        {
+            lease.votes = replies.into_keys().collect();
+            return Ok(lease);
+        }
+        // This also withdraws votes whose acknowledgement was lost. A late
+        // release for an older token cannot unseat a newer leader.
+        self.release(&lease);
+        Err(Error::CuratorBusy)
+    }
+
+    fn reserve(&self, lease: &Lease, e: &Election, oid: &str) -> Result<()> {
+        self.fence(lease, e, false, Some(oid))
+    }
+
+    fn current(&self, lease: &Lease, e: &Election, phase: Phase) -> bool {
+        self.fence(lease, e, phase == Phase::Publish, None).is_ok()
+    }
+
+    fn evidence_valid(&self, proposal: &Submission) -> bool {
+        self.control
+            .upgrade()
+            .is_some_and(|inner| evidence::valid(&AgentControl(inner), proposal))
+    }
+
+    fn prepare(&self, lease: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {
+        let (home, access) = self.binding(&lease.binding)?;
+        documents::prepare(&home, access, proposals)
+    }
+
+    fn release(&self, lease: &Lease) {
+        let voters = lease.members.iter().cloned().collect();
+        let _ = self.exchange(
+            &lease.binding,
+            &Request::Release {
+                term: Term::from(lease),
+            },
+            &voters,
+        );
+    }
+
+    fn published(&self, binding: &str, keys: &[String], oid: &str) -> Result<()> {
+        // Only the service can make this call, after Git ancestry confirmation.
+        let (home, access) = self.binding(binding)?;
+        home.curator_record(
+            binding,
+            None,
+            Record::Ballot,
+            &access,
+            |record: &mut Ballot| {
+                record.published(keys, oid);
+                Ok(((), true))
+            },
+        )
+    }
+}

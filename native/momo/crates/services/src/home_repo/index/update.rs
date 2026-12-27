@@ -124,6 +124,7 @@ fn remove_contents(db: &Connection, id: i64) -> rusqlite::Result<()> {
         "DELETE FROM aliases WHERE document_id=?",
         "DELETE FROM tags WHERE document_id=?",
         "DELETE FROM scopes WHERE document_id=?",
+        "DELETE FROM usage WHERE document_id=?",
         "DELETE FROM document_fts WHERE rowid IN (SELECT id FROM sections WHERE document_id=?)",
         "DELETE FROM document_cjk_fts WHERE rowid IN (SELECT id FROM sections WHERE document_id=?)",
         "DELETE FROM sections WHERE document_id=?",

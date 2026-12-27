@@ -82,6 +82,7 @@ pub(super) async fn open(events: &Events, profile: &Path, builtin: std::path::Pa
     desktop::open(events, profile, &initial, callbacks::invoke)?;
     let owner = profile.to_owned();
     let control = service::instance(PORT)?;
+    control.set_home_window(callbacks::home_window(owner.clone()));
     control
         .host
         .set_bot_folder_claim(callbacks::claim_bot_folders);

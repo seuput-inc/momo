@@ -24,6 +24,7 @@ mod continuation;
 pub mod desktop;
 pub mod fail;
 mod gui_tools;
+pub mod home_repo;
 pub mod host;
 pub mod js;
 pub mod messages;
@@ -297,6 +298,7 @@ pub struct Inner {
     cleanups: Mutex<PendingCleanups>,
     calls: Option<Mutex<CallJournal>>,
     plans: Mutex<crate::agentctl::journal::ptc::Journal>,
+    home: home_repo::State,
     /// Take `bots` before the items store when both are held.
     bots: Mutex<Bots>,
     /// The owner's rename and a bot pass may try to move the same directory concurrently.
@@ -514,6 +516,7 @@ impl AgentControl {
             plans: Mutex::new(crate::agentctl::journal::ptc::Journal::new(
                 files.calls.as_ref().and_then(|j| j.file.as_deref()),
             )),
+            home: Default::default(),
             calls: files.calls.as_ref().map(|journal| {
                 Mutex::new(CallJournal::with_clock(journal.file.clone(), clock.clone()))
             }),
@@ -993,6 +996,22 @@ impl AgentControl {
         }
         if known_tool == Tool::A2ui {
             return self.run_a2ui(caller_tab_id, &tabs, args, call).await;
+        }
+        // The private inbox owns deduplication. A replay must recheck the
+        // current binding and evidence before it can see a receipt.
+        if matches!(
+            known_tool,
+            Tool::HomeSearch | Tool::HomeRead | Tool::HomeLinks | Tool::HomePropose
+        ) || (known_tool == Tool::Recall && args.get("include_home").is_some())
+        {
+            if let Some(path) = call.as_ref().and_then(|c| c.local_session.as_deref())
+                && !tabs
+                    .iter()
+                    .any(|t| t.tab_id == caller_tab_id && t.session_path.as_deref() == Some(path))
+            {
+                return outcome_of(tool, &Fail::Tool(TAB_GONE.into()));
+            }
+            return self.outcome(caller_tab_id, &tabs, known_tool, args).await;
         }
         self.name_untitled(&mut tabs).await;
         self.title_bot_homes(&mut tabs);
@@ -1636,6 +1655,21 @@ impl AgentControl {
             Tool::Item => self.item_tool(&caller, typed(parsed, tool)?).await,
             Tool::Memory => self.memory_tool(&caller, typed(parsed, tool)?),
             Tool::Recall => self.recall_tool(&caller, typed(parsed, tool)?).await,
+            Tool::HomeSearch | Tool::HomeRead | Tool::HomeLinks | Tool::HomePropose => {
+                if tool == Tool::HomePropose
+                    && (ptc::active()
+                        || work::capabilities::approval(self, &caller).await
+                            == crate::agent::ApprovalMode::ReadOnly)
+                {
+                    return fail("Submit Home proposals directly from a writable turn.");
+                }
+                let raw = self.home_tool(&caller, tool, &parsed).await?;
+                if ptc::active() {
+                    Ok(raw)
+                } else {
+                    ptc::home_response(raw)
+                }
+            }
             Tool::Skill if parsed["action"] == "match" => ptc::skills(self, &caller, &parsed)
                 .await
                 .map(|result| result.to_string()),

@@ -6,7 +6,7 @@
  * reaches the core's tools, and every line that would run a program, redirect, expand, reach another tool or write
  * outside the bot's folder is refused before anything runs.
  */
-import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "vitest";
@@ -24,7 +24,9 @@ const soundTool = CATALOG.hostTools.find(tool => tool.name === "momo_generate_so
 if (!soundTool) throw new Error("Missing desktop sound tool");
 const roomTool = CATALOG.hostTools.find(tool => tool.name === "momo_room");
 if (!roomTool) throw new Error("Missing desktop room tool");
+const homeTools = CATALOG.hostTools.filter(tool => tool.name.startsWith("momo_home_") || tool.name === "momo_recall");
 const HOST_TOOLS = {
+	...Object.fromEntries(homeTools.map(tool => [tool.name, { ...tool, answer: "private result", mounted: true }])),
 	momo_ptc: { ...planTool, answer: "plan complete", mounted: true },
 	momo_generate_image: { ...imageTool, answer: "picture saved", mounted: true },
 	momo_generate_sound: { ...soundTool, answer: "clip saved", mounted: true },
@@ -65,9 +67,33 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		const windows = String.raw`C:\Users\admin\Desktop\github\momo`;
 		const plan = { steps: [{ id: "list", tool: "momo_sessions", args: {} }], select: ["list/ids"] };
 		const planCommand = `momo_ptc --json '${JSON.stringify(plan)}'`;
+		const ref = "0123456789abcdef".repeat(2);
+		const homePlan = {
+			steps: [
+				{ id: "find", tool: "momo_home_search", args: { query: "workspace" } },
+				{ id: "doc", tool: "momo_home_read", args: { ref: { $from: "find/hits/0/ref" } } },
+			],
+			select: ["doc/text"],
+		};
+		const proposal = {
+			kind: "lesson",
+			title: "Setup",
+			problem: "Missing",
+			resolution: "Install",
+			evidence: ["check"],
+		};
+		const recall = { query: "workspace", include_home: true };
 		const createRoom = { action: "create", name: "Crew", members: ["Sol@Desk"], leader: "Sol@Desk" };
 		const steps: Array<{ name?: string; args: Record<string, unknown>; runs: boolean }> = [
 			{ args: { command: planCommand }, runs: true },
+			{ args: { command: `momo_ptc --json '${JSON.stringify(homePlan)}'` }, runs: false },
+			{ args: { command: "momo_ptc --json @.home-plan.json" }, runs: true },
+			{ args: { command: "momo_home_search --query workspace" }, runs: true },
+			{ args: { command: `momo_home_read --ref ${ref}` }, runs: true },
+			{ args: { command: `momo_home_read --ref ${ref} > ${join(outside, "private.md")}` }, runs: false },
+			{ args: { command: `momo_home_links --ref ${ref}` }, runs: true },
+			{ args: { command: `momo_home_propose --json '${JSON.stringify(proposal)}'` }, runs: true },
+			{ args: { command: `momo_recall --json '${JSON.stringify(recall)}'` }, runs: true },
 			{ args: { command: `${planCommand} && echo x > ${join(outside, "plan.md")}` }, runs: false },
 			{ args: { command: "momo_item --action list" }, runs: true },
 			{ args: { command: 'momo_generate_image --prompt "blue sky"' }, runs: true },
@@ -105,6 +131,9 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 			hostTools: HOST_TOOLS,
 			assert: expect,
 		});
+		// The coordinator guard forbids shell expansion. A plan containing
+		// $from uses stock's file argument and must arrive unchanged.
+		writeFileSync(join(session.root, ".home-plan.json"), JSON.stringify(homePlan));
 		const frames = await session.turn("Coordinate the owner's request");
 
 		// Stock mounted the core's tools as commands: the model has no momo_item function to call.
@@ -115,7 +144,7 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 		expect(advertised).not.toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_item");
 		expect(provider.bodies[0]).toContain("momo_ptc");
-		for (const tool of [imageTool, soundTool]) {
+		for (const tool of [imageTool, soundTool, ...homeTools]) {
 			expect(advertised).not.toContain(tool.name);
 			expect(provider.bodies[0]).toContain(tool.name);
 		}
@@ -136,6 +165,12 @@ describe.skipIf(!existsSync(omp))("a bot chat's Momo tool commands on stock omp"
 			.map(f => ({ tool: f.toolName, args: f.arguments as Record<string, unknown> }));
 		expect(reached).toEqual([
 			{ tool: "momo_ptc", args: plan },
+			{ tool: "momo_ptc", args: homePlan },
+			{ tool: "momo_home_search", args: { query: "workspace" } },
+			{ tool: "momo_home_read", args: { ref } },
+			{ tool: "momo_home_links", args: { ref } },
+			{ tool: "momo_home_propose", args: proposal },
+			{ tool: "momo_recall", args: recall },
 			{ tool: "momo_item", args: { action: "list" } },
 			{ tool: "momo_generate_image", args: { prompt: "blue sky" } },
 			{ tool: "momo_generate_sound", args: { prompt: "soft click", seconds: 0.5 } },

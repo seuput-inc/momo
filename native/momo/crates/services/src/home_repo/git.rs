@@ -87,7 +87,7 @@ fn directory(path: &Path) -> Result<&str> {
 
 impl Git {
     pub fn new(root: PathBuf, identity: &Identity, scope: Scope, url: String) -> Result<Self> {
-        #[cfg(not(test))]
+        #[cfg(not(any(test, feature = "test-support")))]
         if url != format!("https://github.com/{}.git", identity.repo.repository) {
             return Err(Error::Forbidden);
         }

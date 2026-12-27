@@ -3,6 +3,7 @@
 use super::{
     Arc, Fault, Handled, IpcContext, Mutex, OnceLock, R, Relock, Services, Value, active, json,
 };
+use crate::agentctl::service::{self as agents, desktop};
 use crate::home_repo::{Channel, Error, HomeRepo};
 use crate::remote::devices::host_call;
 use crate::web::router;
@@ -68,6 +69,17 @@ fn page(ctx: IpcContext, args: Vec<Value>, channel: Channel) -> Handled {
 }
 
 impl Services {
+    fn home_control(&self) -> R<agents::AgentControl> {
+        let control = agents::instance(desktop::PORT)?;
+        if !control
+            .items()
+            .stored_at(&desktop::items_file(&self.profile))
+        {
+            return Err(denied());
+        }
+        Ok(control)
+    }
+
     pub(super) fn open_home_repo(self: &Arc<Self>, id: &str) {
         let weak = Arc::downgrade(self);
         let home = HomeRepo::new(
@@ -80,7 +92,16 @@ impl Services {
                 }
             }),
         );
+        self.install_home_repo(home);
+    }
+
+    fn install_home_repo(&self, home: Arc<HomeRepo>) {
         if self.home.service.set(home.clone()).is_ok() {
+            if let Ok(control) = self.home_control()
+                && let Err(error) = control.connect_home_repo(home.clone(), self.links())
+            {
+                eprintln!("momo-core: home curator unavailable ({})", error.code());
+            }
             // Restoring a large clone must not block launching the app.
             tokio::spawn(async move {
                 if let Err(error) = home.start().await {
@@ -125,7 +146,10 @@ impl Services {
         };
         let desktop = ctx.caller.desktop_window().is_some();
         let op = request["op"].as_str().map(str::to_owned);
-        if !request.is_object() || !allowed(&ctx, name, op.as_deref()) {
+        if !request.is_object()
+            || op.as_deref() == Some("curator")
+            || !allowed(&ctx, name, op.as_deref())
+        {
             return Err(denied());
         }
         let home = service(&self.profile).await?;
@@ -253,6 +277,16 @@ impl Services {
                 links.allows_home_repo_peer(&peer, link, &method, &params, &binding, &grant)
             })
         };
+        if channel == Channel::Manage && request["op"] == "curator" {
+            if !check() {
+                return Err(denied());
+            }
+            return self
+                .home_control()?
+                .home_ballot(&home, peer, binding, request["message"].take(), check)
+                .await
+                .map_err(fault);
+        }
         let answer = home
             .request(channel, request, check, None)
             .await
@@ -343,9 +377,8 @@ mod tests {
     use super::*;
     use crate::ipc::Caller;
 
-    #[test]
-    fn an_owner_window_cannot_be_forged_with_an_id_or_a_delegated_context() {
-        let mut ctx = IpcContext {
+    fn owner() -> IpcContext {
+        IpcContext {
             caller: Caller {
                 key: "w1".into(),
                 window: Some(1),
@@ -355,7 +388,88 @@ mod tests {
                 native_window: Some(true),
             },
             user_data: Some("profile".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn only_a_live_authorized_computer_can_vote_through_the_registered_curator() {
+        use crate::hub::desktop::{managed, sessions, web};
+        use crate::remote::devices::routes::Loopback;
+        use crate::server::Events;
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+        let _desktop = sessions::Fixture::new(profile, events.clone(), frames, rx, wire.id);
+        let _control = managed::tests::control(profile, profile, &events);
+        let svc = active().unwrap();
+        let home = HomeRepo::test_with_remote(
+            profile,
+            &wire.host,
+            &HomeRepo::test_server(profile),
+            Default::default(),
+        );
+        svc.install_home_repo(home.clone());
+        let mut ctx = owner();
+        ctx.user_data = Some(profile.into());
+        svc.home_page(
+            ctx.clone(),
+            json!({"op":"connect","repository":"sample/home"}),
+            Channel::Manage,
+        )
+        .await
+        .unwrap();
+        let snapshot = svc
+            .home_page(ctx.clone(), json!({"op":"status"}), Channel::Read)
+            .await
+            .unwrap();
+        let round = json!({
+            "head":snapshot["snapshot"]["head"],"members":[wire.host,wire.peer],
+            "keys":["b".repeat(64)],
+        });
+        let term = json!({"generation":1,"token":"a".repeat(64),"expires":momo_base::clock::wall_ms()+90_000});
+        let host = wire.host.clone();
+        let peer = wire.peer.clone();
+        let message = |action: &str| {
+            json!({"ownerDevice":host,"binding":home.active_binding(),
+            "request":{"op":"curator","message":{"action":action,"round":round,"term":term}}})
         };
+        let method = "host.homeRepo.manage";
+        let vote = message("vote");
+        assert_eq!(wire.request(method, vote.clone()).await["ok"], false);
+        let grant = |manage| {
+            json!({"op":"grant","peer":peer,
+            "grant":{"read":true,"manage":manage,"save":false}})
+        };
+        svc.home_page(ctx.clone(), grant(true), Channel::Manage)
+            .await
+            .unwrap();
+        assert!(
+            svc.home_page(ctx.clone(), vote["request"].clone(), Channel::Manage)
+                .await
+                .is_err()
+        );
+        let answer = wire.request(method, vote.clone()).await;
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(answer["result"]["generation"], 1);
+        let mut fence = message("fence");
+        fence["request"]["message"]["voters"] = round["members"].clone();
+        fence["request"]["message"]["publish"] = json!(false);
+        assert_eq!(wire.request(method, fence.clone()).await["ok"], true);
+        let mut forged = fence.clone();
+        forged["request"]["message"]["term"]["token"] = json!("d".repeat(64));
+        assert_eq!(wire.request(method, forged).await["ok"], false);
+        svc.home_page(ctx, grant(false), Channel::Manage)
+            .await
+            .unwrap();
+        assert_eq!(wire.request(method, fence).await["ok"], false);
+    }
+
+    #[test]
+    fn an_owner_window_cannot_be_forged_with_an_id_or_a_delegated_context() {
+        let mut ctx = owner();
         assert!(allowed(&ctx, "home-repo:manage", Some("connect")));
         ctx.caller.native_window = Some(false);
         for (channel, op) in [

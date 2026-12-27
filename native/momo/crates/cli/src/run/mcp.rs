@@ -337,11 +337,28 @@ async fn session(
     Ok(stream)
 }
 
+// Keep the authenticated host's tool policy intact. Older hosts may omit
+// annotations. A missing or malformed hint never implies read-only access.
+fn listed_tools(mut tools: Value) -> Result<Value, String> {
+    for tool in tools.as_array_mut().ok_or("Invalid Momo tool list")? {
+        if !tool["name"].is_string() || !tool["inputSchema"].is_object() {
+            return Err("Invalid Momo tool definition".into());
+        }
+        if !tool["annotations"].is_object() {
+            tool["annotations"] = json!({});
+        }
+        if !tool["annotations"]["readOnlyHint"].is_boolean() {
+            tool["annotations"]["readOnlyHint"] = json!(false);
+        }
+    }
+    Ok(json!({"tools":tools}))
+}
+
 async fn tool(path: &str, hello: Frame, req: &Value) -> Result<Value, String> {
     let mut stream = session(path, &hello).await?;
     if req["method"] == "tools/list" {
         let tools = exchange(&mut stream, 2, json!({"method":"hostTools"})).await?;
-        return Ok(json!({"tools":tools}));
+        return listed_tools(tools);
     }
     let result = exchange(&mut stream, 2, tool_frame(req)?).await?;
     Ok(
@@ -417,6 +434,25 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_list_keeps_host_annotations_and_defaults_unknown_hints_to_false() {
+        let host = json!([
+            {"name":"momo_home_read","inputSchema":{},"annotations":{"readOnlyHint":true}},
+            {"name":"momo_home_propose","inputSchema":{},"annotations":{"readOnlyHint":false}},
+            {"name":"legacy","inputSchema":{}},
+            {"name":"invalid","inputSchema":{},"annotations":{"readOnlyHint":"true","title":"Invalid"}},
+        ]);
+        let list = listed_tools(host.clone()).unwrap();
+        assert_eq!(list["tools"][0], host[0]);
+        assert_eq!(list["tools"][1], host[1]);
+        assert_eq!(list["tools"][2]["annotations"]["readOnlyHint"], false);
+        assert_eq!(
+            list["tools"][3]["annotations"],
+            json!({"readOnlyHint":false,"title":"Invalid"})
+        );
+        assert!(listed_tools(json!([{}])).is_err());
+    }
 
     fn read_event(content: &str) -> Value {
         json!({"hook_event_name":"PostToolUse","tool_name":"Read","tool_input":{"file_path":"a","offset":7},

@@ -1222,6 +1222,33 @@ pub fn app_server_refusal_frame(
     })
 }
 
+// Codex gives MCP calls the bare server-provided tool name. A name alone
+// cannot attest a local check or edit. Qualify only ambiguous tool names
+// while the original item kind is still available.
+fn codex_events(parser: &mut CodexStreamParser, line: &str) -> Result<Vec<AgentEvent>, AgentError> {
+    let mut events = parser.parse_line(line)?;
+    for event in &mut events {
+        let name = match event {
+            AgentEvent::ToolCallStarted { name, .. }
+            | AgentEvent::ToolCallFinished {
+                name: Some(name), ..
+            } if matches!(name.as_str(), "shell" | "apply_patch") => name,
+            _ => continue,
+        };
+        let frame: Value = serde_json::from_str(line)?;
+        let item = frame.get("item").unwrap_or(&frame["params"]["item"]);
+        if !matches!(
+            (name.as_str(), item["type"].as_str()),
+            ("shell", Some("command_execution" | "commandExecution"))
+                | ("apply_patch", Some("file_change" | "fileChange"))
+        ) {
+            let server = item["server"].as_str().unwrap_or("external");
+            *name = format!("mcp__{server}__{name}");
+        }
+    }
+    Ok(events)
+}
+
 /// Pumps JSONL lines from `reader` through [`CodexStreamParser`] into `tx`, returning the
 /// observed [`ResumeHandle`] (if Codex emitted a `thread_id` / `threadId`).
 pub async fn pump_codex_stream<R: AsyncBufRead + Unpin>(
@@ -1229,7 +1256,7 @@ pub async fn pump_codex_stream<R: AsyncBufRead + Unpin>(
     parser: &mut CodexStreamParser,
     tx: &mpsc::Sender<AgentEvent>,
 ) -> Result<Option<ResumeHandle>, AgentError> {
-    super::pump_cli_lines(reader, tx, |line| parser.parse_line(line)).await?;
+    super::pump_cli_lines(reader, tx, |line| codex_events(parser, line)).await?;
     Ok(parser.resume_handle())
 }
 
@@ -1677,7 +1704,7 @@ async fn pump_codex_stream_inner<R: AsyncBufRead + Unpin>(
                 return Ok(());
             }
         }
-        match parser.parse_line(&line) {
+        match codex_events(parser, &line) {
             Ok(events) => {
                 if let Some(handle) = parser.resume_handle()
                     && synced_resume_id.as_deref() != Some(handle.native_id.as_str())
@@ -2793,7 +2820,7 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                             return;
                         }
                     }
-                    match parser.parse_line(&line) {
+                    match codex_events(&mut parser, &line) {
                         Ok(events) => {
                             if let Some(handle) = parser.resume_handle()
                                 && synced_resume_id.as_deref() != Some(handle.native_id.as_str())
@@ -3174,12 +3201,13 @@ impl AgentAdapter for CodexCliAdapter {
                         });
                     };
                     let rpc_id = runtime.next_id();
-                    let message = runtime.journal.instructions.relock().message(
+                    let mut message = runtime.journal.instructions.relock().message(
                         system,
                         resumed,
                         &input,
                         effective_prompt,
                     );
+                    super::context_compiler::TurnReference::current().append(&mut message);
                     let frame = app_server_turn_start_frame(
                         rpc_id,
                         &thread_id,
@@ -3216,7 +3244,7 @@ impl AgentAdapter for CodexCliAdapter {
                 };
                 let mut cmd_spec =
                     runtime.exec_command(&input, resume_id.as_deref(), instructions.as_ref())?;
-                let effective_prompt = runtime.journal.instructions.relock().message(
+                let mut effective_prompt = runtime.journal.instructions.relock().message(
                     system,
                     resume_id.is_some(),
                     &input,
@@ -3271,6 +3299,7 @@ impl AgentAdapter for CodexCliAdapter {
                 let stderr_task = spawn_bounded_stderr(child.stderr.take());
 
                 if let Some(mut stdin) = child.stdin.take() {
+                    super::context_compiler::TurnReference::current().append(&mut effective_prompt);
                     stdin.write_all(effective_prompt.as_bytes()).await?;
                     if !effective_prompt.ends_with('\n') {
                         stdin.write_all(b"\n").await?;
@@ -6298,6 +6327,35 @@ after restart"
             runtime.set_resume_handle(handle.clone()).unwrap();
             assert_eq!(send(), "go");
             runtime.observe_event(&finish, None).unwrap();
+        }
+    }
+
+    #[test]
+    fn home_evidence_distinguishes_native_tools_from_mcp_lookalikes() {
+        for (kind, expected) in [
+            ("command_execution", "shell"),
+            ("fileChange", "apply_patch"),
+            ("mcp_tool_call", "mcp__server__shell"),
+            ("mcpToolCall", "mcp__server__apply_patch"),
+        ] {
+            let mut item = json!({"id":"run","type":kind});
+            if kind.starts_with("mcp") {
+                item["tool"] = json!(expected.rsplit("__").next().unwrap());
+                item["server"] = json!("server");
+            }
+            let frame = if kind.contains('_') {
+                json!({"type":"item.completed","item":item})
+            } else {
+                json!({"method":"item/completed","params":{"item":item}})
+            };
+            let events = codex_events(&mut CodexStreamParser::new(), &frame.to_string()).unwrap();
+            assert!(
+                matches!(events.as_slice(),
+                    [AgentEvent::ToolCallStarted { name, .. }, AgentEvent::ToolCallFinished { name: Some(ended), .. }]
+                        if name == expected && ended == expected
+                ),
+                "{events:?}"
+            );
         }
     }
 
