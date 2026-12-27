@@ -3,8 +3,8 @@ import { z } from "zod/mini";
 import { BackendIdSchema } from "./agent-backends-schema";
 import {
 	FALLBACK_TRIGGERS,
-	ORCHESTRATION_ROLES,
 	ROTATION_STRATEGIES,
+	SESSION_ROLES,
 	SPEED_MODES,
 	WORKER_TASK_NATURES,
 } from "./orchestration";
@@ -28,7 +28,7 @@ export const FallbackTriggerSchema = z.enum(FALLBACK_TRIGGERS);
 
 /** A fresh delegation's slot is allocated once by core, also used for its capability preflight. */
 export const WorkerRouteSchema = z.object({
-	role: z.optional(z.enum(ORCHESTRATION_ROLES)),
+	role: z.optional(z.enum(SESSION_ROLES)),
 	slot: z.int().check(z.minimum(0)),
 	nature: z.optional(z.enum(WORKER_TASK_NATURES)),
 	parent: z.optional(
@@ -59,6 +59,8 @@ export const OrchestrationConfigSchema = z.object({
 	review: z.optional(z.nullable(AccountModelRefSchema)),
 	design: z.optional(z.nullable(AccountModelRefSchema)),
 	image: z.optional(z.nullable(AccountModelRefSchema)),
+	/** With no model in this pool the home repo uses local rules, including when the coordinator is set. */
+	curator: z.optional(z.nullable(AccountModelRefSchema)),
 	roleAlternates: z.optional(z.record(z.string(), z.array(AccountModelRefSchema))),
 	fastHelper: z.optional(z.nullable(AccountModelRefSchema)),
 	fallback: FallbackConfigSchema,

@@ -524,6 +524,22 @@ impl AccountRegistry {
         &self.vault
     }
 
+    /// Avoid copying every provider's catalog for a disabled background role.
+    /// A cold read, like launch_snapshot, must not create or repair a file.
+    pub fn has_role_pool(&self, role: &str) -> bool {
+        let state = self.state.relock();
+        if state.orchestration_loaded {
+            return state
+                .orchestration_doc
+                .config
+                .role_models(role)
+                .next()
+                .is_some();
+        }
+        read_document::<OrchestrationDocument>(&self.orchestration_file(), Load::Strict)
+            .is_ok_and(|(doc, _)| doc.config.role_models(role).next().is_some())
+    }
+
     /// Read both inputs under one lock. A peer probe never initializes, repairs
     /// or refreshes the host's stores, and a corrupt file is a lookup failure.
     pub fn launch_snapshot(&self) -> Result<(Vec<RegisteredAccount>, OrchestrationConfig), String> {
@@ -4971,17 +4987,20 @@ fn validate_orchestration_refs(
     config: &OrchestrationConfig,
     accounts: &[StoredAccount],
 ) -> Result<(), String> {
-    for (role, _) in OrchestrationConfig::ROLES {
+    for (role, _) in OrchestrationConfig::settings_roles() {
         for model in config.role_models(role) {
             validate_model_ref(role, model, accounts)?;
         }
     }
-    if config.role_alternates.keys().any(|role| {
-        !OrchestrationConfig::ROLES
-            .iter()
-            .any(|(key, _)| key == role)
-    }) {
+    if config
+        .role_alternates
+        .keys()
+        .any(|role| !OrchestrationConfig::settings_roles().any(|(key, _)| key == role))
+    {
         return Err("unknown orchestration role".to_owned());
+    }
+    if config.fallback.role_chains.contains_key("curator") {
+        return Err("The curator falls back to local rules and has no fallback chain.".into());
     }
     for r in &config.fallback.default_chain {
         validate_model_ref("fallback.defaultChain", r, accounts)?;
@@ -5072,6 +5091,8 @@ fn resolved_config(
     mut config: OrchestrationConfig,
     accounts: &[StoredAccount],
 ) -> OrchestrationConfig {
+    // Older clients could save arbitrary chain names. Never offer or run one for curation.
+    config.fallback.role_chains.remove("curator");
     prune_missing_accounts(&mut config, accounts);
     resolve_legacy_models(&mut config, accounts);
     for model_ref in orchestration_refs_mut(&mut config) {
@@ -5097,6 +5118,7 @@ fn orchestration_refs_mut(
         &mut config.fast_helper,
         &mut config.design,
         &mut config.image,
+        &mut config.curator,
     ]
     .into_iter()
     .flatten()
@@ -5149,6 +5171,7 @@ fn clear_model_refs(
         ("fastHelper", &mut config.fast_helper),
         ("design", &mut config.design),
         ("image", &mut config.image),
+        ("curator", &mut config.curator),
     ] {
         let alternates = config.role_alternates.get_mut(role);
         let primary_removed = primary.as_ref().is_some_and(&remove);

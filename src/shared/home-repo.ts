@@ -4,6 +4,7 @@
 export type HomeTarget = { ownerDevice?: string; binding?: string };
 export type HomeGrant = { read: boolean; save: boolean; manage: boolean };
 export type HomeSync = "clean" | "pending" | "offline" | "conflict" | "blocked";
+export type HomeCurator = { mode: "rules" } | { mode: "ai"; model: string };
 export type HomeErrorCode =
 	| "not_connected"
 	| "auth_required"
@@ -24,6 +25,8 @@ export type HomeSnapshot = {
 	head: string | null;
 	sync: HomeSync;
 	pendingProposals: number;
+	/** Selected on the repository's computer. Only a status read includes it. */
+	curator?: HomeCurator;
 	indexReady: boolean;
 	error?: HomeErrorCode;
 };
@@ -93,6 +96,8 @@ export type HomeReceipt = {
 		| "rejected";
 	created: number;
 	commit: string | null;
+	/** The engine that applied the proposal, including a fallback to local rules. */
+	curator?: HomeCurator;
 	reason?: string;
 };
 

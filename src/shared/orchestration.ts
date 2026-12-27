@@ -26,7 +26,9 @@ export type AccountModelRef = z.infer<typeof AccountModelRefSchema>;
 export const FALLBACK_TRIGGERS = ["rate_limit", "quota_exhausted", "auth_error", "overloaded", "unavailable"] as const;
 export type FallbackTrigger = z.infer<typeof FallbackTriggerSchema>;
 
-export const ORCHESTRATION_ROLES = ["defaultCoordinator", "worker", "review", "fastHelper", "design", "image"] as const;
+/** The home repo has its own engine. It is never a session or a delegation target. */
+export const SESSION_ROLES = ["defaultCoordinator", "worker", "review", "fastHelper", "design", "image"] as const;
+export const ORCHESTRATION_ROLES = [...SESSION_ROLES, "curator"] as const;
 export type OrchestrationRoleKey = (typeof ORCHESTRATION_ROLES)[number];
 
 /**

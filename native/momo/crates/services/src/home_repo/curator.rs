@@ -170,6 +170,43 @@ pub struct DocumentEdit {
     pub markdown: String,
 }
 
+/// Display metadata belongs to the local journal only. Never include an
+/// account, session or lease identifier in a receipt or the Git tree.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "mode", rename_all = "lowercase", deny_unknown_fields)]
+pub(super) enum Engine {
+    Rules,
+    Ai { model: String },
+}
+
+impl Engine {
+    pub fn selected(model: Option<String>) -> Self {
+        match model {
+            Some(model)
+                if !model.trim().is_empty()
+                    && model.len() <= 256
+                    && !model.chars().any(char::is_control)
+                    && firewall::validate_text(&model).is_ok() =>
+            {
+                Self::Ai { model }
+            }
+            _ => Self::Rules,
+        }
+    }
+}
+
+/// A model can advise the native planner. Its proposed edits have exactly
+/// the same preflight as the deterministic plan and no publication rights.
+pub struct Assistance {
+    pub model: String,
+    pub edits: Vec<DocumentEdit>,
+}
+
+/// Screen generated prose before Markdown escaping can mask a credential.
+pub fn check_prose(text: &str) -> Result<()> {
+    firewall::validate_text(text)
+}
+
 /// A shared receipt may represent an in-flight push. Only Git ancestry can
 /// distinguish an accepted push from an expired lease with no publication.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -215,6 +252,16 @@ pub trait CuratorPort: Send + Sync {
     fn reserve(&self, lease: &Lease, election: &Election, oid: &str) -> Result<()>;
     fn current(&self, lease: &Lease, election: &Election, phase: Phase) -> bool;
     fn evidence_valid(&self, submission: &Submission) -> bool;
+    /// Local selection only. Empty or unavailable means no inference.
+    fn model(&self) -> Option<String> {
+        None
+    }
+    /// Bounded, optional, and called at most once per sync, outside both
+    /// binding locks. None also covers a timeout or an invalid response.
+    fn assist(&self, _lease: &Lease, _proposals: &[Submission]) -> Option<Assistance> {
+        None
+    }
+    /// Always deterministic, including when isolating a refused proposal.
     fn prepare(&self, lease: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>>;
     fn release(&self, lease: &Lease);
     fn published(&self, binding: &str, keys: &[String], oid: &str) -> Result<()>;

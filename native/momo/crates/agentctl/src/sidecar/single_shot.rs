@@ -1,4 +1,4 @@
-//! Tool-disabled, ephemeral helper sessions for prompt suggestions and worker finish checks.
+//! Tool-disabled, ephemeral helper sessions for suggestions, finish checks and home repo curation.
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -7,7 +7,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::sync::{oneshot, watch};
 
-use crate::accounts::{AccountRegistry, AccountStatus};
+use crate::accounts::{AccountModelRef, AccountRegistry, AccountStatus};
 use crate::agent::adapter::{AgentAdapter, AgentSession};
 use crate::agent::registry::AdapterRegistry;
 use crate::agent::speed::SpeedMode;
@@ -15,6 +15,9 @@ use crate::agent::types::{
     AgentError, AgentEvent, ApprovalMode, BackendId, DirectApiConfig, SessionSpec,
     TurnFinishReason, TurnInput,
 };
+
+mod curator;
+pub(crate) use curator::{curate, curator_model};
 
 /// Why a request gave no suggestion, as `NextPromptUnavailable` names it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,49 +82,33 @@ struct Chosen {
     effort: Option<String>,
 }
 
-/// The fast helper role (`OrchestrationConfig.fastHelper`) as this computer can run it now.
-enum FastHelper {
-    /// No role is set: the tab's own account and model run the request.
-    Unconfigured,
-    Ready(Arc<dyn AgentAdapter>, Chosen),
-    /// A role is set but cannot run now (its account removed, disabled, signed out, its CLI missing): the request is a
-    /// quiet `unavailable`, never billed to the tab's own account instead.
-    Unavailable(Failure),
-}
-
-fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHelper {
-    let config = match accounts.orchestration_get() {
-        Ok(config) => config.config,
-        Err(error) => {
-            return FastHelper::Unavailable(Failure::new(
-                "error",
-                format!("the fast helper role could not be read: {error}"),
-            ));
-        }
+/// Bind an explicit role member. A missing, disabled or signed-out account must never
+/// cause the request to be billed to a tab's account.
+fn configured(
+    registry: &AdapterRegistry,
+    accounts: &AccountRegistry,
+    role: AccountModelRef,
+    name: &str,
+    cwd: PathBuf,
+) -> Result<Helper, Failure> {
+    let unavailable = |reason, detail: String| Err(Failure::new(reason, detail));
+    let label = if name == "fastHelper" {
+        "fast helper"
+    } else {
+        name
     };
-    let Some(role) = config.fast_helper else {
-        return FastHelper::Unconfigured;
-    };
-    let unavailable =
-        |reason, detail: String| FastHelper::Unavailable(Failure::new(reason, detail));
     let Some(account) = accounts.get_account(&role.account_id) else {
-        return unavailable(
-            "no_model",
-            "the fast helper's account was removed".to_owned(),
-        );
+        return unavailable("no_model", format!("the {label}'s account was removed"));
     };
     if !account.enabled {
-        return unavailable(
-            "no_model",
-            "the fast helper's account is turned off".to_owned(),
-        );
+        return unavailable("no_model", format!("the {label}'s account is turned off"));
     }
     match &account.status {
         AccountStatus::Ready => {}
         AccountStatus::NeedsAuth => {
             return unavailable(
                 "no_credentials",
-                "the fast helper's account needs signing in again".to_owned(),
+                format!("the {label}'s account needs signing in again"),
             );
         }
         AccountStatus::BinaryMissing => {
@@ -146,7 +133,7 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
         );
     };
     let direct_api = api_config(&resolved);
-    FastHelper::Ready(
+    Ok(prepare(
         adapter,
         Chosen {
             backend: resolved.backend,
@@ -158,7 +145,10 @@ fn fast_helper(registry: &AdapterRegistry, accounts: &AccountRegistry) -> FastHe
             speed: role.speed,
             effort: role.effort,
         },
-    )
+        accounts,
+        name,
+        cwd,
+    ))
 }
 
 fn api_config(resolved: &crate::accounts::ResolvedAccountSession) -> Option<DirectApiConfig> {
@@ -202,7 +192,7 @@ pub(crate) async fn finish_check(
         model: state["model"]["id"].as_str().map(str::to_owned),
         sub_provider: state["model"]["subProvider"].as_str().map(str::to_owned),
     };
-    let mut request = helper(
+    let request = helper(
         crate::agent::ipc::shared_service().registry(),
         &accounts,
         own,
@@ -212,22 +202,12 @@ pub(crate) async fn finish_check(
     if lane.inbox.is_closed() || *cancel.borrow() {
         return None;
     }
-    if let Some(BackendId::DirectApi(provider)) = request.spec.backend {
-        let config = request.spec.api_config.get_or_insert(DirectApiConfig {
-            provider,
-            base_url: None,
-            api_key_env: None,
-            max_output_tokens: None,
-            max_tool_rounds: None,
-        });
-        config.max_output_tokens = Some(config.max_output_tokens.unwrap_or(512).min(512));
-    }
     tokio::spawn(generate_limited(
         request,
         prompt,
         cancel,
         Duration::from_secs(12),
-        4096,
+        Reply::FinishCheck,
     ))
     .await
     .ok()?
@@ -240,30 +220,41 @@ pub(super) fn helper(
     own: Own,
     cwd: PathBuf,
 ) -> Result<Helper, Failure> {
-    let (adapter, chosen, role) = match fast_helper(registry, accounts) {
-        FastHelper::Ready(adapter, chosen) => (adapter, chosen, "fastHelper"),
-        FastHelper::Unavailable(failure) => return Err(failure),
-        FastHelper::Unconfigured => {
-            let adapter = registry.get(own.backend).ok_or_else(|| {
-                Failure::new(
-                    "no_model",
-                    format!("Agent backend `{}` is not registered", own.backend),
-                )
-            })?;
-            let chosen = Chosen {
-                backend: own.backend,
-                account_id: own.account_id,
-                model: own.model,
-                sub_provider: own.sub_provider,
-                isolated_env: own.isolated_env,
-                direct_api: own.direct_api,
-                speed: SpeedMode::Standard,
-                effort: None,
-            };
-            (adapter, chosen, "session")
-        }
+    let config = accounts.orchestration_get().map_err(|error| {
+        Failure::new(
+            "error",
+            format!("the fast helper role could not be read: {error}"),
+        )
+    })?;
+    if let Some(role) = config.config.fast_helper {
+        return configured(registry, accounts, role, "fastHelper", cwd);
+    }
+    let adapter = registry.get(own.backend).ok_or_else(|| {
+        Failure::new(
+            "no_model",
+            format!("Agent backend `{}` is not registered", own.backend),
+        )
+    })?;
+    let chosen = Chosen {
+        backend: own.backend,
+        account_id: own.account_id,
+        model: own.model,
+        sub_provider: own.sub_provider,
+        isolated_env: own.isolated_env,
+        direct_api: own.direct_api,
+        speed: SpeedMode::Standard,
+        effort: None,
     };
-    let mut chosen = chosen;
+    Ok(prepare(adapter, chosen, accounts, "session", cwd))
+}
+
+fn prepare(
+    adapter: Arc<dyn AgentAdapter>,
+    mut chosen: Chosen,
+    accounts: &AccountRegistry,
+    role: &str,
+    cwd: PathBuf,
+) -> Helper {
     if chosen.effort.as_deref() == Some("auto") {
         let model = chosen
             .account_id
@@ -303,11 +294,11 @@ pub(super) fn helper(
     spec.disable_tools = true;
     let model =
         model.unwrap_or_else(|| crate::agent::backend_display_name(chosen.backend).to_owned());
-    Ok(Helper {
+    Helper {
         adapter,
         spec,
         used: json!({ "model": model, "role": role }),
-    })
+    }
 }
 
 /// A one-off session's id, unique in this process: an adapter files a session's stdin and stop handle under it, so two
@@ -338,7 +329,35 @@ pub(super) async fn generate(
     cancel: watch::Receiver<bool>,
     timeout: Duration,
 ) -> Result<String, Failure> {
-    generate_limited(helper, prompt, cancel, timeout, usize::MAX).await
+    generate_limited(helper, prompt, cancel, timeout, Reply::Suggestion).await
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Reply {
+    Suggestion,
+    FinishCheck,
+    Curator,
+}
+
+impl Reply {
+    fn limit(self, spec: &mut SessionSpec) -> usize {
+        let (tokens, bytes) = match self {
+            Self::Suggestion => return usize::MAX,
+            Self::FinishCheck => (512, 4096),
+            Self::Curator => (8192, 64 * 1024),
+        };
+        if let Some(BackendId::DirectApi(provider)) = spec.backend {
+            let config = spec.api_config.get_or_insert(DirectApiConfig {
+                provider,
+                base_url: None,
+                api_key_env: None,
+                max_output_tokens: None,
+                max_tool_rounds: None,
+            });
+            config.max_output_tokens = Some(config.max_output_tokens.unwrap_or(tokens).min(tokens));
+        }
+        bytes
+    }
 }
 
 fn append_delta(text: &mut String, delta: &str, limit: usize) -> Result<(), Failure> {
@@ -357,7 +376,7 @@ async fn generate_limited(
     prompt: String,
     mut cancel: watch::Receiver<bool>,
     timeout: Duration,
-    limit: usize,
+    reply: Reply,
 ) -> Result<String, Failure> {
     let Helper {
         adapter, mut spec, ..
@@ -366,6 +385,7 @@ async fn generate_limited(
     if *cancel.borrow_and_update() {
         return Err(cancelled_failure());
     }
+    let limit = reply.limit(&mut spec);
     // An empty folder of its own: no AGENTS.md or CLAUDE.md of the project rides along, nothing is there to touch.
     let folder = tempfile::Builder::new()
         .prefix("momo-suggest-")
@@ -402,10 +422,21 @@ async fn generate_limited(
     let result = {
         let session = &session;
         let run = async {
-            adapter
-                .send_turn(session, turn)
-                .await
-                .map_err(|error| Failure::of(&error))?;
+            adapter.send_turn(session, turn).await.map_err(|error| {
+                if reply == Reply::Curator
+                    && let AgentError::Provider {
+                        status, message, ..
+                    } = &error
+                    && let Some(limit) = curator::quota_error(
+                        adapter.id(),
+                        &status.unwrap_or_default().to_string(),
+                        message,
+                    )
+                {
+                    return limit;
+                }
+                Failure::of(&error)
+            })?;
             let mut text = String::new();
             while let Some(event) = events.recv().await {
                 match event {
@@ -413,6 +444,9 @@ async fn generate_limited(
                         append_delta(&mut text, &delta, limit)?
                     }
                     AgentEvent::TurnFinished { reason, .. } => {
+                        if reply == Reply::Curator && reason != TurnFinishReason::Completed {
+                            return Err(Failure::new("refused", "incomplete curator reply"));
+                        }
                         return match reason {
                             TurnFinishReason::Completed
                             | TurnFinishReason::MaxTokens
@@ -431,6 +465,12 @@ async fn generate_limited(
                     AgentEvent::Error { code, message, .. }
                         if !code.ends_with("_notice") && !code.ends_with("_warning") =>
                     {
+                        if reply == Reply::Curator
+                            && text.is_empty()
+                            && let Some(limit) = curator::quota_error(adapter.id(), &code, &message)
+                        {
+                            return Err(limit);
+                        }
                         return Err(Failure::new(
                             if code.contains("auth") {
                                 "no_credentials"

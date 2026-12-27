@@ -29,6 +29,7 @@ export function RoleModelPool({
 	accounts,
 	config,
 	role,
+	id,
 	device,
 	disabled,
 	onChange,
@@ -39,6 +40,7 @@ export function RoleModelPool({
 	accounts: readonly RegisteredAccount[];
 	config: OrchestrationConfig;
 	role: Exclude<OrchestrationRoleKey, "defaultCoordinator">;
+	id?: string;
 	device?: string;
 	disabled?: boolean;
 	/** Which edge the model lines sit on: the trailing one beside a setting row's label, the leading one in a list. */
@@ -59,7 +61,13 @@ export function RoleModelPool({
 	// In the popover's narrow column, and in a stacked block, the lines are the parent grid's own tracks.
 	const shared = stacked || align === "start";
 	const label = t(`orchestration.role.${role}.title`);
-	const defaultLabel = t(role === "image" ? "orchestration.role.image.auto" : "orchestration.role.inheritCoordinator");
+	const defaultLabel = t(
+		role === "curator"
+			? "orchestration.role.curator.rules"
+			: role === "image"
+				? "orchestration.role.image.auto"
+				: "orchestration.role.inheritCoordinator",
+	);
 	// Image generation lists only what momo_generate_image can make an image with, never a chat-only route.
 	const canPick = role === "image" ? canGenerateImage : undefined;
 	const models = uniqueRoleModels(accounts, roleModels(config, role));
@@ -113,6 +121,7 @@ export function RoleModelPool({
 			)}
 			data-orchestration-role={role}
 			data-role-stacked={stacked || undefined}
+			id={id}
 		>
 			{stacked && models.length > 0 && (
 				<div className="col-span-full flex min-h-8 min-w-0 items-center gap-3" data-role-head>

@@ -9,7 +9,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::curator::{Claim, Submission};
+use super::curator::{Claim, Engine, Submission};
 use super::{Error, Result, firewall, open_database};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -66,6 +66,8 @@ pub(super) struct Publication {
     // offline save must stay queued, even if it touches the same path.
     pub edits: Vec<Edit>,
     pub keys: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curator: Option<Engine>,
 }
 
 pub(super) struct Inbox(Connection);
@@ -295,8 +297,12 @@ impl Inbox {
 
     pub fn list(&self, history: bool, limit: usize, offset: usize) -> Result<Value> {
         let limit = limit.clamp(1, 100);
-        let mut statement=self.0.prepare("SELECT submission,created,state,oid,reason FROM proposals
-          WHERE (state IN ('published','rejected'))=?1 ORDER BY created DESC,key LIMIT ?2 OFFSET ?3")?;
+        let mut statement = self.0.prepare(
+            "SELECT p.submission,p.created,p.state,p.oid,p.reason,engine.value FROM proposals p
+             LEFT JOIN state engine ON engine.key='curator.engine.'||p.key
+             WHERE (p.state IN ('published','rejected'))=?1
+             ORDER BY p.created DESC,p.key LIMIT ?2 OFFSET ?3",
+        )?;
         let mut rows = statement.query(params![
             history,
             integer((limit + 1) as u64)?,
@@ -319,6 +325,13 @@ impl Inbox {
             if let Some(reason) = row.get::<_, Option<String>>(4)? {
                 firewall::validate_text(&reason)?;
                 receipt["reason"] = Value::String(reason);
+            }
+            if let Some(raw) = row.get::<_, Option<String>>(5)? {
+                let engine: Engine = decoded(&raw)?;
+                if let Engine::Ai { model } = &engine {
+                    firewall::validate_text(model)?;
+                }
+                receipt["curator"] = json!(engine);
             }
             entries.push(receipt);
         }
@@ -472,6 +485,11 @@ impl Inbox {
         tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
         for key in &plan.keys {
             clear_priority(&tx, key)?;
+            // Record the actual engine only after ancestry confirmation,
+            // including recovery of a push whose response was lost.
+            if let Some(engine) = &plan.curator {
+                set(&tx, &format!("curator.engine.{key}"), engine)?;
+            }
         }
         set(&tx, "head", &oid)?;
         for edit in &plan.edits {

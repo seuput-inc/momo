@@ -945,6 +945,11 @@ async fn orchestration_get_reads_the_roles_fallback_and_accounts_of_the_computer
         "{text}"
     );
     assert!(
+        text.contains("- curator (Home repo curator): (empty)"),
+        "{text}"
+    );
+    assert!(text.contains("curator uses local rules"), "{text}");
+    assert!(
         text.contains("Automatic fallback: off; triggers: rate_limit"),
         "{text}"
     );
@@ -1031,6 +1036,40 @@ async fn orchestration_set_writes_a_role_pool_its_effort_and_the_fallback_throug
         }})
     );
     assert_eq!(world.notes.len(), 1, "a change is journaled");
+}
+
+#[tokio::test]
+async fn orchestration_set_curator_accepts_a_pool_but_no_fallback_chain() {
+    let fake = Fake::new();
+    orchestration_world(&fake);
+    let control = control(&fake);
+    let said = refused(
+        &control,
+        "orchestration.set",
+        json!({"role": "curator", "fallbackChain": ["acct_codex:gpt-5-mini"]}),
+    )
+    .await;
+    assert!(said.contains("falls back to local rules"), "{said}");
+    assert!(fake.world().accounts.is_empty());
+
+    fake.world().answers.insert(
+        "orchestration:update".into(),
+        json!({"ok":true,"revision":8}),
+    );
+    control.run("tab", Some(&json!("orchestration.set")), Some(&json!({
+        "role": "curator", "models": ["acct_codex:gpt-5", "acct_claude:opus"], "effort": "auto",
+    }))).await.unwrap();
+    let world = fake.world();
+    let config = &world.accounts.last().unwrap().2[0]["config"];
+    assert_eq!(
+        config["curator"],
+        json!({"accountId":"acct_codex","modelId":"gpt-5","effort":"auto"})
+    );
+    assert_eq!(
+        config["roleAlternates"]["curator"],
+        json!([{"accountId":"acct_claude","modelId":"opus","effort":"auto"}])
+    );
+    assert!(config["fallback"]["roleChains"].get("curator").is_none());
 }
 
 #[tokio::test]

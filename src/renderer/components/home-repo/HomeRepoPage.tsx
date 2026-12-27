@@ -56,10 +56,16 @@ export function HomeRepoPage() {
 		// Typed text is written when the page or the window goes out of view.
 		const hidden = () => document.visibilityState === "hidden" && saveAll();
 		document.addEventListener("visibilitychange", hidden);
-		const resynced = webRuntime()?.onResynced(() => void refresh());
+		// The host's model selection can change without a repository edit.
+		const reread = () => void refresh();
+		const resynced = webRuntime()?.onResynced(reread);
+		const rolesChanged = window.omp.orchestration?.onChanged?.(reread);
+		const accountsChanged = window.omp.accounts?.onChanged?.(reread);
 		return () => {
 			document.removeEventListener("visibilitychange", hidden);
 			resynced?.();
+			rolesChanged?.();
+			accountsChanged?.();
 			saveAll();
 		};
 	}, []);

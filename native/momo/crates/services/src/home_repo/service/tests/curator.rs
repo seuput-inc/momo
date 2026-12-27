@@ -1,5 +1,7 @@
 use super::*;
-use crate::home_repo::curator::{Candidate, DocumentEdit, Election, Kind, Lease, Phase, Proposal};
+use crate::home_repo::curator::{
+    Assistance, Candidate, DocumentEdit, Election, Kind, Lease, Phase, Proposal,
+};
 use momo_base::clock::wall_ms;
 
 fn proposal() -> Submission {
@@ -18,11 +20,14 @@ fn proposal() -> Submission {
     }
 }
 
+type Advisor = Box<dyn FnOnce() -> Option<Assistance> + Send>;
+
 struct Quorum {
     active: Mutex<Option<String>>,
     advance: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     candidates: Mutex<Vec<Candidate>>,
     prepared: AtomicUsize,
+    advisor: Mutex<Option<Advisor>>,
     acknowledged: AtomicUsize,
     term: AtomicUsize,
     valid: AtomicBool,
@@ -39,6 +44,7 @@ impl Quorum {
             advance: Mutex::default(),
             candidates: Mutex::default(),
             prepared: 0.into(),
+            advisor: Mutex::default(),
             acknowledged: 0.into(),
             term: 0.into(),
             valid: true.into(),
@@ -104,6 +110,17 @@ impl CuratorPort for Quorum {
     fn evidence_valid(&self, _: &Submission) -> bool {
         self.valid.load(Ordering::Acquire)
     }
+    fn model(&self) -> Option<String> {
+        self.advisor.relock().is_some().then(|| "Selected".into())
+    }
+    fn assist(&self, _: &Lease, _: &[Submission]) -> Option<Assistance> {
+        let advise = self
+            .advisor
+            .relock()
+            .take()
+            .expect("no empty-pool inference");
+        advise()
+    }
     fn prepare(&self, _: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {
         self.prepared.fetch_add(1, Ordering::AcqRel);
         if let Some((title, error)) = self.refused.relock().as_ref()
@@ -127,6 +144,8 @@ impl CuratorPort for Quorum {
         Ok(())
     }
 }
+
+mod hybrid;
 
 async fn curate(home: &Arc<HomeRepo>) -> Result<Value> {
     manage(home, json!({"op":"runCurator"})).await
@@ -560,14 +579,7 @@ async fn prepare_refusals_are_terminal_for_only_the_offending_proposal() {
     );
 }
 
-#[tokio::test]
-async fn remote_advance_after_reservation_requires_fresh_election_and_fresh_content() {
-    let remote = Remote::new();
-    let home = remote.connected("a").await;
-    let port = Quorum::new();
-    home.register_curator(port.clone()).unwrap();
-    submit(&home).await;
-    let writer = remote.clone();
+fn advance_on_reservation(port: &Quorum, writer: Arc<Remote>) {
     *port.advance.relock() = Some(Box::new(move || {
         git(
             writer.dir.path(),
@@ -579,6 +591,16 @@ async fn remote_advance_after_reservation_requires_fresh_election_and_fresh_cont
         git(&checkout, &["commit", "-m", "Concurrent external edit"]);
         git(&checkout, &["push", "origin", "HEAD:refs/heads/main"]);
     }));
+}
+
+#[tokio::test]
+async fn remote_advance_after_reservation_requires_fresh_election_and_fresh_content() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    advance_on_reservation(&port, remote.clone());
     curate(&home).await.unwrap();
     assert_eq!(remote.count(), "3");
     assert_eq!(

@@ -50,6 +50,7 @@ const TRIGGER_LABEL_KEYS: Readonly<Record<FallbackTrigger, string>> = {
 	overloaded: "orchestration.fallback.trigger.overloaded",
 	unavailable: "orchestration.fallback.trigger.unavailable",
 };
+// The home repo curator uses its own pool and falls back to local rules. No failover chain can opt it into AI.
 const OVERRIDE_ROLES = [
 	{ key: "defaultCoordinator", labelKey: "orchestration.role.coordinator.title" },
 	{ key: "worker", labelKey: "orchestration.role.worker.title" },
@@ -388,7 +389,7 @@ export function OrchestrationSection({ sub, device, deviceName }: AccountTargetP
 				<>
 					{error && <AccountTargetNotice error={error} retry={() => void loadOrchestration(true)} />}
 
-					{loading && !loaded ? (
+					{(loading && !loaded) || !accountsLoaded ? (
 						<SkeletonRows className="py-2" label={t("orchestration.loading")} widths={[60, 52, 64]} />
 					) : (
 						<>

@@ -5,6 +5,7 @@ import {
 	ORCHESTRATION_ROLES,
 	type OrchestrationConfig,
 	type OrchestrationRoleKey,
+	SESSION_ROLES,
 } from "../../../../shared/orchestration";
 import { useShellMode } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
@@ -23,7 +24,11 @@ export interface OrchestrationRolesCardProps {
 	onChangeRole: (role: OrchestrationRoleKey, ref: AccountModelRef[]) => Promise<void>;
 }
 
-export const ASSIGNABLE_ROLES = ORCHESTRATION_ROLES.filter(role => role !== "defaultCoordinator");
+/** Run edits only pools used by a session. Settings also owns the home repo's curator. */
+export const ASSIGNABLE_ROLES = SESSION_ROLES.filter(role => role !== "defaultCoordinator");
+const POOL_ROLES = ORCHESTRATION_ROLES.filter(role => role !== "defaultCoordinator");
+
+const rowId = (role: OrchestrationRoleKey) => `settings-orchestration-${role}`;
 
 export function OrchestrationRolesCard({
 	accounts,
@@ -41,6 +46,7 @@ export function OrchestrationRolesCard({
 	if (activeAccounts.length === 0) {
 		return (
 			<Banner
+				id={rowId("curator")}
 				actions={
 					<Button
 						data-orchestration-connect-cta
@@ -60,8 +66,9 @@ export function OrchestrationRolesCard({
 		);
 	}
 
-	const pool = (role: (typeof ASSIGNABLE_ROLES)[number]) => (
+	const pool = (role: (typeof POOL_ROLES)[number]) => (
 		<RoleModelPool
+			id={stacked ? rowId(role) : undefined}
 			accounts={activeAccounts}
 			className={stacked ? "py-2" : undefined}
 			config={config}
@@ -76,15 +83,16 @@ export function OrchestrationRolesCard({
 	if (stacked) {
 		return (
 			<div data-orchestration-roles="true" className={cx(ROLE_STACK_GRID, "divide-y divide-(--sc-line)")}>
-				{ASSIGNABLE_ROLES.map(pool)}
+				{POOL_ROLES.map(pool)}
 			</div>
 		);
 	}
 	return (
 		<div data-orchestration-roles="true" className="divide-y divide-(--sc-line)">
-			{ASSIGNABLE_ROLES.map(role => (
+			{POOL_ROLES.map(role => (
 				<SettingRow
 					key={role}
+					id={rowId(role)}
 					className="py-1"
 					compactControl
 					label={t(`orchestration.role.${role}.title`)}

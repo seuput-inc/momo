@@ -9,6 +9,7 @@ import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState } from "../../shared/gith
 import type {
 	HomeCommit,
 	HomeConflict,
+	HomeCurator,
 	HomeEdge,
 	HomeErrorCode,
 	HomeManage,
@@ -188,7 +189,7 @@ const fail = (code: HomeErrorCode): never => {
 	throw new Error(code);
 };
 
-export function createHomeRepoFixture(emit: (channel: string, payload: unknown) => void) {
+export function createHomeRepoFixture(emit: (channel: string, payload: unknown) => void, curator: () => HomeCurator) {
 	const documents = new Map(Object.entries(DOCUMENTS));
 	let connected = MODE === "connected";
 	let signedIn = MODE !== "signin";
@@ -235,6 +236,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			...proposal("조합 중 Enter 처리", "lesson", "조합 중 추천이 확정됨", "입력기 이벤트면 무시", 3 * HOUR),
 			state: "published",
 			commit: commits[0]?.oid ?? null,
+			curator: { mode: "rules" },
 		},
 		{
 			...proposal("모든 저장을 즉시 올리기", "decision", "저장이 늦게 보임", "저장마다 푸시", 30 * HOUR),
@@ -327,7 +329,11 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 
 	const read = (request: HomeRead): HomeReadResult => {
 		if (request.op === "status")
-			return { op: "status", snapshot: connected ? snapshot() : null, repository: connected ? repository : null };
+			return {
+				op: "status",
+				snapshot: connected ? { ...snapshot(), curator: curator() } : null,
+				repository: connected ? repository : null,
+			};
 		if (request.op === "repositories") {
 			if (!signedIn) fail("auth_required");
 			return {
@@ -492,13 +498,14 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			return { snapshot: null };
 		}
 		if (request.op === "runCurator") {
+			const engine = curator();
 			await new Promise(resolve => setTimeout(resolve, 400));
 			for (const receipt of inbox) {
 				const { title, problem, resolution } = receipt.proposal;
 				const oid = commit(`교훈: ${title}`, [
 					[`lessons/${title}.md`, `# ${title}\n\n${problem}. ${resolution}.\n\n관련: [[오프라인 동기화]]\n`],
 				]);
-				learning.unshift({ ...receipt, state: "published", commit: oid });
+				learning.unshift({ ...receipt, state: "published", commit: oid, curator: engine });
 			}
 			inbox = [];
 			return { snapshot: push() };

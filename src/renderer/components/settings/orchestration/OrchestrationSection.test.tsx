@@ -19,6 +19,7 @@ import { measureFirstCommit } from "../../../test-support/interaction-latency";
 import ComposerOrchestrationSection from "../../layout/composer/ComposerOrchestrationSection";
 import { type SettingsData, SettingsDataProvider } from "../settings-data";
 import { SettingsNavigationProvider } from "../settings-navigation";
+import { ASSIGNABLE_ROLES } from "./OrchestrationRolesCard";
 import { OrchestrationSection } from "./OrchestrationSection";
 
 const { document, window, Event, HTMLElement, Node, Element } = parseHTML("<html><body></body></html>");
@@ -116,7 +117,9 @@ describe("OrchestrationSection", () => {
 			const config = emptyOrchestrationConfig();
 			const models = account.cachedModels.slice(0, 3).map(model => ({ accountId: account.id, modelId: model.id }));
 			config.roleAlternates = {};
-			for (const role of ["worker", "review", "design", "fastHelper", "image"] as const) {
+			const pools = [...ASSIGNABLE_ROLES, "curator"] as const;
+			const rowCount = (view === "Settings" ? pools.length : ASSIGNABLE_ROLES.length) * 3;
+			for (const role of pools) {
 				config[role] = models[0];
 				config.roleAlternates[role] = models.slice(1);
 			}
@@ -141,7 +144,7 @@ describe("OrchestrationSection", () => {
 					</Profiler>,
 				);
 				if (i >= 0) timings.stop();
-				expect(container?.querySelectorAll("[data-role-model-row]")).toHaveLength(15);
+				expect(container?.querySelectorAll("[data-role-model-row]")).toHaveLength(rowCount);
 				await act(async () => {
 					root?.unmount();
 					refresh.resolve();
@@ -149,7 +152,7 @@ describe("OrchestrationSection", () => {
 				root = null;
 				container?.remove();
 			}
-			timings.report(`${view} orchestration, 15 role rows, 1000 models`);
+			timings.report(`${view} orchestration, ${rowCount} role rows, 1000 models`);
 		},
 		60_000,
 	);
@@ -270,6 +273,7 @@ describe("OrchestrationSection", () => {
 		config.roleAlternates = { worker: [removed, valid], review: [removed] };
 		config.fastHelper = removed;
 		config.image = removed;
+		config.curator = removed;
 		config.fallback.enabled = true;
 		config.fallback.defaultChain = [removed, valid];
 		config.fallback.roleChains = { custom: [valid, removed] };
@@ -290,6 +294,7 @@ describe("OrchestrationSection", () => {
 		expect(saved.roleAlternates).toBeUndefined();
 		expect(saved.fastHelper).toBeNull();
 		expect(saved.image).toBeNull();
+		expect(saved.curator).toBeNull();
 		expect(saved.fallback.defaultChain).toEqual([valid]);
 		expect(saved.fallback.roleChains).toEqual({ custom: [valid] });
 		expect(saved.fallback.triggers).toEqual(["rate_limit", "quota_exhausted"]);
@@ -448,6 +453,7 @@ describe("OrchestrationSection", () => {
 		await act(async () => {});
 
 		expect(container?.textContent).toContain("Connect an account first");
+		expect(container?.querySelector("#settings-orchestration-curator [data-orchestration-connect-cta]")).toBeTruthy();
 		const cta = container?.querySelector("[data-orchestration-connect-cta]") as HTMLButtonElement | null;
 		expect(cta).not.toBeNull();
 		await act(async () => {
@@ -468,6 +474,9 @@ describe("OrchestrationSection", () => {
 		});
 		await mount(<OrchestrationSection />);
 		// A phone's role is a stacked block: its line takes the card grid's columns, 12 px apart, and holds no +.
+		const curator = container?.querySelector("#settings-orchestration-curator");
+		expect(curator?.hasAttribute("data-role-stacked")).toBe(true);
+		expect(curator?.querySelector("[data-role-model-name]")?.textContent).toBe("Rule-based");
 		const line = container?.querySelector("[data-role-model-remove]")?.closest("[data-role-model-row]");
 		expect(line?.classList.contains("grid-cols-subgrid")).toBe(true);
 		expect(line?.closest("[data-orchestration-roles]")?.classList.contains("gap-x-3")).toBe(true);
@@ -506,9 +515,9 @@ describe("OrchestrationSection", () => {
 			accounts: {
 				list: vi.fn(async () => ({
 					accounts: [
-						SAMPLE_ACCOUNTS[0],
 						{ ...SAMPLE_ACCOUNTS[1], identity: { email: "home@example.test" } },
 						{ ...SAMPLE_ACCOUNTS[1], id: "codex_work", identity: { orgName: "Work Studio" } },
+						SAMPLE_ACCOUNTS[0],
 					],
 					revision: 1,
 				})),
@@ -531,21 +540,26 @@ describe("OrchestrationSection", () => {
 
 		const coordinator = savedConfig.defaultCoordinator;
 		expect(container?.querySelector("[data-orchestration-optional-roles-toggle]")).toBeNull();
-		for (const role of ["worker", "review", "fastHelper", "design", "image"] as const) {
+		expect(container?.querySelector("#settings-orchestration-curator")?.textContent).toContain("Home repo curator");
+		for (const role of ["worker", "review", "fastHelper", "design", "image", "curator"] as const) {
 			const trigger = document.querySelector<HTMLButtonElement>(
 				`[data-orchestration-role="${role}"] [data-role-model]`,
 			)!;
 			await act(async () => trigger.click());
 			// Image generation has only ChatGPT here, so its picker draws no provider tabs.
-			if (role !== "image")
+			if (role !== "image") {
+				const tabs = document.querySelectorAll<HTMLElement>("[data-model-provider-tab]");
+				expect([...tabs].map(tab => tab.dataset.modelProviderTab)).toEqual(["anthropic", "openai"]);
 				await act(async () =>
 					document.querySelector<HTMLButtonElement>('[data-model-provider-tab="openai"]')!.click(),
 				);
-			else expect(document.querySelector("[data-model-provider-tab]")).toBeNull();
-			await act(async () => document.querySelector<HTMLButtonElement>('[data-model-id="gpt-5.4"]')!.click());
+			} else expect(document.querySelector("[data-model-provider-tab]")).toBeNull();
+			const models = document.querySelectorAll<HTMLButtonElement>('[data-model-id="gpt-5.4"]');
+			expect(models).toHaveLength(1);
+			await act(async () => models[0]!.click());
 			expect(savedConfig[role]?.modelId).toBe("gpt-5.4");
 			// Image generation lists no Claude Code model: its own test below.
-			if (role === "design") {
+			if (role === "design" || role === "curator") {
 				const add = document.querySelectorAll<HTMLButtonElement>(
 					`[data-orchestration-role="${role}"] [data-role-model]`,
 				)[1]!;
@@ -566,8 +580,15 @@ describe("OrchestrationSection", () => {
 			await act(async () => document.querySelector<HTMLButtonElement>("[data-model-inherit]")!.click());
 			expect(savedConfig[role]).toBeNull();
 			if (role === "image") expect(trigger.getAttribute("aria-label")).toBe("Image generation · Automatic");
+			if (role === "curator") expect(trigger.getAttribute("aria-label")).toBe("Home repo curator · Rule-based");
 			expect(savedConfig.defaultCoordinator).toEqual(coordinator);
 		}
+
+		await act(async () =>
+			container?.querySelector<HTMLButtonElement>("[data-orchestration-role-overrides-toggle]")?.click(),
+		);
+		expect(container?.querySelector('[data-role-fallback-chain="worker"]')).toBeTruthy();
+		expect(container?.querySelector('[data-role-fallback-chain="curator"]')).toBeNull();
 
 		const overloadedBtn = container?.querySelector(
 			'[data-fallback-trigger="overloaded"]',
