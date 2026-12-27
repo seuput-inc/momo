@@ -30,7 +30,13 @@ import { crossFamily, JUDGE_ROLES, modelFamily } from "./agent-control-judge-cor
 import { armContextHook, type ContextHookHost, installContextHook } from "./context-hook";
 import { ITEM_WORK, type ItemToolFence, managedWorkerEntry, WORKER_ENTRY } from "./item-work";
 import SECTION from "./modes/bot-section.json" with { type: "json" };
-import { BOT_HOME_OBSERVATION, type BotHomeManager, botHomeOf, requireBotHome } from "./modes/bots-contracts";
+import {
+	BOT_HOME_OBSERVATION,
+	BOT_NOTE_TYPE,
+	type BotHomeManager,
+	botHomeOf,
+	requireBotHome,
+} from "./modes/bots-contracts";
 import { latestBot } from "./modes/bots-core";
 import CONTEXT from "./modes/context-compiler.json" with { type: "json" };
 import { completeOnSmol, type ModelLike, type NextPromptSession } from "./modes/next-prompt-engine";
@@ -238,7 +244,7 @@ export function install(
 ): void {
 	if (!mailHost && typeof pi.sendMessage === "function") {
 		mailHost = pi as MailHost;
-		roomApproval = approvalMode;
+		mainApprovalMode = approvalMode;
 	}
 	for (const name of ["session_compact", "session_start", "session_switch", "session_branch", "session_tree"] as const)
 		pi.on(name, (_event, ctx: RoomContext) => {
@@ -417,7 +423,8 @@ interface RoomAttempt {
 	version: string;
 }
 
-let roomApproval: () => string | undefined = () => undefined;
+/** The main session's live approval setting scopes room and board receipts alike. */
+export let mainApprovalMode: () => string | undefined = () => undefined;
 let roomAttempts = new WeakMap<BotHomeManager, RoomAttempt>();
 const ROOM_RESTORE = "momo.room-roster";
 type RoomContext = PromptSectionContext & { sessionManager: BotHomeManager };
@@ -442,24 +449,75 @@ function clearRoomWake(): void {
 	roomWake = undefined;
 }
 
+interface LiveMessage {
+	role?: string;
+	stopReason?: string;
+	customType?: string;
+	details?: { id?: string; memoryId?: string };
+	content?: MailContent;
+}
+
+function succeeded(message: LiveMessage): boolean {
+	return message.stopReason === "stop" || message.stopReason === "length" || message.stopReason === "toolUse";
+}
+
+export interface BotReceipt {
+	id: string;
+	hash: string;
+	previous?: BotReceipt;
+}
+
+function noteHash(content: string): string {
+	return createHash("sha256").update(content).digest("hex");
+}
+
+export function botReceipt(id: string, content: string, previous?: BotReceipt): BotReceipt {
+	return { id, hash: noteHash(content), previous };
+}
+
+/** A queued or journaled note may never have reached the model. Require a
+ * successful reply and the original snapshot plus every intervening update
+ * in the live context. A shortened or lost note invalidates the entire chain. */
+export function hasBotReceipt({ messages }: Pick<ControlSession, "messages">, receipt: BotReceipt): boolean {
+	if (!Array.isArray(messages)) return false;
+	let answered = false;
+	let expected = receipt;
+	for (let i = messages.length - 1; i >= 0; i--) {
+		const message = messages[i] as LiveMessage;
+		if (message?.role === "compactionSummary") return false;
+		// A later user turn can carry the old note despite the original
+		// request having failed before any assistant message arrived.
+		if (message?.role === "user") answered = false;
+		if (message?.role === "assistant") {
+			if (!succeeded(message)) return false;
+			answered = true;
+		}
+		if (message?.role !== "custom" || message.customType !== BOT_NOTE_TYPE) continue;
+		if (
+			!answered ||
+			message.details?.memoryId !== expected.id ||
+			typeof message.content !== "string" ||
+			noteHash(message.content) !== expected.hash
+		)
+			return false;
+		if (!expected.previous) return true;
+		expected = expected.previous;
+		answered = false;
+	}
+	return false;
+}
+
 // sendMessage can merely queue a wake. Require both a successful response
 // after the last question and the original full roster in the live context.
 function hasRoster(messages: readonly unknown[], attempt: RoomAttempt, body: string): boolean {
 	let answered = false;
 	let received = false;
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i] as {
-			role?: string;
-			stopReason?: string;
-			customType?: string;
-			details?: { id?: string };
-			content?: MailContent;
-		};
+		const message = messages[i] as LiveMessage;
 		if (message?.role === "compactionSummary") return false;
 		if (!received && message?.role === "user") return false;
 		if (!answered && message?.role === "assistant") {
-			if (message.stopReason !== "stop" && message.stopReason !== "length" && message.stopReason !== "toolUse")
-				return false;
+			if (!succeeded(message)) return false;
 			answered = true;
 		}
 		if (message?.role !== "custom" || message.customType !== MAIL_CUSTOM_TYPE) continue;
@@ -529,7 +587,7 @@ function roomContent(
 	if (!body.startsWith("Members:\n- ")) return content;
 	const sessionId = manager.getSessionId();
 	const file = manager.getSessionFile();
-	const approval = roomApproval();
+	const approval = mainApprovalMode();
 	if (!sessionId || !file || !approval) return content;
 	const signature = createHash("sha256")
 		.update(JSON.stringify([sessionId, file, ask.room, ask.bot, version, bot.hostMcp, approval]))

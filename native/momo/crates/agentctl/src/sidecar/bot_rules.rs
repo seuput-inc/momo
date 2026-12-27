@@ -22,6 +22,8 @@
 //! Orca's bot session instructions (stablyai/orca `d75eb51c`, MIT: `src/main/bots/bot-session-instructions.ts`), which
 //! give a launch its instructions apart from the user's turn.
 
+use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::path::Path;
 
 use serde::Deserialize;
@@ -452,14 +454,43 @@ fn brief_line(value: Option<&Value>) -> String {
     js_slice(&text, 400).to_owned()
 }
 
+#[derive(Debug, PartialEq)]
+struct DigestItem {
+    number: u64,
+    title: String,
+    status: String,
+    ask: String,
+    ready: bool,
+}
+
+impl DigestItem {
+    fn append(&self, text: &mut String, prior: Option<&Self>) {
+        let Self {
+            number,
+            title,
+            status,
+            ask,
+            ..
+        } = self;
+        // A status change needs only its typed id. Keep the whole row for
+        // additions, renames, moves and any change involving a question.
+        if ask.is_empty() && prior.is_some_and(|old| old.title == *title && old.ask.is_empty()) {
+            write!(text, "\n- #{number} [{status}]").unwrap();
+        } else {
+            write!(text, "\n- #{number} {title} [{status}]{ask}").unwrap();
+        }
+    }
+}
+
 /// One item of the digest, as the bridge's `brief` and `itemList` render it: `- #N title [status]`, and what it asks.
-fn digest_item(value: &Value, ready: &mut usize) -> Option<String> {
+fn digest_item(value: &Value) -> Option<DigestItem> {
     let number = value.get("number").and_then(Value::as_u64)?;
     let title = brief_line(value.get("title"));
     let mut status = brief_line(value.get("status"));
     if title.is_empty() || status.is_empty() {
         return None;
     }
+    let mut ready = false;
     // Only the board knows whether an unassigned item is ready. Older contexts lack that information.
     if status == "planned" {
         if value["snoozed"] == true {
@@ -472,7 +503,7 @@ fn digest_item(value: &Value, ready: &mut usize) -> Option<String> {
         } else if value["queued"] == true {
             status.push_str(" · queued");
         } else if value["ready"] == true && value["assigned"] != true {
-            *ready += 1;
+            ready = true;
             status.push_str(" · ready");
         }
     }
@@ -537,40 +568,145 @@ fn digest_item(value: &Value, ready: &mut usize) -> Option<String> {
             }
         )
     };
-    Some(format!("- #{number} {title} [{status}]{ask}"))
+    Some(DigestItem {
+        number,
+        title,
+        status,
+        ask,
+        ready,
+    })
 }
 
-/// What the bot should know at this turn's start, from the core's `BotContext`: the bridge's `botDigest` for a bot
-/// chat on another backend (open items, what waits on the owner, its other chats at work, the host's worker budget
-/// and its host MCP scope).
-pub(super) fn digest(context: &Value) -> String {
-    const LIST_MAX: usize = 50;
+const LIST_MAX: usize = 50;
+const NO_ITEMS: &str = "No open items.";
+
+/// Keep typed ids even for a clipped list, but never keep hidden question
+/// bodies. Titles and questions may contain fake "#number" text.
+#[derive(Debug, PartialEq)]
+struct ItemList {
+    numbers: Vec<u64>,
+    text: String,
+    rows: Option<Vec<DigestItem>>,
+    hint: bool,
+}
+
+impl ItemList {
+    fn new(rows: Vec<DigestItem>, label: &str, budget: usize, suggest: bool) -> Self {
+        let hint = suggest && rows.iter().filter(|row| row.ready).count() >= 2;
+        let mut text = String::new();
+        if !rows.is_empty() {
+            text.push_str(label);
+            text.push(':');
+            for row in &rows {
+                row.append(&mut text, None);
+            }
+        }
+        let limit = if hint {
+            budget - section_text().ready_hint.len() - 1
+        } else {
+            budget
+        };
+        let truncated = text.len() > limit;
+        text = bounded(text, limit);
+        if hint {
+            text.push('\n');
+            text.push_str(&section_text().ready_hint);
+        }
+        if truncated {
+            text.shrink_to_fit();
+        }
+        Self {
+            numbers: rows.iter().map(|row| row.number).collect(),
+            text,
+            rows: (!truncated).then_some(rows),
+            hint,
+        }
+    }
+
+    fn updates(&self, old: &Self, label: &str, budget: usize) -> Option<String> {
+        let rows = self.rows.as_ref()?;
+        let before = old.rows.as_ref()?;
+        if self.text == old.text {
+            return Some(String::new());
+        }
+        let by_id: HashMap<_, _> = before
+            .iter()
+            .enumerate()
+            .map(|(i, row)| (row.number, (i, row)))
+            .collect();
+        let mut text = String::new();
+        let mut last = None;
+        for row in rows {
+            let prior = by_id.get(&row.number).copied();
+            if let Some((i, prior)) = prior {
+                if last.is_some_and(|prev| prev >= i) {
+                    return None; // reordered survivors
+                }
+                last = Some(i);
+                if row == prior {
+                    continue;
+                }
+            }
+            if text.is_empty() {
+                text.push_str(label);
+                text.push(':');
+            }
+            row.append(&mut text, prior.map(|(_, row)| row));
+        }
+        if self.hint && (!text.is_empty() || !old.hint) {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&section_text().ready_hint);
+        }
+        (text.len() <= budget).then_some(text)
+    }
+}
+
+/// One bounded board, shared by the currently published context and its
+/// delivery receipt. Only the receipt, never the latest feed, can be a base.
+#[derive(Debug, PartialEq)]
+pub(super) struct Digest {
+    bot: Option<BotRules>,
+    home: Option<String>,
+    host_mcp: Option<Vec<String>>,
+    paused: &'static str,
+    open: ItemList,
+    owner: ItemList,
+    live: String,
+    host: String,
+    goals: String,
+    events: String,
+}
+
+/// The same projection as the bridge's `botDigest`. Keep the two independent
+/// list budgets, including questions whose items fell outside the open page.
+pub(super) fn digest(context: &Value) -> Digest {
     let list = |key: &str| {
-        let mut ready = 0;
-        let lines: Vec<_> = context
+        context
             .get(key)
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|item| digest_item(item, &mut ready))
+            .filter_map(digest_item)
             .take(LIST_MAX)
-            .collect();
-        (lines, ready)
+            .collect::<Vec<_>>()
     };
-    let (items, ready) = list("items");
-    let (needs_you, _) = list("needsYou");
+    let owner = list("needsYou");
+    let mut open = list("items");
+    open.retain(|row| {
+        row.status != "needs_you" || !owner.iter().any(|asked| asked.number == row.number)
+    });
     let lines = |key: &str| {
         context
             .get(key)
             .and_then(Value::as_array)
-            .map(|live| {
-                live.iter()
-                    .map(|name| brief_line(Some(name)))
-                    .filter(|name| !name.is_empty())
-                    .take(LIST_MAX)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .map(|name| brief_line(Some(name)))
+            .filter(|name| !name.is_empty())
+            .take(LIST_MAX)
+            .collect::<Vec<_>>()
     };
     let live = lines("live");
     let summary = |key, label, budget| {
@@ -583,13 +719,8 @@ pub(super) fn digest(context: &Value) -> String {
     };
     let host = brief_line(context.get("host"));
     let paused = context.pointer("/bot/paused").and_then(Value::as_bool) == Some(true);
-    let hint = if !paused && ready >= 2 {
-        format!("\n{}", section_text().ready_hint)
-    } else {
-        String::new()
-    };
-    let scope = match context.get("hostMcp") {
-        None | Some(Value::Null) => String::new(),
+    let host_mcp = match context.get("hostMcp") {
+        None | Some(Value::Null) => None,
         Some(Value::Array(names)) => {
             let mut allowed: Vec<String> = Vec::new();
             for name in names.iter().filter_map(Value::as_str).map(str::trim) {
@@ -597,42 +728,25 @@ pub(super) fn digest(context: &Value) -> String {
                     allowed.push(name.to_owned());
                 }
             }
-            if allowed.is_empty() {
-                "Your owner allows you no host MCP servers; ask the owner if a task needs one."
-                    .to_owned()
-            } else {
-                format!(
-                    "Host MCP servers your owner allows you: {}. Others are off for you; ask the owner for more.",
-                    allowed.join(", ")
-                )
-            }
+            Some(allowed)
         }
-        Some(_) => "Your owner allows you no host MCP servers; ask the owner if a task needs one."
-            .to_owned(),
+        Some(_) => Some(Vec::new()),
     };
-    [
-        if paused {
-            "You are paused: nothing wakes you until the owner resumes you.".to_owned()
+    Digest {
+        bot: BotRules::parse(context),
+        home: context
+            .pointer("/bot/home")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        host_mcp,
+        paused: if paused {
+            "You are paused: nothing wakes you until the owner resumes you."
         } else {
-            String::new()
+            ""
         },
-        if items.is_empty() {
-            "No open items.".to_owned()
-        } else {
-            bounded(
-                format!("Open items:\n{}", items.join("\n")),
-                BUDGETS.items - hint.len(),
-            ) + &hint
-        },
-        if needs_you.is_empty() {
-            String::new()
-        } else {
-            bounded(
-                format!("Waiting on the owner:\n{}", needs_you.join("\n")),
-                BUDGETS.needs_you,
-            )
-        },
-        if live.is_empty() {
+        open: ItemList::new(open, "Open items", BUDGETS.items, !paused),
+        owner: ItemList::new(owner, "Waiting on the owner", BUDGETS.needs_you, false),
+        live: if live.is_empty() {
             String::new()
         } else {
             bounded(
@@ -640,19 +754,132 @@ pub(super) fn digest(context: &Value) -> String {
                 BUDGETS.live,
             )
         },
-        if host.is_empty() {
+        host: if host.is_empty() {
             String::new()
         } else {
             bounded(format!("Host: {host}."), BUDGETS.host)
         },
-        scope,
-        summary("activeGoals", "Active goals", BUDGETS.active_goals),
-        summary("recentEvents", "Recent events", BUDGETS.recent_events),
-    ]
-    .into_iter()
-    .filter(|part| !part.is_empty())
-    .collect::<Vec<_>>()
-    .join("\n\n")
+        goals: summary("activeGoals", "Active goals", BUDGETS.active_goals),
+        events: summary("recentEvents", "Recent events", BUDGETS.recent_events),
+    }
+}
+
+impl Digest {
+    pub(super) fn same_scope(&self, old: &Self) -> bool {
+        self.bot == old.bot && self.home == old.home && self.host_mcp == old.host_mcp
+    }
+
+    fn numbers(&self) -> impl Iterator<Item = u64> + '_ {
+        self.open.numbers.iter().chain(&self.owner.numbers).copied()
+    }
+
+    pub(super) fn full(&self) -> String {
+        let scope = match self.host_mcp.as_deref() {
+            None => String::new(),
+            Some([]) => {
+                "Your owner allows you no host MCP servers; ask the owner if a task needs one."
+                    .to_owned()
+            }
+            Some(names) => format!(
+                "Host MCP servers your owner allows you: {}. Others are off for you; ask the owner for more.",
+                names.join(", ")
+            ),
+        };
+        [
+            self.paused,
+            if self.open.text.is_empty() && self.owner.text.is_empty() {
+                NO_ITEMS
+            } else {
+                &self.open.text
+            },
+            &self.owner.text,
+            &self.live,
+            &self.host,
+            &scope,
+            &self.goals,
+            &self.events,
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+    }
+
+    fn updates(&self, old: &Self) -> Option<(String, String)> {
+        if self.open.text == old.open.text && self.owner.text == old.owner.text {
+            return Some(Default::default());
+        }
+        for board in [self, old] {
+            let mut seen = HashSet::new();
+            if !board.numbers().all(|n| seen.insert(n)) {
+                return None;
+            }
+        }
+        Some((
+            self.open
+                .updates(&old.open, "Open item updates", BUDGETS.items)?,
+            self.owner.updates(
+                &old.owner,
+                "Waiting on the owner (updates)",
+                BUDGETS.needs_you,
+            )?,
+        ))
+    }
+
+    /// A move between lists is just one update. Report disappearances even
+    /// when a reordered or truncated page also needs a complete replacement.
+    pub(super) fn delta(&self, old: &Self) -> String {
+        if !self.same_scope(old) {
+            return self.full();
+        }
+        let mut kept = self.numbers().collect::<HashSet<_>>();
+        let gone = old
+            .numbers()
+            .filter(|n| kept.insert(*n))
+            .map(|n| format!("#{n}"))
+            .collect::<Vec<_>>();
+        let removed = if gone.is_empty() {
+            String::new()
+        } else {
+            format!("Removed from list: {}.", gone.join(", "))
+        };
+        let Some((open, owner)) = self.updates(old) else {
+            let mut full = self.full();
+            if !removed.is_empty() {
+                full.push_str("\n\n");
+                full.push_str(&removed);
+            }
+            return full;
+        };
+        fn change<'a>(now: &'a str, before: &str, cleared: &'static str) -> &'a str {
+            if now == before {
+                ""
+            } else if now.is_empty() {
+                cleared
+            } else {
+                now
+            }
+        }
+        [
+            change(self.paused, old.paused, "Resumed."),
+            &open,
+            &owner,
+            &removed,
+            if !removed.is_empty() && self.numbers().next().is_none() {
+                NO_ITEMS
+            } else {
+                ""
+            },
+            change(&self.live, &old.live, "No other chats at work."),
+            change(&self.host, &old.host, "Host status unavailable."),
+            change(&self.goals, &old.goals, "No active goals."),
+            change(&self.events, &old.events, "No recent events."),
+        ]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n\n")
+    }
 }
 
 /// The turn note a digest rides in, as omp's bridge sends it (`botNote`).
@@ -1137,18 +1364,55 @@ mod tests {
     }
 
     #[test]
+    fn work_updates_match_the_bridge_and_only_report_real_departures() {
+        let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
+        let mut previous = None;
+        for case in cases["work"].as_array().unwrap() {
+            let board = digest(&case["context"]);
+            assert_eq!(board.full(), case["digest"]);
+            let update = previous
+                .as_ref()
+                .map_or_else(|| board.full(), |prior| board.delta(prior));
+            assert_eq!(update, case["delta"]);
+            previous = Some(board);
+        }
+    }
+
+    #[test]
+    fn a_reordered_or_cut_list_keeps_removals_and_never_interprets_titles_as_ids() {
+        let a = json!({"number":1,"title":"first #4\n- #6","status":"working"});
+        let b = json!({"number":2,"title":"second","status":"working"});
+        let c = json!({"number":3,"title":"third","status":"working"});
+        let next = digest(&json!({"items":[b,a]}));
+        for old in [json!({"items":[a,b,c]}), json!({"items":[b,a,c,c]})] {
+            assert_eq!(
+                next.delta(&digest(&old)),
+                format!("{}\n\nRemoved from list: #3.", next.full())
+            );
+        }
+        let rows: Vec<_> = (1..=40)
+            .map(|n| json!({"number":n,"title":"💡".repeat(180),"status":"working"}))
+            .collect();
+        let before = digest(&json!({"items":rows}));
+        let after = digest(&json!({"items":&rows[..39]}));
+        assert_eq!(before.full(), after.full());
+        assert!(before.full().contains(&BUDGETS.truncated));
+        assert_eq!(after.delta(&before), "Removed from list: #40.");
+    }
+
+    #[test]
     fn the_digest_distinguishes_ready_and_blocked_planned_items() {
         let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
         let planned = &cases["planned"];
-        assert_eq!(digest(&planned["context"]), planned["digest"]);
+        assert_eq!(digest(&planned["context"]).full(), planned["digest"]);
         let mut context = planned["context"].clone();
         let hint = "Start all independent ready items in parallel this turn.";
-        assert!(digest(&context).contains(hint));
+        assert!(digest(&context).full().contains(hint));
         context["bot"]["paused"] = true.into();
-        assert!(!digest(&context).contains(hint));
+        assert!(!digest(&context).full().contains(hint));
         context["bot"]["paused"] = false.into();
         context["items"].as_array_mut().unwrap().pop();
-        assert!(!digest(&context).contains(hint));
+        assert!(!digest(&context).full().contains(hint));
     }
 
     /// The bridge's `botDigest` for the same context (bots-core.ts): a bot chat on another backend gets the items,
@@ -1169,15 +1433,15 @@ mod tests {
             "hostMcp": ["github", "github", " "],
         });
         assert_eq!(
-            digest(&context),
+            digest(&context).full(),
             "You are paused: nothing wakes you until the owner resumes you.\n\n\
-             Open items:\n- #3 Ship it [working]\n- #4 Pick a db [needs_you] — asks: Which? (pg / sqlite)\n\n\
+             Open items:\n- #3 Ship it [working]\n\n\
              Waiting on the owner:\n- #4 Pick a db [needs_you] — asks: Which? (pg / sqlite)\n\n\
              Your other chats at work now: Planner.\n\n\
              Host: active workers 2/6 (all bots) · RAM normal (9/16 GB free) · heavy slots 1/4.\n\n\
              Host MCP servers your owner allows you: github. Others are off for you; ask the owner for more."
         );
-        assert_eq!(digest(&json!({ "bot": {} })), "No open items.");
+        assert_eq!(digest(&json!({ "bot": {} })).full(), "No open items.");
         // The note a lane appends is not the owner's words.
         let said = format!("hi there\n\n{}", note("No open items."));
         assert!(owner_typed(&said));
@@ -1203,8 +1467,8 @@ mod tests {
             "items": items, "needsYou": items, "live": lines, "host": case["host"],
             "hostMcp": [], "activeGoals": lines, "recentEvents": lines
         });
-        let text = digest(&context);
-        assert_eq!(text, digest(&context));
+        let text = digest(&context).full();
+        assert_eq!(text, digest(&context).full());
         assert_eq!(crate::sha256_hex(text.as_bytes()), case["digestSha256"]);
         assert!(text.contains(&section_text().ready_hint));
         assert!(text.contains("Host: RAM low · slots 1/2."));

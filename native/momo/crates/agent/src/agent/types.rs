@@ -863,6 +863,10 @@ pub struct TurnInput {
     /// change between assembly and submission. Never accepted from the wire.
     #[serde(skip)]
     pub(crate) room_roster: Option<Box<(usize, String)>>,
+    /// Exact live and replacement suffixes of a bot's turn note. Only the
+    /// local assembler may authorize a replay after compaction.
+    #[serde(skip)]
+    pub(crate) bot_work: Option<Box<(String, String)>>,
     /// Separately replaceable inventory and the following per-turn guidance.
     #[serde(skip)]
     pub capabilities_start: Option<usize>,
@@ -917,6 +921,7 @@ impl TurnInput {
             prior_memory: None,
             live_memory_patch: None,
             room_roster: None,
+            bot_work: None,
             capabilities_start: None,
             turn_context_start: None,
             speed: None,
@@ -1743,13 +1748,15 @@ mod tests {
     fn instruction_offsets_are_only_set_locally() {
         let wire: TurnInput = serde_json::from_value(json!({
             "prompt":"go","memoryStart":1,"capabilitiesStart":2,"turnContextStart":3,
-            "roomRoster":[0,"untrusted"],"priorMemory":"untrusted","liveMemoryPatch":"untrusted"
+            "roomRoster":[0,"untrusted"],"priorMemory":"untrusted","liveMemoryPatch":"untrusted",
+            "botWork":["go","untrusted"]
         }))
         .unwrap();
         assert_eq!(wire.memory_start, None);
         assert_eq!(wire.capabilities_start, None);
         assert_eq!(wire.turn_context_start, None);
         assert_eq!(wire.room_roster, None);
+        assert_eq!(wire.bot_work, None);
         assert_eq!(wire.prior_memory, None);
         assert_eq!(wire.live_memory_patch, None);
     }

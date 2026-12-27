@@ -151,6 +151,32 @@ it("shows the same planned item states in live and restored turn notes as the na
 	}
 });
 
+it("matches native work snapshots and updates byte for byte, including moves and cleared sections", () => {
+	let previous: ReturnType<typeof parseBotContext> = null;
+	for (const { context, digest, delta } of cases.work) {
+		const next = parseBotContext(context);
+		if (!next) throw new Error("Expected a bot context");
+		expect(botDigest(next)).toBe(digest);
+		expect(botDigest(next, previous ?? undefined)).toBe(delta);
+		previous = next;
+	}
+});
+
+it("restores reordered or ambiguous rows and takes removals only from real item numbers", () => {
+	const bot = cases.planned.context.bot;
+	const a = { number: 1, title: "first #4\n- #6", status: "working" };
+	const b = { number: 2, title: "second", status: "working" };
+	const c = { number: 3, title: "third", status: "working" };
+	const current = parseBotContext({ bot, items: [b, a] })!;
+	for (const items of [
+		[a, b, c],
+		[b, a, c, c],
+	]) {
+		const prior = parseBotContext({ bot, items })!;
+		expect(botDigest(current, prior)).toBe(`${botDigest(current)}\n\nRemoved from list: #3.`);
+	}
+});
+
 it("keeps OMP identity byte-stable while board, host, goals, events and memory change", () => {
 	const input = cases.planned.context;
 	const first = parseBotContext(input);
@@ -164,15 +190,18 @@ it("keeps OMP identity byte-stable while board, host, goals, events and memory c
 	if (!first || !next) throw new Error("Expected bot contexts");
 	const before = botNote(first, [], "go", "- kept\n- old");
 	const branch = [{ type: "custom_message", customType: BOT_NOTE_TYPE, details: before }];
-	const after = botNote(next, branch, "go", "Added:\n<<<\n- new\n>>>");
+	const after = botNote(next, branch, "go", "Added:\n<<<\n- new\n>>>", before?.board);
 	expect(Buffer.from(botSection(first.bot, "고정 역할"))).toEqual(Buffer.from(botSection(next.bot, "고정 역할")));
 	expect(after?.content).toContain("No open items.");
+	expect(after?.content).toContain("Removed from list: #1, #2, #3, #4, #5, #6, #7, #8, #9.");
 	expect(after?.content).toContain("Host: RAM low · slots 1/2.");
 	expect(after?.content).toContain("Active goals:\nship");
 	expect(after?.content).toContain("Recent events:\ntime 2");
 	expect(after?.content).toContain("- new");
 	expect(after?.content).not.toContain("- kept");
-	expect(botNote(next, [{ ...branch[0], details: after }], "go")).toBeNull();
+	expect(botNote(next, branch, "go", undefined, after?.board)).toBeNull();
+	// A persisted digest alone cannot authorize reuse after a restart.
+	expect(botNote(next, [{ ...branch[0], details: after }], "go")?.digest).toBe(botDigest(next));
 });
 
 it("matches native digest UTF-8 budgets on overflow", () => {
@@ -201,6 +230,9 @@ it("matches native digest UTF-8 budgets on overflow", () => {
 	expect(digest).toContain("Host: RAM low · slots 1/2.");
 	expect(digest).toContain("no host MCP servers");
 	expect(digest).not.toContain("�");
+	const trimmed = { ...context, items: context.items.slice(0, -1), needsYou: context.needsYou.slice(0, -1) };
+	expect(botDigest(trimmed)).toBe(digest);
+	expect(botDigest(trimmed, context)).toContain("Removed from list: #50.");
 });
 
 it("nudges only active bots with multiple ready items, even with no free slots", () => {
@@ -214,6 +246,10 @@ it("nudges only active bots with multiple ready items, even with no free slots",
 	expect(note(batch)).toContain(hint);
 	expect(note({ ...batch, bot: { ...batch.bot, paused: true } })).not.toContain(hint);
 	expect(note({ ...batch, items: batch.items.slice(0, -1) })).not.toContain(hint);
+	const current = parseBotContext(batch)!;
+	const paused = parseBotContext({ ...batch, bot: { ...batch.bot, paused: true } })!;
+	expect(botDigest(current, paused)).toBe(`Resumed.\n\n${hint}`);
+	expect(botDigest({ ...current, host: "busy" }, current)).toBe("Host: busy.");
 });
 
 const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");

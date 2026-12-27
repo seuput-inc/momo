@@ -11822,6 +11822,11 @@ done"#,
             1,
         );
         turn.abbreviate_roster("what now?\n".len()..turn.prompt.len());
+        turn.set_bot_work(
+            turn.prompt.len(),
+            "\n\nHost: RAM low.".into(),
+            "\n\nOpen items:\n- #4 점검 [working]\n\nHost: RAM low.".into(),
+        );
         turn.turn_gen = Some(1);
         turn.prior_memory = Some("MEMORY told before".into());
         adapter.send_turn(&session, turn).await.unwrap();
@@ -11864,7 +11869,7 @@ done"#,
             assert!(text.contains(part), "{part}: {text}");
         }
         assert!(
-            text.ends_with("\nCurrent user message:\nwhat now?\nMembers:\n- 팀"),
+            text.ends_with("\nCurrent user message:\nwhat now?\nMembers:\n- 팀\n\nOpen items:\n- #4 점검 [working]\n\nHost: RAM low."),
             "{text}"
         );
 

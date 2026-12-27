@@ -3307,17 +3307,24 @@ impl AgentAdapter for DirectApiAdapter {
                                 continue;
                             }
                             let mut wire = runtime_bg.projection.relock().view(&messages);
-                            if compacted && let Some((_, roster)) = input.room_roster.as_deref() {
+                            if compacted
+                                && (input.room_roster.is_some() || input.bot_work.is_some())
+                            {
                                 // Apply to each new wire projection. The journal and the
                                 // history used to align tool rounds must stay unchanged.
-                                if let Some(wake) = wire.iter_mut().find(|m| {
+                                if let Some(wake) = wire.iter_mut().rev().find(|m| {
                                     m.role == ConversationRole::User && m.content == input.prompt
                                 }) {
                                     wake.content = input.prompt_after_compaction().into_owned();
                                 } else if let Some(summary) = wire.first_mut() {
                                     // A later tool round can fold the wake itself.
-                                    summary.content.push_str("\n\n");
-                                    summary.content.push_str(roster);
+                                    if let Some((_, roster)) = input.room_roster.as_deref() {
+                                        summary.content.push_str("\n\n");
+                                        summary.content.push_str(roster);
+                                    }
+                                    if let Some((_, work)) = input.bot_work.as_deref() {
+                                        summary.content.push_str(work);
+                                    }
                                 }
                             }
                             sent_estimate = compaction::estimate(&wire, &limits);

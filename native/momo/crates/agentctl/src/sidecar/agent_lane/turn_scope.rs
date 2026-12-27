@@ -216,6 +216,8 @@ impl AgentBackend {
             turn_gen: None,
             stop_requested: false,
         });
+        // A one-turn grant boundary invalidates receipts in both directions.
+        self.memory = Default::default();
         self.turn_scope = Some(scope);
         let before = self.current_turn_gen();
         let mail = json!({
@@ -295,6 +297,7 @@ impl AgentBackend {
         };
         // A scope its turn never took (a judged turn cancelled before it ran) reaches no later turn.
         self.turn_scope = None;
+        self.memory = Default::default();
         let end = if held.stop_requested {
             json!({ "status": "stopped" })
         } else {

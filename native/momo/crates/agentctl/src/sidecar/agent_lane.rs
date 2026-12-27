@@ -190,18 +190,24 @@ fn interrupted_turn(generation: u64, turn_gen: u64, turn_id: String) -> super::l
 struct PreparedContext {
     recovery: Option<super::handoff::PreparedRecovery>,
     memory: Option<memory::Prepared>,
+    work: Option<memory::Work>,
 }
 
 impl PreparedContext {
     async fn prepare(
         recovery: Option<super::handoff::Recovery>,
         memory: Option<memory::Request>,
+        work: Option<memory::Work>,
     ) -> Self {
         let (recovery, memory) = tokio::join!(
             async { recovery?.prepare_note().await },
             memory::prepare(memory)
         );
-        Self { recovery, memory }
+        Self {
+            recovery,
+            memory,
+            work,
+        }
     }
 
     // Synchronous at the send boundary. Neither check reads the worktree or MEMORY.md.
@@ -211,6 +217,9 @@ impl PreparedContext {
         }
         if let Some(memory) = self.memory {
             memory.inject(input);
+        }
+        if let Some(work) = self.work {
+            work.inject(input);
         }
     }
 }
@@ -2426,13 +2435,10 @@ pub(super) struct AgentBackend {
     /// The bot this chat belongs to (`agent_control_bot`), whose section rides each turn's instruction channel
     /// (`bot_rules`).
     pub bot: Option<super::bot_rules::BotRules>,
-    /// The bot's turn digest from its newest context (`bot_rules::digest`), and the one the conversation last took:
-    /// a turn starts with a `<momo-bot-note>` when they differ, as omp's bridge sends `botNote`.
-    bot_digest: Option<String>,
-    bot_digest_sent: Option<String>,
+    /// Newest publish. Receipts for delivered context live in `memory` and
+    /// expire together on a restart, compaction or scope change.
+    bot_digest: Option<Arc<super::bot_rules::Digest>>,
     memory: memory::Memory,
-    /// The digest the turn in flight carries; it is the conversation's once that turn was delivered.
-    bot_digest_carried: Option<String>,
     /// Another session's agent opened this chat (`agent_control_worker`, `momo open`): the worker contract rides each
     /// turn's instruction channel, as omp's bridge registers it as a prompt section. A new session drops it. Kept on
     /// the resume handle (`metadata.worker`), as omp journals it, so a restart or reopen keeps the contract.
@@ -2704,9 +2710,7 @@ impl AgentBackend {
             handoff_history: Vec::new(),
             bot: None,
             bot_digest: None,
-            bot_digest_sent: None,
             memory: Default::default(),
-            bot_digest_carried: None,
             speed: saved_speed,
             handle_changed: false,
             title,
@@ -2754,6 +2758,7 @@ impl AgentBackend {
     }
 
     fn leave_account(&mut self, next: BackendId) {
+        self.memory = Default::default();
         let history = self.transcript.extract_history_messages();
         if !history.is_empty() {
             self.handoff_history = history;
@@ -2797,6 +2802,7 @@ impl AgentBackend {
         Arc<AsyncMutex<()>>,
     ) {
         let next = self.current_start_epoch() + 1;
+        self.memory = Default::default();
         self.switch_binding = None;
         self.start_epoch.send_replace(next);
         self.start_in_flight = true;
@@ -3204,6 +3210,13 @@ impl AgentBackend {
     /// account it runs under: a turn's handle comes from the backend's stream, which names none, and a relaunch reopens
     /// a worker from its marker by that handle alone (#609: on another account's home the thread is not found).
     pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
+        if self
+            .resume_handle
+            .as_ref()
+            .is_some_and(|old| old.backend != handle.backend || old.native_id != handle.native_id)
+        {
+            self.memory = Default::default();
+        }
         if handle.account_id().is_none()
             && handle.backend == self.backend
             && matches!(
@@ -3346,11 +3359,6 @@ impl AgentBackend {
         if !reason.delivered() {
             let _ = self.restore_mail(false);
         }
-        if let Some(digest) = self.bot_digest_carried.take()
-            && reason.delivered()
-        {
-            self.bot_digest_sent = Some(digest);
-        }
         if std::mem::take(&mut self.contract_sent) && reason.delivered() {
             self.worker_contract_pending = false;
             self.restamp_worker();
@@ -3389,26 +3397,7 @@ impl AgentBackend {
     /// the turn in flight carries. The next turn says them again.
     fn context_compacted(&mut self, now_ms: u64) {
         self.memory = Default::default();
-        self.bot_digest_sent = None;
-        self.bot_digest_carried = None;
         self.context_usage.on_compacted(now_ms);
-    }
-
-    /// A bot chat's turn takes its digest as a `<momo-bot-note>` after its message when the conversation does not hold
-    /// that digest yet (omp's bridge `botNote`): open items, what waits on the owner, its other chats at work and the
-    /// host's worker budget. The owner's words stay first.
-    fn include_bot_note(&mut self, input: &mut TurnInput) {
-        let Some(digest) = self.bot.as_ref().and(self.bot_digest.as_ref()) else {
-            return;
-        };
-        // A slash command keeps its words to itself; the note goes with the next turn.
-        if self.bot_digest_sent.as_ref() == Some(digest)
-            || input.prompt.trim_start().starts_with('/')
-        {
-            return;
-        }
-        input.prompt = super::bot_rules::with_note(&input.prompt, digest);
-        self.bot_digest_carried = Some(digest.clone());
     }
 
     /// The resume handle once after a speed change rewrote it, for the pool to save.
@@ -3919,9 +3908,6 @@ impl AgentBackend {
         self.worker_contract_pending =
             self.worker && !super::bot_rules::takes_instructions(backend);
         self.contract_sent = false;
-        self.memory = Default::default();
-        self.bot_digest_sent = None;
-        self.bot_digest_carried = None;
         self.hold_worker_mark();
         self.clamp_model_options();
         Ok(true)
@@ -4196,8 +4182,11 @@ impl AgentBackend {
             && self.approval_setting.as_deref() != Some("always-ask")
     }
 
-    fn sync_shared_approval_policy(&self) {
-        *self.approval_policy_shared.relock() = (self.approval_mode, self.allows_session_grants());
+    fn sync_shared_approval_policy(&mut self) {
+        let next = (self.approval_mode, self.allows_session_grants());
+        if std::mem::replace(&mut *self.approval_policy_shared.relock(), next) != next {
+            self.memory = Default::default();
+        }
         for binding in self.cli_binding.iter().chain(&self.switch_binding) {
             binding
                 .lease
@@ -5784,7 +5773,7 @@ impl AgentBackend {
                     self.backend,
                     self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                 );
-                self.include_bot_note(&mut input);
+                let work = self.prepare_bot_note(&input);
                 let recovery = self.recovery(tab);
                 let turn_state = Arc::clone(&self.turn_state);
                 let cancel_epoch = turn_state.relock().cancel_epoch;
@@ -5822,7 +5811,7 @@ impl AgentBackend {
                         let mut session = stale.session.lock().await;
                         let _ = stale.adapter.stop(&mut session).await;
                     }
-                    let context = PreparedContext::prepare(recovery, memory).await;
+                    let context = PreparedContext::prepare(recovery, memory, work).await;
                     let mut submitted = false;
                     let send_result = if let Some((adapter, session, _)) = active_triple {
                         let guard = session.lock().await;
@@ -6051,6 +6040,11 @@ impl AgentBackend {
                 } else {
                     self.prepare_input(tab, text, false)
                 };
+                let work = if running {
+                    None
+                } else {
+                    self.prepare_bot_note(&input)
+                };
                 input.attachments = attachments;
                 self.choose_turn_options(parsed, &mut input);
                 let turn_state = Arc::clone(&self.turn_state);
@@ -6136,8 +6130,13 @@ impl AgentBackend {
                             }
                         }
                     };
-                    if !cancelled && let Some(memory) = memory {
-                        memory.inject(&mut input);
+                    if !cancelled {
+                        if let Some(memory) = memory {
+                            memory.inject(&mut input);
+                        }
+                        if let Some(work) = work {
+                            work.inject(&mut input);
+                        }
                     }
                     let mut effective_turn_gen = input.turn_gen;
                     let mut effective_turn_id = input.turn_id.clone();
@@ -6410,11 +6409,17 @@ impl AgentBackend {
                     ));
                 };
                 let changed = self.bot.as_ref() != Some(&bot);
-                if changed {
+                let digest = super::bot_rules::digest(&parsed["context"]);
+                if changed
+                    || self
+                        .bot_digest
+                        .as_ref()
+                        .is_some_and(|old| !digest.same_scope(old))
+                {
                     self.memory = Default::default();
                 }
                 self.bot = Some(bot);
-                self.bot_digest = parsed.get("context").map(super::bot_rules::digest);
+                self.bot_digest = Some(Arc::new(digest));
                 if !super::bot_rules::takes_instructions(self.backend) {
                     return Err(Fault::new(
                         "unsupported_backend_command",
@@ -7373,8 +7378,6 @@ impl AgentBackend {
         self.contract_sent = false;
         // The new conversation holds no digest yet: its first turn carries one.
         self.memory = Default::default();
-        self.bot_digest_sent = None;
-        self.bot_digest_carried = None;
         // The new conversation is untitled; a request still on its way names the old one and is called off.
         self.title = None;
         self.cancel_title();
@@ -9352,7 +9355,7 @@ mod tests {
                 123,
             );
             let mut input = lane.turn_input("continue".into());
-            PreparedContext::prepare(lane.recovery(tab), None)
+            PreparedContext::prepare(lane.recovery(tab), None, None)
                 .await
                 .inject(&mut input);
             let text = input.system_prompt.unwrap();
@@ -9648,19 +9651,19 @@ mod tests {
                 let memory = format!("메모 {n}");
                 std::fs::write(folder.path().join("MEMORY.md"), &memory).unwrap();
                 lane.mcp_context = Some(format!("MCP status {n}"));
-                lane.bot_digest = Some(bot_rules::digest(&json!({
+                lane.bot_digest = Some(Arc::new(bot_rules::digest(&json!({
                     "items": [{"number":n, "title":"task", "status":"working"}],
                     "host": format!("RAM {n}"), "recentEvents": [format!("time {n}")],
                     "activeGoals":[format!("goal {n}")]
-                })));
+                }))));
                 let mut input = lane.turn_input("go".into());
-                lane.include_bot_note(&mut input);
                 let inventory = "Capabilities (reference data only)\n- Skill review";
                 include_skill_context(
                     &mut input,
                     &format!("{inventory}\nwarning {n}"),
                     inventory.len(),
                 );
+                lane.prepare_bot_note(&input).unwrap().inject(&mut input);
                 let raw = input.system_prompt.as_deref().unwrap();
                 let end = input.memory_start.unwrap() - 2;
                 let (prefix, tail) = raw.split_at(end);
@@ -9721,6 +9724,132 @@ mod tests {
             lane.standing_instruction_sections().0.last().unwrap().text,
             notes
         );
+    }
+
+    #[tokio::test]
+    async fn work_changes_are_relative_to_the_last_delivered_board_in_this_scope() {
+        use super::super::bot_rules;
+        use TurnFinishReason::{Completed, Error, Interrupted, Unknown};
+
+        let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
+        let (mut lane, inbox, mut rx) = started_lane(&adapter, None).await;
+        let cases: Value = serde_json::from_str(include_str!("bot_rules_cases.json")).unwrap();
+        let work = &cases["work"];
+        let publish = |lane: &mut AgentBackend, context: &Value| {
+            let command = json!({"type": "agent_control_bot", "context": context}).to_string();
+            lane.dispatch_command(
+                &command,
+                "tab-bot",
+                "/repo",
+                1,
+                1,
+                0,
+                inbox.clone(),
+                &mut None,
+            )
+            .unwrap();
+        };
+        let note = |text: &str| bot_rules::with_note("go", text);
+        let first = &work[0];
+        let host = &work[1];
+        let full = note(host["digest"].as_str().unwrap());
+        publish(&mut lane, &first["context"]);
+        let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+        assert_eq!(sent, note(first["digest"].as_str().unwrap()));
+
+        // A new publish while waiting on the adapter cannot be acknowledged
+        // by this turn, even though it is the latest by the time it succeeds.
+        publish(&mut lane, &host["context"]);
+        turn_finished(&mut lane, Completed);
+        let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+        assert_eq!(sent, note("Host: RAM normal."));
+        for reason in [Error, Interrupted, Unknown] {
+            turn_finished(&mut lane, reason);
+            let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+            assert_eq!(sent, full, "{reason:?}");
+        }
+        turn_finished(&mut lane, Completed);
+        let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+        assert_eq!(sent, "go");
+        lane.context_compacted(1);
+        turn_finished(&mut lane, Completed);
+        let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+        assert_eq!(sent, full);
+        turn_finished(&mut lane, Completed);
+
+        let mut context = work[2]["context"].clone();
+        publish(&mut lane, &context);
+        let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+        assert_eq!(sent, note(work[2]["delta"].as_str().unwrap()));
+        // Failure of a deletion patch must not put the next turn on a
+        // baseline that still includes the deleted item.
+        turn_finished(&mut lane, Error);
+        let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+        assert_eq!(sent, note(work[2]["digest"].as_str().unwrap()));
+        turn_finished(&mut lane, Completed);
+
+        for (key, value) in [
+            ("/bot/id", json!("other")),
+            ("/bot/folder", json!("/another")),
+            ("/hostMcp", json!([])),
+            ("/hostMcp", Value::Null),
+        ] {
+            if key == "/hostMcp" {
+                context["hostMcp"] = value;
+            } else {
+                *context.pointer_mut(key).unwrap() = value;
+            }
+            publish(&mut lane, &context);
+            let (sent, _) = owner_says(&mut lane, &adapter, &inbox, &mut rx, "go").await;
+            assert_eq!(sent, note(&bot_rules::digest(&context).full()), "{key}");
+            turn_finished(&mut lane, Completed);
+        }
+    }
+
+    #[test]
+    fn changing_permissions_or_replacing_a_turn_revokes_work_waiting_to_send() {
+        use super::super::bot_rules;
+        for backend in [
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity),
+            BackendId::DirectApi(DirectApiProvider::Anthropic),
+        ] {
+            let mut lane = AgentBackend::new(backend, None, None, None);
+            let context = &serde_json::from_str::<Value>(include_str!("bot_rules_cases.json"))
+                .unwrap()["work"][0]["context"];
+            lane.bot = bot_rules::BotRules::parse(context);
+            lane.bot_digest = Some(Arc::new(bot_rules::digest(context)));
+            lane.set_open_approval_mode("yolo").unwrap();
+            let begin = |lane: &mut AgentBackend, fresh| {
+                let (input, _) = lane.prepare_input("bot-work", "go".into(), fresh);
+                let work = lane.prepare_bot_note(&input).unwrap();
+                (work, input)
+            };
+            let send = |lane: &mut AgentBackend, fresh| {
+                let (work, mut input) = begin(lane, fresh);
+                work.inject(&mut input);
+                turn_finished(lane, TurnFinishReason::Completed);
+                input.prompt
+            };
+            let full = bot_rules::with_note("go", &bot_rules::digest(context).full());
+            assert_eq!(send(&mut lane, false), full);
+            assert_eq!(send(&mut lane, false), "go");
+            let (late, mut old) = begin(&mut lane, false);
+            lane.commit_approval_setting(ApprovalMode::Ask, "always-ask");
+            late.inject(&mut old);
+            assert_eq!(old.prompt, "go");
+            turn_finished(&mut lane, TurnFinishReason::Completed);
+            assert_eq!(send(&mut lane, false), full);
+            assert_eq!(send(&mut lane, true), full);
+            let (superseded, mut original) = begin(&mut lane, true);
+            assert_eq!(send(&mut lane, false), full);
+            superseded.inject(&mut original);
+            assert_eq!(original.prompt, "go");
+            assert_eq!(send(&mut lane, false), "go");
+            lane.begin_new_session().unwrap();
+            assert_eq!(send(&mut lane, false), full);
+        }
     }
 
     #[tokio::test]
@@ -10237,6 +10366,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_memory_upkeep_holds_exactly_its_own_turn_and_answers_for_its_token() {
+        use super::super::bot_rules;
         use crate::agent::TurnPermissionScope::MemoryUpkeep;
         let journals = tempfile::tempdir().unwrap();
         let adapter = Arc::new(MockDirectAdapter::new(DirectApiProvider::Anthropic));
@@ -10253,6 +10383,12 @@ mod tests {
         .unwrap();
         assert_eq!(unknown["data"], json!({ "released": true }));
 
+        let context = &serde_json::from_str::<Value>(include_str!("bot_rules_cases.json")).unwrap()
+            ["work"][0]["context"];
+        let board = Arc::new(bot_rules::digest(context));
+        backend.bot = bot_rules::BotRules::parse(context);
+        backend.bot_digest = Some(board.clone());
+        backend.memory.work = Some(board.clone());
         let started = scope_command(&mut backend, inbox.clone(), upkeep_start(TOKEN)).unwrap();
         assert_eq!(started["data"]["scope"], "memory_upkeep");
         // The wake-up's own turn took the scope.
@@ -10261,6 +10397,7 @@ mod tests {
         };
         assert_eq!(*adapter.scopes.lock().unwrap(), vec![Some(MemoryUpkeep)]);
         assert!(adapter.turns.lock().unwrap()[0].contains("Review MEMORY.md."));
+        assert!(adapter.turns.lock().unwrap()[0].contains(&board.full()));
         // While it runs: held, a second memory upkeep is refused, and a stop of another token touches nothing.
         let held = scope_command(
             &mut backend,
@@ -10306,7 +10443,8 @@ mod tests {
             ended["data"],
             json!({ "released": true, "end": { "status": "ended", "stopReason": "stop" } })
         );
-        owner_says(&mut backend, &adapter, &inbox, &mut rx, "Now fix it").await;
+        let (prompt, _) = owner_says(&mut backend, &adapter, &inbox, &mut rx, "Now fix it").await;
+        assert!(prompt.contains(&board.full()));
         assert_eq!(adapter.scopes.lock().unwrap().last(), Some(&None));
         assert_eq!(
             scope_command(
@@ -16781,27 +16919,27 @@ the task"
     fn what_an_agent_was_told_beside_its_messages_is_told_again_after_agy_folds_them() {
         let agy = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
         let mut lane = AgentBackend::new(agy, None, None, None);
-        lane.bot_digest_sent = Some("open items".into());
+        lane.memory.work = Some(Arc::new(super::super::bot_rules::digest(&json!({}))));
         let held = |tokens| crate::agent::TokenUsage {
             context_tokens: Some(tokens),
             ..Default::default()
         };
         lane.record_usage(&held(980_000));
-        assert!(lane.bot_digest_sent.is_some());
+        assert!(lane.memory.work.is_some());
         lane.record_usage(&held(338_000));
-        assert_eq!(lane.bot_digest_sent, None);
+        assert!(lane.memory.work.is_none());
         assert!(lane.context_usage.reading.compacted_at_ms.is_some());
         assert_eq!(lane.context_usage.measured(), Some(338_000));
 
         // A move to a new agy conversation says so outright, whatever was measured before.
         lane.begin_turn(None);
-        lane.bot_digest_sent = Some("open items".into());
+        lane.memory.work = Some(Arc::new(super::super::bot_rules::digest(&json!({}))));
         let moved = AgentEvent::SessionStateChanged {
             state: crate::agent::SessionLifecycleState::Running,
             detail: Some(DETAIL_COMPACTED.into()),
         };
         lane.translate_current(&moved, "sess", 1_000);
-        assert_eq!(lane.bot_digest_sent, None);
+        assert!(lane.memory.work.is_none());
         assert_eq!(lane.context_usage.measured(), None);
     }
 
