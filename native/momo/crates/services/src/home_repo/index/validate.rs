@@ -45,8 +45,11 @@ impl Index {
             tx.execute("INSERT INTO proposed VALUES(?)", [&edit.path])?;
         }
         let prior = self.broken(false)?;
-        for edit in edits {
-            update::refresh_document(&tx, &edit.path, edit.text.as_deref(), None, true)?;
+        {
+            let mut batch = update::Batch::new(&tx, false)?;
+            for edit in edits {
+                batch.document(&edit.path, edit.text.as_deref(), None, true)?;
+            }
         }
         update::resolve(&tx, true)?;
         if !self.broken(true)?.is_subset(&prior)

@@ -4,7 +4,7 @@ CREATE TABLE index_state (
     generation INTEGER NOT NULL,
     schema_version INTEGER NOT NULL
 );
-INSERT INTO index_state VALUES (1, NULL, 0, 1);
+INSERT INTO index_state VALUES (1, NULL, 0, 2);
 
 CREATE TABLE documents (
     id INTEGER PRIMARY KEY,
@@ -61,15 +61,17 @@ CREATE TABLE edges (
     lookup TEXT NOT NULL,
     excerpt TEXT
 );
-CREATE INDEX outgoing ON edges(source_document);
+CREATE INDEX outgoing ON edges(source_document, target_document);
 CREATE INDEX section_links ON edges(source_section);
-CREATE INDEX incoming ON edges(target_document, source_document);
+CREATE INDEX incoming ON edges(target_document, source_document, kind);
 CREATE INDEX pending_links ON edges(lookup);
 
 CREATE VIRTUAL TABLE document_fts USING fts5(
     title, body, path_search, title_parts, body_parts,
-    tokenize = "unicode61 remove_diacritics 2 tokenchars '_-'"
+    tokenize = "unicode61 remove_diacritics 2 tokenchars '_-'",
+    prefix = '3 4'
 );
+CREATE VIRTUAL TABLE vocabulary USING fts5vocab(document_fts, 'row');
 CREATE VIRTUAL TABLE document_cjk_fts USING fts5(
     title, body, path_search, tokenize = 'unicode61'
 );
@@ -80,7 +82,8 @@ CREATE TABLE usage (
     document_id INTEGER PRIMARY KEY REFERENCES documents ON DELETE CASCADE,
     verified_successes INTEGER NOT NULL DEFAULT 0,
     verified_failures INTEGER NOT NULL DEFAULT 0,
+    recent INTEGER NOT NULL DEFAULT 0,
     last_use TEXT,
     last_verified TEXT
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;

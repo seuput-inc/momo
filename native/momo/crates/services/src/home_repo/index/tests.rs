@@ -1,5 +1,9 @@
 use super::*;
 
+mod incremental;
+mod quality;
+mod ranking;
+
 #[test]
 fn protection_fails_closed_on_incomplete_or_ambiguous_frontmatter() {
     let pinned = |text: &str| match check_replacement(Some(text), text) {
@@ -560,7 +564,9 @@ fn benchmark_ten_thousand_documents_and_thirty_thousand_links() {
         let at = Instant::now();
         let local = corpus.read(json!({"op":"graph","path":path,"hops":2}));
         let graph_time = at.elapsed();
-        assert!(!local["nodes"].as_array().unwrap().is_empty());
+        assert_eq!(local["truncated"], false);
+        assert_eq!(local["nodes"].as_array().unwrap().len(), 25);
+        assert_eq!(local["edges"].as_array().unwrap().len(), 36);
         corpus.write(&path, &(document(n) + "\nExternal edit\n"));
         let at = Instant::now();
         corpus.update(&[&path]);
@@ -650,21 +656,28 @@ fn recall_at_five_for_mixed_language_and_identifier_queries() {
     corpus.reconcile();
     let mut total = 0;
     let mut matched = 0;
+    let mut reciprocal = 0.0;
     for (name, _, queries) in examples {
         for query in queries {
             total += 1;
             let result = corpus.search(query);
-            matched += usize::from(
-                result["hits"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|hit| hit["path"] == name),
-            );
+            if let Some(rank) = result["hits"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .position(|hit| hit["path"] == name)
+            {
+                matched += 1;
+                reciprocal += 1.0 / (rank + 1) as f64;
+            }
         }
     }
-    eprintln!("Mixed-language Recall@5 {matched}/{total}");
-    assert!(matched * 100 >= 90 * total);
+    eprintln!(
+        "Mixed-language Recall@5 {matched}/{total}, MRR@5 {:.4}",
+        reciprocal / total as f64
+    );
+    assert_eq!((matched, total), (24, 24));
+    assert_eq!(reciprocal, total as f64);
 }
 
 impl Corpus {

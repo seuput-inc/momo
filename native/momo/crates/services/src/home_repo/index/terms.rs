@@ -19,13 +19,20 @@ pub(super) fn parts(text: &str) -> String {
             && (previous.is_lowercase()
                 || previous.is_ascii_digit()
                 || (previous.is_uppercase() && chars.peek().is_some_and(|c| c.is_lowercase())));
-        if boundary {
+        if boundary || script_change(previous, ch) {
             words.push(' ');
         }
         words.push(if matches!(ch, '-' | '_') { ' ' } else { ch });
         previous = ch;
     }
     words
+}
+
+fn script_change(a: char, b: char) -> bool {
+    !(a.is_ascii() && b.is_ascii())
+        && a.is_alphanumeric()
+        && b.is_alphanumeric()
+        && cjk(a) != cjk(b)
 }
 
 fn cjk(ch: char) -> bool {
@@ -64,6 +71,9 @@ fn stem(word: &str) -> Option<&str> {
         return None;
     }
     [
+        "하려면",
+        "합니다",
+        "하기",
         "에서는",
         "에서도",
         "으로는",
@@ -108,9 +118,13 @@ fn stem(word: &str) -> Option<&str> {
 }
 
 pub(super) struct Query {
+    pub identifier: Option<String>,
     pub primary: String,
+    pub all: Option<String>,
+    pub prefix: Option<String>,
     pub cjk: String,
     pub words: Vec<String>,
+    pub literal: String,
 }
 
 fn phrase(run: &str) -> String {
@@ -129,10 +143,22 @@ impl Query {
     // parenthesis during interactive search must be safe and bounded.
     pub fn new(text: &str) -> Self {
         let mut words = Vec::new();
-        let mut primary = Vec::new();
+        let mut groups = Vec::new();
         let mut cjk_queries = Vec::new();
         let raw = ComposingNormalizerBorrowed::new_nfc().normalize(text);
-        for word in raw
+        // Keep code identifiers intact, but let the two scripts in e.g.
+        // Docker복구 contribute independently even when the title has spaces.
+        let mut spaced = String::with_capacity(raw.len());
+        let mut previous = ' ';
+        for ch in raw.chars() {
+            if script_change(previous, ch) {
+                spaced.push(' ');
+            }
+            spaced.push(ch);
+            previous = ch;
+        }
+        let mut prefix = None;
+        for word in spaced
             .split(|ch: char| !ch.is_alphanumeric() && !matches!(ch, '-' | '_'))
             .filter(|word| word.chars().any(char::is_alphanumeric))
             .take(32)
@@ -142,11 +168,24 @@ impl Query {
                 continue;
             }
             words.push(lower);
-            primary.push(format!(r#""{word}""#));
+            let mut variants = vec![format!(r#""{word}""#)];
             let split = parts(word);
             if split != word {
-                primary.push(format!(r#""{split}""#));
+                variants.push(format!(r#""{split}""#));
             }
+            if let Some(noun) = stem(word) {
+                variants.push(format!(r#""{noun}""#));
+            }
+            // Prefix only the last unfinished identifier. Short prefixes
+            // such as a single letter can expand to most of the dictionary.
+            prefix = (word.is_ascii() && word.len() >= 3).then(|| {
+                variants
+                    .iter()
+                    .map(|v| format!("{v}*"))
+                    .collect::<Vec<_>>()
+                    .join(" OR ")
+            });
+            groups.push(variants.join(" OR "));
             for run in word.split(|ch| !cjk(ch)).filter(|s| !s.is_empty()) {
                 cjk_queries.push(phrase(run));
                 if let Some(noun) = stem(run) {
@@ -157,10 +196,27 @@ impl Query {
                 }
             }
         }
+        let primary = groups.join(" OR ");
+        let identifier = match words.as_slice() {
+            [word] if word.is_ascii() && primary.contains(" OR ") => Some(format!(r#""{word}""#)),
+            _ => None,
+        };
+        let all = if groups.len() > 1 {
+            if let Some(last) = prefix.take() {
+                *groups.last_mut().unwrap() = last;
+            }
+            Some(format!("({})", groups.join(") AND (")))
+        } else {
+            None
+        };
         Self {
-            primary: primary.join(" OR "),
+            identifier,
+            primary,
+            all,
+            prefix,
             cjk: cjk_queries.join(" OR "),
             words,
+            literal: raw.trim().to_lowercase(),
         }
     }
 }
@@ -183,5 +239,11 @@ mod tests {
         let query = Query::new("서울에서 東京");
         assert_eq!(query.cjk, r#""서울 울에 에서" OR "서울" OR "東京""#);
         assert_eq!(Query::new("foo_bar").primary, r#""foo_bar" OR "foo bar""#);
+        assert_eq!(parts("HTTPServer연결URL"), "HTTP Server 연결 URL");
+        assert_eq!(Query::new("Redis잠금에서").words, ["redis", "잠금에서"]);
+        assert_eq!(
+            Query::new("cold boo").all.as_deref(),
+            Some(r#"("cold") AND ("boo"*)"#)
+        );
     }
 }
