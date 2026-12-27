@@ -990,7 +990,7 @@ async fn private_home_results_chain_without_journaling_content_and_are_revoked_o
     fixture
         .save(
             "lessons/first.md",
-            "# First\nCitrineRegression unique private text. See [[lessons/related]].\n",
+            "# First\nCitrineRegression unique private text. See [[lessons/related]], [[lessons/foreign]] and [[decisions/old]].\n",
         )
         .await;
     fixture.save("lessons/foreign.md","---\napplies_to: [project/another]\n---\n# Foreign\nCitrineRegression hidden project.\n").await;
@@ -1049,6 +1049,14 @@ async fn private_home_results_chain_without_journaling_content_and_are_revoked_o
         "{}",
         read.text
     );
+    let links = ctl
+        .run("a", "momo_home_links", json!({"ref":ticket}), None)
+        .await;
+    let graph: Value = serde_json::from_str(&links.text).unwrap();
+    assert_eq!(graph["links"].as_array().unwrap().len(), 1, "{graph}");
+    assert_eq!(graph["links"][0]["title"], "Related");
+    assert!(graph["links"][0].get("path").is_none());
+    let neighbor = &graph["links"][0]["ref"];
     let input = json!({"request_id":"private","steps":[
         {"id":"s","tool":"momo_home_search","args":search,"group":"find"},
         {"id":"q","tool":"momo_recall","args":recall,"group":"find"},
@@ -1075,6 +1083,11 @@ async fn private_home_results_chain_without_journaling_content_and_are_revoked_o
         assert!(!receipt.contains("private text") && !receipt.contains(ticket));
     }
     permission.store(false, Ordering::Release);
+    assert!(
+        ctl.run("a", "momo_home_read", json!({"ref":neighbor}), None)
+            .await
+            .is_error
+    );
     let hidden = run("access-revoked").await;
     assert!(hidden.is_error && !hidden.text.contains("unique private text"));
     permission.store(true, Ordering::Release);

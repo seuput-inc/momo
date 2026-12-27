@@ -31,6 +31,7 @@ impl Proof {
                     && row.run.is_some()
                     && row.fingerprint.is_some()
                     && row.passed == Some(true)
+                    && crate::agentctl::service::text::verifies_work(&row.command)
             })
             || self.status(control) != EvidenceStatus::Passed
         {

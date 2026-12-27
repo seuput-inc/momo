@@ -1,6 +1,6 @@
 //! Extract only a fixed diagnostic and check name. Command arguments,
 //! model text and raw output never become proposal fields.
-use crate::agentctl::service::text::is_check_command;
+use crate::agentctl::service::text::verifies_work;
 use momo_base::sha256_hex;
 use serde_json::Value;
 use std::path::Path;
@@ -50,7 +50,7 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
         || !command
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ./_:-=@".contains(&b))
-        || !is_check_command(command)
+        || !verifies_work(command)
     {
         return None;
     }
@@ -60,18 +60,6 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
         value.starts_with('/')
             || value.contains(":/")
             || value.split('/').any(|segment| segment == "..")
-            || matches!(
-                *w,
-                "-h" | "-V"
-                    | "--help"
-                    | "--version"
-                    | "--no-run"
-                    | "--dry-run"
-                    | "--list"
-                    | "--collect-only"
-                    | "--passWithNoTests"
-                    | "--watch"
-            )
     }) {
         return None;
     }

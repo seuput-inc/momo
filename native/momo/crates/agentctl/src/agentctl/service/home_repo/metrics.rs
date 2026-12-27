@@ -8,7 +8,7 @@ use super::{HomeAccess, jit};
 use momo_base::{clock::wall_ms, relock::Relock, sha256_hex};
 use momo_services::home_repo::{
     Error, Result,
-    curator::{Record, Submission},
+    curator::{Kind, Record, Submission},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -325,7 +325,10 @@ impl HomeAccess {
                     proof: "evaluation".into(),
                 };
                 let p = &submission.proposal;
-                if !p.applies_to.contains(&scope) || !cases.contains_key(&submission.key()?) {
+                if !matches!(p.kind, Kind::Lesson | Kind::Correction | Kind::Decision)
+                    || !p.applies_to.contains(&scope)
+                    || !cases.contains_key(&submission.key()?)
+                {
                     continue;
                 }
                 let query = jit::features(&p.problem);

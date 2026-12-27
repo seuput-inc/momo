@@ -23,6 +23,21 @@ fn every_citation_needs_a_live_passing_check_even_after_submission() {
     assert!(matching_runs(&runs, &["r1".into()], true, |_| true).is_ok());
     assert!(matching_runs(&runs, &claims, true, |_| true).is_err());
     assert!(matching_runs(&runs, &claims, false, |_| false).is_err());
+    for command in [
+        "true",
+        "echo cargo test",
+        "momo check -- echo test",
+        "cargo test --no-run",
+        "vitest run --help",
+        "pytest --collect-only",
+    ] {
+        let mut receipt = run("r1", Some(true), false);
+        receipt.command = command.into();
+        assert!(
+            matching_runs(&[receipt], &["r1".into()], true, |_| true).is_err(),
+            "{command}"
+        );
+    }
     for claims in [
         vec![],
         vec!["r1".into(), "test passed".into()],
@@ -60,6 +75,48 @@ fn a_scope_can_name_a_relative_target_but_never_a_destination_or_another_project
     ] {
         assert!(!scope_allowed(scope), "{scope}");
     }
+}
+
+#[tokio::test]
+async fn direct_evidence_closes_only_the_matching_gap_in_this_project() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    let topic = "Parcel cache";
+    ctx.note_search(topic, &[]).await;
+    let proposal = |problem| {
+        serde_json::from_value(json!({
+            "kind":"lesson","title":"Rebuild cache","problem":problem,
+            "resolution":"Refresh cache after parser changes.",
+            "evidence":["cargo test"]
+        }))
+        .unwrap()
+    };
+    let proof = || {
+        Some(Proof::Checks {
+            tag: "fixture".into(),
+            runs: matching_runs(
+                &[run("r1", Some(true), false)],
+                &["cargo test".into()],
+                false,
+                |_| true,
+            )
+            .unwrap(),
+        })
+    };
+    ctx.record("other", proposal("other"), proof())
+        .await
+        .unwrap();
+    assert!(ctx.priority(topic).await);
+    let other = ctx.insights().await.unwrap();
+    assert_eq!(other["gaps"][0]["resolved"], 0);
+    ctx.record(topic, proposal(topic), proof()).await.unwrap();
+    assert!(!ctx.priority(topic).await);
+    let result = ctx.insights().await.unwrap();
+    assert_eq!(result["gaps"][0]["resolved"], 1);
+    assert_eq!(
+        result["evaluated"], 0,
+        "queued checks still need publication"
+    );
 }
 
 #[tokio::test]

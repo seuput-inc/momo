@@ -1,7 +1,7 @@
 //! Model citations are claims. Only the native host can attach evidence to
 //! the local submission. Check it again on each commit and publish fence.
 use super::{AgentControl, ControlTab, HomeAccess, capabilities, window};
-use crate::agentctl::service::work::skills;
+use crate::agentctl::service::{text::verifies_work, work::skills};
 use momo_base::sha256_hex;
 use momo_checks::check::{Receipt, Receipts};
 use momo_services::home_repo::{
@@ -56,7 +56,12 @@ fn matching_runs(
             .rev()
             .find(|run| run.id == citation || (!by_id && run.command == citation))
             .ok_or(Error::Forbidden)?;
-        if run.stale || run.passed != Some(true) || run.fingerprint.is_none() || !current(run) {
+        if run.stale
+            || run.passed != Some(true)
+            || run.fingerprint.is_none()
+            || !verifies_work(&run.command)
+            || !current(run)
+        {
             return Err(Error::Forbidden);
         }
         verified.push(run.id.clone());
@@ -165,7 +170,8 @@ impl HomeAccess {
         })
         .await
         .map_err(|_| Error::Forbidden)??;
-        self.submit(proposal, Some(proof), false).await
+        let query = proposal.problem.clone();
+        self.record(&query, proposal, Some(proof)).await
     }
 
     async fn record(
@@ -175,8 +181,13 @@ impl HomeAccess {
         proof: Option<Proof>,
     ) -> Result<String> {
         let priority = self.priority(query).await;
+        // A checked direct proposal can close a matching search gap too.
+        // Keep unrelated manual contributions out of the failure set.
+        let recovery = priority || !matches!(proof, Some(Proof::Checks { .. }));
         let key = self.submit(proposal, proof, priority).await?;
-        self.resolved(query, &key).await;
+        if recovery {
+            self.resolved(query, &key).await;
+        }
         Ok(key)
     }
 
