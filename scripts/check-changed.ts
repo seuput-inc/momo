@@ -26,8 +26,8 @@
  *    name (`layout/work-board/WorkBoard.tsx` finds `e2e/work-board.e2e.ts`), or a
  *    spec that uses the English text a changed component shows ("Search themes…";
  *    `scripts/changed-specs.ts`), and for a stylesheet the components using the classes of
- *    the rules it touched. That is a name match, not a dependency graph; the release gate (`bun run gate`)
- *    still runs every spec. A browser of Playwright's own (`chromium`,
+ *    the rules it touched. These name matches can miss dependencies. The nightly suite runs every spec.
+ *    Releases use `bun run check:contracts` and release.yml. A browser of Playwright's own (`chromium`,
  *    `webkit`) a picked spec imports but that is not installed gets one
  *    warning line, before the specs and again after a failed run.
  * 3. A change to e2e shared support (harness, fixtures) matches no single spec:

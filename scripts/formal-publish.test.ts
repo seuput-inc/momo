@@ -3,7 +3,22 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { parse } from "yaml";
 import { publish, type RawManifest } from "./formal-publish";
+
+it("verifies models in parallel and queues every stamp for the same branch", () => {
+	const workflow = parse(fs.readFileSync(path.join(import.meta.dirname, "../.github/workflows/formal.yml"), "utf8"));
+	expect(workflow.concurrency.group).toBe(`formal-\${{ github.ref }}-\${{ inputs.only || 'all' }}`);
+	expect(workflow.jobs.publish).toMatchObject({
+		if: "inputs.stamp",
+		needs: "collect",
+		concurrency: {
+			group: `formal-publish-\${{ github.ref }}`,
+			"cancel-in-progress": false,
+			queue: "max",
+		},
+	});
+});
 
 describe("publishing a formal stamp onto a branch head", () => {
 	let repo: string;

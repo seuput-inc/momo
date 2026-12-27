@@ -17,9 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Four release shards dealt by scripts/windows-release-costs.json (measured @smoke seconds per spec file):
-        # v0.18.14's three ran 80, 97 and 140 s of tests, and the slowest shard held `publish`.
-        shard: ${{ fromJSON(inputs.release_set && '[1,2,3,4]' || '[1]') }}
+        # Replaying v0.18.47-49's mean @smoke times against the old four shards gave a 122 s
+        # slowest shard. Six with refreshed costs give 64-68 s each, including every test.
+        shard: ${{ fromJSON(inputs.release_set && '[1,2,3,4,5,6]' || '[1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -70,6 +70,8 @@ jobs:
           fi
           wait "$pid_pw" || status=$?
           exit "$status"
+      # The upload only runs after the build and its byte checks succeed. The release still
+      # requires the full producer jobs, including the post-job Rust cache saves.
       - name: Join the Windows binary producers
         if: inputs.release_set
         shell: bash
@@ -77,7 +79,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for leg in core test-automation memory; do
-            bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 --require-success
+            bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 "Upload checked Windows binaries" --required
           done
       - if: inputs.release_set
         uses: ./.github/actions/run-artifact
@@ -121,11 +123,12 @@ jobs:
             throw "handle64.exe is not signed by Microsoft: $($signature.Status) $($signature.SignerCertificate.Subject)"
           }
           "MOMO_HANDLE_EXE=$exe" >> $env:GITHUB_ENV
+      # Preserve the two checks from the old dev dispatch once each, off the installer path.
       - name: Check the native test host and desktop launch contract
-        if: "!inputs.release_set"
+        if: matrix.shard == 1
         run: bunx vitest run scripts/verify-no-node.test.ts e2e/fixture/shell-launch.test.ts scripts/e2e-app-entry.test.ts
       - name: omp update while omp runs
-        if: "!inputs.release_set"
+        if: "!inputs.release_set || matrix.shard == 2"
         run: bun scripts/omp-update-lock-check.ts
       - name: Playwright e2e
         if: "!inputs.release_set"
@@ -187,5 +190,5 @@ jobs:
         env:
           SHARDS: ${{ needs.win-e2e.result }}
         run: |
-          node scripts/windows-release-reporter.mjs reports 4
+          node scripts/windows-release-reporter.mjs reports 6
           test "$SHARDS" = success

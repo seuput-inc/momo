@@ -12,9 +12,9 @@
  *      all required macOS jobs (`REQUIRED_MAC_CI_JOBS`) — matching how pushes to `main` split macOS into
  *      `mac-main.yml`.
  *
- * A release commit (`release: vX.Y.Z`) is checked on `dev` before `main` is pushed, so its own run normally answers,
- * and only that run can also hand over the binaries it built and tested (`CI_BUILDS`). When the exact SHA has no such
- * run, the commit's single parent may stand in for it, only when
+ * A release normally runs its checks on main. Reuse only evidence that already exists. Only an eligible
+ * dispatch on dev for the exact SHA can also hand over binaries it built and tested (`CI_BUILDS`).
+ * Without a qualifying exact run the commit's single parent may stand in for it, only when
  * the commit changes nothing the tests read except the release facts (`releaseOnlyParent`): its diff names
  * `package.json` and/or `CHANGELOG.md` alone, and `package.json` parses to the parent's object but for the
  * top-level `version` string. The parent's run(s) must then pass the same full verification.
@@ -25,8 +25,8 @@
  * closed (`false`) at once, never masked by another candidate or the parent, without failing `prepare`, so
  * `release.yml` safely falls back to running all verification jobs.
  *
- * Before pushing `main`, `node scripts/release-ci-verify.mjs --sha <commit>` asks the same question from a checkout
- * (gh's login) and exits 1, saying why, unless the release will skip the test groups and reuse every `CI_BUILDS` entry.
+ * Optional diagnostic: `node scripts/release-ci-verify.mjs --sha <commit>` describes reuse from a checkout.
+ * A missing run is normal. Run `bun run check:contracts` locally before promotion.
  */
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -61,7 +61,7 @@ export const REQUIRED_CI_JOBS = Object.freeze([...REQUIRED_CORE_CI_JOBS, ...REQU
 /**
  * What a release takes from the commit's own `dev` dispatch instead of compiling it: the job that builds and stores it
  * there, its artifacts (`<name>-<sha>` plus the source digest for core builds), the `prepare` output naming the run,
- * and what a release does without them.
+ * and a label for diagnostics.
  */
 export const CI_BUILDS = Object.freeze({
 	windows: {
@@ -69,23 +69,18 @@ export const CI_BUILDS = Object.freeze({
 		artifacts: ["windows-core", "ai-memory-Windows"],
 		output: "windows_run",
 		name: "the Windows core and memory builds",
-		without:
-			"rebuilds the Windows core, about 5 minutes on its longest path (about 12 when native/memory changed since the last release)",
 	},
 	macMemory: {
 		job: "mac / memory",
 		artifacts: ["ai-memory-macOS"],
 		output: "mac_memory_run",
 		name: "the macOS memory build",
-		without:
-			"builds the macOS memory binary, about 8 minutes on its longest path, when native/memory changed since the last release",
 	},
 	macCore: {
 		job: "mac / mac-smoke",
 		artifacts: ["macos-core"],
 		output: "mac_core_run",
 		name: "the macOS core build",
-		without: "rebuilds the macOS core on a cache miss, about 7 minutes on a cold runner before packaging",
 	},
 });
 
@@ -625,42 +620,30 @@ export async function verifyReleaseCi({ git = runGit, ...options }) {
 	}
 }
 
-/** What a release costs for each of `CI_BUILDS` no run supplies, and why. */
-function rebuildNotes(result) {
-	return Object.entries(CI_BUILDS)
-		.filter(([kind]) => !result[`${kind}RunId`])
-		.map(([kind, build]) => `This release ${build.without}: ${result[`${kind}Reason`]}.`);
-}
-
-/**
- * What `--sha` says about a verdict: ready only when the release repeats none of what the commit's CI run did.
- *
+/** The release owns every check for which it has no verified prior result.
  * @param {string} sha
  * @param {Awaited<ReturnType<typeof verifyReleaseCi>>} result
  */
-export function readiness(sha, result) {
-	const repeats = result.verified
-		? rebuildNotes(result)
-		: [`the release runs every test group again: ${result.reason}`];
-	if (repeats.length > 0) return { ready: false, lines: repeats.map(note => `NOT READY ${sha}: ${note}`) };
-	const builds = Object.entries(CI_BUILDS).map(([kind, build]) => `run ${result[`${kind}RunId`]} ${build.name}`);
-	return {
-		ready: true,
-		lines: [
-			`READY ${sha}: ci.yml run ${result.runId} covers the test groups, ${builds.join(", ")}. The release stages the shipping and test Tauri hosts in parallel.`,
-		],
-	};
+export function reusePlan(sha, result) {
+	if (!result.verified) return [`Running all release.yml verification jobs for ${sha} (${result.reason}).`];
+	const which = result.via === "exact" ? sha : `parent ${result.sha} of ${sha}`;
+	return [
+		`ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${which} (${result.reason}).`,
+		...Object.entries(CI_BUILDS).map(([kind, build]) => {
+			const run = result[`${kind}RunId`];
+			return run
+				? `Can reuse ${build.name} from run ${run}.`
+				: `Use main's cache or build ${build.name} (${result[`${kind}Reason`]}).`;
+		}),
+	];
 }
 
-/** The answer `prepare` will reach for `commit`, from a checkout and before the push that starts the release. */
-async function checkBeforePush(commit) {
+async function describeReuse(commit) {
 	const run = (command, args) => execFileSync(command, args, { encoding: "utf8" }).trim();
 	const sha = run("git", ["rev-parse", "--verify", `${commit}^{commit}`]);
 	const repository = run("gh", ["repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"]);
 	const result = await verifyReleaseCi({ repository, sha, token: run("gh", ["auth", "token"]) });
-	const { ready, lines } = readiness(sha, result);
-	console.log(lines.join("\n"));
-	if (!ready) process.exitCode = 1;
+	console.log(reusePlan(sha, result).join("\n"));
 }
 
 async function main() {
@@ -679,7 +662,7 @@ async function main() {
 			i++;
 		}
 	}
-	if (localSha) return checkBeforePush(localSha);
+	if (localSha) return describeReuse(localSha);
 
 	const repository = process.env.GITHUB_REPOSITORY ?? "";
 	const sha = process.env.GITHUB_SHA ?? "";
@@ -701,17 +684,8 @@ async function main() {
 				fs.appendFileSync(process.env.GITHUB_OUTPUT, `${build.output}=${run}\n`);
 			}
 		}
-		// `scripts/watch-run.ts` prints these as soon as `prepare` ends.
-		for (const note of rebuildNotes(result)) console.log(`::warning::${note}`);
-		const which = result.via === "exact" ? `${sha}` : `parent ${result.sha} of ${sha}`;
-		console.log(
-			`::notice::ci.yml run ${result.runId} verified all ${REQUIRED_CI_JOBS.length} required jobs for ${which} (${result.reason}); skipping duplicate test jobs in release.yml.`,
-		);
-	} else {
-		console.log(
-			`::warning::ci.yml verification did not match for ${sha || "<unknown>"} (${result.reason}); running all release.yml verification jobs.`,
-		);
 	}
+	for (const line of reusePlan(sha || "<unknown>", result)) console.log(`::notice::${line}`);
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) {

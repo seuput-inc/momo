@@ -34,7 +34,21 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	expect(release["windows-app-set"].with.release_set).toBe(true);
 	const producer = release["bins-win"];
 	expect(producer.strategy["fail-fast"]).toBe(false);
-	const uploads = producer.strategy.matrix.include.filter((entry: { path?: string }) => entry.path);
+	const binaries: Step[] = producer.steps;
+	const stage = binaries.findIndex(step => step.name === "Stage checked native binaries");
+	expect(stage).toBeGreaterThan(-1);
+	expect(binaries[stage].with).toMatchObject({ packages: "false", native: "true" });
+	expect(binaries[stage].with?.policy).toBeUndefined();
+	const upload = binaries.findIndex(step => step.name === "Upload checked Windows binaries");
+	for (const action of ["install", "tauri-shell", "memory"]) {
+		const build = binaries.findIndex(step => step.uses === `./.github/actions/${action}`);
+		expect(build).toBeGreaterThan(-1);
+		expect(upload).toBeGreaterThan(build);
+		expect(binaries[build]["continue-on-error"]).toBeUndefined();
+	}
+	expect(binaries[upload].if).toBeUndefined();
+	expect(binaries[upload].with).toMatchObject({ "if-no-files-found": "error", overwrite: true });
+	const uploads = producer.strategy.matrix.include.filter((entry: { kind: string }) => entry.kind !== "release");
 	const kinds = uploads.map((entry: { kind: string }) => entry.kind);
 	expect(kinds).toEqual(["core", "test-automation", "memory"]);
 	const downloads = steps.filter(isDownload);
@@ -50,7 +64,9 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	expect(downloads.map(step => step.uses === RUN_ARTIFACT)).toEqual([false, true, true, true]);
 	expect(steps[join].if).toBe("inputs.release_set");
 	expect(steps[join].run).toContain(`for leg in ${kinds.join(" ")}; do`);
-	expect(steps[join].run).toContain('bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 --require-success');
+	expect(steps[join].run).toContain(
+		'bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 "Upload checked Windows binaries" --required',
+	);
 	expect(steps.find(step => step.uses === "./.github/actions/install")?.with?.native).toContain(
 		"release_set && 'false'",
 	);
@@ -85,14 +101,42 @@ it("downloads Chromium and selects the shard's tests while the binary producers 
 	expect(stage).toBeLessThan(run);
 });
 
-it("requires a successful memory build before the Windows package downloads it", () => {
-	const packaging: Step[] = release.win.steps;
-	const download = packaging.findIndex(step => step.with?.name === "windows-app-memory");
+it.each([
+	["win", "core", ".cache/momo-bin", "bun scripts/build-native.ts --check"],
+	["win", "memory", "resources/ai-memory-bin", "bun run build:memory -- --check"],
+	["win", "release", "resources/momo-tauri", "bun run build:tauri -- --check"],
+	["win-smoke", "test-automation", "resources/momo-tauri", "bun run build:tauri -- --check --test-automation"],
+])("%s checks this run's %s bytes without depending on a cache save", (job, kind, path, check) => {
+	const inputs: Step[] = release[job].steps;
+	expect(release["bins-win"].strategy.matrix.include).toContainEqual(expect.objectContaining({ kind, path }));
+	const download = inputs.findIndex(step => step.with?.name === `windows-app-${kind}`);
 	expect(download).toBeGreaterThan(0);
-	expect(packaging[download - 1].run).toBe(
-		'bash scripts/ci-wait-job.sh "bins-win (windows, memory)" 900 --require-success',
+	expect(inputs[download - 1].run).toBe(
+		`bash scripts/ci-wait-job.sh "bins-win (windows, ${kind})" 2700 "Upload checked Windows binaries" --required`,
 	);
-	expect(packaging[download].uses).toBe(RUN_ARTIFACT);
+	expect(inputs[download].uses).toBe(RUN_ARTIFACT);
+	expect(inputs[download].with?.path).toBe(path);
+	expect(inputs[download + 1].run).toBe(check);
+	const consumer = inputs.findIndex(step =>
+		job === "win" ? step.name === "Package" : step.uses === "./.github/actions/update-candidate",
+	);
+	expect(consumer).toBeGreaterThan(download + 1);
+	expect(inputs.some(step => step.uses === "./.github/actions/tauri-shell" || step.with?.native === "true")).toBe(
+		false,
+	);
+});
+
+it("prepares the Windows test host during packaging but waits for the verified setup before installing", () => {
+	const smoke = release["win-smoke"];
+	expect(smoke.needs).toBe("prepare");
+	const inputs: Step[] = smoke.steps;
+	const join = inputs.findIndex(step => step.uses === "./.github/actions/update-candidate");
+	expect(join).toBeGreaterThan(inputs.findIndex(step => step.uses === "./.github/actions/install"));
+	expect(inputs[join].with).toMatchObject({ producer: "win", path: expect.stringMatching(/\/win-smoke-setup$/) });
+	expect(inputs[join + 1].run).toContain("Start-Process -FilePath $setup");
+	expect(inputs[join + 2].run).toContain("tauri-release-automation-check.ts --expect-automation");
+	expect(inputs[join + 2].run).toContain("bun scripts/tauri-native-smoke.ts");
+	expect(release.publish.if).toContain("needs.win-smoke.result == 'success'");
 });
 
 // Run 49679378404: `win-update-real (feed)` read "Artifact not found for name: momo-win" 2 s after `win`'s upload
@@ -171,8 +215,8 @@ it("downloads through run-artifact wherever a step waited on another job's uploa
 			expect(next.uses, `${where}: the download after step ${i}`).toBe(RUN_ARTIFACT);
 		});
 	}
-	// update-candidate (mac and win), the Windows package's memory binary, the Windows app set's join.
-	expect(joins).toBe(3);
+	// update-candidate, the Mac core, three Windows package inputs, the test host and the Windows app set.
+	expect(joins).toBe(7);
 });
 
 /** The release set's shard numbers, read from the matrix expression `inputs.release_set && '[…]' || '[1]'`. */
@@ -180,6 +224,15 @@ function releaseShards(): number[] {
 	const match = /inputs\.release_set && '(\[[\d,]+\])' \|\| '\[1\]'/.exec(windows["win-e2e"].strategy.matrix.shard);
 	return JSON.parse(match?.[1] ?? "[]");
 }
+
+it("retains both Windows diagnostics once each without serializing the installer", () => {
+	const contracts = steps.find(step => step.run?.includes("scripts/verify-no-node.test.ts"));
+	expect(contracts?.if).toBe("matrix.shard == 1");
+	expect(contracts?.run).toContain("e2e/fixture/shell-launch.test.ts scripts/e2e-app-entry.test.ts");
+	const lock = steps.find(step => step.run === "bun scripts/omp-update-lock-check.ts");
+	expect(lock?.if).toBe("!inputs.release_set || matrix.shard == 2");
+	for (const step of [contracts, lock]) expect(step?.["continue-on-error"]).toBeUndefined();
+});
 
 it("requires one independent report per release shard before publishing and keeps diagnostic grep separate", () => {
 	const shards = releaseShards();
@@ -209,14 +262,16 @@ it("requires one independent report per release shard before publishing and keep
 // shard 3 (`remote-devices`, `preview`, `split-select`, `interrupted-resume`, `remote-host-family`) ended 2.6 min
 // after the first and held `publish`. The measured costs dealt over the release shards keep every shard near an even
 // split, and an added @smoke spec that outgrows them calls for another shard instead of a longer release.
-it("deals the measured @smoke costs so no release shard runs much over 1.5 minutes of tests", () => {
+it("keeps all measured @smoke files in six balanced shards of at most 75 seconds", () => {
 	const shards = releaseShards();
-	expect(shards.length).toBeGreaterThanOrEqual(4);
+	expect(shards).toHaveLength(6);
 	const files = Object.entries(smokeCosts).map(([file, seconds]) => ({ file, seconds: Math.max(1, seconds) }));
 	for (const { file } of files) expect(existsSync(join(import.meta.dirname, "../e2e", file)), file).toBe(true);
 	const weight = new Map(files.map(({ file, seconds }) => [file, seconds]));
-	const totals = deal(files, shards.length).map(bin => bin.reduce((sum, file) => sum + (weight.get(file) ?? 0), 0));
+	const bins = deal(files, shards.length);
+	expect(bins.flat().sort()).toEqual([...weight.keys()].sort());
+	const totals = bins.map(bin => bin.reduce((sum, file) => sum + (weight.get(file) ?? 0), 0));
 	const even = totals.reduce((sum, seconds) => sum + seconds, 0) / shards.length;
-	expect(Math.max(...totals)).toBeLessThanOrEqual(100);
+	expect(Math.max(...totals)).toBeLessThanOrEqual(75);
 	expect(Math.max(...totals)).toBeLessThanOrEqual(even * 1.1);
 });

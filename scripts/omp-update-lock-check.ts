@@ -20,8 +20,8 @@
  *
  * Bun reads the home directory once at startup, so the check runs in a child
  * started with the isolated environment (as setup-install-check.ts does).
- * Only ci.yml's manual `win_e2e` run runs it on Windows (18 s it would add to
- * release.yml's `win` critical path).
+ * windows-app-set.yml runs this once in both diagnostics and releases. The
+ * installer job can proceed independently of this test.
  */
 
 import { spawnSync } from "node:child_process";

@@ -1,11 +1,6 @@
-# Pre-flight on every push to main (the blocking checks release.yml runs:
-# types, biome, surface policy, vitest, the build,
-# Momo's Rust on Linux and Windows, all in parallel; the macOS checks
-# (the native smoke, Rust on macOS, the memory build) are mac-main.yml
-# beside it), so a release finds nothing red that a push did not already
-# show; a pull request (and a manual run) runs the Linux jobs
-# alone, `native`'s Linux leg among them. Windows packaging, the real-omp e2e
-# and the NSIS/DMG packages stay in release.yml.
+# Checks for ordinary pushes to main, pull requests and on-demand diagnostics.
+# On release commits release.yml owns all three platforms. Use the local
+# `bun run check:contracts` before promotion. No dev dispatch is required.
 #
 # The queue is managed by the workflow, not by whoever dispatches (.momo/rules/e2e-ci-windows.md › CI › The check
 # queue): each push branch has one run going and the newest waiting, a dispatch replaces its own older run, `gate`
@@ -47,11 +42,11 @@ on:
   workflow_dispatch:
     inputs:
       batch:
-        description: "Run every Linux and Windows job a push to main runs, on this ref (a branch's, or dev's, full verdict on demand)"
+        description: "Run Linux and Windows diagnostics on this ref"
         type: boolean
         default: false
       mac:
-        description: "Also run the macOS jobs a push to main runs (mac-smoke, memory, native macOS): with batch, the gate right before landing"
+        description: "Also run macOS diagnostics (mac-smoke, memory, native macOS)"
         type: boolean
         default: false
       e2e:

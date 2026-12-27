@@ -1905,6 +1905,7 @@ async fn mirrors_the_hosts_connection_wait_and_sends_the_users_cancel() {
 
 #[tokio::test]
 async fn mirrors_the_hosts_scheduled_retry_by_this_computers_clock() {
+    let _serial = clock::TEST_CLOCK.lock().await;
     let r = rig();
     let before = clock::now_ms() as f64;
     r.tab.handle_event(

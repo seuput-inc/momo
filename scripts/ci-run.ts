@@ -2,7 +2,7 @@
  * Dispatch a workflow on GitHub's runners through the check queue's front door.
  *
  *   bun scripts/ci-run.ts ci --ref omp/agent/foo -f batch=true
- *   bun scripts/ci-run.ts ci --ref omp/agent/foo -f batch=true -f mac=true      the landing gate
+ *   bun scripts/ci-run.ts ci --ref omp/agent/foo -f batch=true -f mac=true      optional three-OS diagnostics
  *   bun scripts/ci-run.ts e2e-nightly --ref omp/agent/foo -f specs="e2e/a.e2e.ts"
  *   bun scripts/ci-run.ts flake-probe --ref omp/agent/foo -f spec=e2e/a.e2e.ts -f os=windows
  *   options: --ref <branch> (default: the current branch), -f key=value (any number), --dry-run

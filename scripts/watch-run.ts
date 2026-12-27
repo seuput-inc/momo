@@ -14,8 +14,8 @@
  * step and the first error lines of its log, then exits 1 while the other jobs still run. A run that
  * ends in success exits 0; one that ends otherwise (cancelled) exits 1.
  *
- * A release.yml run also prints `prepare`'s warnings as soon as that job ends (why a release will rebuild what its CI
- * run already built) and, at the end, how long it took to publish against the ten-minute target. A slow release says
+ * A release.yml run prints `prepare`'s warnings when that job ends and the time to publication
+ * against the ten-minute target. A slow release says
  * SLOW and still exits 0: it is out.
  *
  * Run it as a plain bash command and `wait` (past 60 s omp moves it to the background by itself; bash `async: true`
