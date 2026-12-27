@@ -37,6 +37,7 @@ import { newDocumentPath } from "./home-tree";
 import { draftOutline, savedOutline } from "./outline";
 import { PaneDivider } from "./PaneDivider";
 import { Rows } from "./Rows";
+import { useDocumentKeys } from "./use-document-keys";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
 import { linkIndex } from "./wiki-links";
 
@@ -56,6 +57,7 @@ export function HomeRepoPage() {
 	const phase = useHomeRepoStore(state => state.phase);
 	const binding = useHomeRepoStore(state => state.snapshot?.binding);
 	const failure = useHomeRepoStore(state => state.failure);
+	useDocumentKeys();
 	useEffect(() => {
 		const { refresh, saveAll } = useHomeRepoStore.getState();
 		void refresh();
@@ -147,15 +149,23 @@ function HomeWorkspace() {
 			views={!phone}
 		/>
 	);
+	const missing = (name: string) => setNaming({ kind: "new", name });
+	const showGraph = () => {
+		store().saveAll();
+		setScope("local");
+		store().show("graph");
+	};
 	const aside = (onPicked?: () => void) => (
 		<DocumentAside
+			index={index}
 			links={links}
+			onGraph={showGraph}
 			onHeading={item => showHeading.current(item)}
+			onMissing={maySave() ? missing : undefined}
 			onPicked={onPicked}
 			outline={outline}
 		/>
 	);
-	const missing = (name: string) => setNaming({ kind: "new", name });
 	const treeOpen = !phone && panes.leftOpen;
 	const asideOpen = !phone && panes.rightOpen && view === "document";
 	const toggleTree = (
@@ -282,11 +292,7 @@ function HomeWorkspace() {
 						edges={links.data?.links ?? []}
 						index={index}
 						leading={toggleTree}
-						onGraph={() => {
-							store().saveAll();
-							setScope("local");
-							store().show("graph");
-						}}
+						onGraph={showGraph}
 						onMissing={missing}
 						onRename={target => setNaming({ kind: "rename", path: target })}
 						onTag={tag => {

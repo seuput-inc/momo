@@ -1,0 +1,107 @@
+/* The home repo's document: its three views, the small graph and the look at a document. Loaded with DocumentPane and ⌘K's parts. */
+[data-home-pane] {
+	container-type: inline-size;
+}
+.omp-home-body {
+	display: grid;
+	flex: 1;
+	min-height: 0;
+	grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+}
+.omp-home-body[data-home-body="split"] {
+	grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+.omp-home-body[data-home-body="split"] > [data-home-drawn] {
+	border-left: 1px solid var(--sc-line);
+}
+/* Too narrow for two columns of text: the picture goes under the editor. */
+@container (max-width: 560px) {
+	.omp-home-body[data-home-body="split"] {
+		grid-template: minmax(0, 1fr) minmax(0, 1fr) / minmax(0, 1fr);
+	}
+	.omp-home-body[data-home-body="split"] > [data-home-drawn] {
+		border-top: 1px solid var(--sc-line);
+		border-left: 0;
+	}
+}
+
+/* The switch sits in a 36 px bar beside 24 px buttons. */
+.omp-home-modes {
+	margin: 0 2px;
+	padding: 1px;
+}
+.omp-home-modes > button {
+	height: 22px;
+	padding: 0 7px;
+	font-size: var(--sc-font-xs);
+}
+
+.omp-home-mini {
+	position: relative;
+	overflow: hidden;
+}
+.omp-home-mini line {
+	stroke: var(--sc-line-strong);
+}
+.omp-home-mini circle {
+	fill: var(--sc-text-muted);
+}
+.omp-home-mini line[data-missing],
+.omp-home-mini circle[data-missing] {
+	stroke-dasharray: 3 3;
+}
+.omp-home-mini circle:is([data-missing], [data-replaced]) {
+	fill: var(--sc-surface-canvas);
+	stroke: var(--sc-text-muted);
+}
+[data-sheet-placement] .omp-home-mini circle:is([data-missing], [data-replaced]) {
+	fill: var(--sc-surface-popover);
+}
+.omp-home-mini line[data-near] {
+	stroke: var(--sc-accent);
+}
+.omp-home-mini circle[data-near][data-near] {
+	fill: var(--sc-accent);
+	stroke: var(--sc-accent);
+}
+.omp-home-mini .omp-home-mini-centre {
+	fill: var(--sc-accent);
+}
+/* The name stands on the far side of its dot, clear of the lines; the press takes both. */
+.omp-home-mini-node {
+	position: absolute;
+	overflow: hidden;
+	max-width: 31%;
+	min-width: 24px;
+	padding: 14px 2px 0;
+	font-size: var(--sc-font-2xs);
+	line-height: 14px;
+	text-align: center;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	transform: translate(-50%, -8px);
+}
+.omp-home-mini-node[data-above] {
+	padding: 0 2px 14px;
+	transform: translate(-50%, -20px);
+}
+
+/* One line of chips: a longer one scrolls. */
+.omp-home-filters {
+	display: flex;
+	flex: none;
+	gap: 4px;
+	overflow-x: auto;
+	padding: 6px 12px;
+	border-bottom: 1px solid var(--sc-line);
+	scrollbar-width: none;
+}
+
+/* As tall for a short page as for a long one, so the list above it stands still while the rows are walked. */
+.omp-home-palette-preview {
+	flex: none;
+	height: 72px;
+	overflow: hidden;
+	padding: 8px 14px;
+	border-top: 1px solid var(--sc-line);
+}

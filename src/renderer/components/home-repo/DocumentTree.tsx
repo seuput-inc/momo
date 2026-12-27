@@ -13,11 +13,13 @@ import {
 	ShieldAlert,
 	ShieldCheck,
 	Star,
+	StarOff,
 	TriangleAlert,
 	Waypoints,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { HomeNode } from "../../../shared/home-repo";
+import { uiLocale } from "../../lib/format";
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { homeError, useHomeRepoStore } from "../../stores/home-repo";
 import {
@@ -38,6 +40,7 @@ import { Rows } from "./Rows";
 
 /** Rows of one folder or one filter result drawn at once; the filter reaches the rest. */
 const ROW_LIMIT = 300;
+const RECENT_ROWS = 5;
 
 function mark(node: HomeNode, words: ReturnType<typeof useHomeWords>): ReactNode {
 	if (node.indexError)
@@ -113,6 +116,11 @@ export function DocumentTree({
 			) : (
 				<Folder className="size-(--sc-icon-sm)" />
 			),
+			trailing: (
+				<span className="shrink-0 text-sc-2xs text-(--sc-text-muted) tabular-nums" data-folder-count={child.path}>
+					{child.count.toLocaleString(uiLocale())}
+				</span>
+			),
 			// A folded folder's rows are not built: a repository can hold ten thousand documents.
 			children: expanded.has(child.path) ? branch(child) : [{ id: `${child.path}/`, label: "" }],
 		})),
@@ -126,8 +134,8 @@ export function DocumentTree({
 	const favourites = list(marks.favourites);
 	const recents = list(marks.recents)
 		.filter(node => node.path !== shown)
-		.slice(0, 5);
-	const shortcuts = (label: string, items: HomeNode[], icon: ReactNode) =>
+		.slice(0, RECENT_ROWS);
+	const shortcuts = (label: string, items: HomeNode[], icon: ReactNode, starred = false) =>
 		items.length > 0 && (
 			<section aria-label={label} className="px-1.5 pt-1">
 				<SectionLabel as="h3" className="px-1.5 pb-0.5">
@@ -135,6 +143,18 @@ export function DocumentTree({
 				</SectionLabel>
 				{items.map(node => (
 					<ListRow
+						actionCount={starred ? 1 : undefined}
+						actions={
+							starred ? (
+								<IconButton
+									icon={<StarOff />}
+									label={words.removeFavourite}
+									onClick={() => useHomeRepoStore.getState().toggleFavourite(node.path)}
+									size="sm"
+								/>
+							) : undefined
+						}
+						actionsOnHover
 						key={node.path}
 						leading={icon}
 						onClick={() => pick(node.path)}
@@ -182,7 +202,7 @@ export function DocumentTree({
 				)}
 				{listed && !filtering && (
 					<>
-						{shortcuts(words.favourites, favourites, <Star aria-hidden className="size-(--sc-icon-sm)" />)}
+						{shortcuts(words.favourites, favourites, <Star aria-hidden className="size-(--sc-icon-sm)" />, true)}
 						{shortcuts(words.recents, recents, <FileText aria-hidden className="size-(--sc-icon-sm)" />)}
 						<section aria-label={words.files} className="px-1.5 pt-1">
 							<SectionLabel as="h3" className="px-1.5" count={nodes.length}>
