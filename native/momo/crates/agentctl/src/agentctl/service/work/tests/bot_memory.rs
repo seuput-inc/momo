@@ -1089,6 +1089,108 @@ async fn recall_searches_registered_stock_chat_through_the_host_and_keeps_memory
 }
 
 #[tokio::test]
+async fn recall_counts_distinct_visible_excerpts_after_masking_across_memory_sources() {
+    let (ctl, _) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, _| match method {
+            "stored" => Some(json!([{"id":"hidden","path":"time_hidden.jsonl","hidden":true}])),
+            "memory.query" => Some(json!({"result":{
+                "conclusion_hits":[
+                    {"session_id":"hidden","excerpt":"검색 결과 B"},
+                    {"session_id":"a","excerpt":"검색 결과 A password=first_value"}
+                ],
+                "raw_hits":[{"session_id":"copy","excerpt":"검색 결과 A password=second_value"}],
+                "hits":[
+                    {"path":"notes/b.md","snippet":"검색 결과 B"},
+                    {"path":"notes/c.md","snippet":"검색 결과 C"}
+                ]
+            }})),
+            _ => None,
+        }),
+    );
+    let (body, err) = run(
+        &ctl,
+        "momo_recall",
+        json!({"query":"검색","project":"demo","limit":2}),
+    )
+    .await;
+    assert!(!err, "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{body}");
+    assert_eq!(hits[0]["session"], "a");
+    assert_eq!(hits[0]["excerpt"], "검색 결과 A password=[redacted]");
+    assert_eq!(hits[1]["path"], "notes/b.md");
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn recall_stops_after_distinct_owner_links_not_duplicate_journals() {
+    let (ctl, _) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, args| match method {
+            "stored" => Some(json!(["a", "copy", "b", "later"].map(|id| {
+                json!({"id":id,"path":format!("momo-journal:{id}"),"cwd":"/repo"})
+            }))),
+            "memory.query" => {
+                Some(json!({"result":{"hits":[{"path":"notes/c.md","snippet":"검색 C"}]}}))
+            }
+            "memory.journal" => Some(match args["sessionPath"].as_str().unwrap() {
+                "momo-journal:a" => json!([
+                    {"role":"user","content":"검색 https://example.com/a"},
+                    {"role":"assistant","content":"검색 https://example.com/a"}
+                ]),
+                "momo-journal:copy" => {
+                    json!([{"role":"user","content":"검색 https://example.com/a"}])
+                }
+                "momo-journal:b" => json!([{"role":"user","content":"검색 https://example.com/b"}]),
+                _ => panic!("two unique owner links already filled the limit"),
+            }),
+            _ => None,
+        }),
+    );
+    let (body, err) = run(&ctl, "momo_recall", json!({"query":"검색","limit":2})).await;
+    assert!(!err, "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{body}");
+    assert_eq!(hits[0]["session"], "a");
+    assert_eq!(hits[1]["session"], "b");
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn recall_fills_the_limit_across_journals_memory_and_stock() {
+    let (ctl, _) = rig(
+        family(),
+        Caps::default(),
+        main_of(|method, _| match method {
+            "stored" => Some(json!([
+                {"id":"native","path":"momo-journal:native","cwd":"/repo"},
+                {"id":"s1","path":"time_s1.jsonl","cwd":"/repo","snippet":"검색 A"},
+                {"id":"s2","path":"time_s2.jsonl","cwd":"/repo","snippet":"검색 A"},
+                {"id":"s3","path":"time_s3.jsonl","cwd":"/repo","snippet":"검색 B"}
+            ])),
+            "memory.query" => {
+                Some(json!({"result":{"hits":[{"path":"notes/a.md","snippet":"검색 A"}]}}))
+            }
+            "memory.journal" => Some(json!([{"role":"user","content":"검색 A"}])),
+            _ => None,
+        }),
+    );
+    let (body, err) = run(&ctl, "momo_recall", json!({"query":"검색","limit":2})).await;
+    assert!(!err, "{body}");
+    let result: Value = serde_json::from_str(&body).unwrap();
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{body}");
+    assert_eq!(hits[0]["session"], "native");
+    assert_eq!(hits[1]["session"], "s3");
+    ctl.host.port().close();
+}
+
+#[tokio::test]
 async fn recall_deduplicates_and_bounds_multibyte_results() {
     let (ctl, _) = rig(
         family(),

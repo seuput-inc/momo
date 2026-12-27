@@ -132,6 +132,7 @@ impl Matches {
         limit: usize,
     ) {
         let mut found = Vec::new();
+        let mut best = 2;
         for (owner, text) in messages {
             if row.native_handle.is_some() && !owner && !found.is_empty() {
                 break;
@@ -141,11 +142,15 @@ impl Matches {
             }
             if let Some((link, snippet)) = query.snippet(&text) {
                 let rank = if owner { if link { 0 } else { 1 } } else { 2 };
-                let pos = found.partition_point(|(r, _)| *r <= rank);
-                if pos < limit && !found.iter().any(|(_, s)| *s == snippet) {
-                    found.insert(pos, (rank, snippet));
-                    found.truncate(limit);
-                    if found.len() == limit && found.last().is_some_and(|(rank, _)| *rank == 0) {
+                // Keep only this journal's best rank. An assistant repeating
+                // the owner's link must not claim that excerpt first.
+                if rank < best {
+                    found.clear();
+                    best = rank;
+                }
+                if rank == best && found.len() < limit && !found.contains(&snippet) {
+                    found.push(snippet);
+                    if found.len() == limit && best == 0 {
                         break;
                     }
                 }
@@ -154,24 +159,26 @@ impl Matches {
         if found.is_empty()
             && let Some((_, snippet)) = query.snippet(&row.title)
         {
-            found.push((2, snippet));
+            found.push(snippet);
         }
-        // Show replies only when the owner did not supply the evidence.
-        if let Some((rank, _)) = found.first() {
-            let rank = *rank;
-            found.retain(|(r, _)| *r == rank);
-        }
-        self.hits.extend(
-            found
-                .into_iter()
-                .map(|(rank, s)| (rank, journal_hit(row, &s))),
-        );
+        self.hits
+            .extend(found.into_iter().map(|s| (best, journal_hit(row, &s))));
     }
 }
 
 fn journal_hit(row: &StoredSession, snippet: &str) -> Value {
     json!({"source":"journal","session":row.id,"title":excerpt(&row.title),
         "folder":row.cwd,"modified":row.modified,"excerpt":excerpt(snippet)})
+}
+
+// Count what the caller can actually read. Different sources (or secrets)
+// can produce the same masked, shortened excerpt. Keep the first in rank order.
+fn unique_excerpts() -> impl FnMut(&Value) -> bool {
+    let mut seen = HashSet::new();
+    move |hit| {
+        let text = hit["excerpt"].as_str().unwrap_or_default();
+        text.is_empty() || seen.insert(text.to_owned())
+    }
 }
 
 fn memory_hits(
@@ -181,6 +188,7 @@ fn memory_hits(
     visible: impl Fn(&str) -> bool,
 ) -> Vec<Value> {
     let mut hits = Vec::new();
+    let mut unique = unique_excerpts();
     let results = &pages["result"];
     for kind in ["conclusion_hits", "raw_hits", "hits"] {
         for hit in results[kind].as_array().into_iter().flatten() {
@@ -208,9 +216,13 @@ fn memory_hits(
                 .as_str()
                 .or_else(|| hit["snippet"].as_str())
                 .unwrap_or_default();
-            hits.push(json!({"source":kind,"workspace":pages["workspace"],"project":pages["project"],
+            let hit = json!({"source":kind,"workspace":pages["workspace"],"project":pages["project"],
                     "session":hit["session_id"],"path":hit["path"],"created":hit["created_at"],
-                    "title":excerpt(hit["title"].as_str().unwrap_or_default()),"excerpt":excerpt(body)}));
+                    "title":excerpt(hit["title"].as_str().unwrap_or_default()),"excerpt":excerpt(body)});
+            if !unique(&hit) {
+                continue;
+            }
+            hits.push(hit);
             if hits.len() == limit {
                 return hits;
             }
@@ -332,6 +344,7 @@ impl AgentControl {
             bot_rows.retain(|row| !hidden.contains(&row.id) && in_range(&row.modified));
             let mut native = Vec::new();
             let mut stock = Vec::new();
+            let mut unique_stock = unique_excerpts();
             let needle = query.to_lowercase();
             for row in &rows {
                 let here = folder.map_or_else(
@@ -358,15 +371,17 @@ impl AgentControl {
                 }
                 if row.path.starts_with("momo-journal:") {
                     native.push(row);
-                } else if stock.len() >= limit {
-                    continue;
-                } else if let Some(snippet) = &row.snippet {
-                    stock.push(journal_hit(row, snippet));
-                } else if let Some(text) = [&row.title, &row.first_message]
-                    .into_iter()
-                    .find(|text| text.to_lowercase().contains(&needle))
+                } else if stock.len() < limit
+                    && let Some(text) = row.snippet.as_ref().or_else(|| {
+                        [&row.title, &row.first_message]
+                            .into_iter()
+                            .find(|text| text.to_lowercase().contains(&needle))
+                    })
                 {
-                    stock.push(journal_hit(row, text));
+                    let hit = journal_hit(row, text);
+                    if unique_stock(&hit) {
+                        stock.push(hit);
+                    }
                 }
             }
             native.sort_by(|a, b| b.modified.cmp(&a.modified));
@@ -432,8 +447,14 @@ impl AgentControl {
                 .map_err(|_| Fail::other("Journal search interrupted"))?;
                 if let Some(found) = result {
                     partial |= found.partial;
+                    if found.hits.is_empty() {
+                        continue;
+                    }
                     matches.extend(found.hits);
                     matches.sort_by_key(|(rank, _)| *rank);
+                    // A later owner link can outrank an earlier copy from an assistant.
+                    let mut unique = unique_excerpts();
+                    matches.retain(|(_, hit)| unique(hit));
                     matches.truncate(limit);
                     if matches.len() == limit && matches.last().is_some_and(|(rank, _)| *rank == 0)
                     {
@@ -455,7 +476,6 @@ impl AgentControl {
                 .into_iter()
                 .map(|(_, hit)| hit)
                 .chain(stock)
-                .take(limit)
                 .collect();
             // A long scan can overlap a hide, deletion or transfer. Revalidate
             // the bot's private sources before returning any excerpts.
@@ -473,15 +493,12 @@ impl AgentControl {
                     }
                 }
             }
+            hits.retain(unique_excerpts());
+            hits.truncate(limit);
         }
-        let mut seen = HashSet::new();
         let mut bytes = 0;
         let mut clipped = false;
         hits.retain(|hit| {
-            let text = hit["excerpt"].as_str().unwrap_or_default();
-            if !text.is_empty() && !seen.insert(text.to_string()) {
-                return false;
-            }
             let size = hit.to_string().len() + 1;
             if bytes + size > RESPONSE_BYTES - 512 {
                 clipped = true;
