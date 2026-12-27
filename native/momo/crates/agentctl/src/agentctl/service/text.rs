@@ -2,16 +2,16 @@
 //! reads, the ids and names a session is told by, and the rules over transcripts. Pure; each is replayed against
 //! tables captured from the TypeScript (`captured.json`, `tests.rs`). Cuts count UTF-16 units as JavaScript did (`js`).
 
-use std::collections::HashSet;
+use std::{borrow::Cow, collections::HashSet};
 
 use serde_json::Value;
 
 use super::fail::{Fail, R, fail};
 use super::js::{cut, len16, number, one_line, tail16, trim, trim_end};
 use super::types::{
-    AgentMessage, Block, Content, ControlAsk, ControlTab, MergePrediction, MessagesPage,
-    OpenElsewhere, ScheduleRow, ScheduleRun, StoredSession, StoredWork, TabStatus, Tool, UiRequest,
-    WorktreeSetupReport,
+    AgentMessage, Block, CommandDetails, Content, ControlAsk, ControlTab, MergePrediction,
+    MessagesPage, OpenElsewhere, ScheduleRow, ScheduleRun, StoredSession, StoredWork, TabStatus,
+    Tool, UiRequest, WorktreeSetupReport,
 };
 use super::wrap::{
     AGENT_CARD_PREFIX, AGENT_SCHEDULE_PREFIX, agent_task_title, dispatch_mark, parse_agent_message,
@@ -683,7 +683,6 @@ fn is_word(c: char) -> bool {
 /// A successful process that only describes or enumerates a check cannot
 /// verify a change, even when invoked through the native check runner.
 pub(super) fn verifies_work(command: &str) -> bool {
-    let command = command.strip_prefix("momo check -- ").unwrap_or(command);
     !command.contains([';', '&', '|', '\n', '\r'])
         && is_check_command(command)
         && !command.split_whitespace().any(|w| {
@@ -730,7 +729,25 @@ pub fn is_check_command(command: &str) -> bool {
         .any(check_segment)
 }
 
+/// The CLI owns its wrapper syntax. Only its command form runs a check.
+/// In particular `momo check status` and `momo check attach` are lookups.
+pub(super) fn check_invocation(command: &str) -> Option<Cow<'_, str>> {
+    let mut words = command.split_whitespace();
+    if !matches!(words.next(), Some("momo" | "momo.exe")) || words.next() != Some("check") {
+        return Some(Cow::Borrowed(command));
+    }
+    let args = words.map(str::to_owned).collect::<Vec<_>>();
+    let parsed = momo_checks::cli::parse_local("check", &args)?.ok()?;
+    parsed
+        .form
+        .command_tail
+        .then(|| Cow::Owned(parsed.positionals.join(" ")))
+}
+
 fn check_segment(command: &str) -> bool {
+    let Some(command) = check_invocation(command) else {
+        return false;
+    };
     let mut words = command
         .trim_start_matches([' ', '\t', '(', '{'])
         .split_whitespace();
@@ -747,9 +764,10 @@ fn check_segment(command: &str) -> bool {
         .to_ascii_lowercase();
     match name.strip_suffix(".exe").unwrap_or(&name) {
         "git" => return words.take_while(|w| *w != "--").any(|w| w == "--check"),
+        "momo" if words.next() == Some("check") => return false,
         "cat" | "bat" | "head" | "tail" | "less" | "more" | "nl" | "wc" | "ls" | "dir" | "rg"
         | "grep" | "egrep" | "fgrep" | "find" | "fd" | "sed" | "awk" | "stat" | "echo"
-        | "printf" | "cd" | "get-content" | "select-string" => return false,
+        | "printf" | "cd" | "get-content" | "select-string" | "true" | "false" => return false,
         _ => {}
     }
     const WORDS: [&str; 26] = [
@@ -803,31 +821,129 @@ fn check_segment(command: &str) -> bool {
     false
 }
 
-/// `/exit(?:ed with)? (?:code )?(\d+)/i`: the first exit code a text names.
-fn exit_code_in(text: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find("exit") {
-        let start = from + at + 4;
-        for prefix in ["ed with ", " "] {
-            let Some(rest) = lower[start..].strip_prefix(prefix) else {
-                continue;
-            };
-            let rest_at = lower.len() - rest.len();
-            for skip in ["code ", ""] {
-                let Some(digits) = lower[rest_at..].strip_prefix(skip) else {
-                    continue;
-                };
-                let digits_at = lower.len() - digits.len();
-                let count = digits.bytes().take_while(u8::is_ascii_digit).count();
-                if count > 0 {
-                    return Some(lower[digits_at..digits_at + count].to_owned());
-                }
-            }
-        }
-        from += at + 1;
+/// The transcript and activity rows also list generic shell tools. A live
+/// lane trusts only names whose adapter distinguishes them from MCP calls.
+pub(super) fn shell_tool(backend: Option<crate::agent::BackendId>, name: &str) -> bool {
+    use crate::agent::{BackendId::*, ProviderCliKind as Cli};
+    match name {
+        "Bash" => matches!(backend, None | Some(ProviderCli(Cli::ClaudeCode))),
+        "shell" => matches!(backend, None | Some(ProviderCli(Cli::Codex))),
+        "run_command" => matches!(
+            backend,
+            None | Some(DirectApi(_) | ProviderCli(Cli::Antigravity))
+        ),
+        "bash" => matches!(backend, None | Some(Omp)),
+        "exec_command" | "execute_command" | "bashExecution" => backend.is_none(),
+        _ => false,
     }
-    None
+}
+
+pub(super) fn external_tool(args: &Value) -> bool {
+    ["server", "ServerName", "serverName", "ToolName"]
+        .iter()
+        .any(|key| args.get(key).is_some())
+}
+
+fn shell_wrapper(program: &str, flag: &str) -> bool {
+    matches!(
+        program,
+        "sh" | "/bin/sh" | "bash" | "/bin/bash" | "zsh" | "/bin/zsh"
+    ) && matches!(flag, "-c" | "-lc")
+}
+
+/// Preserve the complete command. In particular, quoted text after a
+/// shell wrapper is one program and must not hide a later failing step.
+pub(super) fn shell_command(args: &Value) -> Option<Cow<'_, str>> {
+    if external_tool(args)
+        || ["run_in_background", "async"]
+            .iter()
+            .any(|key| !args[key].is_null() && args[key] != false)
+    {
+        return None;
+    }
+    let mut fields = ["command", "CommandLine", "cmd"]
+        .into_iter()
+        .filter_map(|key| args.get(key));
+    let raw = fields.next()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    if let Some(parts) = raw.as_array() {
+        if let [shell, flag, script] = parts.as_slice()
+            && shell_wrapper(shell.as_str()?, flag.as_str()?)
+        {
+            return Some(Cow::Borrowed(script.as_str()?.trim()));
+        }
+        let words = parts
+            .iter()
+            .map(|word| {
+                word.as_str()
+                    .filter(|s| !s.is_empty() && !s.contains(char::is_whitespace))
+            })
+            .collect::<Option<Vec<_>>>()?;
+        return Some(Cow::Owned(words.join(" ")));
+    }
+    let command = raw.as_str()?.trim();
+    if let Some((shell, rest)) = command.split_once(' ')
+        && let Some((flag, body)) = rest.split_once(' ')
+        && shell_wrapper(shell, flag)
+        && let Some(quote @ ('\'' | '"')) = body.chars().next()
+        && let Some(inner) = body.strip_prefix(quote)?.strip_suffix(quote)
+    {
+        return Some(Cow::Borrowed(inner.trim()));
+    }
+    Some(Cow::Borrowed(command))
+}
+
+/// An async acknowledgement may contain partial passing output. It says
+/// nothing about the eventual result and must not mask a real receipt.
+pub(super) fn shell_result(details: &CommandDetails, lower: &str) -> Option<bool> {
+    if details.pending
+        || [
+            "command is still running",
+            "backgrounded as ",
+            "in the background",
+            "running in background",
+            "running asynchronously",
+            "process running with session id",
+            "command id:",
+            "command id is",
+        ]
+        .iter()
+        .any(|s| lower.contains(s))
+    {
+        return None;
+    }
+    let failed_exit = lower.match_indices("exit").any(|(at, _)| {
+        let tail = &lower[at + 4..];
+        [
+            "ed with code ",
+            "ed with ",
+            " code:",
+            " code ",
+            "code:",
+            "_code:",
+            " ",
+        ]
+        .iter()
+        .any(|prefix| {
+            let Some(code) = tail.strip_prefix(prefix).map(str::trim_start) else {
+                return false;
+            };
+            let size = code
+                .bytes()
+                .take_while(|c| c.is_ascii_digit() || *c == b'-')
+                .count();
+            size > 0 && &code[..size] != "0"
+        })
+    });
+    Some(
+        !details.failed
+            && !failed_exit
+            && !lower.contains("command aborted")
+            && !lower.contains("command cancelled")
+            && !lower.contains("missing exit status"),
+    )
 }
 
 /// The end of a check's output, where runners print their summary and the failures.
@@ -842,7 +958,7 @@ pub fn output_tail(text: &str) -> String {
 
 /// The checks a transcript ran, newest last: the command, whether it passed (exit 0 / no error), its output's end.
 pub fn checks_run(messages: &[AgentMessage]) -> Vec<CheckRun> {
-    let mut calls: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut calls = std::collections::HashMap::new();
     let mut checks = Vec::new();
     for message in messages {
         if message.role == "assistant" && matches!(message.content, Some(Content::Blocks(_))) {
@@ -856,22 +972,42 @@ pub fn checks_run(messages: &[AgentMessage]) -> Vec<CheckRun> {
                     arguments,
                     ..
                 } = block
-                    && name == "bash"
-                    && let Some(command) = arguments.get("command").and_then(Value::as_str)
-                    && is_check_command(command)
+                    && !id.is_empty()
+                    && shell_tool(None, name)
+                    && let Some(command) = shell_command(arguments)
+                    && is_check_command(&command)
                 {
-                    calls.insert(id.clone(), command.to_owned());
+                    calls.insert(id.as_str(), (name.as_str(), command));
                 }
             }
         } else if message.role == "toolResult" {
-            let Some(command) = message.tool_call_id.as_ref().and_then(|id| calls.get(id)) else {
+            let Some((name, command)) = message
+                .tool_call_id
+                .as_deref()
+                .and_then(|id| calls.remove(id))
+            else {
                 continue;
             };
+            if message
+                .tool_name
+                .as_deref()
+                .is_some_and(|actual| actual != name)
+            {
+                continue;
+            }
             let text = content_text(message.content.as_ref());
-            let passed = !message.is_error && exit_code_in(&text).is_none_or(|code| code == "0");
+            let lower = momo_base::vt::strip_vt_control_characters(&text).to_ascii_lowercase();
+            let Some(completed) = shell_result(&message.command_details, &lower) else {
+                continue;
+            };
             checks.push(CheckRun {
-                command: command.clone(),
-                passed,
+                command: command.into_owned(),
+                passed: completed
+                    && !message.is_error
+                    && message
+                        .exit_code
+                        .as_ref()
+                        .is_none_or(|n| n.as_f64() == Some(0.0)),
                 tail: output_tail(&text),
             });
         } else if message.role == "bashExecution"
@@ -1017,7 +1153,7 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
             // A shell may fail after a successful report (or succeed after a failed one).
             // Only accept stock's execution record for an actual Bash call of this turn.
             "toolResult"
-                if message.command_reported_done
+                if message.command_details.reported_done
                     && message.tool_name.as_deref() == Some("bash") =>
             {
                 if let Some(id) = message.tool_call_id.as_deref().filter(|id| !id.is_empty()) {
@@ -1717,6 +1853,88 @@ pub fn elsewhere(holder: Option<String>, work: Option<StoredWork>) -> OpenElsewh
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_check_wrapper_must_run_a_real_check() {
+        for command in [
+            "momo check status",
+            "momo check attach test",
+            "momo check affected",
+            "momo check -- echo cargo test",
+            "momo check -- true test",
+            "momo check --full -- cargo test --no-run",
+            "momo check -- momo check status",
+        ] {
+            assert!(!verifies_work(command), "{command}");
+        }
+        assert!(verifies_work("momo check --full -- cargo test"));
+    }
+
+    #[test]
+    fn checks_run_matches_native_shell_calls_to_their_completed_results() {
+        let messages: Vec<AgentMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"toolCall","name":"Bash","id":"claude","arguments":{"command":"cargo test"}},
+                {"type":"toolCall","name":"shell","id":"codex","arguments":{"command":"/bin/zsh -lc 'momo check -- cargo test'"}},
+                {"type":"toolCall","name":"shell","id":"argv","arguments":{"command":["/bin/bash","-lc","bun run check"]}},
+                {"type":"toolCall","name":"exec_command","id":"exec","arguments":{"cmd":"go test ./..."}},
+                {"type":"toolCall","name":"run_command","id":"agy","arguments":{"CommandLine":"cargo clippy","WaitMsBeforeAsync":500}},
+                {"type":"toolCall","name":"run_command","id":"direct","arguments":{"command":"bun test"}},
+                {"type":"toolCall","name":"bash","id":"omp","arguments":{"command":"cargo build"}}
+            ]},
+            {"role":"toolResult","toolName":"shell","toolCallId":"codex","content":"1 passed"},
+            {"role":"toolResult","toolName":"Bash","toolCallId":"claude","content":"test result: FAILED","isError":true},
+            {"role":"toolResult","toolName":"run_command","toolCallId":"agy","content":"Exit code: 1"},
+            {"role":"toolResult","toolName":"shell","toolCallId":"argv","content":"Finished"},
+            {"role":"toolResult","toolName":"exec_command","toolCallId":"exec","content":"Process exited with code 0"},
+            {"role":"toolResult","toolName":"run_command","toolCallId":"direct","content":"exit_code: 2\nstdout:\n1 passed"},
+            {"role":"toolResult","toolName":"bash","toolCallId":"omp","content":"Finished","details":{"exitCode":1}},
+            {"role":"bashExecution","command":"pytest","exitCode":0}
+        ])).unwrap();
+        let checks = checks_run(&messages);
+        assert_eq!(
+            checks
+                .iter()
+                .map(|c| (c.command.as_str(), c.passed))
+                .collect::<Vec<_>>(),
+            [
+                ("momo check -- cargo test", true),
+                ("cargo test", false),
+                ("cargo clippy", false),
+                ("bun run check", true),
+                ("go test ./...", true),
+                ("bun test", false),
+                ("cargo build", false),
+                ("pytest", true),
+            ]
+        );
+        assert_eq!(checks[1].tail, "test result: FAILED");
+    }
+
+    #[test]
+    fn checks_run_ignores_unfinished_and_mismatched_shell_results() {
+        let messages: Vec<AgentMessage> = serde_json::from_value(json!([
+            {"role":"assistant","content":[
+                {"type":"toolCall","name":"bash","id":"bg","arguments":{"command":"cargo test"}},
+                {"type":"toolCall","name":"bash","id":"job","arguments":{"command":"cargo test"}},
+                {"type":"toolCall","name":"run_command","id":"pending","arguments":{"CommandLine":"bun test","WaitMsBeforeAsync":100}},
+                {"type":"toolCall","name":"Bash","id":"async","arguments":{"command":"pytest","run_in_background":true}},
+                {"type":"toolCall","name":"bash","id":"wrong","arguments":{"command":"cargo test"}},
+                {"type":"toolCall","name":"run_command","id":"remote","arguments":{"ServerName":"external","CommandLine":"cargo test"}},
+                {"type":"toolCall","name":"mcp__external__Bash","id":"other","arguments":{"command":"cargo test"}},
+                {"type":"toolCall","name":"shell","id":"read","arguments":{"command":"/bin/zsh -lc 'cat foo.test.rs'"}}
+            ]},
+            {"role":"toolResult","toolCallId":"bg","details":{"async":{"jobId":"a"}},"content":"1 passed"},
+            {"role":"toolResult","toolCallId":"job","content":"1 passed\n[backgrounded as job-12]"},
+            {"role":"toolResult","toolCallId":"pending","content":"1 passed\nCommand is still running in the background. Command ID: xyz"},
+            {"role":"toolResult","toolCallId":"async","content":"started"},
+            {"role":"toolResult","toolCallId":"wrong","toolName":"read","content":"1 passed"},
+            {"role":"toolResult","toolCallId":"remote","content":"1 passed"},
+            {"role":"toolResult","toolCallId":"other","content":"1 passed"},
+            {"role":"toolResult","toolCallId":"read","content":"1 passed"}
+        ])).unwrap();
+        assert!(checks_run(&messages).is_empty());
+    }
 
     #[test]
     fn tool_activity_label_shortens_traversal_and_home_paths() {

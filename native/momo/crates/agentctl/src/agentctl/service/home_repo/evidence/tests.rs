@@ -20,6 +20,12 @@ fn every_citation_needs_a_live_passing_check_even_after_submission() {
         matching_runs(&runs, &claims, false, |_| true).unwrap(),
         ["r1"]
     );
+    let full = vec!["momo check --full -- cargo test".into()];
+    assert_eq!(
+        matching_runs(&runs, &full, false, |_| true).unwrap(),
+        ["r1"]
+    );
+    assert!(matching_runs(&runs, &["momo check status".into()], false, |_| true).is_err());
     assert!(matching_runs(&runs, &["r1".into()], true, |_| true).is_ok());
     assert!(matching_runs(&runs, &claims, true, |_| true).is_err());
     assert!(matching_runs(&runs, &claims, false, |_| false).is_err());

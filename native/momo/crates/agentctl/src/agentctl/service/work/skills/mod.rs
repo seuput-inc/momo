@@ -10,7 +10,7 @@ mod home;
 mod hub;
 mod learning;
 mod ledger;
-pub(in crate::agentctl::service) use ledger::{Proof, home_recovery};
+pub(in crate::agentctl::service) use ledger::{Proof, home_report_candidate};
 mod routing;
 mod scan;
 mod source;

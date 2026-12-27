@@ -110,6 +110,23 @@ it("keeps the bot section in sync with the native sidecar fixtures", () => {
 	expect(other.startsWith(`${common}\n\nYou are the bot "Ben"`)).toBe(true);
 });
 
+it("guides workers and bots to propose reusable Home knowledge only with their own passing checks", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	for (const prompt of [WORKER_CONTRACT, bot]) {
+		const rules = prompt.split("\n").filter(line => line.includes("momo_home_propose"));
+		expect(rules).toHaveLength(1);
+		for (const term of [
+			"Home is connected",
+			"verified reusable lessons",
+			"design decisions",
+			"procedures",
+			"this session's passing `momo check`",
+			"Omit secrets",
+		])
+			expect(rules[0]).toContain(term);
+	}
+});
+
 it("keeps group actions and arguments aligned across the bot prompt, guide and desktop schemas", () => {
 	const tool = desktop.hostTools.find(tool => tool.name === "momo_room");
 	const args = desktop.arguments.momo_room.properties;

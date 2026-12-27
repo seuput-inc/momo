@@ -10,6 +10,7 @@ mod compact;
 mod context;
 pub(super) mod goal;
 mod home;
+pub(super) use home::StockTurn;
 mod image_refs;
 mod mail;
 mod memory;
@@ -3225,14 +3226,15 @@ impl AgentBackend {
     /// Takes a new resume handle from the backend, carrying the chat's speed, effort and worker mark on it, and the
     /// account it runs under: a turn's handle comes from the backend's stream, which names none, and a relaunch reopens
     /// a worker from its marker by that handle alone (#609: on another account's home the thread is not found).
-    pub(super) fn adopt_handle(&mut self, mut handle: ResumeHandle) -> ResumeHandle {
-        if self
-            .resume_handle
-            .as_ref()
-            .is_some_and(|old| old.backend != handle.backend || old.native_id != handle.native_id)
-        {
-            self.memory = Default::default();
-        }
+    pub(super) fn adopt_handle(&mut self, handle: ResumeHandle) -> ResumeHandle {
+        self.adopt_turn_handle(handle, None)
+    }
+
+    pub(super) fn adopt_turn_handle(
+        &mut self,
+        mut handle: ResumeHandle,
+        started: Option<u64>,
+    ) -> ResumeHandle {
         if handle.account_id().is_none()
             && handle.backend == self.backend
             && matches!(
@@ -3242,6 +3244,20 @@ impl AgentBackend {
             && let Some(account) = &self.account_id
         {
             handle.set_account_id(account.clone());
+        }
+        if let Some(old) = self.resume_handle.as_ref()
+            && (old.backend != handle.backend
+                || old.native_id != handle.native_id
+                || !old.compatible_with_account(handle.account_id()))
+        {
+            let state = self.turn_state.relock();
+            if !state.active_turn_in_flight
+                || started != Some(state.turn_gen)
+                || self.backend != handle.backend
+                || !self.memory.home.promote(state.turn_gen, old, &handle)
+            {
+                self.memory = Default::default();
+            }
         }
         speed::stamp_handle(&mut handle, self.speed);
         stamp_effort(

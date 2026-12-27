@@ -1,6 +1,6 @@
 //! Extract only a fixed diagnostic and check name. Command arguments,
 //! model text and raw output never become proposal fields.
-use crate::agentctl::service::text::verifies_work;
+use crate::agentctl::service::text::{check_invocation, shell_command, verifies_work};
 use momo_base::sha256_hex;
 use serde_json::Value;
 use std::path::Path;
@@ -22,52 +22,13 @@ pub(super) const CORRECTION: Diagnostic = Diagnostic {
     advice: "Recheck the corrected behavior against the requested change.",
 };
 
-fn unwrap_shell(command: &str) -> &str {
-    for prefix in ["/bin/zsh -lc ", "/bin/bash -lc ", "/bin/sh -c "] {
-        if let Some(body) = command.strip_prefix(prefix) {
-            for quote in ['\'', '"'] {
-                if let Some(text) = body.strip_prefix(quote).and_then(|s| s.strip_suffix(quote)) {
-                    return text;
-                }
-            }
-        }
-    }
-    command
-}
-
-pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
-    if args["run_in_background"] == true || args["WaitMsBeforeAsync"].is_number() {
-        return None;
-    }
-    let raw = args
-        .get("command")
-        .or_else(|| args.get("CommandLine"))?
-        .as_str()?;
-    let command = unwrap_shell(raw.trim());
-    // A chain, pipe, expansion, dry run or lookup cannot prove that the
-    // check itself passed. Match the exact invocation and working directory.
-    if command.len() > 1024
-        || !command
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" ./_:-=@".contains(&b))
-        || !verifies_work(command)
-    {
-        return None;
-    }
-    let words = command.split_whitespace().collect::<Vec<_>>();
-    if words.iter().any(|w| {
-        let value = w.rsplit('=').next().unwrap_or_default();
-        value.starts_with('/')
-            || value.contains(":/")
-            || value.split('/').any(|segment| segment == "..")
-    }) {
-        return None;
-    }
-    let (name, tests) = match words.as_slice() {
+fn check_kind(words: &[&str]) -> Option<(&'static str, bool)> {
+    Some(match words {
         ["cargo", "test", ..] => ("cargo test", true),
         ["cargo", "check", ..] => ("cargo check", false),
         ["cargo", "clippy", ..] => ("cargo clippy", false),
         ["cargo", "build", ..] => ("cargo build", false),
+        ["cargo", "fmt", args @ ..] if args.contains(&"--check") => ("cargo fmt", false),
         ["bun", "test", ..] => ("bun test", true),
         [
             "bun" | "npm" | "pnpm",
@@ -75,6 +36,7 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
             "check" | "check:types" | "typecheck",
             ..,
         ] => ("type check", false),
+        ["bun" | "npm" | "pnpm", "run", "check:contracts", ..] => ("contract check", false),
         ["bun" | "npm" | "pnpm", "run", "build", ..] => ("build", false),
         ["npm" | "pnpm", "test", ..] | ["bun" | "npm" | "pnpm", "run", "test", ..] => {
             ("test suite", true)
@@ -83,21 +45,73 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
         ["python" | "python3", "-m", "pytest", ..] | ["pytest", ..] => ("pytest", true),
         ["go", "test", ..] => ("go test", true),
         _ => return None,
+    })
+}
+
+pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
+    let command = shell_command(args)?;
+    // Antigravity's WaitMsBeforeAsync is a threshold. Only the terminal
+    // result can tell whether a command finished within that window.
+    if command.len() > 1024
+        || (!args["WaitMsBeforeAsync"].is_null()
+            && args["WaitMsBeforeAsync"].as_f64().is_none_or(|ms| ms < 0.0))
+    {
+        return None;
+    }
+    let mut dirs = ["cwd", "Cwd", "workdir"]
+        .into_iter()
+        .filter_map(|key| args.get(key));
+    let cwd = match dirs.next() {
+        Some(value) => value.as_str()?,
+        None => "",
     };
-    let cwd = args
-        .get("cwd")
-        .or_else(|| args.get("Cwd"))
-        .and_then(Value::as_str)
-        .unwrap_or("");
     let path = Path::new(cwd);
-    if (path.is_absolute() && !path.starts_with(project))
+    if dirs.next().is_some()
+        || (path.is_absolute() && !path.starts_with(project))
+        || (!path.is_absolute() && (cwd.starts_with(['/', '\\']) || cwd.contains(':')))
         || cwd.split(['/', '\\']).any(|part| part == "..")
     {
         return None;
     }
+
+    // The exit of an && chain proves all its steps succeeded, provided
+    // every step really runs a check. Bind reruns to the entire invocation.
+    let mut name = None;
+    let mut tests = false;
+    for (index, step) in command.split("&&").enumerate() {
+        if !step
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b" ./_:-=@".contains(&b))
+        {
+            return None;
+        }
+        let invocation = check_invocation(step)?;
+        let words = invocation.split_whitespace().collect::<Vec<_>>();
+        if words.iter().any(|word| {
+            word.split('=').any(|value| {
+                value.starts_with('/')
+                    || value.contains(":/")
+                    || value.split('/').any(|segment| segment == "..")
+            })
+        }) {
+            return None;
+        }
+        if index == 0
+            && step.trim_start().starts_with("cd ")
+            && matches!(words.as_slice(), ["cd", dir] if !dir.starts_with('-') && !dir.contains([':', '=']))
+        {
+            continue;
+        }
+        if !verifies_work(&invocation) {
+            return None;
+        }
+        let (kind, is_test) = check_kind(&words)?;
+        name = Some(if name.is_some() { "check chain" } else { kind });
+        tests |= is_test;
+    }
     Some(Check {
         key: sha256_hex(format!("{cwd}\0{command}").as_bytes()),
-        name,
+        name: name?,
         tests,
     })
 }
@@ -124,9 +138,18 @@ impl Check {
             || text.contains("permission denied")
             || text.contains("canceled")
             || text.contains("cancelled")
-            || [" fail", " failed", " failures", " errors", " error"]
-                .iter()
-                .any(|label| positive_count(text, label))
+            || text.contains("quarantined failed")
+            || [
+                " fail",
+                " failed",
+                " test failed",
+                " tests failed",
+                " failures",
+                " errors",
+                " error",
+            ]
+            .iter()
+            .any(|label| positive_count(text, label))
             || text.lines().any(|line| {
                 // A command can print passing counts for earlier suites
                 // before a later one fails without a final totals line.

@@ -74,6 +74,9 @@ impl Fixture {
             |op, args| {
                 Ok(match op {
                     "args.parse" => crate::agentctl::service::desktop::args::parse(args),
+                    "command" if args["command"]["type"] == "get_settings" => {
+                        json!({"success":true,"data":{"values":{"tools.approvalMode":"always-ask"}}})
+                    }
                     "stored" => json!([]),
                     _ => Value::Null,
                 })
@@ -83,6 +86,22 @@ impl Fixture {
         control.connect_home_repo(self.home.clone(), None).unwrap();
         let caller = control.host.state().tabs[0].clone();
         (control, caller)
+    }
+
+    pub(crate) fn name_session(
+        control: &AgentControl,
+        handle: &crate::agent::ResumeHandle,
+        seq: u64,
+        generation: u64,
+    ) -> ControlTab {
+        let world = json!({
+            "enabled":true, "windowOf":{"t":"1"},
+            "tabs":[{"tabId":"t","laneTab":"lane","status":"ready",
+                "sessionPath":handle.native_id, "sessionGeneration":generation,
+                "nativeHandle":handle,"backend":handle.backend,"cwd":control.host.state().tabs[0].cwd}]
+        });
+        crate::ports::apply_state(control.host.port(), seq, &world.to_string()).unwrap();
+        control.host.state().tabs[0].clone()
     }
 
     pub(crate) async fn access(&self) -> HomeAccess {

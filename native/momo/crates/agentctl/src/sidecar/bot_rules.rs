@@ -970,7 +970,7 @@ fn without_note(text: &str) -> &str {
 }
 
 /// PTY journals keep the worker's original contract in the first prompt. Match
-/// the three pre-compression contracts exactly without embedding old instructions
+/// previous contracts exactly without embedding old instructions
 /// or hiding a person's own text between similar tags.
 fn legacy_worker_prompt(text: &str) -> Option<&str> {
     if !text.starts_with("<momo-worker>\n") {
@@ -978,6 +978,9 @@ fn legacy_worker_prompt(text: &str) -> Option<&str> {
     }
     let (contract, prompt) = text.split_once("\n\n")?;
     let digest = match contract.len() {
+        2_670 => "2589243c2d454fe6b7d5dd3bc4180bc43efb3ca822b3a44d51aae5f4df3d0a99",
+        3_616 => "8de68ea1cb0e58c47f58b6a2da599a452fdea54f1bea4977f44f0bc440cc10d4",
+        5_251 => "a2bc542aa21c1470ea0eb00d583d757a4028eeb5ca9ee35c17885ad8e8c7a58f",
         3_224 => "4ae8076c06c9181f89898fb940023a55529ff1d4dbacf88a8bb1093131cf726f",
         4_398 => "769a9719a1cb3c36c3da65316d4d39841ef16a2fe09ebc88659e81a553789025",
         5_842 => "85efdd05c64687bd9215eb4ecc075da454f45126f8d78a1230c3a3baf362ec07",
@@ -1168,7 +1171,7 @@ mod tests {
             assert_eq!(owner_words(&sent), "work\n\ncontinued");
         }
         let example = "<momo-worker>\nAnother agent opened this session.\n</momo-worker>";
-        for size in [3_224, 4_398, 5_842] {
+        for size in [2_670, 3_616, 5_251, 3_224, 4_398, 5_842] {
             let padding = "x".repeat(size - example.len());
             let text =
                 example.replace("session.", &format!("session.{padding}")) + "\n\nExplain this.";

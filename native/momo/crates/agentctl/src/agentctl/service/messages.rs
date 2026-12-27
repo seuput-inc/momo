@@ -1563,16 +1563,18 @@ impl AgentControl {
             if let Some(passed) = checked {
                 self.skill_evidence(caller, format!("report:{}", mail.id), passed)
                     .await;
-                // A recovered failure still appears in automatic reports.
-                // The home proof rechecks each attempt against native runs.
-                if to_parent
-                    && !matches!(
-                        parse_worker_result(Some(&args.text)),
-                        Some(WorkerResult::Problem { .. })
-                    )
-                {
-                    self.home_report(caller, &mail.id, &args.text).await;
-                }
+            }
+            // item_worker_report also attaches native runs absent from the
+            // transcript. Only the exact report's revalidated checks can
+            // prove a lesson, including a failure superseded by a rerun.
+            if kind_name == "done"
+                && to_parent
+                && !matches!(
+                    parse_worker_result(Some(&args.text)),
+                    Some(WorkerResult::Problem { .. })
+                )
+            {
+                self.home_report(caller, &mail.id, &args.text).await;
             }
             // One-off reviewers finish through auto_done, which deliberately
             // sends a normal done report. Keep its mailbox and cleanup semantics.

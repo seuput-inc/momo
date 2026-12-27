@@ -83,6 +83,9 @@ pub(super) enum Origin {
 pub(super) struct Inbox(Connection);
 
 pub(super) const LAST_REFACTOR: &str = "curator.lastRefactor";
+// Wake early without shrinking a single curator run or changing priority order.
+const TRIGGER_COUNT: i64 = 3;
+const TRIGGER_AGE_MS: u64 = 10 * 60 * 1000;
 const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
 const BATCH: i64 = 10;
 
@@ -353,7 +356,7 @@ impl Inbox {
     pub fn remaining(&self, now: u64) -> Result<Option<Duration>> {
         let (oldest, ready): (Option<i64>, bool) = self.0.query_row(
             &format!("SELECT min(created),count(*)>=?1 OR coalesce(max(urgent),0) FROM ({QUEUE} LIMIT ?1)"),
-            [BATCH],
+            [TRIGGER_COUNT],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
         let oldest = oldest
@@ -364,7 +367,7 @@ impl Inbox {
             if ready {
                 Duration::ZERO
             } else {
-                Duration::from_millis(created.saturating_add(MAX_AGE_MS).saturating_sub(now))
+                Duration::from_millis(created.saturating_add(TRIGGER_AGE_MS).saturating_sub(now))
             }
         }))
     }

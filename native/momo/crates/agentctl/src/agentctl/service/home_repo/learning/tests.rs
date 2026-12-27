@@ -168,6 +168,285 @@ fn lookup_shell_escape_external_tool_and_unsafe_file_are_not_proof() {
     }
 }
 
+#[test]
+fn each_backend_tracks_native_edits_and_foreground_check_chains() {
+    use crate::agent::DirectApiProvider;
+    let command = "cd app && momo check -- cargo test --locked && cargo check";
+    for (backend, shell, args, edit, file, target) in [
+        (
+            CLAUDE,
+            "Bash",
+            json!({"command":command}),
+            "Write",
+            json!({"file_path":"README.md"}),
+            "README.md",
+        ),
+        (
+            BackendId::ProviderCli(Cli::Codex),
+            "shell",
+            json!({"command":["/bin/zsh","-lc",command]}),
+            "apply_patch",
+            json!({"changes":[{"path":"config/Cargo.toml"}]}),
+            "config/Cargo.toml",
+        ),
+        (
+            BackendId::ProviderCli(Cli::Antigravity),
+            "run_command",
+            json!({"CommandLine":command,"WaitMsBeforeAsync":500,"Cwd":"."}),
+            "replace_file_content",
+            json!({"TargetFile":"src/build.yaml"}),
+            "src/build.yaml",
+        ),
+        (
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+            "run_command",
+            json!({"command":command}),
+            "apply_patch",
+            json!({"path":"package.json"}),
+            "package.json",
+        ),
+        (
+            BackendId::Omp,
+            "bash",
+            json!({"command":command}),
+            "edit",
+            json!({"path":"tools/setup.sh"}),
+            "tools/setup.sh",
+        ),
+    ] {
+        let mut tracker = Tracker::default();
+        let cwd = Path::new("/private/workspace");
+        for (id, name, args, failed, output) in [
+            ("failed", shell, args.clone(), true, FAILED),
+            ("edit", edit, file, false, "file changed"),
+            (
+                "passed",
+                shell,
+                args,
+                false,
+                "Finished check\ntest result: ok. 2 passed; 0 failed",
+            ),
+        ] {
+            tracker.observe(
+                backend,
+                &json!({
+                    "type":"tool_execution_start","toolCallId":id,"toolName":name,"args":args
+                }),
+                cwd,
+            );
+            tracker.observe(backend, &json!({
+                "type":"tool_execution_end","toolCallId":id,"toolName":name,"isError":failed,
+                "result":{"content":[{"type":"text","text":output}],"details":{"exitCode":i32::from(failed)}}
+            }), cwd);
+        }
+        let proposals = tracker.proposals(false);
+        assert_eq!(proposals.len(), 1, "{backend:?}");
+        assert_eq!(proposals[0].1.applies_to, [format!("file:{target}")]);
+        assert_eq!(proposals[0].0, "passed");
+    }
+}
+
+#[test]
+fn stock_edits_use_only_successful_local_file_results_when_no_path_was_given() {
+    let cwd = std::env::current_dir().unwrap();
+    let edited = |name: &str, args: Value, details: Value, failed: bool| {
+        let mut tracker = Tracker::default();
+        for frame in [
+            json!({"type":"tool_execution_start","toolCallId":"edit","toolName":name,"args":args}),
+            json!({"type":"tool_execution_end","toolCallId":"edit","toolName":name,"isError":failed,
+                "result":{"details":details}}),
+        ] {
+            tracker.observe(BackendId::Omp, &frame, &cwd);
+        }
+        tracker.file
+    };
+    let patch = json!({"input":"opaque edit body"});
+    let changed = json!({"path":cwd.join("src/lib.rs"),"op":"update"});
+    let files = json!({"perFileResults":[
+        {"path":"src/unmodified.rs","isError":true},
+        {"path":"src/old.rs","move":"src/renamed.rs"},
+    ]});
+    assert_eq!(
+        edited("edit", patch.clone(), files, false).as_deref(),
+        Some("src/renamed.rs")
+    );
+    assert_eq!(
+        edited("edit", patch.clone(), changed.clone(), false).as_deref(),
+        Some("src/lib.rs")
+    );
+    assert!(edited("edit", patch.clone(), changed.clone(), true).is_none());
+    for invalid in [
+        json!({"path":"../outside.rs"}),
+        json!({"path":"credentials.json"}),
+        json!({"path":"xd://momo_report"}),
+        json!({"server":"other"}),
+    ] {
+        assert!(edited("edit", invalid, changed.clone(), false).is_none());
+    }
+    for invalid in [
+        json!({"path":"/other/project.rs"}),
+        json!({"path":"secrets.toml"}),
+        json!({"perFileResults":[{"path":"src/foo.rs","isError":true}]}),
+        json!({"perFileResults":[{"path":"src/foo.rs","move":"../foo.rs"}]}),
+        json!({"async":{"jobId":"a"},"path":"src/lib.rs"}),
+    ] {
+        assert!(edited("edit", patch.clone(), invalid, false).is_none());
+    }
+}
+
+#[test]
+fn the_complete_chain_must_be_rerun_after_the_edit() {
+    let mut tracker = Tracker::default();
+    let chain = "cargo fmt --all --check && momo check --full -- cargo test";
+    run(&mut tracker, "initial", chain, true, FAILED);
+    edit(&mut tracker, "edit");
+    run(
+        &mut tracker,
+        "part",
+        "momo check --full -- cargo test",
+        false,
+        PASSED,
+    );
+    assert!(tracker.proposals(false).is_empty());
+    run(&mut tracker, "full", chain, false, PASSED);
+    assert_eq!(tracker.proposals(false).len(), 1);
+}
+
+#[test]
+fn a_mismatched_end_cannot_release_the_guard_on_an_unfinished_rerun() {
+    let mut tracker = Tracker::default();
+    run(&mut tracker, "failure", RUN, true, FAILED);
+    edit(&mut tracker, "edit");
+    run(&mut tracker, "pass", RUN, false, PASSED);
+    assert_eq!(tracker.proposals(false).len(), 1);
+    start(&mut tracker, "rerun", "Bash", json!({"command":RUN}));
+    end(&mut tracker, "rerun", "shell", false, PASSED);
+    assert!(tracker.proposals(false).is_empty());
+    tracker.observe(
+        CLAUDE,
+        &json!({"type":"tool_execution_end","toolCallId":"rerun","toolName":"Bash"}),
+        Path::new("/private/workspace"),
+    );
+    assert!(tracker.proposals(false).is_empty());
+    end(&mut tracker, "rerun", "Bash", true, FAILED);
+    assert!(tracker.proposals(false).is_empty());
+    assert_eq!(tracker.outcomes(), [false, true, false]);
+}
+
+#[test]
+fn an_async_acknowledgement_cannot_establish_a_failure_or_a_repair() {
+    for (details, output) in [
+        (json!({"async":{"jobId":"pending"}}), FAILED.to_owned()),
+        (json!({}), format!("{FAILED}\n[backgrounded as pending]")),
+    ] {
+        let mut tracker = Tracker::default();
+        start(&mut tracker, "job", "Bash", json!({"command":RUN}));
+        tracker.observe(
+            CLAUDE,
+            &json!({
+                "type":"tool_execution_end","toolCallId":"job","toolName":"Bash","isError":true,
+                "result":{"content":[{"type":"text","text":output}],"details":details}
+            }),
+            Path::new("/private/workspace"),
+        );
+        edit(&mut tracker, "edit");
+        run(&mut tracker, "pass", RUN, false, PASSED);
+        assert!(tracker.proposals(false).is_empty());
+        assert_eq!(tracker.outcomes(), [true]);
+    }
+}
+
+#[test]
+fn background_and_incomplete_results_cannot_verify_an_edit() {
+    let mut tracker = Tracker::default();
+    edit(&mut tracker, "a");
+    for (details, text) in [
+        (json!({"async":{"jobId":"a"}}), PASSED),
+        (json!({"timedOut":true}), PASSED),
+        (json!({"exitCode":1}), PASSED),
+        (json!({}), "1 passed\n[backgrounded as job-12]"),
+        (
+            json!({}),
+            "1 passed\nCommand ID: xyz\nThe command is still running in the background",
+        ),
+        (json!({}), "1 passed\n[Command aborted]"),
+        (json!({}), "1 passed\nProcess exited with code 1"),
+        (json!({}), "1 passed\nExit code: 1"),
+        (json!({}), "1 passed\n2 tests failed"),
+        (json!({}), "1 passed\n1 quarantined failed"),
+    ] {
+        start(&mut tracker, "run", "Bash", json!({"command":RUN}));
+        tracker.observe(
+            CLAUDE,
+            &json!({
+                "type":"tool_execution_end","toolCallId":"run","toolName":"Bash","isError":false,
+                "result":{"content":[{"type":"text","text":text}],"details":details}
+            }),
+            Path::new("/private/workspace"),
+        );
+        assert!(tracker.proposals(true).is_empty(), "{details:?} {text}");
+    }
+    start(&mut tracker, "split", "Bash", json!({"command":RUN}));
+    tracker.observe(
+        CLAUDE,
+        &json!({
+            "type":"tool_execution_end","toolCallId":"split","toolName":"Bash","isError":false,
+            "result":{"content":[
+                {"type":"text","text":PASSED},
+                {"type":"text","text":"1 failed"}
+            ]}
+        }),
+        Path::new("/private/workspace"),
+    );
+    assert!(tracker.outcomes().is_empty());
+    assert!(tracker.proposals(true).is_empty());
+}
+
+#[test]
+fn shell_wrappers_do_not_make_unsafe_steps_or_private_paths_verifiable() {
+    let root = Path::new("/private/workspace");
+    for command in [
+        "momo check -- cargo test --no-run",
+        "cargo test && cargo check --help",
+        "cargo fmt && cargo test",
+        "momo check status && cargo check",
+        "cargo test && true",
+        "echo cargo test && cargo check",
+        "cd .. && cargo test",
+        "cargo test && cd app",
+        "cargo test && cargo check --manifest-path=/other/Cargo.toml",
+        "cargo test && cargo check | cat",
+        "cargo test && cargo check || true",
+        "cargo test &&\n cargo check",
+        "cargo test && ",
+        "momo check -- echo test",
+        "momo check -- cargo test -- --list",
+    ] {
+        assert!(
+            check::parse(&json!({"command":command}), root).is_none(),
+            "{command}"
+        );
+    }
+    for args in [
+        json!({"command":RUN,"workdir":"../outside"}),
+        json!({"command":RUN,"Cwd":"/other/project"}),
+        json!({"command":RUN,"async":true}),
+        json!({"command":RUN,"run_in_background":true}),
+    ] {
+        assert!(check::parse(&args, root).is_none(), "{args}");
+    }
+    for file in [
+        "secret.json",
+        "prod/credentials.yaml",
+        "docs/.env.md",
+        "api-key.toml",
+        "id_rsa.txt",
+        "secrets/config.yml",
+    ] {
+        assert!(source_file(file, root).is_none(), "{file}");
+    }
+}
+
 #[tokio::test]
 async fn separate_verified_repairs_promote_once_with_reciprocal_links() {
     use super::super::tests::Fixture;

@@ -445,6 +445,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"Agent event consumption and relay: agent/turn/message/tool lifecycle, retry, compaction, goal, queue, notices, prompt_result, session_settled, available_commands_update, command_output, session_info_update, config_update. agent_end may reference streamed messages instead of carrying the transcript.",
 		files: [
 			"native/momo/crates/agentctl/src/sidecar/lane.rs",
+			"native/momo/crates/agentctl/src/sidecar/agent_lane/home/stock.rs",
+			"native/momo/crates/agentctl/src/agentctl/service/home_repo/learning.rs",
 			"src/renderer/hooks/use-rpc-events.ts",
 			"src/shared/rpc-types.ts",
 		],
@@ -453,6 +455,8 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"agent_start",
 			"agent_end",
 			"message_end",
+			"tool_execution_start",
+			"tool_execution_end",
 			"prompt_result",
 			"session_settled",
 			"manual_compaction_start",
@@ -462,7 +466,10 @@ export const TOUCHPOINTS: readonly Touchpoint[] = [
 			"session_info_update",
 			"config_update",
 		],
-		tests: [],
+		tests: [
+			"native/momo/crates/agentctl/src/sidecar/agent_lane/home/stock.rs",
+			"scripts/tooling/bridge-home-learning-stock.test.ts",
+		],
 	},
 	{
 		id: "B01",

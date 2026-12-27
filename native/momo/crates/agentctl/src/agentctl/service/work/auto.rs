@@ -81,6 +81,32 @@ fn automatic_checks_only_include_the_last_assignment() {
     assert!(turn_checks(&[]).is_none());
 }
 
+#[test]
+fn automatic_reports_include_native_backend_checks() {
+    for (name, args) in [
+        ("Bash", json!({"command":"cargo test"})),
+        ("shell", json!({"command":"cargo test"})),
+        (
+            "run_command",
+            json!({"CommandLine":"cargo test","WaitMsBeforeAsync":1000}),
+        ),
+        ("run_command", json!({"command":"cargo test"})),
+        ("exec_command", json!({"cmd":"cargo test"})),
+        ("bash", json!({"command":"cargo test"})),
+    ] {
+        let messages = serde_json::from_value::<Vec<AgentMessage>>(json!([
+            {"role":"user","content":"verify the fix"},
+            {"role":"assistant","content":[{"type":"toolCall","name":name,"id":"run","arguments":args}]},
+            {"role":"toolResult","toolCallId":"run","toolName":name,"isError":false,
+             "content":[{"type":"text","text":"test result: ok. 1 passed; 0 failed"}]}
+        ])).unwrap();
+        let checks = turn_checks(&messages).unwrap_or_else(|| panic!("missing {name} check"));
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].command, "cargo test");
+        assert!(checks[0].passed);
+    }
+}
+
 /// How many ids of a closed child's tab its record keeps (`MAX_CLOSED_TAB_IDS`).
 const MAX_CLOSED_TAB_IDS: usize = 9;
 

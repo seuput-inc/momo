@@ -139,13 +139,6 @@ impl BackgroundTaskInfo {
     }
 }
 
-fn is_shell_tool(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "bash" | "run_command" | "shell" | "execute_command" | "exec_command"
-    )
-}
-
 fn active_turn_phase(raw: &str) -> Option<String> {
     match raw {
         "starting" | "thinking" | "responding" | "tool_running" | "awaiting_approval"
@@ -634,7 +627,7 @@ impl AgentControl {
             && tab.busy
             && let Some(snap) = &lane_snap
             && let Some((name, args)) = &snap.tool
-            && is_shell_tool(name)
+            && super::text::shell_tool(None, &name.to_ascii_lowercase())
         {
             let (tool, detail) = tool_activity_label(name, args, None);
             let title = one_line(detail.as_deref().unwrap_or(tool.as_str()), 80);
