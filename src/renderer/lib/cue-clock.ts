@@ -1,5 +1,5 @@
 /**
- * The working cues loop for as long as work runs (a title's light and the composer's sweep, `common/LiveShimmer.tsx`;
+ * The working cues loop for as long as work runs (a title's light, `common/LiveShimmer.tsx`, the composer's particles,
  * the sidebar's arcs, `common/WorkingArc.tsx`; the work card's sweep and rings, the board's pulse, spinners). A running
  * compositor animation has the compositor, Viz and the GPU draw a frame at every vsync, up to 120 a second on a
  * ProMotion display, whether or not its value changed (a `steps()` easing measured no saving): with five sessions
@@ -49,12 +49,18 @@ export const CALM_MAX_MS = 160_000;
 export const PROBE_EVERY_MS = 2_000;
 export const PROBE_FRAMES = 8;
 
+/** A CSS animation can outlive its element, even before its play state turns idle. */
+function attachedEffect(animation: Animation): AnimationEffect | null {
+	const effect = animation.effect as KeyframeEffect | null;
+	return effect && "target" in effect && !effect.target?.isConnected ? null : effect;
+}
+
 /** An endless animation on its own clock: what the cue clock holds. */
 function isLoop(animation: Animation): boolean {
 	return (
 		animation.playState === "running" &&
-		animation.startTime !== null &&
-		animation.effect?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
+		animation.playbackRate !== 0 &&
+		attachedEffect(animation)?.getComputedTiming().iterations === Number.POSITIVE_INFINITY
 	);
 }
 
@@ -71,6 +77,8 @@ class FramePace {
 	readonly #observer: PerformanceObserver | undefined;
 	/** The long frames of the last `JANK_WINDOW_MS`, each as [start, end] on the performance clock. */
 	#recent: Array<readonly [number, number]> = [];
+	/** Engine reports arrive in batches. Don't mistake time spent stepping held loops for fresh jank. */
+	readonly #clockWork: Array<readonly [number, number]> = [];
 	#calm = CALM_MS;
 	#calmTimer: number | undefined;
 	#freedAt = Number.NEGATIVE_INFINITY;
@@ -95,11 +103,25 @@ class FramePace {
 		const type = ["long-animation-frame", "longtask"].find(kind => kinds.includes(kind));
 		if (Observer && type) {
 			this.#observer = new Observer(list => {
-				for (const entry of list.getEntries())
-					if (entry.duration >= LONG_FRAME_MS) this.#long(entry.startTime, entry.startTime + entry.duration);
+				for (const { startTime, duration } of list.getEntries()) {
+					if (duration < LONG_FRAME_MS) continue;
+					const end = startTime + duration;
+					let outside = duration;
+					for (const [from, until] of this.#clockWork)
+						outside -= Math.max(0, Math.min(end, until) - Math.max(startTime, from));
+					if (outside >= LONG_FRAME_MS) this.#long(startTime, end);
+				}
 			});
 			this.#observer.observe({ type });
 		}
+	}
+
+	clockWorkedSince(start: number) {
+		if (!this.#observer) return;
+		const end = this.#view.performance.now();
+		if (end <= start) return;
+		while (this.#clockWork.length && this.#clockWork[0][1] < end - JANK_WINDOW_MS) this.#clockWork.shift();
+		this.#clockWork.push([start, end]);
 	}
 
 	/** A frame that ran from `start` to `end`. One the sample and Chromium both saw counts once. */
@@ -199,38 +221,65 @@ export function installCueClock(view: Window = window): () => void {
 	if (typeof doc.getAnimations !== "function") return () => undefined;
 	/** Each held loop and its start time on the document clock: where it would be is `now - start`. */
 	const held = new Map<Animation, number>();
-	let timer: number | undefined;
-	const release = () => {
-		view.clearInterval(timer);
-		timer = undefined;
-		for (const [animation, start] of held) {
-			if (animation.playState === "idle") continue;
-			animation.playbackRate = 1;
-			// Back on the phase it would have had all along (its own, or the cues' shared one).
-			if (animation.playState === "running") animation.startTime = start;
-		}
-		held.clear();
-	};
-	const tick = () => {
-		const now = Number(doc.timeline.currentTime ?? view.performance.now());
-		for (const [animation, start] of held) {
-			if (animation.playState === "idle") held.delete(animation);
-			else if (animation.playState === "running") animation.currentTime = now - start;
-		}
-	};
-	const holdNew = () => {
-		for (const animation of doc.getAnimations()) {
-			if (held.has(animation) || !isLoop(animation)) continue;
-			held.set(animation, Number(animation.startTime));
-			animation.playbackRate = 0;
-		}
-		tick();
-	};
 	const pace = new FramePace(
 		view,
 		() => doc.getAnimations().some(isLoop),
 		() => later(),
 	);
+	let holding = false;
+	let timer: number | undefined;
+	const tick = () => update("tick");
+	const update = (mode: "hold" | "tick" | "release") => {
+		if (mode !== "hold" && !held.size) return;
+		const began = view.performance.now();
+		const now = Number(doc.timeline.currentTime ?? began);
+		const paused: Animation[] = [];
+		const joining: Animation[] = [];
+
+		// Read the whole batch first. Even playState can flush WebKit's pending styles and compositing
+		// changes. A seek between two reads would force that work once per animation, every 100 ms.
+		for (const animation of held.keys()) {
+			const state = animation.playState;
+			if (state !== "idle" && state !== "finished" && attachedEffect(animation)) {
+				if (state === "running") continue;
+				if (animation.playbackRate === 0) paused.push(animation);
+			}
+			held.delete(animation);
+		}
+		if (mode === "hold") {
+			for (const animation of doc.getAnimations()) {
+				if (held.has(animation) || !isLoop(animation)) continue;
+				let start = animation.startTime;
+				// A CSS resume can still be pending until the next paint. Its held time already gives the phase.
+				if (start === null) {
+					const elapsed = animation.currentTime;
+					if (!animation.pending || elapsed === null) continue;
+					start = now - Number(elapsed);
+				}
+				held.set(animation, Number(start));
+				joining.push(animation);
+			}
+		}
+
+		// Writes only. Give an externally paused loop its rate back without seeking or restarting it.
+		for (const animation of paused) animation.playbackRate = 1;
+		for (const animation of joining) animation.playbackRate = 0;
+		if (mode === "release") {
+			for (const [animation, start] of held) {
+				animation.playbackRate = 1;
+				animation.startTime = start;
+			}
+			held.clear();
+		} else {
+			for (const [animation, start] of held) animation.currentTime = now - start;
+		}
+		if (held.size) timer ??= view.setInterval(tick, CUE_STEP_MS);
+		else if (timer !== undefined) {
+			view.clearInterval(timer);
+			timer = undefined;
+		}
+		pace.clockWorkedSince(began);
+	};
 	let queued: number | undefined;
 	const sync = () => {
 		queued = undefined;
@@ -238,43 +287,47 @@ export function installCueClock(view: Window = window): () => void {
 		// hasFocus() also holds while focus sits in a child frame (a preview), where window blur fires.
 		const away = visible && !doc.hasFocus();
 		const software = visible && doc.documentElement.dataset.gpu === "software";
-		const free = !away && !software && !(visible && pace.janky);
+		holding = away || software || (visible && pace.janky);
 		// The frames are timed only while the loops run at their own pace on screen.
-		pace.sample(visible && free);
-		if (free) {
-			release();
-			return;
-		}
-		holdNew();
-		timer ??= view.setInterval(tick, CUE_STEP_MS);
+		pace.sample(visible && !holding);
+		update(holding ? "hold" : "release");
 	};
 	const later = () => {
 		queued ??= view.setTimeout(sync, 0);
 	};
 	const onStart = () => {
-		if (timer !== undefined) later();
+		// With no active loops a hold owns no timer.
+		if (holding) later();
 		else pace.loopStarted();
 	};
 	view.addEventListener("focus", later);
 	view.addEventListener("blur", later);
 	doc.addEventListener("visibilitychange", later);
 	doc.addEventListener("animationstart", onStart, true);
-	// Main marks software compositing once Chromium has reported, after the first paint. A test's fake view brings
-	// its own observer; a real window's is the global.
+	// The shell can mark software compositing after first paint. CSS resuming a paused loop (a title,
+	// an arc or a particle field) fires no animationstart, so also watch for its pause marker going away.
 	const Observer = "MutationObserver" in view ? (view.MutationObserver as typeof MutationObserver) : MutationObserver;
-	const compositing = new Observer(later);
-	compositing.observe(doc.documentElement, { attributes: true, attributeFilter: ["data-gpu"] });
+	const changes = new Observer(records => {
+		if (records.some(record => record.attributeName === "data-gpu")) later();
+		else if (records.some(({ target }) => target.isConnected && !(target as Element).hasAttribute("data-paused")))
+			onStart();
+	});
+	changes.observe(doc.documentElement, {
+		attributes: true,
+		subtree: true,
+		attributeFilter: ["data-gpu", "data-paused"],
+	});
 	later();
 	return () => {
 		view.removeEventListener("focus", later);
 		view.removeEventListener("blur", later);
 		doc.removeEventListener("visibilitychange", later);
 		doc.removeEventListener("animationstart", onStart, true);
-		compositing.disconnect();
+		changes.disconnect();
 		// A sync still queued would hold the loops again after the uninstall, with a clock nobody stops.
 		view.clearTimeout(queued);
 		queued = undefined;
 		pace.dispose();
-		release();
+		update("release");
 	};
 }

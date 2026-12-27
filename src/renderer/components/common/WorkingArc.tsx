@@ -8,16 +8,17 @@
  * compositor; nothing repaints. The motion is stepped at 24 positions a second on one grid every arc shares (the delay
  * comes from the document clock), so ten arcs cost the compositor one 24 fps stream, not ten 60 fps ones.
  *
- * It rests while the window is hidden (`data-paused`), and reduced motion draws it still: a 270° arc that still reads
+ * It rests off screen or while the window is hidden (`data-paused`). Reduced motion draws a 270° arc that still reads
  * as work going on. Software compositing (`html[data-gpu="software"]`) keeps it turning, held to ten frames a second
  * by lib/cue-clock.ts. `background` only fades
  * its colour. Styles and the generated keyframes: components.css `.omp-working-arc`.
  */
-import { type CSSProperties, type ReactElement, useMemo } from "react";
-import { useWindowVisible } from "./LiveShimmer";
+import type { ReactElement } from "react";
+import { cueRef } from "../../lib/cue-visibility";
 
 /** Two eased turns of the head and the tail (components.css `--arc-period`). */
 export const WORKING_ARC_PERIOD_MS = 3000;
+const watchArc = cueRef("--arc-delay", WORKING_ARC_PERIOD_MS);
 
 /** One arc of the stroke: 140 of the circle's 360 path units, from 3 o'clock clockwise. */
 function Arc({ part }: { part: "head" | "tail" }): ReactElement {
@@ -31,19 +32,8 @@ function Arc({ part }: { part: "head" | "tail" }): ReactElement {
 }
 
 export function WorkingArc({ state }: { state: "turn" | "background" }): ReactElement {
-	const visible = useWindowVisible();
-	const style = useMemo(() => {
-		const now = Number(document.timeline?.currentTime ?? performance.now());
-		return { "--arc-delay": `${-Math.round(now % WORKING_ARC_PERIOD_MS)}ms` } as CSSProperties;
-	}, []);
 	return (
-		<span
-			aria-hidden
-			className="omp-working-arc"
-			data-paused={visible ? undefined : ""}
-			data-working-arc={state}
-			style={style}
-		>
+		<span aria-hidden className="omp-working-arc" data-working-arc={state} ref={watchArc}>
 			<svg className="omp-working-arc-track" focusable="false" viewBox="0 0 16 16">
 				<circle cx="8" cy="8" r="6" />
 			</svg>
