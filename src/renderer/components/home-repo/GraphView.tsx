@@ -1,19 +1,50 @@
-/** The knowledge graph page: whole or around the open document, its filters, and the same graph as a list. */
-import { List, Waypoints } from "lucide-react";
-import { type ReactNode, useMemo, useState } from "react";
+/**
+ * The knowledge graph page: whole or around one document, what it shows, a search, the picked page's inspector, and the
+ * same graph as a list. The picture itself is GraphCanvas.
+ */
+import { CircleDashed, List, Sparkles, Waypoints } from "lucide-react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { HomeRead } from "../../../shared/home-repo";
+import { useShellMode } from "../../hooks/use-shell-mode";
+import { isImeKeyEvent } from "../../lib/ime";
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { useHomeRepoStore } from "../../stores/home-repo";
-import { Button, Chip, EmptyState, IconButton, InlineNotice, ListRow, SegmentedChoice, Select } from "../common";
-import { GraphCanvas } from "./GraphCanvas";
-import { type GraphNode, graphClusters, graphModel, projectName } from "./graph-model";
+import {
+	Button,
+	Chip,
+	EmptyState,
+	IconButton,
+	InlineNotice,
+	ListRow,
+	SearchField,
+	SegmentedChoice,
+	Select,
+} from "../common";
+import { GraphCanvas, type GraphCanvasHandle } from "./GraphCanvas";
+import { GraphInspector, TypeDot } from "./GraphInspector";
+import { GraphSettingsButton } from "./GraphSettingsButton";
+import type { GraphLayoutMode } from "./graph-layout";
+import {
+	DOCUMENT_TYPES,
+	type DocumentType,
+	type GraphModel,
+	type GraphNode,
+	graphClusters,
+	graphModel,
+	projectName,
+} from "./graph-model";
+import { showsMinimap, useGraphSettings } from "./graph-settings";
 import { errorText, maySave } from "./home-actions";
+import { filterDocuments, rankDocuments } from "./home-tree";
 import { Rows } from "./Rows";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
+import { useRecentLearning } from "./use-recent-learning";
+import { normalized } from "./wiki-links";
 
 const NODE_LIMIT = 5000;
 const LIST_LIMIT = 300;
 type Scope = "all" | "local";
+type Highlight = "recent" | "gaps";
 
 export function GraphView({
 	leading,
@@ -27,16 +58,26 @@ export function GraphView({
 	onMissing: (name: string) => void;
 }) {
 	const words = useHomeWords();
-	const path = useHomeRepoStore(state => state.path);
+	const phone = useShellMode() === "phone";
+	const openPath = useHomeRepoStore(state => state.path);
 	const nodes = useHomeRepoStore(state => state.nodes);
 	const revision = useHomeRevision();
+	const [settings, setSettings] = useGraphSettings();
 	const [hops, setHops] = useState<1 | 2>(1);
+	/** The page the graph was narrowed to from here, when it is not the open one. */
+	const [around, setAround] = useState<string | null>(null);
 	const [project, setProject] = useState("");
 	const [tag, setTag] = useState("");
 	const [status, setStatus] = useState("");
-	const [orphans, setOrphans] = useState(true);
-	const [missing, setMissing] = useState(true);
+	const [types, setTypes] = useState<ReadonlySet<DocumentType>>(new Set());
+	const [highlight, setHighlight] = useState<Highlight | null>(null);
+	const [query, setQuery] = useState("");
+	const [match, setMatch] = useState(-1);
+	const [picked, setPicked] = useState<string | null>(null);
 	const [listed, setListed] = useState(false);
+	const canvas = useRef<GraphCanvasHandle>(null);
+	const search = useRef<HTMLInputElement>(null);
+	const path = around ?? openPath;
 	const local = scope === "local" && path !== null;
 	const request: Extract<HomeRead, { op: "graph" }> = {
 		op: "graph",
@@ -47,9 +88,11 @@ export function GraphView({
 		...(status ? { status } : {}),
 	};
 	const graph = useHomeRead(request, revision);
+	const orphans = settings.orphans || local;
+	const missing = settings.missing || highlight === "gaps";
 	const model = useMemo(
-		() => graph.data && graphModel(graph.data.nodes, graph.data.edges, { orphans: orphans || local, missing }),
-		[graph.data, orphans, missing, local],
+		() => graph.data && graphModel(graph.data.nodes, graph.data.edges, { orphans, missing }),
+		[graph.data, orphans, missing],
 	);
 	// Around one document its project says nothing: the clusters are the whole graph's.
 	const clusters = useMemo(
@@ -65,10 +108,90 @@ export function GraphView({
 			statuses: sorted(nodes.map(node => node.status)),
 		};
 	}, [nodes]);
+	const typeCounts = useMemo(() => {
+		const counts = new Map<DocumentType, number>();
+		for (const node of model?.nodes ?? [])
+			if (node.kind === "document") counts.set(node.type, (counts.get(node.type) ?? 0) + 1);
+		return DOCUMENT_TYPES.flatMap(type => (counts.has(type) ? [{ type, count: counts.get(type) ?? 0 }] : []));
+	}, [model]);
+
+	/** The found nodes, best first; null without a search. */
+	const found = useMemo(() => {
+		if (!model || !graph.data || !query.trim()) return null;
+		const matching = filterDocuments(graph.data.nodes, query);
+		const at = new Map(model.nodes.map((node, index) => [node.id, index]));
+		const needle = normalized(query.trim());
+		return [
+			...new Set([
+				...[...rankDocuments(matching, query, matching.length), ...matching].map(node => at.get(node.path) ?? -1),
+				...model.nodes.flatMap((node, index) =>
+					node.kind === "missing" && normalized(node.title).includes(needle) ? [index] : [],
+				),
+			]),
+		].filter(index => index >= 0);
+	}, [model, graph.data, query]);
+	const recent = useRecentLearning(highlight === "recent");
+	const marked = useMemo(() => {
+		if (!model || !highlight || (highlight === "recent" && !recent)) return null;
+		return new Set(
+			model.nodes.flatMap((node, index) =>
+				(highlight === "gaps" ? node.kind === "missing" : recent?.has(node.path ?? "")) ? [index] : [],
+			),
+		);
+	}, [model, highlight, recent]);
+	const lit = useMemo(() => {
+		if (!model || (!found && types.size === 0)) return null;
+		const matching = found && new Set(found);
+		return new Set(
+			model.nodes.flatMap((node, index) =>
+				(!matching || matching.has(index)) &&
+				(types.size === 0 || (node.kind === "document" && types.has(node.type)))
+					? [index]
+					: [],
+			),
+		);
+	}, [model, found, types]);
+
+	const selected = useMemo(
+		() => (model && picked !== null ? model.nodes.findIndex(node => node.id === picked) : -1),
+		[model, picked],
+	);
+	const typeName = (node: GraphNode) => (node.kind === "missing" ? words.missing : words.types[node.type]);
 	const open = (node: GraphNode) => {
 		if (node.path) useHomeRepoStore.getState().open(node.path);
 		else if (maySave()) onMissing(node.title);
 	};
+	const show = (index: number) => {
+		setPicked(model?.nodes[index]?.id ?? null);
+		canvas.current?.show(index);
+	};
+	const step = (by: 1 | -1) => {
+		if (!found?.length) return;
+		const next = match < 0 && by < 0 ? found.length - 1 : (match + by + found.length) % found.length;
+		setMatch(next);
+		show(found[next] ?? 0);
+	};
+	const narrow = (to: string | null) => {
+		setAround(to);
+		if (to) setHops(2);
+		onScope(to ? "local" : "all");
+	};
+
+	// `/` goes to the search from anywhere on the page but a field or a layer over it.
+	useEffect(() => {
+		const onKey = (event: KeyboardEvent) => {
+			const from = event.target instanceof Element ? event.target : null;
+			if (event.key !== "/" || event.metaKey || event.ctrlKey || event.altKey || isImeKeyEvent(event)) return;
+			if (from?.closest('input, textarea, select, [contenteditable="true"], [role="dialog"]') || !search.current)
+				return;
+			event.preventDefault();
+			search.current.focus();
+			search.current.select();
+		};
+		document.addEventListener("keydown", onKey);
+		return () => document.removeEventListener("keydown", onKey);
+	}, []);
+
 	const select = (label: string, any: string, value: string, values: string[], onChange: (value: string) => void) =>
 		values.length > 0 && (
 			<Select
@@ -79,6 +202,19 @@ export function GraphView({
 				value={value}
 			/>
 		);
+	const highlighter = (value: Highlight, label: string, icon: ReactNode) => (
+		<IconButton
+			data-graph-highlight={value}
+			icon={icon}
+			label={label}
+			onClick={() => setHighlight(highlight === value ? null : value)}
+			pressed={highlight === value}
+			pressedTone="accent"
+			size="sm"
+		/>
+	);
+	const nothing =
+		marked?.size === 0 && (highlight === "recent" ? words.noRecent : highlight === "gaps" ? words.noGaps : null);
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-home-graph={scope}>
 			<div className="omp-home-graph-bar">
@@ -86,7 +222,10 @@ export function GraphView({
 				<SegmentedChoice<Scope>
 					aria-label={words.graphScope}
 					fit="content"
-					onChange={onScope}
+					onChange={next => {
+						setAround(null);
+						onScope(next);
+					}}
 					optionAttr="data-graph-scope"
 					options={[
 						{ value: "all", label: words.graphAll },
@@ -94,6 +233,16 @@ export function GraphView({
 					]}
 					value={scope}
 				/>
+				{local && around && (
+					<Chip
+						className="max-w-44"
+						data-graph-around={around}
+						onRemove={() => narrow(null)}
+						removeLabel={words.leaveFocus}
+					>
+						{nodes.find(node => node.path === around)?.title ?? around}
+					</Chip>
+				)}
 				{local && (
 					<SegmentedChoice<"1" | "2">
 						aria-label={words.hops}
@@ -107,23 +256,66 @@ export function GraphView({
 						value={hops === 1 ? "1" : "2"}
 					/>
 				)}
+				<div className="omp-graph-search">
+					<SearchField
+						controlSize="sm"
+						data-graph-search
+						label={words.graphFind}
+						onKeyDown={event => {
+							if (isImeKeyEvent(event)) return;
+							if (event.key === "Enter") {
+								event.preventDefault();
+								step(event.shiftKey ? -1 : 1);
+							}
+						}}
+						onValueChange={next => {
+							setQuery(next);
+							setMatch(-1);
+						}}
+						placeholder={words.filterShort}
+						ref={search}
+						shortcut={phone ? undefined : "/"}
+						value={query}
+					/>
+				</div>
+				{found && (
+					<span
+						className="text-sc-xs tabular-nums text-(--sc-text-muted)"
+						data-graph-matches={found.length}
+						role="status"
+					>
+						{/* Another filter may leave fewer than the search had stepped through. */}
+						{found.length === 0
+							? words.graphEmpty
+							: fill(words.graphMatches, { at: match < 0 ? 0 : (match % found.length) + 1, n: found.length })}
+					</span>
+				)}
 				{select(words.project, words.anyProject, project, choices.projects, setProject)}
 				{select(words.tag, words.anyTag, tag, choices.tags, setTag)}
 				{select(words.status, words.anyStatus, status, choices.statuses, setStatus)}
-				{!local && (
-					<Chip data-graph-orphans onPressedChange={setOrphans} pressed={orphans}>
-						{words.orphans}
-					</Chip>
-				)}
-				<Chip data-graph-missing onPressedChange={setMissing} pressed={missing}>
-					{words.missing}
-				</Chip>
 				<span className="ml-auto" />
-				{model && (
-					<span className="text-sc-xs tabular-nums text-(--sc-text-muted)">
-						{fill(words.graphFigures, { nodes: model.nodes.length, links: model.links.length })}
-					</span>
+				{!listed && (
+					<SegmentedChoice<GraphLayoutMode>
+						aria-label={words.graphLayout}
+						fit="content"
+						onChange={layout => setSettings({ layout })}
+						optionAttr="data-graph-mode"
+						options={[
+							{ value: "force", label: words.layoutForce },
+							{ value: "radial", label: words.layoutRadial },
+							{ value: "cluster", label: words.layoutCluster },
+						]}
+						value={settings.layout}
+					/>
 				)}
+				{highlighter("recent", words.recentLearning, <Sparkles />)}
+				{highlighter("gaps", words.gapsShown, <CircleDashed />)}
+				<GraphSettingsButton
+					local={local}
+					minimap={showsMinimap(settings, model?.nodes.length ?? 0, phone)}
+					onChange={setSettings}
+					settings={settings}
+				/>
 				<IconButton
 					className="omp-home-graph-list"
 					data-graph-list
@@ -152,45 +344,113 @@ export function GraphView({
 				</div>
 			)}
 			{model?.nodes.length === 0 && <EmptyState icon={<Waypoints />} size="sm" title={words.graphEmpty} />}
-			{model &&
-				model.nodes.length > 0 &&
-				(listed ? (
-					<GraphList model={model} onOpen={open} />
-				) : (
-					<GraphCanvas clusters={clusters} currentPath={path} model={model} onOpen={open} />
-				))}
+			{model && model.nodes.length > 0 && listed && (
+				<GraphList lit={intersect(lit, marked)} model={model} onOpen={open} typeName={typeName} />
+			)}
+			{model && model.nodes.length > 0 && !listed && (
+				<div className="relative min-h-0 flex-1" data-graph-picked={selected >= 0 ? "" : undefined}>
+					<GraphCanvas
+						clusters={clusters}
+						covered={selected >= 0}
+						currentPath={openPath}
+						marked={marked}
+						model={model}
+						onOpen={open}
+						onSelect={index => setPicked(model.nodes[index]?.id ?? null)}
+						phone={phone}
+						picked={lit}
+						ref={canvas}
+						selected={selected}
+						settings={settings}
+						typeName={typeName}
+					/>
+					{nothing && (
+						<p className="omp-graph-panel omp-graph-note" role="status">
+							{nothing}
+						</p>
+					)}
+					{selected >= 0 && (
+						<GraphInspector
+							document={graph.data?.nodes.find(node => node.path === picked)}
+							edges={graph.data?.edges ?? []}
+							index={selected}
+							model={model}
+							onClose={() => setPicked(null)}
+							onFocus={local && path === picked && hops === 2 ? undefined : () => narrow(picked)}
+							onOpen={open}
+							onPick={show}
+							typeName={typeName}
+						/>
+					)}
+					<fieldset aria-label={words.documentTypes} className="omp-graph-legend">
+						{typeCounts.length > 1 &&
+							typeCounts.map(({ type, count }) => (
+								<Chip
+									data-graph-type={type}
+									icon={<TypeDot node={{ kind: "document", type }} />}
+									key={type}
+									onPressedChange={on => {
+										const next = new Set(types);
+										if (on) next.add(type);
+										else next.delete(type);
+										setTypes(next);
+									}}
+									pressed={types.has(type)}
+								>
+									{words.types[type]} {count}
+								</Chip>
+							))}
+						<span className="omp-graph-figures">
+							{fill(words.graphFigures, { nodes: model.nodes.length, links: model.links.length })}
+						</span>
+					</fieldset>
+				</div>
+			)}
 		</div>
 	);
+}
+
+/** What both leave; null for everything. */
+function intersect(a: ReadonlySet<number> | null, b: ReadonlySet<number> | null): ReadonlySet<number> | null {
+	return a && b ? new Set([...a].filter(index => b.has(index))) : (a ?? b);
 }
 
 /** The graph in words: every page, busiest first, with the pages it is linked to. */
 function GraphList({
 	model,
+	lit,
+	typeName,
 	onOpen,
 }: {
-	model: NonNullable<ReturnType<typeof graphModel>>;
+	model: GraphModel;
+	lit: ReadonlySet<number> | null;
+	typeName: (node: GraphNode) => string;
 	onOpen: (node: GraphNode) => void;
 }) {
 	const words = useHomeWords();
-	const rows = model.nodes
-		.map((node, index) => ({ node, near: [...new Set(model.near[index] ?? [])] }))
-		.sort((a, b) => b.node.degree - a.node.degree || a.node.title.localeCompare(b.node.title));
 	const replaced = new Set(model.links.filter(link => link.kind === "supersedes").map(link => link.target));
-	const state = (node: GraphNode): string | undefined => {
-		if (node.kind === "missing") return words.missing;
-		if (replaced.has(model.nodes.indexOf(node))) return words.replaced;
+	const rows = model.nodes
+		.map((node, index) => ({ node, index, near: [...new Set(model.near[index] ?? [])] }))
+		.filter(({ index }) => !lit || lit.has(index))
+		.sort((a, b) => b.node.degree - a.node.degree || a.node.title.localeCompare(b.node.title));
+	const state = (node: GraphNode, index: number): string | undefined => {
+		if (node.kind === "missing") return undefined;
+		if (replaced.has(index)) return words.replaced;
 		return node.degree === 0 ? words.orphans : undefined;
 	};
 	return (
 		<ul aria-label={words.graph} className="min-h-0 flex-1 overflow-y-auto p-1.5" data-home-graph-list>
-			{rows.slice(0, LIST_LIMIT).map(({ node, near }) => (
+			{rows.slice(0, LIST_LIMIT).map(({ node, index, near }) => (
 				<li key={node.id}>
 					<ListRow
 						description={near
 							.slice(0, 6)
 							.map(at => model.nodes[at]?.title)
 							.join(", ")}
-						meta={[state(node), fill(words.links, { n: node.degree })].filter(Boolean).join(" · ")}
+						leading={<TypeDot node={node} />}
+						meta={[typeName(node), state(node, index), fill(words.links, { n: node.degree })]
+							.filter(Boolean)
+							.join(" · ")}
 						onClick={() => onOpen(node)}
 						size="sm"
 						title={node.title}
@@ -198,6 +458,11 @@ function GraphList({
 					/>
 				</li>
 			))}
+			{rows.length === 0 && (
+				<li>
+					<EmptyState size="row" title={words.graphEmpty} />
+				</li>
+			)}
 			{rows.length > LIST_LIMIT && (
 				<li className="px-2 py-1 text-sc-xs text-(--sc-text-muted)">
 					{fill(words.moreDocuments, { n: rows.length - LIST_LIMIT })}

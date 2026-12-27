@@ -438,12 +438,12 @@ test("the graph opens pages, narrows to the current one, filters, and reads as a
 	await openDocument(page, "오프라인 동기화");
 	expect(asked(page, "graph.worker")).toEqual([]);
 	await view(page, "graph");
-	const canvas = page.locator("[data-home-graph] canvas");
+	const canvas = page.locator("[data-graph-nodes]");
 	const count = async () => Number(await canvas.getAttribute("data-graph-nodes"));
 	await expect(page.locator("[data-graph-resting]")).toBeVisible();
 	const all = await count();
 	await shoot(page, "graph-all-dark");
-	await page.locator("[data-graph-orphans]").click();
+	await graphSwitch(page, "orphans", false);
 	await expect.poll(count).toBeLessThan(all);
 	await page.locator('[data-graph-scope="local"]').click();
 	await expect(page.locator('[data-graph-hops="1"]')).toBeVisible();
@@ -475,13 +475,139 @@ test("the graph opens pages, narrows to the current one, filters, and reads as a
 	await showsDocument(page, "references/glossary.md");
 });
 
+/** Sets a switch of the graph's settings and closes them again. */
+async function graphSwitch(page: Page, name: "orphans" | "missing", on: boolean): Promise<void> {
+	await page.locator("[data-graph-settings]").click();
+	const toggle = page.locator(`[data-graph-${name}]`);
+	if ((await toggle.getAttribute("aria-checked")) !== String(on)) await toggle.click();
+	await expect(toggle).toHaveAttribute("aria-checked", String(on));
+	await page.keyboard.press("Escape");
+	await expect(toggle).toHaveCount(0);
+}
+
 async function openHomeGraphList(page: Page): Promise<void> {
 	if ((await page.locator("[data-home-graph]").count()) === 0) await view(page, "graph");
-	await page.locator("[data-graph-orphans]").waitFor();
-	if ((await page.locator("[data-graph-orphans]").getAttribute("aria-pressed")) !== "true")
-		await page.locator("[data-graph-orphans]").click();
+	await graphSwitch(page, "orphans", true);
 	await page.locator("[data-graph-list]").click();
 }
+
+test("a search in the graph finds a page, and its inspector leads to what it is linked to", async () => {
+	const page = await openHome({ options: { reducedMotion: "reduce" } });
+	await view(page, "graph");
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	const canvas = page.locator("[data-graph-nodes]");
+	const all = Number(await canvas.getAttribute("data-graph-nodes"));
+	const inspector = page.locator("[data-graph-inspector]");
+	const search = page.locator("[data-graph-search]");
+	await canvas.focus();
+	await page.keyboard.press("/");
+	await expect(search).toBeFocused();
+	await search.pressSequentially("검색 순위");
+	await expect(page.locator("[data-graph-matches]")).not.toHaveAttribute("data-graph-matches", "0");
+	await expect(inspector).toHaveCount(0);
+	await page.keyboard.press("Enter");
+	await expect(inspector).toHaveAttribute("data-graph-inspector", "decisions/search-ranking.md");
+	await expect(inspector).toContainText("제목과 별칭 일치를 본문 일치보다 먼저");
+	await expect(inspector).toContainText("#검색");
+	await expect(inspector.locator("[data-graph-links-out]")).toHaveAttribute("data-graph-links-out", "4");
+	await expect(inspector.locator("[data-graph-links-in]")).toHaveAttribute("data-graph-links-in", "5");
+	await shoot(page, "graph-inspector-dark");
+
+	await search.fill("");
+	await inspector.getByRole("button", { name: "프로젝트 지도" }).click();
+	await expect(inspector).toContainText("프로젝트 지도");
+	await page.locator("[data-graph-focus]").click();
+	await expect(page.locator('[data-graph-hops="2"]')).toBeVisible();
+	await expect(page.locator("[data-graph-around]")).toBeVisible();
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	await expect(page.locator("[data-graph-focus]")).toHaveCount(0);
+	expect(Number(await canvas.getAttribute("data-graph-nodes"))).toBeLessThan(all);
+	await page.locator("[data-graph-around]").getByRole("button").click();
+	await expect(canvas).toHaveAttribute("data-graph-nodes", String(all));
+
+	// Escape lets the page go; Space picks the focused one again and the button opens it.
+	await canvas.focus();
+	await page.keyboard.press("Escape");
+	await expect(inspector).toHaveCount(0);
+	await page.keyboard.press("ArrowRight");
+	await page.keyboard.press("Space");
+	await expect(inspector).toBeVisible();
+	await search.fill("오프라인 동기화");
+	await search.press("Enter");
+	await expect(inspector).toContainText("오프라인 동기화");
+	await page.locator("[data-graph-open]").click();
+	await expect(document(page)).toBeVisible();
+});
+
+test("a press picks a page and a double press opens it", async () => {
+	const page = await openHome({ options: { reducedMotion: "reduce" } });
+	await view(page, "graph");
+	const canvas = page.locator("[data-graph-nodes]");
+	const inspector = page.locator("[data-graph-inspector]");
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	const search = page.locator("[data-graph-search]");
+	await search.fill("검색 순위 결정");
+	await search.press("Enter");
+	await expect(inspector).toHaveAttribute("data-graph-inspector", "decisions/search-ranking.md");
+	// A found page stands in the middle of what the inspector, 288 px with its gaps, leaves free.
+	const box = await canvas.boundingBox();
+	if (!box) throw new Error("no canvas");
+	const found = { x: (box.width - 288) / 2, y: box.height / 2 };
+	await search.fill("");
+	await inspector.getByRole("button", { name: "닫기" }).click();
+	await expect(inspector).toHaveCount(0);
+	await canvas.click({ position: found });
+	await expect(inspector).toHaveAttribute("data-graph-inspector", "decisions/search-ranking.md");
+	await page.locator('[data-graph-mode="radial"]').click();
+	await expect(page.locator('[data-graph-layout="radial"][data-graph-resting]')).toBeVisible();
+	await shoot(page, "graph-radial-dark");
+	await page.locator('[data-graph-mode="force"]').click();
+	await expect(page.locator('[data-graph-layout="force"][data-graph-resting]')).toBeVisible();
+	await search.fill("검색 순위 결정");
+	await search.press("Enter");
+	await canvas.dblclick({ position: found });
+	await showsDocument(page, "decisions/search-ranking.md");
+});
+
+test("the graph's types, highlights, layouts and minimap are switches that this device keeps", async () => {
+	const page = await openHome({ options: { reducedMotion: "reduce" } });
+	await view(page, "graph");
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	const lesson = page.locator('[data-graph-type="lessons"]');
+	await lesson.click();
+	await expect(lesson).toHaveAttribute("aria-pressed", "true");
+	// The list shows the same choice in words.
+	await page.locator("[data-graph-list]").click();
+	const rows = page.locator("[data-home-graph-list] li");
+	await expect(rows).toHaveCount(2);
+	await expect(rows.first()).toContainText("교훈");
+	await page.locator("[data-graph-list]").click();
+	await lesson.click();
+
+	await page.locator('[data-graph-highlight="gaps"]').click();
+	await page.locator("[data-graph-list]").click();
+	await expect(rows).toHaveCount(1);
+	await expect(rows).toContainText("용량 계획");
+	await page.locator('[data-graph-highlight="recent"]').click();
+	await expect(rows).toHaveCount(1);
+	await expect(rows).toContainText("한글 입력 교훈");
+	await page.locator('[data-graph-highlight="recent"]').click();
+	await page.locator("[data-graph-list]").click();
+
+	await expect(page.locator("[data-graph-minimap]")).toHaveCount(0);
+	await page.locator("[data-graph-settings]").click();
+	const panel = page.locator("[data-graph-settings-panel]");
+	await panel.getByRole("switch", { name: "미니맵" }).click();
+	await expect(page.locator("[data-graph-minimap]")).toBeVisible();
+	await shoot(page, "graph-settings-dark");
+	await page.keyboard.press("Escape");
+	await page.locator('[data-graph-mode="cluster"]').click();
+	await expect(page.locator('[data-graph-layout="cluster"][data-graph-resting]')).toBeVisible();
+	await view(page, "inbox");
+	await view(page, "graph");
+	await expect(page.locator('[data-graph-layout="cluster"]')).toBeVisible();
+	await expect(page.locator("[data-graph-minimap]")).toBeVisible();
+});
 
 test("the inbox curates in one press, shows each commit's changes and undoes one", async () => {
 	const page = await openHome();
@@ -773,11 +899,12 @@ test("a large graph starts as its projects and opens into their pages", async ()
 	const page = await openHome({ home: "connected&homeDocs=1000", options: { reducedMotion: "reduce" } });
 	await showsDocument(page, "index.md");
 	await view(page, "graph");
-	const canvas = page.locator("[data-home-graph] canvas");
+	const canvas = page.locator("[data-graph-nodes]");
 	const said = page.locator('[data-home-graph] [aria-live="polite"]');
 	await expect(page.locator("[data-graph-resting]")).toBeVisible();
 	// Eight projects of the added documents hold atlas and orbit too; the rest state none.
 	await expect(canvas).toHaveAttribute("data-graph-clusters", "9");
+	await expect(page.locator("[data-graph-minimap]")).toBeVisible();
 	await shoot(page, "graph-clusters-dark");
 	await canvas.focus();
 	await page.keyboard.press("ArrowRight");
@@ -801,7 +928,7 @@ test("five thousand documents stay usable: the tree is cut, the graph settles of
 	await showsDocument(page, "index.md");
 	expect(await page.locator('[data-home-tree] [role="treeitem"]').count()).toBeLessThan(1500);
 	await view(page, "graph");
-	await expect(page.locator("[data-home-graph] canvas")).toBeVisible();
+	await expect(page.locator("[data-graph-nodes]")).toBeVisible();
 	// While the worker lays the graph out, the page answers in time.
 	const longest = await page.evaluate(async () => {
 		let last = performance.now();

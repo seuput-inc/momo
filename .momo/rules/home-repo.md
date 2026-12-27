@@ -57,10 +57,17 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 
 ## Graph
 
-- Canvas 2D (`graph-canvas.ts`) with the layout in a worker (`graph.worker.ts`). Where no worker starts, `GraphCanvas` runs the same layout in short steps. The layout has no randomness. With motion off or software drawing, the first picture is the settled one.
-- The whole graph is grouped by project (`graphClusters`: the first `project/` in `applies_to`, else the folder under `projects/`). Over 40 pages it starts as one circle per project, and opens into pages past 1.6 times the fitted zoom or when a circle is pressed. Up to 40 pages all of them show at once, inside their projects' circles. A graph around one document has no groups.
-- 1,000 pages stay above 50 frames a second while they settle and while they are moved. Links are stroked in short paths, because one long path of crossing lines costs several times more to paint.
-- Missing pages are dashed, replaced ones hollow with an arrow from the new page. The list view and the arrow keys give the same graph without the picture.
+- Canvas 2D (`graph-canvas.ts` draws, `graph-geometry.ts` holds camera, outlines, hits and name places) with the layout in a worker (`graph.worker.ts`). Where no worker starts, `GraphCanvas` runs the same layout in short steps. No worker exists before the graph is opened. The layout has no randomness. With motion off or software drawing, the first picture is the settled one and the camera jumps.
+- One frame loop (`paint`) moves the camera, the shades and the names' fades. It rests when nothing moves.
+- Three layouts (`graph-layout.ts`, `graph-rings.ts`): organic (forces), rings around the picked page (else the open one, else the busiest) and projects side by side.
+- The whole graph is grouped by project (`graphClusters`: the first `project/` in `applies_to`, else the folder under `projects/`). Pages always show, inside their project's soft outline with its name and count. Over 40 pages and below 1.6 times the fitted zoom, projects are what the pointer and the arrow keys meet, and a press moves in on one. Pages of no project have no outline. A graph around one document and the rings have no groups.
+- Links between projects are one line from afar. With more than 300 of them they stay one line until pages are of reading size (`bundledOf`). Drawn one by one across the whole picture they cost 3,000 pages a third of their frames.
+- A press picks a page: the inspector opens beside it (on a phone over the lower half) and the page, its neighbours and theirs stay lit. A double press, Enter or the inspector's button opens it. Space picks the focused page, Escape lets it go, `/` goes to the search, Enter there steps through what it finds.
+- A type is a page's folder (`documentType`). The colours are `--graph-*` in `home-repo.css` and hold 3:1 on every theme's page. The legend, inspector and list say the type in words too.
+- The legend, search and the two highlights (recent learning, missing pages) leave the rest dimmed and keep the layout. The project, tag and status choices and the settings' orphan and missing switches change what the graph holds.
+- Layout, forces, names, arrows and the minimap are kept per device (`graph-settings.ts`, `omp.home.graph`). The minimap shows by itself over 200 pages, never by itself on a phone.
+- 1,000 pages stay above 55 frames a second while they settle and while they are moved or zoomed. Links are stroked in short paths, because one long path of crossing lines costs several times more to paint.
+- Missing pages are dashed, replaced ones hollow with an arrow from the new page. The list view and the arrow keys give the same graph without the picture, with the same search, types and highlights.
 
 ## ⌘K
 
@@ -70,4 +77,4 @@ On this page the palette finds documents: names first, then text matches from th
 
 The page adds **no** bytes to the phone's first screen (`scripts/check-main-bundle.ts`). `AppShell` imports only `home-repo/load.ts`, which holds the page's file list. The page is not in the idle preload. Onboarding, graph, inbox, editor and worker are chunks of their own. Its words live in `locales/home-repo.ts`, not in the app's locale files.
 
-Pinned by `home-text.test.ts`, `graph.test.ts`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|organized|none|signin|pending`, `homeConflict=1`, `homeOffline=1` (saves are never pushed) and `homeDocs=<n>`.
+Pinned by `home-text.test.ts`, `graph.test.ts`, `GraphCanvas.test.tsx`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|organized|none|signin|pending`, `homeConflict=1`, `homeOffline=1` (saves are never pushed) and `homeDocs=<n>`.

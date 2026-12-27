@@ -118,9 +118,13 @@ const DOCUMENTS: Record<string, string> = {
 	),
 };
 
+/** One added document in three is of a type of its own. */
+const FOLDERS = ["decisions", "lessons", "playbooks", "skills", "references"];
 const PROJECTS = ["atlas", "orbit", "harbor", "lumen", "quartz", "delta", "meadow", "signal"];
 for (let at = 0; at < EXTRA; at++)
-	DOCUMENTS[`notes/${String(Math.floor(at / 100)).padStart(3, "0")}/note-${at}.md`] = page(
+	DOCUMENTS[
+		`${at % 3 ? "notes" : FOLDERS[at % FOLDERS.length]}/${String(Math.floor(at / 100)).padStart(3, "0")}/note-${at}.md`
+	] = page(
 		{ applies_to: `[project/${PROJECTS[at % PROJECTS.length]}]` },
 		// Most links stay in the project, one document in seven reaches another.
 		`# 기록 ${at}\n\n[[note-${(at % PROJECTS.length) + PROJECTS.length * Math.floor(at / PROJECTS.length / 3)}]]${at % 7 === 0 ? ` [[note-${(at * 7 + 1) % EXTRA}]]` : ""}\n`,

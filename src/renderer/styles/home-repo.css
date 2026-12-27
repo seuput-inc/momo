@@ -82,3 +82,140 @@ html[data-shell="phone"] .omp-home-graph-list {
 	background: var(--sc-surface-canvas);
 	box-shadow: 0 0 0 8px var(--sc-surface-canvas);
 }
+
+/* ── The knowledge graph ──
+   A colour per document type, all of one lightness and little chroma, so that no type shouts and the accent stays the
+   selection's. Each holds 3:1 on every theme's page (graph.test.ts). The legend and the inspector say the type in words. */
+[data-home-graph] {
+	--graph-projects: oklch(0.5 0.12 255);
+	--graph-decisions: oklch(0.5 0.13 300);
+	--graph-lessons: oklch(0.52 0.1 75);
+	--graph-playbooks: oklch(0.5 0.08 200);
+	--graph-skills: oklch(0.5 0.1 150);
+	--graph-references: oklch(0.52 0.12 350);
+	--graph-archive: oklch(0.55 0.015 260);
+	--graph-other: oklch(0.47 0.025 260);
+}
+:root[data-theme="dark"] [data-home-graph] {
+	--graph-projects: oklch(0.74 0.1 255);
+	--graph-decisions: oklch(0.74 0.11 300);
+	--graph-lessons: oklch(0.8 0.1 85);
+	--graph-playbooks: oklch(0.77 0.08 200);
+	--graph-skills: oklch(0.77 0.1 150);
+	--graph-references: oklch(0.75 0.1 350);
+	--graph-archive: oklch(0.58 0.015 260);
+	--graph-other: oklch(0.67 0.02 260);
+}
+.omp-graph-dot {
+	flex: none;
+	width: 8px;
+	height: 8px;
+	border-radius: var(--sc-radius-full);
+	background: var(--dot);
+}
+.omp-graph-dot[data-missing] {
+	border: 1.5px dashed var(--sc-text-muted);
+	background: none;
+}
+
+/* What floats over the picture is solid: a blur over a moving canvas costs its frames. */
+.omp-graph-panel,
+.omp-graph-map,
+.omp-graph-zoom {
+	border: 1px solid var(--sc-line);
+	border-radius: var(--sc-radius-md);
+	background: var(--sc-surface-elevated);
+	box-shadow: var(--sc-shadow-sm);
+}
+.omp-graph-legend {
+	position: absolute;
+	bottom: 8px;
+	left: 8px;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	min-width: 0;
+	max-width: calc(100% - 240px);
+	--hit-gap-x: 6px;
+	--hit-gap-y: 6px;
+}
+.omp-graph-legend [aria-pressed="false"] {
+	background: var(--sc-surface-canvas);
+}
+.omp-graph-figures {
+	padding: 0 6px;
+	border-radius: var(--sc-radius-full);
+	background: var(--sc-surface-canvas);
+	color: var(--sc-text-muted);
+	font-size: var(--sc-font-xs);
+	font-variant-numeric: tabular-nums;
+	white-space: nowrap;
+}
+.omp-graph-corner {
+	position: absolute;
+	right: 8px;
+	bottom: 8px;
+	display: flex;
+	align-items: flex-end;
+	gap: 6px;
+}
+.omp-graph-zoom {
+	display: flex;
+	flex-direction: column;
+	padding: 1px;
+}
+.omp-graph-map {
+	position: relative;
+	overflow: hidden;
+	cursor: crosshair;
+	touch-action: none;
+}
+.omp-graph-map-view {
+	position: absolute;
+	top: 0;
+	left: 0;
+	border: 1.5px solid var(--sc-accent);
+	border-radius: var(--sc-radius-xs);
+	pointer-events: none;
+}
+.omp-graph-search {
+	width: 168px;
+}
+.omp-graph-note {
+	position: absolute;
+	top: 8px;
+	left: 50%;
+	padding: 4px 10px;
+	color: var(--sc-text-secondary);
+	font-size: var(--sc-font-xs);
+	transform: translateX(-50%);
+}
+.omp-graph-inspector {
+	position: absolute;
+	top: 8px;
+	right: 8px;
+	display: flex;
+	flex-direction: column;
+	width: 272px;
+	max-height: calc(100% - 128px);
+	overflow-y: auto;
+}
+
+/* A phone has the picture's lower edge for either the legend or the picked page. */
+html[data-shell="phone"] .omp-graph-legend {
+	flex-wrap: nowrap;
+	max-width: calc(100% - 64px);
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+html[data-shell="phone"] .omp-graph-inspector {
+	top: auto;
+	bottom: 8px;
+	left: 8px;
+	width: auto;
+	max-height: calc(50% - 8px);
+}
+html[data-shell="phone"] [data-graph-picked] :is(.omp-graph-legend, .omp-graph-corner) {
+	display: none;
+}

@@ -1,9 +1,32 @@
 /** The knowledge graph: what it holds, what is missing from it, and a layout that settles the same way every time. */
+import fs from "node:fs";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { HomeEdge, HomeNode } from "../../../shared/home-repo";
-import { clustered, clusterPlaces, fitCamera, nodeAt, SCALE } from "./graph-canvas";
+import { contrastRatio, rgbToHex } from "../../lib/theme-color";
+import { THEMES } from "../../lib/themes";
+import { excerptOf } from "./GraphInspector";
+import { bundledOf, DIMMED, shadesOf } from "./graph-canvas";
+import {
+	between,
+	clusterAt,
+	clusterCentres,
+	clustered,
+	clusterHulls,
+	convexHull,
+	fitCamera,
+	hullDistance,
+	LABEL_SLOTS,
+	LabelSpace,
+	labelBox,
+	nodeAt,
+	SCALE,
+	softened,
+} from "./graph-geometry";
 import { createGraphLayout } from "./graph-layout";
-import { graphClusters, graphModel, knowledgeGaps } from "./graph-model";
+import { DOCUMENT_TYPES, documentType, graphClusters, graphModel, hopsFrom, knowledgeGaps } from "./graph-model";
+import { balanced, spreadAngles } from "./graph-rings";
+import { GRAPH_DEFAULTS, readSettings, showsMinimap } from "./graph-settings";
 
 const node = (path: string, more: Partial<HomeNode> = {}): HomeNode => ({
 	path,
@@ -117,7 +140,7 @@ describe("the clusters", () => {
 		const names = [0, 1, 2].map(at => node(`${at}.md`, { appliesTo: [`project/${at}`] }));
 		const three = graphClusters(graphModel(names, [], { orphans: true, missing: true }), "none");
 		if (!three) throw new Error("no clusters");
-		const { centres } = clusterPlaces({ model: three.model, of }, layout.positions);
+		const centres = clusterCentres({ model: three.model, of }, layout.positions);
 		const away = (index: number, group: number) =>
 			Math.hypot(
 				(layout.positions[index * 2] ?? 0) - (centres[group * 2] ?? 0),
@@ -193,5 +216,215 @@ describe("the view", () => {
 		const camera = { x: 0, y: 0, scale: 1 };
 		expect(nodeAt(model, positions, camera, { x: 26, y: 0 }, 5)).toBe(1);
 		expect(nodeAt(model, positions, camera, { x: 65, y: 0 }, 5)).toBe(-1);
+	});
+});
+
+describe("what a page looks like", () => {
+	it("takes its type from its folder, and nothing from one that is no type", () => {
+		expect(["decisions/a.md", "skills/deep/b.md", "notes/c.md", "index.md"].map(documentType)).toEqual([
+			"decisions",
+			"skills",
+			"other",
+			"other",
+		]);
+	});
+
+	/** `oklch(L C H)` as the screen paints it. */
+	const painted = (lightness: number, chroma: number, hue: number) => {
+		const [a, b] = [chroma * Math.cos((hue * Math.PI) / 180), chroma * Math.sin((hue * Math.PI) / 180)];
+		const l = (lightness + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+		const m = (lightness - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+		const s = (lightness - 0.0894841775 * a - 1.291485548 * b) ** 3;
+		const shown = (value: number) =>
+			255 * (value <= 0.0031308 ? 12.92 * value : 1.055 * Math.max(0, value) ** (1 / 2.4) - 0.055);
+		return rgbToHex([
+			shown(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s),
+			shown(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s),
+			shown(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s),
+		]);
+	};
+	const css = fs.readFileSync(path.resolve("src/renderer/styles/home-repo.css"), "utf8");
+	const colors = [...css.matchAll(/--graph-(\w+): oklch\(([\d.]+) ([\d.]+) ([\d.]+)\)/g)].map(
+		([, type, l, c, h]) => [type, painted(Number(l), Number(c), Number(h))] as const,
+	);
+	const palettes = { light: colors.slice(0, DOCUMENT_TYPES.length), dark: colors.slice(DOCUMENT_TYPES.length) };
+
+	it.each(Object.entries(THEMES))("holds 3:1 on the page of %s in every type's colour", (_, theme) => {
+		const palette = palettes[theme.scheme];
+		expect(palette.map(([type]) => type)).toEqual([...DOCUMENT_TYPES]);
+		for (const [type, color] of palette)
+			expect(contrastRatio(color, theme.tokens["--sc-surface-canvas"]), type).toBeGreaterThanOrEqual(3);
+	});
+
+	it("starts the inspector with the first words that are text, links by their names", () => {
+		expect(
+			excerptOf(
+				"---\ntags: [a]\n---\n# Title\n\n```sh\nrun\n```\n- [ ] See [[plans/later|the **plan**]] and [docs](https://a.b).\n",
+			),
+		).toBe("See the plan and docs.");
+		expect(excerptOf("# Only a title")).toBe("");
+	});
+});
+
+describe("the spotlight", () => {
+	// 0 — 1 — 2 — 3, and 4 alone.
+	const near = [[1], [0, 2], [1, 3], [2], []];
+
+	it("counts the steps from a page as far as it is asked to", () => {
+		expect([...hopsFrom(near, 0)]).toEqual([0, 1, 2, 3, -1]);
+		expect([...hopsFrom(near, 0, 2)]).toEqual([0, 1, 2, -1, -1]);
+		expect([...hopsFrom(near, 9)]).toEqual([-1, -1, -1, -1, -1]);
+	});
+
+	it("lights the page and its neighbours, half lights theirs and dims the rest", () => {
+		const shades = shadesOf(5, hopsFrom(near, 0, 2), null);
+		expect([...shades].map(shade => Number(shade.toFixed(2)))).toEqual([1, 1, 0.5, DIMMED, DIMMED]);
+		expect([...shadesOf(5, null, null)]).toEqual([1, 1, 1, 1, 1]);
+	});
+
+	it("keeps a found page's neighbours clear although the search leaves them out", () => {
+		const shades = shadesOf(5, hopsFrom(near, 0, 2), new Set([0, 4]));
+		expect([shades[0], shades[1]]).toEqual([1, 1]);
+		expect(shades[2]).toBeLessThan(0.2);
+	});
+});
+
+describe("the names", () => {
+	it("never lie on each other or on another page, but may stand on any side of their own", () => {
+		const space = new LabelSpace();
+		const page = { left: 95, right: 105, top: 95, bottom: 105 };
+		space.take(page);
+		space.take({ left: 60, right: 140, top: 108, bottom: 126 });
+		const free = Array.from({ length: LABEL_SLOTS }, (_, slot) =>
+			space.free(labelBox(slot, 100, 100, 5, 40, 15), page),
+		);
+		expect(free).toEqual([false, true, true, true]);
+		expect(space.free({ left: 96, right: 99, top: 96, bottom: 99 })).toBe(false);
+		expect(space.free({ left: -500, right: -400, top: -500, bottom: -480 })).toBe(true);
+	});
+});
+
+describe("the outlines", () => {
+	const corners = [
+		{ x: 0, y: 0 },
+		{ x: 200, y: 0 },
+		{ x: 200, y: 30 },
+		{ x: 0, y: 30 },
+	];
+
+	it("are soft and still hold every page", () => {
+		const outline = softened(convexHull([...corners, { x: 90, y: 12 }]));
+		expect(outline.length).toBeGreaterThan(12);
+		for (const corner of corners) expect(hullDistance(outline, corner)).toBeLessThan(1e-6);
+		expect(softened(convexHull(corners.slice(0, 1)))).toEqual([corners[0]]);
+	});
+
+	it("say which project a point is in", () => {
+		const hulls = [corners, corners.map(({ x, y }) => ({ x: x + 400, y }))];
+		const camera = { x: 0, y: 0, scale: 1 };
+		expect(clusterAt(hulls, camera, { x: 100, y: 15 })).toBe(0);
+		expect(clusterAt(hulls, camera, { x: 500, y: 15 })).toBe(1);
+		expect(clusterAt(hulls, camera, { x: 300, y: 15 })).toBe(-1);
+	});
+
+	it("keep hundreds of links between projects in one line until the pages can be read", () => {
+		const [a, b] = [node("a.md", { appliesTo: ["project/a"] }), node("b.md", { appliesTo: ["project/b"] })];
+		const two = graphClusters(graphModel([a, b], [edge("a.md", "b.md")], { orphans: true, missing: true }), "none");
+		if (!two?.model.links[0]) throw new Error("no link");
+		expect(bundledOf(two, 0, 0.3)).toBe(0);
+		two.model.links[0].count = 1000;
+		expect([bundledOf(two, 0, 0.3), bundledOf(two, 0, 1.2), bundledOf(two, 1, 1.2)]).toEqual([1, 0, 1]);
+	});
+});
+
+describe("the rings", () => {
+	const settle = (input: Parameters<typeof createGraphLayout>[0]) => {
+		const layout = createGraphLayout(input);
+		for (let step = 0; step < 2000 && layout.tick(); step++);
+		return layout.positions;
+	};
+	const away = (positions: Float32Array, a: number, b: number) =>
+		Math.hypot(
+			(positions[a * 2] ?? 0) - (positions[b * 2] ?? 0),
+			(positions[a * 2 + 1] ?? 0) - (positions[b * 2 + 1] ?? 0),
+		);
+
+	it("spread what would meet, evenly where there is no room left", () => {
+		expect(spreadAngles([0, 1, 3], 0.5)).toEqual([0, 1, 3]);
+		const [a = 0, b = 0, c = 0] = spreadAngles([1, 1, 1], 0.2);
+		expect([b - a, c - b, b].map(value => Number(value.toFixed(6)))).toEqual([0.2, 0.2, 1]);
+		const full = spreadAngles([0, 0, 0, 0], 2);
+		expect((full[1] ?? 0) - (full[0] ?? 0)).toBeCloseTo(Math.PI / 2);
+	});
+
+	it("start from the middle of a long chain", () => {
+		expect(balanced(0, [[1], [0, 2], [1, 3], [2, 4], [3]])).toBe(2);
+		expect(balanced(0, [[]])).toBe(0);
+	});
+
+	it("stand around the chosen page by the steps to it, what nothing leads to outermost", () => {
+		// 0 has 1 and 2, 1 has 3 and 4; 5 is alone.
+		const positions = settle({
+			count: 6,
+			links: Uint32Array.from([0, 1, 0, 2, 1, 3, 1, 4]),
+			mode: "radial",
+			centre: 0,
+		});
+		const from = [1, 2, 3, 4, 5].map(index => away(positions, 0, index));
+		expect(from[0]).toBeCloseTo(from[1] ?? 0, -1);
+		expect(from[2]).toBeCloseTo(from[3] ?? 0, -1);
+		expect(from[2]).toBeGreaterThan((from[0] ?? 0) + 40);
+		expect(from[4]).toBeGreaterThan((from[2] ?? 0) + 40);
+	});
+
+	it("keep the pages of a project together and the projects apart", () => {
+		const count = 120;
+		const groups = Uint32Array.from({ length: count }, (_, index) => index % 4);
+		const links = Uint32Array.from(Array.from({ length: count - 4 }, (_, index) => [index, index + 4]).flat());
+		const positions = settle({ count, links, groups, mode: "cluster" });
+		for (let a = 0; a < count; a++)
+			for (let b = 0; b < a; b++) expect(away(positions, a, b), `${a}-${b}`).toBeGreaterThan(12);
+		const pages = Array.from({ length: count }, (_, index) =>
+			node(`${index}.md`, { appliesTo: [`project/${index % 4}`] }),
+		);
+		const clusters = graphClusters(graphModel(pages, [], { orphans: true, missing: true }), "none");
+		if (!clusters) throw new Error("no clusters");
+		const hulls = clusterHulls(clusters, positions);
+		for (let index = 0; index < count; index++) {
+			const at = { x: positions[index * 2] ?? 0, y: positions[index * 2 + 1] ?? 0 };
+			expect(hulls.map(hull => hullDistance(hull, at) < 1)).toEqual([0, 1, 2, 3].map(group => group === index % 4));
+		}
+	});
+});
+
+describe("the camera's way", () => {
+	it("ends where it was sent, and keeps the point a zoom is about still", () => {
+		const from = { x: 0, y: 0, scale: 0.5 };
+		const to = { x: 60, y: 30, scale: 2 };
+		expect(between(from, to, 1)).toEqual(to);
+		expect(between(from, to, 0)).toEqual(from);
+		// The graph point both cameras show at one place of the screen.
+		const still = (60 * 2) / (2 - 0.5);
+		const half = between(from, to, 0.5);
+		expect(half.scale).toBeCloseTo(1);
+		expect((still - half.x) * half.scale).toBeCloseTo((still - from.x) * from.scale);
+	});
+});
+
+describe("the settings", () => {
+	it("take what was saved, within their ranges, and nothing that is no setting", () => {
+		expect(readSettings(null)).toEqual(GRAPH_DEFAULTS);
+		expect(readSettings({ layout: "spiral", repulsion: 99, distance: "far", orphans: false, minimap: 1 })).toEqual({
+			...GRAPH_DEFAULTS,
+			repulsion: 2,
+			orphans: false,
+		});
+	});
+
+	it("show the minimap of a large graph unless the person chose, never by itself on a phone", () => {
+		expect(showsMinimap(GRAPH_DEFAULTS, 1000, false)).toBe(true);
+		expect(showsMinimap(GRAPH_DEFAULTS, 1000, true)).toBe(false);
+		expect(showsMinimap(GRAPH_DEFAULTS, 20, false)).toBe(false);
+		expect(showsMinimap({ ...GRAPH_DEFAULTS, minimap: false }, 1000, false)).toBe(false);
 	});
 });
