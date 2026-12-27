@@ -4,7 +4,7 @@ use super::HomeAccess;
 use crate::agentctl::service::work::capabilities::identifier;
 use momo_services::home_repo::{Error, Result};
 use serde_json::{Value, json};
-use std::collections::HashSet;
+use std::{cmp::Reverse, collections::HashSet, path::Path, time::Duration};
 
 #[cfg(test)]
 mod tests;
@@ -12,6 +12,7 @@ mod tests;
 const MAX_HITS: usize = 3;
 const MAX_QUERY: usize = 2048;
 const AUTO_FOLDERS: [&str; 3] = ["lessons", "decisions", "playbooks"];
+const RECENT_EDIT: Duration = Duration::from_secs(30 * 60);
 
 fn term(word: &str) -> bool {
     word.chars().nth(1).is_some()
@@ -19,6 +20,14 @@ fn term(word: &str) -> bool {
         && !matches!(
             word,
             "the"
+                | "in"
+                | "on"
+                | "to"
+                | "of"
+                | "is"
+                | "at"
+                | "from"
+                | "using"
                 | "are"
                 | "with"
                 | "this"
@@ -53,29 +62,49 @@ fn term(word: &str) -> bool {
         )
 }
 
-/// File names and diagnostic identifiers may come after a long problem
-/// description. Put those ahead of the prose in the FTS term window.
+fn source(word: &str) -> Option<(&str, &'static str)> {
+    let (stem, extension) = word.rsplit_once('.')?;
+    let language = match extension {
+        "rs" => "rust",
+        "ts" | "tsx" => "typescript",
+        "js" | "jsx" | "mjs" => "javascript",
+        "py" => "python",
+        "go" => "golang",
+        "java" => "java",
+        "swift" => "swift",
+        "kt" => "kotlin",
+        "rb" => "ruby",
+        "vue" => "vue",
+        "svelte" => "svelte",
+        "cs" => "csharp",
+        "cpp" | "hpp" => "cpp",
+        _ => return None,
+    };
+    Some((stem, language))
+}
+
+/// Keep source paths intact for comparing same-name files. Search by the
+/// file stem and symbols before the prose in the bounded FTS term window.
 pub(crate) fn features(text: &str) -> String {
     let mut signals = Vec::new();
     let mut words = Vec::new();
     let mut stacks = Vec::new();
+    let mut files = Vec::new();
     let mut seen = HashSet::new();
-    for raw in text.split(|c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-' | '.')) {
-        let raw = identifier(raw.trim_matches('.'));
-        let (stem, stack) = match raw.rsplit_once('.') {
-            Some((stem, "rs")) => (stem, "rust"),
-            Some((stem, "ts" | "tsx")) => (stem, "typescript"),
-            Some((stem, "js" | "jsx" | "mjs")) => (stem, "javascript"),
-            Some((stem, "py")) => (stem, "python"),
-            Some((stem, "go")) => (stem, "golang"),
-            Some((stem, "java")) => (stem, "java"),
-            Some((stem, "swift")) => (stem, "swift"),
-            _ => (raw, ""),
+    for raw in text.split(|c: char| !c.is_alphanumeric() && !"_-.\\/".contains(c)) {
+        let raw = identifier(raw.trim_start_matches("./").trim_matches('.'));
+        let (stem, file) = if let Some((stem, language)) = source(raw) {
+            if seen.insert(language.to_owned()) {
+                stacks.push(language.to_owned());
+            }
+            if raw.len() <= 192 && seen.insert(raw.to_lowercase()) {
+                files.push(raw.replace('\\', "/"));
+            }
+            (stem.rsplit(['/', '\\']).next().unwrap_or(stem), true)
+        } else {
+            (raw, false)
         };
-        if !stack.is_empty() && seen.insert(stack.to_owned()) {
-            stacks.push(stack.to_owned());
-        }
-        for word in stem.split('.') {
+        for word in stem.split(['.', '/', '\\']) {
             if word.len() > 96 {
                 continue;
             }
@@ -83,7 +112,7 @@ pub(crate) fn features(text: &str) -> String {
             if !term(&lower) || !seen.insert(lower) {
                 continue;
             }
-            if !stack.is_empty()
+            if file
                 || word.contains(['_', '-'])
                 || word.chars().any(|c| c.is_ascii_digit())
                 || word.chars().skip(1).any(char::is_uppercase)
@@ -97,6 +126,7 @@ pub(crate) fn features(text: &str) -> String {
     let mut query = signals
         .into_iter()
         .chain(stacks)
+        .chain(files)
         .chain(words)
         .take(32)
         .collect::<Vec<_>>()
@@ -105,70 +135,276 @@ pub(crate) fn features(text: &str) -> String {
     query
 }
 
-fn relevant(query: &str, hit: &Value) -> bool {
-    let sample = |key: &str| {
-        let text = hit[key].as_str().unwrap_or_default();
-        &text[..text.floor_char_boundary(1024)]
-    };
-    let title = ["title", "heading", "path"]
-        .map(sample)
-        .join(" ")
-        .to_lowercase();
-    let excerpt = sample("excerpt").to_lowercase();
-    let mut matches = 0;
-    for word in query.split_whitespace() {
-        let lower = word.to_lowercase();
-        let mut needle = lower.as_str();
-        // A shared technology alone is not enough evidence for injection.
-        if matches!(
-            needle,
-            "rust"
-                | "typescript"
-                | "javascript"
-                | "python"
-                | "golang"
-                | "swift"
-                | "java"
-                | "cargo"
-                | "bun"
-                | "build"
-                | "check"
-        ) || AUTO_FOLDERS.contains(&needle)
-        {
-            continue;
+#[derive(Default)]
+struct Stack {
+    languages: Vec<String>,
+    frameworks: Vec<String>,
+}
+
+impl Stack {
+    fn add(&mut self, word: &str) -> bool {
+        if word.len() > 64 {
+            return false;
         }
-        if !needle.is_ascii()
-            && needle.chars().count() >= 3
-            && let Some((last, _)) = needle.char_indices().next_back()
-            && !title.contains(needle)
-            && !excerpt.contains(needle)
-        {
-            // The CJK stream can match the noun without a final particle.
-            needle = &needle[..last];
-        }
-        let contains = |source: &str| {
-            if needle.is_ascii() && needle.len() < 5 {
-                source
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|w| w == needle)
-            } else {
-                source.contains(needle)
-            }
+        let lower = word.to_ascii_lowercase();
+        let (prefix, name) = lower.split_once([':', '/']).unwrap_or(("", &lower));
+        let name = match name {
+            "ts" => "typescript",
+            "js" => "javascript",
+            "py" => "python",
+            "go" if !prefix.is_empty() || word == "Go" => "golang",
+            "" => return false,
+            name => name,
         };
-        if !term(needle) || !(contains(&title) || contains(&excerpt)) {
-            continue;
-        }
-        matches += 1;
-        if matches >= 2
-            || contains(&title)
-            || needle.contains('_')
-            || needle.chars().any(|c| c.is_ascii_digit())
-            || needle.len() >= 7
-        {
-            return true;
-        }
+        let group = match (prefix, name) {
+            ("language" | "lang", _)
+            | (
+                "",
+                "rust" | "typescript" | "javascript" | "python" | "golang" | "java" | "swift"
+                | "kotlin" | "ruby" | "csharp" | "cpp",
+            ) => &mut self.languages,
+            ("framework", _)
+            | (
+                "",
+                "react" | "vue" | "svelte" | "angular" | "nextjs" | "django" | "fastapi" | "rails"
+                | "spring" | "swiftui" | "tauri",
+            ) => &mut self.frameworks,
+            _ => return false,
+        };
+        group.push(name.to_owned());
+        true
     }
-    false
+
+    fn score(&self, other: &Stack) -> Option<u8> {
+        let mut score = 0;
+        for (requested, supplied) in [
+            (&self.languages, &other.languages),
+            (&self.frameworks, &other.frameworks),
+        ] {
+            if !requested.is_empty() && !supplied.is_empty() {
+                if !requested.iter().any(|word| supplied.contains(word)) {
+                    return None;
+                }
+                score += 2;
+            }
+        }
+        Some(score)
+    }
+}
+
+/// Stack names can disambiguate a topic, but a shared runtime alone must
+/// never seed an automatic search or crowd specific terms out of the window.
+#[derive(Default)]
+struct Context<'a> {
+    query: String,
+    files: Vec<&'a str>,
+    stack: Stack,
+}
+
+impl<'a> Context<'a> {
+    fn new(query: &'a str) -> Self {
+        let mut context = Self::default();
+        let mut words = Vec::new();
+        for word in query.split_whitespace() {
+            if let Some((_, language)) = source(word) {
+                context.files.push(word);
+                context.stack.add(language);
+            } else if !context.stack.add(word) {
+                let lower = word.to_lowercase();
+                if term(&lower)
+                    && !AUTO_FOLDERS.contains(&lower.as_str())
+                    && !matches!(lower.as_str(), "cargo" | "bun" | "build" | "check")
+                {
+                    words.push(word);
+                }
+            }
+        }
+        if words.is_empty() {
+            words = context.files.clone();
+        }
+        context.query = words.join(" ");
+        context
+    }
+
+    fn file_score(&self, file: &str) -> Option<u8> {
+        self.files
+            .iter()
+            .map(|name| {
+                if *name == file
+                    || (name.starts_with('/')
+                        && name
+                            .strip_suffix(file)
+                            .is_some_and(|prefix| prefix.ends_with('/')))
+                {
+                    8
+                } else if !name.contains('/') && file.rsplit('/').next() == Some(*name) {
+                    4
+                } else {
+                    0
+                }
+            })
+            .max()
+    }
+
+    // A full file match outweighs a basename or project. Stack overlap
+    // breaks the next ties, then recency and the original index rank.
+    fn score(&self, metadata: &Value, scopes: &[String], project: &str) -> Option<u8> {
+        let mut stack = Stack::default();
+        let mut score = 0;
+        let mut file_score = None;
+        for scope in scopes {
+            if let Some(file) = scope.strip_prefix("file:") {
+                if let Some((_, language)) = source(file) {
+                    stack.add(language);
+                }
+                file_score = file_score.max(self.file_score(file));
+            } else if scope.strip_prefix("project/") == Some(project) {
+                score = 4;
+            } else {
+                stack.add(scope);
+            }
+        }
+        for tag in metadata["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            stack.add(tag);
+        }
+        let mut from_title = Stack::default();
+        for word in metadata["title"]
+            .as_str()
+            .unwrap_or_default()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .take(32)
+        {
+            from_title.add(word);
+        }
+        if stack.languages.is_empty() {
+            stack.languages = from_title.languages;
+        }
+        if stack.frameworks.is_empty() {
+            stack.frameworks = from_title.frameworks;
+        }
+        if file_score == Some(0) {
+            return None;
+        }
+        Some(score + file_score.unwrap_or(0) + self.stack.score(&stack)?)
+    }
+
+    fn relevant(&self, hit: &Value) -> bool {
+        let sample = |key: &str| {
+            let text = hit[key].as_str().unwrap_or_default();
+            &text[..text.floor_char_boundary(1024)]
+        };
+        let title = ["title", "heading", "path"]
+            .map(sample)
+            .join(" ")
+            .to_lowercase();
+        let excerpt = sample("excerpt").to_lowercase();
+        let mut matches = 0;
+        let mut strong = false;
+        let mut requested_code = false;
+        let mut matching_code = false;
+        for word in self.query.split_whitespace() {
+            let lower = word.to_lowercase();
+            let mut needle = lower.as_str();
+            if !needle.is_ascii()
+                && needle.chars().count() >= 3
+                && let Some((last, _)) = needle.char_indices().next_back()
+                && !title.contains(needle)
+                && !excerpt.contains(needle)
+            {
+                // The CJK stream can match the noun without a final particle.
+                needle = &needle[..last];
+            }
+            if !term(needle) {
+                continue;
+            }
+            let diagnostic = needle
+                .strip_prefix("ts")
+                .or_else(|| needle.strip_prefix('e'))
+                .is_some_and(|digits| {
+                    digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit())
+                });
+            requested_code |= diagnostic;
+            let symbol = needle.is_ascii()
+                && (needle.contains(['_', '-']) || word.chars().skip(1).any(char::is_uppercase));
+            let contains = |source: &str| {
+                if diagnostic || (needle.is_ascii() && needle.len() < 5) {
+                    source
+                        .split(|c: char| !c.is_alphanumeric())
+                        .any(|w| w == needle)
+                } else if symbol {
+                    source
+                        .split(|c: char| !c.is_ascii_alphanumeric() && !matches!(c, '_' | '-'))
+                        .any(|s| {
+                            s.chars()
+                                .filter(char::is_ascii_alphanumeric)
+                                .eq(needle.chars().filter(char::is_ascii_alphanumeric))
+                        })
+                } else {
+                    source.contains(needle)
+                }
+            };
+            let in_title = contains(&title);
+            if in_title || contains(&excerpt) {
+                matching_code |= diagnostic;
+                matches += 1;
+                strong |= in_title
+                    || needle.contains('_')
+                    || needle.chars().any(|c| c.is_ascii_digit())
+                    || needle.len() >= 7;
+            }
+        }
+        // A lesson for another compiler error can have every other word in
+        // common. An exact metadata match is useful even outside the snippet.
+        let metadata = hit["reason"].as_array().is_some_and(|reasons| {
+            reasons
+                .iter()
+                .any(|r| matches!(r.as_str(), Some("alias" | "tag" | "scope")))
+        });
+        (!requested_code || matching_code) && (strong || matches >= 2 || metadata)
+    }
+}
+
+/// Only stat a document's already-scoped source file. Use the same source
+/// whitelist and workspace boundary as code-change decay, with no directory
+/// scan, links, or reading a second copy of the source.
+fn recent(root: &Path, file: &str) -> Option<bool> {
+    use momo_base::fs::{disk, workspace};
+    if super::learning::source_file(file, root)? != file {
+        return None;
+    }
+    let (root, target) = workspace::confined(root.to_str()?, &json!(file)).ok()?;
+    if Path::new(&root).join(file) != Path::new(&target) {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(target).ok()?;
+    if disk::linked(&meta) || !meta.is_file() {
+        return None;
+    }
+    Some(meta.modified().ok()?.elapsed().ok()? < RECENT_EDIT)
+}
+
+async fn recently_edited(root: &Path, scopes: &[String]) -> bool {
+    // Scope lists come from Markdown. Bound the number of filesystem
+    // lookups for this tie breaker independently of the decay check.
+    let files: Vec<_> = scopes
+        .iter()
+        .filter_map(|s| s.strip_prefix("file:"))
+        .filter(|file| file.len() <= 192)
+        .take(4)
+        .map(str::to_owned)
+        .collect();
+    if files.is_empty() {
+        return false;
+    }
+    let root = root.to_owned();
+    tokio::task::spawn_blocking(move || files.iter().any(|file| recent(&root, file) == Some(true)))
+        .await
+        .unwrap_or_default()
 }
 
 pub(crate) async fn search(
@@ -194,9 +430,8 @@ fn page(hits: Vec<Value>) -> Value {
     json!({"op":"search", "hasHits":!hits.is_empty(), "hits":hits})
 }
 
-/// FTS + CJK reciprocal ranks, project scope, two-hop graph distance,
-/// confidence, freshness and verified usefulness are scored by HomeRepo.
-/// Preserve that order inside each group after local code-change decay.
+/// Keep the index order on ties. Decay remains the outermost comparison
+/// so a recently changed source cannot promote a stale reference.
 async fn ranked(
     ctx: &HomeAccess,
     query: &str,
@@ -204,25 +439,34 @@ async fn ranked(
     automatic: bool,
 ) -> Result<Vec<Value>> {
     let limit = limit.clamp(1, if automatic { MAX_HITS } else { 50 });
+    let context = automatic.then(|| Context::new(query));
+    let terms = context.as_ref().map_or(query, |c| c.query.as_str());
+    if automatic && terms.is_empty() {
+        return if (ctx.access)() {
+            Ok(Vec::new())
+        } else {
+            Err(Error::Forbidden)
+        };
+    }
     let result = ctx
         .read(json!({
-            "op": "search", "query": query, "project": ctx.project,
+            "op": "search", "query": terms, "project": ctx.project,
             "near": "index.md", "automatic": automatic,
             "limit": (limit * 3).min(50)
         }))
         .await?;
     let mut seen = HashSet::new();
     let mut hits = Vec::new();
-    let mut stale = Vec::new();
+    let mut fresh = 0;
     for hit in result["hits"].as_array().ok_or(Error::IndexRebuilding)? {
         let (Some(path), Some(blob)) = (hit["path"].as_str(), hit["revision"].as_str()) else {
             continue;
         };
-        if automatic
+        if let Some(context) = &context
             && (!path
                 .split_once('/')
                 .is_some_and(|(folder, _)| AUTO_FOLDERS.contains(&folder))
-                || !relevant(query, hit))
+                || !context.relevant(hit))
         {
             continue;
         }
@@ -246,22 +490,39 @@ async fn ranked(
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        let mut hit = hit.clone();
-        if ctx.decayed(path, &scopes).await {
-            hit["needsRevalidation"] = Value::Bool(true);
-            stale.push(hit);
-        } else {
-            hits.push(hit);
-            if hits.len() == limit {
-                break;
+        let mut score = 0;
+        if let Some(context) = &context {
+            let Some(weight) = context.score(&metadata, &scopes, &ctx.project) else {
+                continue;
+            };
+            score = weight;
+            if context.files.iter().all(|path| !path.contains('/'))
+                && recently_edited(&ctx.cwd, &scopes).await
+            {
+                score += 1;
             }
         }
+        let mut hit = hit.clone();
+        let stale = ctx.decayed(path, &scopes).await;
+        if stale {
+            hit["needsRevalidation"] = Value::Bool(true);
+        } else {
+            fresh += 1;
+        }
+        hits.push((stale, Reverse(score), hit));
+        if !automatic && fresh == limit {
+            break;
+        }
     }
-    hits.extend(stale.into_iter().take(limit - hits.len()));
     if !(ctx.access)() {
         return Err(Error::Forbidden);
     }
-    Ok(hits)
+    hits.sort_by_key(|(stale, weight, _)| (*stale, *weight));
+    Ok(hits
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, hit)| hit)
+        .collect())
 }
 
 // A byte-fallback tokenizer can charge one token per UTF-8 byte. Budget

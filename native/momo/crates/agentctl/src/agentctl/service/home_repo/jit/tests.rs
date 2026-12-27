@@ -3,6 +3,7 @@ use super::*;
 
 #[test]
 fn features_prioritize_stack_targets_symbols_and_diagnostic_codes() {
+    let relevant = |query: &str, hit: &Value| Context::new(query).relevant(hit);
     let prompt = format!(
         "{} src/bridge_reader.rs에서 parseRow E0308 오류",
         "the please ".repeat(80)
@@ -28,6 +29,24 @@ fn features_prioritize_stack_targets_symbols_and_diagnostic_codes() {
     assert!(relevant(
         "그래프를",
         &json!({"title":"그래프 성능", "excerpt":"노드"})
+    ));
+    assert!(relevant("decodeFrame", &json!({"title":"decode_frame"})));
+    assert!(relevant("decode-frame", &json!({"title":"DecodeFrame"})));
+    assert!(!relevant(
+        "decodeFrame",
+        &json!({"title":"decodeFrameBuffer"})
+    ));
+    assert!(!relevant("Parser E0308", &json!({"title":"Parser E03080"})));
+    assert!(!relevant(
+        "Parser TS2322",
+        &json!({"title":"Parser TS2339"})
+    ));
+    for reason in ["alias", "scope", "tag"] {
+        assert!(relevant("QueueRecovery", &json!({"reason":[reason]})));
+    }
+    assert!(!relevant(
+        "QueueRecovery",
+        &json!({"reason":["project", "neighbor"]})
     ));
     assert!(features(&"동기화 ".repeat(20_000)).len() <= MAX_QUERY);
 }
@@ -142,6 +161,105 @@ async fn automatic_recall_injects_relevant_playbooks_and_leaves_skills_to_routin
     assert!(reference.text.contains("Restore the checkpoint."));
     assert_eq!(reference.versions, [revision]);
     assert!(render(hits, &reference.versions).is_none());
+}
+
+#[tokio::test]
+async fn file_mentions_disambiguate_and_recent_edits_never_override_decay() {
+    use std::{
+        fs,
+        time::{Duration, UNIX_EPOCH},
+    };
+
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    for folder in ["client", "server"] {
+        let source = format!("src/{folder}/codec.rs");
+        let path = ctx.cwd.join(&source);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "fn decode_frame() {}").unwrap();
+        if folder == "client" {
+            fs::File::options()
+                .write(true)
+                .open(path)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                .unwrap();
+        }
+        let note = format!(
+            "---\napplies_to: [\"file:{source}\"]\n---\n# Codec decodeFrame\nCheck framing.\n"
+        );
+        fixture.save(&format!("lessons/{folder}.md"), &note).await;
+    }
+    let page = evaluate(&ctx, "decodeFrame").await.unwrap();
+    assert_eq!(page["hits"][0]["path"], "lessons/server.md", "{page}");
+    for text in [
+        "src/client/codec.rs에서 decodeFrame",
+        r"src\client\codec.rs decodeFrame",
+    ] {
+        let page = evaluate(&ctx, &features(text)).await.unwrap();
+        assert_eq!(page["hits"].as_array().unwrap().len(), 1, "{page}");
+        assert_eq!(page["hits"][0]["path"], "lessons/client.md");
+    }
+    fs::write(ctx.cwd.join("src/server/codec.rs"), "fn changed() {}").unwrap();
+    let page = evaluate(&ctx, "decodeFrame").await.unwrap();
+    assert_eq!(page["hits"][0]["path"], "lessons/client.md", "{page}");
+    assert_eq!(page["hits"][1]["needsRevalidation"], true);
+}
+
+#[tokio::test]
+async fn automatic_context_rejects_conflicting_stacks_and_missing_diagnostics() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    for (path, scope, title) in [
+        ("playbooks/rust.md", "rust", "RetryScheduler"),
+        ("decisions/python.md", "language:python", "RetryScheduler"),
+        ("lessons/react.md", "react", "Hydration boundary"),
+        ("lessons/vue.md", "framework/vue", "Hydration boundary"),
+        ("lessons/parser.md", "rust", "Parser E0308"),
+        ("lessons/borrow.md", "rust", "Parser E0382"),
+    ] {
+        fixture
+            .save(
+                path,
+                &format!("---\napplies_to: [\"{scope}\"]\n---\n# {title}\nCheck {path}.\n"),
+            )
+            .await;
+    }
+    for (text, target) in [
+        ("RetryScheduler in Python", "decisions/python.md"),
+        ("Rust RetryScheduler", "playbooks/rust.md"),
+        ("Vue hydration boundary", "lessons/vue.md"),
+        ("React hydration boundary", "lessons/react.md"),
+        ("Parser E0382", "lessons/borrow.md"),
+    ] {
+        let page = evaluate(&ctx, &features(text)).await.unwrap();
+        assert_eq!(page["hits"].as_array().unwrap().len(), 1, "{text}: {page}");
+        assert_eq!(page["hits"][0]["path"], target);
+    }
+    for text in ["Rust build", "Vue", "Rust in React", "Parser E0599"] {
+        let page = evaluate(&ctx, &features(text)).await.unwrap();
+        assert_eq!(page["hasHits"], false, "{text}: {page}");
+    }
+    let explicit = search(&ctx, "RetryScheduler", 3, false).await.unwrap();
+    assert_eq!(explicit["hits"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn recency_ignores_private_outside_and_linked_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("work");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(root.join("src.rs"), "").unwrap();
+    std::fs::write(root.join(".private.rs"), "").unwrap();
+    std::fs::write(temp.path().join("outside.rs"), "").unwrap();
+    assert_eq!(recent(&root, "src.rs"), Some(true));
+    assert_eq!(recent(&root, "../outside.rs"), None);
+    assert_eq!(recent(&root, ".private.rs"), None);
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(root.join("src.rs"), root.join("link.rs")).unwrap();
+        assert_eq!(recent(&root, "link.rs"), None);
+    }
 }
 
 /// Measure the private lookup after home_access resolves the local project.
@@ -273,5 +391,14 @@ async fn benchmark_jit_ten_thousand_documents() {
         "10k Markdown, 30k links. JIT p95 {:?} ({} samples), correct first {first}/{positive}, noise {noise}/{injected}",
         times[(times.len() * 95).div_ceil(100) - 1],
         times.len(),
+    );
+    assert_eq!(
+        first, positive,
+        "every positive prompt must get its best document first"
+    );
+    assert_eq!(noise, 0, "an unrelated document reached the prompt");
+    assert_eq!(
+        injected, positive,
+        "exactly one relevant document per positive prompt"
     );
 }
