@@ -47,8 +47,8 @@ pub use momo_agent::{accounts, agent, memory, prefs, procs, resume, usage};
 pub use momo_agentctl::{agentctl, control, routines, schedules, sessions, sidecar, wsl_copy};
 pub use momo_remote::{pages, remote, remotebytes, web};
 pub use momo_services::{
-    aimemory, archive, browsers, browsing, care, logs, memsync, ssh, stock, supervise, terminal,
-    transcription, upkeep, vms,
+    aimemory, archive, browsers, browsing, care, home_repo, logs, memsync, ssh, stock, supervise,
+    terminal, transcription, upkeep, vms,
 };
 
 #[cfg(test)]

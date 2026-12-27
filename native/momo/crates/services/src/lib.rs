@@ -10,6 +10,7 @@ pub mod archive;
 pub mod browsers;
 pub mod browsing;
 pub mod care;
+pub mod home_repo;
 pub mod logs;
 pub mod memsync;
 pub mod ssh;

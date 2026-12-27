@@ -23,6 +23,7 @@ pub mod gate;
 mod json;
 mod pr;
 mod projects;
+pub mod repositories;
 mod review;
 
 use crate::handle;

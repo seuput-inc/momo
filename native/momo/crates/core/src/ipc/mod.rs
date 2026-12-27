@@ -455,6 +455,18 @@ const OWNED: &[Owned] = &[
         handler: crate::gh::auth::ipc_switch,
     },
     Owned {
+        channel: "home-repo:manage",
+        handler: crate::hub::desktop::home_repo::manage,
+    },
+    Owned {
+        channel: "home-repo:read",
+        handler: crate::hub::desktop::home_repo::read,
+    },
+    Owned {
+        channel: "home-repo:save",
+        handler: crate::hub::desktop::home_repo::save,
+    },
+    Owned {
         channel: "host-desktop:get",
         handler: crate::omp::ipc::ipc_host_desktop_get,
     },

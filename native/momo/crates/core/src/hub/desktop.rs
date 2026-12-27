@@ -16,6 +16,7 @@ pub(crate) use awake::{
     register as register_awake, work_running,
 };
 mod disk;
+pub(crate) mod home_repo;
 mod memory;
 mod schedules;
 pub(crate) use memory::memory_launch;
@@ -58,6 +59,7 @@ struct Services {
     bots: bots::State,
     challenges: managed::Challenges,
     sessions: sessions::State,
+    home: home_repo::State,
     memory: memory::State,
     web: web::Host,
     awake: awake::Awake,
@@ -230,6 +232,7 @@ impl Services {
             bots: Default::default(),
             challenges: Default::default(),
             sessions: Default::default(),
+            home: Default::default(),
             memory: Default::default(),
             web: Default::default(),
             awake: Default::default(),
@@ -272,6 +275,7 @@ impl Services {
         .await?;
         self.open_awake().await;
         let id = self.open_web().await?;
+        self.open_home_repo(&id);
         self.open_sessions(&id);
         self.legacy_demand(self.call("routines.itemFeeds", json!({})).await?["legacy"] == true);
         self.open_memory(&id).await?;

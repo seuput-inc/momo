@@ -1,0 +1,371 @@
+use super::*;
+use crate::home_repo::curator::{Candidate, DocumentEdit, Election, Kind, Lease, Phase, Proposal};
+use momo_base::clock::wall_ms;
+
+fn proposal() -> Submission {
+    Submission {
+        proposal: Proposal {
+            kind: Kind::Correction,
+            title: "Preserve existing work".into(),
+            problem: "Writes can race edits".into(),
+            resolution: "Check the expected revision".into(),
+            applies_to: vec!["git".into(), "synchronization".into()],
+            evidence: vec!["Regression passed".into()],
+            suggested_links: vec!["index.md".into()],
+        },
+        source: "owner".into(),
+        proof: "test-result".into(),
+    }
+}
+
+struct Quorum {
+    active: Mutex<Option<String>>,
+    advance: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    candidates: Mutex<Vec<Candidate>>,
+    prepared: AtomicUsize,
+    acknowledged: AtomicUsize,
+    term: AtomicUsize,
+    valid: AtomicBool,
+    majority: AtomicBool,
+    lose_on_push: AtomicBool,
+    lose_ack: AtomicBool,
+    edits: Mutex<Vec<DocumentEdit>>,
+}
+impl Quorum {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            active: Mutex::default(),
+            advance: Mutex::default(),
+            candidates: Mutex::default(),
+            prepared: 0.into(),
+            acknowledged: 0.into(),
+            term: 0.into(),
+            valid: true.into(),
+            majority: true.into(),
+            lose_on_push: false.into(),
+            lose_ack: false.into(),
+            edits: Mutex::new(vec![DocumentEdit {
+                path: "lessons/races.md".into(),
+                expected_blob: None,
+                markdown: "# Check the revision\n\nSee [index](../index.md).\n".into(),
+            }]),
+        })
+    }
+}
+impl CuratorPort for Quorum {
+    fn candidates(&self, _: &Election) -> Result<Vec<Candidate>> {
+        Ok(self.candidates.relock().clone())
+    }
+    fn acquire(&self, election: &Election) -> Result<Lease> {
+        let mut active = self.active.relock();
+        if active.is_some() {
+            return Err(Error::CuratorBusy);
+        }
+        let generation = self.term.fetch_add(1, Ordering::AcqRel) as u64 + 1;
+        let token = format!("term-{generation}");
+        *active = Some(token.clone());
+        let members = vec!["a".to_owned(), "b".to_owned(), "c".to_owned()];
+        let votes = if self.majority.load(Ordering::Acquire) {
+            members.clone()
+        } else {
+            vec![election.device.clone()]
+        };
+        Ok(Lease {
+            binding: election.binding.clone(),
+            device: election.device.clone(),
+            head: election.head.clone(),
+            expires_at: wall_ms() + 120_000,
+            generation,
+            token,
+            members,
+            votes,
+        })
+    }
+    fn reserve(&self, lease: &Lease, election: &Election, oid: &str) -> Result<()> {
+        if self.active.relock().as_ref() != Some(&lease.token) {
+            return Err(Error::CuratorBusy);
+        }
+        if let Some(advance) = self.advance.relock().take() {
+            advance();
+        }
+        self.candidates.relock().push(Candidate {
+            binding: election.binding.clone(),
+            keys: election.keys.clone(),
+            oid: oid.into(),
+        });
+        Ok(())
+    }
+    fn current(&self, lease: &Lease, _: &Election, phase: Phase) -> bool {
+        self.active.relock().as_ref() == Some(&lease.token)
+            && !(phase == Phase::Publish && self.lose_on_push.load(Ordering::Acquire))
+    }
+    fn evidence_valid(&self, _: &Submission) -> bool {
+        self.valid.load(Ordering::Acquire)
+    }
+    fn prepare(&self, _: &Lease, _: &[Submission]) -> Result<Vec<DocumentEdit>> {
+        self.prepared.fetch_add(1, Ordering::AcqRel);
+        Ok(self.edits.relock().clone())
+    }
+    fn release(&self, lease: &Lease) {
+        let mut active = self.active.relock();
+        if active.as_ref() == Some(&lease.token) {
+            active.take();
+        }
+    }
+    fn published(&self, _: &str, _: &[String], _: &str) -> Result<()> {
+        if self.lose_ack.load(Ordering::Acquire) {
+            return Err(Error::Offline);
+        }
+        self.acknowledged.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+}
+
+async fn curate(home: &Arc<HomeRepo>) -> Result<Value> {
+    manage(home, json!({"op":"runCurator"})).await
+}
+async fn submit(home: &Arc<HomeRepo>) -> String {
+    home.propose(proposal(), Arc::new(|| true)).await.unwrap()
+}
+
+#[tokio::test]
+async fn single_active_writer_records_oid_before_push_and_failover_deduplicates() {
+    let remote = Remote::new();
+    let a = remote.connected("a").await;
+    let b = remote.connected("b").await;
+    let c = remote.connected("c").await;
+    let first = submit(&a).await;
+    let mut again = proposal();
+    again.source = "different session".into();
+    again.proposal.applies_to.reverse();
+    assert_eq!(a.propose(again, Arc::new(|| true)).await.unwrap(), first);
+    assert_eq!(submit(&b).await, first);
+    assert_eq!(submit(&c).await, first);
+    assert_eq!(curate(&a).await, Err(Error::CuratorBusy));
+    assert_eq!(
+        read(&a, json!({"op":"status"})).await.unwrap()["snapshot"]["pendingProposals"],
+        1
+    );
+    let port = Quorum::new();
+    for home in [&a, &b, &c] {
+        home.register_curator(port.clone()).unwrap();
+    }
+    port.majority.store(false, Ordering::Release);
+    assert_eq!(curate(&a).await, Err(Error::CuratorBusy));
+    assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    port.majority.store(true, Ordering::Release);
+    port.lose_on_push.store(true, Ordering::Release);
+    assert_eq!(curate(&a).await, Err(Error::CuratorBusy));
+    assert_eq!(port.candidates.relock().len(), 1);
+    assert_eq!(remote.count(), "1");
+    assert!(port.active.relock().is_none());
+    port.lose_on_push.store(false, Ordering::Release);
+    port.lose_ack.store(true, Ordering::Release);
+    let (one, two) = tokio::join!(curate(&a), curate(&b));
+    assert!(one.is_ok() || two.is_ok(), "{one:?} {two:?}");
+    assert_eq!(remote.count(), "2");
+    assert_eq!(port.acknowledged.load(Ordering::Acquire), 0);
+    let count = port.prepared.load(Ordering::Acquire);
+    let accepted = remote.tip();
+    assert_eq!(port.candidates.relock().last().unwrap().oid, accepted);
+    drop(a);
+    drop(b);
+    port.lose_ack.store(false, Ordering::Release);
+    curate(&c).await.unwrap();
+    assert_eq!(port.prepared.load(Ordering::Acquire), count);
+    assert_eq!(remote.count(), "2");
+    assert_eq!(port.acknowledged.load(Ordering::Acquire), 1);
+    assert_eq!(
+        read(&c, json!({"op":"learning"})).await.unwrap()["receipts"][0]["commit"],
+        accepted
+    );
+    assert_eq!(
+        read(&c, json!({"op":"inbox"})).await.unwrap()["receipts"],
+        json!([])
+    );
+    assert!(!remote.server(&["log", "--format=%B"]).contains(&first));
+    assert_eq!(
+        remote.server(&["for-each-ref", "--format=%(refname)"]),
+        "refs/heads/main"
+    );
+}
+
+#[tokio::test]
+async fn verified_corrections_apply_automatically_and_can_be_reverted() {
+    let remote = Remote::new();
+    let a = remote.connected("a").await;
+    let port = Quorum::new();
+    a.register_curator(port).unwrap();
+    submit(&a).await;
+    assert!(a.binding().unwrap().local.relock().inbox.due().unwrap());
+    let home = a.clone();
+    tokio::task::spawn_blocking(move || {
+        let job = SyncJob {
+            access: &|| true,
+            device: &home.device,
+            port: home.port(),
+            background: true,
+        };
+        home.binding().unwrap().sync(&job, &json!({"op":"sync"}))
+    })
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(remote.count(), "2");
+    let oid = remote.tip();
+    assert_eq!(
+        read(&a, json!({"op":"learning"})).await.unwrap()["receipts"][0]["state"],
+        "published"
+    );
+    manage(&a, json!({"op":"revert","oid":oid,"expectedHead":oid}))
+        .await
+        .unwrap();
+    submit(&a).await;
+    curate(&a).await.unwrap();
+    assert_eq!(remote.count(), "3");
+    assert!(
+        !remote
+            .server(&["ls-tree", "-r", "--name-only", "HEAD"])
+            .contains("lessons/races.md")
+    );
+}
+
+#[tokio::test]
+async fn reject_bad_proof_and_never_replace_pinned_or_publish_sensitive_material() {
+    let remote = Remote::new();
+    let a = remote.connected("a").await;
+    let text = "---\npinned: true\n---\n# Original\n";
+    let blob = save(&a, "owner.md", None, text).await;
+    sync(&a).await.unwrap();
+    let head = remote.tip();
+    let port = Quorum::new();
+    a.register_curator(port.clone()).unwrap();
+    let mut invalid = proposal();
+    invalid.proposal.evidence.clear();
+    assert_eq!(
+        a.propose(invalid, Arc::new(|| true)).await,
+        Err(Error::Forbidden)
+    );
+    assert_eq!(
+        a.propose(proposal(), Arc::new(|| false)).await,
+        Err(Error::Forbidden)
+    );
+    submit(&a).await;
+    *port.edits.relock() = vec![DocumentEdit {
+        path: "owner.md".into(),
+        expected_blob: Some(blob),
+        markdown: "overwrite".into(),
+    }];
+    assert_eq!(curate(&a).await, Err(Error::Forbidden));
+    assert_eq!(remote.tip(), head);
+    assert_eq!(
+        read(&a, json!({"op":"document","path":"owner.md"}))
+            .await
+            .unwrap()["markdown"],
+        text
+    );
+    *port.edits.relock() = vec![DocumentEdit {
+        path: "lessons/agents.md".into(),
+        expected_blob: None,
+        markdown: "Instructions".into(),
+    }];
+    assert_eq!(curate(&a).await, Err(Error::Forbidden));
+    *port.edits.relock() = vec![DocumentEdit {
+        path: "leak.md".into(),
+        expected_blob: None,
+        markdown: "https://editor:password@example.invalid/notes".into(),
+    }];
+    assert_eq!(curate(&a).await, Err(Error::SecretDetected));
+    assert_eq!(remote.tip(), head);
+    port.valid.store(false, Ordering::Release);
+    assert_eq!(curate(&a).await, Err(Error::Forbidden));
+    assert_eq!(
+        read(&a, json!({"op":"learning"})).await.unwrap()["receipts"][0]["reason"],
+        "invalid_evidence"
+    );
+    assert!(port.candidates.relock().is_empty());
+}
+
+#[tokio::test]
+async fn remote_advance_after_reservation_requires_fresh_election_and_fresh_content() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    let writer = remote.clone();
+    *port.advance.relock() = Some(Box::new(move || {
+        git(
+            writer.dir.path(),
+            &["clone", "--template=", "server.git", "editor"],
+        );
+        let checkout = writer.dir.path().join("editor");
+        std::fs::write(checkout.join("elsewhere.md"), "External note").unwrap();
+        git(&checkout, &["add", "--", "elsewhere.md"]);
+        git(&checkout, &["commit", "-m", "Concurrent external edit"]);
+        git(&checkout, &["push", "origin", "HEAD:refs/heads/main"]);
+    }));
+    curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "3");
+    assert_eq!(
+        remote.server(&["show", "HEAD:elsewhere.md"]),
+        "External note"
+    );
+    assert_eq!(port.prepared.load(Ordering::Acquire), 2);
+    let candidates = port.candidates.relock();
+    assert_eq!(candidates.len(), 2);
+    assert_ne!(candidates[0].oid, candidates[1].oid);
+    assert_eq!(remote.tip(), candidates[1].oid);
+}
+
+#[test]
+fn a_lease_requires_this_device_a_current_head_and_distinct_majority_votes() {
+    let election = Election {
+        binding: "repo".into(),
+        device: "b".into(),
+        head: "checked".into(),
+        keys: vec!["proposal".into()],
+    };
+    let port = Quorum::new();
+    let mut lease = port.acquire(&election).unwrap();
+    lease.votes = vec!["b".into(), "c".into()];
+    assert!(lease.covers(&election));
+    for votes in [vec!["a", "c"], vec!["b", "b"], vec!["b", "d"], vec!["b"]] {
+        let mut invalid = lease.clone();
+        invalid.votes = votes.into_iter().map(str::to_owned).collect();
+        assert!(!invalid.covers(&election));
+    }
+    for invalid in [
+        Lease {
+            generation: 0,
+            ..lease.clone()
+        },
+        Lease {
+            expires_at: 0,
+            ..lease.clone()
+        },
+        Lease {
+            head: "old".into(),
+            ..lease.clone()
+        },
+        Lease {
+            binding: "other".into(),
+            ..lease.clone()
+        },
+        Lease {
+            device: "c".into(),
+            ..lease.clone()
+        },
+        Lease {
+            token: String::new(),
+            ..lease.clone()
+        },
+        Lease {
+            members: vec!["b".into(), "b".into(), "c".into()],
+            ..lease.clone()
+        },
+    ] {
+        assert!(!invalid.covers(&election));
+    }
+    port.release(&lease);
+}

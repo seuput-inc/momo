@@ -29,6 +29,8 @@ mod shape;
 pub mod tab;
 pub mod tabs;
 
+pub use gate::HomeRepoGrant;
+
 use momo_base::relock::Relock;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -174,7 +176,7 @@ pub struct Devices {
     paired_hosts_change: tokio::sync::Mutex<()>,
     source: Source,
     native_access: bool,
-    #[cfg(feature = "test-support")]
+    #[cfg(any(test, feature = "test-support"))]
     item_policy: Mutex<Option<(Vec<String>, bool)>>,
     keep_awake: Option<u64>,
     peers: Arc<Mutex<Store>>,
@@ -1408,7 +1410,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
         paired_hosts_change: tokio::sync::Mutex::const_new(()),
         source: params.tailnet.map_or(Source::Main, Source::Core),
         native_access: params.native_access,
-        #[cfg(feature = "test-support")]
+        #[cfg(any(test, feature = "test-support"))]
         item_policy: Mutex::default(),
         keep_awake: params.keep_awake,
         peers: store::open(&params.user_data, Kind::Peers),

@@ -1503,7 +1503,8 @@ impl Client {
                                     &json!({"client":self.id,"link":link,"generation":generation,"kind":kind,"data":data}),
                                 );
                             }
-                            "itemCheck" => self.events.send(
+                            "homeRepo" if self.current_link() != Some(link) => return true,
+                            "itemCheck" | "homeRepo" => self.events.send(
                                 "remote.client.notice",
                                 &json!({"client":self.id,"link":link,"kind":kind,"data":data}),
                             ),
@@ -1875,12 +1876,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
-    async fn items_feed_one_host_notice_joins_a_mirror_and_three_windows_only_while_pending() {
-        use crate::remote::devices::host_call::{ITEMS_QUERY, items_in, page_items};
-        let _serial = clock::TEST_CLOCK.lock().await;
-        let (client, mut commands, dir, mut told) = online_client_told("items-feed");
-        let devices = devices_with(&client, &dir).await;
+    fn pin_host(client: &Client, devices: &Devices) {
         let host = &client.device_id;
         let pin = json!("A".repeat(43));
         client.inner().host.insert("staticPub".into(), pin.clone());
@@ -1896,6 +1892,99 @@ mod tests {
                 .clone(),
             )
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn home_repo_notices_and_replies_are_fenced_by_the_connection_and_pin() {
+        use crate::remote::devices::host_call::request_in;
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, mut commands, dir, mut told) = online_client_told("home-repo");
+        let devices = devices_with(&client, &dir).await;
+        let host = &client.device_id;
+        assert_eq!(devices.home_repo_link(host), None);
+        pin_host(&client, &devices);
+        assert_eq!(devices.home_repo_link(host), Some(1));
+        let snapshot = json!({
+            "binding":"a".repeat(64),"generation":1,"head":null,"sync":"clean",
+            "pendingProposals":0,"indexReady":true
+        });
+        let notice = json!({"event":notices::HOME_REPO_EVENT, "data":snapshot});
+        let mut forged = notice.clone();
+        forged["data"]["ownerDevice"] = json!("another");
+        assert!(client.route(1, "evt", forged.to_string().as_bytes()));
+        assert!(client.route(2, "evt", notice.to_string().as_bytes()));
+        assert!(client.route(1, "evt", notice.to_string().as_bytes()));
+        let received: Vec<_> = told_now(&mut told)
+            .into_iter()
+            .filter(|(name, _)| name == "remote.client.notice")
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(
+            received,
+            vec![json!({"client":client.id,"link":1,"kind":"homeRepo","data":snapshot})]
+        );
+
+        let params =
+            json!({"ownerDevice":host,"binding":snapshot["binding"],"request":{"op":"status"}});
+        let mut read = Box::pin(request_in(
+            &devices,
+            host,
+            "host.homeRepo.read",
+            params.clone(),
+            None,
+        ));
+        assert!(futures_util::poll!(read.as_mut()).is_pending());
+        let request = sent(&mut commands);
+        assert_eq!(request["params"], params);
+        answer_request(&client, &request, &snapshot);
+        assert_eq!(read.await.unwrap(), snapshot);
+        for (code, expected) in [
+            ("revision_conflict", "revision_conflict"),
+            ("unknown", "remote_rejected"),
+        ] {
+            let mut failed = Box::pin(request_in(
+                &devices,
+                host,
+                "host.homeRepo.read",
+                params.clone(),
+                None,
+            ));
+            assert!(futures_util::poll!(failed.as_mut()).is_pending());
+            let id = sent(&mut commands)["id"].clone();
+            let reply = json!({"id":id,"ok":false,"error":{"code":code,"message":format!("[{code}] private detail")}});
+            assert!(client.route(1, "res", reply.to_string().as_bytes()));
+            let fault = failed.await.unwrap_err();
+            assert_eq!(fault.code, expected);
+            assert_eq!(fault.message, expected);
+        }
+        let mut late = Box::pin(request_in(
+            &devices,
+            host,
+            "host.homeRepo.read",
+            params,
+            None,
+        ));
+        assert!(futures_util::poll!(late.as_mut()).is_pending());
+        let request = sent(&mut commands);
+        client
+            .inner()
+            .host
+            .insert("staticPub".into(), json!("B".repeat(43)));
+        assert_eq!(devices.home_repo_link(host), None);
+        answer_request(&client, &request, &snapshot);
+        assert_eq!(late.await.unwrap_err().code, "remote_offline");
+        devices.dispose().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn items_feed_one_host_notice_joins_a_mirror_and_three_windows_only_while_pending() {
+        use crate::remote::devices::host_call::{ITEMS_QUERY, items_in, page_items};
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, mut commands, dir, mut told) = online_client_told("items-feed");
+        let devices = devices_with(&client, &dir).await;
+        let host = &client.device_id;
+        pin_host(&client, &devices);
         let query = json!({"protocol":2, "action":"itemsFeed", "since":"e.1"});
         let delta = json!({"protocol":2,"kind":"delta","base":"e.1","version":"e.2"});
         let notice = items_notice(&client, &mut told, 1);

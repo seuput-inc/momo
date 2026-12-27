@@ -34,8 +34,10 @@ use serde_json::{Map, Value, json};
 
 use super::blobs::BlobStore;
 use super::deps::{BoxFuture, Connection, Outbox, Outgoing, Router};
+use super::devices::{Blocks, Device};
 use super::file_edits::{self, FileEditReports, FileEdits};
 use super::now_ms;
+use crate::remote::devices::HomeRepoGrant;
 use crate::remotebytes::js::is_string;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Reply};
 
@@ -708,6 +710,85 @@ pub fn window_of(win: i64) -> Option<(u64, String)> {
     WINDOWS.relock().get(&win).cloned()
 }
 
+fn home_repo_permitted(grants: &[String], channel: &str, op: Option<&str>) -> bool {
+    let has = |name: &str| grants.iter().any(|grant| grant == name);
+    if !has("workspace") {
+        return false;
+    }
+    match (channel, op) {
+        ("home-repo:changed", None) => true,
+        ("home-repo:read", Some("repositories")) => has("accounts-admin"),
+        _ => HomeRepoGrant {
+            read: true,
+            save: has("host-admin"),
+            manage: has("host-admin") && has("accounts-admin"),
+        }
+        .permits(channel, op),
+    }
+}
+
+/// Re-serialize the checked fields so duplicate JSON members cannot carry
+/// an earlier, unfiltered value to the page.
+fn home_repo_change(event: &RawValue) -> Option<Box<RawValue>> {
+    let data: Value = serde_json::from_str(event.get()).ok()?;
+    crate::remote::devices::notices::home_repo_change(&data).then(|| raw(&data))
+}
+
+fn home_repo_user(record: &Device, users: &[String], blocks: &dyn Blocks, now: i64) -> bool {
+    let login = record.tailscale_login.as_deref();
+    let node = record.node_id.as_deref().filter(|s| !s.is_empty());
+    node.is_some()
+        && !record.expired(now)
+        && super::auth::allowed_login(users, login)
+        && blocks.check(node, login).is_none()
+}
+
+/// A paired window can have several pages. Only the live page which made
+/// this request owns its response and the resulting subscription.
+fn home_repo_page(caller: &crate::ipc::Caller) -> Option<(Arc<Host>, String)> {
+    let win = caller.window.filter(|win| *win < 0)?;
+    let conn = caller.conn_id.as_deref().filter(|s| !s.is_empty())?;
+    let (host, device) = window_of(win)?;
+    if caller.native_window != Some(false)
+        || caller.key != format!("c{conn}")
+        || caller.device_id.as_deref() != Some(device.as_str())
+    {
+        return None;
+    }
+    let router = host_of(host)?;
+    {
+        let state = router.state();
+        let page = state.conns.get(&state.connection(&device, conn)?)?;
+        if page.closed || page.awaiting_hello {
+            return None;
+        }
+    }
+    Some((router, device))
+}
+
+/// Re-read the owner, account policy, block book and grants at the point
+/// where core uses a paired request or sends a change to its subscriber.
+pub fn allows_home_repo(ctx: &crate::ipc::IpcContext, channel: &str, op: Option<&str>) -> bool {
+    let (Some(profile), Some((router, device))) =
+        (ctx.user_data.as_deref(), home_repo_page(&ctx.caller))
+    else {
+        return false;
+    };
+    let events = router.events.relock().clone();
+    if super::owner_host(profile, &events) != Some(router.host) {
+        return false;
+    }
+    let Some((users, _)) = crate::tailscale::mobile_policy(profile, &events) else {
+        return false;
+    };
+    let stores = super::store::stores(profile);
+    let Some(record) = stores.devices.get(&device) else {
+        return false;
+    };
+    home_repo_user(&record, &users, stores.blocks.as_ref(), router.now())
+        && home_repo_permitted(&record.grants, channel, op)
+}
+
 /// A push the core made to a paired device's window (`pages.rs`), under the rules of main's (`deliver_push`). A
 /// window main has not named, or whose router is gone, has no recipient.
 /// Whether a paired device's window id names a device of a live router (its pushes reach the device).
@@ -1356,9 +1437,18 @@ impl Host {
         {
             return;
         }
-        let data = bin
+        let mut data = bin
             .and_then(|bin| String::from_utf8(bin).ok())
             .and_then(|text| RawValue::from_string(text).ok());
+        if ch == "home-repo:changed" {
+            if conn_id.is_none() || missed {
+                return;
+            }
+            data = data.as_deref().and_then(home_repo_change);
+            if data.is_none() {
+                return;
+            }
+        }
         if conn_id.is_none()
             && ch == channels.tab_list
             && let Some(tabs) = data.as_deref().and_then(listed_tabs)
@@ -1463,6 +1553,15 @@ impl Host {
         let queue = std::mem::take(&mut c.queue);
         let batch = &self.config.channels.batch;
         for item in coalesce(&queue, batch) {
+            // The grant can be withdrawn during a batch window.
+            if item.ch() == "home-repo:changed"
+                && !self
+                    .grants
+                    .grants(&c.device)
+                    .is_some_and(|grants| home_repo_permitted(&grants, item.ch(), None))
+            {
+                continue;
+            }
             c.seq += 1;
             let mut frame = format!(
                 "{{\"t\":\"evt\",\"seq\":{},\"ch\":{}",
@@ -1812,6 +1911,20 @@ impl Config {
     fn check_request(&self, ch: &str, args: &RawValue, grants: &[String]) -> Result<(), String> {
         let has = |grant: &str| grants.iter().any(|held| held == grant);
         let channels = &self.channels;
+        if ch.starts_with("home-repo:") {
+            let invalid = "Invalid home repository request";
+            let [request]: [&RawValue; 1] =
+                serde_json::from_str(args.get()).map_err(|_| invalid)?;
+            let request = object(Some(request))?.ok_or(invalid)?;
+            let op = request
+                .get("op")
+                .map(|s| string_of(s).ok_or(invalid))
+                .transpose()?;
+            if !home_repo_permitted(grants, ch, op.as_deref()) {
+                return Err("This device may not use that home repository operation".into());
+            }
+            return Ok(());
+        }
         if ch == channels.section_order && !has("workspace") {
             return Err("Moving device sections requires workspace access".into());
         }

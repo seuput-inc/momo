@@ -470,6 +470,12 @@ pub(super) fn peer_request(
             crate::remote::devices::host_view::MOBILE_WEB_LINK_METHOD => {
                 return Ok(json!({"url":crate::tailscale::mobile_state()?["url"]}));
             }
+            "host.homeRepo.read" | "host.homeRepo.manage" | "host.homeRepo.save" => {
+                return svc
+                    .peer_home_repo(peer, wire.link, method, params)
+                    .await
+                    .map_err(Into::into);
+            }
             name if name.starts_with("host.bots.") => {
                 return bots::request(events, peer, method, params, wire)
                     .await

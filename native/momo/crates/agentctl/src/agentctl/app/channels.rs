@@ -412,6 +412,11 @@ pub static CHANNELS: &[(&str, Risk)] = &[
     ("mobile-web:devices-changed", Risk::Never(PUSH)),
     ("mobile-web:device-connected", Risk::Never(PUSH)),
     ("mobile-web:pairing-request", Risk::Never(PUSH)),
+    // Repository grants and edits belong to the owner's page. Agent reads use scoped tools.
+    ("home-repo:read", Risk::Never(OWN_TOOLS)),
+    ("home-repo:manage", Risk::Never(OPERATOR)),
+    ("home-repo:save", Risk::Never(OPERATOR)),
+    ("home-repo:changed", Risk::Never(PUSH)),
     ("ai-memory:get-state", Risk::Never(DENY)),
     ("ai-memory:retry", Risk::Never(DENY)),
     ("ai-memory:purge", Risk::Tier(Sensitive, &["memory.purge"])),

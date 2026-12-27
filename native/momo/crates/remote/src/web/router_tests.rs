@@ -164,19 +164,18 @@ fn lets_a_burst_through_then_the_sustained_rate() {
     assert_eq!(drain(&mut bucket, 60_100), 400);
 }
 
-#[test]
-fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
-    struct Phone(Mutex<Vec<String>>);
-    impl Grants for Phone {
-        fn grants(&self, device: &str) -> Option<Vec<String>> {
-            (device == "phone").then(|| self.0.relock().clone())
-        }
-    }
+struct Phone(Mutex<Vec<String>>);
 
+impl Grants for Phone {
+    fn grants(&self, device: &str) -> Option<Vec<String>> {
+        (device == "phone").then(|| self.0.relock().clone())
+    }
+}
+
+fn phone_host(id: u64, events: Events) -> (Arc<Host>, Arc<Phone>) {
     let phone = Arc::new(Phone(Mutex::new(vec!["workspace".into()])));
-    let (events, _keep, mut frames) = Events::capture();
     let host = Host::new(
-        1,
+        id,
         events,
         serde_json::from_str(include_str!("desktop-policy.json")).unwrap(),
         phone.clone(),
@@ -184,6 +183,13 @@ fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
         Arc::new(|| 0),
         true,
     );
+    (host, phone)
+}
+
+#[test]
+fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
+    let (events, _keep, mut frames) = Events::capture();
+    let (host, phone) = phone_host(1, events);
     let (sender, mut inbox) = tokio::sync::mpsc::unbounded_channel();
     let conn = host
         .attach_conn("phone", Outbox::new(sender), None)
@@ -265,4 +271,218 @@ fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
     }
     phone.0.relock().clear();
     invoke("orchestration:get", json!([]), false);
+}
+
+#[test]
+fn home_repo_web_calls_enforce_operation_grants_before_forwarding() {
+    let (events, _keep, mut frames) = Events::capture();
+    let (host, phone) = phone_host(2, events);
+    let (sender, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+    let conn = host
+        .attach_conn("phone", Outbox::new(sender), None)
+        .unwrap();
+    while frames.try_recv().is_ok() {}
+    let mut invoke = |channel: &str, args: Value, allowed: bool| {
+        host.receive(
+            conn,
+            &json!({"t":"inv","id":7,"ch":channel,"a":args}).to_string(),
+        );
+        if allowed {
+            let frame = frames.try_recv().expect("forward to core");
+            let (head, body) = frame.parts();
+            let event: Value = serde_json::from_slice(head).unwrap();
+            assert_eq!(event["event"], "web.call");
+            assert_eq!(event["data"]["device"], "phone");
+            assert_eq!(event["data"]["ch"], channel);
+            assert_eq!(event["data"]["connId"], host.state().conns[&conn].conn_id);
+            assert_eq!(
+                serde_json::from_slice::<Value>(body.unwrap()).unwrap(),
+                args
+            );
+        } else {
+            assert!(frames.try_recv().is_err(), "{channel} reached core");
+            let Outgoing::Text(text) = inbox.try_recv().unwrap() else {
+                panic!("expected refusal")
+            };
+            assert_eq!(
+                serde_json::from_str::<Value>(&text).unwrap()["e"]["code"],
+                "web_forbidden"
+            );
+        }
+    };
+    let read = "home-repo:read";
+    let save = "home-repo:save";
+    let manage = "home-repo:manage";
+    let change = json!([{"opId":"one","path":"index.md","expectedBlob":null,"markdown":"hello"}]);
+    invoke(read, json!([{"op":"search","query":"momo"}]), true);
+    invoke(read, json!([{"op":"repositories"}]), false);
+    invoke(manage, json!([{"op":"sync"}]), false);
+    invoke(save, change.clone(), false);
+    phone.0.relock().push("accounts-admin".into());
+    invoke(read, json!([{"op":"repositories"}]), true);
+    invoke(manage, json!([{"op":"sync"}]), false);
+    invoke(save, change.clone(), false);
+    phone.0.relock().push("host-admin".into());
+    invoke(manage, json!([{"op":"sync"}]), true);
+    invoke(manage, json!([{"op":"revert"}]), true);
+    invoke(save, change.clone(), true);
+    for op in ["grant", "create", "connect", "disconnect", "unknown"] {
+        invoke(manage, json!([{"op":op}]), false);
+        invoke(read, json!([{"op":op}]), false);
+    }
+    invoke("home-repo:changed", json!([{}]), false);
+    for args in [
+        json!([]),
+        json!([null]),
+        json!([{}, {}]),
+        json!([{"op":null}]),
+    ] {
+        invoke(save, args, false);
+    }
+    *phone.0.relock() = vec!["host-admin".into(), "accounts-admin".into()];
+    invoke(read, json!([{"op":"repositories"}]), false);
+    invoke(save, change, false);
+    invoke(manage, json!([{"op":"sync"}]), false);
+}
+
+#[test]
+fn home_repo_web_identity_rechecks_login_node_expiry_and_blocks() {
+    use crate::web::devices::{Devices, MemoryBlocks, MemoryDevices, NewDevice};
+
+    let (mut record, _) = MemoryDevices::default().create(
+        NewDevice {
+            name: "Phone".into(),
+            user_agent: "test".into(),
+            tailscale_login: Some("owner".into()),
+            node_id: Some("mobile".into()),
+            public_key: None,
+            grants: vec!["workspace".into()],
+        },
+        1,
+    );
+    let users = ["Owner".to_owned()];
+    let allowed = MemoryBlocks::default();
+    assert!(home_repo_user(&record, &users, &allowed, 2));
+    assert!(!home_repo_user(&record, &[], &allowed, 2));
+    assert!(!home_repo_user(&record, &users, &allowed, i64::MAX));
+    for (scope, id) in [("node", "node:mobile"), ("login", "login:owner")] {
+        let blocks = MemoryBlocks::from_json(&json!({"v":1,"blocked":[{
+            "scope":scope,"id":id,"name":"Phone","tailscaleLogin":"owner","blockedAt":2
+        }]}));
+        assert!(!home_repo_user(&record, &users, &blocks, 2));
+    }
+    record.node_id = None;
+    assert!(!home_repo_user(&record, &users, &allowed, 2));
+}
+
+#[test]
+fn home_repo_changes_stay_with_the_authorized_live_page() {
+    let (events, _keep, _frames) = Events::capture();
+    let (host, phone) = phone_host(u64::MAX - 1102, events);
+    let win = i64::MIN + 1102;
+    let page = || {
+        let (sender, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        let conn = host
+            .attach_conn("phone", Outbox::new(sender), None)
+            .unwrap();
+        host.resynced(conn);
+        let Outgoing::Text(hello) = inbox.try_recv().unwrap() else {
+            panic!("expected hello")
+        };
+        let id = serde_json::from_str::<Value>(&hello).unwrap()["connId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (conn, id, inbox)
+    };
+    let (first, id, mut inbox) = page();
+    let (second, other, mut sibling) = page();
+    hosts().insert(host.host, host.clone());
+    WINDOWS.relock().insert(win, (host.host, "phone".into()));
+    let caller: crate::ipc::Caller = serde_json::from_value(json!({
+        "key":format!("c{id}"),"window":win,"connId":id,"nativeWindow":false,"deviceId":"phone"
+    }))
+    .unwrap();
+    assert!(home_repo_page(&caller).is_some());
+    let mut forged = caller.clone();
+    forged.conn_id = Some(other);
+    assert!(home_repo_page(&forged).is_none());
+    forged = caller.clone();
+    forged.device_id = Some("tablet".into());
+    assert!(home_repo_page(&forged).is_none());
+
+    let changed = "home-repo:changed";
+    let event = json!({
+        "binding":"a".repeat(64),"generation":1,"head":null,"sync":"clean",
+        "pendingProposals":0,"indexReady":true
+    });
+    let deliver =
+        |value: &Value| deliver_connection(&id, changed, serde_json::to_vec(value).unwrap());
+    let flush = || {
+        let mut state = host.state();
+        host.flush(&mut state, first);
+        host.flush(&mut state, second);
+    };
+    deliver_window(win, changed, serde_json::to_vec(&event).unwrap());
+    for (key, value) in [
+        ("markdown", "body"),
+        ("error", "sensitive detail"),
+        ("head", "private"),
+    ] {
+        let mut invalid = event.clone();
+        invalid[key] = json!(value);
+        assert!(deliver(&invalid));
+    }
+    flush();
+    assert!(inbox.try_recv().is_err());
+    assert!(sibling.try_recv().is_err());
+    assert!(deliver(&event));
+    phone.0.relock().clear();
+    flush();
+    assert!(inbox.try_recv().is_err());
+    assert!(deliver(&event));
+    phone.0.relock().push("workspace".into());
+    flush();
+    assert!(inbox.try_recv().is_err());
+    assert!(deliver(&event));
+    flush();
+    let Outgoing::Text(text) = inbox.try_recv().unwrap() else {
+        panic!("expected change")
+    };
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap(),
+        json!({"t":"evt","seq":1,"ch":changed,"d":event})
+    );
+    assert!(sibling.try_recv().is_err());
+    let duplicate =
+        event
+            .to_string()
+            .replacen('{', r#"{"error":"sensitive detail","error":"offline","#, 1);
+    assert!(deliver_connection(&id, changed, duplicate.into_bytes()));
+    flush();
+    let Outgoing::Text(text) = inbox.try_recv().unwrap() else {
+        panic!("expected change")
+    };
+    assert!(!text.contains("sensitive detail"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&text).unwrap()["d"]["error"],
+        "offline"
+    );
+    // A late read response has no fallback to another page of this phone.
+    host.receive(
+        first,
+        r#"{"t":"inv","id":1,"ch":"home-repo:read","a":[{"op":"tree"}]}"#,
+    );
+    let call = host.state().next_call;
+    assert!(host.state().calls.contains_key(&call));
+    host.finish(&mut host.state(), first);
+    host.answered(call, Answer::Value(Some(br#"{"documents":[]}"#.to_vec())));
+    assert!(inbox.try_recv().is_err());
+    assert!(home_repo_page(&caller).is_none());
+    assert!(!deliver(&event));
+    flush();
+    assert!(sibling.try_recv().is_err());
+    host.finish(&mut host.state(), second);
+    WINDOWS.relock().remove(&win);
+    hosts().remove(&host.host);
 }
