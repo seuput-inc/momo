@@ -2,12 +2,31 @@
 import type { HomeEdge, HomeNode } from "../../../shared/home-repo";
 import { decoded, normalized } from "./wiki-links";
 
+/** What a document is, by the folder it is kept in; `other` for the rest and the pages at the top. */
+export const DOCUMENT_TYPES = [
+	"projects",
+	"decisions",
+	"lessons",
+	"playbooks",
+	"skills",
+	"references",
+	"archive",
+	"other",
+] as const;
+export type DocumentType = (typeof DOCUMENT_TYPES)[number];
+
+export function documentType(path: string): DocumentType {
+	const folder = path.slice(0, Math.max(0, path.indexOf("/")));
+	return DOCUMENT_TYPES.find(type => type === folder) ?? "other";
+}
+
 export interface GraphNode {
 	/** The document's path; for a missing page `missing:<name>`. */
 	id: string;
 	path: string | null;
 	title: string;
 	kind: "document" | "missing" | "cluster";
+	type: DocumentType;
 	/** The project the document belongs to, "" for none; a missing page belongs to the first one that asks for it. */
 	project: string;
 	/** Documents in a cluster. */
@@ -59,6 +78,7 @@ export function graphModel(documents: readonly HomeNode[], edges: readonly HomeE
 		path: document.path,
 		title: document.title,
 		kind: "document",
+		type: documentType(document.path),
 		project: projectOf(document),
 		status: document.status,
 		degree: 0,
@@ -79,7 +99,9 @@ export function graphModel(documents: readonly HomeNode[], edges: readonly HomeE
 			target = at.get(id);
 			if (target === undefined) {
 				const project = nodes[source]?.project ?? "";
-				target = nodes.push({ id, path: null, title, kind: "missing", project, status: "", degree: 0 }) - 1;
+				target =
+					nodes.push({ id, path: null, title, kind: "missing", type: "other", project, status: "", degree: 0 }) -
+					1;
 				at.set(id, target);
 			}
 		}
@@ -112,6 +134,25 @@ export function graphModel(documents: readonly HomeNode[], edges: readonly HomeE
 	return { nodes: kept, links: remapped, near };
 }
 
+/** Steps from `centre` to every node, up to `most`; -1 for what is further or not linked at all. */
+export function hopsFrom(near: readonly (readonly number[])[], centre: number, most = Infinity): Int32Array {
+	const hops = new Int32Array(near.length).fill(-1);
+	if (!near[centre]) return hops;
+	hops[centre] = 0;
+	const queue = [centre];
+	for (let at = 0; at < queue.length; at++) {
+		const node = queue[at] ?? 0;
+		const next = (hops[node] ?? 0) + 1;
+		if (next > most) break;
+		for (const other of near[node] ?? []) {
+			if (hops[other] !== -1) continue;
+			hops[other] = next;
+			queue.push(other);
+		}
+	}
+	return hops;
+}
+
 /** A graph's projects as a graph of their own, for the view from afar. */
 export interface GraphClusters {
 	model: GraphModel;
@@ -131,6 +172,7 @@ export function graphClusters(model: GraphModel, unnamed: string): GraphClusters
 			path: null,
 			title: name || unnamed,
 			kind: "cluster",
+			type: "other",
 			project: name,
 			status: "",
 			degree: 0,

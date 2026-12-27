@@ -1,5 +1,6 @@
 /** The home repo page's words. Its own dictionary, loaded with the page: the app's locale files are on the first visit. */
 import type { HomeBlockReason, HomeErrorCode, HomeProposal, HomeReceipt, HomeSync } from "../../shared/home-repo";
+import type { DocumentType } from "../components/home-repo/graph-model";
 import { useLang } from "../lib/i18n";
 
 export { fillText as fill } from "../../shared/fill-text";
@@ -109,7 +110,34 @@ const en = {
 	fit: "Fit",
 	zoomIn: "Zoom in",
 	zoomOut: "Zoom out",
-	graphLabel: "Knowledge graph, {nodes} documents, {links} links. Arrow keys move, Enter opens.",
+	graphLabel: "Knowledge graph, {nodes} documents, {links} links. Arrow keys move, Space selects, Enter opens.",
+	graphFind: "Find in the graph",
+	graphMatches: "{at}/{n}",
+	graphLayout: "Layout",
+	layoutForce: "Organic",
+	layoutRadial: "Rings",
+	layoutCluster: "Clusters",
+	graphSettings: "Graph settings",
+	repulsion: "Repulsion",
+	linkDistance: "Link distance",
+	labelDensity: "Names",
+	arrows: "Arrows",
+	minimap: "Minimap",
+	resetGraph: "Reset",
+	recentLearning: "Recently learned",
+	noRecent: "Nothing learned recently",
+	gapsShown: "Missing pages",
+	documentTypes: "Document types",
+	inspector: "Selected document",
+	closeInspector: "Close",
+	openDocument: "Open",
+	createDocument: "Create",
+	focusHops: "Focus 2 hops",
+	leaveFocus: "Show the whole graph",
+	linksOut: "Links",
+	linksIn: "Backlinks",
+	linkedPages: "Linked documents",
+	unwritten: "Not written yet",
 	graphNode: "{title}, {n} links",
 	graphCluster: "{title}, {n} documents",
 	graphFigures: "{nodes} · {links} links",
@@ -207,6 +235,16 @@ const kindsEn: Record<HomeProposal["kind"], string> = {
 	skill: "Skill",
 	reference: "Reference",
 	correction: "Correction",
+};
+const typesEn: Record<DocumentType, string> = {
+	projects: "Projects",
+	decisions: "Decisions",
+	lessons: "Lessons",
+	playbooks: "Playbooks",
+	skills: "Skills",
+	references: "References",
+	archive: "Archive",
+	other: "Other",
 };
 const statesEn: Record<HomeReceipt["state"], string> = {
 	queued: "Waiting",
@@ -325,7 +363,34 @@ const ko: typeof en = {
 	fit: "맞춤",
 	zoomIn: "확대",
 	zoomOut: "축소",
-	graphLabel: "지식 그래프, 문서 {nodes}개, 링크 {links}개. 화살표로 이동, Enter로 열기.",
+	graphLabel: "지식 그래프, 문서 {nodes}개, 링크 {links}개. 화살표로 이동, Space로 선택, Enter로 열기.",
+	graphFind: "그래프에서 찾기",
+	graphMatches: "{at}/{n}",
+	graphLayout: "레이아웃",
+	layoutForce: "유기적",
+	layoutRadial: "동심원",
+	layoutCluster: "군집",
+	graphSettings: "그래프 설정",
+	repulsion: "반발력",
+	linkDistance: "링크 거리",
+	labelDensity: "이름 밀도",
+	arrows: "화살표",
+	minimap: "미니맵",
+	resetGraph: "초기화",
+	recentLearning: "최근 학습",
+	noRecent: "최근 학습 없음",
+	gapsShown: "지식 공백",
+	documentTypes: "문서 유형",
+	inspector: "선택한 문서",
+	closeInspector: "닫기",
+	openDocument: "문서 열기",
+	createDocument: "문서 만들기",
+	focusHops: "2홉 집중",
+	leaveFocus: "전체 그래프 보기",
+	linksOut: "링크",
+	linksIn: "백링크",
+	linkedPages: "연결 문서",
+	unwritten: "아직 없는 문서",
 	graphNode: "{title}, 링크 {n}개",
 	graphCluster: "{title}, 문서 {n}개",
 	graphFigures: "{nodes} · 링크 {links}",
@@ -423,6 +488,16 @@ const kindsKo: typeof kindsEn = {
 	reference: "참고",
 	correction: "정정",
 };
+const typesKo: typeof typesEn = {
+	projects: "프로젝트",
+	decisions: "결정",
+	lessons: "교훈",
+	playbooks: "플레이북",
+	skills: "스킬",
+	references: "참고",
+	archive: "보관",
+	other: "기타",
+};
 const statesKo: typeof statesEn = {
 	queued: "대기",
 	claimed: "읽는 중",
@@ -436,8 +511,8 @@ const statesKo: typeof statesEn = {
 };
 
 const WORDS = {
-	en: { ...en, sync_: syncEn, errors: errorsEn, reasons: reasonsEn, kinds: kindsEn, states: statesEn },
-	ko: { ...ko, sync_: syncKo, errors: errorsKo, reasons: reasonsKo, kinds: kindsKo, states: statesKo },
+	en: { ...en, sync_: syncEn, errors: errorsEn, reasons: reasonsEn, kinds: kindsEn, types: typesEn, states: statesEn },
+	ko: { ...ko, sync_: syncKo, errors: errorsKo, reasons: reasonsKo, kinds: kindsKo, types: typesKo, states: statesKo },
 };
 export type HomeWords = (typeof WORDS)["en"];
 
