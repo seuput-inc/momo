@@ -317,6 +317,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			watchRoom: (id, device) =>
 				transport.invoke(BOTS_COMMAND, { action: "roomWatch", id, ...(device && { device }) }),
 			onRoomLive: on(ROOM_LIVE),
+			roomSeen: request => transport.invoke(BOTS_COMMAND, { ...request, roomSeenDelta: true }),
 			command: async request => {
 				if (request.action !== "delete") return transport.invoke<BotsState>(BOTS_COMMAND, request);
 				const state = await transport.invoke<BotsState>(BOTS_COMMAND, {

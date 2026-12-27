@@ -1002,6 +1002,55 @@ async fn usage_counts_each_linked_session_once_and_survives_worker_exit_and_arch
 }
 
 #[tokio::test]
+async fn read_receipts_and_item_edits_share_a_monotonic_wire_counter() {
+    let root = Scratch::new();
+    let (host, _) = rig(bot_world("demo"), Caps::default(), main_of(|_, _| None));
+    own_rows(&host, &root, "subject");
+    host.rooms()
+        .add(crate::agentctl::journal::rooms::RoomRecord {
+            id: "group".into(),
+            last_seq: 200,
+            owner_seen: Some(0),
+            ..Default::default()
+        });
+    let seed = peer_feed(&host, None);
+    let after = |feed: &Value| {
+        host.items_query_from(&json!({
+            "protocol":2,"action":"itemsFeed","since":feed["version"],"roomSeenDelta":true
+        }))
+        .unwrap()
+    };
+    let read = |seq| {
+        host.rooms().change("group", |room| room.read_to(seq));
+        host.room_seen_changed("group");
+    };
+    read(1);
+    let first = after(&seed);
+    host.items_change_from(
+        &json!({"action":"item","id":"collision","comment":"late comment","requestId":"r1"}),
+    )
+    .await
+    .unwrap();
+    let edited = after(&first);
+    assert!(edited.get("roomSeen").is_none());
+    read(2);
+    for base in [&seed, &first, &edited] {
+        let delta = after(base);
+        assert_eq!(delta["kind"], "delta");
+        assert_eq!(delta["roomSeen"], json!([{"id":"group","seq":2}]));
+        if base == &edited {
+            assert_eq!(delta["set"], json!([]));
+        } else {
+            assert_eq!(delta["set"][0]["id"], "collision");
+        }
+    }
+    for seq in 3..=200 {
+        read(seq);
+    }
+    assert_eq!(after(&seed)["kind"], "seed");
+}
+
+#[tokio::test]
 async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
     let root = Scratch::new();
     let (host, _) = rig(bot_world("demo"), Caps::default(), main_of(|_, _| None));

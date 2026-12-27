@@ -62,7 +62,8 @@ function fixture() {
 	};
 	const itemsV2 = vi.fn<(device: string | null, request: ItemsV2Request, notice?: string) => Promise<unknown>>();
 	const itemChange = vi.fn().mockResolvedValue({});
-	const legacy = vi.fn(() => {
+	const roomSeen = vi.fn().mockResolvedValue({ roomSeen: { id: "r1", seq: 200 } });
+	const legacy = vi.fn<() => Promise<unknown>>(() => {
 		throw new Error("v1 read or subscription");
 	});
 	vi.stubGlobal("window", {
@@ -71,6 +72,7 @@ function fixture() {
 				command: legacy,
 				onState: legacy,
 				itemChange,
+				roomSeen,
 				itemsV2,
 				onItemsV2Changed: (listener: typeof changed) => {
 					changed = listener;
@@ -83,6 +85,7 @@ function fixture() {
 		storage,
 		itemsV2,
 		itemChange,
+		roomSeen,
 		legacy,
 		change: (device: string | null, reseed = false, notice?: string) => changed({ device, reseed, notice }),
 	};
@@ -402,6 +405,139 @@ describe("paired feed notification reads (#1093)", () => {
 	});
 });
 
+describe("versioned group read receipts (#1098)", () => {
+	const group: Room = {
+		id: "r1",
+		name: "Crew",
+		createdAt: at,
+		members: [bot.id],
+		roster: [{ id: bot.id, name: bot.name }],
+		replyMode: "all",
+		lastSeq: 200,
+		ownerSeen: 0,
+		seen: {},
+		threads: {},
+		messages: Array.from({ length: 200 }, (_, i) => ({
+			id: `m${i + 1}`,
+			seq: i + 1,
+			at,
+			author: bot.id,
+			name: bot.name,
+			text: `Reply ${i + 1}`,
+			turns: [],
+			hops: 0,
+		})),
+	};
+	const other = { ...group, id: "r2", messages: [], lastSeq: 0 };
+	const request = { action: "roomSeen", id: group.id, seq: group.lastSeq } as const;
+	const original = { ...seed([row(1)]), rooms: [group, other], roomSeenDelta: true } as const;
+	const receipt = {
+		protocol: 2,
+		kind: "delta",
+		base: "local.1",
+		version: "local.2",
+		roomSeen: [{ id: group.id, seq: group.lastSeq }],
+		set: [],
+		remove: [],
+		counts: {},
+	};
+
+	it("reads a 200-post room with a single versioned change and reuses every post", async () => {
+		const f = fixture();
+		const seen = { ...group, ownerSeen: group.lastSeq };
+		f.legacy.mockResolvedValue({ bots: [bot], items: [], rooms: [seen, other] });
+		f.itemsV2
+			.mockResolvedValueOnce(structuredClone(original))
+			.mockImplementation(async (_, next) =>
+				next.action === "itemsFeed" && next.since && next.roomSeenDelta
+					? receipt
+					: { ...seed([row(1)], "local.2"), rooms: structuredClone([seen, other]) },
+			);
+		const { ensureBots, useBotsStore } = await import("./bots");
+		const { snapshots } = await import("../lib/snapshot-cache");
+		ensureBots();
+		await settleFeed();
+		snapshots().flush();
+		const before = useBotsStore.getState().state;
+		f.itemsV2.mockClear();
+		f.storage.setItem.mockClear();
+		await useBotsStore.getState().command(request);
+		const after = useBotsStore.getState().state;
+		const first = before.rooms![0];
+		const read = after.rooms![0];
+		expect({
+			forcedSeeds: f.itemsV2.mock.calls.filter(([, r]) => r.action === "itemsFeed" && !r.since).length,
+			replacedPosts: read.messages.filter((post, i) => post !== first.messages[i]).length,
+		}).toEqual({ forcedSeeds: 0, replacedPosts: 0 });
+		expect(f.roomSeen).toHaveBeenCalledWith(request);
+		expect(f.legacy).not.toHaveBeenCalled();
+		expect(f.itemsV2.mock.calls).toEqual([
+			[null, { protocol: 2, action: "itemsFeed", since: "local.1", roomSeenDelta: true }],
+		]);
+		expect(read.ownerSeen).toBe(group.lastSeq);
+		expect(first.ownerSeen).toBe(0);
+		expect(read.members).toBe(first.members);
+		expect(read.roster).toBe(first.roster);
+		expect(read.messages).toBe(first.messages);
+		expect(after.rooms![1]).toBe(before.rooms![1]);
+		expect(after.items).toBe(before.items);
+		expect(after.bots).toBe(before.bots);
+		expect(f.storage.setItem).not.toHaveBeenCalled();
+		snapshots().flush();
+		expect(f.storage.setItem.mock.calls.some(([, value]) => value.includes("Summary 1"))).toBe(false);
+		vi.resetModules();
+		expect((await import("./bots")).useBotsStore.getState().state.rooms?.[0].ownerSeen).toBe(group.lastSeq);
+	});
+
+	it("keeps the old peer request and reuses unchanged posts across its replacement seed", async () => {
+		const f = fixture();
+		const remote = [{ device: "desk", name: "Desk", online: true }];
+		const next = structuredClone(group);
+		next.ownerSeen = group.lastSeq;
+		next.messages[3].turns = [{ bot: bot.id, name: bot.name, state: "passed", at }];
+		f.itemsV2
+			.mockResolvedValueOnce({ ...original, remote })
+			.mockResolvedValueOnce({ ...seed([], "desk.1"), rooms: structuredClone([group, other]) })
+			.mockResolvedValueOnce({ ...seed([], "desk.2"), rooms: structuredClone([next, other]) });
+		f.legacy.mockResolvedValue({ bots: [], items: [] });
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		const before = useBotsStore.getState().state;
+		const read = { ...request, device: "desk" };
+		await useBotsStore.getState().command(read);
+		expect(f.roomSeen).not.toHaveBeenCalled();
+		expect(f.legacy).toHaveBeenCalledWith(read);
+		expect(f.itemsV2.mock.lastCall).toEqual(["desk", { protocol: 2, action: "itemsFeed", since: "desk.1" }]);
+		const after = useBotsStore.getState().state;
+		expect(after.rooms![0]).toBe(before.rooms![0]);
+		expect(after.rooms![3]).toBe(before.rooms![3]);
+		expect(after.bots[1]).toBe(before.bots[1]);
+		const prior = before.rooms![2],
+			updated = after.rooms![2];
+		expect(updated.ownerSeen).toBe(group.lastSeq);
+		expect(updated.roster).toBe(prior.roster);
+		expect(updated.members).toBe(prior.members);
+		expect(updated.messages.filter((post, i) => post !== prior.messages[i])).toEqual([next.messages[3]]);
+	});
+
+	it("does not reread a watermark already delivered by a push", async () => {
+		const f = fixture();
+		f.itemsV2.mockResolvedValueOnce(original).mockResolvedValueOnce(receipt);
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		f.roomSeen.mockImplementationOnce(async () => {
+			f.change(null);
+			await settleFeed();
+			return { roomSeen: { id: group.id, seq: group.lastSeq } };
+		});
+		await useBotsStore.getState().command(request);
+		expect(f.itemsV2).toHaveBeenCalledTimes(2);
+		expect(useBotsStore.getState().state.rooms![0].ownerSeen).toBe(group.lastSeq);
+	});
+});
+
 it("restores a paired group's card-only reply and replaces it once when its host reconnects", async () => {
 	const f = fixture();
 	const uiMessages = [
@@ -482,7 +618,7 @@ it("lists every computer's groups and sends a change to the one that keeps the g
 	expect(devices()).toEqual([undefined, "peer"]);
 	const { command } = useBotsStore.getState();
 	const reads = () => f.itemsV2.mock.calls.map(([device]) => device);
-	f.legacy.mockImplementation((async () => ({ madeRoom: { id: "r2", device: "peer" } })) as never);
+	f.legacy.mockResolvedValue({ madeRoom: { id: "r2", device: "peer" } });
 	f.itemsV2.mockClear();
 	await command({ action: "roomDelete", id: "r1", device: "peer" });
 	await command({ action: "roomDelete", id: "r1" });

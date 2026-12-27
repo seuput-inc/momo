@@ -1,5 +1,6 @@
 /** The model a bot's new chats run on (`Bot.runs`), as its group names it: the composer chip and the members list. */
 
+import { useMemo } from "react";
 import { ipcBackendDisplayName, ipcBackendProviderMarkId, ipcBackendsEqual } from "../../../../shared/account-channels";
 import {
 	type AccountModelDescriptor,
@@ -41,9 +42,9 @@ export function runsRoute(
 /** The name, mark and level `runs` shows as; this computer's catalog spells the name when it has the model. */
 export function useRunsLabel(runs: BotRuns | undefined, t: (key: string) => string) {
 	const accounts = useAccountsStore(s => s.accounts);
+	const model = useMemo(() => runsRoute(accounts, runs)?.model, [accounts, runs]);
 	if (!runs) return;
 	const ref = modelRefOf(runs.modelId);
-	const model = runsRoute(accounts, runs)?.model;
 	const provider = runs.subProvider ?? model?.subProvider ?? ref.provider;
 	const mark = runs.backend && ipcBackendProviderMarkId(runs.backend);
 	const label = chatModelLabel(stockModelCompany(mark || provider), model?.name || ref.id);

@@ -124,6 +124,7 @@ export interface Mention {
  * (`spokenText`).
  */
 export function mentionsIn(text: string, names: readonly string[]): Mention[] {
+	if (!text.includes("@")) return [];
 	const found: Mention[] = [];
 	const byLength = names.map(name => name.trim()).sort((a, b) => b.length - a.length);
 	for (let at = text.indexOf("@"); at >= 0; at = text.indexOf("@", at + 1)) {

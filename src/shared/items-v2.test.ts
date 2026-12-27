@@ -41,6 +41,34 @@ const detail = { protocol: 2, action: "itemDetail", id: "i1", bot: bot.id } as c
 const receipt = { protocol: 2, action: "itemReceipt", id: "i1", bot: bot.id, requestId: "retry" } as const;
 
 describe("protocol 2 across host versions", () => {
+	it("negotiates read receipts only from a versioned base (#1098)", () => {
+		const seed = {
+			protocol: 2,
+			kind: "seed",
+			version: "room.1",
+			open: [],
+			bots: [],
+			counts: {},
+			roomSeenDelta: true,
+		};
+		expect(parseItemsV2Reply(feed, seed)).toEqual(seed);
+		const request = { ...feed, since: seed.version, roomSeenDelta: true } as const;
+		expect(ItemsV2RequestSchema.parse(request)).toEqual(request);
+		expect(ItemsV2RequestSchema.safeParse({ ...feed, roomSeenDelta: true }).success).toBe(false);
+		const delta = {
+			protocol: 2,
+			kind: "delta",
+			base: seed.version,
+			version: "room.2",
+			set: [],
+			remove: [],
+			counts: {},
+			roomSeen: [{ id: "one", seq: 8 }],
+		};
+		expect(parseItemsV2Reply(request, delta)).toEqual(delta);
+		expect(() => parseItemsV2Reply(request, { ...delta, roomSeen: [{ id: "one", seq: -1 }] })).toThrow();
+	});
+
 	it("keeps only the worker identity, state and live meter in a botRates reply", () => {
 		const request = { protocol: 2, action: "botRates", bot: bot.id } as const;
 		expect(ItemsV2RequestSchema.parse(request)).toEqual(request);

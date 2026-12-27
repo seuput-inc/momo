@@ -1,4 +1,4 @@
-import type { Bot, BotsState } from "../../shared/bots";
+import type { Bot, BotsState, Room } from "../../shared/bots";
 import type { ItemSummary, ItemsV2Reply, ItemsV2Request, ListedBotsState } from "../../shared/items-v2";
 import { KIND_LIMITS, snapshotNs, snapshots } from "../lib/snapshot-cache";
 import { cachedItemsReply } from "./cached-items";
@@ -25,6 +25,44 @@ export function cachedHosts(): HostInfo[] {
 }
 export const cacheHosts = (hosts: HostInfo[]) => snapshots().write("panel", snapshotNs(), `${key}:hosts`, hosts);
 
+// Full seeds still arrive after a post or reconnect. Compare wire values without serializing long replies or
+// card payloads twice. Stop sharing unusually deep card trees rather than recurse without a bound.
+function equalWire(a: unknown, b: unknown, depth = 0): boolean {
+	if (a === b) return true;
+	if (
+		!a ||
+		!b ||
+		depth >= 64 ||
+		typeof a !== "object" ||
+		typeof b !== "object" ||
+		Array.isArray(a) !== Array.isArray(b)
+	)
+		return false;
+	const keys = Object.keys(a);
+	return (
+		keys.length === Object.keys(b).length &&
+		keys.every(k => Object.hasOwn(b, k) && equalWire(Reflect.get(a, k), Reflect.get(b, k), depth + 1))
+	);
+}
+
+function shareRoom(old: Room | undefined, next: Room): Room {
+	if (!old) return next;
+	const byId = new Map(old.messages.map(post => [post.id, post]));
+	const posts = next.messages.map(post => {
+		const previous = byId.get(post.id);
+		return previous && equalWire(previous, post) ? previous : post;
+	});
+	const messages =
+		posts.length === old.messages.length && posts.every((post, i) => post === old.messages[i]) ? old.messages : posts;
+	const room = {
+		...next,
+		messages,
+		members: equalWire(old.members, next.members) ? old.members : next.members,
+		...(next.roster && equalWire(old.roster, next.roster) && { roster: old.roster }),
+	};
+	return messages === old.messages && equalWire(old, room) ? old : room;
+}
+
 /** One source's open rows. The two positions address a row in its host list and in the flattened list. */
 export class ItemFeed {
 	readonly slots = new Map<string, number>();
@@ -37,6 +75,7 @@ export class ItemFeed {
 	rooms?: BotsState["rooms"];
 	counts: Seed["counts"] = Object.create(null);
 	version?: string;
+	roomSeenDelta = false;
 	ready = false;
 	epoch?: string;
 	private base?: string;
@@ -53,8 +92,15 @@ export class ItemFeed {
 		this.base = seed.version;
 		this.counts = Object.assign(Object.create(null), seed.counts);
 		const { device } = this;
-		this.bots = device ? seed.bots.map(bot => ({ ...bot, device })) : seed.bots;
-		this.rooms = device ? seed.rooms?.map(room => ({ ...room, device })) : seed.rooms;
+		this.roomSeenDelta = persist && seed.roomSeenDelta === true;
+		const bots = new Map(this.bots.map(bot => [bot.id, bot]));
+		this.bots = seed.bots.map(bot => {
+			const next = device ? { ...bot, device } : bot;
+			const old = bots.get(bot.id);
+			return old && equalWire(old, next) ? old : next;
+		});
+		const rooms = new Map(this.rooms?.map(room => [room.id, room]));
+		this.rooms = seed.rooms?.map(room => shareRoom(rooms.get(room.id), device ? { ...room, device } : room));
 		this.rows = device ? seed.open.map(row => ({ ...row, device })) : [...seed.open];
 		this.indexRows();
 		this.revisions.clear();
@@ -226,6 +272,14 @@ export class ItemFeed {
 			this.version = undefined;
 			return { structure, facts, inbox, drift: true };
 		}
+		if (delta.roomSeen?.length) {
+			const seen = new Map(delta.roomSeen.map(mark => [mark.id, mark.seq]));
+			this.rooms = this.rooms?.map(room => {
+				const seq = seen.get(room.id);
+				return seq !== undefined && seq > (room.ownerSeen ?? 0) ? { ...room, ownerSeen: seq } : room;
+			});
+			if (this.head) this.head = { ...this.head, rooms: this.rooms };
+		}
 		let added = 0;
 		for (const patch of patches.keys()) if (!this.patches.has(patch)) added += 1;
 		if (structure || this.patches.size + added > PATCH_LIMIT) {
@@ -240,7 +294,7 @@ export class ItemFeed {
 				rooms: this.rooms,
 			});
 			this.base = this.version;
-		} else if (patches.size > 0 && this.head) {
+		} else if ((patches.size > 0 || delta.roomSeen?.length) && this.head) {
 			const ns = snapshotNs(this.device);
 			const cache = snapshots();
 			for (const [patch, value] of patches) {

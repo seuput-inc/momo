@@ -38,6 +38,10 @@ test("an answer posted before a handoff stays whole while only the task folds", 
 	};
 	const writing = writingTo(lead.id, question, [question, answer], members, lead.id);
 	expect(writing(answer.text).bots).toEqual([]);
+	const first = writing("@RNGAN 확인\n");
+	expect(writing("@RNGAN 확인\n다음 문장")).toBe(first);
+	expect(writing("@RNGAN 확인\n@all")).toHaveProperty("everyone", "all");
+	expect(writing("@RNGAN말고 확인\n").bots).toEqual([]);
 	expect(writing(task.text).bots.map(bot => bot.id)).toEqual([other.id]);
 	for (const message of [question, answer]) {
 		expect(askedBy(message, members).bots).toEqual([]);

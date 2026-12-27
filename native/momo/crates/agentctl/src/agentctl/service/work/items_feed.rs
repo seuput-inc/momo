@@ -2,7 +2,7 @@
 //! version chain contains a paired host's rows.
 
 use crate::relock::Relock;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
@@ -123,23 +123,20 @@ fn project_rates(answer: &mut Value, bot: &str) -> R<()> {
 }
 
 enum Query<'a> {
-    Feed(Option<&'a str>),
+    Feed {
+        since: Option<&'a str>,
+        room_seen: bool,
+    },
     Linked {
         bot: &'a str,
         sessions: Vec<&'a str>,
     },
     /// What the workers of a bot's items in progress do now (#109).
-    Live {
-        bot: &'a str,
-    },
+    Live { bot: &'a str },
     /// Host-authoritative bot Home snapshot (workers + live activity + routines + identity) (#140).
-    BotHome {
-        bot: &'a str,
-    },
+    BotHome { bot: &'a str },
     /// One sample per listed worker for the chat and room meters.
-    BotRates {
-        bot: &'a str,
-    },
+    BotRates { bot: &'a str },
     Page {
         bot: &'a str,
         before: Option<(f64, u32)>,
@@ -169,10 +166,14 @@ impl<'a> Query<'a> {
         let optional_int = |key, min| v.get(key).map(|n| integer(n, min, MAX_SAFE)).transpose();
         match v["action"].as_str() {
             Some("itemsFeed") => {
-                keys(v, &["protocol", "action", "since"])?;
-                Ok(Self::Feed(
-                    v.get("since").map(|s| text(s, 256)).transpose()?,
-                ))
+                keys(v, &["protocol", "action", "since", "roomSeenDelta"])?;
+                let since = v.get("since").map(|s| text(s, 256)).transpose()?;
+                let room_seen = match v.get("roomSeenDelta") {
+                    None => false,
+                    Some(Value::Bool(true)) if since.is_some() => true,
+                    _ => return Err(invalid()),
+                };
+                Ok(Self::Feed { since, room_seen })
             }
             Some("itemsLinked") => {
                 keys(v, &["protocol", "action", "bot", "sessions"])?;
@@ -362,10 +363,17 @@ pub fn validate_change(r: &Value) -> R<()> {
     Ok(())
 }
 
+struct ReadReceipt {
+    version: u64,
+    id: String,
+    seq: u64,
+}
+
 struct View {
     epoch: String,
     offset: u64,
     floor: u64,
+    reads: VecDeque<ReadReceipt>,
     stamp: Option<u64>,
     read_at: f64,
     expires: f64,
@@ -377,6 +385,7 @@ impl Default for View {
             epoch: new_id("items"),
             offset: 0,
             floor: 0,
+            reads: VecDeque::new(),
             stamp: None,
             read_at: f64::NEG_INFINITY,
             expires: f64::INFINITY,
@@ -401,17 +410,41 @@ impl View {
         if !self.current(stamp, now) {
             self.offset += 1;
             self.floor = revision + self.offset;
+            self.reads.clear();
             self.stamp = Some(stamp);
             self.expires = f64::INFINITY;
         }
         self.read_at = now;
     }
 
-    fn since(&self, version: &str, revision: u64) -> Option<u64> {
+    fn record_read(&mut self, revision: u64, id: &str, seq: u64) {
+        if self.stamp.is_none() {
+            return;
+        }
+        self.offset += 1;
+        self.reads.push_back(ReadReceipt {
+            version: revision + self.offset,
+            id: id.to_owned(),
+            seq,
+        });
+        if self.reads.len() > 128
+            && let Some(old) = self.reads.pop_front()
+        {
+            self.floor = old.version;
+        }
+    }
+
+    // Each receipt advances the wire version but not the item journal. Subtract
+    // only the offset at the requested base, even for interleaved item writes.
+    fn since(&self, version: &str, revision: u64, room_seen: bool) -> Option<(u64, usize)> {
         let (epoch, number) = version.rsplit_once('.')?;
         let number = number.parse::<u64>().ok()?;
-        (epoch == self.epoch && (self.floor..=revision + self.offset).contains(&number))
-            .then(|| number - self.offset)
+        if epoch != self.epoch || !(self.floor..=revision + self.offset).contains(&number) {
+            return None;
+        }
+        let start = self.reads.partition_point(|read| read.version <= number);
+        let newer = self.reads.len() - start;
+        (room_seen || newer == 0).then(|| (number - (self.offset - newer as u64), start))
     }
 }
 
@@ -801,7 +834,7 @@ impl AgentControl {
         }
         let device = text(&device, 256)?;
         let page = matches!(query, Query::Page { .. } | Query::History(_));
-        let feed = matches!(query, Query::Feed(_));
+        let feed = matches!(query, Query::Feed { .. });
         let rates = match query {
             Query::BotRates { bot } => Some(bot.to_owned()),
             _ => None,
@@ -878,7 +911,7 @@ impl AgentControl {
     async fn answer_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
         // Both a local window and a paired viewer reach the owning host here. Return
         // the current snapshot immediately. A completed move publishes its replacement.
-        if matches!(query, Query::Feed(None))
+        if matches!(query, Query::Feed { since: None, .. })
             && self.host.native_services()
             && !self.bots().folders_checked
         {
@@ -1248,8 +1281,8 @@ impl AgentControl {
     }
 
     fn read_items_v2(&self, query: Query<'_>, peer: bool) -> R<Value> {
-        if let Query::Feed(since) = query {
-            return self.items_feed(since, peer);
+        if let Query::Feed { since, room_seen } = query {
+            return self.items_feed(since, peer, room_seen);
         }
         let state = self.host.state();
         let now = self.now();
@@ -1329,7 +1362,7 @@ impl AgentControl {
                     .item_receipt(bot, id, request, question)
                     .map_err(item_store_error)?
             }
-            Query::Feed(_) => unreachable!(),
+            Query::Feed { .. } => unreachable!(),
             // Asynchronous: `answer_items_v2` reads them.
             Query::Live { .. }
             | Query::BotHome { .. }
@@ -1340,7 +1373,7 @@ impl AgentControl {
         Ok(answer)
     }
 
-    fn items_feed(&self, since: Option<&str>, peer: bool) -> R<Value> {
+    fn items_feed(&self, since: Option<&str>, peer: bool, room_seen: bool) -> R<Value> {
         let mut views = self.items_feed.relock();
         let state = self.host.state();
         let state = state.as_ref();
@@ -1365,8 +1398,8 @@ impl AgentControl {
                 .tell("itemsV2Changed", &json!({"botHomes":true}));
         }
         view.sync(revision, stamp, now);
-        let base = since.and_then(|version| view.since(version, revision));
-        let mut answer = items.feed_rows(base);
+        let base = since.and_then(|version| view.since(version, revision, room_seen));
+        let mut answer = items.feed_rows(base.map(|(items, _)| items));
         let seed = answer.get("open").is_some();
         let field = if seed { "open" } else { "set" };
         let expiry = decorate_rows(
@@ -1385,6 +1418,7 @@ impl AgentControl {
         };
         drop(items);
         if seed {
+            answer["roomSeenDelta"] = json!(true);
             view.expires = expiry;
             let records = bots.all().to_owned();
             drop(bots);
@@ -1412,11 +1446,41 @@ impl AgentControl {
         } else {
             view.expires = view.expires.min(expiry);
             answer["base"] = json!(since);
+            if let Some((_, start)) = base
+                && start < view.reads.len()
+            {
+                let mut latest = BTreeMap::new();
+                for read in view.reads.range(start..) {
+                    latest.insert(&read.id, read.seq);
+                }
+                answer["roomSeen"] = Value::Array(
+                    latest
+                        .into_iter()
+                        .map(|(id, seq)| json!({"id": id, "seq": seq}))
+                        .collect(),
+                );
+            }
         }
         answer["protocol"] = json!(2);
         answer["kind"] = json!(if seed { "seed" } else { "delta" });
         answer["version"] = json!(format!("{}.{}", view.epoch, revision + view.offset));
         Ok(answer)
+    }
+
+    pub(super) fn room_seen_changed(&self, id: &str) {
+        {
+            let mut views = self.items_feed.relock();
+            // Journal writes finish before this lock. Sample the latest watermark
+            // so out-of-order notices cannot publish a stale value.
+            let seen = self.rooms().find(id).and_then(|room| room.owner_seen);
+            if let Some(seq) = seen {
+                let revision = self.items().feed_revision();
+                views.local.record_read(revision, id, seq);
+                views.peer.record_read(revision, id, seq);
+            }
+        }
+        self.items_v2_changed(false, false);
+        self.legacy_bots_changed();
     }
 
     pub(super) fn items_sources_changed(&self) {

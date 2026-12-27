@@ -1,9 +1,4 @@
-/**
- * The field's height fit measures the field at 0px. Its box must hold its height for that measuring
- * layout: the transcript above takes whatever the composer gives up, and Chromium clamps the
- * transcript's scroll offset to the larger viewport at that layout, for good (DI-2: a transcript riding
- * its live edge ended up under the composer, one line per keystroke).
- */
+/** The composer must never give its height to the transcript during a measurement (DI-2). */
 import { parseHTML } from "linkedom";
 import { describe, expect, it } from "vitest";
 import { fieldCeiling, fitFieldHeight } from "./field-height";
@@ -35,10 +30,27 @@ function composer(lines: number, boxStyle = "") {
 	const reads: string[] = [];
 	const read = (what: string, value: () => number) => () => {
 		layout();
-		reads.push(`${what} with box min-height "${box.style.minHeight}"`);
+		reads.push(`${what} at ${field.style.height}`);
 		return value();
 	};
-	Object.defineProperty(field, "scrollHeight", { get: read("field.scrollHeight", () => lines * LINE) });
+	const contentHeight = () => field.value.split("\n").length * LINE;
+	Object.defineProperty(field, "clientHeight", { get: () => px(field.style.height) });
+	Object.defineProperty(field, "scrollHeight", {
+		get: read("field", () => Math.max(contentHeight(), field.clientHeight)),
+	});
+	const append = box.append.bind(box);
+	box.append = (...nodes) => {
+		append(...nodes);
+		const probe = box.lastElementChild as HTMLTextAreaElement;
+		Object.defineProperty(probe, "scrollHeight", {
+			get: read("probe", () => {
+				expect(probe.value).toBe(field.value);
+				expect(probe.style.position).toBe("fixed");
+				expect(probe.style.visibility).toBe("hidden");
+				return contentHeight();
+			}),
+		});
+	};
 	Object.defineProperty(pane, "clientHeight", { get: read("pane.clientHeight", () => PANE) });
 	box.getBoundingClientRect = () => {
 		layout();
@@ -60,25 +72,35 @@ describe("fitFieldHeight", () => {
 		expect(transcript.scrollHeight - transcript.scrollTop - transcript.viewport).toBe(3 * LINE);
 	});
 
-	it("measures with the box held at its height, then hands the box its own min-height back", () => {
-		const plain = composer(2);
-		fitFieldHeight(plain.field, false);
-		expect(plain.reads).toEqual([
-			`pane.clientHeight with box min-height "${LINE + BOX_PADDING}px"`,
-			`field.scrollHeight with box min-height "${LINE + BOX_PADDING}px"`,
-		]);
-		expect(plain.box.style.minHeight).toBe("");
-
-		const styled = composer(2, "min-height: 10px");
-		fitFieldHeight(styled.field, false);
-		expect(styled.box.style.minHeight).toBe("10px");
+	it("uses the live height without collapsing the field or holding its box on one-line edits and growth", () => {
+		const { box, field, reads } = composer(1, "min-height: 10px");
+		for (const text of ["ㅎ", "하", "한", "한글", "가\n나\n다"]) {
+			field.value = text;
+			fitFieldHeight(field, false);
+		}
+		expect(reads).toEqual(Array(5).fill(["pane.clientHeight at 24px", "field at 24px"]).flat());
+		expect(field.style.height).toBe("72px");
+		expect(box.style.minHeight).toBe("10px");
 	});
 
-	it("shrinks back to its text", () => {
-		const { field } = composer(1);
-		field.style.height = `${6 * LINE}px`;
+	it("caps a large paste, measures a deletion offscreen and resets an empty field without a read", () => {
+		const { field, box, reads } = composer(100);
 		fitFieldHeight(field, false);
-		expect(field.style.height).toBe(`${LINE}px`);
+		expect(field.style.height).toBe("320px");
+		field.value = "가\n나\n";
+		fitFieldHeight(field, false);
+		expect(field.style.height).toBe("72px");
+		expect(reads.at(-1)).toBe("probe at 320px");
+		expect(box.children).toHaveLength(1);
+		field.value = "가";
+		fitFieldHeight(field, false);
+		expect(field.style.height).toBe("24px");
+		expect(reads.at(-1)).toBe("probe at 72px");
+		reads.length = 0;
+		field.value = "";
+		fitFieldHeight(field, false);
+		expect(field.style.height).toBe("24px");
+		expect(reads).toEqual([]);
 	});
 
 	it("leaves the expanded field's height to CSS", () => {

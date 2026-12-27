@@ -385,6 +385,11 @@ impl AgentControl {
             }
             None => self.owner_room(&request, None).await?,
         };
+        // Acknowledge only the request. The owning host's feed carries the actual
+        // watermark (clamped to the last post and never moving backwards).
+        if request["action"] == "roomSeen" && request["roomSeenDelta"] == true {
+            return Ok(json!({ "roomSeen": { "id": request["id"], "seq": request["seq"] } }));
+        }
         let mut state = self.bots_state();
         if request["action"] == ROOM_MODEL {
             state[NOT_SET] = not_set;

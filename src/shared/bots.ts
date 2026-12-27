@@ -903,6 +903,10 @@ export interface BotsApi {
 	/** Which group's room this view shows (null: none): `onRoomLive` hears its working members, whole at first. */
 	watchRoom(id: string | null, device?: string): Promise<void>;
 	onRoomLive(callback: (change: RoomLive) => void): () => void;
+	/** Opt in only after a host advertises read receipts in its seed. A downgraded host may return its state. */
+	roomSeen(
+		request: Extract<BotsRequest, { action: "roomSeen" }>,
+	): Promise<{ roomSeen: { id: string; seq: number } } | BotsState>;
 	command(request: BotsRequest): Promise<BotsState>;
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;

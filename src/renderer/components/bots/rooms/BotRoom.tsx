@@ -17,11 +17,13 @@
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
  *   A bot's words and its inline cards read files on the computer that bot is on (`BotFilesScope`).
  */
+import { defaultRangeExtractor, type Range, useVirtualizer } from "@tanstack/react-virtual";
 import { Square, UsersRound } from "lucide-react";
 import {
 	Fragment,
 	type HTMLAttributes,
 	memo,
+	type RefObject,
 	type SyntheticEvent,
 	useCallback,
 	useEffect,
@@ -36,6 +38,7 @@ import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { type MarkdownMarks, MarkdownRenderer } from "../../../lib/markdown";
 import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
+import { renderableTail, segmentStreamingMarkdown } from "../../../lib/streaming-markdown";
 import { useBotsStore } from "../../../stores/bots";
 import { type PageTab, usePageTabs } from "../../../stores/page-tabs";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
@@ -78,7 +81,10 @@ const faceOf = (member: Member | undefined) => member?.bot ?? member;
 export function BotRoom({ room }: { room: Room }) {
 	const t = useT();
 	const bots = useBotsStore(useShallow(s => s.state.bots));
-	const members = useMemo(() => roomBots(room, bots), [room, bots]);
+	const members = useMemo(
+		() => roomBots({ members: room.members, roster: room.roster }, bots),
+		[room.members, room.roster, bots],
+	);
 	useWatchedRoom(room);
 	const answering = useMemo(() => roomAnswering(room), [room]);
 	const working = members.filter(bot => answering.has(bot.id));
@@ -147,7 +153,7 @@ function readingAt(box: HTMLElement, posts: HTMLElement | null): RoomReading {
 	const top = Math.max(0, box.scrollTop);
 	if (!posts || top === 0) return { top };
 	const edge = box.getBoundingClientRect().top;
-	const rows = posts.children;
+	const rows = posts.querySelectorAll("[data-bot-room-post]");
 	let low = 0;
 	let high = rows.length;
 	while (low < high) {
@@ -156,7 +162,9 @@ function readingAt(box: HTMLElement, posts: HTMLElement | null): RoomReading {
 		else high = mid;
 	}
 	const row = rows[low];
-	const post = row?.getAttribute("data-bot-room-post");
+	// A scrollbar jump may have landed in an unmounted part of the log.
+	const post =
+		row && row.getBoundingClientRect().top < edge + box.clientHeight ? row.getAttribute("data-bot-room-post") : null;
 	return post ? { top, anchor: { post, offset: row.getBoundingClientRect().top - edge } } : { top };
 }
 
@@ -215,7 +223,10 @@ function useRoomScroll(key: string, empty: boolean) {
 		if (moved || resized || source === "jump") last.up = false;
 		const place = reading.current;
 		if (place) {
-			if (!moved && source === "layout") restoreReading(box, posts.current, place);
+			if (!moved && source === "layout") {
+				restoreReading(box, posts.current, place);
+				if (!place.anchor && place.top === box.scrollTop) reading.current = readingAt(box, posts.current);
+			}
 		} else if (source === "jump" || !last.measured || resized) {
 			// A token that did not move the end must not interrupt a scroll finishing near it.
 			if (box.scrollTop !== end) box.scrollTop = content;
@@ -291,7 +302,25 @@ function useRoomScroll(key: string, empty: boolean) {
 				startReading(event);
 		},
 	};
-	return { scroller, posts, view, restore, scrollEvents, jump };
+	// All live rows share the same frame. A scroll can take ownership before it runs.
+	const frame = useRef<number | null>(null);
+	const grow = useCallback(() => {
+		if (frame.current !== null) return;
+		frame.current = requestAnimationFrame(() => {
+			frame.current = null;
+			if (!reading.current) restore();
+		});
+	}, [restore]);
+	useLayoutEffect(
+		() => () => {
+			if (frame.current !== null) {
+				if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame.current);
+				frame.current = null;
+			}
+		},
+		[],
+	);
+	return { scroller, posts, view, restore, scrollEvents, jump, grow, saved };
 }
 
 function RoomChat({
@@ -308,13 +337,16 @@ function RoomChat({
 	const t = useT();
 	const key = roomKey(room);
 	const posting = useRoomDrafts(drafts => drafts[key]?.posting ?? null);
-	const everyone = useMemo(() => roomMembers(room, bots), [room, bots]);
+	const everyone = useMemo(
+		() => roomMembers({ members: room.members, roster: room.roster }, bots),
+		[room.members, room.roster, bots],
+	);
 	const marks = useMentionMarks(everyone.map(member => member.name));
 	const { id, device } = room;
 	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
 	const away = useRoomAway(room);
 	const empty = room.messages.length === 0 && !posting;
-	const { scroller, posts, view, restore, scrollEvents, jump } = useRoomScroll(key, empty);
+	const { scroller, posts, view, restore, scrollEvents, jump, grow, saved } = useRoomScroll(key, empty);
 	const runs = useMemberRuns(room, members, answering);
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
@@ -349,17 +381,20 @@ function RoomChat({
 								ref={posts}
 								role="log"
 							>
-								{room.messages.map(message => (
-									<RoomPost
-										authorOn={authorDevice(room, everyone, bots, message.author)}
-										device={room.device}
-										key={message.id}
+								{room.messages.length > 0 && (
+									<RoomHistory
+										key={key}
+										room={room}
+										everyone={everyone}
+										bots={bots}
 										marks={marks}
-										members={everyone}
-										message={message}
-										startOpen={opened.startsOpen(message.id)}
+										startsOpen={opened.startsOpen}
+										scroller={scroller}
+										saved={saved}
+										following={view === "following"}
+										restore={restore}
 									/>
-								))}
+								)}
 								{pending && (
 									<OwnerPost marks={marks} pending={{ room, files: pending.files }} text={pending.text} />
 								)}
@@ -369,7 +404,7 @@ function RoomChat({
 										device={authorDevice(room, everyone, bots, turn.bot)}
 										key={turn.bot}
 										marks={marks}
-										onGrow={view === "following" ? restore : undefined}
+										onGrow={view === "following" ? grow : undefined}
 										onOpen={next => opened.setOpen(turn.bot, next)}
 										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
 										open={opened.isOpen(turn.bot)}
@@ -435,6 +470,109 @@ function RoomChat({
 	);
 }
 
+// Keep the live rows in normal flow below history. Only useRoomScroll may move
+// the viewport, including on mount and while earlier images change height.
+const ROW_ESTIMATE = 88;
+const ROW_GAP = 20;
+const INITIAL_HEIGHT = 720;
+const OVERSCAN = 8;
+const tailStart = (count: number, height: number) => Math.max(0, count - Math.ceil(height / 56));
+function RoomHistory({
+	room,
+	everyone,
+	bots,
+	marks,
+	startsOpen,
+	scroller,
+	saved,
+	following,
+	restore,
+}: {
+	room: Room;
+	everyone: readonly Member[];
+	bots: readonly Bot[];
+	marks: MarkdownMarks;
+	startsOpen: (id: string) => boolean;
+	scroller: RefObject<HTMLDivElement | null>;
+	saved?: RoomReading;
+	following: boolean;
+	restore: () => void;
+}) {
+	const { messages } = room;
+	const count = messages.length;
+	const virtual = count > 24;
+	const history = useRef<HTMLDivElement>(null);
+	const [folds] = useState(() => new WeakMap<RoomMessage, Map<number, boolean>>());
+	const getItemKey = useCallback((i: number) => messages[i].id, [messages]);
+	const rangeExtractor = useCallback(
+		(range: Range) => {
+			if (!following) return defaultRangeExtractor(range);
+			// At the live edge only the last screen matters, even before scroll events
+			// catch up to a new post or a jump from much earlier in the room.
+			const height = scroller.current?.clientHeight || INITIAL_HEIGHT;
+			return defaultRangeExtractor({
+				...range,
+				startIndex: tailStart(count, height),
+				endIndex: count - 1,
+			});
+		},
+		[following, count, scroller],
+	);
+	const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
+		count,
+		enabled: virtual,
+		// The parent ref attaches after this child's first layout effect.
+		getScrollElement: () =>
+			scroller.current ?? history.current?.closest<HTMLDivElement>("[data-bot-room-messages]") ?? null,
+		getItemKey,
+		estimateSize: () => ROW_ESTIMATE,
+		gap: ROW_GAP,
+		overscan: OVERSCAN,
+		initialRect: { width: 0, height: INITIAL_HEIGHT },
+		initialOffset: () => {
+			const index = saved?.anchor && messages.findIndex(message => String(message.seq) === saved.anchor?.post);
+			return typeof index === "number" && index >= 0 ? index * (ROW_ESTIMATE + ROW_GAP) : (saved?.top ?? 0);
+		},
+		rangeExtractor,
+		scrollToFn: () => {},
+		useFlushSync: false,
+		measureElement: (node, entry, instance) =>
+			entry?.borderBoxSize?.[0]?.blockSize ||
+			node.offsetHeight ||
+			instance.measurementsCache[instance.indexFromElement(node)]?.size ||
+			ROW_ESTIMATE,
+	});
+	list.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+	const rows = virtual ? list.getVirtualItems() : [];
+	const first = rows[0];
+	const last = rows.at(-1);
+	const start = first?.index ?? (virtual ? Math.max(0, tailStart(count, INITIAL_HEIGHT) - OVERSCAN) : 0);
+	const end = last ? last.index + 1 : count;
+	const before = first?.start ?? start * (ROW_ESTIMATE + ROW_GAP);
+	const after = last ? Math.max(0, list.getTotalSize() - last.end) : 0;
+	// biome-ignore lint/correctness/useExhaustiveDependencies: moving the window can replace estimates with measured rows
+	useLayoutEffect(() => {
+		if (virtual) restore();
+	}, [virtual, restore, before, after, start, end]);
+	return (
+		<div ref={history} className="flex flex-col gap-5" style={{ paddingTop: before, paddingBottom: after }}>
+			{messages.slice(start, end).map((message, i) => (
+				<div key={message.id} data-index={start + i} ref={virtual ? list.measureElement : undefined}>
+					<RoomPost
+						folds={folds}
+						authorOn={authorDevice(room, everyone, bots, message.author)}
+						device={room.device}
+						marks={marks}
+						members={everyone}
+						message={message}
+						startOpen={startsOpen(message.id)}
+					/>
+				</div>
+			))}
+		</div>
+	);
+}
+
 /** The owner's words and files; `pending`: a post still on its way, with the files it waits for. */
 function OwnerPost({
 	text,
@@ -489,6 +627,7 @@ const TURN_KEY = { stopped: "stopped", failed: "failed" } as const;
 /** One of up to 200 posts. A room update draws only the posts that changed. */
 const RoomPost = memo(
 	function RoomPost({
+		folds,
 		message,
 		members,
 		marks,
@@ -496,6 +635,7 @@ const RoomPost = memo(
 		authorOn,
 		startOpen,
 	}: {
+		folds: WeakMap<RoomMessage, Map<number, boolean>>;
 		message: RoomMessage;
 		members: readonly Member[];
 		marks: MarkdownMarks;
@@ -558,7 +698,15 @@ const RoomPost = memo(
 									return (
 										<Fragment key={at}>
 											{words && fold ? (
-												<RoomFold startOpen={startOpen} text={text}>
+												<RoomFold
+													startOpen={folds.get(message)?.get(at) ?? startOpen}
+													text={text}
+													remember={open => {
+														const parts = folds.get(message) ?? new Map<number, boolean>();
+														parts.set(at, open);
+														folds.set(message, parts);
+													}}
+												>
 													{words}
 												</RoomFold>
 											) : (
@@ -645,7 +793,7 @@ function RoomWorking({
 	const words = live?.text ? (
 		<BotFilesScope bot={turn.bot} device={device}>
 			<div className="omp-room-text">
-				<MarkdownRenderer content={live.text} marks={marks} streaming />
+				<RoomStream text={live.text} marks={marks} />
 			</div>
 		</BotFilesScope>
 	) : null;
@@ -684,5 +832,24 @@ function RoomWorking({
 				)}
 			</div>
 		</article>
+	);
+}
+
+function RoomStream({ text, marks }: { text: string; marks: MarkdownMarks }) {
+	const { blocks, tail, mathOpen } = useMemo(() => segmentStreamingMarkdown(text), [text]);
+	const content = mathOpen ? tail : renderableTail(tail);
+	return (
+		<div className="omp-streaming">
+			{blocks.map(block => (
+				<div className="omp-streaming-block" key={block.end}>
+					<MarkdownRenderer content={block.content} marks={marks} />
+				</div>
+			))}
+			{content.trim() && (
+				<div className="omp-streaming-tail">
+					{mathOpen ? content : <MarkdownRenderer content={content} marks={marks} streaming />}
+				</div>
+			)}
+		</div>
 	);
 }
