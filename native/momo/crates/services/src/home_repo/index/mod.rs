@@ -26,6 +26,7 @@ pub(super) struct Index {
     db: Connection,
     root: Option<PathBuf>,
     references: RefCell<VecDeque<search::Reference>>,
+    graph_checks: graph::Verifier,
 }
 
 /// Apply the index's decoded-value checks before accepting a save or checking
@@ -159,6 +160,7 @@ impl Index {
             db,
             root: None,
             references: RefCell::default(),
+            graph_checks: graph::Verifier::default(),
         })
     }
 
@@ -231,16 +233,21 @@ impl Index {
     fn current(&self, path: &str) -> Result<(String, String)> {
         let text = self.read(path)?;
         let blob = firewall::blob(text.as_bytes());
+        self.check_blob(path, &blob)?;
+        Ok((text, blob))
+    }
+
+    fn check_blob(&self, path: &str, blob: &str) -> Result<()> {
         let indexed: Option<String> = select(
             &self.db,
             "SELECT blob_oid FROM documents WHERE path = ? AND index_error IS NULL",
         )?
         .query_row([path], |r| r.get(0))
         .optional()?;
-        if indexed.as_deref() != Some(&blob) {
+        if indexed.as_deref() != Some(blob) {
             return Err(Error::RevisionConflict);
         }
-        Ok((text, blob))
+        Ok(())
     }
 
     fn outline(&self, path: &str) -> Result<Value> {

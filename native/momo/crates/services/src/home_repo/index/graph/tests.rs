@@ -77,16 +77,52 @@ fn local_edges_keep_only_selected_nodes_and_explicit_missing_targets() {
             .is_none()
     );
     for invalid in [json!("../z.md"), json!(".gitignore"), json!(false)] {
-        assert_eq!(
-            index.graph(&json!({"path":invalid})),
-            Err(Error::InvalidPath)
-        );
+        for hops in [1, 2] {
+            assert_eq!(
+                index.graph(&json!({"path":invalid,"hops":hops})),
+                Err(Error::InvalidPath)
+            );
+        }
     }
     fs::write(root.join("z.md"), "changed").unwrap();
+    for hops in [1, 2] {
+        assert_eq!(
+            index.graph(&json!({"path":"z.md","hops":hops})),
+            Err(Error::RevisionConflict)
+        );
+    }
+    fs::remove_file(root.join("z.md")).unwrap();
     assert_eq!(
-        index.graph(&json!({"path":"z.md"})),
-        Err(Error::RevisionConflict)
+        index.graph(&json!({"path":"z.md","hops":2})),
+        Err(Error::InvalidPath)
     );
+}
+
+#[test]
+fn center_checks_follow_the_current_root_and_never_reuse_an_earlier_result() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = Index::open(&dir.path().join("index.sqlite")).unwrap();
+    let request = json!({"path":"guide.md", "hops":2});
+    for title in ["First", "Second"] {
+        let root = dir.path().join(title);
+        fs::create_dir(&root).unwrap();
+        let guide = root.join("guide.md");
+        let text = format!("# {title}");
+        fs::write(&guide, &text).unwrap();
+        index.reconcile(&root, None).unwrap();
+        assert_eq!(index.graph(&request).unwrap()["nodes"][0]["title"], title);
+        fs::write(&guide, "# Changed").unwrap();
+        assert_eq!(index.graph(&request), Err(Error::RevisionConflict));
+        #[cfg(unix)]
+        {
+            // Even identical bytes are no authority to follow a link.
+            let other = root.join("other.md");
+            fs::write(&other, &text).unwrap();
+            fs::remove_file(&guide).unwrap();
+            std::os::unix::fs::symlink(other, &guide).unwrap();
+            assert!(index.graph(&request).is_err());
+        }
+    }
 }
 
 #[test]

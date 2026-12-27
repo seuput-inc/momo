@@ -1,10 +1,76 @@
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::thread;
+use std::time::Duration;
+
 use rusqlite::{Connection, Row, Rows, params, types::ValueRef};
 use serde_json::{Map, Value, json};
 
-use super::{Error, Index, Result, limit, select};
+use super::{Error, Index, Result, firewall, limit, select, validate_document};
 
 #[cfg(test)]
 mod tests;
+
+struct Check {
+    root: PathBuf,
+    path: String,
+    reply: SyncSender<Result<String>>,
+}
+
+struct Worker {
+    queue: SyncSender<Check>,
+    thread: thread::JoinHandle<()>,
+}
+
+// SQLite stays on the binding thread. Only the two-hop view has enough
+// work to overlap with reading the file. Reuse one reader while browsing,
+// drop it when idle and never keep the file or its contents between calls.
+#[derive(Default)]
+pub(super) struct Verifier(RefCell<Option<Worker>>);
+
+impl Verifier {
+    fn start(&self, root: &Path, path: &str) -> Option<Receiver<Result<String>>> {
+        let mut worker = self.0.borrow_mut();
+        if worker.as_ref().is_none_or(|w| w.thread.is_finished()) {
+            let (queue, checks) = sync_channel::<Check>(1);
+            let thread = thread::Builder::new()
+                .name("home-graph-read".into())
+                .spawn(move || {
+                    while let Ok(job) = checks.recv_timeout(Duration::from_secs(30)) {
+                        let result = firewall::read(&job.root, &job.path)
+                            .and_then(|text| text.ok_or(Error::InvalidPath))
+                            .map(|text| firewall::blob(text.as_bytes()));
+                        let _ = job.reply.send(result);
+                    }
+                })
+                .ok()?;
+            *worker = Some(Worker { queue, thread });
+        }
+        // Each check has its own reply, even if the previous caller exited
+        // early. A worker exiting at the idle boundary falls back to current().
+        let (reply, result) = sync_channel(1);
+        worker
+            .as_ref()?
+            .queue
+            .send(Check {
+                root: root.into(),
+                path: path.into(),
+                reply,
+            })
+            .ok()?;
+        Some(result)
+    }
+}
+
+impl Drop for Verifier {
+    fn drop(&mut self) {
+        if let Some(worker) = self.0.get_mut().take() {
+            drop(worker.queue);
+            let _ = worker.thread.join();
+        }
+    }
+}
 
 const NODE: &str = "
     SELECT d.path, d.title, d.blob_oid, d.status, d.confidence, d.index_error, d.pinned,
@@ -242,9 +308,30 @@ impl Index {
             Some(Some(n @ 1..=2)) => n,
             _ => return Err(Error::InvalidPath),
         };
-        let limit = limit(request, 1_000, 10_000);
-        let (from, order) = if let Some(path) = center {
+        if let Some(path) = center {
+            if hops == 2 {
+                validate_document(path)?;
+                let root = self.root.as_deref().ok_or(Error::IndexRebuilding)?;
+                if let Some(check) = self.graph_checks.start(root, path) {
+                    let page = self.graph_page(request, center, hops);
+                    // No page leaves the binding without a live blob check.
+                    match check.recv() {
+                        Ok(blob) => self.check_blob(path, &blob?)?,
+                        Err(_) => {
+                            self.current(path)?;
+                        }
+                    }
+                    return page;
+                }
+            }
             self.current(path)?;
+        }
+        self.graph_page(request, center, hops)
+    }
+
+    fn graph_page(&self, request: &Value, center: Option<&str>, hops: u64) -> Result<Value> {
+        let limit = limit(request, 1_000, 10_000);
+        let (from, order) = if center.is_some() {
             (
                 format!(
                     "{NEIGHBORHOOD} {NODE}
