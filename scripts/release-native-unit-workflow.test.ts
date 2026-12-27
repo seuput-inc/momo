@@ -65,7 +65,8 @@ const action = parse(readFileSync(join(ACTION_DIR, "action.yml"), "utf8")) as {
 	runs: { steps: Step[] };
 };
 const nativeJob = releaseWorkflow.jobs.native;
-const nativeMatrix = nativeJob?.strategy?.matrix?.include ?? [];
+const restJob = releaseWorkflow.jobs["native-mac-rest"];
+const nativeMatrix = [restJob, nativeJob].flatMap(job => job.strategy?.matrix?.include ?? []);
 const steps = action.runs.steps;
 const step = (name: string) => steps.find(item => item.name === name);
 const stepIndex = (name: string) => steps.findIndex(item => item.name === name);
@@ -89,6 +90,12 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 	});
 
 	it("forwards whole crate groups to native-check without sharding them again", () => {
+		expect(restJob.steps).toEqual(nativeJob.steps);
+		expect(restJob.needs).toBe("prepare");
+		expect(restJob.if).toBe(nativeJob.if);
+		expect(restJob["runs-on"]).toBe(expr("matrix.os"));
+		expect(restJob.strategy?.["fail-fast"]).toBe(false);
+		expect(releaseWorkflow.jobs.publish.needs).toContain("native-mac-rest");
 		const check = nativeJob?.steps?.find(item => item.uses === "./.github/actions/native-check");
 		expect(nativeMatrix.every(entry => entry.shard === undefined)).toBe(true);
 		expect(check?.with).toEqual({
@@ -130,7 +137,7 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		expect(publish?.needs).toContain(id);
 		for (const result of ["skipped", "success"]) {
 			expect(publish?.if).toContain(
-				`needs.native.result == '${result}' && needs.native-mac-clippy.result == '${result}' && needs.native-mac-targets.result == '${result}'`,
+				`needs.native.result == '${result}' && needs.native-mac-clippy.result == '${result}' && needs.native-mac-targets.result == '${result}' && needs.native-mac-rest.result == '${result}'`,
 			);
 		}
 	});

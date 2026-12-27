@@ -12,12 +12,20 @@ inputs:
   ci-run:
     description: "Exact-SHA dev CI run accepted by release prepare for this platform's CLI and core."
     default: ""
+  release-producer:
+    description: "Release uploads the checked CLI and core before saving their cache."
+    default: "false"
   packages:
     description: "Install packages before staging binaries."
     default: "true"
   policy:
     description: "Include the native shell-policy fixture for tooling tests."
     default: "false"
+
+outputs:
+  native-cache-key:
+    description: "Cache key to save after a release producer's artifact upload. Empty on a hit."
+    value: ${{ inputs.release-producer == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.native-cache.outputs.cache-primary-key || '' }}
 
 runs:
   using: composite
@@ -163,14 +171,30 @@ runs:
         path: ${{ runner.temp }}/shell-policy-bin
         key: ${{ steps.policy-cache.outputs.cache-primary-key }}
 
+    # In 52106119083 the Windows dependency cache hit, but the workspace crates still took
+    # 367 s. Keep one rustc snapshot per toolchain and dependency graph on main. Restoring
+    # only incremental state leaves Cargo responsible for compiling and linking this checkout.
+    # Save in post, after release uploads the checked binaries and before rust-cache cleans.
+    - name: Reuse Windows release compiler work
+      id: windows-incremental
+      if: >-
+        inputs.release-producer == 'true' && runner.os == 'Windows' && github.ref == 'refs/heads/main' &&
+        inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/momo/target/release/incremental
+        key: windows-core-incremental-v1-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}
+
     - name: Build Momo's native binaries
       id: native-build
       if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success'
       shell: bash
       env:
         NATIVE_DIGEST: ${{ steps.native-inputs.outputs.digest }}
+        REUSE_COMPILER_WORK: ${{ steps.windows-incremental.outcome == 'success' }}
       run: |
         if [[ "$RUNNER_OS" == Windows ]]; then
+          if [[ "$REUSE_COMPILER_WORK" == true ]]; then export CARGO_INCREMENTAL=1; fi
           pwsh -NoProfile -File scripts/measure-native-build.ps1
         else
           bun scripts/build-native.ts
@@ -185,7 +209,7 @@ runs:
         bun scripts/build-native.ts --check
         echo "MOMO_TEST_NATIVE_CHECKOUT=$GITHUB_WORKSPACE" >> "$GITHUB_ENV"
 
-    - if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true'
+    - if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && inputs.release-producer != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .cache/momo-bin

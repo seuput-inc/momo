@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { parse } from "yaml";
 import {
 	discoverTestBinaries,
+	executionPlans,
 	HEAVY_FIRST_CRATES,
 	invocationBatches,
 	MAX_BATCH_CHARS,
@@ -126,7 +127,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 	it("starts both Tauri hosts beside the native build without exceeding eight macOS runners (#1074)", () => {
 		let macWave1 = 0;
 		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
-		expect(macWave1).toBeLessThanOrEqual(8);
+		expect(macWave1).toBe(8);
 		const { jobs } = releaseWorkflow;
 		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri", "tauri-mac-clippy", "memory"]) {
 			expect(jobs[job]?.needs, job).toBe("prepare");
@@ -153,7 +154,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(Object.fromEntries(takers)).toEqual({
 			"tauri-mac-clippy": ["native-mac-clippy"],
 			"bins-mac": ["native-mac-targets"],
-			mac: ["tauri-mac-test"],
+			"native-mac-rest": ["tauri-mac-test"],
 			memory: ["release-update-mac"],
 		});
 	});
@@ -173,6 +174,18 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(test.strategy?.matrix?.include).toEqual([{ name: "macos arm64 test", mode: "test" }]);
 		expect(test.steps).toEqual(jobs.tauri.steps);
 		expect(test.if).toContain("!cancelled()");
+		expect(test.needs).toEqual(["prepare", "native-mac-rest"]);
+		const automation = test.steps?.filter(step =>
+			step.run?.includes("--features test-automation -- automation::tests"),
+		);
+		expect(automation).toHaveLength(1);
+		expect(automation?.[0].if).toBe(
+			"(runner.os == 'Windows' && matrix.mode == 'clippy') || (runner.os == 'macOS' && matrix.mode == 'test')",
+		);
+		expect(automation?.[0]["continue-on-error"]).toBeUndefined();
+		expect(first.steps?.find(step => step.name === "Check the native host")?.run).toContain(
+			"--all-targets --features test-automation -- -D warnings",
+		);
 		expect(jobs.publish.needs).toContain("tauri-mac-test");
 		expect(jobs.publish.if).toContain("needs.tauri-mac-test.result == 'success'");
 		const alert = test.steps?.find(step => step.run?.includes("--test mac_alert"));
@@ -197,13 +210,20 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(hosts).toEqual([{ uses: "./.github/actions/tauri-shell", with: { "test-automation": "true" } }]);
 		const join = steps.findIndex(step => step.uses === "./.github/actions/update-candidate");
 		expect(join).toBeGreaterThan(steps.indexOf(hosts[0]));
+		const probes = steps.findIndex(step => step.id === "launch-tools");
+		expect(probes).toBeGreaterThan(-1);
+		expect(probes).toBeLessThan(join);
+		expect(steps[probes].run).toBe("bash scripts/mac-launch-check.sh --prepare");
 		expect(steps[join]?.with).toMatchObject({ producer: "mac", path: expect.stringMatching(/\/mac-smoke-dmg$/) });
-		expect(steps[join + 1]?.run).toContain("hdiutil attach");
+		expect(steps[join + 1]?.run).toContain("hdiutil attach -nobrowse -readonly");
+		expect(steps[join + 1]?.run).toContain('ditto "$MNT/Momo.app" "$RUNNER_TEMP/test-app/Momo.app"');
 		const smoke = steps[join + 2]?.run;
+		expect(smoke).not.toContain("ditto ");
 		expect(smoke).toContain("codesign --verify --strict");
 		expect(smoke).toContain("tauri-release-automation-check.ts --expect-automation");
 		expect(smoke).toContain("MOMO_TEST_EDIT_MENU=1 bun scripts/tauri-native-smoke.ts");
 		expect(steps[join + 3].run).toBe('bash scripts/mac-launch-check.sh "$RUNNER_TEMP/test-app/Momo.app"');
+		expect(steps[join + 3].env?.MOMO_LAUNCH_TOOLS).toContain("steps.launch-tools.outputs.tools");
 		expect(JSON.stringify(steps)).not.toContain("ci-wait-job.sh");
 	});
 
@@ -263,6 +283,27 @@ describe("native-check parallel unit binary execution (#202)", () => {
 		expect(batches.flatMap(batch => batch.slice(1))).toEqual(many);
 	});
 
+	it("runs every agentctl test once from the same executable, including uneven and multi-batch splits", async () => {
+		const target = { name: "momo_agentctl", manifestPath: "agentctl/Cargo.toml", executable: "unit", kinds: ["lib"] };
+		const tests = Array.from({ length: 2327 }, (_, i) => `module::tests::case_${i}_${"x".repeat(60)}`);
+		const plans = executionPlans(target, tests, tests, 1, 3);
+		expect(plans.map(plan => plan.mine.length)).toEqual([776, 776, 775]);
+		for (const plan of plans) {
+			expect(plan.target).toBe(target);
+			expect(plan.batches.length).toBeGreaterThan(1);
+			expect(plan.batches.every(batch => batch[0] === "--exact")).toBe(true);
+			expect(plan.batches.flatMap(batch => batch.slice(1))).toEqual(plan.mine);
+		}
+		expect(plans.flatMap(plan => plan.mine).sort()).toEqual([...tests].sort());
+		expect(executionPlans(target, tests, tests, 1, 1).map(plan => plan.batches)).toEqual([[[]]]);
+		expect(executionPlans(target, tests, ["one"], 1, 3).map(plan => plan.batches)).toEqual([[["--exact", "one"]]]);
+		const results = await runPool(
+			plans.map(plan => async () => plan.mine.includes(tests[1])),
+			3,
+		);
+		expect(results).toEqual([false, true, false]);
+	});
+
 	it("orders HEAVY_FIRST_CRATES first (LPT), then by descending test count without mutating input", () => {
 		const makePlan = (name: string, count: number, manifestPath = `/w/crates/${name}/Cargo.toml`) => ({
 			target: { name, manifestPath },
@@ -293,6 +334,22 @@ describe("native-check parallel unit binary execution (#202)", () => {
 });
 
 describe("streaming workspace unit tests", () => {
+	it("rejects an exact filter that silently ran fewer tests, counting ignored and should-panic cases", async () => {
+		for (const complete of [false, true]) {
+			const child = Object.assign(new EventEmitter(), { stdout: new PassThrough(), stderr: new PassThrough() });
+			const log = vi.fn();
+			const result = watchBatch(child, "agentctl", ["a", "b", "c"], log, true);
+			child.stdout.write("test a - should panic ... ok\ntest b ... ignored, opt-in\n");
+			if (complete) child.stdout.write("test c ... \nrunning 1 test\ntest child ... ok\n");
+			child.stdout.write(`test result: ok. ${complete ? 2 : 1} passed; 0 failed; 1 ignored; 0 measured;\n`);
+			child.stdout.end();
+			child.stderr.end();
+			child.emit("close", 0);
+			expect(await result).toBe(complete ? 0 : 1);
+			if (!complete) expect(log).toHaveBeenCalledWith("[agentctl] Expected 3 --exact results, got 2");
+		}
+	});
+
 	it("streams both pipes before exit and names just the unfinished tests after a stall", async () => {
 		vi.useFakeTimers();
 		try {

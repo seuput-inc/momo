@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -529,10 +530,75 @@ describe("release-ci-verify", () => {
 	});
 
 	describe("checked native builds for release", () => {
-		const steps = yaml("actions/install/action.yml").runs.steps;
+		const action = yaml("actions/install/action.yml");
+		const steps = action.runs.steps;
 		const find = (id: string) => steps.find((step: { id?: string }) => step.id === id);
 		const download = find("ci-download");
 		const stage = find("ci-stage");
+		it("reuses only Windows compiler state on main, after both finished-build paths miss (#1110)", () => {
+			const cache = find("windows-incremental");
+			const build = find("native-build");
+			const toolchain = steps.findIndex(
+				(step: { uses?: string }) => step.uses === "./.github/actions/native-toolchain",
+			);
+			expect(steps.indexOf(cache)).toBeGreaterThan(toolchain);
+			expect(steps.indexOf(build)).toBeGreaterThan(steps.indexOf(cache));
+			expect(cache.if).toBe(
+				"inputs.release-producer == 'true' && runner.os == 'Windows' && github.ref == 'refs/heads/main' && " +
+					build.if,
+			);
+			expect(cache.uses).toMatch(/^actions\/cache@[a-f0-9]{40}$/);
+			expect(cache.with.path).toBe("native/momo/target/release/incremental");
+			expect(cache.with["restore-keys"]).toBeUndefined();
+			for (const input of ["rust-toolchain.toml", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"])
+				expect(cache.with.key).toContain(`'native/momo/${input}'`);
+			expect(cache.with.key).toContain("runner.arch");
+			expect(cache.with.key).not.toMatch(/github\.(sha|run)|digest|\.rs/);
+			expect(build.env.REUSE_COMPILER_WORK).toBe(expr("steps.windows-incremental.outcome == 'success'"));
+			expect(build.run).toContain('if [[ "$REUSE_COMPILER_WORK" == true ]]; then export CARGO_INCREMENTAL=1; fi');
+			expect(build.run).toContain(".sourceSha256 == $digest");
+			expect(build.run).not.toMatch(/CARGO_PROFILE_RELEASE|RUSTFLAGS|GITHUB_ENV/);
+		});
+
+		it("keeps the #1107 package-free producers and makes cache writes follow their required uploads", () => {
+			expect(action.inputs["release-producer"].default).toBe("false");
+			expect(action.outputs["native-cache-key"].value).toBe(
+				expr(
+					"inputs.release-producer == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.native-cache.outputs.cache-primary-key || ''",
+				),
+			);
+			expect(
+				steps.findLast((step: { with?: { path?: string } }) => step.with?.path === ".cache/momo-bin").if,
+			).toContain("inputs.release-producer != 'true'");
+			const { jobs } = yaml("workflows/release.yml");
+			for (const [id, platform] of [
+				["bins-win", "Windows"],
+				["bins-mac", "macOS"],
+			]) {
+				const producer = jobs[id];
+				expect(producer.needs).toBe("prepare");
+				expect(producer.if).toBe("needs.prepare.outputs.release == 'true'");
+				const core = producer.steps.find((step: { id?: string }) => step.id === "core");
+				expect(core.with).toMatchObject({ packages: "false", native: "true", "release-producer": "true" });
+				expect(core.with.policy).toBeUndefined();
+				const upload = producer.steps.findIndex(
+					(step: { name?: string }) => step.name === `Upload checked ${platform} binaries`,
+				);
+				expect(upload).toBeGreaterThan(producer.steps.indexOf(core));
+				expect(producer.steps[upload].with).toMatchObject({
+					"compression-level": 1,
+					"if-no-files-found": "error",
+					overwrite: true,
+				});
+				expect(producer.steps[upload + 1]).toMatchObject({
+					if: "steps.core.outputs.native-cache-key != ''",
+					uses: expect.stringMatching(/^actions\/cache\/save@/),
+					with: { path: ".cache/momo-bin", key: expr("steps.core.outputs.native-cache-key") },
+				});
+				expect(jobs.publish.if).toContain(`needs.${id}.result == 'success'`);
+			}
+		});
+
 		it("rebuilds on a failed transfer and always checks staged bytes before saving or uploading", () => {
 			const build = find("native-build");
 			const check = steps.find((step: { run?: string }) => step.run?.includes("build-native.ts --check"));
@@ -651,6 +717,29 @@ describe("release-ci-verify", () => {
 		}
 	});
 
+	it("keeps all 53 jobs of the full release path, including the split Mac native checks (#1110)", () => {
+		const { jobs } = yaml("workflows/release.yml");
+		// Without prior CI only readers and the parent-CI Linux producer are inactive.
+		const gates = Object.keys(jobs).filter(id => !["publish", "prune", "readers", "bins-linux"].includes(id));
+		for (const id of gates) {
+			expect(jobs.publish.needs, id).toContain(id);
+			expect(jobs.publish.if, id).toContain(`needs.${id}.result == 'success'`);
+			expect(jobs[id]["continue-on-error"], id).toBeUndefined();
+		}
+		const windows = yaml("workflows/windows-app-set.yml").jobs;
+		const shards = /release_set && '(\[[\d,]+\])'/.exec(windows["win-e2e"].strategy.matrix.shard);
+		expect(shards).not.toBeNull();
+		const count = gates.reduce((sum, id) => {
+			if (id === "tooling")
+				return sum + 1 + tooling.shard.strategy.matrix.shard.length + tooling.stock.strategy.matrix.shard.length;
+			if (id === "windows-app-set") return sum + 1 + JSON.parse(shards?.[1] ?? "[]").length;
+			const matrix = jobs[id].strategy?.matrix;
+			return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
+		}, 0);
+		expect(jobs.prune.needs).toContain("publish");
+		expect(count + 2).toBeGreaterThanOrEqual(53);
+	});
+
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
 		expect(Object.keys(tooling).sort()).toEqual(["bins-linux", "shard", "stock"]);
 		for (const job of [tooling["bins-linux"], tooling.shard]) {
@@ -697,6 +786,49 @@ describe("release-ci-verify", () => {
 		);
 	});
 
+	it("shortens only the prepared v0.1.0 stand-in feed countdown and requires a real automatic install (#1110)", () => {
+		const script = fs.readFileSync(path.join(ROOT, "scripts/shell-move/win-update-real.ps1"), "utf8");
+		expect(script).toContain(
+			"$releaseFeed = $UsePreparedBaseline -and $Mode -eq 'feed' -and $FeedScript -and $OldVersion -eq '0.1.0'",
+		);
+		expect(script).toContain("if ($releaseFeed) { $appEnv.OMP_DEV_UPDATE_AUTO_COUNTDOWN_MS = '5000' }");
+		expect(script).not.toMatch(/OMP_DEV_UPDATE_(?:AUTO_MAX_WAIT|STAGED|MODE)/);
+		expect(script).toContain("'check found', 'download verified', 'swap helper', 'swap result'");
+		expect(script).toContain("Check ($scheduler.details.event -contains 'countdown')");
+		expect(script).toContain("$_.details.event -eq 'install' -and $_.details.trigger -eq 'auto'");
+		expect(script).toContain("Check ($result.details.trigger -eq 'auto')");
+		expect(script).toContain("Check ($result.details.outcome -eq 'installed')");
+	});
+
+	it("publishes the size and SHA-512 of both actual installer files", () => {
+		const { jobs } = yaml("workflows/release.yml");
+		const metadata = jobs.publish.steps.find((step: { name?: string }) => step.name === "Append update metadata");
+		expect(metadata.if).toBeUndefined();
+		expect(metadata["continue-on-error"]).toBeUndefined();
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-release-metadata-"));
+		try {
+			for (const sub of ["notes", "dist", "src/shared"]) fs.mkdirSync(path.join(dir, sub), { recursive: true });
+			const compatibility = "src/shared/app-compatibility.json";
+			fs.copyFileSync(path.join(ROOT, compatibility), path.join(dir, compatibility));
+			const mac = "momo-mac-arm64.dmg";
+			const windows = "momo-windows-setup.exe";
+			for (const name of [mac, windows]) fs.writeFileSync(path.join(dir, "dist", name), `\0${name}\r\n`);
+			execFileSync("bash", ["-c", metadata.run], { cwd: dir, env: { ...process.env, VERSION: "1.2.3" } });
+			const notes = fs.readFileSync(path.join(dir, "notes/notes.md"), "utf8");
+			const { files } = JSON.parse(/<!-- momo-update (.+) -->/.exec(notes)?.[1] ?? "{}");
+			for (const [os, name] of Object.entries({ mac, windows })) {
+				const bytes = fs.readFileSync(path.join(dir, "dist", name));
+				expect(files[os]).toMatchObject({
+					name,
+					size: bytes.length,
+					sha512: createHash("sha512").update(bytes).digest("base64"),
+				});
+			}
+		} finally {
+			fs.rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
 	it("overlaps package verification with both update downloads but never launches an unchecked candidate (#628)", () => {
 		const { jobs } = yaml("workflows/release.yml");
 		const action = (name: string) => yaml(`actions/${name}/action.yml`).runs.steps;
@@ -722,6 +854,11 @@ describe("release-ci-verify", () => {
 			expect(steps[upload].with).toMatchObject({ name: `momo-${os}`, "compression-level": 0, overwrite: true });
 			const verify = names.indexOf(os === "mac" ? "Verify bundle" : "Verify package");
 			expect(verify).toBeGreaterThan(upload);
+			if (os === "mac") {
+				expect(steps[verify].run).toContain("codesign --verify --deep --strict");
+				expect(steps[verify].run).toContain(".certificateSha1 scripts/mac-signing.json");
+				expect(steps[verify].run).toContain("certificate root = H");
+			}
 			expect(names.indexOf("Prove the shipped app has no WebDriver server")).toBeGreaterThan(verify);
 			const joinStep = `"Upload checked ${os === "mac" ? "macOS" : "Windows"} binaries" --required`;
 			expect(steps.some((step: { run?: string }) => step.run?.includes(joinStep))).toBe(true);

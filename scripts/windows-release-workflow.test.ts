@@ -52,21 +52,26 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 	const kinds = uploads.map((entry: { kind: string }) => entry.kind);
 	expect(kinds).toEqual(["core", "test-automation", "memory"]);
 	const downloads = steps.filter(isDownload);
-	expect(downloads.map(step => step.with)).toEqual([
-		{ name: "out", path: "out" },
-		...uploads.map(({ kind, path }: { kind: string; path: string }) => ({ name: `windows-app-${kind}`, path })),
+	expect(downloads.map(step => step.with?.name)).toEqual([
+		"out",
+		"windows-app-test-automation",
+		"windows-app-memory",
+		"windows-app-core",
 	]);
+	expect(downloads[0].with).toEqual({ name: "out", path: "out" });
 	for (const step of downloads) expect(step.if).toBe("inputs.release_set");
-	const join = steps.findIndex(step => step.name === "Join the Windows binary producers");
-	expect(join).toBeGreaterThan(steps.indexOf(downloads[0]));
-	expect(steps[join + 1]).toBe(downloads[1]);
-	// `out` comes through `needs`; the producers' uploads only through the join, so their downloads wait out a miss.
-	expect(downloads.map(step => step.uses === RUN_ARTIFACT)).toEqual([false, true, true, true]);
-	expect(steps[join].if).toBe("inputs.release_set");
-	expect(steps[join].run).toContain(`for leg in ${kinds.join(" ")}; do`);
-	expect(steps[join].run).toContain(
-		'bash scripts/ci-wait-job.sh "bins-win (windows, $leg)" 2700 "Upload checked Windows binaries" --required',
-	);
+	expect(downloads[0].uses).toMatch(/^actions\/download-artifact@/);
+	for (const { kind, path } of uploads) {
+		const download = downloads.find(step => step.with?.name === `windows-app-${kind}`)!;
+		expect(download.uses).toBe(RUN_ARTIFACT);
+		expect(download.with).toEqual({ name: `windows-app-${kind}`, path });
+		const join = steps[steps.indexOf(download) - 1];
+		expect(join.if).toBe("inputs.release_set");
+		expect(join["continue-on-error"]).toBeUndefined();
+		expect(join.run).toBe(
+			`bash scripts/ci-wait-job.sh "bins-win (windows, ${kind})" 2700 "Upload checked Windows binaries" --required`,
+		);
+	}
 	expect(steps.find(step => step.uses === "./.github/actions/install")?.with?.native).toContain(
 		"release_set && 'false'",
 	);
@@ -87,7 +92,13 @@ it("checks same-run inputs on Windows without compiling another release copy", (
 // 19-78 s downloading Chromium and listing the @smoke tests, work that needs none of the joined binaries.
 it("downloads Chromium and selects the shard's tests while the binary producers still build", () => {
 	const stage = steps.findIndex(step => step.run?.includes("playwright install chromium"));
-	const join = steps.findIndex(step => step.name === "Join the Windows binary producers");
+	const join = steps.findIndex(step => step.run?.includes("ci-wait-job.sh"));
+	const handle = steps.findIndex(step => step.name === "Sysinternals Handle");
+	expect(handle).toBeGreaterThan(-1);
+	expect(steps[handle].run).toContain("Get-AuthenticodeSignature");
+	expect(steps[handle].run).toContain("$signature.Status -ne 'Valid'");
+	expect(steps[handle].run).toContain("O=Microsoft Corporation");
+	expect(handle).toBeLessThan(join);
 	expect(stage).toBeGreaterThan(steps.findIndex(step => step.uses === "./.github/actions/install-omp"));
 	expect(stage).toBeLessThan(join);
 	expect(steps[stage].if).toBeUndefined();
@@ -215,8 +226,8 @@ it("downloads through run-artifact wherever a step waited on another job's uploa
 			expect(next.uses, `${where}: the download after step ${i}`).toBe(RUN_ARTIFACT);
 		});
 	}
-	// update-candidate, the Mac core, three Windows package inputs, the test host and the Windows app set.
-	expect(joins).toBe(7);
+	// update-candidate, the Mac core, three Windows package inputs, the test host and three Windows app set inputs.
+	expect(joins).toBe(9);
 });
 
 /** The release set's shard numbers, read from the matrix expression `inputs.release_set && '[…]' || '[1]'`. */

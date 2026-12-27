@@ -442,10 +442,12 @@ jobs:
         with:
           bun-version: 1.4.5
       - name: Stage checked native binaries
+        id: core
         uses: ./.github/actions/install
         with:
           packages: "false"
           native: "true"
+          release-producer: "true"
           ci-run: ${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.mac_core_run || '' }}
       - name: Upload checked macOS binaries
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -457,6 +459,13 @@ jobs:
           retention-days: 1
           overwrite: true
           compression-level: 1
+      - &save-native-cache
+        name: Save the checked binaries after consumers can start
+        if: steps.core.outputs.native-cache-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .cache/momo-bin
+          key: ${{ steps.core.outputs.native-cache-key }}
       - if: failure()
         run: bash scripts/ci-failure.sh
         env:
@@ -496,10 +505,12 @@ jobs:
           bun-version: 1.4.5
       - if: matrix.kind == 'core'
         name: Stage checked native binaries
+        id: core
         uses: ./.github/actions/install
         with:
           packages: "false"
           native: "true"
+          release-producer: "true"
           # Ubuntu tooling owns the shell-policy fixture. Building it here delayed the core 29 s in 52081975914.
           ci-run: ${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.windows_run || '' }}
       - if: matrix.kind == 'release' || matrix.kind == 'test-automation'
@@ -520,6 +531,7 @@ jobs:
           retention-days: 1
           overwrite: true
           compression-level: 1
+      - *save-native-cache
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -754,6 +766,9 @@ jobs:
       - uses: ./.github/actions/tauri-shell
         with:
           test-automation: "true"
+      - name: Compile the LaunchServices probes while packaging
+        id: launch-tools
+        run: bash scripts/mac-launch-check.sh --prepare
       - uses: ./.github/actions/update-candidate
         with:
           producer: mac
@@ -764,17 +779,15 @@ jobs:
           MNT=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$MNT" "$RUNNER_TEMP/mac-smoke-dmg/momo-mac-arm64.dmg"
           trap 'hdiutil detach "$MNT" -quiet || true' EXIT
-          mkdir -p "$RUNNER_TEMP/release-app"
-          ditto "$MNT/Momo.app" "$RUNNER_TEMP/release-app/Momo.app"
+          mkdir -p "$RUNNER_TEMP/test-app"
+          ditto "$MNT/Momo.app" "$RUNNER_TEMP/test-app/Momo.app"
           hdiutil detach "$MNT" -quiet
           trap - EXIT
-          echo "RELEASE_APP=$RUNNER_TEMP/release-app/Momo.app" >> "$GITHUB_ENV"
       - name: Smoke the packaged Tauri app with a test host
         run: |
           set -euo pipefail
           APP="$RUNNER_TEMP/test-app/Momo.app"
-          mkdir -p "$RUNNER_TEMP/test-app" "$RUNNER_TEMP/tauri-smoke"
-          ditto "$RELEASE_APP" "$APP"
+          mkdir -p "$RUNNER_TEMP/tauri-smoke"
           BINARY=$(jq -er .binary "$APP/Contents/Resources/momo-tauri.build.json")
           cp "resources/momo-tauri/darwin-arm64/$BINARY" "$APP/Contents/MacOS/$BINARY"
           # Only the swapped host and the app's seal: --deep would re-sign the nested binaries too, and the app checks
@@ -788,6 +801,8 @@ jobs:
           bun scripts/tauri-release-automation-check.ts --expect-automation "$MOMO_TAURI_TEST_BINARY"
           MOMO_TEST_EDIT_MENU=1 bun scripts/tauri-native-smoke.ts
       - name: Launch, hand over and quit the packaged app
+        env:
+          MOMO_LAUNCH_TOOLS: ${{ steps.launch-tools.outputs.tools }}
         run: bash scripts/mac-launch-check.sh "$RUNNER_TEMP/test-app/Momo.app"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -864,8 +879,10 @@ jobs:
         run: cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml
         env:
           MOMO_PROFILE_TEST_ROOT: ${{ runner.temp }}/momo-profile
+      # On macOS this test used 36 s of the runner the longer native lint was waiting for.
+      # Run it on the host test runner, which already has the test-profile dependencies.
       - name: Test the WebDriver test build's gate
-        if: matrix.mode == 'clippy'
+        if: (runner.os == 'Windows' && matrix.mode == 'clippy') || (runner.os == 'macOS' && matrix.mode == 'test')
         shell: bash
         run: cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml --features test-automation -- automation::tests
       - name: Exercise the real preload attachment and migration consumers
@@ -981,11 +998,11 @@ jobs:
             mode: clippy
     steps: *tauri-checks
 
-  # The memory upgrade test used 259-288 s even with a cache hit in the three
-  # 0.18.49 diagnostics. Start that first. Run this shorter test on mac's slot.
+  # In 52106119083 the remaining unit tests freed a Mac at +274 s and packaging
+  # at +401 s. On verified CI reuse the skipped unit job leaves its slot free immediately.
   tauri-mac-test:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, mac]
+    needs: [prepare, native-mac-rest]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1060,10 +1077,6 @@ jobs:
             checks: integration
             unit-crates: momo_core
           - os: macos-latest
-            name: macos arm64 unit (remaining crates)
-            checks: unit
-            unit-crates: "!momo_core,momo_agentctl"
-          - os: macos-latest
             name: macos arm64 unit (agentctl)
             checks: unit
             unit-crates: momo_agentctl
@@ -1071,7 +1084,7 @@ jobs:
             name: macos arm64 integration
             checks: integration
             unit-crates: momo_core
-    steps:
+    steps: &native-checks
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
         with:
@@ -1082,6 +1095,26 @@ jobs:
         run: bash scripts/ci-failure.sh
         env:
           GH_TOKEN: ${{ github.token }}
+
+  # Expose this runner's completion without waiting for all OSes in the native matrix.
+  native-mac-rest:
+    name: native (${{ matrix.name }})
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            name: macos arm64 unit (remaining crates)
+            checks: unit
+            unit-crates: "!momo_core,momo_agentctl"
+    steps: *native-checks
 
   # Each job takes one macOS slot its prerequisite freed, even if that prerequisite failed.
   # Start the longer lint first. The shorter targets leg can wait for bins-mac.
@@ -1459,7 +1492,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, bins-mac, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-mac-clippy, native-mac-targets, tauri, tauri-mac-clippy, tauri-mac-test, memory, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
+    needs: [prepare, build, bins-mac, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-mac-rest, native-mac-clippy, native-mac-targets, tauri, tauri-mac-clippy, tauri-mac-test, memory, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-
       always() &&
       !cancelled() &&
@@ -1478,8 +1511,8 @@ jobs:
       needs.win-smoke.result == 'success' &&
       needs.windows-app-set.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped' && needs.native-mac-targets.result == 'skipped') ||
-        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-clippy.result == 'success' && needs.native-mac-targets.result == 'success')
+        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped' && needs.native-mac-targets.result == 'skipped' && needs.native-mac-rest.result == 'skipped') ||
+        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-clippy.result == 'success' && needs.native-mac-targets.result == 'success' && needs.native-mac-rest.result == 'success')
       ) &&
       (
         (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||
