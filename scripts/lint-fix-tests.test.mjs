@@ -48,6 +48,21 @@ describe("fixCommitsWithoutTests", () => {
 			1,
 		);
 	});
+
+	it("counts Rust files at any depth below a tests directory, with exact directory and extension boundaries", () => {
+		const work = "native/momo/crates/agentctl/src/agentctl/service/work";
+		const fixes = [
+			"tests/rooms.rs",
+			"tests/rooms/recovery.rs",
+			"tests/rooms/nested/recovery.rs",
+			"tests_old/rooms/recovery.rs",
+			"tests/rooms/recovery.rs.bak",
+		].map(file => commit(`fix: ${file}`, [`${work}/${file}`]));
+		expect(fixCommitsWithoutTests(fixes).map(c => c.subject)).toEqual([
+			"fix: tests_old/rooms/recovery.rs",
+			"fix: tests/rooms/recovery.rs.bak",
+		]);
+	});
 });
 
 describe("readCommits", () => {
