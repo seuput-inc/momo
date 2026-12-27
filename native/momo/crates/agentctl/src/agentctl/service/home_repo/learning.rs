@@ -90,7 +90,8 @@ pub(super) fn source_file(path: &str, cwd: &Path) -> Option<String> {
     } else {
         path
     };
-    let file = path.to_str()?.trim_start_matches("./").replace('\\', "/");
+    let normalized = path.to_str()?.replace('\\', "/");
+    let file = normalized.trim_start_matches("./");
     if file.len() > 192
         || file.split('/').any(|part| {
             part.is_empty()
@@ -100,7 +101,7 @@ pub(super) fn source_file(path: &str, cwd: &Path) -> Option<String> {
                     .chars()
                     .all(|c| c.is_alphanumeric() || "_.-".contains(c))
         })
-        || momo_base::redact::secret_like(&file) != file
+        || momo_base::redact::secret_like(file) != file
     {
         return None;
     }
@@ -108,7 +109,7 @@ pub(super) fn source_file(path: &str, cwd: &Path) -> Option<String> {
     if !NAMES.contains(&name.as_str()) && !EXTENSIONS.contains(&name.rsplit_once('.')?.1) {
         return None;
     }
-    Some(file)
+    Some(file.to_owned())
 }
 
 // Stock's edit input can be opaque. Only consider paths from its completed
@@ -238,14 +239,19 @@ impl Tracker {
                     self.passed.remove(&run.key);
                     return;
                 };
-                if error {
+                if error || !success || !run.passed(&text) {
                     self.passed.remove(&run.key);
-                    let issue = check::failure(&text);
+                    // Output alone can veto a correction, but cannot prove a repair.
+                    let issue = if error || details.failed {
+                        check::failure(&text)
+                    } else {
+                        None
+                    };
                     if issue.is_some() {
                         self.outcomes.push(false);
                     }
                     self.failures.insert(run.key, (epoch, issue));
-                } else if success && run.passed(&text) {
+                } else {
                     self.outcomes.push(true);
                     let issue = self.failures.remove(&run.key);
                     if self.file.is_some()
@@ -259,8 +265,6 @@ impl Tracker {
                             id.to_owned(),
                         ));
                     }
-                } else {
-                    self.passed.remove(&run.key);
                 }
             }
             _ => {}

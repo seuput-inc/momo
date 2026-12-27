@@ -87,6 +87,37 @@ fn a_correction_needs_a_successful_source_edit_and_checked_result() {
 }
 
 #[test]
+fn another_failed_check_blocks_correction_even_without_a_tool_error() {
+    for (details, output, diagnosed) in [
+        (json!({}), "1 passed\nExit code: 1", false),
+        (json!({}), FAILED, false),
+        (json!({"exitCode":1}), PASSED, false),
+        (json!({"exitCode":1}), "0 failed\n10 failed", true),
+        (json!({"exitCode":1}), FAILED, true),
+    ] {
+        let mut tracker = Tracker::default();
+        edit(&mut tracker, "edit");
+        run(&mut tracker, "a", "cargo test -p other", false, PASSED);
+        assert_eq!(tracker.proposals(true).len(), 1);
+        start(&mut tracker, "b", "Bash", json!({"command":RUN}));
+        tracker.observe(
+            CLAUDE,
+            &json!({
+                "type":"tool_execution_end","toolCallId":"b","toolName":"Bash","isError":false,
+                "result":{"content":[{"type":"text","text":output}],"details":details}
+            }),
+            Path::new("/private/workspace"),
+        );
+        assert!(tracker.proposals(true).is_empty(), "{details} {output}");
+        let expected: &[bool] = if diagnosed { &[true, false] } else { &[true] };
+        assert_eq!(tracker.outcomes(), expected);
+        edit(&mut tracker, "fix");
+        run(&mut tracker, "retry", RUN, false, PASSED);
+        assert_eq!(!tracker.proposals(false).is_empty(), diagnosed);
+    }
+}
+
+#[test]
 fn empty_contradictory_stale_or_unverified_results_never_publish() {
     let mut tracker = Tracker::default();
     run(&mut tracker, "a", RUN, true, FAILED);
@@ -405,6 +436,10 @@ fn background_and_incomplete_results_cannot_verify_an_edit() {
 #[test]
 fn shell_wrappers_do_not_make_unsafe_steps_or_private_paths_verifiable() {
     let root = Path::new("/private/workspace");
+    assert_eq!(
+        source_file(r".\src\lib.rs", root).as_deref(),
+        Some("src/lib.rs")
+    );
     for command in [
         "momo check -- cargo test --no-run",
         "cargo test && cargo check --help",

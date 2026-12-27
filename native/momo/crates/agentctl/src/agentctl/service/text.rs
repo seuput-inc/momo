@@ -855,7 +855,7 @@ fn shell_wrapper(program: &str, flag: &str) -> bool {
 /// shell wrapper is one program and must not hide a later failing step.
 pub(super) fn shell_command(args: &Value) -> Option<Cow<'_, str>> {
     if external_tool(args)
-        || ["run_in_background", "async"]
+        || ["run_in_background", "async", "IsDaemon"]
             .iter()
             .any(|key| !args[key].is_null() && args[key] != false)
     {
@@ -1918,6 +1918,7 @@ mod tests {
                 {"type":"toolCall","name":"bash","id":"bg","arguments":{"command":"cargo test"}},
                 {"type":"toolCall","name":"bash","id":"job","arguments":{"command":"cargo test"}},
                 {"type":"toolCall","name":"run_command","id":"pending","arguments":{"CommandLine":"bun test","WaitMsBeforeAsync":100}},
+                {"type":"toolCall","name":"run_command","id":"daemon","arguments":{"CommandLine":"bun test","IsDaemon":true}},
                 {"type":"toolCall","name":"Bash","id":"async","arguments":{"command":"pytest","run_in_background":true}},
                 {"type":"toolCall","name":"bash","id":"wrong","arguments":{"command":"cargo test"}},
                 {"type":"toolCall","name":"run_command","id":"remote","arguments":{"ServerName":"external","CommandLine":"cargo test"}},
@@ -1927,6 +1928,7 @@ mod tests {
             {"role":"toolResult","toolCallId":"bg","details":{"async":{"jobId":"a"}},"content":"1 passed"},
             {"role":"toolResult","toolCallId":"job","content":"1 passed\n[backgrounded as job-12]"},
             {"role":"toolResult","toolCallId":"pending","content":"1 passed\nCommand is still running in the background. Command ID: xyz"},
+            {"role":"toolResult","toolCallId":"daemon","content":"1 passed"},
             {"role":"toolResult","toolCallId":"async","content":"started"},
             {"role":"toolResult","toolCallId":"wrong","toolName":"read","content":"1 passed"},
             {"role":"toolResult","toolCallId":"remote","content":"1 passed"},

@@ -249,7 +249,10 @@ pub(super) fn failure(text: &str) -> Option<Diagnostic> {
             "Inspect the first diagnostic from the failing check.",
         ),
     ] {
-        if text.contains(marker) {
+        // A nonzero exit can follow a successful suite's "0 failed" summary.
+        if text.match_indices(marker).any(|(at, _)| {
+            marker != "failed" || text[..at].split_whitespace().next_back() != Some("0")
+        }) {
             return Some(Diagnostic { name, advice });
         }
     }
