@@ -160,6 +160,31 @@ test("without a GitHub sign-in the app's own sign-in takes the place of the choi
 	await expect(page.locator("[data-home-sign-in]")).toBeVisible();
 });
 
+test("a paired choice connects after local GitHub sign-in and a later disconnect returns to onboarding", async () => {
+	const page = await openHome({ home: "pending" });
+	const waiting = page.locator("[data-home-pending]");
+	await expect(waiting).toContainText("example/home 자동 연결 대기 중");
+	await expect(page.locator("[data-home-connect], [data-home-create]")).toHaveCount(0);
+	const login = waiting.getByRole("button", { name: "GitHub로 로그인" });
+	await expect(login).toBeVisible();
+	await shoot(page, "pending-dark");
+	await login.click();
+	await showsDocument(page, "index.md");
+	await expect(waiting).toHaveCount(0);
+	// A change outside the page must refresh it even without a new document generation.
+	await page.evaluate(() => window.omp.homeRepo.manage({ op: "disconnect" }));
+	await expect(page.locator("[data-home-connect]")).toBeVisible();
+	await expect(waiting).toHaveCount(0);
+});
+
+test("a paired phone cannot sign in to the host's waiting repository", async () => {
+	const page = await openHome({ home: "pending", phone: true });
+	await expect(page.locator("[data-home-pending], [data-testid=github-sign-in-start]")).toHaveCount(0);
+	await expect(page.locator("[data-home-connect]")).toBeDisabled();
+	await expect(page.locator("[data-home-create]")).toBeDisabled();
+	await shoot(page, "pending-phone-dark");
+});
+
 test("wiki links jump, preview and offer a missing page; code keeps its brackets", async () => {
 	const page = await openHome();
 	await openDocument(page, "검색 순위 결정");

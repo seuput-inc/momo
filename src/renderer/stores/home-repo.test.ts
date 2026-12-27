@@ -6,6 +6,7 @@ import { homeError, useHomeRepoStore } from "./home-repo";
 
 const files = new Map<string, string>();
 let snapshot: HomeSnapshot | null;
+let pendingRepository: string | undefined;
 let listeners: ((event: HomeChanged) => void)[];
 let saves: HomeSave[];
 let beforeSave: ((request: HomeSave) => void) | null;
@@ -47,6 +48,7 @@ const api = {
 				return {
 					op: "status",
 					snapshot,
+					pendingRepository,
 					repository: snapshot && { id: "1", repository: "example/home", branch: "main", private: true },
 				};
 			case "tree":
@@ -106,6 +108,7 @@ beforeEach(async () => {
 		indexReady: true,
 	};
 	listeners = [];
+	pendingRepository = undefined;
 	saves = [];
 	beforeSave = null;
 	heldReads = null;
@@ -424,6 +427,97 @@ it("settles a conflict with GitHub and leaves no older draft, clash or failure b
 });
 
 describe("changes from elsewhere", () => {
+	it("reads a paired choice from local status and clears it on connection or disconnect", async () => {
+		const local = bump();
+		snapshot = null;
+		pendingRepository = "example/home";
+		reads.mockClear();
+		emit({ bindingChanged: true, ownerDevice: "another" });
+		expect(reads).not.toHaveBeenCalled();
+		emit({ bindingChanged: true });
+		await settled();
+		expect(store()).toMatchObject({ phase: "disconnected", pendingRepository, snapshot: null });
+
+		pendingRepository = undefined;
+		snapshot = local;
+		emit({ bindingChanged: true });
+		await settled();
+		expect(store()).toMatchObject({ phase: "connected", pendingRepository: null, snapshot: local });
+		expect(store().documents["index.md"]?.markdown).toBe(files.get("index.md"));
+		snapshot = null;
+		emit({ bindingChanged: true });
+		await settled();
+		expect(store()).toMatchObject({ phase: "disconnected", pendingRepository: null, documents: {} });
+	});
+
+	it("keeps drafts on the original binding while waiting, through replacement and disconnect", async () => {
+		const path = "index.md";
+		store().edit(path, "draft at home");
+		pendingRepository = "example/other";
+		emit({ bindingChanged: true });
+		await settled();
+		const home = bump();
+		emit(home);
+		await settled();
+		expect(store()).toMatchObject({ pendingRepository, drafts: { [path]: { text: "draft at home" } } });
+
+		snapshot = { ...home, binding: "other" };
+		pendingRepository = undefined;
+		emit({ bindingChanged: true });
+		await settled();
+		expect(store()).toMatchObject({ pendingRepository: null, drafts: {}, snapshot: { binding: "other" } });
+		store().edit(path, "other draft");
+		snapshot = null;
+		emit({ bindingChanged: true });
+		await settled();
+		expect(store()).toMatchObject({ drafts: {}, snapshot: null });
+		snapshot = home;
+		emit({ bindingChanged: true });
+		await settled();
+		expect(store().drafts[path]?.text).toBe("draft at home");
+		expect(saves).toHaveLength(0);
+		await store().save(path);
+		expect(saves).toMatchObject([{ binding: "home", markdown: "draft at home" }]);
+	});
+
+	it("pins edits and management to the shown binding and drops a late result after a switch", async () => {
+		await store().create("new.md", "# New");
+		await store().rename("new.md", "moved.md");
+		expect(saves.map(save => save.binding)).toEqual(["home", "home"]);
+		const gate = Promise.withResolvers<void>();
+		const manage = vi.spyOn(api, "manage").mockImplementationOnce(async () => {
+			await gate.promise;
+			return { snapshot: null };
+		});
+		const leaving = store().manage({ op: "disconnect" });
+		expect(manage).toHaveBeenCalledWith({ op: "disconnect", binding: "home" });
+		snapshot = { ...bump(), binding: "another" };
+		emit({ bindingChanged: true });
+		await settled();
+		gate.resolve();
+		await leaving;
+		expect(store()).toMatchObject({ phase: "connected", snapshot: { binding: "another" } });
+	});
+
+	it("ignores a pending login returned after a newer disconnect", async () => {
+		const gate = Promise.withResolvers<void>();
+		snapshot = null;
+		pendingRepository = "example/home";
+		const read = api.read;
+		vi.spyOn(api, "read").mockImplementationOnce(async request => {
+			const reply = await read(request);
+			await gate.promise;
+			return reply;
+		});
+		const delayed = store().refresh();
+		pendingRepository = undefined;
+		emit({ bindingChanged: true });
+		await settled();
+		gate.resolve();
+		await delayed;
+		expect(store()).toMatchObject({ phase: "disconnected", pendingRepository: null });
+	});
+
 	it("keeps the host-selected curator across saves and pushes for this binding only", async () => {
 		const curator = { mode: "ai", model: "Chosen" } as const;
 		snapshot = { ...bump(), curator };

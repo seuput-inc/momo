@@ -3,6 +3,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { EMPTY_GITHUB_AUTH_STATE } from "../../../shared/github-auth";
 import type { HomeConflict, HomeCurator, HomeRead, HomeSave, HomeSnapshot } from "../../../shared/home-repo";
 import { flushTimeout } from "../../test-support/clock";
 import { createDomRoot, dispatch, mountWithI18n } from "../../test-support/dom-fixture";
@@ -24,7 +25,9 @@ Object.assign(globalThis as Record<string, unknown>, {
 Object.assign(window, { setTimeout, clearTimeout, setInterval, clearInterval });
 
 const { createRoot } = await import("react-dom/client");
+const { useGithubAuthStore } = await import("../../stores/github-auth");
 const { useHomeRepoStore } = await import("../../stores/home-repo");
+const { useMachineSetupStore } = await import("../../stores/machine-setup");
 const { useUiStore } = await import("../../stores/ui");
 const { useTabsStore } = await import("../../stores/tabs");
 const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-context");
@@ -48,8 +51,10 @@ let conflicts: HomeConflict[] = [];
 let saves: HomeSave[] = [];
 let curator: HomeCurator | undefined;
 let applied: HomeCurator | undefined;
+let pendingRepository: string | undefined;
 const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
-	if (request.op === "status") return { op: "status", snapshot: { ...FIRST, curator }, repository: null };
+	if (request.op === "status")
+		return { op: "status", snapshot: { ...FIRST, curator }, repository: null, pendingRepository };
 	if (request.op === "inbox") return { op: "inbox", receipts: [], truncated: false };
 	if (request.op === "learning")
 		return { op: "learning", receipts: [{ commit: "1", state: "published", curator: applied }], truncated: false };
@@ -88,6 +93,7 @@ beforeEach(() => {
 	saves = [];
 	curator = undefined;
 	applied = undefined;
+	pendingRepository = undefined;
 	read.mockClear();
 	useHomeRepoStore.setState({ phase: "connected", snapshot: FIRST, listed: true });
 });
@@ -99,6 +105,8 @@ afterEach(async () => {
 	useTabsStore.setState(initialTabs);
 	useUiStore.setState(initialUi);
 	useHomeRepoStore.getState().reset();
+	useGithubAuthStore.getState().reset();
+	useMachineSetupStore.getState().reset();
 });
 
 function Probe({ onAnswer }: { onAnswer: (data: unknown) => void }) {
@@ -198,10 +206,45 @@ it("lets the computer alone connect a repository, whatever a paired page was gra
 	await act(async () => root?.unmount());
 
 	setWebRuntime({ grants: () => ["host-admin", "accounts-admin"] } as Partial<WebRuntime> as WebRuntime);
+	useHomeRepoStore.setState({ pendingRepository: "example/hidden" });
 	await mount(<HomeOnboarding />);
+	expect(container?.textContent).not.toContain("example/hidden");
+	expect(container?.querySelector("[data-home-pending]")).toBeNull();
 	for (const name of ["connect", "create"]) {
 		await press(`[data-home-${name}]`);
 		expect(container?.querySelector(`[data-home-${name}]`)?.getAttribute("aria-disabled")).toBe("true");
 	}
 	expect(container?.querySelector("[data-home-repositories]")).toBeNull();
+});
+
+it("refreshes status after GitHub sign-in without a manual connect, even with an old workspace open", async () => {
+	let authenticated = false;
+	const auth = () => ({
+		...EMPTY_GITHUB_AUTH_STATE,
+		status: {
+			authenticated,
+			installed: true,
+			login: authenticated ? "example" : null,
+			version: null,
+			otherAccounts: [],
+		},
+	});
+	const startLogin = vi.fn(async () => {
+		authenticated = true;
+		pendingRepository = undefined;
+		return auth();
+	});
+	const manage = vi.fn();
+	Object.assign(window.omp.homeRepo, { manage });
+	Object.assign(window.omp, { githubAuth: { onState: () => () => {}, refresh: auth, startLogin } });
+	pendingRepository = "example/home";
+	useHomeRepoStore.setState({ view: "inbox" });
+	await mount(<HomeRepoPage />);
+	expect(container?.querySelector("[data-home-workspace]")).not.toBeNull();
+	expect(container?.querySelector("[data-home-pending]")?.textContent).toContain(pendingRepository);
+	await press('[data-testid="github-sign-in-start"]');
+	expect(startLogin).toHaveBeenCalledOnce();
+	expect(manage).not.toHaveBeenCalled();
+	expect(useHomeRepoStore.getState()).toMatchObject({ pendingRepository: null, snapshot: FIRST });
+	expect(container?.querySelector("[data-home-pending]")).toBeNull();
 });

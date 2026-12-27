@@ -8,7 +8,7 @@ use crate::remote::{
 use crate::server::{Call, Events, Scope};
 use momo_base::relock::Relock;
 use serde_json::{Value, json, value::to_raw_value};
-use std::{path::Path, time::Duration};
+use std::{path::Path, sync::Arc, time::Duration};
 
 pub struct Loopback {
     pub id: u64,
@@ -21,7 +21,7 @@ pub struct Loopback {
 }
 
 impl Loopback {
-    pub async fn open(profile: &Path, events: Events, handler: Desktop) -> Self {
+    async fn device(profile: &Path, events: Events) -> Arc<devices::Devices> {
         let call = |p| Call {
             params: to_raw_value(&p).unwrap(),
             bin: None,
@@ -42,8 +42,14 @@ impl Loopback {
             .as_u64()
             .unwrap();
         let book = devices::instance(id).unwrap();
-        book.bind_desktop(handler);
         *book.item_policy.relock() = Some((vec!["owner".into()], false));
+        book
+    }
+    pub async fn open(profile: &Path, events: Events, handler: Desktop) -> Self {
+        let book = Self::device(profile, events).await;
+        let id = book.id;
+        let host = book.identity.device_id.clone();
+        book.bind_desktop(handler);
         let peer = "12345678-1234-4321-89ab-123456789abc".to_string();
         let row =
             json!({"deviceId":peer,"name":"Laptop","staticPub":"key","nodeId":"node","login":"owner","pairedAt":1})
@@ -185,5 +191,131 @@ impl Drop for Loopback {
         devices::INSTANCES.relock().remove(&self.id);
         remote::forget_link(self.link);
         remote::state().identities.remove(&self.host);
+    }
+}
+
+/// Three profiles and two encrypted connections. Device A hosts B and C.
+/// Reconnect keeps the profile, its device book and the installed handler.
+pub struct LoopbackNetwork {
+    pub devices: [Arc<devices::Devices>; 3],
+    pub ids: [String; 3],
+    links: [Option<(u64, u64)>; 3],
+}
+
+impl LoopbackNetwork {
+    pub async fn open(root: &Path) -> Self {
+        let make = |name: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            async move { Loopback::device(&dir, Events::capture().0).await }
+        };
+        let devices = [make("a").await, make("b").await, make("c").await];
+        let ids = devices.each_ref().map(|d| d.identity.device_id.clone());
+        let host = &devices[0];
+        for peer in &devices[1..] {
+            let row = |d: &devices::Devices| {
+                json!({
+                    "deviceId": d.identity.device_id, "name": "Computer",
+                    "staticPub": d.identity.keys.public, "nodeId": d.identity.device_id,
+                    "login": "owner", "pairedAt": 1, "addresses": [],
+                })
+                .as_object()
+                .unwrap()
+                .clone()
+            };
+            host.peers.relock().put(row(peer)).unwrap();
+            peer.hosts.relock().put(row(host)).unwrap();
+        }
+        Self {
+            devices,
+            ids,
+            links: [None; 3],
+        }
+    }
+
+    pub async fn connect(&mut self, index: usize) {
+        assert!(index > 0 && self.links[index].is_none());
+        let peer = &self.devices[index];
+        let host = &self.ids[0];
+        let (server_link, conn) = Loopback::connect(self.devices[0].id, &self.ids[index]).await;
+        let client = devices::Client::new(devices::ClientOptions {
+            events: peer.events.clone(),
+            identity: peer.identity.clone(),
+            host: peer.hosts.relock().get(host).unwrap(),
+            name: "Computer".into(),
+            app_version: "1.0.0".into(),
+            capabilities: Default::default(),
+            liveness: Default::default(),
+            store: None,
+            addresses: Box::new(devices::Stored),
+            devices: Some(Arc::downgrade(peer)),
+        });
+        peer.inner().clients.insert(host.clone(), client.clone());
+        let client_link = client.attach(conn, json!({"name":"Computer"}), "loopback");
+        self.links[index] = Some((server_link, client_link));
+    }
+
+    pub fn disconnect(&mut self, index: usize) {
+        if let Some((server, client)) = self.links[index].take() {
+            let held = self.devices[index]
+                .inner()
+                .clients
+                .remove(&self.ids[0])
+                .unwrap();
+            held.close();
+            for link in [server, client] {
+                remote::forget_link(link);
+                remote::link_ended(link, remote::link::Reason::Local);
+            }
+        }
+    }
+
+    /// Count complete exchange rounds, including initial reads and any
+    /// unexpected echoes. The offer after a read is part of the same round.
+    pub fn exchanges(&self) -> u64 {
+        self.devices.iter().map(|d| d.home_binding.rounds()).sum()
+    }
+
+    /// Drain active work, then traverse each ordered socket. A harmless
+    /// invalid name is answered by the router without changing the device.
+    /// Every queued notice must reach the client before that answer.
+    pub async fn wait_idle(&self) {
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let before = self.exchanges();
+                for device in &self.devices {
+                    device.home_binding.wait_idle().await;
+                }
+                for (peer, link) in self.devices.iter().zip(&self.links) {
+                    if let Some((_, link)) = link {
+                        let client = peer.inner().clients[&self.ids[0]].clone();
+                        let error = client
+                            .request_on(Some(*link), super::PEER_NAME, Value::Null, None)
+                            .await
+                            .unwrap_err();
+                        assert_eq!(error.code, "invalid_name");
+                    }
+                }
+                if before == self.exchanges() && self.devices.iter().all(|d| d.home_binding.idle())
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("home binding exchange did not settle");
+    }
+}
+
+impl Drop for LoopbackNetwork {
+    fn drop(&mut self) {
+        self.disconnect(1);
+        self.disconnect(2);
+        for device in &self.devices {
+            devices::INSTANCES.relock().remove(&device.id);
+            remote::state()
+                .identities
+                .remove(&device.identity.device_id);
+        }
     }
 }

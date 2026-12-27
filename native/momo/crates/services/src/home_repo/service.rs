@@ -17,6 +17,8 @@ use super::repository::{Binding, SyncState};
 use super::sync::Sync as SyncJob;
 use super::{Error, Result, storage};
 
+mod bindings;
+
 pub(super) type Access<'a> = dyn Fn() -> bool + Send + Sync + 'a;
 pub type Authority = Arc<dyn Fn() -> bool + Send + Sync>;
 pub type Changes = Arc<dyn Fn(Value) + Send + Sync>;
@@ -83,7 +85,7 @@ pub struct HomeRepo {
     scope: Scope,
     remote: Arc<dyn Provider>,
     changed: Changes,
-    current: Mutex<Option<Arc<Binding>>>,
+    current: Mutex<bindings::Current>,
     transition: Mutex<()>,
     curator: OnceLock<Arc<dyn CuratorPort>>,
     #[cfg(feature = "test-support")]
@@ -129,7 +131,11 @@ impl HomeRepo {
     }
 
     fn binding(&self) -> Result<Arc<Binding>> {
-        self.current.relock().clone().ok_or(Error::NotConnected)
+        self.current
+            .relock()
+            .binding
+            .clone()
+            .ok_or(Error::NotConnected)
     }
 
     pub fn active_binding(&self) -> Option<String> {
@@ -290,107 +296,6 @@ impl HomeRepo {
         }
     }
 
-    fn restore(&self) -> Result<()> {
-        let _guard = self.transition.relock();
-        if self.current.relock().is_some() || !self.root.try_exists()? {
-            return Ok(());
-        }
-        storage::directory(&self.root)?;
-        let Some(id) = storage::load::<Option<String>>(&self.root.join("active.json"))?.flatten()
-        else {
-            return Ok(());
-        };
-        if id.len() != 64 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return Err(Error::InvalidPath);
-        }
-        let dir = self.root.join(&id);
-        storage::directory(&dir)?;
-        let identity: Identity =
-            storage::load(&dir.join("binding.json"))?.ok_or(Error::InvalidPath)?;
-        if id != Binding::key(&identity)? {
-            return Err(Error::InvalidPath);
-        }
-        let binding = Binding::open(
-            &self.root,
-            identity,
-            self.remote.clone(),
-            self.scope.clone(),
-            false,
-        )?;
-        *self.current.relock() = Some(Arc::new(binding));
-        Ok(())
-    }
-
-    fn connect(&self, request: &Value, access: &Access<'_>) -> Result<Value> {
-        let _guard = self.transition.relock();
-        if self.current.relock().is_some() {
-            return Err(Error::RevisionConflict);
-        }
-        let name = request["repository"]
-            .as_str()
-            .filter(|n| !n.is_empty() && n.len() <= 140)
-            .ok_or(Error::InvalidPath)?;
-        if !access() {
-            return Err(Error::Forbidden);
-        }
-        let identity =
-            self.remote
-                .identity(name, request["op"] == "create", false, self.scope.clone())?;
-        if !access() {
-            return Err(Error::Forbidden);
-        }
-        let binding = Arc::new(Binding::open(
-            &self.root,
-            identity,
-            self.remote.clone(),
-            self.scope.clone(),
-            true,
-        )?);
-        let job = SyncJob {
-            access,
-            device: &self.device,
-            port: self.port(),
-            background: false,
-        };
-        if let Err(error) = binding.sync(&job, &json!({"op":"sync"})) {
-            // A verified re-connect must leave the owner a way to resolve
-            // pending conflicts or inspect external changes after disconnect.
-            if error != Error::RevisionConflict
-                || !binding.verified.load(Ordering::Acquire)
-                || binding
-                    .local
-                    .relock()
-                    .inbox
-                    .get::<String>("head")?
-                    .is_none()
-            {
-                return Err(error);
-            }
-        }
-        binding.live(access)?;
-        storage::save(&self.root.join("active.json"), &binding.id)?;
-        *self.current.relock() = Some(binding.clone());
-        if self.started.initialized() {
-            super::watch::start(&binding, self.changed.clone());
-        }
-        self.notify(&binding);
-        Ok(json!({"snapshot":binding.snapshot()?}))
-    }
-
-    fn disconnect(&self, binding: &Binding) -> Result<Value> {
-        let _guard = self.transition.relock();
-        if self.active_binding().as_deref() != Some(&binding.id) {
-            return Err(Error::Forbidden);
-        }
-        let revoke = binding.disconnect();
-        self.current.relock().take();
-        let saved = storage::save(&self.root.join("active.json"), &Value::Null);
-        self.notify(binding);
-        revoke?;
-        saved?;
-        Ok(json!({"snapshot":null}))
-    }
-
     fn run(
         self: &Arc<Self>,
         channel: Channel,
@@ -415,7 +320,10 @@ impl HomeRepo {
             return Ok(json!({"op":op,"repositories":repositories,"hasMore":more}));
         }
         if channel == Channel::Manage && matches!(op.as_str(), "connect" | "create") {
-            return self.connect(&request, access);
+            return self.connect_local(&request, access);
+        }
+        if channel == Channel::Manage && op == "disconnect" {
+            return self.disconnect_local(&request, access);
         }
         let binding = match self.binding() {
             Ok(binding) => binding,
@@ -456,7 +364,6 @@ impl HomeRepo {
             }
             Channel::Manage => {
                 let outcome = match op.as_str() {
-                    "disconnect" => return self.disconnect(&binding),
                     "grant" => {
                         let key = pin.ok_or(Error::Forbidden)?;
                         let grant = HomeRepoGrant::deserialize(&request["grant"])
@@ -596,6 +503,9 @@ impl HomeRepo {
     const COALESCE: Duration = Duration::from_millis(750);
 
     fn sync_background(&self) -> Result<Duration> {
+        if self.retry_binding()? {
+            return Ok(Self::POLL);
+        }
         let binding = self.binding()?;
         let job = SyncJob {
             access: &|| true,

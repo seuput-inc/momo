@@ -48,13 +48,13 @@ pub(crate) fn save(ctx: IpcContext, args: Vec<Value>) -> Handled {
     page(ctx, args, Channel::Save)
 }
 
-/// Native tools and the IPC host share one service and one writer lock for
-/// the active profile. Registration of a curator is never exposed to pages.
-pub(crate) async fn service(profile: &std::path::Path) -> R<Arc<HomeRepo>> {
-    let svc = active()
-        .filter(|s| s.profile == profile)
-        .ok_or_else(denied)?;
-    svc.home_repo().await
+/// The successful native account check carries no peer or page-supplied data.
+pub(crate) fn github_authenticated() {
+    if let Some(svc) = active()
+        && let Some(home) = svc.home.service.get()
+    {
+        home.github_authenticated();
+    }
 }
 
 fn page(ctx: IpcContext, args: Vec<Value>, channel: Channel) -> Handled {
@@ -97,6 +97,7 @@ impl Services {
 
     fn install_home_repo(&self, home: Arc<HomeRepo>) {
         if self.home.service.set(home.clone()).is_ok() {
+            self.bind_home_sessions(&home);
             if let Ok(control) = self.home_control()
                 && let Err(error) = control.connect_home_repo(home.clone(), self.links())
             {
@@ -152,7 +153,7 @@ impl Services {
         {
             return Err(denied());
         }
-        let home = service(&self.profile).await?;
+        let home = self.home_repo().await?;
         if self.scope.cancelled() {
             return Err(denied());
         }
@@ -234,10 +235,31 @@ impl Services {
                         }))
             })
         };
-        let result = home
+        let status = desktop && channel == Channel::Read && op.as_deref() == Some("status");
+        if status {
+            // Also listen while disconnected. Subscribe before reading so an
+            // incoming selection cannot slip between the answer and attach.
+            self.subscribe_home(
+                ctx.clone(),
+                None,
+                home.active_binding().unwrap_or_default(),
+                None,
+            );
+        }
+        let mut result = home
             .request(channel, request, check, pin)
             .await
             .map_err(fault)?;
+        if status && let Some(repository) = home.pending_repository() {
+            result["pendingRepository"] = json!(repository);
+        }
+        if desktop
+            && channel == Channel::Manage
+            && matches!(op.as_deref(), Some("connect" | "create" | "disconnect"))
+            && let Some(links) = self.links()
+        {
+            links.home_binding_changed();
+        }
         if let Some(id) = home.active_binding()
             && op.as_deref() != Some("repositories")
         {
@@ -301,11 +323,33 @@ impl Services {
         let Some(home) = self.home.service.get() else {
             return;
         };
+        if event["bindingChanged"] == true {
+            // A change of local selection is only an invalidation for our
+            // desktop windows. Never send it through a cross-device grant.
+            let current = home.active_binding();
+            let mut windows = Vec::new();
+            self.home.pages.relock().retain(|(_, owner), page| {
+                if owner.is_some() {
+                    return true;
+                }
+                if let Some(win) = page.ctx.caller.desktop_window() {
+                    windows.push(win);
+                    return true;
+                }
+                current.as_ref() == Some(&page.binding)
+            });
+            self.home
+                .peers
+                .relock()
+                .retain(|_, (_, binding)| current.as_ref() == Some(binding));
+            crate::pages::send(&windows, CHANGED, &event);
+            return;
+        }
         let Some(binding) = event["binding"].as_str() else {
             return;
         };
         let current = home.active_binding();
-        if current.as_deref().is_some_and(|id| id != binding) {
+        if current.as_deref() != Some(binding) {
             return;
         }
         self.home.pages.relock().retain(|(_, owner), page| {
@@ -313,7 +357,7 @@ impl Services {
                 return true;
             }
             if page.binding != binding {
-                return false;
+                return page.ctx.caller.desktop_window().is_some();
             }
             if let Some(win) = page.ctx.caller.desktop_window() {
                 crate::pages::send(&[win], CHANGED, &event);
@@ -326,7 +370,7 @@ impl Services {
             } else {
                 return false;
             }
-            current.is_some()
+            true
         });
         let Some(links) = self.links() else {
             return;
@@ -388,6 +432,79 @@ mod tests {
                 native_window: Some(true),
             },
             user_data: Some("profile".into()),
+        }
+    }
+
+    #[tokio::test]
+    async fn three_paired_desktops_exchange_local_clones_and_tombstones_once_per_link() {
+        use crate::remote::devices::routes::LoopbackNetwork;
+        use crate::server::Events;
+
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut net = LoopbackNetwork::open(dir.path()).await;
+        let server = HomeRepo::test_server(dir.path());
+        let [a, b, c] = [0, 1, 2].map(|i| {
+            let (events, frames, _) = Events::capture();
+            let profile = dir.path().join(&net.ids[i]);
+            let home =
+                HomeRepo::test_with_remote(&profile, &net.ids[i], &server, Default::default());
+            let svc = Services::new(events, profile, json!({}), &frames);
+            svc.devices.set(net.devices[i].id).unwrap();
+            svc.install_home_repo(home);
+            svc
+        });
+        let manage = async |svc: &Arc<Services>, op: &str| {
+            svc.home_page(
+                owner(),
+                json!({"op":op,"repository":"sample/home"}),
+                Channel::Manage,
+            )
+            .await
+            .unwrap()
+        };
+        let snapshot = async |svc: &Arc<Services>| {
+            svc.home_page(owner(), json!({"op":"status"}), Channel::Read)
+                .await
+                .unwrap()["snapshot"]
+                .clone()
+        };
+        net.connect(1).await;
+        net.connect(2).await;
+        net.wait_idle().await;
+        assert_eq!(net.exchanges(), 2);
+        for (op, offline) in [("create", false), ("connect", true)] {
+            if offline {
+                net.disconnect(2);
+            }
+            let before = net.exchanges();
+            let local = manage(&a, op).await;
+            let head = &local["snapshot"]["head"];
+            assert!(head.is_string());
+            net.wait_idle().await;
+            assert_eq!(&snapshot(&b).await["head"], head);
+            if offline {
+                assert!(snapshot(&c).await.is_null());
+                net.connect(2).await;
+                net.wait_idle().await;
+            }
+            assert_eq!(&snapshot(&c).await["head"], head);
+            assert_eq!(net.exchanges(), before + 2);
+            if offline {
+                net.disconnect(2);
+            }
+            manage(&b, "disconnect").await;
+            net.wait_idle().await;
+            assert!(snapshot(&a).await.is_null());
+            if offline {
+                assert_eq!(&snapshot(&c).await["head"], head);
+                net.connect(2).await;
+                net.wait_idle().await;
+            }
+            for svc in [&a, &b, &c] {
+                assert!(snapshot(svc).await.is_null());
+            }
+            assert_eq!(net.exchanges(), before + 4);
         }
     }
 
@@ -473,6 +590,9 @@ mod tests {
         assert!(allowed(&ctx, "home-repo:manage", Some("connect")));
         ctx.caller.native_window = Some(false);
         for (channel, op) in [
+            ("home-repo:manage", Some("connect")),
+            ("home-repo:manage", Some("create")),
+            ("home-repo:manage", Some("disconnect")),
             ("home-repo:manage", Some("grant")),
             ("home-repo:read", Some("document")),
             ("home-repo:save", None),

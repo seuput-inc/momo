@@ -108,18 +108,23 @@ impl Drop for Writer {
 impl Binding {
     pub fn key(identity: &Identity) -> Result<String> {
         let repo = &identity.repo;
-        if !repo.private
-            || !valid_name(&repo.repository)
-            || repo.id.parse::<u64>().ok().is_none_or(|id| id == 0)
-            || identity
-                .account
-                .parse::<u64>()
-                .ok()
-                .is_none_or(|id| id == 0)
-        {
+        if !repo.private {
             return Err(Error::Forbidden);
         }
-        Ok(sha256_hex(format!("github.com/{}", repo.id).as_bytes()))
+        Self::repository_key(&repo.repository, &repo.id, &identity.account)
+    }
+
+    /// A paired record carries no URL or credentials. Check its shape before
+    /// asking the local GitHub account about this exact repository.
+    pub fn repository_key(repository: &str, repo_id: &str, account: &str) -> Result<String> {
+        let numeric = |s: &str| {
+            s.parse::<u64>()
+                .is_ok_and(|id| id != 0 && id.to_string() == s)
+        };
+        if !valid_name(repository) || !numeric(repo_id) || !numeric(account) {
+            return Err(Error::Forbidden);
+        }
+        Ok(sha256_hex(format!("github.com/{repo_id}").as_bytes()))
     }
 
     pub fn open(
@@ -251,8 +256,14 @@ impl Binding {
     pub fn disconnect(&self) -> Result<()> {
         // Invalidate in-flight authority before waiting for the disk.
         self.active.store(false, Ordering::Release);
+        self.revoke_grants()
+    }
+
+    pub fn revoke_grants(&self) -> Result<()> {
+        let _change = self.grant_changes.relock();
         self.grants.relock().clear();
         self.retries.relock().clear();
+        self.epoch.fetch_add(1, Ordering::SeqCst);
         self.bump();
         self.local.relock().inbox.remove("grants")
     }

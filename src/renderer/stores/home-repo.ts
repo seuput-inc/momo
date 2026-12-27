@@ -137,6 +137,7 @@ interface HomeRepoState {
 	failure: unknown;
 	snapshot: HomeSnapshot | null;
 	repository: HomeRepository | null;
+	pendingRepository: string | null;
 	nodes: HomeNode[];
 	/** The list answered at least once for this repository. */
 	listed: boolean;
@@ -235,6 +236,15 @@ function newestRead(path: string): number {
 }
 
 export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
+	// A paired computer can switch the binding while this window is editing.
+	// Keep unpublished drafts in memory only, for the same repository's return.
+	const parked = new Map<string, Pick<HomeRepoState, "drafts" | "clash">>();
+	const binding = () => {
+		const id = get().snapshot?.binding;
+		if (!id) throw new Error("not_connected");
+		return id;
+	};
+
 	const saveMarks = (marks: HomeMarks) => {
 		set({ marks });
 		const binding = get().snapshot?.binding;
@@ -255,7 +265,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 				const nodes: HomeNode[] = [];
 				let truncated = false;
 				do {
-					const page = await readHome({ op: "tree", limit: TREE_PAGE, offset: nodes.length });
+					const page = await readHome({ op: "tree", binding: binding(), limit: TREE_PAGE, offset: nodes.length });
 					if (at !== era) return;
 					nodes.push(...page.documents);
 					truncated = page.truncated && page.documents.length > 0;
@@ -287,7 +297,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		const mine = newestRead(path);
 		const current = () => at === era && documentReads.get(path) === mine;
 		try {
-			const { blob, markdown, indexError } = await readHome({ op: "document", path });
+			const { blob, markdown, indexError } = await readHome({ op: "document", path, binding: binding() });
 			if (!current()) return;
 			set(state => {
 				const documents = { ...without(state.documents, path), [path]: { path, blob, markdown, indexError } };
@@ -305,42 +315,50 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		}
 	};
 
-	const adopt = (snapshot: HomeSnapshot | null, repository?: HomeRepository | null) => {
-		const before = get().snapshot;
-		if (!snapshot) {
+	const adopt = (snapshot: HomeSnapshot | null, status?: HomeReadOf<"status">) => {
+		const { snapshot: before, drafts, clash } = get();
+		const changed = before?.binding !== snapshot?.binding;
+		if (changed) {
+			if (before && Object.keys(drafts).length) parked.set(before.binding, { drafts, clash });
 			era++;
+			listRead = null;
+		}
+		if (!snapshot) {
 			set({
 				...EMPTY,
 				phase: "disconnected",
+				failure: null,
 				snapshot: null,
 				repository: null,
+				pendingRepository: status?.pendingRepository ?? null,
 				marks: { favourites: [], recents: [] },
 			});
 			return;
 		}
+		const details = status
+			? { repository: status.repository, pendingRepository: status.pendingRepository ?? null }
+			: {};
 		if (before?.binding === snapshot.binding) {
 			// Only status knows the active model. A save or a push can overtake that read.
 			if (snapshot.generation < before.generation) {
-				if (repository !== undefined && snapshot.curator)
-					set({ snapshot: { ...before, curator: snapshot.curator } });
+				if (status)
+					set({ ...details, snapshot: snapshot.curator ? { ...before, curator: snapshot.curator } : before });
 				return;
 			}
-			if (repository === undefined && before.curator && !snapshot.curator) {
+			if (!status && before.curator && !snapshot.curator) {
 				snapshot = { ...snapshot, curator: before.curator };
 				// An automatic run can rotate the pool without changing any setting.
 				if (snapshot.pendingProposals < before.pendingProposals) void readStatus();
 			}
-		} else {
-			era++;
-			listRead = null;
-			set({ ...EMPTY, marks: storedMarks(snapshot.binding) });
 		}
 		set({
+			...(changed && { ...EMPTY, ...parked.get(snapshot.binding), marks: storedMarks(snapshot.binding) }),
 			phase: "connected",
 			failure: null,
 			snapshot,
-			...(repository === undefined ? {} : { repository }),
+			...details,
 		});
+		if (changed) parked.delete(snapshot.binding);
 		const moved =
 			before?.binding !== snapshot.binding ||
 			// A save, an edit outside the app and a new index raise this alone: the head moves with a push.
@@ -349,9 +367,10 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			before.indexReady !== snapshot.indexReady ||
 			!get().listed;
 		if (!moved) return;
+		const at = era;
 		void readList().catch((error: unknown) => {
 			// An index being built announces itself when it is ready.
-			if (homeError(error) !== "index_rebuilding") set({ failure: error });
+			if (at === era && homeError(error) !== "index_rebuilding") set({ failure: error });
 		});
 		const { path } = get();
 		if (path) void readDocument(path);
@@ -361,8 +380,8 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		const at = era;
 		const mine = ++statusRead;
 		try {
-			const { snapshot, repository } = await readHome({ op: "status" });
-			if (at === era && mine === statusRead) adopt(snapshot, repository);
+			const status = await readHome({ op: "status" });
+			if (at === era && mine === statusRead) adopt(status.snapshot, status);
 		} catch (error) {
 			if (at !== era || mine !== statusRead) return;
 			if (homeError(error) === "not_connected") adopt(null);
@@ -373,6 +392,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 	const onChanged = (event: HomeChanged) => {
 		// Another computer's repository: this page shows this computer's binding.
 		if (event.ownerDevice) return;
+		if ("bindingChanged" in event) return void readStatus();
 		const { snapshot } = get();
 		if (snapshot?.binding === event.binding && event.generation <= snapshot.generation) return;
 		if (snapshot?.binding === event.binding && event.generation === snapshot.generation + 1) adopt(event);
@@ -388,10 +408,12 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 
 	/** Saves one text over the version it was typed on, joining what another device saved first. */
 	const saveText = async (path: string, text: string, base: HomeDocument, at: number): Promise<boolean> => {
+		const target = binding();
 		for (let retries = 0; ; retries++) {
 			try {
 				const { blob, snapshot } = await window.omp.homeRepo.save({
 					opId: crypto.randomUUID(),
+					binding: target,
 					path,
 					expectedBlob: base.blob,
 					markdown: text,
@@ -420,7 +442,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 					return false;
 				}
 				const mine = newestRead(path);
-				const theirs = await readHome({ op: "document", path }).catch(() => null);
+				const theirs = await readHome({ op: "document", path, binding: target }).catch(() => null);
 				if (at !== era) return false;
 				if (!theirs || theirs.blob === base.blob) {
 					// The same text, refused: the repository itself holds a conflict on this document.
@@ -508,6 +530,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		failure: null,
 		snapshot: null,
 		repository: null,
+		pendingRepository: null,
 		...EMPTY,
 		view: "document",
 		inboxTab: "proposals",
@@ -636,6 +659,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			const at = era;
 			const { blob, snapshot } = await window.omp.homeRepo.save({
 				opId: crypto.randomUUID(),
+				binding: binding(),
 				path,
 				expectedBlob: null,
 				markdown,
@@ -653,6 +677,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			const markdown = get().drafts[path]?.text ?? document.markdown;
 			const { blob, snapshot } = await window.omp.homeRepo.save({
 				opId: crypto.randomUUID(),
+				binding: binding(),
 				path: to,
 				expectedBlob: document.blob,
 				markdown,
@@ -680,10 +705,13 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			adoptSave(to, snapshot);
 		},
 		manage: async request => {
-			const { snapshot } = await window.omp.homeRepo.manage(request);
-			adopt(snapshot);
-			// A new connection also names its repository.
-			if (request.op === "connect" || request.op === "create") await readStatus();
+			const at = era;
+			const opening = request.op === "connect" || request.op === "create";
+			const { snapshot } = await window.omp.homeRepo.manage(opening ? request : { binding: binding(), ...request });
+			if (at !== era) return;
+			// A paired change may have overtaken this answer. Status names the current repository.
+			if (opening || request.op === "disconnect") await readStatus();
+			else adopt(snapshot);
 		},
 		toggleFavourite: path => {
 			const { marks } = get();
@@ -707,12 +735,14 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			era++;
 			listRead = null;
 			documentReads.clear();
+			parked.clear();
 			set({
 				...EMPTY,
 				phase: "unknown",
 				failure: null,
 				snapshot: null,
 				repository: null,
+				pendingRepository: null,
 				view: "document",
 				inboxTab: "proposals",
 				marks: { favourites: [], recents: [] },

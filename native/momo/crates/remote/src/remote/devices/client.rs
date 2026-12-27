@@ -757,6 +757,15 @@ impl Client {
     }
 
     fn online(&self, conn: Conn, hello: Value, address: &str) {
+        let id = self.attach(conn, hello, address);
+        self.exchange_order();
+        self.read_view(id);
+        self.read_summaries(id);
+        self.read_deleted(id);
+    }
+
+    /// An authenticated socket, including the initial native home binding exchange.
+    pub(super) fn attach(&self, conn: Conn, hello: Value, address: &str) -> u64 {
         let id = super::super::next_id();
         let weak = self.me.clone();
         // Registered before the link runs, so even an at-once end reaches `dropped`.
@@ -818,10 +827,10 @@ impl Client {
             weak.upgrade()
                 .is_some_and(|client| client.route(id, kind, json))
         })));
-        self.exchange_order();
-        self.read_view(id);
-        self.read_summaries(id);
-        self.read_deleted(id);
+        if let Some(devices) = self.devices() {
+            devices.exchange_home_binding(&self.device_id, id);
+        }
+        id
     }
 
     /// The sessions the host deleted while this computer was off the link (was `deletedOnHost` and its caller in
@@ -1158,6 +1167,11 @@ impl Client {
         waiter: Waiter,
         expected: Option<u64>,
     ) -> Result<(u64, u64, wire::Link), LinkError> {
+        // The binding exchange originates only on a pinned native link.
+        // Neither main's generic request nor a page's host call may start it.
+        if method == super::home_binding::HOME_BINDING_EXCHANGE && expected.is_none() {
+            return Err(LinkError::new("forbidden", "forbidden"));
+        }
         // A tunnel is pinned to a specific link. It holds the tunnel table here and must not
         // take inner (drop_requests clears that table while holding inner).
         let (online, name) = if expected.is_some() {
@@ -1488,6 +1502,11 @@ impl Client {
                         && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
                     {
                         match kind {
+                            "homeBinding" => {
+                                if let Some(devices) = self.devices() {
+                                    devices.exchange_home_binding(&self.device_id, link);
+                                }
+                            }
                             "itemsV2" => {
                                 // Fence old reads before the event can wake the mirror or any viewer.
                                 let generation = {

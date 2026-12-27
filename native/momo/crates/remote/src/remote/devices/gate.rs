@@ -275,8 +275,11 @@ impl Devices {
             && params["binding"].as_str() == Some(active_binding)
             && !request.contains_key("ownerDevice")
             && !request.contains_key("binding")
-            && self.allows_pinned_peer(peer, link)
-            && super::super::has_link(link)
+            && self.allows_home_link(peer, link)
+    }
+
+    pub(super) fn allows_home_link(&self, peer: &str, link: u64) -> bool {
+        self.allows_pinned_peer(peer, link) && super::super::has_link(link)
     }
 
     /// For outbound calls and incoming changes, a remembered host is usable
@@ -312,7 +315,13 @@ impl Devices {
         self.send_pinned_notice(peer, link, super::notices::ITEM_CHECK_EVENT, data)
     }
 
-    fn send_pinned_notice(&self, peer: &str, link: u64, event: &str, data: &Value) -> bool {
+    pub(super) fn send_pinned_notice(
+        &self,
+        peer: &str,
+        link: u64,
+        event: &str,
+        data: &Value,
+    ) -> bool {
         let Some((_, checked)) = super::notices::notice(event, data) else {
             return false;
         };
@@ -548,6 +557,11 @@ mod tests {
         assert!(allowed(wire.link, "host.homeRepo.save", &modified));
         modified["request"] = json!({"op":"revert"});
         assert!(allowed(wire.link, "host.homeRepo.manage", &modified));
+        for op in ["connect", "create", "disconnect"] {
+            modified["request"] = json!({"op":op,"repository":"sample/home"});
+            assert!(!grant.permits("home-repo:manage", Some(op)));
+            assert!(!allowed(wire.link, "host.homeRepo.manage", &modified));
+        }
 
         let ballot = json!({"ownerDevice":wire.host, "binding":"one",
             "request":{"op":"curator","message":{"action":"inspect"}}});

@@ -6,6 +6,7 @@
 //! - Paired machine settings and updates (`host_machine.rs`), using this host's local handlers.
 //! - `sidebar.deviceOrder.exchange`: the device's sidebar ranks merged and the merged rows answered, while the device
 //!   may use this computer (`section_order.rs`, `remote_blocked` otherwise).
+//! - `homeRepo.binding.exchange`: only on a live pinned desktop link (`home_binding.rs`).
 //! - `peer.name`: the device named itself; its record takes the name and the instance tells its state
 //!   (`naming.rs`).
 //! - `host.rename`: the device renamed this computer, stored and announced as a name set in Settings is
@@ -195,6 +196,7 @@ enum Route {
     Unsupported,
     Desktop(&'static str),
     Exchange,
+    HomeBinding,
     PeerName,
     HostRename,
     Machine(&'static host_machine::Binding),
@@ -204,6 +206,7 @@ impl Route {
     fn of(method: &str) -> Option<Self> {
         match method {
             EXCHANGE => Some(Self::Exchange),
+            super::home_binding::HOME_BINDING_EXCHANGE => Some(Self::HomeBinding),
             PEER_NAME => Some(Self::PeerName),
             HOST_RENAME => Some(Self::HostRename),
             _ => host_machine::lookup(method).map(Self::Machine),
@@ -236,6 +239,7 @@ impl Route {
             }
             Self::Machine(service) => host_machine::serve(devices, link, service, params).await,
             Self::Exchange => devices.serve_exchange(link, params).await,
+            Self::HomeBinding => devices.serve_home_binding(link, params).await,
             Self::PeerName => devices.serve_peer_name(link, params).map(|()| Value::Null),
             Self::HostRename => devices
                 .serve_host_rename(link, params)
@@ -249,6 +253,7 @@ impl Route {
     fn unavailable(self) -> Fault {
         match self {
             Self::Exchange => super::section_order::refused(),
+            Self::HomeBinding => super::home_binding::refused(),
             Self::Unsupported
             | Self::Desktop(_)
             | Self::PeerName
@@ -499,4 +504,4 @@ mod tests {
 #[cfg(any(test, feature = "test-support"))]
 mod loopback;
 #[cfg(any(test, feature = "test-support"))]
-pub use loopback::Loopback;
+pub use loopback::{Loopback, LoopbackNetwork};

@@ -37,6 +37,7 @@ pub fn registry() -> Registry {
     crate::run::set_spawn_env(|| Box::pin(crate::tools::ipc::spawn_env_map(false)));
     crate::gh::auth::natives::install(crate::gh::auth::natives::Natives {
         broadcast: crate::pages::broadcast,
+        authenticated: crate::hub::desktop::home_repo::github_authenticated,
         find_gh: || Box::pin(crate::tools::env::resolve_bin("gh")),
         find_git: || Box::pin(crate::tools::env::usable_git()),
         install_gh: || Box::pin(crate::tools::ipc::install_gh_for_connection()),

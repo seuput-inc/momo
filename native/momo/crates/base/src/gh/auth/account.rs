@@ -85,6 +85,9 @@ impl Service {
                         state["error"] = Value::Null;
                     }
                 });
+                if self.port.is_none() && check.status.authenticated {
+                    natives::authenticated();
+                }
             }
             Err(fault) => self.patch(json!({
                 "checking": false, "error": { "action": "check", "message": fault.message }

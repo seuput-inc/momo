@@ -30,8 +30,8 @@ export type HomeSnapshot = {
 	indexReady: boolean;
 	error?: HomeErrorCode;
 };
-/** Metadata only. After a generation gap read a fresh status snapshot. */
-export type HomeChanged = HomeSnapshot & { ownerDevice?: string };
+/** A local binding change or a generation gap requires a fresh status read. */
+export type HomeChanged = (HomeSnapshot | { bindingChanged: true }) & { ownerDevice?: string };
 export type HomeRepository = { id: string; repository: string; branch: string; private: true };
 export type HomeHit = {
 	ref: string;
@@ -118,7 +118,13 @@ export type HomeRead = HomeTarget &
 		| { op: "inbox" | "learning"; limit?: number; offset?: number }
 	);
 export type HomeReadResult =
-	| { op: "status"; snapshot: HomeSnapshot | null; repository: HomeRepository | null }
+	| {
+			op: "status";
+			snapshot: HomeSnapshot | null;
+			repository: HomeRepository | null;
+			/** Waiting for this computer's GitHub sign-in. A previous binding can still be active. */
+			pendingRepository?: string;
+	  }
 	| { op: "repositories"; repositories: HomeRepository[]; hasMore: boolean }
 	| { op: "tree"; documents: HomeNode[]; truncated: boolean }
 	| { op: "search"; hits: HomeHit[]; hasHits: boolean }

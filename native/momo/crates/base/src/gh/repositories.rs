@@ -59,8 +59,8 @@ fn writable_private(value: &Value) -> Result<Repository, Fault> {
     if value["private"] != true
         || value["visibility"] != "private"
         || value["permissions"]["push"] != true
-        || value["archived"] == true
-        || value["disabled"] == true
+        || value["archived"] != false
+        || value["disabled"] != false
     {
         return Err(denied());
     }
@@ -162,9 +162,9 @@ case "$*" in
     echo 'https://github.com/sample/home' ;;
   'api --hostname github.com repos/sample/home')
     if [ -e public ]; then
-      echo '{"id":42,"full_name":"sample/home","private":false,"visibility":"public","permissions":{"push":true},"default_branch":"main"}'
+      echo '{"id":42,"full_name":"sample/home","private":false,"visibility":"public","permissions":{"push":true},"default_branch":"main","archived":false,"disabled":false}'
     else
-      echo '{"id":42,"full_name":"sample/home","private":true,"visibility":"private","permissions":{"push":true},"default_branch":"main"}'
+      echo '{"id":42,"full_name":"sample/home","private":true,"visibility":"private","permissions":{"push":true},"default_branch":"main","archived":false,"disabled":false}'
     fi ;;
   *) exit 1 ;;
 esac
@@ -206,8 +206,9 @@ esac
     }
 
     #[test]
-    fn both_visibility_and_push_access_are_required() {
+    fn only_an_explicitly_private_active_writable_repository_is_accepted() {
         let row = json!({"full_name":"sample/notes", "private":true, "visibility":"private",
+            "archived":false,"disabled":false,
             "default_branch":"main","permissions":{"push":true},"id":42});
         assert_eq!(writable_private(&row).unwrap().id, "42");
         for (key, value) in [
@@ -220,10 +221,17 @@ esac
             ("id", Value::Null),
             ("archived", json!(true)),
             ("disabled", json!(true)),
+            ("archived", json!("false")),
+            ("disabled", json!("false")),
         ] {
             let mut bad = row.clone();
             bad[key] = value;
             assert_eq!(writable_private(&bad).unwrap_err().code, "forbidden");
+        }
+        for key in ["archived", "disabled"] {
+            let mut missing = row.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert_eq!(writable_private(&missing).unwrap_err().code, "forbidden");
         }
     }
 
