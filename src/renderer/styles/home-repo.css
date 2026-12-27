@@ -1,0 +1,79 @@
+/* The home repo page (components/home-repo). Loaded with the page. */
+.omp-home-divider {
+	position: relative;
+	z-index: var(--sc-z-raised);
+	flex: none;
+	width: 1px;
+	background: var(--sc-line);
+	cursor: col-resize;
+	touch-action: none;
+}
+/* The line is a hairline; the pointer gets 9 px around it. */
+.omp-home-divider::after {
+	content: "";
+	position: absolute;
+	inset: 0 -4px;
+}
+.omp-home-divider:is(:hover, :focus-visible) {
+	outline: 1px solid var(--sc-accent);
+}
+
+.omp-wiki-link[data-wiki-missing] {
+	color: var(--sc-text-muted);
+	text-decoration-style: dashed;
+}
+
+/* The editor fills its pane: no field frame of its own. */
+.omp-home-editor {
+	border: 0;
+	border-radius: 0;
+	box-shadow: none;
+}
+.omp-home-editor .cm-content {
+	max-width: 48rem;
+	margin: 0 auto;
+}
+
+.omp-home-favourite[aria-pressed="true"] svg {
+	fill: currentColor;
+}
+
+.omp-home-version {
+	max-height: 16rem;
+	overflow: auto;
+	padding: 6px 8px;
+	border: 1px solid var(--sc-line);
+	border-radius: var(--sc-radius-sm);
+	font-family: var(--sc-font-mono);
+	font-size: var(--sc-font-xs);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+[data-chosen] > .omp-home-version {
+	border-color: var(--sc-accent);
+}
+
+.omp-home-graph-bar {
+	display: flex;
+	flex: none;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+	padding: 6px 8px;
+	border-bottom: 1px solid var(--sc-line);
+}
+/* A phone keeps the filters on one line that scrolls: the picture needs the height. */
+html[data-shell="phone"] .omp-home-graph-bar {
+	flex-wrap: nowrap;
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+html[data-shell="phone"] .omp-home-graph-bar > * {
+	flex: none;
+}
+html[data-shell="phone"] .omp-home-graph-list {
+	position: sticky;
+	right: -8px;
+	background: var(--sc-surface-canvas);
+	box-shadow: 0 0 0 8px var(--sc-surface-canvas);
+}

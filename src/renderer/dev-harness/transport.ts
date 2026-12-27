@@ -152,6 +152,7 @@ import {
 import { groupBotHome, groupLive, groupModel, groupPost, groupState } from "./fixture-bot-group";
 import { WAVE_C_WEB_PEEKS } from "./fixture-chat-wave";
 import { createCliToolsFixture } from "./fixture-cli-tools";
+import { createHomeRepoFixture } from "./fixture-home-repo";
 import { JOB_TREE_SUBAGENTS, jobTreeRows } from "./fixture-jobs";
 import { MCP_SERVERS } from "./fixture-mcp";
 import { memoryAnswer } from "./fixture-memory";
@@ -420,6 +421,8 @@ export interface Harness {
 	summaries: HarnessSummaries;
 	/** `?long`: messages written to the first session's journal after it opened, as the agent would add them. */
 	longAppended: Record<string, unknown>[];
+	/** `?home=connected`: another device saves a home repo document. */
+	homeRepoEdit: (path: string, markdown: string) => void;
 	/** Attachment cards by path (`fs:file-preview`): set one to show it; any other path answers as a missing file. */
 	filePreviews: Record<string, IpcFsFilePreviewResult>;
 }
@@ -647,6 +650,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		for (const listener of listeners.get(channel) ?? []) listener(data);
 	};
 	const cliTools = createCliToolsFixture(emit);
+	const homeRepo = createHomeRepoFixture(emit);
 	const summaries = createHarnessSummaries({
 		subagentsOf: tabId => (tabId === "tab-1" ? openSessionSubagents() : []),
 		onChange: change => emit(IPC_EVENTS.SESSION_SUMMARIES_CHANGED, change),
@@ -1250,6 +1254,8 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		if (memory) return memory.value;
 		const cli = cliTools.answer(channel, args);
 		if (cli) return cli.value;
+		const home = homeRepo.answer(channel, args);
+		if (home) return home.value;
 		const path = typeof payload === "object" && payload !== null && "path" in payload ? String(payload.path) : "";
 		if (channel === IPC_COMMANDS.FS_FILE_PREVIEW && harness.filePreviews[path]) return harness.filePreviews[path];
 		const { modelRange } = (payload ?? {}) as { modelRange?: { offset: number; length: number } };
@@ -1940,6 +1946,7 @@ export function createHarnessTransport(prefs: Record<string, unknown>): { transp
 		sessions: [],
 		summaries,
 		longAppended,
+		homeRepoEdit: homeRepo.remoteEdit,
 		filePreviews: {},
 	};
 

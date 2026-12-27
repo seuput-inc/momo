@@ -24,6 +24,7 @@ export function railActiveItem(state: RailState): RailItemId | null {
 			return "sessions";
 		case "board":
 		case "questions":
+		case "home":
 		case "agents":
 			return state.destination;
 		case "insights":

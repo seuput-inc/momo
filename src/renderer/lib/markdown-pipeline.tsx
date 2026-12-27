@@ -85,11 +85,14 @@ export interface MarkdownRendererProps {
 	marks?: MarkdownMarks;
 }
 
-/** A pass over the safe tree with the elements it makes: what one page adds to its markdown (a room's `@names`). */
+/** What one page adds to its markdown, with the elements it makes (a room's `@names`, the home repo's `[[links]]`). */
 export interface MarkdownMarks {
 	/** Two passes that mark every text alike have one key. */
 	key: string;
-	rehype: RehypePlugin;
+	/** Passes over the parsed Markdown, before it becomes elements: what they add is sanitized like the text itself. */
+	remark?: Options["remarkPlugins"];
+	/** A pass over the safe tree. */
+	rehype?: RehypePlugin;
 	components: Components;
 }
 
@@ -102,7 +105,7 @@ export interface MarkdownMarks {
 // `~` strikethrough is off: Korean writes ranges as `170~230초`, and two such
 // ranges in one line would strike everything between them; `~~x~~` still strikes.
 const GFM_OPTIONS = { singleTilde: false } as const;
-const REMARK_PLUGINS: Options["remarkPlugins"] = [
+const REMARK_PLUGINS: NonNullable<Options["remarkPlugins"]> = [
 	[remarkGfm, GFM_OPTIONS],
 	remarkMath,
 	remarkDollarMath,
@@ -112,7 +115,7 @@ const REMARK_PLUGINS: Options["remarkPlugins"] = [
 	remarkLocalImage,
 	remarkListItemNumbers,
 ];
-const REMARK_PLUGINS_USER_TEXT: Options["remarkPlugins"] = [
+const REMARK_PLUGINS_USER_TEXT: NonNullable<Options["remarkPlugins"]> = [
 	[remarkGfm, GFM_OPTIONS],
 	[remarkMath, { singleDollarTextMath: false }],
 	remarkLatexMath,
@@ -741,7 +744,7 @@ function buildMarkdown(
 	// element tree it returns, which every later mount of the same source reuses.
 	return ReactMarkdown({
 		children: content,
-		remarkPlugins: userText ? REMARK_PLUGINS_USER_TEXT : REMARK_PLUGINS,
+		remarkPlugins: (userText ? REMARK_PLUGINS_USER_TEXT : REMARK_PLUGINS).concat(marks?.remark ?? []),
 		remarkRehypeOptions: REMARK_REHYPE_OPTIONS,
 		rehypePlugins: [
 			...(rawHtml ? [rawHtml] : []),
@@ -750,7 +753,7 @@ function buildMarkdown(
 			rehypeAlerts,
 			rehypeLocalPaths,
 			...(katex ? [katex] : []),
-			...(marks ? [marks.rehype] : []),
+			...(marks?.rehype ? [marks.rehype] : []),
 			...(fadeFrom === undefined || !wordFade ? [] : [() => wordFade.rehypeWordFade(fadeFrom, fadeHold)]),
 		],
 		components: marks ? { ...fading, ...marks.components } : fading,

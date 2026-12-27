@@ -15,7 +15,7 @@
  * the list drawer, then switch between panel and session in the same slot (side-widths.ts).
  */
 
-import { ArrowLeft, Menu, PanelLeft, X } from "lucide-react";
+import { ArrowLeft, Menu, X } from "lucide-react";
 import { type ComponentType, type ReactNode, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useChatInspector } from "../../hooks/use-chat-inspector";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
@@ -75,6 +75,7 @@ const PAGE_LOADERS: Record<PageDestination, () => Promise<ComponentType>> = {
 	agents: () => import("../agents/AgentsPage").then(m => m.AgentsPage),
 	board: () => import("../board/BoardPage").then(m => m.BoardPage),
 	questions: () => import("../bots/QuestionInbox").then(m => m.QuestionInbox),
+	home: () => import("../home-repo/load").then(m => m.loadHomeRepoPage()),
 	insights: () => import("../insights/InsightsPage").then(m => m.InsightsPage),
 	settings: () => import("../settings/SettingsPage").then(m => m.SettingsPage),
 };
@@ -120,13 +121,8 @@ function QuestionInbox() {
 function lazyPage(destination: PageDestination) {
 	return lazyChunk(async () => ({ default: await PAGE_LOADERS[destination]() }));
 }
-const COLD_PAGES: Record<PageDestination, ComponentType> = {
-	agents: lazyPage("agents"),
-	board: lazyPage("board"),
-	questions: QuestionInbox,
-	insights: lazyPage("insights"),
-	settings: lazyPage("settings"),
-};
+/** Pages opened before their chunk was there, each made once so a second open is the same component. */
+const coldPages: Partial<Record<PageDestination, ComponentType>> = { questions: QuestionInbox };
 
 /** A preload that fails is the open's to retry (lazyChunk); the chip reports a chunk that never loads. */
 function preloadPage(destination: PageDestination): Promise<void> {
@@ -144,14 +140,9 @@ function preloadForIntent(target: EventTarget | null): void {
 	const destination = element
 		?.closest(":is([data-sidebar-nav], [data-sidebar-destinations]) [data-destination]")
 		?.getAttribute("data-destination");
-	if (
-		destination === "agents" ||
-		destination === "board" ||
-		destination === "questions" ||
-		destination === "insights" ||
-		destination === "settings"
-	) {
-		if (!loadedPages[destination]) void preloadPage(destination);
+	if (destination) {
+		const page = destination as PageDestination;
+		if (!loadedPages[page]) void preloadPage(page);
 		return;
 	}
 	if (element?.closest('[data-tour="panel"], [data-rail-pin]')) void preloadPanelViews();
@@ -167,14 +158,6 @@ const WEB_PRELOAD_DELAY_MS = 5000;
 /** The longest an idle moment may take to come: every page is ready well before anyone opens one. */
 const IDLE_PRELOAD_TIMEOUT_MS = 3000;
 
-const PAGE_LABEL_KEY: Record<PageDestination, string> = {
-	agents: "destination.agents",
-	board: "destination.board",
-	questions: "inbox.title",
-	insights: "destination.insights",
-	settings: "destination.settings",
-};
-
 /**
  * Settings, from the preloaded module when there is one. Through lazy() the
  * first open suspends even with the chunk already loaded, and React holds the
@@ -183,7 +166,10 @@ const PAGE_LABEL_KEY: Record<PageDestination, string> = {
  * remounts it.
  */
 function DestinationPage({ destination }: { destination: PageDestination }): ReactNode {
-	const [Page] = useState<ComponentType>(() => loadedPages[destination] ?? COLD_PAGES[destination]);
+	const [Page] = useState<ComponentType>(() => {
+		coldPages[destination] ??= lazyPage(destination);
+		return loadedPages[destination] ?? coldPages[destination];
+	});
 	return (
 		<div className="omp-page-in flex min-h-0 flex-1 flex-col">
 			<Page />
@@ -219,27 +205,27 @@ function PageFrameSkeleton() {
 	);
 }
 
-/** Thin bar above a destination page: window drag area, sidebar toggle, back to the session. */
+/** Thin bar above a destination page: window drag area, the closed drawer's ☰, back to the session. */
 function PageTopBar({ showSidebarToggle }: { showSidebarToggle: boolean }) {
 	const t = useT();
 	const toggleSidebar = useUiStore(s => s.toggleSidebar);
 	const shellMode = useShellMode();
-	const drawer = useDrawerMode();
 	const leavePage = useUiStore(s => s.leavePage);
+	const sidebarToggle = showSidebarToggle && (
+		<IconButton
+			className="no-drag"
+			icon={<Menu />}
+			label={t("titlebar.toggleSidebar")}
+			onClick={toggleSidebar}
+			shortcut={actionShortcut("sidebar.toggle")}
+		/>
+	);
 	// A phone keeps the page's own back control (MasterDetailBack) in this one row: the menu, the page's back
 	// button and title in the slot, and the way out to the session as an icon at the right.
 	if (shellMode === "phone")
 		return (
 			<div className="omp-topbar drag-region flex h-(--sc-topbar-h) shrink-0 items-center gap-1 px-3">
-				{showSidebarToggle && (
-					<IconButton
-						className="no-drag"
-						icon={<Menu />}
-						label={t("titlebar.toggleSidebar")}
-						onClick={toggleSidebar}
-						shortcut={actionShortcut("sidebar.toggle")}
-					/>
-				)}
+				{sidebarToggle}
 				<div className="no-drag flex min-w-0 flex-1 items-center gap-1" data-page-topbar-slot />
 				<WebLinkStatus />
 				<IconButton
@@ -253,15 +239,7 @@ function PageTopBar({ showSidebarToggle }: { showSidebarToggle: boolean }) {
 		);
 	return (
 		<div className="omp-topbar drag-region flex h-(--sc-topbar-h) shrink-0 items-center gap-1 px-3">
-			{showSidebarToggle && (
-				<IconButton
-					className="no-drag"
-					icon={drawer ? <Menu /> : <PanelLeft />}
-					label={t("titlebar.toggleSidebar")}
-					onClick={toggleSidebar}
-					shortcut={actionShortcut("sidebar.toggle")}
-				/>
-			)}
+			{sidebarToggle}
 			<Tooltip content={t("shell.backToSession")} describe={false} shortcut="⎋" side="bottom">
 				<Button
 					className="no-drag font-normal text-(--sc-text-secondary) hover:text-(--sc-text)"
@@ -611,7 +589,7 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 					)}
 					{onPage && destination !== "tab" && destination !== "session" && (
 						<section
-							aria-label={t(PAGE_LABEL_KEY[destination])}
+							aria-label={t(destination === "questions" ? "inbox.title" : `destination.${destination}`)}
 							className="mr-2 mb-2 flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-canvas) outline-none"
 							data-destination={destination}
 							ref={pageRef}

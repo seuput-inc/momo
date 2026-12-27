@@ -1,0 +1,405 @@
+/**
+ * The home repo page (home-repo.md) on the dev harness with synthetic documents (`fixture-home-repo.ts`): connecting,
+ * the three panes, wiki links and their suggestions under a Hangul input method, the graph, the inbox, conflicts, ⌘K
+ * and the phone's one area. `MOMO_HOME_REPO_SHOTS=<dir>` writes the captures there.
+ */
+import * as fs from "node:fs/promises";
+import * as path from "node:path";
+import { type Browser, type BrowserContextOptions, chromium, devices, expect, type Page, test } from "@playwright/test";
+import { createServer, type ViteDevServer } from "vite";
+import { POST_COMPOSITION_MS } from "../src/renderer/lib/ime";
+import { freePort } from "./fixture/test-ports";
+import { reassertTouch } from "./fixture/touch-emulation";
+
+const SHOTS = process.env.MOMO_HOME_REPO_SHOTS;
+
+// A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake.
+test.describe.configure({ retries: 1 });
+
+let server: ViteDevServer | undefined;
+let origin = "";
+let browser: Browser | undefined;
+let faults: string[] = [];
+
+test.beforeAll(async () => {
+	const port = await freePort();
+	server = await createServer({
+		configFile: path.resolve("vite.harness.config.ts"),
+		server: { host: "127.0.0.1", port, strictPort: true },
+		logLevel: "error",
+	});
+	await server.listen();
+	origin = `http://127.0.0.1:${port}`;
+	browser = await chromium.launch();
+});
+test.afterAll(async () => {
+	await browser?.close();
+	await server?.close();
+});
+test.beforeEach(() => {
+	faults = [];
+});
+test.afterEach(async () => {
+	for (const context of browser?.contexts() ?? []) await context.close();
+	expect(faults, "no uncaught error on the page").toEqual([]);
+});
+
+interface Opening {
+	theme?: "dark" | "light";
+	home?: string;
+	phone?: boolean;
+	options?: BrowserContextOptions;
+}
+
+async function openHome({ theme = "dark", home = "connected", phone, options }: Opening = {}): Promise<Page> {
+	if (!browser) throw new Error("no browser");
+	const context = await browser.newContext({
+		...(phone
+			? { ...devices["iPhone 15"], viewport: { width: 390, height: 844 } }
+			: { viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 }),
+		...options,
+	});
+	const page = await context.newPage();
+	page.on("pageerror", error => faults.push(error.message));
+	const view = phone ? "host=1&quiet=bot" : "platform=darwin";
+	await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko&nav=all&home=${home}&${view}`);
+	if (phone) {
+		await reassertTouch(page);
+		await page.getByRole("button", { name: "메뉴 열기" }).click();
+	}
+	await page.locator('[data-sidebar-nav-row="home"]:visible').click();
+	await expect(page.locator("[data-home-workspace], [data-home-onboarding]")).toBeVisible();
+	return page;
+}
+
+async function shoot(page: Page, name: string): Promise<void> {
+	if (!SHOTS) return;
+	await fs.mkdir(SHOTS, { recursive: true });
+	await page.screenshot({ path: path.join(SHOTS, `${name}.png`), animations: "disabled" });
+}
+
+const document = (page: Page) => page.locator("[data-home-document]");
+const showsDocument = (page: Page, file: string) => expect(document(page)).toHaveAttribute("data-home-document", file);
+
+async function openDocument(page: Page, title: string): Promise<void> {
+	const filter = page.locator("[data-home-tree] input");
+	await filter.fill(title);
+	await page.locator('[data-home-tree] [role="treeitem"]', { hasText: title }).click();
+	// A phone's sheet closes with the pick.
+	if (!(await page.locator("html").getAttribute("data-shell"))?.startsWith("phone")) await filter.fill("");
+}
+const view = (page: Page, name: "document" | "graph" | "inbox") => page.locator(`[data-home-view="${name}"]`).click();
+const inboxTab = async (page: Page, name: string) => {
+	await view(page, "inbox");
+	await page.locator(`[data-tab-id="${name}"]`).click();
+};
+
+test("the rail opens the page beside the tabs, and leaving it finds the session as it was", async () => {
+	const page = await openHome();
+	const row = page.locator('[data-app-rail] [data-sidebar-nav-row="home"]');
+	await expect(row).toHaveAttribute("aria-label", "홈 레포");
+	const strip = page.getByRole("tablist").filter({ hasText: "Migrate the blog to Astro" });
+	const names = await strip.getByRole("tab").allTextContents();
+	expect(names.length).toBeGreaterThan(1);
+	await showsDocument(page, "index.md");
+	await page.locator('[data-app-rail-item="sessions"]').click();
+	await expect(page.locator("[data-home-workspace]")).toHaveCount(0);
+	expect(await strip.getByRole("tab").allTextContents()).toEqual(names);
+	await row.click();
+	await showsDocument(page, "index.md");
+});
+
+test("two buttons connect a private repo; a public one is refused where it was named", async () => {
+	const page = await openHome({ home: "none" });
+	const buttons = page.locator("[data-home-onboarding] button");
+	await expect(buttons).toHaveText(["기존 Private GitHub 레포 연결", "새 Private 홈 레포 생성"]);
+	await shoot(page, "onboarding-dark");
+	await buttons.first().click();
+	await page.locator("[data-home-onboarding] input").fill("example/public");
+	await page.locator("[data-home-repositories] button", { hasText: "example/public" }).click();
+	await expect(page.getByRole("alert")).toContainText("Public 레포는 연결할 수 없어요");
+	await page.locator("[data-home-onboarding] input").fill("example/home");
+	await page.locator("[data-home-repositories] button").click();
+	await showsDocument(page, "index.md");
+});
+
+test("without a GitHub sign-in the app's own sign-in takes the place of the choice", async () => {
+	const page = await openHome({ home: "signin" });
+	await page.locator("[data-home-connect]").click();
+	await expect(page.locator("[data-home-sign-in]")).toBeVisible();
+});
+
+test("wiki links jump, preview and offer a missing page; code keeps its brackets", async () => {
+	const page = await openHome();
+	await openDocument(page, "검색 순위 결정");
+	await showsDocument(page, "decisions/search-ranking.md");
+	await expect(page.locator("[data-home-properties]")).toContainText("#검색");
+	await expect(document(page).locator("pre")).toContainText("[[코드 안의 괄호]]");
+	await expect(document(page).locator("code", { hasText: "[[예시]]" })).toBeVisible();
+	await expect(document(page).locator("pre a, code a")).toHaveCount(0);
+	await shoot(page, "document-dark");
+
+	const link = document(page).locator('[data-wiki-link="lessons/search-quality.md"]');
+	await link.hover();
+	await expect(page.locator("[data-wiki-preview]")).toContainText("질문 40개로");
+	await shoot(page, "hover-preview-dark");
+	await link.click();
+	await showsDocument(page, "lessons/search-quality.md");
+	await page.getByRole("button", { name: "뒤로", exact: true }).click();
+	await showsDocument(page, "decisions/search-ranking.md");
+
+	await document(page).locator("[data-wiki-missing]").click();
+	const dialog = page.getByRole("dialog");
+	await expect(dialog.locator("input")).toHaveValue("용량 계획");
+	await dialog.getByRole("button", { name: "생성" }).click();
+	await expect(page.locator(".cm-content")).toContainText("# 용량 계획");
+});
+
+test("the outline moves the text, backlinks lead back, and both side panes fold and resize", async () => {
+	const page = await openHome({ theme: "light" });
+	await openDocument(page, "검색 순위 결정");
+	const aside = page.locator("[data-home-aside]");
+	await expect(aside).toContainText("백링크");
+	await shoot(page, "document-light");
+	await aside.getByRole("button", { name: "확인", exact: true }).click();
+	await expect(document(page).getByRole("heading", { name: "확인" })).toBeFocused();
+	await page.locator("[data-home-edit]").click();
+	await expect(page.locator(".cm-content")).toBeFocused();
+	await aside.getByRole("button", { name: "구현", exact: true }).click();
+	await page.keyboard.press("Shift+End");
+	expect(await page.evaluate(() => getSelection()?.toString())).toBe("## 구현");
+	await page.locator("[data-home-edit]").click();
+	await aside.getByRole("button", { name: "프로젝트 지도", exact: true }).click();
+	await showsDocument(page, "projects/project-map.md");
+
+	const divider = page.locator('[data-home-divider="left"]');
+	const before = Number(await divider.getAttribute("aria-valuenow"));
+	const box = await divider.boundingBox();
+	if (!box) throw new Error("no divider");
+	await page.mouse.move(box.x, 400);
+	await page.mouse.down();
+	await page.mouse.move(box.x + 60, 400, { steps: 4 });
+	await page.mouse.up();
+	expect(Number(await divider.getAttribute("aria-valuenow"))).toBe(before + 60);
+	await page.locator('[data-home-toggle="tree"]').click();
+	await page.locator('[data-home-toggle="aside"]').click();
+	await expect(page.locator("[data-home-tree]")).toHaveCount(0);
+	await expect(aside).toHaveCount(0);
+});
+
+test("suggestions after [[ leave a composed syllable alone and write the link once it is done", async () => {
+	const page = await openHome();
+	await openDocument(page, "배포 플레이북");
+	await page.locator("[data-home-edit]").click();
+	const editor = page.locator(".cm-content");
+	await expect(editor).toBeFocused();
+	await page.keyboard.press("ControlOrMeta+End");
+	await page.keyboard.press("ControlOrMeta+ArrowDown");
+	await page.keyboard.type("\n[[");
+	const list = page.locator("[data-wiki-suggestions]");
+	await expect(list).toBeVisible();
+	const cdp = await page.context().newCDPSession(page);
+	for (const text of ["ㄱ", "거", "검"])
+		await cdp.send("Input.imeSetComposition", { text, selectionStart: 1, selectionEnd: 1 });
+	await expect(list.getByRole("option").first()).toContainText("검색");
+	await shoot(page, "autocomplete-dark");
+	await editor.evaluate(element =>
+		element.dispatchEvent(
+			new KeyboardEvent("keydown", {
+				key: "Enter",
+				keyCode: 229,
+				isComposing: true,
+				bubbles: true,
+				cancelable: true,
+			}),
+		),
+	);
+	await expect(editor).toContainText("[[검");
+	await expect(editor).not.toContainText("[[search-");
+	await cdp.send("Input.insertText", { text: "검" });
+	await expect(list).toBeVisible();
+	// An Enter this soon after the composition still counts as the input method's own.
+	await page.waitForTimeout(POST_COMPOSITION_MS * 2);
+	await page.keyboard.press("Enter");
+	await expect(editor).toContainText(/\[\[search-(?:ranking|quality)\]\]/);
+	await expect(list).toHaveCount(0);
+
+	await page.keyboard.press("ControlOrMeta+s");
+	await expect(page.locator("[data-home-draft]")).toHaveCount(0);
+	await page.locator("[data-home-edit]").click();
+	await expect(
+		document(page).locator('[data-wiki-link^="decisions/search"], [data-wiki-link^="lessons/search"]').last(),
+	).toBeVisible();
+	await expect(page.locator("[data-home-aside]")).toContainText("Update");
+});
+
+test("another device's edit joins typed text, and a line both changed waits for a choice", async () => {
+	const page = await openHome();
+	await openDocument(page, "용어집");
+	await page.locator("[data-home-edit]").click();
+	const editor = page.locator(".cm-content");
+	await expect(editor).toBeFocused();
+	const text = await page.evaluate(async () => {
+		const reply = await window.omp.homeRepo.read({ op: "document", path: "references/glossary.md" });
+		return reply.op === "document" ? reply.markdown : "";
+	});
+	const lines = text.trimEnd().split("\n");
+	const last = lines.at(-1) ?? "";
+	await page.keyboard.press("ControlOrMeta+ArrowDown");
+	await page.keyboard.type(" 내 글");
+	await page.evaluate(
+		([file, theirs]) =>
+			(
+				window as unknown as { __harness: { homeRepoEdit(path: string, text: string): void } }
+			).__harness.homeRepoEdit(file, theirs),
+		["references/glossary.md", `${[...lines.slice(0, -1), `${last} 남의 글`].join("\n")}\n`] as const,
+	);
+	await page.keyboard.press("ControlOrMeta+s");
+	const conflict = page.locator("[data-home-pane]");
+	await expect(conflict.getByRole("radio", { name: "둘 다" })).toBeVisible();
+	await conflict.getByRole("radio", { name: "둘 다" }).click();
+	await conflict.getByRole("button", { name: "해결 저장" }).click();
+	await expect(editor).toContainText("남의 글");
+	await expect(editor).toContainText("내 글");
+});
+
+test("the graph opens pages, narrows to the current one, filters, and reads as a list", async () => {
+	const page = await openHome();
+	await openDocument(page, "오프라인 동기화");
+	await view(page, "graph");
+	const canvas = page.locator("[data-home-graph] canvas");
+	const count = async () => Number(await canvas.getAttribute("data-graph-nodes"));
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	const all = await count();
+	await shoot(page, "graph-all-dark");
+	await page.locator("[data-graph-orphans]").click();
+	await expect.poll(count).toBeLessThan(all);
+	await page.locator('[data-graph-scope="local"]').click();
+	await expect(page.locator('[data-graph-hops="1"]')).toBeVisible();
+	const near = await count();
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	await shoot(page, "graph-local-dark");
+	await page.locator('[data-graph-hops="2"]').click();
+	await expect.poll(count).toBeGreaterThan(near);
+	await page.locator('[data-graph-scope="all"]').click();
+	await page.getByLabel("태그", { exact: true }).selectOption("검색");
+	await expect.poll(count).toBeLessThan(all);
+	await page.getByLabel("태그", { exact: true }).selectOption("");
+	await expect.poll(count).toBeGreaterThan(near);
+
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	await canvas.focus();
+	await page.keyboard.press("ArrowRight");
+	const said = page.locator('[data-home-graph] [aria-live="polite"]');
+	await expect(said).toContainText("오프라인 동기화");
+	for (const key of ["ArrowRight", "ArrowDown", "ArrowLeft", "ArrowUp"]) await page.keyboard.press(key);
+	await page.keyboard.press("Enter");
+	// A page opens; one nobody wrote asks for its name.
+	const naming = page.getByRole("dialog");
+	await expect(document(page).or(naming)).toBeVisible();
+	if (await naming.isVisible()) await naming.getByRole("button", { name: "취소" }).click();
+
+	await openHomeGraphList(page);
+	await page.locator("[data-home-graph-list]").getByRole("button", { name: "용어집" }).click();
+	await showsDocument(page, "references/glossary.md");
+});
+
+async function openHomeGraphList(page: Page): Promise<void> {
+	if ((await page.locator("[data-home-graph]").count()) === 0) await view(page, "graph");
+	await page.locator("[data-graph-orphans]").waitFor();
+	if ((await page.locator("[data-graph-orphans]").getAttribute("aria-pressed")) !== "true")
+		await page.locator("[data-graph-orphans]").click();
+	await page.locator("[data-graph-list]").click();
+}
+
+test("the inbox curates in one press, shows each commit's changes and undoes one", async () => {
+	const page = await openHome();
+	await inboxTab(page, "proposals");
+	await shoot(page, "inbox-dark");
+	await page.locator("[data-home-curate]").click();
+	await expect(page.locator('[data-home-view="inbox"]')).toHaveText("정리함");
+	await page.locator('[data-tab-id="history"]').click();
+	const commits = page.locator("[data-home-commits] button");
+	const before = await commits.count();
+	await expect(page.locator("[data-home-commit]")).toContainText("+");
+	await shoot(page, "history-dark");
+	await page.locator("[data-home-revert]").click();
+	await expect(commits).toHaveCount(before + 1);
+
+	await page.locator('[data-tab-id="gaps"]').click();
+	await expect(page.locator('[data-home-gap="missing"]')).toContainText("용량 계획");
+	await expect(page.locator('[data-home-gap="unreadable"]')).toBeVisible();
+	await page.locator('[data-home-gap="orphans"]').getByRole("button", { name: "용어집" }).click();
+	await showsDocument(page, "references/glossary.md");
+});
+
+test("a conflict with GitHub is settled part by part", async () => {
+	const page = await openHome({ home: "connected&homeConflict=1" });
+	await inboxTab(page, "conflicts");
+	const conflict = page.locator("[data-home-conflict]");
+	const resolve = conflict.getByRole("button", { name: "해결 저장" });
+	await expect(resolve).toBeDisabled();
+	await conflict.getByRole("radio", { name: "원격" }).click();
+	await shoot(page, "conflict-dark");
+	await resolve.click();
+	await expect(conflict).toHaveCount(0);
+	await openDocument(page, "오프라인 동기화");
+	await expect(document(page)).toContainText("저장은 로컬 커밋이 먼저다");
+	await expect(document(page)).toContainText("5분마다");
+});
+
+test("⌘K finds documents here and commands after >", async () => {
+	const page = await openHome();
+	await page.keyboard.press("ControlOrMeta+k");
+	const palette = page.getByRole("dialog");
+	await palette.locator("input").fill("한글");
+	await expect(palette.getByRole("option").first()).toContainText("한글 입력 교훈");
+	await shoot(page, "quick-switcher-dark");
+	await page.keyboard.press("Enter");
+	await showsDocument(page, "lessons/hangul-input.md");
+	await page.keyboard.press("ControlOrMeta+k");
+	await palette.locator("input").fill(">설정");
+	await expect(palette.locator('[data-command-name^="home-document:"]')).toHaveCount(0);
+	await expect(palette.getByRole("option").first()).toBeVisible();
+});
+
+test("a phone shows one area and puts the side panes in sheets", async () => {
+	const page = await openHome({ phone: true, theme: "light" });
+	await expect(page.locator("[data-home-tree]")).toHaveCount(0);
+	await page.locator('[data-home-toggle="tree"]').click();
+	await openDocument(page, "검색 순위 결정");
+	await showsDocument(page, "decisions/search-ranking.md");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await shoot(page, "phone-document-light");
+	await page.locator('[data-home-toggle="aside"]').click();
+	await expect(page.locator("[data-home-aside]")).toContainText("백링크");
+	await shoot(page, "phone-info-light");
+	await page.locator("[data-home-aside]").getByRole("button", { name: "순서", exact: true }).click();
+	await expect(page.locator("[data-home-aside]")).toHaveCount(0);
+	await view(page, "graph");
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	await expect(page.locator("[data-graph-list]")).toBeInViewport();
+	await shoot(page, "phone-graph-light");
+	const overflow = await page.evaluate(() => window.document.documentElement.scrollWidth - window.innerWidth);
+	expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test("five thousand documents stay usable: the tree is cut, the graph settles off the page's thread", async () => {
+	const page = await openHome({ home: "connected&homeDocs=5000" });
+	await showsDocument(page, "index.md");
+	expect(await page.locator('[data-home-tree] [role="treeitem"]').count()).toBeLessThan(1500);
+	await view(page, "graph");
+	await expect(page.locator("[data-home-graph] canvas")).toBeVisible();
+	// While the worker lays the graph out, the page answers in time.
+	const longest = await page.evaluate(async () => {
+		let last = performance.now();
+		let worst = 0;
+		for (let frame = 0; frame < 60; frame++) {
+			await new Promise(requestAnimationFrame);
+			worst = Math.max(worst, performance.now() - last);
+			last = performance.now();
+		}
+		return worst;
+	});
+	expect(longest).toBeLessThan(500);
+});

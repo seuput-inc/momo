@@ -2,7 +2,7 @@
  * The left side's first level: a 40 px icon rail beside the session list (Orca's app rail, stablyai/orca d75eb51,
  * `src/renderer/src/components/app-rail/AppRail.tsx`; adapted, THIRD_PARTY_NOTICES.txt). Top: Sessions (Orca's
  * Workspaces, which shows and hides the list), then the pages the list's nav cells opened (All sessions, Questions,
- * Agents, Schedules, Stats, Phone; hidden and overflow pages open from More). Foot: Settings and the Help
+ * Home repo, Agents, Schedules, Stats, Phone; hidden and overflow pages open from More). Foot: Settings and the Help
  * menu (Orca's account button holds both; Momo keeps Settings one press away). It stays while the list is hidden, so
  * the pages and the counts on them (the questions waiting, the sessions that need the person) are always in view.
  * One tab stop; the arrow keys, Home and End move within it (Orca's vertical toolbar). Lives in the session list's

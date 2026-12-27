@@ -128,7 +128,7 @@ export function withFileTab(tabs: FileTab[], path: string, keep: boolean): FileT
  * What fills the main area: the open session (transcript + composer), a page tab of the strip (`tab`: a bot group's
  * room or a bot's page, `pageTab` says which) or one of the destination pages.
  */
-export type Destination = "session" | "tab" | "agents" | "board" | "questions" | "insights" | "settings";
+export type Destination = "session" | "tab" | "agents" | "board" | "questions" | "home" | "insights" | "settings";
 export type PageDestination = Exclude<Destination, "session" | "tab">;
 /** The main area shows a tab of the strip: the session list docks beside it, where a destination page hides it. */
 export const showsStripTab = (state: { destination: string }): boolean =>
@@ -750,10 +750,11 @@ export const useUiStore = create<UiStore>()((set, get) => ({
 		if (destination === "settings") get().openSettings(section);
 		else if (destination === "agents")
 			get().openAgents(section && AGENTS_TABS.includes(section) ? (section as AgentsTab) : undefined);
-		else if (destination === "questions") transitionView(() => set({ destination }));
 		else if (destination === "board")
 			get().openBoard(section && BOARD_VIEWS.includes(section) ? (section as BoardView) : undefined);
-		else get().openInsights(section && INSIGHTS_TABS.includes(section) ? (section as InsightsTab) : undefined);
+		else if (destination === "insights")
+			get().openInsights(section && INSIGHTS_TABS.includes(section) ? (section as InsightsTab) : undefined);
+		else transitionView(() => set({ destination }));
 	},
 	closeDestination: () => {
 		const update = () => set({ destination: "session", pageTab: null });

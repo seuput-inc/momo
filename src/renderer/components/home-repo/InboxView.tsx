@@ -1,0 +1,385 @@
+/**
+ * What the curator does by itself, and what needs a person: waiting proposals with one button to run it now, every
+ * commit with its changes and an undo, conflicts to settle, and the gaps in what is written. Nothing here asks for an
+ * approval: a proposal is applied by the curator, and a commit is undone by a commit that reverses it.
+ */
+import { GitCommitHorizontal, Sparkles, Undo2 } from "lucide-react";
+import { useMemo, useRef, useState } from "react";
+import type { HomeConflict, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
+import { useShellMode } from "../../hooks/use-shell-mode";
+import { fill, useHomeWords } from "../../locales/home-repo";
+import { type HomeInboxTab, readHome, useHomeRepoStore } from "../../stores/home-repo";
+import { toast } from "../../stores/toast";
+import {
+	Badge,
+	type BadgeVariant,
+	Button,
+	EmptyState,
+	InlineNotice,
+	LinkButton,
+	ListRow,
+	MasterDetail,
+	SectionLabel,
+	Tabs,
+} from "../common";
+import { DiffLines, parseRepositoryDiff } from "../panels/scm/DiffLines";
+import { CommitRow, useLearnedCommits } from "./DocumentAside";
+import { knowledgeGaps } from "./graph-model";
+import { errorText, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
+import { MergeEditor } from "./MergeEditor";
+import { merge3 } from "./merge3";
+import { Rows } from "./Rows";
+import { type HomeReading, useHomeRead, useHomeRevision } from "./use-home-read";
+
+const PAGE = 100;
+const GAP_NODES = 10_000;
+
+export function InboxView({ onMissing }: { onMissing: (name: string) => void }) {
+	const words = useHomeWords();
+	const tab = useHomeRepoStore(state => state.inboxTab);
+	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
+	const conflicted = useHomeRepoStore(state => state.snapshot?.sync === "conflict");
+	const label: Record<HomeInboxTab, string> = {
+		proposals: words.proposals,
+		history: words.learning,
+		conflicts: words.conflicts,
+		gaps: words.gaps,
+	};
+	return (
+		<div className="flex min-h-0 flex-1 flex-col" data-home-inbox={tab}>
+			<div className="shrink-0 px-2 pt-0.5">
+				<Tabs
+					activeId={tab}
+					ariaLabel={words.inbox}
+					compact
+					onChange={id => useHomeRepoStore.getState().show("inbox", id as HomeInboxTab)}
+					tabs={(Object.keys(label) as HomeInboxTab[]).map(id => ({
+						id,
+						label: label[id],
+						badge:
+							id === "proposals" && pending > 0 ? pending : id === "conflicts" && conflicted ? "!" : undefined,
+					}))}
+				/>
+			</div>
+			{tab === "proposals" && <Proposals />}
+			{tab === "history" && <History />}
+			{tab === "conflicts" && <Conflicts />}
+			{tab === "gaps" && <Gaps onMissing={onMissing} />}
+		</div>
+	);
+}
+
+/** The states every list here goes through before it has rows. */
+function Waiting({ reading, empty }: { reading: HomeReading<unknown>; empty: string | null }) {
+	const words = useHomeWords();
+	if (reading.error !== null)
+		return (
+			<InlineNotice
+				action={
+					<Button onClick={reading.retry} size="sm">
+						{words.retry}
+					</Button>
+				}
+				title={errorText(words, reading.error, words.readFailed)}
+				tone="warning"
+			/>
+		);
+	if (reading.data === null) return <Rows count={5} />;
+	return empty === null ? null : <EmptyState size="sm" title={empty} />;
+}
+
+const STATE_TONE: Partial<Record<HomeReceipt["state"], BadgeVariant>> = { published: "success", rejected: "warning" };
+
+function ProposalRow({ receipt }: { receipt: HomeReceipt }) {
+	const words = useHomeWords();
+	const { proposal, state, reason } = receipt;
+	const kind: HomeProposal["kind"] = proposal.kind;
+	return (
+		<ListRow
+			description={reason ?? `${proposal.problem} → ${proposal.resolution}`}
+			descriptionLines={2}
+			leading={
+				<span className="flex w-14 shrink-0">
+					<Badge size="xs" variant="muted">
+						{words.kinds[kind]}
+					</Badge>
+				</span>
+			}
+			meta={
+				<Badge size="xs" variant={STATE_TONE[state] ?? "info"}>
+					{words.states[state]}
+				</Badge>
+			}
+			size="sm"
+			title={proposal.title}
+			tooltip={[...proposal.appliesTo, ...proposal.evidence].join(" · ") || undefined}
+		/>
+	);
+}
+
+function Proposals() {
+	const words = useHomeWords();
+	const revision = useHomeRevision();
+	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
+	const generation = useHomeRepoStore(state => state.snapshot?.generation);
+	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}:${generation}`);
+	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
+	const { busy, run } = useHomeAction(words);
+	const receipts = inbox.data?.receipts ?? [];
+	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
+	return (
+		<div className="min-h-0 flex-1 overflow-y-auto p-2">
+			{mayManage() && (
+				<div className="mb-1 flex px-1">
+					<Button
+						data-home-curate
+						disabled={receipts.length === 0}
+						icon={<Sparkles />}
+						loading={busy === "runCurator"}
+						onClick={() => void run({ op: "runCurator" }).then(inbox.retry)}
+						size="sm"
+						variant="primary"
+					>
+						{busy === "runCurator" ? words.curating : words.curate}
+					</Button>
+				</div>
+			)}
+			<Waiting empty={receipts.length === 0 && refused.length === 0 ? words.noProposals : null} reading={inbox} />
+			{receipts.map((receipt, at) => (
+				<ProposalRow key={`${receipt.created}:${at}`} receipt={receipt} />
+			))}
+			{refused.length > 0 && (
+				<section aria-label={words.rejected} className="mt-2">
+					<SectionLabel className="px-2" count={refused.length}>
+						{words.rejected}
+					</SectionLabel>
+					{refused.map((receipt, at) => (
+						<ProposalRow key={`${receipt.created}:${at}`} receipt={receipt} />
+					))}
+				</section>
+			)}
+		</div>
+	);
+}
+
+function History() {
+	const words = useHomeWords();
+	const revision = useHomeRevision();
+	const phone = useShellMode() === "phone";
+	const [limit, setLimit] = useState(PAGE);
+	const history = useHomeRead({ op: "history" as const, limit }, revision);
+	const learned = useLearnedCommits();
+	const picked = useHomeRepoStore(state => state.commit);
+	const commits = history.data?.commits ?? [];
+	// A document's own history can name a commit older than the rows here.
+	const oid = picked ?? (phone ? null : (commits[0]?.oid ?? null));
+	const show = (commit: string | null) => useHomeRepoStore.getState().show("inbox", "history", commit);
+	return (
+		<MasterDetail
+			className="min-h-0 flex-1"
+			detail={oid ? <CommitChanges key={oid} oid={oid} /> : <EmptyState size="sm" title={words.pickCommit} />}
+			label={words.learning}
+			list={
+				<div className="min-h-0 flex-1 overflow-y-auto p-1.5" data-home-commits>
+					<Waiting empty={commits.length === 0 ? words.noHistory : null} reading={history} />
+					{commits.map(commit => (
+						<CommitRow
+							commit={commit}
+							key={commit.oid}
+							learned={learned.has(commit.oid)}
+							onClick={() => show(commit.oid)}
+							selected={commit.oid === oid}
+						/>
+					))}
+					{commits.length >= limit && (
+						<Button className="w-full" onClick={() => setLimit(limit + PAGE)} size="sm" variant="ghost">
+							{words.more}
+						</Button>
+					)}
+				</div>
+			}
+			onBack={() => show(null)}
+			open={phone && picked !== null}
+		/>
+	);
+}
+
+interface FileChange {
+	path: string;
+	diff: string;
+}
+
+/** A commit's diff by file: `diff --git a/x b/x` opens each one. */
+export function filesOf(diff: string): FileChange[] {
+	return diff
+		.split(/^(?=diff --git )/m)
+		.filter(part => part.startsWith("diff --git "))
+		.map(part => {
+			const named = /^\+\+\+ (?:b\/)?(.+?)\t?$/m.exec(part)?.[1];
+			const before = /^--- (?:a\/)?(.+?)\t?$/m.exec(part)?.[1];
+			const header = / b\/(.+)$/m.exec(part.split("\n", 1)[0] ?? "")?.[1];
+			const path = [named, before, header].find(item => item && item !== "/dev/null") ?? "";
+			return { path, diff: part };
+		});
+}
+
+function CommitChanges({ oid }: { oid: string }) {
+	const words = useHomeWords();
+	const revision = useHomeRevision();
+	const diff = useHomeRead({ op: "diff" as const, oid }, "");
+	const history = useHomeRead({ op: "history" as const, limit: PAGE }, revision);
+	const commit = history.data?.commits.find(item => item.oid === oid);
+	const head = useHomeRepoStore(state => state.snapshot?.head ?? null);
+	const nodes = useHomeRepoStore(state => state.nodes);
+	const { busy, run } = useHomeAction(words);
+	const files = useMemo(
+		() => filesOf(diff.data?.diff ?? "").map(file => ({ path: file.path, lines: parseRepositoryDiff(file.diff) })),
+		[diff.data],
+	);
+	const [scroller, setScroller] = useState<HTMLDivElement | null>(null);
+	return (
+		<div className="flex min-h-0 min-w-0 flex-1 flex-col" data-home-commit={oid}>
+			<div className="flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-line) px-3">
+				<GitCommitHorizontal aria-hidden className="size-(--sc-icon-sm) shrink-0 text-(--sc-text-muted)" />
+				<span className="min-w-0 flex-1 truncate text-sc-sm font-medium">
+					{commit?.subject ?? oid.slice(0, 10)}
+				</span>
+				{mayManage() && head && (
+					<Button
+						data-home-revert
+						icon={<Undo2 />}
+						loading={busy === oid}
+						onClick={() =>
+							void run(
+								{ op: "revert", oid, expectedHead: head },
+								{ title: words.revertFailed, done: words.reverted },
+							).then(done => done && useHomeRepoStore.getState().show("inbox", "history", null))
+						}
+						size="sm"
+					>
+						{words.revert}
+					</Button>
+				)}
+			</div>
+			<div className="min-h-0 flex-1 overflow-y-auto" ref={setScroller}>
+				<div>
+					<Waiting empty={diff.data && files.length === 0 ? words.noTextChange : null} reading={diff} />
+					{files.map(file => (
+						<section aria-label={file.path} key={file.path}>
+							<div className="px-3 py-1.5 text-sc-sm">
+								{nodes.some(node => node.path === file.path) ? (
+									<LinkButton onClick={() => useHomeRepoStore.getState().open(file.path)}>
+										{file.path}
+									</LinkButton>
+								) : (
+									<span className="text-(--sc-text-muted)">{file.path}</span>
+								)}
+							</div>
+							<DiffLines inFlow lines={file.lines} path={file.path} scroller={scroller} />
+						</section>
+					))}
+				</div>
+			</div>
+		</div>
+	);
+}
+
+function Conflicts() {
+	const words = useHomeWords();
+	const revision = useHomeRevision();
+	const sync = useHomeRepoStore(state => state.snapshot?.sync);
+	const reading = useHomeRead({ op: "conflicts" as const }, `${revision}:${sync}`);
+	const conflicts = reading.data?.conflicts ?? [];
+	return (
+		<div className="min-h-0 flex-1 overflow-y-auto p-3">
+			<Waiting empty={conflicts.length === 0 ? words.noConflicts : null} reading={reading} />
+			{conflicts.map(conflict => (
+				<Conflict conflict={conflict} key={`${conflict.path}:${conflict.remoteHead}`} onDone={reading.retry} />
+			))}
+		</div>
+	);
+}
+
+function Conflict({ conflict, onDone }: { conflict: HomeConflict; onDone: () => void }) {
+	const words = useHomeWords();
+	const { path, base, local, remote, remoteHead } = conflict;
+	const [busy, setBusy] = useState(false);
+	const alive = useRef(true);
+	const parts = useMemo(() => {
+		// A version that is gone has nothing to merge line by line: the choice is the whole document.
+		if (local === null || remote === null || base === null)
+			return [{ kind: "conflict" as const, base: base ?? "", local: local ?? "", remote: remote ?? "" }];
+		return merge3(base, local, remote);
+	}, [base, local, remote]);
+	const resolve = async (markdown: string) => {
+		setBusy(true);
+		try {
+			// The save names the text on this computer, which a deletion may have taken away.
+			const current = await readHome({ op: "document", path }).catch(() => null);
+			await window.omp.homeRepo.save({
+				opId: crypto.randomUUID(),
+				path,
+				expectedBlob: current?.blob ?? null,
+				markdown,
+				remoteHead,
+			});
+			toast({ variant: "success", message: words.resolved });
+			await useHomeRepoStore.getState().refresh();
+			onDone();
+		} catch (error) {
+			reportFailure(words, words.failed, error);
+		} finally {
+			if (alive.current) setBusy(false);
+		}
+	};
+	return (
+		<section aria-label={path} className="mb-3" data-home-conflict={path}>
+			<h3 className="mb-1 truncate text-sc-sm font-medium">{path}</h3>
+			{maySave() && <MergeEditor busy={busy} onResolve={text => void resolve(text)} parts={parts} path={path} />}
+		</section>
+	);
+}
+
+function Gaps({ onMissing }: { onMissing: (name: string) => void }) {
+	const words = useHomeWords();
+	const revision = useHomeRevision();
+	const graph = useHomeRead({ op: "graph" as const, limit: GAP_NODES }, revision);
+	const gaps = useMemo(() => graph.data && knowledgeGaps(graph.data.nodes, graph.data.edges), [graph.data]);
+	const open = useHomeRepoStore.getState().open;
+	const nothing = gaps && gaps.missing.length + gaps.orphans.length + gaps.unreadable.length === 0;
+	const documents = (label: string, items: { path: string; title: string }[], name: string) =>
+		items.length > 0 && (
+			<section aria-label={label} data-home-gap={name}>
+				<SectionLabel className="px-2 pt-2" count={items.length}>
+					{label}
+				</SectionLabel>
+				{items.slice(0, PAGE).map(({ path, title }) => (
+					<ListRow key={path} meta={path} onClick={() => open(path)} size="sm" title={title} />
+				))}
+			</section>
+		);
+	return (
+		<div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+			<Waiting empty={nothing ? words.noGaps : null} reading={graph} />
+			{gaps && gaps.missing.length > 0 && (
+				<section aria-label={words.wanted} data-home-gap="missing">
+					<SectionLabel className="px-2 pt-1" count={gaps.missing.length}>
+						{words.wanted}
+					</SectionLabel>
+					{gaps.missing.slice(0, PAGE).map(({ name, sources }) => (
+						<ListRow
+							description={sources.slice(0, 4).join(", ")}
+							key={name}
+							meta={fill(words.wantedBy, { n: sources.length })}
+							onClick={maySave() ? () => onMissing(name) : undefined}
+							size="sm"
+							title={maySave() ? fill(words.createLinked, { name }) : name}
+						/>
+					))}
+				</section>
+			)}
+			{gaps && documents(words.unlinked, gaps.orphans, "orphans")}
+			{gaps && documents(words.unreadable, gaps.unreadable, "unreadable")}
+		</div>
+	);
+}
