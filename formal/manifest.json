@@ -346,7 +346,7 @@
 				"resources/gui-bridge/agent-control.ts:773-779",
 				"resources/gui-bridge/agent-control.ts:802-815"
 			],
-			"syncCommit": "aa5384b6e6511a59962de6257e137c76c65e7d26"
+			"syncCommit": "7d6746f91a859c8173528234961cff7bb0d70dd0"
 		},
 		{
 			"id": "relaunch-once",
