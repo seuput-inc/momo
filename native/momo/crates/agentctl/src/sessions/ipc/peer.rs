@@ -59,7 +59,7 @@ fn folder(index: &Binding, params: &Value) -> Result<Option<String>, Fault> {
     }
 }
 
-fn page(mut list: Value, request: &Value) -> Result<Value, Fault> {
+fn page(edition: &Edition, request: &Value) -> Result<Value, Fault> {
     let mut offset = request["offset"]
         .as_u64()
         .filter(|n| *n <= 9_007_199_254_740_991)
@@ -70,15 +70,14 @@ fn page(mut list: Value, request: &Value) -> Result<Value, Fault> {
     {
         return Err(invalid());
     }
-    if request["version"] != list["version"] {
+    if request["version"] != edition.version {
         offset = 0;
     }
-    let rows = list["sessions"].as_array_mut().ok_or_else(invalid)?;
-    let total = rows.len();
+    let mut scratch = Vec::new();
     let mut batch = Vec::new();
     let mut bytes = 0;
-    for row in rows.iter_mut().skip(offset) {
-        let size = serde_json::to_vec(row).map_err(Fault::internal)?.len();
+    for (i, row) in edition.sessions.iter().enumerate().skip(offset) {
+        let size = edition.row_bytes(i, &mut scratch)?;
         if size > PAGE_BYTES {
             return Err(Fault::new(
                 "remote_blocked",
@@ -89,12 +88,13 @@ fn page(mut list: Value, request: &Value) -> Result<Value, Fault> {
             break;
         }
         bytes += size;
-        batch.push(row.take());
+        batch.push(row.clone());
     }
     let next = offset + batch.len();
+    let mut list = edition.metadata();
     list["sessions"] = Value::Array(batch);
     list["offset"] = json!(offset);
-    if next < total {
+    if next < edition.sessions.len() {
         list["next"] = json!(next);
     }
     Ok(list)
@@ -107,6 +107,13 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
         return Err(invalid());
     }
     let for_agents = params["forAgents"] == true;
+    if !for_agents && cwd.is_none() && params["versioned"] == true {
+        let edition = listing::list(ctx, None).await?;
+        return match params.get("page") {
+            Some(request) => page(&edition, request),
+            None => Ok(edition.into_value()),
+        };
+    }
     let mut list = if for_agents {
         // No live-only aliases or hidden journal contents in a listing for
         // agents. The stock index and the local journal reader own this data.
@@ -143,7 +150,7 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
         listing::decorate(rows, &facts);
         json!({"forAgents":true,"ready":ready,"sessions":rows})
     } else {
-        listing::list(ctx, None).await?
+        listing::list(ctx, None).await?.into_value()
     };
     let rows = list["sessions"].as_array_mut().ok_or_else(invalid)?;
     if let Some(cwd) = &cwd {
@@ -153,16 +160,11 @@ async fn list(ctx: IpcContext, params: &Value) -> Result<Value, Fault> {
                 .is_some_and(|s| index.resolve(s) == *cwd)
         });
     }
-    if for_agents || cwd.is_some() || params["versioned"] != true {
-        deleted::retain_visible(rows, |row| row["path"].as_str());
-        if for_agents {
-            return Ok(list);
-        }
-        return Ok(list["sessions"].take());
-    }
-    match params.get("page") {
-        Some(request) => page(list, request),
-        None => Ok(list),
+    deleted::retain_visible(rows, |row| row["path"].as_str());
+    if for_agents {
+        Ok(list)
+    } else {
+        Ok(list["sessions"].take())
     }
 }
 
@@ -325,24 +327,59 @@ mod tests {
     use super::*;
     #[test]
     fn catalog_pages_resume_only_the_edition_that_sent_the_offset() {
-        let list = json!({"version":"first.2","sources":{"live":true,"stock":true,"native":true},"sessions":[
-            {"path":"one","title":"x".repeat(PAGE_BYTES/2)},{"path":"two","title":"x".repeat(PAGE_BYTES/2)}]});
-        let restart = page(list.clone(), &json!({"offset":1,"version":"first.1"})).unwrap();
+        let list = Edition::new(
+            "first.2".into(),
+            vec![
+                json!({"path":"one","title":"x".repeat(PAGE_BYTES/2)}),
+                json!({"path":"two","title":"x".repeat(PAGE_BYTES/2)}),
+            ],
+            Some(json!({"live":true,"stock":true,"native":true})),
+        );
+        let restart = page(&list, &json!({"offset":1,"version":"first.1"})).unwrap();
         assert_eq!(restart["offset"], 0);
         assert_eq!(restart["next"], 1);
         assert_eq!(restart["sessions"][0]["path"], "one");
-        let last = page(list, &json!({"offset":1,"version":"first.2"})).unwrap();
+        let last = page(&list, &json!({"offset":1,"version":"first.2"})).unwrap();
         assert_eq!(last["sessions"][0]["path"], "two");
         assert!(last.get("next").is_none());
         assert_eq!(last["sources"], restart["sources"]);
         assert!(
             page(
-                json!({"sessions":["x".repeat(PAGE_BYTES)]}),
+                &Edition::new("big.1".into(), vec![json!("x".repeat(PAGE_BYTES))], None),
                 &json!({"offset":0})
             )
             .is_err()
         );
     }
+
+    #[test]
+    fn exact_page_limit_and_retry_offsets_use_encoded_bytes_of_this_version() {
+        // The surrounding JSON quotes count too. A request beyond the last row still returns
+        // the requested offset on this version, and restarts from zero on any other version.
+        let first = json!("a".repeat(PAGE_BYTES - 2));
+        let edition = Edition::new("h.1".into(), vec![first, json!("b")], None);
+        let head = page(&edition, &json!({"offset":0})).unwrap();
+        assert_eq!(head["next"], 1);
+        assert_eq!(head["sessions"].as_array().unwrap().len(), 1);
+        let beyond = page(&edition, &json!({"offset":3,"version":"h.1"})).unwrap();
+        assert_eq!(beyond["offset"], 3);
+        assert_eq!(beyond["sessions"], json!([]));
+        assert!(beyond.get("next").is_none());
+        let new = Edition::new("h.2".into(), vec![json!("c"), json!("d")], None);
+        let restart = page(&new, &json!({"offset":1,"version":"h.1"})).unwrap();
+        assert_eq!(restart["offset"], 0);
+        assert_eq!(restart["sessions"], json!(["c", "d"]));
+        assert!(restart.get("next").is_none());
+        for bad in [
+            json!({}),
+            json!({"offset":-1}),
+            json!({"offset":0,"version":9}),
+            json!({"offset":9_007_199_254_740_992_u64}),
+        ] {
+            assert_eq!(page(&edition, &bad).unwrap_err().code, "invalid_params");
+        }
+    }
+
     #[tokio::test]
     async fn paired_handoff_uses_the_host_profile_and_authenticated_sender() {
         let dir = tempfile::tempdir().unwrap();

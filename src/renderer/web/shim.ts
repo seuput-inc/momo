@@ -133,8 +133,11 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 		return readBytes(C.FS_READ_BINARY, args);
 	}
 
-	/** A call that answers a file's bytes on the wire (inline or by `/blob`), as the bytes. */
-	async function readBytes(channel: string, args: unknown[], release = false): Promise<IpcFsReadBinaryResult> {
+	/** A file read or copy consumes its URL here. Media streams and transcript pictures keep theirs. */
+	async function readBytes(
+		channel: typeof C.FS_READ_BINARY | typeof C.FS_SAVE_COPY,
+		args: unknown[],
+	): Promise<IpcFsReadBinaryResult> {
 		const wire = await transport.invoke<WireReadBinary>(channel, ...args);
 		const { dataBase64, blobUrl, ...rest } = wire;
 		if (wire.data instanceof Uint8Array) return { ...rest, data: wire.data };
@@ -145,7 +148,11 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 				if (!response.ok) return { ...rest, ok: false, data: new Uint8Array(), error: `blob ${response.status}` };
 				return { ...rest, data: new Uint8Array(await response.arrayBuffer()) };
 			} finally {
-				if (release) transport.send(WEB_HOST_CHANNELS.BLOB_RELEASE, blobUrl);
+				try {
+					transport.send(WEB_HOST_CHANNELS.BLOB_RELEASE, blobUrl);
+				} catch {
+					// A lost link leaves the blob to expire. Keep the original read result or error.
+				}
 			}
 		}
 		return { ...rest, data: new Uint8Array() };
@@ -514,11 +521,7 @@ export function createWebOmp(env: ShimEnv): WebOmp {
 			pathForFile,
 			uploadToHost,
 			readModelRange: (path, offset, length, tabId, model) =>
-				readBytes(
-					C.FS_READ_BINARY,
-					[{ path, tabId, modelRange: { offset, length, ...(model !== undefined && { model }) } }],
-					true,
-				),
+				readBinary([{ path, tabId, modelRange: { offset, length, ...(model !== undefined && { model }) } }]),
 		},
 	};
 

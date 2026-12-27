@@ -55,46 +55,136 @@ pub(super) enum BackendPlan {
     },
 }
 
+impl Entry {
+    fn tab_facts(&self) -> Value {
+        let run = &self.tracking.run;
+        let mut facts = Map::new();
+        facts.insert(
+            "title".into(),
+            Value::from(self.title.clone().flatten().unwrap_or_default()),
+        );
+        let busy = self.busy();
+        facts.insert("busy".into(), Value::from(busy));
+        if busy && let Some(since) = run.since {
+            facts.insert("runningSince".into(), Value::from(since));
+        }
+        facts.insert(
+            "awaitingConnection".into(),
+            Value::from(self.awaiting_connection),
+        );
+        facts.insert(
+            "retrying".into(),
+            Value::from(self.tracking.retry.is_some()),
+        );
+        facts.insert(
+            "scheduledRetry".into(),
+            Value::from(self.scheduled_retry.is_some()),
+        );
+        if let Some(opener) = &self.opened_by {
+            facts.insert("openedBy".into(), Value::from(opener.clone()));
+        }
+        if run.compacting == Some(true) {
+            facts.insert("compacting".into(), Value::from(true));
+        }
+        Value::Object(facts)
+    }
+
+    fn has_draft(&self) -> bool {
+        self.drafts.iter().any(|(name, reports)| {
+            name == "set_next_prompt_draft" && reports.values().any(|empty| !empty)
+        })
+    }
+
+    fn former_tab_ids(&self) -> &[String] {
+        self.former
+            .as_ref()
+            .filter(|(file, _)| Some(file) == self.session_file.as_ref())
+            .map(|(_, ids)| ids.as_slice())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn control_fields(&self, row: &mut Value, desktop: bool) -> [(String, Value); 4] {
+        // Keep an account-switch replay local to control, separate from relaunch resumption.
+        if row["lastRun"]["stopReason"] == "error" && !self.tracking.run.pending_starts.is_empty() {
+            row["resuming"] = Value::Bool(true);
+        }
+        if desktop && !self.checkout_peers.is_empty() {
+            row["checkoutPeers"] = json!(self.checkout_peers);
+        }
+        [
+            ("facts".into(), self.tab_facts()),
+            ("formerIds".into(), json!(self.former_tab_ids())),
+            ("hasDraft".into(), Value::Bool(self.has_draft())),
+            ("sessionMoved".into(), Value::Bool(self.touched != 0)),
+        ]
+    }
+}
+
+pub(super) struct ControlWindow {
+    pub win: i64,
+    pub tabs: Vec<Value>,
+    pub asks: Value,
+}
+
+impl Pool {
+    /// Build only after the last window callback. No entry references span a wait.
+    pub(super) fn control_entries(&self) -> HashMap<&str, &Entry> {
+        self.entries
+            .iter()
+            .rev()
+            .map(|entry| (entry.tab_id.as_str(), entry))
+            .collect()
+    }
+
+    /// The desktop needs the kind only for held sessions, without building
+    /// and reading back an entire summarySources list.
+    pub(super) fn summary_requests(
+        &self,
+        tab_seq: impl Fn(&str) -> Option<u64>,
+    ) -> HashMap<u64, Vec<Value>> {
+        let mut asks: HashMap<u64, Vec<Value>> = HashMap::new();
+        for (id, owner) in self.request_owners.iter() {
+            if self.sign_in_requests.contains(id) || self.answering.contains(id) {
+                continue;
+            }
+            let Some(held) = self.request_bodies.get(id) else {
+                continue;
+            };
+            let (seq, visible_id) = match self.routed.get(id) {
+                None => (*owner, id.clone()),
+                Some(super::state::Routed::Escalated(chat)) => {
+                    let Some(seq) = tab_seq(chat) else {
+                        continue;
+                    };
+                    (seq, format!("{}{id}", super::routes::ESCALATED_PREFIX))
+                }
+                Some(_) => continue,
+            };
+            asks.entry(seq).or_default().push(json!({
+                "id": visible_id,
+                "kind": if held.kinds.approval { "approval" } else { "input" },
+                "label": held.label,
+                "askedAt": held.asked_at,
+            }));
+        }
+
+        asks
+    }
+
+    pub(super) fn summary_ask_kind(requests: &[Value]) -> &'static str {
+        if requests.iter().any(|row| row["kind"] == "approval") {
+            "approval"
+        } else {
+            "input"
+        }
+    }
+}
+
 impl Ctx {
     // ---- reads ------------------------------------------------------------------------------------------------
 
     pub(super) fn tab_facts(&self, tab: &str) -> Value {
-        self.with(|pool| {
-            let Some(entry) = pool.entry(tab) else {
-                return Value::Null;
-            };
-            let run = &entry.tracking.run;
-            let mut facts = Map::new();
-            facts.insert(
-                "title".into(),
-                Value::from(entry.title.clone().flatten().unwrap_or_default()),
-            );
-            facts.insert("busy".into(), Value::from(entry.busy()));
-            if entry.busy()
-                && let Some(since) = run.since
-            {
-                facts.insert("runningSince".into(), Value::from(since));
-            }
-            facts.insert(
-                "awaitingConnection".into(),
-                Value::from(entry.awaiting_connection),
-            );
-            facts.insert(
-                "retrying".into(),
-                Value::from(entry.tracking.retry.is_some()),
-            );
-            facts.insert(
-                "scheduledRetry".into(),
-                Value::from(entry.scheduled_retry.is_some()),
-            );
-            if let Some(opener) = &entry.opened_by {
-                facts.insert("openedBy".into(), Value::from(opener.clone()));
-            }
-            if run.compacting == Some(true) {
-                facts.insert("compacting".into(), Value::from(true));
-            }
-            Value::Object(facts)
-        })
+        self.with(|pool| pool.entry(tab).map_or(Value::Null, Entry::tab_facts))
     }
 
     /// What an automatic update restart must wait for on this computer's tabs.
@@ -146,11 +236,7 @@ impl Ctx {
     }
 
     pub(super) fn has_draft(&self, tab: &str) -> bool {
-        self.with(|pool| {
-            pool.entry(tab)
-                .and_then(|entry| entry.drafts.get(&"set_next_prompt_draft".to_string()))
-                .is_some_and(|reports| reports.values().any(|empty| !empty))
-        })
+        self.with(|pool| pool.entry(tab).is_some_and(Entry::has_draft))
     }
 
     /// `noteDraft`: a window reports whether its composer draft for the tab is empty. The tab's omp hears "empty" only
@@ -1251,7 +1337,6 @@ impl Ctx {
         self.with(|pool| json!(pool.entry(tab).map(Pool::windows_of).unwrap_or_default()))
     }
 
-    /// Every window that owns a live tab, in tab acquisition order.
     /// Every live tab, in acquisition order.
     pub(super) fn tab_ids(&self) -> Value {
         self.with(|pool| {
@@ -1264,16 +1349,20 @@ impl Ctx {
         })
     }
 
-    pub(super) fn tab_windows(&self) -> Value {
+    /// Every window that owns a live tab, in tab acquisition order.
+    fn owning_windows(&self) -> Vec<i64> {
         self.with(|pool| {
-            let mut wins: Vec<i64> = Vec::new();
-            for entry in &pool.entries {
-                if !wins.contains(&entry.win_id) {
-                    wins.push(entry.win_id);
-                }
-            }
-            json!(wins)
+            let mut seen = HashSet::new();
+            pool.entries
+                .iter()
+                .map(|entry| entry.win_id)
+                .filter(|win| seen.insert(*win))
+                .collect()
         })
+    }
+
+    pub(super) fn tab_windows(&self) -> Value {
+        json!(self.owning_windows())
     }
 
     pub(super) fn active_tab_for_window(&self, win: i64) -> Value {
@@ -1666,34 +1755,7 @@ impl Ctx {
     /// paired host and a view of a device's tab here are left out.
     pub(super) fn summary_sources(&self) -> Value {
         self.with(|pool| {
-            let mut asks: HashMap<u64, Vec<Value>> = HashMap::new();
-            for (id, owner) in pool.request_owners.iter() {
-                if pool.sign_in_requests.contains(id) || pool.answering.contains(id) {
-                    continue;
-                }
-                let Some(held) = pool.request_bodies.get(id) else {
-                    continue;
-                };
-                let (seq, visible_id) = match pool.routed.get(id) {
-                    None => (*owner, id.clone()),
-                    Some(super::state::Routed::Escalated(chat)) => {
-                        let Some(entry) = pool.entry(chat) else {
-                            continue;
-                        };
-                        (
-                            entry.seq,
-                            format!("{}{id}", super::routes::ESCALATED_PREFIX),
-                        )
-                    }
-                    Some(_) => continue,
-                };
-                asks.entry(seq).or_default().push(json!({
-                    "id": visible_id,
-                    "kind": if held.kinds.approval { "approval" } else { "input" },
-                    "label": held.label,
-                    "askedAt": held.asked_at,
-                }));
-            }
+            let mut asks = pool.summary_requests(|chat| pool.entry(chat).map(|e| e.seq));
             let list: Vec<Value> = pool
                 .entries
                 .iter()
@@ -1702,12 +1764,10 @@ impl Ctx {
                     let Some(requests) = asks.remove(&entry.seq) else {
                         return json!({"tabId": entry.tab_id, "ask": null});
                     };
-                    let ask = if requests.iter().any(|row| row["kind"] == "approval") {
-                        "approval"
-                    } else {
-                        "input"
-                    };
-                    json!({"tabId": entry.tab_id, "ask": ask, "requests": requests})
+                    let mut source =
+                        json!({"tabId": entry.tab_id, "ask": Pool::summary_ask_kind(&requests)});
+                    source["requests"] = Value::Array(requests);
+                    source
                 })
                 .collect();
             Value::Array(list)
@@ -2006,14 +2066,9 @@ impl Ctx {
     pub(super) fn former_tab_ids(&self, tab: &str) -> Vec<String> {
         self.with(|pool| {
             pool.entry(tab)
-                .and_then(|entry| {
-                    entry
-                        .former
-                        .as_ref()
-                        .filter(|(file, _)| Some(file) == entry.session_file.as_ref())
-                        .map(|(_, ids)| ids.clone())
-                })
+                .map(Entry::former_tab_ids)
                 .unwrap_or_default()
+                .to_vec()
         })
     }
 
@@ -2039,49 +2094,45 @@ impl Ctx {
         })
     }
 
-    /// `controlTabs`: what the control tools' snapshot reads of every window that owns a tab, in one call instead of
-    /// several per tab (main's thread waits on each): per window (`tabWindows`'s order) its `tabsForWindow` rows and
-    /// `openRequests`, each row with its tab's `tabFacts`, `formerTabIds`, `hasDraft` and owner window
-    /// (`windowOfTab`) under `control`.
-    pub(super) async fn control_tabs(&self) -> R<Value> {
-        let wins: Vec<i64> = serde_json::from_value(self.tab_windows()).unwrap_or_default();
+    /// Each window in acquisition order, with every ask under the tab that raised it.
+    /// A question a bot holds is still that session's to answer.
+    pub(super) async fn control_windows(&self) -> R<Vec<ControlWindow>> {
+        let wins = self.owning_windows();
         let mut windows = Vec::with_capacity(wins.len());
         for win in wins {
-            let mut tabs = self.tabs_for_window(win).await?;
-            for row in &mut tabs {
-                let tab = row["tabId"].as_str().unwrap_or_default().to_string();
-                // A failed worker can already be preparing its replay on a new account.
-                // Its opener must not report a terminal failure during that gap. Keep this
-                // local to the control snapshot, separate from relaunch continuation state.
-                if row["lastRun"]["stopReason"] == "error"
-                    && self.with(|pool| {
-                        pool.entry(&tab)
-                            .is_some_and(|entry| !entry.tracking.run.pending_starts.is_empty())
-                    })
-                {
-                    row["resuming"] = Value::Bool(true);
-                }
-                if self.out.id() == super::DESKTOP
-                    && let Some(peers) = self.with(|p| {
-                        p.entry(&tab)
-                            .filter(|e| !e.checkout_peers.is_empty())
-                            .map(|e| json!(e.checkout_peers))
-                    })
-                {
-                    row["checkoutPeers"] = peers;
-                }
-                row["control"] = json!({
-                    "facts": self.tab_facts(&tab),
-                    "formerIds": self.former_tab_ids(&tab),
-                    "hasDraft": self.has_draft(&tab),
-                    "sessionMoved": self.with(|pool| pool.entry(&tab).is_none_or(|entry| entry.touched != 0)),
-                    "owner": self.window_of_tab(&tab),
-                });
-            }
-            // Every ask under the tab that raised it: a question a bot holds is still that session's to answer.
-            windows.push(json!({"win": win, "tabs": tabs, "asks": self.requests_of(win, false)}));
+            windows.push(ControlWindow {
+                win,
+                tabs: self.tabs_for_window(win).await?,
+                asks: self.requests_of(win, false),
+            });
         }
-        Ok(Value::Array(windows))
+        Ok(windows)
+    }
+
+    /// `controlTabs` also includes viewer rows and reports each row's owner.
+    pub(super) async fn control_tabs(&self) -> R<Value> {
+        let windows = self.control_windows().await?;
+        let desktop = self.out.id() == super::DESKTOP;
+        Ok(self.with(|pool| {
+            let entries = pool.control_entries();
+            Value::Array(windows.into_iter().map(|mut window| {
+                for row in &mut window.tabs {
+                    let tab = row["tabId"].as_str().unwrap_or_default();
+                    if let Some(entry) = entries.get(tab) {
+                        let mut fields = Map::from_iter(entry.control_fields(row, desktop));
+                        fields.insert("owner".into(), entry.win_id.into());
+                        row["control"] = Value::Object(fields);
+                    } else {
+                        row["control"] = json!({"facts":null, "formerIds":[], "hasDraft":false,
+                            "sessionMoved":true, "owner":null});
+                    }
+                }
+                let mut group = json!({"win":window.win});
+                group["tabs"] = Value::Array(window.tabs);
+                group["asks"] = window.asks;
+                group
+            }).collect())
+        }))
     }
 
     pub(super) async fn memory_tabs(&self) -> R<Value> {

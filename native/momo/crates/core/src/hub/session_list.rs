@@ -4,11 +4,13 @@
 use super::{Kind, Out, Outcome, params, session_rows};
 use crate::remote::devices::notices::older_version;
 use crate::server::{Events, Fault};
+use crate::sessions::ipc::{Completion, Edition, Publication, Revision};
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 pub(super) const KIND: Kind = Kind {
     name: "sessionList",
@@ -25,6 +27,16 @@ thread_local! {
 struct Catalog {
     sessions: Vec<Value>,
     sources: Option<Value>,
+}
+
+impl Catalog {
+    fn numbered(self, epoch: &str, serial: u64) -> Arc<Edition> {
+        Arc::new(Edition::new(
+            format!("{epoch}.{serial}"),
+            self.sessions,
+            self.sources,
+        ))
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -63,7 +75,7 @@ struct List {
     state: Checkpoint,
     /// The generation at which a paired host's list is being read.
     reading: Option<i64>,
-    copy: Catalog,
+    copy: Arc<Edition>,
     // V8's Date.parse of the host's modified strings. A legacy host may use a non-ISO spelling.
     dates: HashMap<String, i64>,
 }
@@ -81,13 +93,14 @@ fn open(id: u64, raw: &RawValue, out: Out) -> Result<(), Fault> {
     let args: Open = params(raw)?;
     let copy = args.copy.unwrap_or_default();
     let dates = date_map(&copy.sessions, args.dates);
+    let state = args.checkpoint.unwrap_or_default();
     let list = List {
         out: Target::Hub(out),
+        copy: copy.numbered(&args.epoch, state.serial),
         page: args.page,
         epoch: args.epoch,
-        state: args.checkpoint.unwrap_or_default(),
+        state,
         reading: None,
-        copy,
         dates,
     };
     LISTS.with_borrow_mut(|lists| lists.insert(id, list));
@@ -110,7 +123,7 @@ pub(super) fn attach(key: String, events: Events) {
                 out: Target::Desktop(events),
                 state: Checkpoint::default(),
                 reading: None,
-                copy: Catalog::default(),
+                copy: Arc::default(),
                 dates: HashMap::new(),
             },
         )
@@ -188,7 +201,7 @@ fn row_dates(rows: &[Value]) -> Vec<i64> {
 /// disk or over the link must still belong to that edition's instance when
 /// it comes back. Both the ordinary hub and page paths use List::read for
 /// admission and List::publish for numbering and change delivery.
-pub(super) fn publication(key: &str, write: Option<Value>) -> Result<Value, Fault> {
+pub(super) fn current(key: &str, write: Option<Completion>) -> Result<Option<Publication>, Fault> {
     LISTS.with_borrow_mut(|lists| {
         let newest = lists
             .iter_mut()
@@ -198,7 +211,7 @@ pub(super) fn publication(key: &str, write: Option<Value>) -> Result<Value, Faul
             return if write.is_some() {
                 Err(changed())
             } else {
-                Ok(Value::Null)
+                Ok(None)
             };
         };
         let host = key.starts_with("peer:");
@@ -208,28 +221,36 @@ pub(super) fn publication(key: &str, write: Option<Value>) -> Result<Value, Faul
             // The asker reads the host next (`read` in sessions/ipc/listing.rs).
             list.reading = Some(list.state.generation);
         }
-        Ok(list.snapshot(id))
+        // Metadata and a shared handle only. Do not serialize every row on the hub for a
+        // freshness check, a discarded refresh result, or one page of this version.
+        Ok(Some(Publication {
+            at: Revision {
+                id,
+                generation: list.state.generation,
+            },
+            fresh: list.state.fresh == list.state.generation,
+            copy: (list.state.serial > 0).then(|| Arc::clone(&list.copy)),
+        }))
     })
 }
 
 impl List {
-    fn accept(&mut self, id: u64, host: bool, mut write: Value) -> Result<(), Fault> {
-        let generation = write["generation"].as_i64().ok_or_else(changed)?;
-        if write["id"] != id || (host && generation != self.state.generation) {
+    fn accept(&mut self, id: u64, host: bool, write: Completion) -> Result<(), Fault> {
+        let generation = write.at.generation;
+        if write.at.id != id || (host && generation != self.state.generation) {
             return Err(changed());
         }
         self.reading = None;
-        if write["failed"] == true {
+        let Some(data) = write.catalog else {
             if self.finish_read(generation) {
                 self.stale(true);
             }
             return Ok(());
-        }
+        };
         // A scan of this generation can also finish in the local watcher.
         if generation <= self.state.fresh {
             return Ok(());
         }
-        let data = write["catalog"].take();
         let host_version = data["hostVersion"].as_str().map(str::to_owned);
         let catalog: Catalog = serde_json::from_value(data).map_err(Fault::internal)?;
         let dates = host.then(|| row_dates(&catalog.sessions));
@@ -245,19 +266,28 @@ impl List {
         }
         Ok(())
     }
+}
 
-    fn snapshot(&self, id: u64) -> Value {
-        let mut result = json!({
-            "id":id, "generation":self.state.generation, "fresh":self.state.fresh==self.state.generation
-        });
-        if self.state.serial > 0 {
-            result["copy"] = json!({"version":self.version(),"sessions":self.copy.sessions});
-            if let Some(sources) = &self.copy.sources {
-                result["copy"]["sources"] = sources.clone();
-            }
-        }
-        result
+/// Test fixtures drive the hub using the original JSON snapshots, including pending and failed reads.
+#[cfg(test)]
+pub(super) fn publication(key: &str, write: Option<Value>) -> Result<Value, Fault> {
+    let write = write.map(|mut data| Completion {
+        at: Revision {
+            id: data["id"].as_u64().unwrap(),
+            generation: data["generation"].as_i64().unwrap(),
+        },
+        catalog: (data["failed"] != true).then(|| data["catalog"].take()),
+    });
+    let Some(snapshot) = current(key, write)? else {
+        return Ok(Value::Null);
+    };
+    let mut result = json!({
+        "id": snapshot.at.id, "generation": snapshot.at.generation, "fresh": snapshot.fresh,
+    });
+    if let Some(copy) = snapshot.copy {
+        result["copy"] = copy.into_value();
     }
+    Ok(result)
 }
 
 fn changed() -> Fault {
@@ -426,10 +456,6 @@ impl List {
         }
     }
 
-    fn version(&self) -> String {
-        format!("{}.{}", self.epoch, self.state.serial)
-    }
-
     /// The paired read may have been overtaken by frames from the same drain. Keep an applied later version.
     fn read(&mut self, input: Publish) -> Result<bool, Fault> {
         let Publish {
@@ -526,15 +552,16 @@ impl List {
 
     fn publish(&mut self, next: Catalog) -> Option<Value> {
         let before = &self.copy;
-        let base = (self.state.serial > 0).then(|| self.version());
+        let base = (self.state.serial > 0).then_some(&before.version);
         let mirror = matches!(self.out, Target::Hub(_));
         let delta = session_rows::diff(&before.sessions, &next.sessions, "path", mirror);
         if base.is_some() && delta.is_empty() && before.sources == next.sources {
             return None;
         }
         self.state.serial += 1;
+        let next = next.numbered(&self.epoch, self.state.serial);
         let mut publication = json!({
-            "base": base, "version": self.version(), "set":delta.set, "remove":delta.remove,
+            "base": base, "version": next.version, "set":delta.set, "remove":delta.remove,
         });
         // Only the mirror needs one entry per row to reuse unchanged objects.
         // The desktop reads changed bodies directly from the retained catalog.
@@ -566,7 +593,7 @@ mod tests {
             epoch: "desktop".into(),
             state: Checkpoint::default(),
             reading: None,
-            copy: Catalog::default(),
+            copy: Arc::default(),
             dates: HashMap::new(),
         };
         let catalog = |title: &str| Catalog {
@@ -585,6 +612,50 @@ mod tests {
         list.out = Target::Hub(Out::of(1));
         let mirror = list.publish(catalog("again")).unwrap();
         assert_eq!(mirror["rows"], json!([0, {"path":"b","title":"again"}]));
+    }
+
+    #[test]
+    fn queries_share_one_edition_across_refreshes_until_a_row_or_source_changes() {
+        let (events, _frames, _rx) = Events::capture();
+        let key = "test:editions";
+        attach(key.into(), events);
+        let query = || current(key, None).unwrap().unwrap();
+        let publish = |name: &str, live: bool| {
+            let at = query().at;
+            let catalog = json!({"sessions":[{"path":"a","title":name}],"sources":{"live":live}});
+            current(
+                key,
+                Some(Completion {
+                    at,
+                    catalog: Some(catalog),
+                }),
+            )
+            .unwrap()
+            .unwrap()
+            .copy
+            .unwrap()
+        };
+        let first = publish("one", true);
+        assert!(Arc::ptr_eq(&first, &query().copy.unwrap()));
+        invalidate(key, false);
+        let stale = query();
+        assert!(!stale.fresh);
+        assert!(Arc::ptr_eq(&first, &stale.copy.unwrap()));
+        assert!(Arc::ptr_eq(&first, &publish("one", true)));
+        assert!(query().fresh);
+        invalidate(key, false);
+        let changed = publish("two", true);
+        assert_ne!(changed.version, first.version);
+        assert_eq!(first.sessions[0]["title"], "one");
+        assert_eq!(changed.sessions[0]["title"], "two");
+        invalidate(key, false);
+        let partial = publish("two", false);
+        assert_ne!(partial.version, changed.version);
+        assert_eq!(partial.sources.as_ref().unwrap()["live"], false);
+        let weak = Arc::downgrade(&partial);
+        drop(partial);
+        detach(key);
+        assert!(weak.upgrade().is_none(), "no detached edition is cached");
     }
 
     #[test]

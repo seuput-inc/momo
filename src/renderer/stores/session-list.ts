@@ -29,7 +29,9 @@ import type { SessionInfo } from "../../shared/ipc-types";
 import type { NativeSessionDeleteTarget } from "../../shared/native-session";
 import {
 	applySessionListDelta,
+	indexSessionRows,
 	olderSessionListVersion,
+	type SessionRowIndex,
 	sameSessionRow,
 	type VersionedSessionList,
 } from "../../shared/session-list-delta";
@@ -77,8 +79,8 @@ const SNAPSHOT_DELAY_MS = 1500;
  * The same row as before: its journal (modified, size, title, kind) and what a paired host says of it beside the
  * journal (who opened it, whether a tab there holds it, its children's verdict), which change with no journal write.
  */
-function reconcile(previous: SessionInfo[], fetched: SessionInfo[]): SessionInfo[] {
-	const byPath = new Map(previous.map(session => [session.path, session]));
+function reconcile(previous: SessionInfo[], fetched: SessionInfo[], index: SessionRowIndex | null): SessionInfo[] {
+	const byPath = index?.rows === previous ? index.byPath : new Map(previous.map(session => [session.path, session]));
 	let changed = previous.length !== fetched.length;
 	const next = fetched.map((session, index) => {
 		const prev = byPath.get(session.path);
@@ -153,6 +155,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 	let unsubscribe: (() => void) | null = null;
 	/** The global list at the version main numbered it (`listShared`): a pushed change of that version applies here. */
 	let copy: VersionedSessionList | null = null;
+	let index: SessionRowIndex | null = null;
 	/** The newest version a change named while a read was under way: the read's answer must be at least that one. */
 	let announced: string | null = null;
 	let activeWaiters: Array<(success: boolean) => void> = [];
@@ -163,14 +166,21 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 		nextWaiters = [];
 	};
 
-	const accept = (list: SessionInfo[]): void => {
+	const accept = (answer: SessionInfo[] | VersionedSessionList): void => {
 		loaded = true;
 		failures = 0;
 		const state = store.getState();
-		const sessions = reconcile(state.sessions, list);
+		const list = Array.isArray(answer) ? answer : answer.sessions;
+		// An indexed delta already reused the displayed row objects. A full read or an optimistic edit
+		// still needs reconciliation, and the next delta must use exactly the objects it produced.
+		const sessions =
+			index?.rows === list && copy?.sessions === state.sessions ? list : reconcile(state.sessions, list, index);
+		copy = Array.isArray(answer) ? null : { ...answer, sessions };
 		const sources = copy?.sources;
 		const ownerCatalog = sources && true;
 		const verified = copy?.version !== "" && (!sources || Object.values(sources).every(Boolean));
+		if (!copy?.version || !verified) index = null;
+		else if (index?.rows !== sessions) index = indexSessionRows(sessions);
 		if (
 			sessions !== state.sessions ||
 			state.isLoading ||
@@ -193,7 +203,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			const text = snapshots().peek("sessions", ns, "local");
 			if (fenced === null || fenced.rows !== sessions || fenced.text !== text) {
 				if (text !== null) {
-					const live = new Set(sessions.map(session => session.path));
+					const live = index?.byPath ?? new Set(sessions.map(session => session.path));
 					const cached = snapshots().read<SessionInfo[]>("sessions", ns, "local")?.value;
 					if (Array.isArray(cached) && cached.some(session => !live.has(session.path)))
 						snapshots().write(
@@ -252,13 +262,11 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			.then(
 				answer => {
 					if (version !== generation) return;
+					accept(answer);
 					if (Array.isArray(answer)) {
-						accept(answer);
 						success = true;
 						return;
 					}
-					copy = answer;
-					accept(answer.sessions);
 					if (
 						announced !== null &&
 						(olderSessionListVersion(answer.version, announced) ||
@@ -323,12 +331,12 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 					return;
 				}
 				if (delta && copy?.version === delta.base) {
-					copy = {
+					if (copy.sessions !== store.getState().sessions) index = null;
+					accept({
 						sources: delta.sources ?? copy.sources,
 						version: delta.version,
-						sessions: applySessionListDelta(copy.sessions, delta),
-					};
-					accept(copy.sessions);
+						sessions: applySessionListDelta(copy.sessions, delta, index),
+					});
 					return;
 				}
 				if (delta && copy?.version === delta.version) return;
@@ -351,6 +359,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			generation++;
 			cancelWaiters();
 			loaded = false;
+			index = null;
 			inFlight = false;
 			queued = false;
 			if (store.getState().isLoading || store.getState().error) store.setState({ isLoading: false, error: null });
@@ -368,6 +377,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			inFlight = false;
 			queued = false;
 			copy = null;
+			index = null;
 			announced = null;
 			dropPendingRead();
 			window.clearTimeout(retryTimer);

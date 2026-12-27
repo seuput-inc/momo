@@ -557,7 +557,10 @@ pub fn register(registry: &mut Registry) {
         let git =
             git.ok_or_else(|| Fault::new("git_missing", "git is not installed or not on PATH"))?;
         let git = Git::new(git, call.scope);
-        Reply::json(&read::diff(&git, &cwd, path, against.as_deref()).await?)
+        let changes = git
+            .diff_changes(&cwd, against.as_deref(), &call.events)
+            .await?;
+        Reply::json(&read::diff_from(&git, path, &changes).await?)
     });
     at!(registry, "git.compare", compare::compare);
     with_git!(registry, "git.submodule", SubmoduleParams { git, cwd, path, against }

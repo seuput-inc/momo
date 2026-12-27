@@ -4,7 +4,7 @@
 //! chat labels, duplicate suppression and search allowlist as a watched index.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, Weak};
 
 use super::*;
 use crate::agentctl::service::host::canonical_local_path_key;
@@ -350,7 +350,9 @@ impl Pages {
             row["device"] = json!(device);
         }
         sort(&mut sessions);
-        let mut catalog = json!({"sessions":sessions,"hostVersion":self.version});
+        // Keep the field order used by the cold catalog's content-derived version.
+        let mut catalog = json!({"sessions":[],"hostVersion":self.version});
+        catalog["sessions"] = Value::Array(sessions);
         if let Some(sources) = page.get("sources") {
             if !["stock", "live", "native"]
                 .iter()
@@ -374,63 +376,149 @@ async fn peer_list(device: &str) -> Result<Value, Fault> {
     }
 }
 
-/// Access publications on the hub thread. The instance is chosen by its
-/// desktop binding, never an id supplied by an IPC caller.
-type Publications = fn(&str, Option<Value>) -> Result<Value, Fault>;
-static PUBLICATIONS: OnceLock<Publications> = OnceLock::new();
-
-pub fn install_publications(access: Publications) {
-    let _ = PUBLICATIONS.set(access);
+/// The hub and outstanding readers share one immutable edition. A new publication replaces
+/// the Arc, so neither a reconnect nor a reused offset can pick up the previous row sizes.
+#[derive(Debug, Default)]
+pub struct Edition {
+    pub version: String,
+    pub sessions: Vec<Value>,
+    pub sources: Option<Value>,
+    lengths: OnceLock<Vec<OnceLock<serde_json::Result<usize>>>>,
 }
 
-async fn publication(key: &str, write: Option<Value>) -> Result<Value, Fault> {
-    let Some(access) = PUBLICATIONS.get() else {
-        return Ok(Value::Null);
+impl Edition {
+    pub fn new(version: String, sessions: Vec<Value>, sources: Option<Value>) -> Self {
+        Self {
+            version,
+            sessions,
+            sources,
+            lengths: OnceLock::new(),
+        }
+    }
+
+    /// Measure only rows reached by a paired read, including a page's one-row lookahead.
+    /// The scratch buffer stays with the request. The edition keeps only the lengths.
+    pub(super) fn row_bytes(&self, i: usize, scratch: &mut Vec<u8>) -> Result<usize, Fault> {
+        let lengths = self
+            .lengths
+            .get_or_init(|| (0..self.sessions.len()).map(|_| OnceLock::new()).collect());
+        lengths[i]
+            .get_or_init(|| {
+                scratch.clear();
+                serde_json::to_writer(&mut *scratch, &self.sessions[i]).map(|()| scratch.len())
+            })
+            .as_ref()
+            .copied()
+            .map_err(Fault::internal)
+    }
+
+    pub(super) fn metadata(&self) -> Value {
+        let mut result = json!({"version":self.version,"sessions":[]});
+        if let Some(sources) = &self.sources {
+            result["sources"] = sources.clone();
+        }
+        result
+    }
+
+    /// Only a caller returning or modifying the whole catalog needs an owned row array.
+    pub fn into_value(self: Arc<Self>) -> Value {
+        let mut result = self.metadata();
+        result["sessions"] = Value::Array(match Arc::try_unwrap(self) {
+            Ok(edition) => edition.sessions,
+            Err(edition) => edition.sessions.clone(),
+        });
+        result
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Revision {
+    pub id: u64,
+    pub generation: i64,
+}
+
+pub struct Publication {
+    pub at: Revision,
+    pub fresh: bool,
+    pub copy: Option<Arc<Edition>>,
+}
+
+/// A failed host read must also end its reading mark on the same instance.
+pub struct Completion {
+    pub at: Revision,
+    pub catalog: Option<Value>,
+}
+
+type CatalogAccess = fn(&str, Option<Completion>) -> Result<Option<Publication>, Fault>;
+type Summaries = fn(Option<Value>) -> Value;
+static PUBLICATIONS: OnceLock<(CatalogAccess, Summaries)> = OnceLock::new();
+
+pub fn install_publications(access: CatalogAccess, summaries: Summaries) {
+    let _ = PUBLICATIONS.set((access, summaries));
+}
+
+/// The instance is chosen by its desktop binding, never an id supplied by an IPC caller.
+async fn on_hub<T: Default + Send + 'static>(
+    run: impl FnOnce(CatalogAccess, Summaries) -> Result<T, Fault> + Send + 'static,
+) -> Result<T, Fault> {
+    let Some(&(access, summaries)) = PUBLICATIONS.get() else {
+        return Ok(T::default());
     };
-    let key = key.to_owned();
     let (send, recv) = tokio::sync::oneshot::channel();
     crate::hub::post(move || {
-        let _ = send.send(access(&key, write));
+        let _ = send.send(run(access, summaries));
     });
     recv.await
         .map_err(|_| Fault::new("sessions_unavailable", "The session index has closed"))?
 }
 
+async fn publication(key: &str, write: Option<Completion>) -> Result<Option<Publication>, Fault> {
+    let key = key.to_owned();
+    on_hub(move |access, _| access(&key, write)).await
+}
+
 /// Before a desktop feed opens, two simultaneous page reads still share one
 /// scan. Only readers already waiting on it keep the result. A standalone
 /// desktop has no file watcher until its profile finishes opening.
-type Scan = tokio::sync::OnceCell<Value>;
-type Scans = HashMap<String, std::sync::Weak<Scan>>;
+type Scan = tokio::sync::OnceCell<Arc<Edition>>;
+type Scans = HashMap<(String, Option<Revision>), Weak<Scan>>;
 static SCANS: LazyLock<Mutex<Scans>> = LazyLock::new(Default::default);
 
-fn scan(key: &str) -> std::sync::Arc<Scan> {
+fn scan(key: &str, at: Option<Revision>) -> Arc<Scan> {
     let mut scans = SCANS.relock();
-    if let Some(cell) = scans.get(key).and_then(std::sync::Weak::upgrade) {
+    let place = (key.to_owned(), at);
+    if let Some(cell) = scans.get(&place).and_then(Weak::upgrade) {
         return cell;
     }
     scans.retain(|_, cell| cell.strong_count() > 0);
-    let cell = std::sync::Arc::new(Scan::new());
-    scans.insert(key.to_owned(), std::sync::Arc::downgrade(&cell));
+    let cell = Arc::new(Scan::new());
+    scans.insert(place, Arc::downgrade(&cell));
     cell
 }
 
 /// Every ask of one generation shares one read. An ask that waited for a read that failed reads in its place.
-async fn read(key: &str, run: impl Future<Output = Result<Value, Fault>>) -> Result<Value, Fault> {
+async fn read(
+    key: &str,
+    run: impl Future<Output = Result<Value, Fault>>,
+) -> Result<Arc<Edition>, Fault> {
     let mut run = std::pin::pin!(run);
-    let place = |at: &Value| format!("{key}:{}:{}", at["id"], at["generation"]);
     loop {
-        let mut before = publication(key, None).await?;
-        if before["fresh"] == true {
-            return Ok(before["copy"].take());
-        }
-        let cell = scan(&place(&before));
+        let at = if let Some(before) = publication(key, None).await? {
+            if before.fresh {
+                return before.copy.ok_or_else(invalid_page);
+            }
+            Some(before.at)
+        } else {
+            None
+        };
+        let cell = scan(key, at);
         let shared = cell
             .get_or_try_init(|| async {
                 if key.starts_with("peer:") {
                     // The failed read ended the mark that keeps a change from refusing this one's answer, and the
                     // generation may have moved on. Asking again marks it; a newer generation has its own shared read.
                     let now = publication(key, None).await?;
-                    if now["fresh"] == true || place(&now) != place(&before) {
+                    if now.as_ref().is_some_and(|p| p.fresh) || now.map(|p| p.at) != at {
                         return Err(None);
                     }
                 }
@@ -438,37 +526,46 @@ async fn read(key: &str, run: impl Future<Output = Result<Value, Fault>>) -> Res
                     Ok(data) => data,
                     Err(error) => {
                         // The host's next change must not wait for an answer that never comes.
-                        if key.starts_with("peer:") {
-                            let failed = json!({"id":before["id"],"generation":before["generation"],"failed":true});
-                            let _ = publication(key, Some(failed)).await;
+                        if key.starts_with("peer:")
+                            && let Some(at) = at
+                        {
+                            let _ = publication(key, Some(Completion { at, catalog: None })).await;
                         }
                         return Err(Some(error));
                     }
                 };
-                if !before.is_null() {
-                    let mut after = publication(
+                if let Some(at) = at {
+                    let written = publication(
                         key,
-                        Some(
-                            json!({"id":before["id"],"generation":before["generation"],"catalog":data}),
-                        ),
+                        Some(Completion {
+                            at,
+                            catalog: Some(data),
+                        }),
                     )
                     .await?;
-                    if !after["copy"].is_null() {
-                        return Ok(after["copy"].take());
-                    }
+                    return written
+                        .and_then(|p| p.copy)
+                        .ok_or_else(|| Some(invalid_page()));
                 }
                 if let Some(fields) = data.as_object_mut() {
                     fields.remove("hostVersion");
                 }
                 // An unattended desktop can read before any mirror has attached.
                 // Never use another feed's epoch for these rows.
-                let digest = crate::sha256_hex(&serde_json::to_vec(&data).map_err(Fault::internal)?);
-                data["version"] = json!(format!("{}.1", &digest[..16]));
-                Ok::<Value, Option<Fault>>(data)
+                let digest =
+                    crate::sha256_hex(&serde_json::to_vec(&data).map_err(Fault::internal)?);
+                let Value::Array(sessions) = data["sessions"].take() else {
+                    return Err(Some(invalid_page()));
+                };
+                Ok(Arc::new(Edition::new(
+                    format!("{}.1", &digest[..16]),
+                    sessions,
+                    data.as_object_mut().and_then(|v| v.remove("sources")),
+                )))
             })
             .await;
         match shared {
-            Ok(copy) => return Ok(copy.clone()),
+            Ok(copy) => return Ok(Arc::clone(copy)),
             Err(Some(error)) => return Err(error),
             Err(None) => {}
         }
@@ -481,7 +578,7 @@ pub async fn read_shared(
     key: &str,
     run: impl Future<Output = Result<Value, Fault>>,
 ) -> Result<Value, Fault> {
-    read(key, run).await
+    read(key, run).await.map(Edition::into_value)
 }
 
 pub(super) async fn stock_rows(ctx: &IpcContext, index: &Binding) -> Result<Value, Fault> {
@@ -510,9 +607,12 @@ pub(super) async fn stock_rows(ctx: &IpcContext, index: &Binding) -> Result<Valu
             }
         }
         deleted::retain_visible(&mut rows, |row| row["path"].as_str());
-        Ok(json!({"sessions":rows}))
+        let mut catalog = json!({});
+        catalog["sessions"] = Value::Array(rows);
+        Ok(catalog)
     })
     .await
+    .map(Edition::into_value)
 }
 
 /// Scratch ownership is updated synchronously on the hub before a tab can
@@ -580,11 +680,16 @@ pub(super) async fn list_known(ctx: IpcContext, folders: bool) -> Result<Value, 
     }
     // A shell-owned desktop has no host-service publication. Use the same
     // scan for its native journal folders and its stock folder projection.
-    let mut publication = publication("owner", None).await?;
-    let catalog = if publication.is_null() && index.bots.is_some() && ctx.user_data.is_some() {
-        owner_catalog_from(ctx.clone(), &index, stock.clone()).await?
+    let owner = publication("owner", None).await?;
+    let cold;
+    let catalog = if owner.is_none() && index.bots.is_some() && ctx.user_data.is_some() {
+        cold = owner_catalog_from(ctx.clone(), &index, stock.clone()).await?;
+        cold["sessions"].as_array().map(Vec::as_slice)
     } else {
-        publication["copy"].take()
+        owner
+            .as_ref()
+            .and_then(|p| p.copy.as_ref())
+            .map(|copy| copy.sessions.as_slice())
     };
     // Null means the index was unavailable. In particular layout updates must
     // fail closed, and a refresh must retain previously discovered worktrees.
@@ -596,7 +701,7 @@ pub(super) async fn list_known(ctx: IpcContext, folders: bool) -> Result<Value, 
     }
     let mut owners = Vec::new();
     let mut known = HashSet::new();
-    for row in catalog["sessions"].as_array().into_iter().flatten() {
+    for row in catalog.unwrap_or_default() {
         if (row["catalogHistory"] == true || row["ownerStatus"].is_string())
             && row["kind"] != "chat"
             && !row["botChatId"].is_string()
@@ -617,7 +722,10 @@ pub(super) async fn list_known(ctx: IpcContext, folders: bool) -> Result<Value, 
         Some(profile) => scratch(&index, profile, known).await?,
         None => json!({}),
     };
-    Ok(json!({"sessions":sessions,"owners":owners,"scratch":scratch}))
+    let mut result = json!({"sessions":[],"owners":owners});
+    result["sessions"] = sessions;
+    result["scratch"] = scratch;
+    Ok(result)
 }
 
 pub(super) async fn pool_facts(ctx: IpcContext) -> Result<Value, Fault> {
@@ -771,8 +879,10 @@ async fn owner_catalog_from(
                 &format!("index:{}", index.index.as_deref().unwrap_or_default()),
                 None,
             )
-            .await?["copy"]["sessions"]
-                .take(),
+            .await?
+            .and_then(|p| p.copy)
+            .map(|copy| Value::Array(copy.sessions.clone()))
+            .unwrap_or_default(),
         ),
     };
     if !stock.0 && cfg!(windows) {
@@ -782,13 +892,18 @@ async fn owner_catalog_from(
         })
         .await
         {
-            let mut rows = stock.1.as_array().cloned().unwrap_or_default();
+            let mut rows = match stock.1 {
+                Value::Array(rows) => rows,
+                _ => Vec::new(),
+            };
             rows.retain(|row| !session_path(row).starts_with("momo-wsl:"));
             rows.extend(wsl.into_iter().map(|row| json!(row)));
             stock.1 = Value::Array(rows);
         }
     }
-    let mut params = json!({"profile":profile,"bots":bots,"device":device,"stockReady":stock.0,"stock":stock.1,"lanes":lanes});
+    let mut params =
+        json!({"profile":profile,"bots":bots,"device":device,"stockReady":stock.0,"lanes":lanes});
+    params["stock"] = stock.1;
     let control_port = index.control_port;
     blocking(move || {
         if let Some(rows) = params["stock"].as_array_mut() {
@@ -807,7 +922,12 @@ async fn owner_catalog_from(
     .await
 }
 
-pub(super) async fn list(ctx: IpcContext, device: Option<&str>) -> Result<Value, Fault> {
+/// Refresh the owner's publication and emit its delta without making a full IPC answer.
+pub async fn refresh_owner(ctx: IpcContext) -> Result<(), Fault> {
+    list(ctx, None).await.map(drop)
+}
+
+pub(super) async fn list(ctx: IpcContext, device: Option<&str>) -> Result<Arc<Edition>, Fault> {
     match device {
         Some(device) => read(&format!("peer:{device}"), peer_list(device)).await,
         None => read("owner", owner_catalog(ctx)).await,
@@ -863,11 +983,12 @@ pub(super) async fn summaries(ctx: IpcContext, device: Option<&str>) -> Result<V
     if let Some(device) = device {
         return Ok(client::session_summaries(device));
     }
-    let copy = publication("summaries", None).await?;
+    let copy = on_hub(|_, summaries| Ok(summaries(None))).await?;
     if !copy.is_null() {
         return Ok(copy);
     }
-    publication("summaries", Some(summary_facts(ctx).await?)).await
+    let facts = summary_facts(ctx).await?;
+    on_hub(move |_, summaries| Ok(summaries(Some(facts)))).await
 }
 
 pub async fn summary_facts(ctx: IpcContext) -> Result<Value, Fault> {
@@ -904,6 +1025,51 @@ mod tests {
         assert_ne!(initial.0, changed.0);
         let reopened = label_lane(&mut Identity::default(), Some("other"));
         assert_ne!(changed.0, reopened.0);
+    }
+
+    #[test]
+    fn encoded_lengths_are_lazy_and_shared_without_sharing_a_mutable_ipc_result() {
+        let row = json!({"path":"/한글","title":"a\nb\"c"});
+        let edition = Arc::new(Edition::new(
+            "host.1".into(),
+            vec![row.clone(), json!({"path":"b"})],
+            None,
+        ));
+        assert!(edition.lengths.get().is_none());
+        let reader = Arc::clone(&edition);
+        let mut scratch = Vec::new();
+        let bytes = reader.row_bytes(0, &mut scratch).unwrap();
+        assert_eq!(bytes, serde_json::to_vec(&row).unwrap().len());
+        assert_eq!(scratch.len(), bytes);
+        assert!(edition.lengths.get().unwrap()[1].get().is_none());
+        let mut second = Vec::new();
+        assert_eq!(edition.row_bytes(0, &mut second).unwrap(), bytes);
+        assert!(second.is_empty(), "a retry must not encode the row again");
+        let mut result = reader.into_value();
+        result["sessions"][0]["title"] = json!("changed in the caller");
+        assert_eq!(edition.sessions[0], row);
+        assert_eq!(result["version"], "host.1");
+        assert!(result.get("sources").is_none());
+    }
+
+    #[test]
+    fn a_legacy_host_can_reply_with_unnumbered_rows_only_at_the_start() {
+        let legacy = json!([
+            {"path":"a","modified":"2026-11-01"},
+            {"path":"b","modified":"2026-11-02","ownerDeviceId":"foreign"}
+        ]);
+        let rows = Pages::default()
+            .add("host", legacy.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(rows["sessions"].as_array().unwrap().len(), 1);
+        assert_eq!(rows["sessions"][0]["device"], "host");
+        assert!(rows["hostVersion"].is_null());
+        let mut pages = Pages::default();
+        let first =
+            json!({"version":"h.1","sessions":[{"path":"a","modified":"2026-11-01"}],"next":1});
+        assert!(pages.add("host", first).unwrap().is_none());
+        assert!(pages.add("host", legacy).is_err());
     }
 
     #[test]
@@ -981,10 +1147,10 @@ mod tests {
         let second = read("test-cold", async { panic!("duplicate scan") });
         let (a, b) = tokio::join!(biased; first,second);
         let first = a.unwrap();
-        assert_eq!(first, b.unwrap());
+        assert!(Arc::ptr_eq(&first, &b.unwrap()));
         let next = read("test-cold", async { Ok(json!({"sessions":[]})) })
             .await
             .unwrap();
-        assert_ne!(first["version"], next["version"]);
+        assert_ne!(first.version, next.version);
     }
 }

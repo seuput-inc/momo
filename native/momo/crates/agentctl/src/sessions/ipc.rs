@@ -23,8 +23,8 @@ use crate::server::{Events, Fault, Registry, Reply, Scope};
 #[cfg(feature = "test-support")]
 pub use listing::read_shared;
 pub use listing::{
-    Identity, catalog_row, hosted_lanes, hosted_opening, install_publications, label_lane,
-    opening_row, summary_facts,
+    Completion, Edition, Identity, Publication, Revision, catalog_row, hosted_lanes,
+    hosted_opening, install_publications, label_lane, opening_row, refresh_owner, summary_facts,
 };
 pub use opening::{
     bot_launch, native_resume, restore_folder, stock_file, stock_lease_params, stock_occupied,
@@ -478,7 +478,7 @@ pub fn ipc_sessions_list(ctx: IpcContext, args: Vec<Value>) -> Handled {
         // Keep the numbered publication intact. Unversioned local rows also
         // consult the tombstones, which can change while the read is pending.
         let device = device(payload);
-        let mut list = listing::list(ctx.clone(), device).await?;
+        let mut list = listing::list(ctx.clone(), device).await?.into_value();
         if payload["versioned"] == true {
             return Ok(Some(list));
         }

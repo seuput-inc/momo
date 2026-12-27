@@ -2,7 +2,7 @@
 //! Port retains the authenticated desktop lifetime and ordered snapshots. No method leaves the core.
 use super::{HostState, OpenParams};
 use crate::ports::{Port, PortError};
-use crate::server::{Call, Events, Fault, Registry, Scope};
+use crate::server::{Events, Fault};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{
     Value, json,
@@ -83,30 +83,14 @@ pub fn open(events: &Events, profile: &Path, initial: &Value, invoke: Invoke) ->
         },
         "runtime":runtime_options(|name| std::env::var(name).ok())
     });
-    let options: OpenParams =
-        serde_json::from_str(&options.to_string()).map_err(Fault::internal)?;
+    let options: OpenParams = serde_json::from_value(options).map_err(Fault::internal)?;
     let port = Port::open_raw(events, PORT, &options.state)?;
     super::start(options, port, Some(invoke))
 }
 
 /// Apply the pool's revision through the same ordered state/snapshot path as a hosted window.
 pub async fn publish(seq: u64, state: Value) -> Result<(), Fault> {
-    static PORTS: LazyLock<Registry> = LazyLock::new(|| {
-        let mut registry = Registry::default();
-        crate::ports::register(&mut registry);
-        registry
-    });
-    let control = super::instance(PORT)?;
-    let params =
-        to_raw_value(&json!({"port":PORT, "seq":seq, "state":state})).map_err(Fault::internal)?;
-    PORTS.get("ports.push").expect("ports.push")(Call {
-        events: control.host.port().connection().clone(),
-        params,
-        bin: None,
-        scope: Scope::detached(),
-    })
-    .await?;
-    Ok(())
+    super::instance(PORT)?.host.port().push_value(seq, state)
 }
 
 #[derive(Clone)]
@@ -161,7 +145,10 @@ impl HostPort {
         self.attach(invoke);
     }
     pub(super) async fn fresh(&self) -> Result<Arc<HostState>, PortError> {
-        self.ask_raw("state", &()).await?;
+        let Some(&invoke) = self.local.get() else {
+            return self.inner.fresh().await;
+        };
+        self.ask_local(invoke, "state", &()).await?;
         Ok(self.state())
     }
     pub(super) async fn ask<T: DeserializeOwned, A: Serialize>(
@@ -169,28 +156,40 @@ impl HostPort {
         method: &str,
         args: &A,
     ) -> Result<T, PortError> {
-        let value = self.ask_raw(method, args).await?;
-        serde_json::from_str(value.get()).map_err(invalid)
+        if let Some(&invoke) = self.local.get() {
+            let value = self.ask_local(invoke, method, args).await?;
+            serde_json::from_value(value).map_err(invalid)
+        } else {
+            let raw = self.inner.ask_raw(method, args).await?;
+            serde_json::from_str(raw.get()).map_err(invalid)
+        }
     }
     pub(super) async fn ask_raw<A: Serialize>(
         &self,
         method: &str,
         args: &A,
     ) -> Result<Box<RawValue>, PortError> {
-        let Some(invoke) = self.local.get() else {
+        let Some(&invoke) = self.local.get() else {
             return self.inner.ask_raw(method, args).await;
         };
-        let value = serde_json::to_value(args).map_err(invalid)?;
-        let result = if method == "args.parse" {
-            args::parse(&value)
-        } else {
-            tokio::select! {
-                biased;
-                ()=self.inner.until_closed()=>return Err(desktop_closed()),
-                result=invoke(method,value)=>result.map_err(failed)?,
-            }
-        };
+        let result = self.ask_local(invoke, method, args).await?;
         to_raw_value(&result).map_err(invalid)
+    }
+    async fn ask_local<A: Serialize>(
+        &self,
+        invoke: Invoke,
+        method: &str,
+        args: &A,
+    ) -> Result<Value, PortError> {
+        let value = serde_json::to_value(args).map_err(invalid)?;
+        if method == "args.parse" {
+            return Ok(args::parse(&value));
+        }
+        tokio::select! {
+            biased;
+            () = self.inner.until_closed() => Err(desktop_closed()),
+            result = invoke(method, value) => result.map_err(failed),
+        }
     }
     /// Main's callback for a tell, run in this process: over once it answered, or once the desktop closed first.
     fn run_local<A: Serialize>(
@@ -293,6 +292,37 @@ fn large_host_schemas_fit_in_16_kib() {
 }
 
 #[tokio::test]
+async fn local_answers_move_into_typed_results_and_still_support_raw_and_close() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static TEXT: AtomicUsize = AtomicUsize::new(0);
+    let (port, _lines) = super::tests::port_for(json!({}));
+    let host = HostPort::new(port);
+    host.attach(|method, _| {
+        let result = match method {
+            "reach" => {
+                let text = "owned".to_string();
+                TEXT.store(text.as_ptr() as usize, Ordering::Relaxed);
+                Value::String(text)
+            }
+            "storedMessages" => json!([1, 2]),
+            _ => unreachable!(),
+        };
+        Box::pin(async move { Ok(result) })
+    });
+    let args = json!({"sessionPath":"session"});
+    let answer: Option<String> = host.ask("reach", &args).await.unwrap();
+    let answer = answer.unwrap();
+    assert_eq!(answer, "owned");
+    assert_eq!(answer.as_ptr() as usize, TEXT.load(Ordering::Relaxed));
+    let raw = host.ask_raw("storedMessages", &args).await.unwrap();
+    assert_eq!(raw.get(), "[1,2]");
+    host.close();
+    assert!(is_closed(
+        &host.ask::<Value, _>("reach", &args).await.unwrap_err()
+    ));
+}
+
+#[tokio::test]
 async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     use crate::agent::types::{BackendId, DirectApiProvider};
     let dir = tempfile::tempdir().unwrap();
@@ -306,7 +336,7 @@ async fn direct_api_host_exposes_and_executes_the_desktop_catalog() {
     let (port, _lines) = super::tests::port_for(state.clone());
     let params = json!({"port":port.id(),"state":state,"hostTools":TOOLS["hostTools"],"guiTools":TOOLS["guiTools"]});
     super::start(
-        serde_json::from_str(&params.to_string()).unwrap(),
+        serde_json::from_value(params).unwrap(),
         port.clone(),
         Some(|method, _| {
             let result = match method {

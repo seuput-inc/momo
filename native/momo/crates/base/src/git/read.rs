@@ -260,13 +260,21 @@ pub async fn fingerprint(git: &Git, cwd: &str, known: Option<&str>) -> Result<Fi
         }
         None => None,
     };
-    let root = async {
-        match trusted {
-            Some(root) => Ok(Some(root)),
-            None => repo_root(git, cwd).await,
+    let status = checkout_status(git, cwd).await?;
+    let root = match trusted {
+        Some(root) => Some(root),
+        // Outside a checkout every poll falls back here. Only Git's definite answer saves the second
+        // command. Unknown failures still take the normal path, and the next poll asks Git again.
+        None if status.code == 128
+            && !status.truncated
+            && status
+                .stderr
+                .starts_with("fatal: not a git repository (or any ") =>
+        {
+            None
         }
+        None => repo_root(git, cwd).await?,
     };
-    let (root, status) = tokio::try_join!(root, checkout_status(git, cwd))?;
     let mut hash = DefaultHasher::new();
     let Some(root) = root.filter(|_| status.code == 0) else {
         hash.write(b"not-a-repository");
@@ -556,31 +564,44 @@ pub async fn diff(
     file_path: &str,
     against: Option<&str>,
 ) -> Result<Diff, Fault> {
-    let changes = match against {
-        Some(commit) => super::compare::changes_since(git, cwd, commit).await?,
-        None => changes(git, cwd).await?,
-    };
-    let entry = changes
-        .files
-        .iter()
-        .find(|file| file.path == file_path)
-        .cloned();
-    let (Some(root), Some(entry)) = (changes.root, entry) else {
+    let changes = changes_for_diff(git, cwd, against).await?;
+    diff_from(git, file_path, &changes).await
+}
+
+pub(super) async fn changes_for_diff(
+    git: &Git,
+    cwd: &str,
+    against: Option<&str>,
+) -> Result<Changes, Fault> {
+    match against {
+        Some(commit) => super::compare::changes_since(git, cwd, commit).await,
+        None => changes(git, cwd).await,
+    }
+}
+
+/// Only the list is shared. Check membership, containment, link and content type for every request.
+pub(super) async fn diff_from(
+    git: &Git,
+    file_path: &str,
+    changes: &Changes,
+) -> Result<Diff, Fault> {
+    let entry = changes.files.iter().find(|file| file.path == file_path);
+    let (Some(root), Some(entry)) = (changes.root.as_deref(), entry) else {
         return Err(Fault::new(
             "not_changed",
             "This file is no longer in the changed file list. Refresh to continue.",
         ));
     };
     let answer = |kind: &'static str, truncated: bool| Diff::of_kind(file_path, kind, truncated);
-    let absolute = native(&Path::new(&root).join(file_path).to_string_lossy());
+    let absolute = native(&Path::new(root).join(file_path).to_string_lossy());
     let exists = {
-        let (checkout, absolute) = (root.clone(), absolute.clone());
+        let (checkout, absolute) = (root.to_owned(), absolute.clone());
         match blocking(move || inspect(&checkout, &absolute)).await?? {
             // A submodule's folder: its diff is the pointer's (`Subproject commit` lines).
             OnDisk::Kind("directory", _) => {
                 return Ok(super::submodule::pointer_diff(
                     git,
-                    &root,
+                    root,
                     file_path,
                     changes.base.as_deref(),
                 )
@@ -597,7 +618,7 @@ pub async fn diff(
     let is_new = base.is_none() || entry.status == "??" || entry.status.starts_with('A');
     if let (false, Some(base)) = (is_new, base) {
         let spec = format!("{base}:{}", entry.old_path.as_deref().unwrap_or(file_path));
-        let size = git.raw(&root, &["cat-file", "-s", &spec]).await?;
+        let size = git.raw(root, &["cat-file", "-s", &spec]).await?;
         if size.code == 0 {
             // `Number(text) > cap`: text that is no number is never over it.
             let bytes = js_trim(&size.text()).parse::<f64>().unwrap_or(f64::NAN);
@@ -605,7 +626,7 @@ pub async fn diff(
                 return Ok(answer("large", true));
             }
             let old = git
-                .capped(&root, &["cat-file", "blob", &spec], BINARY_SNIFF_BYTES)
+                .capped(root, &["cat-file", "blob", &spec], BINARY_SNIFF_BYTES)
                 .await?;
             if parse::is_probably_binary(&old.stdout) {
                 return Ok(answer("binary", false));
@@ -639,7 +660,7 @@ pub async fn diff(
             args.push(format!(":(literal){old}"));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let raw = git.capped(&root, &args, MAX_DIFF_BYTES as usize).await?;
+        let raw = git.capped(root, &args, MAX_DIFF_BYTES as usize).await?;
         if raw.code != 0 {
             let stderr = js_trim(&raw.stderr);
             return Err(Fault::new(

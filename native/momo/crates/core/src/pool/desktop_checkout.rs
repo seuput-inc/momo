@@ -131,45 +131,80 @@ async fn read(lane: &LocalLane, method: &'static str, args: Value) -> Option<Sta
     serde_json::from_str(raw.get()).ok()
 }
 
-fn peer(m: &Member, other: &Known, top: &Path, mine: &HashSet<PathBuf>, hidden: bool) -> Value {
-    let their_top = &other.place.as_ref().unwrap().toplevel;
-    let claims = other.claims(their_top);
-    let files: Vec<_> = claims
-        .iter()
-        .filter_map(|f| relative(f, their_top).map(|r| top.join(r)))
-        .collect();
-    let shared: Vec<_> = files.iter().filter(|f| mine.contains(*f)).collect();
-    let mut row = json!({"id":null,"title":"","files":files});
-    if !shared.is_empty() {
-        row["shared"] = json!(shared);
+impl Member {
+    fn matches(&self, entry: &super::state::Entry) -> bool {
+        self.seq == entry.seq
+            && self.id == entry.tab_id
+            && entry.cwd.as_deref() == Some(&self.cwd)
+            && entry.session_file == self.session
+            && entry
+                .local_lane
+                .as_ref()
+                .is_some_and(|lane| lane.same_lane(&self.lane))
     }
-    if !hidden {
-        row["id"] = json!(m.id);
-        row["title"] = json!(m.title);
-        if let Some(path) = &m.session {
-            row["sessionPath"] = json!(path)
-        }
-        if let Some(task) = &other.status.task {
-            row["task"] = json!(task)
-        }
-        if top != their_top {
-            row["worktree"] = json!(their_top);
-            row["worktreeFiles"] = json!(claims);
-        }
-    }
-    row
 }
 
-fn current(ctx: &Ctx, m: &Member) -> bool {
-    ctx.with(|p| {
-        !p.quitting
-            && p.entry(&m.id).is_some_and(|e| {
-                e.seq == m.seq
-                    && e.cwd.as_deref() == Some(&m.cwd)
-                    && e.session_file == m.session
-                    && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&m.lane))
-            })
-    })
+/// A peer's visibility and claims belong to this pass, independent of which
+/// member receives them. Resolve the session path once, outside the pair loop.
+struct Peer<'a> {
+    member: &'a Member,
+    known: &'a Known,
+    place: &'a Place,
+    hidden: bool,
+    claims: Vec<PathBuf>,
+}
+
+impl<'a> Peer<'a> {
+    fn new(member: &'a Member, known: &'a Known, hidden: Option<&HashSet<String>>) -> Self {
+        let place = known.place.as_ref().expect("a checkout group has a place");
+        let hidden = hidden.is_none_or(|paths| {
+            !paths.is_empty()
+                && member
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| paths.contains(&key(s)))
+        });
+        Self {
+            member,
+            known,
+            place,
+            hidden,
+            claims: known.claims(&place.toplevel),
+        }
+    }
+
+    fn row(&self, top: &Path, mine: &HashSet<&Path>) -> Value {
+        let m = self.member;
+        let their_top = &self.place.toplevel;
+        let files: Vec<_> = self
+            .claims
+            .iter()
+            .filter_map(|f| relative(f, their_top).map(|r| top.join(r)))
+            .collect();
+        let shared: Vec<_> = files
+            .iter()
+            .filter(|f| mine.contains(f.as_path()))
+            .collect();
+        let mut row = json!({"id":null,"title":"","files":files});
+        if !shared.is_empty() {
+            row["shared"] = json!(shared);
+        }
+        if !self.hidden {
+            row["id"] = json!(m.id);
+            row["title"] = json!(m.title);
+            if let Some(path) = &m.session {
+                row["sessionPath"] = json!(path)
+            }
+            if let Some(task) = &self.known.status.task {
+                row["task"] = json!(task)
+            }
+            if top != their_top {
+                row["worktree"] = json!(their_top);
+                row["worktreeFiles"] = json!(self.claims);
+            }
+        }
+        row
+    }
 }
 
 /// A timeout keeps the last answer visible. Only a fresh stamp is evidence
@@ -253,7 +288,8 @@ async fn sweep(ctx: &Ctx, known: &mut HashMap<u64, Known>) {
             })
             .collect()
     });
-    known.retain(|seq, _| members.iter().any(|m| m.seq == *seq));
+    let roster: HashMap<_, _> = members.iter().map(|m| (m.seq, m)).collect();
+    known.retain(|seq, _| roster.contains_key(seq));
     ctx.with(|p| {
         for e in &mut p.entries {
             if !known.contains_key(&e.seq) || members.len() < 2 {
@@ -304,54 +340,63 @@ async fn sweep(ctx: &Ctx, known: &mut HashMap<u64, Known>) {
         }
     }
     refresh_claims(known, &groups, &git).await;
-    let hidden = ctx.with(|p| {
-        crate::sessions::ipc::peer::hidden_paths(p.desktop.as_ref()?.inputs["prefs"].as_str()?)
-            .ok()
-            .map(|paths| paths.iter().map(|s| key(s)).collect::<HashSet<_>>())
+    let hidden = ctx
+        .with(|p| {
+            crate::sessions::ipc::peer::hidden_paths(p.desktop.as_ref()?.inputs["prefs"].as_str()?)
+                .ok()
+        })
+        .map(|paths| paths.iter().map(|s| key(s)).collect::<HashSet<_>>());
+    // Status and Git calls can outlive a tab, session or lane. Recheck all
+    // identities now. No yield until every recipient's payload is ready.
+    let current = ctx.with(|pool| {
+        pool.entries
+            .iter()
+            .filter_map(|entry| {
+                let member = roster.get(&entry.seq)?;
+                (!pool.quitting && member.matches(entry)).then_some(entry.seq)
+            })
+            .collect::<HashSet<_>>()
     });
     let mut sends = Vec::new();
+    let mut peer_ids = HashMap::new();
     for group in groups.values() {
-        for m in group {
-            if !current(ctx, m) {
-                continue;
-            }
-            let k = &known[&m.seq];
-            let place = k.place.as_ref().unwrap();
+        let hidden = hidden.as_ref().filter(|_| group.len() > 1);
+        let peers: Vec<_> = group
+            .iter()
+            .filter(|m| current.contains(&m.seq))
+            .map(|m| Peer::new(m, &known[&m.seq], hidden))
+            .collect();
+        for me in &peers {
+            let m = me.member;
+            let k = me.known;
+            let place = me.place;
             let top = &place.toplevel;
-            let mine = k.claims(top).into_iter().collect();
+            let mine = me.claims.iter().map(PathBuf::as_path).collect();
             let mut worktree = Vec::new();
             let mut repo = Vec::new();
             let mut ids = Vec::new();
-            for other in group {
-                if m.seq == other.seq || !current(ctx, other) {
+            for other in &peers {
+                if m.seq == other.member.seq {
                     continue;
                 }
-                let info = &known[&other.seq];
-                let hide = hidden.as_ref().is_none_or(|set| {
-                    other
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| set.contains(&key(s)))
-                });
-                let row = peer(other, info, top, &mine, hide);
-                if !hide {
-                    ids.push(other.id.clone())
+                let row = other.row(top, &mine);
+                if !other.hidden {
+                    ids.push(other.member.id.clone())
                 }
-                if info.place.as_ref().unwrap().toplevel == *top {
+                if other.place.toplevel == *top {
                     worktree.push(row)
                 } else {
                     repo.push(row)
                 }
             }
-            ctx.with(|p| {
-                if let Some(e) = p.by_seq_mut(m.seq) {
-                    e.checkout_peers = ids
-                }
-            });
+            peer_ids.insert(m.seq, ids);
             if worktree.is_empty() && repo.is_empty() && k.sent.is_null() {
                 continue;
             }
-            let payload = json!({"toplevel":top,"commonDir":place.common_dir,"worktree":worktree,"repo":repo,"canMessage":true});
+            let mut payload = json!({"toplevel":top,"commonDir":place.common_dir});
+            payload["worktree"] = Value::Array(worktree);
+            payload["repo"] = Value::Array(repo);
+            payload["canMessage"] = Value::Bool(true);
             if payload != k.sent {
                 sends.push(async move {
                     let sent = m
@@ -364,6 +409,13 @@ async fn sweep(ctx: &Ctx, known: &mut HashMap<u64, Known>) {
             }
         }
     }
+    ctx.with(|pool| {
+        for entry in &mut pool.entries {
+            if let Some(ids) = peer_ids.remove(&entry.seq) {
+                entry.checkout_peers = ids;
+            }
+        }
+    });
     for (seq, result) in join_all(sends).await {
         if let Some(sent) = result {
             known.get_mut(&seq).unwrap().sent =
@@ -490,6 +542,20 @@ mod tests {
             lane: crate::sidecar::local_lane(id).unwrap(),
         };
         crate::sidecar::unregister_test_lane(id);
+        let mut entry =
+            crate::pool::state::Entry::new(m.seq, m.id.clone(), 1, "agent".into(), "ready".into());
+        entry.cwd = Some(m.cwd.clone());
+        entry.local_lane = Some(m.lane.clone());
+        entry.session_file = m.session.clone();
+        assert!(m.matches(&entry));
+        entry.seq += 1;
+        assert!(!m.matches(&entry));
+        entry.seq = m.seq;
+        entry.session_file = None;
+        assert!(!m.matches(&entry));
+        entry.session_file = m.session.clone();
+        entry.local_lane = None;
+        assert!(!m.matches(&entry));
         let their = Path::new("their");
         let top = Path::new("mine");
         let mut other = Known {
@@ -501,13 +567,16 @@ mod tests {
         };
         other.status.files.push(their.join("file"));
         other.status.task = Some("private task".into());
-        let mine = HashSet::from([top.join("file")]);
-        let hidden = peer(&m, &other, top, &mine, true);
+        let file = top.join("file");
+        let mine = HashSet::from([file.as_path()]);
+        let paths = HashSet::from([key("./private.jsonl")]);
+        let hidden = Peer::new(&m, &other, Some(&paths)).row(top, &mine);
+        assert_eq!(hidden, Peer::new(&m, &other, None).row(top, &mine));
         assert_eq!(
             hidden,
             json!({"id":null,"title":"","files":[top.join("file")],"shared":[top.join("file")]})
         );
-        let visible = peer(&m, &other, top, &mine, false);
+        let visible = Peer::new(&m, &other, Some(&HashSet::new())).row(top, &mine);
         assert_eq!(visible["id"], id);
         assert_eq!(visible["sessionPath"], "private.jsonl");
         assert_eq!(visible["worktreeFiles"], json!([their.join("file")]));
