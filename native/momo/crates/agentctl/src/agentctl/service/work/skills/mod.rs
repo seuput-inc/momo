@@ -89,6 +89,7 @@ pub(crate) struct Args {
     session: Option<attribution::SessionId>,
     scope: Option<RequestedScope>,
     name: Option<String>,
+    reference: Option<String>,
     description: Option<String>,
     body: Option<String>,
     success: Option<bool>,
@@ -232,6 +233,11 @@ impl AgentControl {
             && !matches!(args.action.as_str(), "view" | "list")
         {
             return fail(READ_ONLY);
+        }
+        if args.reference.is_some()
+            && (args.action != "view" || args.scope != Some(RequestedScope::Builtin))
+        {
+            return fail("A reference requires action=view and scope=builtin.");
         }
         if args.action == "catalog" {
             return Ok(source::catalog(args.query.as_deref().unwrap_or("")).to_string());
@@ -381,7 +387,9 @@ impl AgentControl {
         {
             return fail("The local session or its skill folder changed.");
         }
-        self.review_skills(caller, None);
+        if args.reference.is_none() {
+            self.review_skills(caller, None);
+        }
         let target = |scope| hub::Target::new(self.skill_folder(caller, scope), scope, bot);
         let local_scopes = [Scope::Bot, Scope::Project, Scope::Global]
             .into_iter()
@@ -412,9 +420,7 @@ impl AgentControl {
                             .iter()
                             .find(|s| s.name == name)
                     {
-                        let mut view = skill.summary();
-                        view["content"] = json!(&*skill.text);
-                        return Ok(view.to_string());
+                        return skill.view(args.reference.as_deref());
                     }
                     return fail("Skill not found.");
                 }

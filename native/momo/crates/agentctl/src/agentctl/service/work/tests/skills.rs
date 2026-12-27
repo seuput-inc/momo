@@ -2340,6 +2340,156 @@ async fn builtin_view_reads_exact_file_and_never_writes_the_pack() {
 }
 
 #[tokio::test]
+async fn builtin_reference_returns_only_the_named_guide_even_with_a_local_shadow() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), |method, args| match method {
+        "args.parse" => Some(crate::agentctl::service::desktop::args::parse(args)),
+        _ => approve(method, args),
+    })
+    .await;
+    control.set_builtin_packs(bundled_packs);
+    let mut local = create();
+    local["name"] = json!("better-interface");
+    call(&control, local).await;
+    let ordinary = json!({"action":"view","name":"better-interface"});
+    assert_eq!(call(&control, ordinary.clone()).await["scope"], "bot");
+    let folder = bundled_packs()
+        .into_iter()
+        .find(|p| p.0 == "interfaces")
+        .unwrap()
+        .1
+        .join("better-interface");
+    let mut args = ordinary.clone();
+    args["scope"] = json!("builtin");
+    let view = call(&control, args.clone()).await;
+    assert_eq!(
+        view["content"],
+        fs::read_to_string(folder.join("SKILL.md")).unwrap()
+    );
+    assert!(view.get("reference").is_none());
+    for name in ["product-context.md", "anti-slop.md", "steering.md"] {
+        args["reference"] = json!(name);
+        let guide = call(&control, args.clone()).await;
+        assert_eq!(guide["scope"], "builtin");
+        assert_eq!(guide["pack"], "interfaces");
+        assert_eq!(guide["reference"], name);
+        assert_eq!(
+            guide["content"],
+            fs::read_to_string(folder.join("references").join(name)).unwrap()
+        );
+    }
+    for mut denied in [
+        ordinary.clone(),
+        json!({"action":"view","scope":"bot","name":"better-interface"}),
+        json!({"action":"list","scope":"builtin"}),
+        json!({"action":"match","scope":"builtin","query":"better-interface"}),
+        json!({"action":"delete","scope":"bot","name":"better-interface"}),
+        create(),
+    ] {
+        denied["reference"] = json!("anti-slop.md");
+        let reply = control.run("bot1", TOOL, denied.clone(), None).await;
+        assert!(reply.is_error, "{denied}");
+    }
+    assert_eq!(call(&control, ordinary).await["scope"], "bot");
+}
+
+#[tokio::test]
+async fn builtin_reference_rejects_other_owners_and_paths_even_when_files_exist() {
+    let root = Scratch::new();
+    let folder = root.0.join("pack/skills");
+    let args = json!({"action":"view","scope":"builtin","name":"better-interface","reference":"steering.md"});
+    for name in ["better-interface", "better-ui"] {
+        let dir = folder.join(name);
+        fs::create_dir_all(dir.join("references")).unwrap();
+        fs::write(
+            dir.join("SKILL.md"),
+            format!("---\nname: {name}\n---\nBody"),
+        )
+        .unwrap();
+        fs::write(dir.join("references/steering.md"), "Guide").unwrap();
+        fs::write(dir.join("references/extra.md"), "Private").unwrap();
+    }
+    for pack in ["matt", "interfaces"] {
+        let session = Scratch::new();
+        let (control, _, _) = ada(&session, Mails::default(), approve).await;
+        let folder = folder.clone();
+        control.set_builtin_packs(move || vec![(pack, folder.clone())]);
+        if pack != "interfaces" {
+            assert!(control.run("bot1", TOOL, args.clone(), None).await.is_error);
+            continue;
+        }
+        assert_eq!(call(&control, args.clone()).await["content"], "Guide");
+        let mut other = args.clone();
+        other["name"] = json!("better-ui");
+        assert!(control.run("bot1", TOOL, other, None).await.is_error);
+        for name in [
+            "",
+            "..",
+            "../SKILL.md",
+            "..\\SKILL.md",
+            "extra.md",
+            "references/steering.md",
+            "/steering.md",
+            "C:\\steering.md",
+            "./steering.md",
+            "steering.md ",
+            "STEERING.md",
+            "steering.md:stream",
+            "steering.md\0",
+            "product-context.md",
+        ] {
+            let mut denied = args.clone();
+            denied["reference"] = json!(name);
+            let reply = control.run("bot1", TOOL, denied, None).await;
+            assert!(
+                reply.is_error && !reply.text.contains("Private"),
+                "{name:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn builtin_reference_rechecks_the_file_and_directories_after_discovery() {
+    let root = Scratch::new();
+    let (control, _, _) = ada(&root, Mails::default(), approve).await;
+    let pack = root.0.join("interfaces");
+    let folder = pack.join("skills");
+    let skill = folder.join("better-interface");
+    let refs = skill.join("references");
+    let file = refs.join("anti-slop.md");
+    fs::create_dir_all(&refs).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: better-interface\n---\nBody",
+    )
+    .unwrap();
+    fs::write(&file, "Guide").unwrap();
+    let active = folder.clone();
+    control.set_builtin_packs(move || vec![("interfaces", active.clone())]);
+    let args = json!({"action":"view","scope":"builtin","name":"better-interface","reference":"anti-slop.md"});
+    assert_eq!(call(&control, args.clone()).await["content"], "Guide");
+    let denied = || async {
+        let reply = control.run("bot1", TOOL, args.clone(), None).await;
+        assert!(reply.is_error && !reply.text.contains("Private"));
+    };
+    let outside = root.0.join("outside");
+    fs::write(&file, "Private").unwrap();
+    fs::hard_link(&file, &outside).unwrap();
+    denied().await;
+    fs::remove_file(&outside).unwrap();
+    for part in [&file, &refs, &skill, &folder, &pack] {
+        fs::rename(part, &outside).unwrap();
+        if crate::fs::disk::test_symlink(&outside, part) {
+            denied().await;
+            crate::disk::tree::unlink(part, &part.symlink_metadata().unwrap()).unwrap();
+        }
+        fs::rename(&outside, part).unwrap();
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), "Private");
+}
+
+#[tokio::test]
 async fn builtin_hub_and_tools_share_all_seven_packs_but_only_visible_skills_enter_l0() {
     let root = Scratch::new();
     let (control, _, _) = ada(&root, Mails::default(), approve).await;

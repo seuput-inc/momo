@@ -23,6 +23,8 @@ This step is done when you hold a screenshot of every frame in scope and its val
 
 ## 2. Map the design onto the project
 
+Check the applicable `PRODUCT.md` and `DESIGN.md`. For the screen's mode or context setup, read [product context](skill://better-interface/references/product-context.md). The supplied design still decides. In Momo, load only the matching file with `momo_skill action=view scope=builtin name=better-interface reference=<filename.md>`.
+
 Read the project's tokens and component library before writing anything. Then map every design value to what exists:
 
 | In the design | In code |

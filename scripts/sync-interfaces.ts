@@ -1,14 +1,14 @@
 /**
  * Copies Jakub Krehel's interface skills (https://github.com/jakubkrehel/skills, MIT) at the pin in
- * `resources/momo-builtin/interfaces/interfaces-config.json` into `resources/momo-builtin/interfaces/skills/`, unmodified:
- * every Markdown file of each skill the pin's `curation.kept` names. Upstream's `agents/openai.yaml` (Codex metadata)
- * is never copied; any other file, an executable or a symlink fails the sync, and so does an upstream skill the
- * curation neither keeps nor excludes. `bun run sync:interfaces` (`INTERFACES_SRC=<clone>` uses a local clone);
- * `-- --check` compares the pin with the newest upstream.
+ * `resources/momo-builtin/interfaces/interfaces-config.json` into `resources/momo-builtin/interfaces/skills/`.
+ * Preserve Momo's three references and insert their pointers only in the owning sections, below the frontmatter.
+ * Skip upstream's `agents/openai.yaml` (Codex metadata). Reject other non-Markdown files, executables,
+ * symlinks and unreviewed skills. Run `bun run sync:interfaces` with `INTERFACES_SRC=<clone>` for a local
+ * clone. Append `-- --check` to compare the pin with the newest upstream.
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import config from "../resources/momo-builtin/interfaces/interfaces-config.json" with { type: "json" };
@@ -16,6 +16,50 @@ import { withoutGitSelectors } from "../src/shared/git-env";
 import { assertMitLicense } from "./sync-ponytail";
 
 const ROOT = resolve(import.meta.dirname, "..");
+const GUIDES = "skills/better-interface/references";
+const VIEW = "momo_skill action=view scope=builtin name=better-interface";
+
+// Each pointer must land exactly once, even after a daily bump. A changed heading needs review.
+const POINTERS = [
+	[
+		"better-interface",
+		"## 3. Recon before judgment",
+		"Check `PRODUCT.md` and `DESIGN.md`. Use [product context](references/product-context.md) to resolve the screen's mode, [Anti-Slop](references/anti-slop.md) to test a generic pattern or [steering](references/steering.md) for a requested refinement.",
+	],
+	[
+		"build-design",
+		"## 2. Map the design onto the project",
+		"Check the applicable `PRODUCT.md` and `DESIGN.md`. For the screen's mode or context setup, read [product context](skill://better-interface/references/product-context.md). The supplied design still decides.",
+	],
+	[
+		"better-ui",
+		"## Exact values, optional polish",
+		"For a templated surface, test the [Anti-Slop cues](skill://better-interface/references/anti-slop.md). For a specific finish or change in emphasis, use [steering](skill://better-interface/references/steering.md).",
+	],
+] as const;
+
+function addPointers(docs: Map<string, Buffer>): void {
+	for (const [skill, heading, pointer] of POINTERS) {
+		const file = `skills/${skill}/SKILL.md`;
+		const text = docs.get(file)?.toString() ?? "";
+		const anchor = `\n${heading}\n\n`;
+		if (text.split(anchor).length !== 2) throw new Error(`Expected one "${heading}" in ${file}`);
+		const hint = `${pointer} In Momo, load only the matching file with \`${VIEW} reference=<filename.md>\`.`;
+		docs.set(file, Buffer.from(text.replace(anchor, `${anchor}${hint}\n\n`)));
+	}
+}
+
+// Upstream ships only flat Markdown. Keep the hand-written references in place throughout sync.
+function clearGenerated(pack: string): void {
+	for (const [dir, keep] of [
+		["skills", "better-interface"],
+		["skills/better-interface", "references"],
+	]) {
+		for (const name of readdirSync(join(pack, dir))) {
+			if (name !== keep) rmSync(join(pack, dir, name), { recursive: true, force: true });
+		}
+	}
+}
 
 export interface InterfacesPin {
 	commit: string;
@@ -38,7 +82,7 @@ export function syncInterfaces(source: string, root: string, { commit, version, 
 		.toString()
 		.split("\0")
 		.filter(Boolean);
-	const docs: string[] = [];
+	const docs = new Map<string, Buffer>();
 	const seen = new Set<string>();
 	for (const entry of tree) {
 		const [mode, file] = [entry.slice(0, 6), entry.slice(7)];
@@ -52,24 +96,34 @@ export function syncInterfaces(source: string, root: string, { commit, version, 
 			throw new Error(`Upstream skill "${skill}" is new: keep or exclude it in the pin's curation`);
 		seen.add(skill);
 		if (rest === "agents/openai.yaml") continue;
-		if (!/^[^/]+\.md$/.test(rest)) throw new Error(`Unexpected file ${file} in a kept skill; review it first`);
-		docs.push(file);
+		if (!/^[^/\\:]+\.md$/.test(rest)) throw new Error(`Unexpected file ${file} in a kept skill; review it first`);
+		const bytes = blob(file);
+		if (rest === "SKILL.md") {
+			const name = /^---\n(?:[^\n]*\n)*?name: (\S+)\n/.exec(bytes.toString())?.[1];
+			if (name !== skill) throw new Error(`${file} names itself "${name}"`);
+		}
+		docs.set(file, bytes);
 	}
 	const gone = [...kept, ...Object.keys(curation.excluded)].filter(skill => !seen.has(skill));
 	if (gone.length) throw new Error(`Curated skills missing upstream: ${gone.join(", ")}`);
 	const pack = join(root, "resources/momo-builtin/interfaces");
-	rmSync(join(pack, "skills"), { recursive: true, force: true });
-	const hashes: Record<string, string> = { LICENSE: createHash("sha256").update(license).digest("hex") };
+	addPointers(docs);
+	for (const dir of ["skills", "skills/better-interface", GUIDES]) {
+		if (!lstatSync(join(pack, dir)).isDirectory()) throw new Error(`Expected a real directory at ${dir}`);
+	}
+	const hash = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+	const hashes: Record<string, string> = { LICENSE: hash(license) };
+	for (const guide of ["anti-slop.md", "product-context.md", "steering.md"]) {
+		const file = `${GUIDES}/${guide}`;
+		if (!lstatSync(join(pack, file)).isFile()) throw new Error(`Expected a regular file at ${file}`);
+		hashes[file] = hash(readFileSync(join(pack, file)));
+	}
+	clearGenerated(pack);
 	writeFileSync(join(root, "LICENSES/MIT-interfaces.txt"), license);
-	for (const file of docs.sort()) {
-		const bytes = blob(file);
-		if (file.endsWith("/SKILL.md")) {
-			const name = /^---\n(?:[^\n]*\n)*?name: (\S+)\n/.exec(bytes.toString())?.[1];
-			if (name !== file.split("/")[1]) throw new Error(`${file} names itself "${name}"`);
-		}
+	for (const [file, bytes] of docs) {
 		mkdirSync(dirname(join(pack, file)), { recursive: true });
 		writeFileSync(join(pack, file), bytes);
-		hashes[file] = createHash("sha256").update(bytes).digest("hex");
+		hashes[file] = hash(bytes);
 	}
 	writeFileSync(
 		join(pack, "interfaces-manifest.json"),

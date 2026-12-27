@@ -9,6 +9,8 @@ This skill holds the visual polish for surfaces and icons, with the exact value 
 
 ## Exact values, optional polish
 
+For a templated surface, test the [Anti-Slop cues](skill://better-interface/references/anti-slop.md). For a specific finish or change in emphasis, use [steering](skill://better-interface/references/steering.md). In Momo, load only the matching file with `momo_skill action=view scope=builtin name=better-interface reference=<filename.md>`.
+
 The values below are exact, not ranges to approximate. An outline at `oklch(0 0 0 / 0.1)` is not one at `0.15`, and a `1.5px` stroke is not `2px`. The optical nudges and the concentric padding cutoff are the exceptions. They are starting points, judged by eye.
 
 Keep the project's component library, tokens and density. A deliberate and consistent project convention, such as a style with no shadows, is a preference and not a finding. The same detail done two ways within the project is a finding.
