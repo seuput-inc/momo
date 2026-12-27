@@ -548,6 +548,58 @@ describe("the numbered global list", () => {
 	}
 	afterEach(() => vi.useRealTimers());
 
+	it("searches only the moved row, preserving reconciled references and pruning the local snapshot", async () => {
+		const rows = Array.from({ length: 10_000 }, (_, i) => at(`/${String(i).padStart(5, "0")}`));
+		snapshots().write("sessions", "local", "global", rows.slice(0, 2));
+		snapshots().write("sessions", "local", "local", rows.slice(0, 2));
+		const { state, push } = numbered({ version: "e.1", sessions: rows });
+		const feed = sessionListFeed("global");
+		const seeded = feed.store.getState().sessions[0];
+		const release = feed.retain();
+		try {
+			await vi.runAllTimersAsync();
+			const before = feed.store.getState().sessions;
+			expect(before[0]).toBe(seeded);
+			const moved = { ...rows[7000], modified: "2026-10-31T10:00:00.000Z" };
+			const parse = vi.spyOn(Date, "parse");
+			try {
+				await push({ list: { base: "e.1", version: "e.2", set: [moved], remove: [rows[1].path] } });
+				expect(parse.mock.calls.length).toBeLessThan(100);
+			} finally {
+				parse.mockRestore();
+			}
+			const after = feed.store.getState().sessions;
+			expect(after).toHaveLength(rows.length - 1);
+			expect(after[0]).toBe(moved);
+			expect(after[1]).toBe(seeded);
+			expect(before[7000]).toBe(rows[7000]);
+			expect(snapshots().read<SessionInfo[]>("sessions", "local", "local")?.value).toEqual([seeded]);
+			await push({ list: { base: "e.2", version: "e.3", set: [{ ...moved }], remove: [] } });
+			expect(feed.store.getState().sessions).toBe(after);
+			expect(state.reads).toBe(1);
+		} finally {
+			release();
+		}
+	});
+
+	it("reconciles an uncertain display and an older host's unordered rows before advancing the index", async () => {
+		const { push } = numbered({ version: "e.1", sessions: [at("/b"), at("/a"), at("/b", "last")] });
+		const feed = sessionListFeed("global");
+		const release = feed.retain();
+		try {
+			await vi.runAllTimersAsync();
+			await push({ list: { base: "e.1", version: "e.2", set: [at("/c")], remove: [] } });
+			expect(feed.store.getState().sessions.map(s => s.title)).toEqual(["/a", "last", "/c"]);
+			const optimistic = at("/a", "Renamed");
+			feed.store.setState({ sessions: [optimistic, at("/b", "last"), at("/c")] });
+			await push({ list: { base: "e.2", version: "e.3", set: [at("/a", "Renamed")], remove: ["/b"] } });
+			expect(feed.store.getState().sessions).toEqual([optimistic, at("/c")]);
+			expect(feed.store.getState().sessions[0]).toBe(optimistic);
+		} finally {
+			release();
+		}
+	});
+
 	it("waits for another authoritative read if a new incarnation changes the list during recovery", async () => {
 		const { state, push, land } = numbered({ version: "old.1", sessions: [at("/deleted")] });
 		const feed = sessionListFeed("global");

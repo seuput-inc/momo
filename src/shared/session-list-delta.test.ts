@@ -4,6 +4,7 @@ import {
 	applySessionListDelta,
 	compareSessionRows,
 	diffSessionList,
+	indexSessionRows,
 	olderSessionListVersion,
 	sameSessionRow,
 } from "./session-list-delta";
@@ -23,6 +24,50 @@ const row = (path: string, modified: string, extra: Partial<SessionInfo> = {}): 
 });
 
 describe("session list deltas", () => {
+	it("matches a full rebuild across 1,200 indexed changes, including moves, ties and repeated paths", () => {
+		let seed = 129;
+		const pick = (limit: number) => {
+			seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+			return Math.floor((seed / 2 ** 32) * limit);
+		};
+		const paths = [...Array.from({ length: 32 }, (_, i) => `/${i}`), "/😀", "/\ue000"];
+		const path = () => paths[pick(paths.length)];
+		const dates = ["invalid", "1970-01-01", "2026-12-12", "2026-12-12T09:00:00+09:00", "2026-11-11"];
+		let rows: SessionInfo[] = [];
+		const index = indexSessionRows(rows);
+		if (!index) throw new Error("expected an index");
+		for (let step = 0; step < 1200; step++) {
+			const delta = {
+				set: Array.from({ length: pick(6) }, () => row(path(), dates[pick(dates.length)], { size: pick(5) })),
+				remove: Array.from({ length: pick(5) }, path),
+			};
+			const expected = applySessionListDelta(rows, delta);
+			const prior = rows;
+			rows = applySessionListDelta(rows, delta, index);
+			expect(rows).toEqual(expected);
+			expect(index.rows).toBe(rows);
+			expect(index.byPath.size).toBe(rows.length);
+			for (const entry of rows) {
+				const old = prior.find(p => p.path === entry.path);
+				if (index.byPath.get(entry.path) !== entry || (old && sameSessionRow(old, entry) && old !== entry))
+					throw new Error(`lost identity at step ${step} for ${entry.path}`);
+			}
+		}
+	});
+
+	it("reuses a no-op array and refuses unsorted, ambiguous or unrelated bases", () => {
+		const a = row("/a", "2026-10-30");
+		const b = row("/b", "2026-10-29");
+		expect(indexSessionRows([b, a])).toBeNull();
+		expect(indexSessionRows([a, { ...b, path: a.path }])).toBeNull();
+		const rows = [a, b];
+		const index = indexSessionRows(rows);
+		expect(applySessionListDelta(rows, { set: [{ ...a }], remove: ["/a", "/absent"] }, index)).toBe(rows);
+		expect(applySessionListDelta([b, a], { set: [], remove: ["/a"] }, index)).toEqual([b]);
+		expect(index?.rows).toBe(rows);
+		expect(index?.byPath.get("/a")).toBe(a);
+	});
+
 	it("rebuilds the list it describes, in one order, keeping the rows that did not change", () => {
 		const before = [
 			row("/c", "2026-10-30T10:00:00.000Z"),
