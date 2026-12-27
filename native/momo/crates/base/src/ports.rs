@@ -171,6 +171,40 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Port<S> {
         self.lock().state.clone()
     }
 
+    /// A local owner already has the snapshot as JSON. Move its fields straight
+    /// into the typed state and use the same ordering and observers as ports.push.
+    pub fn push_value(&self, seq: u64, state: serde_json::Value) -> Result<(), Fault> {
+        self.apply_snapshot(seq, || serde_json::from_value(state))
+    }
+
+    fn apply_snapshot(
+        &self,
+        seq: u64,
+        decode: impl FnOnce() -> serde_json::Result<S>,
+    ) -> Result<(), Fault> {
+        {
+            let inner = self.lock();
+            if inner.closed || seq <= inner.seq {
+                return Ok(());
+            }
+        }
+        // Decoding can read preferences. Never hold the lock over it, and
+        // check again in case another revision or a close won in the meantime.
+        let state = decode().map_err(|error| {
+            Fault::new("invalid_params", format!("port {} state: {error}", self.id))
+        })?;
+        let mut inner = self.lock();
+        if !inner.closed && seq > inner.seq {
+            let state = Arc::new(state);
+            inner.seq = seq;
+            inner.state = state.clone();
+            inner
+                .watchers
+                .retain(|watcher| watcher.send(state.clone()).is_ok());
+        }
+        Ok(())
+    }
+
     /// Observe even short-lived snapshots in order until the port closes.
     pub fn changes(&self) -> mpsc::UnboundedReceiver<Arc<S>> {
         let (tx, rx) = mpsc::unbounded_channel();
@@ -280,22 +314,7 @@ impl<S: DeserializeOwned + Send + Sync + 'static> Sink for Port<S> {
     }
 
     fn state(&self, seq: u64, state: &RawValue) -> Result<(), Fault> {
-        if seq <= self.lock().seq {
-            return Ok(());
-        }
-        let state: S = serde_json::from_str(state.get()).map_err(|error| {
-            Fault::new("invalid_params", format!("port {} state: {error}", self.id))
-        })?;
-        let mut inner = self.lock();
-        if seq > inner.seq {
-            let state = Arc::new(state);
-            inner.seq = seq;
-            inner.state = state.clone();
-            inner
-                .watchers
-                .retain(|watcher| watcher.send(state.clone()).is_ok());
-        }
-        Ok(())
+        self.apply_snapshot(seq, || serde_json::from_str(state.get()))
     }
 
     fn close(&self) {
@@ -505,6 +524,46 @@ mod tests {
         Sink::state(&*port, 1, &raw(r#"{"n":1}"#)).unwrap();
         assert_eq!(port.state().n, 2);
         port.close();
+    }
+
+    #[test]
+    fn local_snapshots_move_strings_and_share_wire_order_and_lifetime() {
+        #[derive(Default, Deserialize)]
+        struct Text {
+            text: String,
+        }
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let events = crate::server::test_events(&tx);
+        let port = Port::open(&events, 9_016, Text::default()).unwrap();
+        let mut changes = port.changes();
+        let first = serde_json::json!({"text":"first"});
+        let ptr = first["text"].as_str().unwrap().as_ptr();
+        port.push_value(1, first).unwrap();
+        let err = port.push_value(2, serde_json::Value::Null).unwrap_err();
+        assert_eq!(err.code, "invalid_params");
+        // A stale snapshot need not even decode. A newer wire update during
+        // decoding also takes precedence, without dropping a transient state.
+        port.push_value(1, serde_json::Value::Null).unwrap();
+        port.apply_snapshot(2, || {
+            Sink::state(&*port, 3, &raw(r#"{"text":"third"}"#)).unwrap();
+            Ok(Text::default())
+        })
+        .unwrap();
+        port.push_value(4, serde_json::json!({"text":"fourth"}))
+            .unwrap();
+        let first = changes.try_recv().unwrap();
+        assert_eq!(first.text.as_ptr(), ptr);
+        assert_eq!(first.text, "first");
+        assert_eq!(changes.try_recv().unwrap().text, "third");
+        assert_eq!(changes.try_recv().unwrap().text, "fourth");
+        port.apply_snapshot(5, || {
+            port.close();
+            Ok(Text::default())
+        })
+        .unwrap();
+        port.push_value(6, serde_json::Value::Null).unwrap();
+        assert_eq!(port.state().text, "fourth");
+        assert!(changes.try_recv().is_err());
     }
 
     #[tokio::test]

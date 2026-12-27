@@ -3,14 +3,16 @@
 use super::{
     DESKTOP, ctx_of, no_desktop,
     peer::away,
-    state::{Ctx, R},
+    state::{Ctx, Entry, Pool, R},
 };
 use crate::agentctl::{
     runtime,
     service::{self, desktop, types::ToolOutcome},
 };
 use crate::server::Events;
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -140,36 +142,54 @@ pub(super) fn control_env() -> Value {
 }
 
 /// A sign-in prompt cannot be answered through another tab's tools.
-fn questions(group: &Value, tab: &str) -> Vec<Value> {
-    group["asks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter(|ask| ask["tabId"] == tab && ask.get("signIn").is_none())
-        .filter_map(|ask| {
-            let request = &ask["request"];
-            let id = request["id"].as_str()?;
-            // A future stock card may add fields or use a different question layout.
-            serde_json::from_value::<service::types::UiRequest>(request.clone()).ok()?;
-            Some(json!({"id":id,"request":request}))
-        })
-        .collect()
+fn questions(asks: Value) -> HashMap<String, Vec<Value>> {
+    let mut by_tab = HashMap::<String, Vec<Value>>::new();
+    let Value::Array(asks) = asks else {
+        return by_tab;
+    };
+    for mut ask in asks {
+        if ask.get("signIn").is_some() {
+            continue;
+        }
+        let Some(tab) = ask["tabId"].as_str() else {
+            continue;
+        };
+        let request = &ask["request"];
+        let Some(id) = request["id"].as_str() else {
+            continue;
+        };
+        // A future stock card may add fields or use a different question layout.
+        if service::types::UiRequest::deserialize(request).is_err() {
+            continue;
+        }
+        let tab = tab.to_owned();
+        let mut item = json!({"id":id});
+        item["request"] = ask["request"].take();
+        by_tab.entry(tab).or_default().push(item);
+    }
+    by_tab
 }
 
 // Tab ids change on relaunch. Resolve the saved parent on its own device each
 // time, even when the worker restored before the parent or in another window.
-pub(super) fn opener<'a>(
-    pool: &'a super::state::Pool,
-    entry: &'a super::state::Entry,
+pub(super) fn opener<'a>(pool: &'a Pool, entry: &'a Entry) -> Option<&'a str> {
+    opener_with(pool, entry, |tab| pool.entry(tab))
+}
+
+fn opener_with<'a>(
+    pool: &'a Pool,
+    entry: &'a Entry,
+    lookup: impl Fn(&str) -> Option<&'a Entry>,
 ) -> Option<&'a str> {
     let explicit = entry.opened_by.as_deref().filter(|id| *id != entry.tab_id);
-    if explicit.is_some_and(|id| pool.entry(id).is_some()) {
+    if explicit.is_some_and(|id| lookup(id).is_some()) {
         return explicit;
     }
     entry
         .opened_by_session
         .as_deref()
-        .and_then(|path| pool.owner_entry(entry.opened_by_device.as_deref(), path))
+        .and_then(|path| pool.find_owner(entry.opened_by_device.as_deref(), path))
+        .and_then(|(_, owner)| lookup(&owner.tab_id))
         .filter(|parent| parent.tab_id != entry.tab_id && !parent.hosted_view)
         .map(|parent| parent.tab_id.as_str())
         .or(explicit)
@@ -196,40 +216,37 @@ async fn snapshot_with(
     devices: Vec<Value>,
     remote_summaries: impl Fn(&str) -> Value,
 ) -> R<Value> {
-    let groups = ctx.control_tabs().await?;
-    let sources = ctx.summary_sources();
-    let asks: std::collections::HashMap<_, _> = sources
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|source| Some((source["tabId"].as_str()?, source["ask"].as_str()?)))
+    let windows = ctx.control_windows().await?;
+    let names: HashMap<_, _> = devices
+        .iter()
+        .rev()
+        .filter_map(|device| Some((device["id"].as_str()?, &device["name"])))
         .collect();
-    let prefs = ctx
-        .with(|pool| pool.desktop.as_ref().map(|d| d.inputs["prefs"].clone()))
-        .ok_or_else(no_desktop)?;
     let mut observed = Vec::new();
     let mut local = Vec::new();
     let mut outside = None;
-    for group in groups.as_array().into_iter().flatten() {
-        let Some(win) = group["win"].as_i64() else {
-            continue;
-        };
-        if win > 0 {
-            outside.get_or_insert_with(|| win.to_string());
-        }
-        for row in group["tabs"].as_array().into_iter().flatten() {
-            let Some(id) = row["tabId"].as_str() else {
-                continue;
-            };
-            let Some((mut entry, setup_pending)) = ctx.with(|pool| {
-                let e = pool.entry(id)?;
+    let prefs = ctx.with(|pool| {
+        let prefs = pool.desktop.as_ref()?.inputs["prefs"].clone();
+        let entries = pool.control_entries();
+        let asks = pool.summary_requests(|tab| entries.get(tab).map(|e| e.seq));
+        for window in windows {
+            let win = window.win;
+            if win > 0 {
+                outside.get_or_insert_with(|| win.to_string());
+            }
+            let mut questions = questions(window.asks);
+            for mut row in window.tabs {
+                let Some(&e) = row["tabId"].as_str().and_then(|id| entries.get(id)) else {
+                    continue;
+                };
                 if e.win_id != win {
-                    return None;
+                    continue;
                 }
+                let id = e.tab_id.as_str();
                 if e.device.is_none() && !e.hosted_view && e.session_file.is_some() {
-                    let mut facts = Ctx::summary_facts_with(
-                        pool, e, asks.get(id).copied(), row["cwd"].as_str().unwrap_or_default()
-                    );
+                    let ask = asks.get(&e.seq).map(|rows| Pool::summary_ask_kind(rows));
+                    let cwd = row["cwd"].as_str().unwrap_or_default();
+                    let mut facts = Ctx::summary_facts_with(pool, e, ask, cwd);
                     control_status(&mut facts);
                     local.push(facts);
                 }
@@ -239,54 +256,48 @@ async fn snapshot_with(
                 });
                 let status = e.status_payload().unwrap_or_default();
                 let omp = e.page.lane.as_deref().and_then(super::page::stock_process);
-                Some((
-                    json!({"window":win.to_string(),"opener":opener(pool, e), "prompted":e.prompted!=0,
+                let opener = opener_with(pool, e, |tab| entries.get(tab).copied());
+                let mut entry = json!({"window":win.to_string(),"opener":opener, "prompted":e.prompted!=0,
                     "laneTab":e.page.lane,"sessionGeneration":e.session_generation,"viewing":e.hosted_view,"nativeHandle":handle,
                     "sessionHeld":status["sessionHeld"] == true,"reconnecting":status["reconnecting"] == true,
                     "processTag":e.process_tag,"ompPid":omp.map(|(pid, _)| pid),
-                    "parentKnown":e.opened_by.is_some() && e.agent_opened}),
-                    e.worker_setup.is_some(),
-                ))
-            }) else {
-                continue;
-            };
-            // Nothing in the host pool has a page to answer a close: a paired device's tab, the chat a device keeps
-            // here and every worker that chat opened. A window's close request reached nobody, so a finished worker
-            // of a hosted bot chat stayed open for good (#635). Use core release and check for viewers there.
-            if win == super::peer::HOST {
-                entry["webEdits"] = json!("unreported");
-            } else if win < 0 {
-                // A paired page may have no socket to be asked over: the core releases its tab too, unless one of its
-                // live connections named unsaved Files edits there.
-                let edits = crate::web::router::window_of(win)
-                    .map_or("unreported", |(host, device)| {
-                        crate::web::router::file_edits(host, &device, id).as_str()
-                    });
-                entry["webEdits"] = json!(edits);
-            }
-            if row["shared"] == true && row["device"].is_string() {
-                entry["viewing"] = json!(true);
-            }
-            let mut row = row.clone();
-            if setup_pending {
-                row["setupPending"] = true.into();
-            }
-            if let Some(control) = row.as_object_mut().and_then(|o| o.remove("control")) {
-                for k in ["facts", "formerIds", "hasDraft", "sessionMoved"] {
-                    row[k] = control[k].clone();
+                    "parentKnown":e.opened_by.is_some() && e.agent_opened});
+                // Nothing in the host pool has a page to answer a close: a paired device's tab, the chat a device keeps
+                // here and every worker that chat opened. A window's close request reached nobody, so a finished worker
+                // of a hosted bot chat stayed open for good (#635). Use core release and check for viewers there.
+                if win == super::peer::HOST {
+                    entry["webEdits"] = json!("unreported");
+                } else if win < 0 {
+                    // A paired page may have no socket to be asked over: the core releases its tab too, unless one of its
+                    // live connections named unsaved Files edits there.
+                    let edits = crate::web::router::window_of(win)
+                        .map_or("unreported", |(host, device)| {
+                            crate::web::router::file_edits(host, &device, id).as_str()
+                        });
+                    entry["webEdits"] = json!(edits);
                 }
+                if row["shared"] == true && row["device"].is_string() {
+                    entry["viewing"] = json!(true);
+                }
+
+                let fields = e.control_fields(&mut row, ctx.out.id() == DESKTOP);
+                if e.worker_setup.is_some() {
+                    row["setupPending"] = true.into();
+                }
+                row.as_object_mut().expect("tab status").extend(fields);
+                control_status(&mut row);
+                if let Some(device) = row["device"].as_str().filter(|s| !s.is_empty())
+                    && let Some(name) = names.get(device)
+                {
+                    entry["deviceName"] = (*name).clone();
+                }
+                entry["row"] = row;
+                entry["asks"] = Value::Array(questions.remove(id).unwrap_or_default());
+                observed.push(entry);
             }
-            control_status(&mut row);
-            if let Some(device) = row["device"].as_str().filter(|s| !s.is_empty())
-                && let Some(host) = devices.iter().find(|d| d["id"] == device)
-            {
-                entry["deviceName"] = host["name"].clone();
-            }
-            entry["row"] = row;
-            entry["asks"] = json!(questions(group, id));
-            observed.push(entry);
         }
-    }
+        Some(prefs)
+    }).ok_or_else(no_desktop)?;
     let file = prefs.as_str().ok_or_else(no_desktop)?;
     let labels = crate::prefs::ipc::ui_language(stored::profile(ctx)?)
         .await
@@ -335,11 +346,14 @@ async fn snapshot_with(
         }
     }
     let closed = stored::children(crate::prefs::get(file, stored::CLOSED)?.as_ref());
-    Ok(
-        json!({"prefsFile":prefs,"observed":observed,"outsideCallers":crate::control::desktop::outside(),
-        "devices":devices,
-        "outsideWindow":outside,"app":{"korean":korean},"scheduleDevices":schedules,"summaries":summaries,"texts":texts,"closedChildren":closed}),
-    )
+    let mut state = json!({"prefsFile":prefs,"observed":null,"outsideCallers":crate::control::desktop::outside(),
+        "devices":null,"outsideWindow":outside,"app":{"korean":korean},"scheduleDevices":schedules});
+    state["observed"] = Value::Array(observed);
+    state["devices"] = Value::Array(devices);
+    state["summaries"] = Value::Object(summaries);
+    state["texts"] = texts;
+    state["closedChildren"] = json!(closed);
+    Ok(state)
 }
 
 pub(super) async fn refresh(ctx: &Ctx) -> R<()> {
@@ -569,11 +583,97 @@ pub(super) fn host_call(ctx: &Ctx, tab: &str, lane: &str, data: &Value, frame: &
 
 #[test]
 fn control_tools_never_see_sign_in_or_another_tabs_card() {
-    let group = json!({"asks":[{"tabId":"x","request":{"id":"a","method":"confirm"}},{"tabId":"x","signIn":{},"request":{"id":"s","method":"input"}},{"tabId":"y","request":{"id":"z","method":"form"}}]});
+    let asks = json!([
+        {"tabId":"x","request":{"id":"a","method":"confirm"}},
+        {"tabId":"x","signIn":{},"request":{"id":"s","method":"input"}},
+        {"tabId":"x","request":{"id":"broken","options":[{}]}},
+        {"tabId":"y","request":{"id":"z","method":"form"}}
+    ]);
     assert_eq!(
-        questions(&group, "x"),
+        questions(asks)["x"],
         vec![json!({"id":"a","request":{"id":"a","method":"confirm"}})]
     );
+}
+
+#[tokio::test]
+async fn control_snapshot_keeps_owner_order_and_routes_each_live_tab_once() {
+    use super::state::{Kinds, Routed};
+    let (profile, ctx) = super::desktop_resume::test_desktop_without_omp();
+    let prefs = profile.path().join("prefs.json");
+    crate::prefs::set(prefs.to_str().unwrap(), "agentControl", json!(false)).unwrap();
+    crate::prefs::set(
+        prefs.to_str().unwrap(),
+        "sidebar.agentHidden",
+        json!(["file-1"]),
+    )
+    .unwrap();
+    ctx.with(|p| {
+        let parent = &mut p.entries[0];
+        parent.session_file = Some("parent".into());
+        parent.checkout_peers.push("worker-1".into());
+        p.own_session("parent".into(), "held".into(), 6);
+        for i in 1..100 {
+            let win = if i % 2 == 0 { 6 } else { 7 };
+            let mut e = Entry::new(
+                p.next_seq(),
+                format!("worker-{i}"),
+                win,
+                "agent".into(),
+                "ready".into(),
+            );
+            e.cwd = Some("/work".into());
+            e.agent_opened = true;
+            if win == 7 {
+                e.viewers.push(6);
+                e.opened_by_session = Some("parent".into());
+            } else {
+                e.opened_by = Some("held".into());
+            }
+            e.session_file = Some(format!("file-{i}"));
+            e.former = Some(("file-1".into(), vec!["former".into()]));
+            p.entries.push(e);
+        }
+        let seq = p.entry("worker-1").unwrap().seq;
+        for id in ["q", "escalated", "approval"] {
+            Ctx::hold_request(
+                p,
+                seq,
+                &json!({"id":id,"method":"confirm"}),
+                Kinds::of(&json!({"blocking":true,"approval":id=="approval"})),
+                &Value::Null,
+                None,
+            );
+        }
+        p.routed
+            .insert("escalated".into(), Routed::Escalated("held".into()));
+    });
+    ctx.note_draft("worker-1", 6, "set_next_prompt_draft", false);
+    let snapshot = snapshot_with(&ctx, vec![], |_| unreachable!())
+        .await
+        .unwrap();
+    assert_eq!(snapshot["observed"].as_array().unwrap().len(), 100);
+    assert_eq!(snapshot["summaries"][""][0]["ask"], "input");
+    assert_eq!(snapshot["summaries"][""][50]["ask"], "approval");
+    let state: service::host::HostState = serde_json::from_value(snapshot).unwrap();
+    assert_eq!(state.tabs[0].tab_id, "held");
+    assert_eq!(state.tabs[49].tab_id, "worker-98");
+    assert_eq!(state.checkout_peers("held"), ["worker-1"]);
+    let first = &state.tabs[50];
+    assert!(!state.enabled);
+    assert_eq!(first.tab_id, "worker-1");
+    assert!(first.hidden && !state.tabs[1].hidden);
+    assert_eq!(state.window_of[&first.tab_id], "7");
+    assert!(first.restored && first.drafting && first.looked);
+    assert_eq!(first.former_ids, ["former"]);
+    assert!(state.tabs[1].former_ids.is_empty());
+    assert_eq!(first.asks.len(), 3);
+    assert!(state.tabs[0].asks.is_empty());
+    assert!(
+        state.tabs[1..]
+            .iter()
+            .all(|tab| state.parent_of(&tab.tab_id) == Some("held"))
+    );
+    crate::prefs::flush(std::time::Duration::from_secs(2));
 }
 
 #[tokio::test]
@@ -592,12 +692,15 @@ async fn desktop_snapshot_preserves_retry_timestamps_in_the_control_host() {
         active.tracking.run.since = Some(1234);
         pool.entries.push(active);
     });
-    // Turn resume emits f64 milliseconds. Exercise the same JSON text boundary as ports.push.
+    // Turn resume emits f64 milliseconds. Both local values and the wire must preserve them.
     for at in [1_800_000_000_000.0, 1_800_000_000_000.125] {
         let retry = json!({"at":at, "attempt":2, "limit":true});
         ctx.set_scheduled_retry("held", Some(retry)).await.unwrap();
-        let wire = snapshot(&ctx).await.unwrap().to_string();
-        let state: service::host::HostState = serde_json::from_str(&wire).unwrap();
+        let value = snapshot(&ctx).await.unwrap();
+        let wire: service::host::HostState = serde_json::from_str(&value.to_string()).unwrap();
+        let state: service::host::HostState = serde_json::from_value(value).unwrap();
+        assert_eq!(wire.tabs, state.tabs);
+        assert_eq!(wire.closed_children, state.closed_children);
         assert_eq!(state.tabs.len(), 2);
         assert_eq!(state.tabs[0].tab_id, "held");
         assert_eq!(state.tabs[1].busy_since, Some(1234.0));
@@ -610,6 +713,7 @@ async fn desktop_snapshot_preserves_retry_timestamps_in_the_control_host() {
         assert_eq!(scheduled.attempt, 2);
         assert!(scheduled.limit);
     }
+    crate::prefs::flush(std::time::Duration::from_secs(2));
 }
 
 /// A question held for agentctl always gets a decision: with no bot to take it, the owner's windows show it.
