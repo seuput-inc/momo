@@ -12,7 +12,9 @@ For 2+ calls to `momo_sessions`, `momo_item`, `momo_compare`, `momo_merge`, `mom
 
 In plans, `momo_skill` supports `list`, `view`, `match` and `record_outcome`. Use `momo_memory` for `read` only. An `mcp` step takes a literal `server` and `tool` plus optional `arguments`. Only tools currently marked read-only may run. Select MCP output or pass it to a read on the same server. Keep MCP results, including discovery status, out of writes and other servers.
 
-Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the same `group` to run in parallel. Compare and writes run in order. Pass earlier results with `{"$from":"task/id"}` in args, gate writes with `"when":{"at":"task/status","eq":"planned"}` and set a stable plan `request_id`. A conditional `momo_session_open` in a plan takes one session per step. Send parallel opens directly in one `sessions` array. Use `select` for just the fields you need, e.g. `["next/session"]`. Check `ops` and `completedWrites` before retrying. A `queued` open is already accepted even though it is absent from `completedWrites`.
+Give adjacent independent reads (`momo_sessions`, `momo_item` list/show) the same `group` to run in parallel. Compare and writes run in order. Pass earlier results with `{"$from":"task/id"}` in args, gate writes with `"when":{"at":"task/status","eq":"planned"}` and set a stable plan `request_id`. A conditional `momo_session_open` in a plan takes one session per step. Send parallel opens directly in one `sessions` array. Check `ops` and `completedWrites` before retrying. A `queued` open is already accepted even though it is absent from `completedWrites`.
+
+Use `select` for just the fields you need. For a `momo_sessions` step named `list`, choose `["list/ids"]` for IDs or `["list/sessions"]` for rows with `id` and `status`. If you select both arrays from the same list or comparison, `selected` returns only the rows when their IDs match in order. If the rows exceed the output budget, check `truncated` and look for the IDs instead. Both paths remain available to `$from` and `when`.
 
 ## Open
 
