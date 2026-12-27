@@ -21,13 +21,15 @@ export function useHomeRead<Request extends HomeRead>(
 	request: Request | null,
 	revision: string,
 ): HomeReading<HomeReadOf<Request["op"]>> {
-	const key = request && JSON.stringify(request);
+	const binding = useHomeRepoStore(state => state.snapshot?.binding);
+	const target = request && { binding, ...request };
+	const key = target && JSON.stringify(target);
 	const [answer, setAnswer] = useState<{ key: string; data: HomeReadOf<Request["op"]> | null; error: unknown } | null>(
 		null,
 	);
 	const [attempt, setAttempt] = useState(0);
-	const requestRef = useRef(request);
-	requestRef.current = request;
+	const requestRef = useRef(target);
+	requestRef.current = target;
 	// biome-ignore lint/correctness/useExhaustiveDependencies: a new revision or attempt asks the same request again.
 	useEffect(() => {
 		const asked = requestRef.current;

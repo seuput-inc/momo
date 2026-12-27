@@ -13,6 +13,7 @@
 pub mod client;
 pub mod commands;
 pub mod gate;
+pub mod home_binding;
 pub mod host_call;
 pub mod host_machine;
 pub mod host_view;
@@ -158,6 +159,7 @@ struct Inner {
 
 pub struct Devices {
     desktop: std::sync::OnceLock<routes::Desktop>,
+    home_binding: home_binding::State,
     pub id: u64,
     events: Events,
     identity: Arc<Identity>,
@@ -1395,6 +1397,7 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     )?;
     let devices = Arc::new_cyclic(|me| Devices {
         desktop: Default::default(),
+        home_binding: Default::default(),
         id,
         events: call.events.clone(),
         identity,

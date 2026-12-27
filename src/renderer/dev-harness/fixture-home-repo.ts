@@ -1,6 +1,6 @@
 /**
  * The dev harness's home repo (`shared/home-repo.ts`), all of it invented: `?home=connected` opens a small knowledge
- * repository, `?home=signin` asks for a GitHub sign-in first, and without the parameter nothing is connected yet.
+ * repository, `?home=signin` asks for a GitHub sign-in first and `?home=pending` awaits sign-in to a paired choice.
  * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
  * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale. Saves, renames, undo and the curator
  * change the state here and are announced as the native service announces them.
@@ -192,9 +192,10 @@ const fail = (code: HomeErrorCode): never => {
 export function createHomeRepoFixture(emit: (channel: string, payload: unknown) => void, curator: () => HomeCurator) {
 	const documents = new Map(Object.entries(DOCUMENTS));
 	let connected = MODE === "connected";
-	let signedIn = MODE !== "signin";
+	let signedIn = MODE !== "signin" && MODE !== "pending";
 	let generation = 1;
 	const repository: HomeRepository = { id: "home-1", repository: "example/home", branch: "main", private: true };
+	let pendingRepository = MODE === "pending" ? repository.repository : undefined;
 	const commits: (HomeCommit & { diff: string; undo?: [string, string | null][] })[] = [
 		{
 			oid: hash("commit-3"),
@@ -337,6 +338,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 				op: "status",
 				snapshot: connected ? { ...snapshot(), curator: curator() } : null,
 				repository: connected ? repository : null,
+				pendingRepository,
 			};
 		if (request.op === "repositories") {
 			if (!signedIn) fail("auth_required");
@@ -499,6 +501,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		if (!connected) fail("not_connected");
 		if (request.op === "disconnect") {
 			connected = false;
+			emit(IPC_EVENTS.HOME_REPO_CHANGED, { bindingChanged: true });
 			return { snapshot: null };
 		}
 		if (request.op === "runCurator") {
@@ -557,8 +560,15 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 					return { value: save(args[0] as HomeSave) };
 				case IPC_COMMANDS.GITHUB_AUTH_REFRESH:
 				case IPC_COMMANDS.GITHUB_AUTH_LOGIN_START: {
-					if (MODE !== "signin") return null;
-					if (channel === IPC_COMMANDS.GITHUB_AUTH_LOGIN_START) signedIn = true;
+					if (MODE !== "signin" && MODE !== "pending") return null;
+					if (channel === IPC_COMMANDS.GITHUB_AUTH_LOGIN_START) {
+						signedIn = true;
+						if (pendingRepository) {
+							pendingRepository = undefined;
+							connected = true;
+							emit(IPC_EVENTS.HOME_REPO_CHANGED, { bindingChanged: true });
+						}
+					}
 					return {
 						value: {
 							...EMPTY_GITHUB_AUTH_STATE,

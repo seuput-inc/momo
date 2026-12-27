@@ -57,6 +57,9 @@ impl Provider for Remote {
         if self.offline.load(Ordering::Acquire) {
             return Err(Error::Offline);
         }
+        if self.account.load(Ordering::Acquire) == 0 {
+            return Err(Error::AuthRequired);
+        }
         if create {
             assert!(!self.created.swap(true, Ordering::AcqRel));
         }
@@ -115,7 +118,10 @@ impl Remote {
             name.into(),
             Scope::detached(),
             Arc::new(|event| {
-                assert!(event["binding"].as_str().is_some_and(|s| s.len() == 64));
+                assert!(
+                    event == json!({"bindingChanged":true})
+                        || event["binding"].as_str().is_some_and(|s| s.len() == 64)
+                );
                 assert!(event.get("markdown").is_none() && event.get("token").is_none());
             }),
         );
@@ -170,6 +176,69 @@ async fn save(home: &Arc<HomeRepo>, path: &str, old: Option<&str>, text: &str) -
     let blob = result["blob"].as_str().unwrap().to_owned();
     assert_eq!(blob, firewall::blob(text.as_bytes()));
     blob
+}
+
+#[tokio::test]
+async fn paired_selection_waits_for_login_across_restart_and_checks_local_identity_before_git() {
+    let remote = Remote::new();
+    let a = remote.connected(&"a".repeat(26)).await;
+    let exchange = async |home: &Arc<HomeRepo>, incoming| {
+        // The fixture restores explicitly. Keep polling out of the request count.
+        home.started.get_or_init(|| async {}).await;
+        home.exchange_binding(incoming, Arc::new(|| true)).await
+    };
+    let (record, _) = exchange(&a, None).await.unwrap();
+    let b = remote.device(&"b".repeat(26));
+    let mut wrong = record.clone();
+    wrong["state"]["repoId"] = json!("43");
+    wrong["state"]["binding"] = json!(Binding::repository_key("sample/home", "43", "1").unwrap());
+    assert_eq!(exchange(&b, Some(wrong)).await, Err(Error::Forbidden));
+    remote.public.store(true, Ordering::Release);
+    assert_eq!(
+        exchange(&b, Some(record.clone())).await,
+        Err(Error::Forbidden)
+    );
+    assert!(!b.root.exists());
+    remote.public.store(false, Ordering::Release);
+    remote.account.store(0, Ordering::Release);
+    assert_eq!(
+        exchange(&b, Some(record.clone())).await.unwrap(),
+        (record.clone(), true)
+    );
+    assert!(b.active_binding().is_none());
+    b.scope.cancel();
+    drop(b);
+    let mut b = remote.device(&"b".repeat(26));
+    let changed = Arc::new(Notify::new());
+    let signal = changed.clone();
+    Arc::get_mut(&mut b).unwrap().changed = Arc::new(move |event| {
+        if event["bindingChanged"] == true {
+            signal.notify_one();
+        }
+    });
+    b.restore().unwrap();
+    assert_eq!(b.pending_repository().as_deref(), Some("sample/home"));
+    remote.account.store(2, Ordering::Release);
+    b.github_authenticated();
+    tokio::time::timeout(Duration::from_secs(30), changed.notified())
+        .await
+        .unwrap();
+    assert_eq!(b.active_binding(), a.active_binding());
+    assert_eq!(b.binding().unwrap().identity.account, "2");
+    assert_eq!(b.pending_repository(), None);
+    let calls = remote.calls.load(Ordering::Acquire);
+    assert_eq!(
+        exchange(&b, Some(record.clone())).await.unwrap(),
+        (record.clone(), false)
+    );
+    assert_eq!(remote.calls.load(Ordering::Acquire), calls);
+    manage(&b, json!({"op":"disconnect"})).await.unwrap();
+    b.scope.cancel();
+    let restarted = remote.restarted(&"b".repeat(26)).await;
+    assert!(!exchange(&restarted, Some(record)).await.unwrap().1);
+    assert!(restarted.active_binding().is_none());
+    restarted.scope.cancel();
+    a.scope.cancel();
 }
 
 #[tokio::test]

@@ -1,22 +1,64 @@
 /**
- * Two ways to a home repo, and nothing else: connect a private GitHub repository or create one. Without a GitHub
- * sign-in the app's own sign-in takes their place and the chosen way goes on after it. The native service refuses a
- * public repository; the page says so where it was picked.
+ * A paired computer may have chosen the repository already. Otherwise, connect a private GitHub repository or
+ * create one. The native service checks the repository and resumes a pending connection after GitHub sign-in.
  */
 import { ArrowLeft, GitBranchPlus, Link2, Lock } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { githubLoginLive } from "../../../shared/github-auth";
 import type { HomeRepository } from "../../../shared/home-repo";
+import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { useGithubAuthStore } from "../../stores/github-auth";
 import { homeError, readHome, useHomeRepoStore } from "../../stores/home-repo";
-import { Button, IconButton, InlineNotice, Input, ListRow, SearchField } from "../common";
+import { Banner, Button, IconButton, InlineNotice, Input, ListRow, SearchField } from "../common";
 import { GithubSignIn } from "../onboarding/GithubSignIn";
 import { errorText, mayConnect } from "./home-actions";
 import { Rows } from "./Rows";
 
 const REPOSITORY = /^[\w.-]+\/[\w.-]+$/;
 type Way = "connect" | "create";
+
+/** The old workspace remains usable while the native service verifies a replacement. */
+export function PendingHome({ repository }: { repository: string }) {
+	const words = useHomeWords();
+	const t = useT();
+	const { status, flow, error } = useGithubAuthStore(state => state.state);
+	const run = useGithubAuthStore(state => state.run);
+	useEffect(() => void useGithubAuthStore.getState().refresh(true), []);
+	const account = status?.authenticated ? (status.login ?? "") : null;
+	useEffect(() => {
+		if (account !== null) void useHomeRepoStore.getState().refresh();
+	}, [account]);
+	// Use the full sign-in for installation, device codes, retries and switching accounts.
+	const details =
+		status?.installed === false || account !== null || error || githubLoginLive(flow) || flow?.state === "failed";
+	return (
+		<div className="flex min-w-0 flex-col gap-2" data-home-pending>
+			<Banner
+				actions={
+					!details && (
+						<Button
+							data-testid="github-sign-in-start"
+							onClick={() => void run(api => api.startLogin(), t("githubAuth.actionFailed"))}
+							size="sm"
+							variant="primary"
+						>
+							{t("githubAuth.signIn")}
+						</Button>
+					)
+				}
+				compact
+				icon={<Lock />}
+				live
+				variant="neutral"
+			>
+				<span className="wrap-anywhere">{fill(words.autoConnectPending, { name: repository })}</span>
+			</Banner>
+			{details && <GithubSignIn framed={false} />}
+		</div>
+	);
+}
 
 export function HomeOnboarding() {
 	const words = useHomeWords();
@@ -26,6 +68,7 @@ export function HomeOnboarding() {
 	const [busy, setBusy] = useState(false);
 	const authenticated = useGithubAuthStore(state => state.state.status?.authenticated === true);
 	const allowed = mayConnect();
+	const pending = useHomeRepoStore(state => state.pendingRepository);
 
 	const failed = (error: unknown) => {
 		if (homeError(error) === "auth_required") {
@@ -55,7 +98,8 @@ export function HomeOnboarding() {
 	};
 
 	let body: ReactNode;
-	if (way && signIn)
+	if (allowed && pending) body = <PendingHome repository={pending} />;
+	else if (way && signIn)
 		body = (
 			<div className="flex flex-col gap-2" data-home-sign-in>
 				{authenticated && (
@@ -101,7 +145,7 @@ export function HomeOnboarding() {
 			data-home-onboarding={way ?? ""}
 		>
 			<div className="flex w-full max-w-sm flex-col gap-2">
-				{way && (
+				{!pending && way && (
 					<div className="flex items-center gap-1">
 						<IconButton
 							disabled={busy}
@@ -124,7 +168,7 @@ export function HomeOnboarding() {
 						/>
 					</div>
 				)}
-				{failure !== null && <InlineNotice live title={refusal(failure)} tone="danger" />}
+				{!pending && failure !== null && <InlineNotice live title={refusal(failure)} tone="danger" />}
 				{body}
 			</div>
 		</div>

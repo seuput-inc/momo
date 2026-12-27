@@ -21,6 +21,8 @@ pub type Installed = Pin<Box<dyn Future<Output = Result<Value, Fault>> + Send>>;
 pub struct Natives {
     /// Share state with the shell and the paired router after its grant checks.
     pub broadcast: fn(&str, Value),
+    /// Wake work waiting for a fresh, successful GitHub sign-in check.
+    pub authenticated: fn(),
     /// gh along the spawn PATH, then in Homebrew's bin dirs (`resolveBin("gh")`).
     pub find_gh: fn() -> Found,
     /// git the same way, unless it is macOS's `/usr/bin/git` stub without the Command Line Tools (`usableGit`).
@@ -43,6 +45,12 @@ pub(super) fn broadcast(channel: &str, state: Value) {
             n.broadcast
         });
     send(channel, state);
+}
+
+pub(super) fn authenticated() {
+    if let Some(natives) = NATIVES.get() {
+        (natives.authenticated)();
+    }
 }
 
 pub(super) async fn find_gh() -> Option<String> {

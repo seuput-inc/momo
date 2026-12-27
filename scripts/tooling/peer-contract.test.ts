@@ -176,10 +176,12 @@ it("pairs each admitted desktop operation with its native host dispatch", () => 
 	expect(registered.slice().sort()).toEqual([...handlers].sort());
 });
 
-it("keeps device naming and sidebar exchange on the early link router", () => {
+it("keeps device naming, sidebar and home binding exchanges on the early link router", () => {
 	const early = captures(routes, /\b([A-Z_]+) => Some\(Self::\w+\)/g);
 	const clients = [source(`${devices}naming.rs`), source(`${devices}section_order.rs`)].join("\n");
 	const names = captures(clients, /\b(?:request\(|request_in\(self,\s*&device,\s*)([A-Z_]+),/g);
+	const binding = source(`${devices}home_binding.rs`);
+	names.push(...captures(binding, /\brequest_on\(Some\(link\),\s*([A-Z_]+),/g));
 	expect(early.sort()).toEqual(names.sort());
 	expect(early.length).toBeGreaterThan(0);
 });

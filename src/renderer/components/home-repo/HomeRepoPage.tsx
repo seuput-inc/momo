@@ -37,6 +37,7 @@ import { useHomeRead, useHomeRevision } from "./use-home-read";
 import { linkIndex } from "./wiki-links";
 
 const HomeOnboarding = lazyChunk(() => import("./HomeOnboarding").then(m => ({ default: m.HomeOnboarding })));
+const PendingHome = lazyChunk(() => import("./HomeOnboarding").then(m => ({ default: m.PendingHome })));
 const GraphView = lazyChunk(() => import("./GraphView").then(m => ({ default: m.GraphView })));
 const InboxView = lazyChunk(() => import("./InboxView").then(m => ({ default: m.InboxView })));
 
@@ -49,6 +50,7 @@ const Loading = () => (
 export function HomeRepoPage() {
 	const words = useHomeWords();
 	const phase = useHomeRepoStore(state => state.phase);
+	const binding = useHomeRepoStore(state => state.snapshot?.binding);
 	const failure = useHomeRepoStore(state => state.failure);
 	useEffect(() => {
 		const { refresh, saveAll } = useHomeRepoStore.getState();
@@ -69,7 +71,7 @@ export function HomeRepoPage() {
 			saveAll();
 		};
 	}, []);
-	if (phase === "connected") return <HomeWorkspace />;
+	if (phase === "connected") return <HomeWorkspace key={binding} />;
 	return (
 		<PageLayout body="fill" title={words.title}>
 			{phase === "unknown" && <Loading />}
@@ -103,6 +105,7 @@ function HomeWorkspace() {
 	const phone = useShellMode() === "phone";
 	const store = useHomeRepoStore.getState;
 	const repository = useHomeRepoStore(state => state.repository);
+	const pending = useHomeRepoStore(state => state.pendingRepository);
 	const snapshot = useHomeRepoStore(state => state.snapshot);
 	const view = useHomeRepoStore(state => state.view);
 	const path = useHomeRepoStore(state => state.path);
@@ -234,6 +237,11 @@ function HomeWorkspace() {
 			meta={phone ? undefined : repository?.repository}
 			title={words.title}
 		>
+			{pending && mayConnect() && (
+				<Suspense fallback={null}>
+					<PendingHome repository={pending} />
+				</Suspense>
+			)}
 			<div className="flex min-h-0 flex-1 border-t border-(--sc-line)" data-home-workspace={view}>
 				{treeOpen && (
 					<>

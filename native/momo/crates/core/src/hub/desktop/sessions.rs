@@ -105,6 +105,22 @@ fn summary_push(_: u64, data: Value) {
 }
 
 impl Services {
+    /// Register only on this desktop's own device set. The transport handles
+    /// link-up, pin checks and forwarding, with no page or web RPC adapter.
+    pub(super) fn bind_home_sessions(&self, home: &Arc<crate::home_repo::HomeRepo>) {
+        let Some(links) = self.links() else { return };
+        let home = Arc::downgrade(home);
+        links.bind_home_binding(Arc::new(move |record, check| {
+            let home = home.upgrade();
+            Box::pin(async move {
+                let home = home.ok_or_else(Fault::cancelled)?;
+                home.exchange_binding(record, check)
+                    .await
+                    .map_err(|_| Fault::cancelled())
+            })
+        }));
+    }
+
     pub(super) fn session_context(&self, device: Option<String>) -> IpcContext {
         IpcContext {
             caller: Caller {
