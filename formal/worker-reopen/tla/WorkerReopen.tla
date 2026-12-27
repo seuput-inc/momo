@@ -101,7 +101,7 @@ Refuse(o) ==
 
 \* @code native/momo/crates/core/src/ipc/tabs/opening.rs:125-147 opening, settle, spawn: a local open marks the session before anything is read; a refused or failed one leaves the mark
 \* @code native/momo/crates/core/src/pool/desktop_control/callbacks.rs:753-758 spawn: an agent's message or reopen marks a closed session before the catalog is read
-\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:299-315 bot: a bot's link marks its chat before it reads who launches it
+\* @code native/momo/crates/core/src/ipc/tabs/opening.rs:299-321 bot: a bot's link marks its chat before it reads who launches it
 Hear(o) ==
     /\ pc[o] = "idle" /\ kind[o] \in {"stock", "native", "plain", "back"}
     /\ Go(o, "read")
@@ -152,7 +152,7 @@ ReadFolder(o) ==
        ELSE Go(o, "acquire") /\ UNCHANGED <<marks, ghosts>>
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
-\* @code native/momo/crates/core/src/pool/windows.rs:823-846 try_acquire: marks the session (Opening::begin), and clears the mark once a tab holds it
+\* @code native/momo/crates/core/src/pool/windows.rs:850-883 try_acquire: marks the session (Opening::begin), and clears the mark once a tab holds it
 Acquire(o) ==
     /\ pc[o] = "acquire"
     /\ IF kind[o] # "plain" /\ (session = "gone" \/ mutating # "none")
@@ -165,8 +165,8 @@ Acquire(o) ==
        ELSE Go(o, "admit") /\ Mark(o) /\ UNCHANGED ghosts
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
-\* @code native/momo/crates/core/src/pool/windows.rs:716-794 acquire_slot checks the reservation, removal fence and session again before admission
-\* @code native/momo/crates/core/src/pool/windows.rs:985-1015 acquire_as reserves a local tab before the factory starts
+\* @code native/momo/crates/core/src/pool/windows.rs:743-821 acquire_slot checks the reservation, removal fence and session again before admission
+\* @code native/momo/crates/core/src/pool/windows.rs:1022-1052 acquire_as reserves a local tab before the factory starts
 \* @code native/momo/crates/core/src/pool/removing.rs:212-272 way: a yielding claim is wanted, a committed one refuses, and so does a folder a removal deleted
 Admit(o) ==
     /\ pc[o] = "admit"
@@ -195,8 +195,8 @@ TimeOut(o) ==
     /\ pc[o] = "waiting" /\ Refuse(o)
     /\ UNCHANGED <<kind, own, hook, world, auto, person>>
 
-\* @code native/momo/crates/core/src/pool/windows.rs:1191-1210 acquire_as checks the session for deletion or mutation before calling finish_acquire
-\* @code native/momo/crates/core/src/pool/windows.rs:1277-1284 finish_acquire registers the session after the desktop answers acquired without yielding
+\* @code native/momo/crates/core/src/pool/windows.rs:1228-1247 acquire_as checks the session for deletion or mutation before calling finish_acquire
+\* @code native/momo/crates/core/src/pool/windows.rs:1314-1325 finish_acquire registers the session after the desktop answers acquired without yielding
 Register(o) ==
     /\ pc[o] = "reserved"
     /\ IF kind[o] # "plain" /\ (session = "gone" \/ mutating # "none")

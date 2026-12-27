@@ -209,7 +209,7 @@ Settle(t) ==
     /\ pc' = "s_watch" /\ ct' = t
     /\ UNCHANGED <<last, kindOf, stopped, sg, awaiting, userRun, ready, nStarts, nO, retryIn, store, resV, monV, rp, histV, mvV, runSg, pk, rk>>
 
-\* @code native/momo/crates/core/src/pool/api.rs:2256-2270 Ctx::note_stopped: noteStopped: Stop pressed (a run or the probe row)
+\* @code native/momo/crates/core/src/pool/api.rs:2307-2321 Ctx::note_stopped: noteStopped: Stop pressed (a run or the probe row)
 \* @code native/momo/crates/agent/src/resume/machine.rs:634-636 Inst::sync_inner[judge-all]: sync() starts
 UserStop(t) ==
     /\ Idle /\ ~stopped[t] /\ (run[t] = "running" \/ probing[t] # 0)
@@ -225,7 +225,7 @@ MoveSend(t, k) ==
     /\ mv' = [mv EXCEPT ![t] = k]          \* k = "moves": the answer will count (or it times out); "stays": cancelled or failed
     /\ UNCHANGED <<poolV, resV, rg, restoring, restGen, rsg, runSg, pk, rk, monV, ctlV, histV>>
 
-\* @code native/momo/crates/core/src/pool/api.rs:2293-2311 Ctx::note_counter: noteTouched (called by trackMove at the answer, a timed-out command included: movesTabUnknown), then onRunningChange -> sync()
+\* @code native/momo/crates/core/src/pool/api.rs:2344-2362 Ctx::note_counter: noteTouched (called by trackMove at the answer, a timed-out command included: movesTabUnknown), then onRunningChange -> sync()
 \* @code src/main/turn-resume.ts:255-272 trackMove: `end()` runs after `touched` counted, so every continuation waiting in movesSettled resumes then (RunGo)
 MoveReply(t) ==
     /\ Idle /\ mv[t] # "none"
@@ -243,7 +243,7 @@ MoveReply(t) ==
 
 \* Environment: the tab's session moves and no sync() follows (a path that does not tell the resume rules: the model
 \* drops the sync() a held wait's file move now triggers, so the continuations' own re-check must hold without it).
-\* @code native/momo/crates/core/src/pool/routes.rs:100-162 Ctx::register_session_file_of: #registerSessionFile: a window tab's file moves (a paired device's switch through a view)
+\* @code native/momo/crates/core/src/pool/routes.rs:100-159 Ctx::register_session_file_of: #registerSessionFile: a window tab's file moves (a paired device's switch through a view)
 \* @code src/main/remote/host-services.ts:2472-2480 a device's own hosted tab reports another session file
 FileMoved(t) ==
     /\ Idle /\ sg[t] + (IF mv[t] = "moves" THEN 1 ELSE 0) < MaxSess

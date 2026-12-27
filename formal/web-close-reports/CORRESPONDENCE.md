@@ -10,10 +10,10 @@
 | `Write` / `Forget` | `FileEditReports::report` / `forget` (`web/file_edits.rs`): one connection's entry | HashMap insert/remove |
 | `Edits(t)` | `FileEditReports::edits` | pure read |
 | `CloseStep(t)` | `tab_close_step` (`native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs`, the core's one close rule) minus `looked`/`userTouched` | pure |
-| `CloseDecide(t)` | the core's `close_tab` (`native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs`) reads the snapshot's tabs (each tab's `webEdits`, which `host.ts` `#controlTab` reads from the core's store through the pool's `fileEdits`, pushed to the core) and applies `tab_close_step` | synchronous until `await host.release` |
+| `CloseDecide(t)` | `desktop_control.rs` builds the tab snapshot with `router::file_edits`. In `sessions/stop.rs`, `close_tab` reads that snapshot and `close_tab_now` applies `tab_close_step`. | The decision runs synchronously before awaiting the host's release. |
 | `HostRequest(t)` | `close_on_host` verifies the captured entry and turn, then calls `RemoteTab::close_host_turn` inside `router::unless_dirty` | The client submits the request synchronously under the report lock. The reply future is awaited after the lock is released. |
 | `HostRefuses(t)` | The host rejects the close, the link ends, or its reply belongs to a replaced tab | The device keeps the tab. |
-| `CloseRelease(t)` | `tabs.agentClose` → `ipc_close_tab` → `release_entry` inside `router::unless_dirty` | The pool checks the report and removes the entry in one closure. Reports received during the policy read or host acknowledgement still protect the local editor. |
+| `CloseRelease(t)` | The `release` handler in `desktop_control/callbacks.rs` passes the page's host and device to `close_tab`. The pool calls `release_entry`, which guards removal with `router::unless_dirty`. | The pool checks the report and removes the entry in one closure. Reports received during the policy read or host acknowledgement still protect the local editor. |
 
 ## Abstractions that could hide a bug
 

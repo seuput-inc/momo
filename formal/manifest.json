@@ -175,7 +175,10 @@
 				"native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs#close_tab",
 				"native/momo/crates/core/src/pool/close_tab.rs",
 				"native/momo/crates/remote/src/remote/devices/tab.rs#close_host_turn",
-				"src/main/agent-control/host.ts:1837-1844"
+				"native/momo/crates/remote/src/remote/devices/tab.rs#finish_close",
+				"native/momo/crates/core/src/pool/desktop_control.rs#snapshot_with",
+				"native/momo/crates/core/src/pool/desktop_control/callbacks.rs:290-313",
+				"native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs#close_tab_now"
 			],
 			"syncCommit": "c08ca9e738baf8368a91a765938e9cda118dfca0",
 			"verifySkill": ".momo/skills/web-close-reports-verify/SKILL.md"
@@ -284,8 +287,9 @@
 			"matrix": "matrix.json",
 			"mutations": "mutations.json",
 			"covers": [
-				"src/renderer/stores/tabs.ts:758-843",
-				"src/renderer/stores/tabs.ts:1394-1397",
+				"src/renderer/stores/tabs.ts#readTabList",
+				"src/renderer/stores/tabs.ts:1813-1921",
+				"src/renderer/stores/tabs.ts:2758-2761",
 				"native/momo/crates/core/src/pool/listen.rs#feed_status",
 				"native/momo/crates/core/src/pool/state.rs#forward_status",
 				"native/momo/crates/core/src/pool/windows.rs#tabs_for_window"
@@ -338,7 +342,9 @@
 				"resources/gui-bridge/agent-control.ts#watchAsides",
 				"resources/gui-bridge/agent-control.ts#interruptFor",
 				"resources/gui-bridge/agent-control.ts#install",
-				"resources/gui-bridge/agent-control.ts:343-397"
+				"resources/gui-bridge/agent-control.ts:696-700",
+				"resources/gui-bridge/agent-control.ts:773-779",
+				"resources/gui-bridge/agent-control.ts:802-815"
 			],
 			"syncCommit": "aa5384b6e6511a59962de6257e137c76c65e7d26"
 		},
@@ -380,6 +386,8 @@
 				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#ask",
 				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#hand_off",
 				"native/momo/crates/agentctl/src/sessions/ipc.rs#ipc_sessions_move",
+				"native/momo/crates/agentctl/src/sessions/ipc.rs#claim_move",
+				"native/momo/crates/agentctl/src/sessions/ipc.rs#move_file",
 				"native/momo/crates/agentctl/src/sessions/ipc.rs#start_desktop",
 				"native/momo/crates/core/src/hub/desktop/sessions.rs#link_event",
 				"native/momo/crates/remote/src/remote/handoff.rs",
@@ -432,7 +440,7 @@
 				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#spared",
 				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#close",
 				"native/momo/crates/agentctl/src/sessions/ipc/lifecycle.rs#remove",
-				"native/momo/crates/agentctl/src/sessions/ipc/peer.rs:259-282"
+				"native/momo/crates/agentctl/src/sessions/ipc/peer.rs:261-284"
 			],
 			"verifySkill": ".momo/skills/worker-reopen-verify/SKILL.md",
 			"syncCommit": "05abb128be0867b395001a1bbbb630376d9d69f3"

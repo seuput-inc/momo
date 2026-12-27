@@ -93,7 +93,7 @@ Edits(t) ==
        ELSE IF reported # {} THEN "clean"
        ELSE "unreported"
 
-\* @code native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs:57-67 tab_close_step (looked/userTouched, and the in-use check, are outside this model)
+\* @code native/momo/crates/agentctl/src/agentctl/rules/tab_close.rs:59-68 tab_close_step (looked/userTouched, and the in-use check, are outside this model)
 CloseStep(t) == IF Edits(t) = "dirty" THEN "keep" ELSE "release"
 
 \* A page whose current connection is live, greeted and has nothing in flight: main has its word.
@@ -106,7 +106,7 @@ Settled(p) ==
 
 KnownDirty(t) == \E p \in Pages : Settled(p) /\ edit[p] = t
 
-\* @code src/renderer/web/FileEditReporter.tsx:20-25 the editor's dirty tab changes; the effect sends it while open
+\* @code src/renderer/web/FileEditReporter.tsx:23-25 the editor's dirty tab changes; the effect sends it while open
 Edit(p, v) ==
     /\ edits < MaxEdits
     /\ v # edit[p]
@@ -120,7 +120,7 @@ Edit(p, v) ==
     /\ UNCHANGED <<hostPending, dirtyHost, conn, live, greeted, handoff, store, deciding, passed, released, bad, late, refused>>
 
 \* A fresh socket: the router serves a new connection (a new random id) for the page.
-\* @code native/momo/crates/remote/src/web/router.rs:917-957 attach_conn
+\* @code native/momo/crates/remote/src/web/router.rs:1045-1088 attach_conn
 Connect(p) ==
     /\ conn[p] < MaxConn
     /\ conn[p] = 0 \/ Current(p) \notin live
@@ -139,7 +139,7 @@ Greet(p) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, live, handoff, store, deciding, passed, released, edits, bad, late, refused>>
 
 \* The socket ends (closed, timed out, retired, revoked): the router's finish ends it and forgets its report, under one lock.
-\* @code native/momo/crates/remote/src/web/router.rs:1022-1060 finish: the connection leaves, its report is forgotten
+\* @code native/momo/crates/remote/src/web/router.rs:1152-1194 finish: the connection leaves, its report is forgotten
 Drop(c) ==
     /\ c \in live
     /\ live' = live \ {c}
@@ -147,9 +147,9 @@ Drop(c) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, greeted, q, handoff, deciding, passed, released, edits, bad, late, refused>>
 
 \* A report frame reaches the router: an ended connection refuses it; a live one records it in the same run.
-\* @code native/momo/crates/remote/src/web/router.rs:1379-1390 receive refuses an ended connection
-\* @code native/momo/crates/remote/src/web/router.rs:1515-1604 dispatch authorizes, then answers FILE_EDIT_REPORT itself
-\* @code native/momo/crates/remote/src/web/router.rs:1606-1628 file_edit_report: parse, record, answer
+\* @code native/momo/crates/remote/src/web/router.rs:1483-1495 receive refuses an ended connection
+\* @code native/momo/crates/remote/src/web/router.rs:1619-1700 dispatch authorizes, then answers FILE_EDIT_REPORT itself
+\* @code native/momo/crates/remote/src/web/router.rs:1706-1725 file_edit_report: parse, record, answer
 Deliver(c) ==
     /\ q[c] # <<>>
     /\ q' = [q EXCEPT ![c] = Tail(@)]
@@ -169,7 +169,8 @@ Handle(c) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, live, greeted, q, deciding, passed, released, edits, bad, late, refused>>
 
 \* An agent's close reads the tab (its `webEdits` from the store) and decides.
-\* @code native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs:211-245 close_tab: snapshot, tab_close_step, keep or start the release
+\* @code native/momo/crates/core/src/pool/desktop_control.rs:267-278 snapshot_with reads each paired tab's current edit report
+\* @code native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs:282-345 close_tab and close_tab_now: snapshot, tab_close_step, keep or start the release
 CloseDecide(t) ==
     /\ t \notin released \cup deciding
     /\ IF CloseStep(t) = "release"
@@ -181,8 +182,8 @@ CloseDecide(t) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, live, greeted, q, handoff, store, passed, released, edits, late>>
 
 \* Model one local tab and one paired tab. Only the latter needs the host's ACK.
-\* @code native/momo/crates/core/src/pool/close_tab.rs:107-149 close_on_host: check reports and submit under unless_dirty
-\* @code native/momo/crates/remote/src/remote/devices/tab.rs:1012-1062 close_host_turn: submit now, await the host's reply
+\* @code native/momo/crates/core/src/pool/close_tab.rs:203-251 close_on_host: check reports and submit under unless_dirty
+\* @code native/momo/crates/remote/src/remote/devices/tab.rs:1049-1099 close_host_turn: submit now, await the host's reply
 HostRequest(t) ==
     /\ t = "t2" /\ t \in deciding \ hostPending
     /\ IF Edits(t) # "dirty"
@@ -194,7 +195,7 @@ HostRequest(t) ==
                /\ UNCHANGED <<hostPending, dirtyHost>>
     /\ UNCHANGED <<edit, conn, live, greeted, q, handoff, store, passed, released, edits, bad, late>>
 
-\* @code native/momo/crates/remote/src/remote/devices/tab.rs:1090-1120 finish_close: refuse a failed or stale reply
+\* @code native/momo/crates/remote/src/remote/devices/tab.rs:1127-1157 finish_close: refuse a failed or stale reply
 HostRefuses(t) ==
     /\ t \in hostPending
     /\ hostPending' = hostPending \ {t}
@@ -202,9 +203,9 @@ HostRefuses(t) ==
     /\ UNCHANGED <<dirtyHost, edit, conn, live, greeted, q, handoff, store, passed, released, edits, bad, late, refused>>
 
 \* After the read or host ACK, the router holds its lock through removal. Reports may arrive during either await.
-\* @code src/main/agent-control/host.ts:1837-1844 release: the guard names the page's router and device
-\* @code native/momo/crates/core/src/pool/windows.rs:653-689 release_entry: removal inside unless_dirty
-\* @code native/momo/crates/remote/src/web/router.rs:669-685 unless_dirty: check and removal under the router's lock
+\* @code native/momo/crates/core/src/pool/desktop_control/callbacks.rs:290-313 release: the guard names the page's router and device
+\* @code native/momo/crates/core/src/pool/windows.rs:1456-1501 release_entry: removal inside unless_dirty
+\* @code native/momo/crates/remote/src/web/router.rs:680-696 unless_dirty: check and removal under the router's lock
 CloseRelease(t) ==
     /\ t \in deciding
     /\ t # "t2" \/ t \in hostPending

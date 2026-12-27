@@ -34,15 +34,15 @@ Init ==
     /\ req = [r \in Reqs |-> [phase |-> "idle", sent |-> 0, snap |-> 0]]
     /\ late = 0
 
-\* @code native/momo/crates/core/src/pool/listen.rs:58-65 feed_status: the tab's state changes
-\* @code native/momo/crates/core/src/pool/state.rs:968-978 forward_status: TAB_STATUS with the state at send time
+\* @code native/momo/crates/core/src/pool/listen.rs:230-260 feed_status: the tab's state changes
+\* @code native/momo/crates/core/src/pool/state.rs:1453-1463 forward_status: TAB_STATUS with the state at send time
 MainChange ==
     /\ mainV < MaxV
     /\ mainV' = mainV + 1
     /\ pushes' = Append(pushes, mainV + 1)
     /\ UNCHANGED <<view, pushCount, req, late>>
 
-\* @code src/renderer/stores/tabs.ts:1394-1397 applyTabStatus records the push before projecting it over the tab
+\* @code src/renderer/stores/tabs.ts:2758-2761 applyTabStatus records the push before projecting it over the tab
 Push ==
     /\ pushes # <<>>
     /\ view' = Head(pushes)
@@ -50,19 +50,19 @@ Push ==
     /\ pushCount' = pushCount + 1
     /\ UNCHANGED <<mainV, req, late>>
 
-\* @code src/renderer/stores/tabs.ts:758-759 reconcileTabs takes the push count before asking `window.omp.tabs.list()`
+\* @code src/renderer/stores/tabs.ts:611-617 readTabList takes the push count before asking `window.omp.tabs.list()`
 Send(r) ==
     /\ req[r].phase = "idle"
     /\ req' = [req EXCEPT ![r].phase = "sent", ![r].sent = pushCount]
     /\ UNCHANGED <<mainV, pushes, view, pushCount, late>>
 
-\* @code native/momo/crates/core/src/pool/windows.rs:990-997 tabs_for_window reads the window's tabs
+\* @code native/momo/crates/core/src/pool/windows.rs:1859-1879 tabs_for_window reads the window's tabs
 Answer(r) ==
     /\ req[r].phase = "sent"
     /\ req' = [req EXCEPT ![r].phase = "answered", ![r].snap = mainV]
     /\ UNCHANGED <<mainV, pushes, view, pushCount, late>>
 
-\* @code src/renderer/stores/tabs.ts:804-843 reconcileTabs keeps the status of a tab pushed since the ask
+\* @code src/renderer/stores/tabs.ts:1857-1921 reconcileTabs keeps the status of a tab pushed since the ask
 Apply(r) ==
     /\ req[r].phase = "answered"
     /\ req' = [req EXCEPT ![r].phase = "done"]

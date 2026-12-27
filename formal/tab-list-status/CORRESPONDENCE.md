@@ -4,7 +4,7 @@
 |---|---|
 | `MainChange` | `native/momo/crates/core/src/pool/listen.rs` `feed_status` (and every other state change) followed by `state.rs` `forward_status`, which sends TAB_STATUS with the entry as it is at send time |
 | `Push` | `src/renderer/stores/tabs.ts` `applyTabStatus`: `statusPushes += 1`, `lastStatusPush.set(tab, statusPushes)`, then the projection |
-| `Send(r)` | `reconcileTabs`: `const pushesBefore = statusPushes` then `await window.omp.tabs.list()` (one async gap) |
+| `Send(r)` | `readTabList` captures `statusPushes` before asking `window.omp.tabs.list()` and returns the count with the rows for `reconcileTabs`. |
 | `Answer(r)` | `windows.rs` `tabs_for_window`: main reads its tabs; the reply travels as the IPC invoke's answer |
 | `Apply(r)` | `reconcileTabs` after the await: `pushedSince` = tabs whose last push count is above `pushesBefore`; those keep the pushed tab (only viewer fields from the list), no runtime replacement, no status or failure from the list |
 

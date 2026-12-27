@@ -47,7 +47,7 @@ VARIABLES
 
 vars == <<path, isNew, written, proc, onOmp, lastOpen, used, spawns, shown, moved, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/launch.rs:59-70 launch::session_open: a written session is reopened; a tab with a session stock never wrote, or a new tab, starts a new one; else omp's own choice
+\* @code native/momo/crates/agentctl/src/sidecar/launch.rs:344-355 launch::session_open: a written session is reopened; a tab with a session stock never wrote, or a new tab, starts a new one; else omp's own choice
 OpenOf(p, n, w) ==
     IF p # NoS /\ p \in w THEN [k |-> "session", f |-> p]
     ELSE IF n \/ p # NoS THEN [k |-> "new"]
@@ -83,8 +83,8 @@ Init ==
     /\ moved = FALSE
     /\ gated = FALSE
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:4894-4965 Lane::launch: the lane builds the launch from session_open(path, is_new); main answers how to start; stock opens it
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:5187-5324 Lane::start_process: the omp starts (the launch's synchronous remainder)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:4890-4961 Lane::launch: the lane builds the launch from session_open(path, is_new); main answers how to start; stock opens it
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:5183-5320 Lane::start_process: the omp starts (the launch's synchronous remainder)
 Spawn ==
     /\ proc = "none" /\ spawns < MaxSpawns
     /\ LET o == OpenOf(path, isNew, written) IN
@@ -100,7 +100,7 @@ Spawn ==
     /\ spawns' = spawns + 1
     /\ UNCHANGED <<path, isNew, written, shown, moved, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6592-6642 Lane::handle_ready: handle_ready (the old code also cleared #resumeSessionPath here, a10eb6877 cleared #isNew)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6634-6684 Lane::handle_ready: handle_ready (the old code also cleared #resumeSessionPath here, a10eb6877 cleared #isNew)
 Ready ==
     /\ proc = "booting"
     /\ proc' = "ready"
@@ -108,7 +108,7 @@ Ready ==
     /\ isNew' = IF ClearNewAt = "ready" THEN FALSE ELSE isNew
     /\ UNCHANGED <<written, onOmp, lastOpen, used, spawns, shown, moved, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6483-6587 Lane::observe: the get_state the ready status sends (the lane's own, after_answered) names the session; the pool's tab learns it from the same answer (sidecar.session / sidecar.tabSession)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6525-6629 Lane::observe: the get_state the ready status sends (the lane's own, after_answered) names the session; the pool's tab learns it from the same answer (sidecar.session / sidecar.tabSession)
 Observe ==
     /\ proc = "ready"
     /\ path' = IF OldCode THEN path ELSE onOmp
@@ -124,39 +124,39 @@ Write ==
     /\ written' = written \cup {onOmp}
     /\ UNCHANGED <<path, isNew, proc, onOmp, lastOpen, used, spawns, shown, moved, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6843-6880 Lane::on_child_exit: the child's exit, then
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6948-7004 Lane::attempt_restart: spawns again on the same state
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6885-6922 Lane::on_child_exit: the child's exit, then
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6990-7046 Lane::attempt_restart: spawns again on the same state
 Crash ==
     /\ proc \in {"booting", "ready"}
     /\ proc' = "none" /\ onOmp' = NoS
     /\ UNCHANGED <<path, isNew, written, lastOpen, used, spawns, shown, moved, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:7190-7230 Lane::restart: restart() with no session: machine setup's start, the desktop slot, an omp update (pool passes its tab's file), a manual Restart
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:7232-7277 Lane::restart: restart() with no session: machine setup's start, the desktop slot, an omp update (pool passes its tab's file), a manual Restart
 Restart ==
     /\ proc' = "none" /\ onOmp' = NoS
     /\ path' = IF OldCode THEN NoS ELSE path
     /\ UNCHANGED <<isNew, written, lastOpen, used, spawns, shown, moved, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:7190-7230 Lane::restart: restart(undefined, f): the person opens a stored session in the tab
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:7232-7277 Lane::restart: restart(undefined, f): the person opens a stored session in the tab
 Open(f) ==
     /\ proc' = "none" /\ onOmp' = NoS
     /\ path' = f /\ shown' = f /\ moved' = FALSE
     /\ UNCHANGED <<isNew, written, lastOpen, used, spawns, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:7190-7230 Lane::restart: restart(cwd): the tab moves to another folder (ipc SIDECAR_SET_PROJECT)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:7232-7277 Lane::restart: restart(cwd): the tab moves to another folder (ipc SIDECAR_SET_PROJECT)
 Move ==
     /\ proc' = "none" /\ onOmp' = NoS
     /\ path' = NoS /\ shown' = NoS /\ moved' = TRUE
     /\ UNCHANGED <<isNew, written, lastOpen, used, spawns, named, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6787-6805 Lane::on_gated: the start gate (worktree-lifecycle.ts) between a new tab's first `ready` and its ready status: the tab's session begins in the worktree, a new one, so is_new = true; restart(cwd)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6829-6847 Lane::on_gated: the start gate (worktree-lifecycle.ts) between a new tab's first `ready` and its ready status: the tab's session begins in the worktree, a new one, so is_new = true; restart(cwd)
 GateMove ==
     /\ proc = "ready" /\ spawns = 1 /\ lastOpen.k = "new" /\ ~gated
     /\ proc' = "none" /\ onOmp' = NoS
     /\ path' = NoS /\ isNew' = TRUE /\ shown' = NoS /\ named' = FALSE /\ gated' = TRUE
     /\ UNCHANGED <<written, lastOpen, used, spawns, moved>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6483-6587 Lane::observe: switch_session inside the running omp (sidebar open in the same tab, `sessions.ts` local handler); its response names no file, the pool takes the requested one (ipc.ts:991-993)
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6525-6629 Lane::observe: switch_session returns no file, so the lane uses the path from the request before the next get_state
 Switch(f) ==
     /\ proc = "ready" /\ f # onOmp
     /\ onOmp' = f /\ shown' = f /\ named' = TRUE /\ moved' = FALSE
@@ -164,7 +164,7 @@ Switch(f) ==
     /\ isNew' = IF LearnsChange THEN FALSE ELSE isNew
     /\ UNCHANGED <<written, proc, lastOpen, used, spawns, gated>>
 
-\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6483-6587 Lane::observe: new_session inside the running omp (the composer's new session, /new); its file is unknown until the next get_state
+\* @code native/momo/crates/agentctl/src/sidecar/lane.rs:6525-6629 Lane::observe: new_session inside the running omp (the composer's new session, /new); its file is unknown until the next get_state
 NewSession ==
     /\ proc = "ready"
     /\ \E id \in NewIds \ used : onOmp' = id /\ used' = used \cup {id}

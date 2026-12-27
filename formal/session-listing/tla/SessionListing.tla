@@ -147,7 +147,7 @@ OpenRows(v) == {<<s, v[s].o>> : s \in {u \in Sessions : v[u] # NoRow /\ v[u].o #
 
 \* @code native/momo/crates/core/src/hub/session_rows.rs:20-45 diff computes changed and removed rows by path.
 Diff(a, b) == [s \in Sessions |-> IF a[s] = b[s] THEN Same ELSE b[s]]
-\* @code src/shared/session-list-delta.ts:74-82 applySessionListDelta updates the window copy.
+\* @code src/shared/session-list-delta.ts:151-162 applySessionListDelta updates the window copy.
 Apply(rows, upd) == [s \in Sessions |-> IF upd[s] = Same THEN rows[s] ELSE upd[s]]
 \* Ghost: the sessions a copy lists in `old` and no longer in `new` although the host deleted them (or moved them away).
 Dropped(old, new) == {s \in Sessions : old[s] # NoRow /\ new[s] = NoRow /\ idx[s] = Gone}
@@ -213,8 +213,8 @@ Announce(f2, r2) ==
 \* ===== the host's tabs change: each handler ends by calling listingChanged() in the same synchronous block =====
 
 \* @code src/main/remote/host-services.ts:2365-2398 #createTab records the session file and calls listingChanged().
-\* @code native/momo/crates/core/src/pool/windows.rs:520-554 Ctx::finish_acquire registers the window tab's session file and notifies its window.
-\* @code native/momo/crates/core/src/pool/routes.rs:100-162 Ctx::register_session_file_of records the file and owner, then calls on_session_files_changed if the file changed.
+\* @code native/momo/crates/core/src/pool/windows.rs:1306-1349 Ctx::finish_acquire registers the window tab's session file and notifies its window.
+\* @code native/momo/crates/core/src/pool/routes.rs:100-159 Ctx::register_session_file_of records the file and owner, then calls on_session_files_changed if the file changed.
 Open(t, s) ==
     /\ ~Busy
     /\ file[t] = NoS /\ t \notin pendReg /\ nChanges < MaxChanges
@@ -223,9 +223,9 @@ Open(t, s) ==
     /\ UNCHANGED <<pendReg, rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
 \* @code src/main/remote/host-services.ts:3199-3229 #closeTab removes the tab and calls listingChanged().
-\* @code native/momo/crates/core/src/pool/windows.rs:653-689 Ctx::release_entry removes only the matching entry and awaits release_detached.
-\* @code native/momo/crates/core/src/pool/windows.rs:691-778 Ctx::release_detached calls unregister_session_file_of.
-\* @code native/momo/crates/core/src/pool/api.rs:1418-1429 Ctx::release_tab notifies the window after a successful removal.
+\* @code native/momo/crates/core/src/pool/windows.rs:1456-1514 Ctx::release_entry removes only the matching entry and awaits release_detached.
+\* @code native/momo/crates/core/src/pool/windows.rs:1516-1577 Ctx::release_detached calls unregister_session_file_of.
+\* @code native/momo/crates/core/src/pool/api.rs:2706-2722 Ctx::release_tab notifies the window after a successful removal.
 Close(t) ==
     /\ ~Busy
     /\ (file[t] # NoS \/ t \in pendReg) /\ nChanges < MaxChanges
@@ -235,7 +235,7 @@ Close(t) ==
     /\ UNCHANGED <<rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
 \* @code src/main/remote/host-services.ts:2472-2480 The session handler updates tab.sessionFile and announces the change.
-\* @code native/momo/crates/core/src/pool/listen.rs:273-326 Ctx::feed_session: 'session' handler of a window tab: register the file, notify when it changed
+\* @code native/momo/crates/core/src/pool/listen.rs:491-555 Ctx::feed_session: 'session' handler of a window tab: register the file, notify when it changed
 Switch(t, s) ==
     /\ ~Busy
     /\ file[t] # NoS /\ file[t] # s /\ nChanges < MaxChanges
@@ -243,8 +243,8 @@ Switch(t, s) ==
     /\ nChanges' = nChanges + 1
     /\ UNCHANGED <<pendReg, rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
-\* @code native/momo/crates/core/src/pool/listen.rs:234-269 Ctx::feed_session_info unregisters the tab's file if a known session ID changes.
-\* @code native/momo/crates/core/src/pool/routes.rs:173-192 Ctx::unregister_session_file_of drops the owner and calls on_session_files_changed.
+\* @code native/momo/crates/core/src/pool/listen.rs:443-487 Ctx::feed_session_info unregisters the tab's file if a known session ID changes.
+\* @code native/momo/crates/core/src/pool/routes.rs:170-189 Ctx::unregister_session_file_of drops the owner and calls on_session_files_changed.
 \* @code src/main/index.ts:1937-1939 onSessionFilesChanged calls hostServices.listingChanged().
 IdChange(t) ==
     /\ ~Busy
@@ -255,7 +255,7 @@ IdChange(t) ==
     /\ nChanges' = nChanges + 1
     /\ UNCHANGED <<rec, idx, hs, lkv, hsl, ip, fd, post, nIdx, nTicks, nDrops, nForeign, seen>>
 
-\* @code native/momo/crates/core/src/pool/listen.rs:273-326 Ctx::feed_session: the `session` identity arrives (get_state, heartbeat): register the file and notify
+\* @code native/momo/crates/core/src/pool/listen.rs:491-555 Ctx::feed_session: the `session` identity arrives (get_state, heartbeat): register the file and notify
 Reregister(t, s) ==
     /\ ~Busy
     /\ t \in pendReg
@@ -336,7 +336,7 @@ EmitAll(l, m) == [d \in Devices |-> IF up[d] THEN Append(l[d], m) ELSE l[d]]
 
 \* @code src/main/remote/host-services.ts:1714-1720 The sessionsChanged timer calls #deviceList.changed().
 \* @code src/main/session-list-share.ts:135-142 changed: announce a first change or refresh the shared scan.
-\* @code native/momo/crates/core/src/hub/session_list.rs:292-312 publish numbers a changed catalog and builds its delta.
+\* @code native/momo/crates/core/src/hub/session_list.rs:553-580 publish numbers a changed catalog and builds its delta.
 \* @code src/main/remote/host-services.ts:790-793 onChange sends the delta to capable devices and a bare event to the others.
 \* @code src/main/remote/host-services.ts:1770-1773 #decorated records the shared read's listing snapshot.
 HostChanged ==
@@ -398,8 +398,8 @@ StaleAfterSet(st) == st
 
 \* @code src/main/remote/host-session-list.ts:91-95 hostChanged validates the delta and decorates its rows.
 \* @code src/main/remote/devices.ts:1144-1146 An online host notice reaches hostChanged.
-\* @code native/momo/crates/core/src/hub/session_list.rs:249-290 host_changed admits, ignores, records or invalidates. Applying a delta preserves freshness (F4).
-\* @code native/momo/crates/core/src/hub/session_list.rs:183-187 stale advances the generation and sends the gap notification.
+\* @code native/momo/crates/core/src/hub/session_list.rs:510-551 host_changed admits, ignores, records or invalidates. Applying a delta preserves freshness (F4).
+\* @code native/momo/crates/core/src/hub/session_list.rs:398-409 stale advances the generation and sends the gap notification.
 \* @code src/main/remote/host-session-list.ts:54-60 A gap advances the connection and tells the windows.
 HostEvent(d, i) ==
     /\ (~Busy \/ rp[d] # NoMsg)
@@ -440,7 +440,7 @@ HostEvent(d, i) ==
 \* @code native/momo/crates/remote/src/remote/link.rs:543-605 drain: the core opens a link's frames in order and hands each to main as one event, through the one writer (a frame the router takes is not handed on)
 \* @code src/main/core/process.ts:179-216 FrameReader.push delivers every frame of a chunk before any promise continues.
 \* @code src/main/remote/client.ts:253-264 route dispatches a core reply or notice synchronously to the client.
-\* @code native/momo/crates/remote/src/remote/devices/client.rs:1104-1135 Client::route: the reply's res answers main's call inside the drain (remote.client.answer on the same writer), before the frames behind it
+\* @code native/momo/crates/remote/src/remote/devices/client.rs:1414-1445 Client::route: the reply's res answers main's call inside the drain (remote.client.answer on the same writer), before the frames behind it
 \* @code src/main/remote/client.ts:492-501 answered resolves or rejects the pending sessions.list request.
 HostReplyArrive(d, i) ==
     /\ ~Busy
@@ -453,7 +453,7 @@ HostReplyArrive(d, i) ==
 \* and the read's continuation): the read gives the copy it found.
 ReplyBehind(h, v) == h > 0 /\ v < h
 
-\* @code native/momo/crates/core/src/hub/session_list.rs:199-247 read rejects a superseded generation or keeps newer rows (F7). finish_read checks outstanding announcements.
+\* @code native/momo/crates/core/src/hub/session_list.rs:460-508 read rejects a superseded generation or keeps newer rows (F7). finish_read checks outstanding announcements.
 \* @code native/momo/crates/remote/src/remote/devices/notices.rs:428-447 older_version compares versions within an epoch.
 \* @code src/main/session-list-share.ts:172-177 A pending invalidation queues stale after publication.
 \* @code src/main/session-list-share.ts:71-88 The client mirrors the publication before notifying its windows.
@@ -481,7 +481,7 @@ HostReplyResume(d) ==
 
 \* The connection drops: what was in flight is lost, a read of the host fails (and so does the window's ask).
 \* @code src/main/remote/client.ts:525-546 told: an offline state drops the link.
-\* @code native/momo/crates/remote/src/remote/devices/client.rs:793-823 Client::dropped: offline is told, then each of main's pending requests fails remote_offline (remote.client.answer).
+\* @code native/momo/crates/remote/src/remote/devices/client.rs:951-981 Client::dropped: offline is told, then each of main's pending requests fails remote_offline (remote.client.answer).
 \* @code src/main/remote/devices.ts:1016-1028 The state handler returns when the link is not online.
 \* @code src/main/session-list-share.ts:161-177 A failed scan reports its generation and releases its waiting readers.
 LinkDrop(d) ==
@@ -520,7 +520,7 @@ Violates(c, rows) ==
     /\ c[1] # "none"
     /\ IF c[1] = "ren" THEN rows[c[2]] # NoRow /\ rows[c[2]].j < c[3] ELSE rows[c[2]] # NoRow
 
-\* @code src/renderer/stores/session-list.ts:170-190 refresh queues another read when busy; otherwise the global feed asks for the numbered list.
+\* @code src/renderer/stores/session-list.ts:248-261 refresh queues another read when busy; otherwise the global feed asks for the numbered list.
 \* @code src/main/remote/devices.ts:679-683 hostSessions calls the link's HostSessionList.current().
 \* `nd`: what a delete, rename or move just done through this device needs the next ask to show (NoNeed: nothing new).
 RefreshFx(d, nd) ==
@@ -537,7 +537,7 @@ RefreshFx(d, nd) ==
 \* The feed's view after `accept`: the rows it reconciles to (reconcile keeps a row object only when sameRow, so the content is the answer's).
 SetShow(d, new) == fshow' = [fshow EXCEPT ![d] = new]
 
-\* @code src/renderer/stores/session-list.ts:249-266 onSessionsChanged notes, applies, ignores or debounces the change.
+\* @code src/renderer/stores/session-list.ts:324-344 onSessionsChanged notes, applies, ignores or debounces the change.
 FeedEvent(d, i) ==
     /\ ~Busy
     /\ EvOk(ip[d], i, IpcMode)
@@ -563,8 +563,8 @@ FeedEvent(d, i) ==
                      /\ UNCHANGED <<fv, frows, fshow, goneF, fann>>
     /\ UNCHANGED <<tr, an, hs, lkv, hsl, fin, fq, fret, need, chk, bad, post, cn>>
 
-\* @code src/renderer/stores/session-list.ts:189-210 A current-generation answer replaces the feed copy and can queue another read.
-\* @code src/renderer/stores/session-list.ts:226-236 The current generation's finally runs the queued refresh.
+\* @code src/renderer/stores/session-list.ts:263-280 A current-generation answer replaces the feed copy and can queue another read.
+\* @code src/renderer/stores/session-list.ts:296-311 The current generation's finally runs the queued refresh.
 FeedReply(d, i) ==
     /\ ~Busy
     /\ RepOk(ip[d], i, IpcMode) /\ ip[d][i].kind = "reply" /\ Len(ip[d]) + 1 <= MaxCh
@@ -586,7 +586,7 @@ FeedReply(d, i) ==
                 ELSE /\ ip' = [ip EXCEPT ![d] = Drop(@, i)] /\ UNCHANGED <<drd, rq>>
     /\ UNCHANGED <<tr, an, hs, up, lk, dv, drows, dstale, hver, ann, rp, goneD, fdeb, fret, post, nChanges, nIdx, nTicks, nDrops, nForeign>>
 
-\* @code src/renderer/stores/session-list.ts:211-236 A current-generation failure sets an error and a retry while held; finally runs any queued refresh.
+\* @code src/renderer/stores/session-list.ts:281-311 A current-generation failure sets an error and a retry while held; finally runs any queued refresh.
 FeedErr(d, i) ==
     /\ ~Busy
     /\ RepOk(ip[d], i, IpcMode) /\ ip[d][i].kind = "err" /\ Len(ip[d]) + 1 <= MaxCh
@@ -603,7 +603,7 @@ FeedErr(d, i) ==
                 ELSE /\ ip' = [ip EXCEPT ![d] = Drop(@, i)] /\ UNCHANGED <<drd, rq>>
     /\ UNCHANGED <<tr, an, hs, up, lk, dv, drows, dstale, hver, ann, rp, goneD, fv, frows, fshow, goneF, fdeb, bad, post, cn, seen>>
 
-\* @code src/renderer/stores/session-list.ts:263-266 The debounce timer calls refresh().
+\* @code src/renderer/stores/session-list.ts:234-245 The debounce timer calls refresh().
 FeedDebFire(d) ==
     /\ ~Busy
     /\ fdeb[d] /\ Len(ip[d]) + 1 <= MaxCh
@@ -611,7 +611,7 @@ FeedDebFire(d) ==
     /\ RefreshFx(d, NoNeed)
     /\ UNCHANGED <<tr, an, hs, up, lk, dv, drows, dstale, hver, ann, rp, goneD, fv, frows, fshow, goneF, fann, fret, bad, post, cn, seen>>
 
-\* @code src/renderer/stores/session-list.ts:218-223 The retry timer of a failed read calls refresh().
+\* @code src/renderer/stores/session-list.ts:288-293 The retry timer of a failed read calls refresh().
 FeedRetry(d) ==
     /\ ~Busy
     /\ fret[d] /\ Len(ip[d]) + 1 <= MaxCh
@@ -633,8 +633,8 @@ PostMain(d) ==
     /\ UNCHANGED <<tr, an, hs, lkv, dv, drows, hver, ann, rp, goneD, fd, cn, seen>>
 
 \* ... and the window's feed continues: a delete drops the row from the rows it shows, then it reads again.
-\* @code src/renderer/stores/session-list.ts:294-324 deleteSession calls forgetSession for each feed; its generation reset is not modeled (see CORRESPONDENCE.md, F6).
-\* @code src/renderer/stores/session-list.ts:325-335 renameSession updates the displayed title and calls refresh().
+\* @code src/renderer/stores/session-list.ts:373-412 deleteSession calls forgetSession for each feed; its generation reset is not modeled (see CORRESPONDENCE.md, F6).
+\* @code src/renderer/stores/session-list.ts:413-423 renameSession updates the displayed title and calls refresh().
 PostFeed(d) ==
     /\ ~Busy
     /\ post[d][1] = "feed" /\ Len(ip[d]) + 1 <= MaxCh
