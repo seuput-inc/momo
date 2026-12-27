@@ -223,7 +223,7 @@ function forceLayout({ count, links, groups, positions: before, aspect, forces }
 				if (distance >= room) continue;
 				const push = ((room - distance) / distance) * 0.8 * alpha;
 				// The larger cluster gives way less.
-				const share = (size[b] ?? 1) / ((size[a] ?? 1) + (size[b] ?? 1));
+				const share = (size[b] ?? 0) / ((size[a] ?? 0) + (size[b] ?? 0) || 1);
 				shift[a * 2] = (shift[a * 2] ?? 0) + x * push * share;
 				shift[a * 2 + 1] = (shift[a * 2 + 1] ?? 0) + y * push * share;
 				shift[b * 2] = (shift[b * 2] ?? 0) - x * push * (1 - share);

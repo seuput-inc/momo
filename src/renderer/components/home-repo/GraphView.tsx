@@ -284,7 +284,10 @@ export function GraphView({
 						data-graph-matches={found.length}
 						role="status"
 					>
-						{found.length === 0 ? words.graphEmpty : fill(words.graphMatches, { at: match + 1, n: found.length })}
+						{/* Another filter may leave fewer than the search had stepped through. */}
+						{found.length === 0
+							? words.graphEmpty
+							: fill(words.graphMatches, { at: match < 0 ? 0 : (match % found.length) + 1, n: found.length })}
 					</span>
 				)}
 				{select(words.project, words.anyProject, project, choices.projects, setProject)}

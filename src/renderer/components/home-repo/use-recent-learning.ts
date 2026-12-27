@@ -26,6 +26,7 @@ export function useRecentLearning(on: boolean): ReadonlySet<string> | null {
 	const [paths, setPaths] = useState<ReadonlySet<string> | null>(null);
 	useEffect(() => {
 		if (!commits) return;
+		if (commits.length === 0) return setPaths(NONE);
 		let current = true;
 		void (async () => {
 			// The diff's reader comes with the inbox: neither is needed before this is asked for.

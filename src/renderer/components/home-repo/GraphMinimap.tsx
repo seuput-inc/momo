@@ -2,7 +2,7 @@
  * The whole graph in a corner with a frame around what the big picture shows. A press or a drag moves the view there.
  * It is a pointer's shortcut: with the keyboard the arrows, + − and 0 reach every place, so it takes no tab stop.
  */
-import { type PointerEvent, type Ref, useImperativeHandle, useRef } from "react";
+import { type PointerEvent, type Ref, useEffect, useImperativeHandle, useRef } from "react";
 import type { GraphColors } from "./graph-canvas";
 import { fitCamera, type GraphCamera, type GraphPoint } from "./graph-geometry";
 import type { GraphModel } from "./graph-model";
@@ -29,6 +29,7 @@ export function GraphMinimap({ ref, onMove }: { ref: Ref<GraphMinimapHandle>; on
 		null,
 	);
 	const late = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+	useEffect(() => () => clearTimeout(late.current), []);
 
 	useImperativeHandle(ref, () => ({
 		paint: (model, positions, view, size, colors) => {

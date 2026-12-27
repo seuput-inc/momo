@@ -572,12 +572,16 @@ export function GraphCanvas({
 			index => !picked || picked.has(index),
 		);
 	};
-	const letGo = (event: PointerEvent) => {
-		pointers.current.delete(event.pointerId);
+	/** Ends the press, and with it the hold on a dragged node: a held node keeps the layout running. */
+	const endPress = () => {
 		const held = press.current;
 		press.current = null;
 		if (held && held.node >= 0 && !held.cluster && held.moved) layout.current?.hold(held.node, null);
 		return held;
+	};
+	const letGo = (event: PointerEvent) => {
+		pointers.current.delete(event.pointerId);
+		return endPress();
 	};
 	const onPress = (event: PointerEvent) => {
 		const held = letGo(event);
@@ -648,6 +652,8 @@ export function GraphCanvas({
 		return best;
 	};
 	const onKeyDown = (event: KeyboardEvent) => {
+		// With a modifier the key is the app's or the browser's.
+		if (event.metaKey || event.ctrlKey || event.altKey) return;
 		const arrows: Record<string, [number, number]> = {
 			ArrowLeft: [-1, 0],
 			ArrowRight: [1, 0],
@@ -699,10 +705,10 @@ export function GraphCanvas({
 					event.currentTarget.setPointerCapture(event.pointerId);
 					const point = local(event);
 					pointers.current.set(event.pointerId, point);
-					press.current =
-						pointers.current.size === 1
-							? { node: hit(event, point), cluster: groupedRef.current, ...point, moved: false }
-							: null;
+					// A second finger makes a pinch of it.
+					endPress();
+					if (pointers.current.size === 1)
+						press.current = { node: hit(event, point), cluster: groupedRef.current, ...point, moved: false };
 				}}
 				onPointerLeave={event => event.pointerType === "mouse" && pointers.current.size === 0 && setFocus(-1)}
 				onPointerMove={event => {
