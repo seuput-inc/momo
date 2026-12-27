@@ -17,8 +17,7 @@ export interface StockJobTree {
 
 /** One row of stock's `buildJobTree`. */
 export type StockJobRow =
-	| { kind: "job"; job: StockJobItem; depth: number }
-	| { kind: "agent"; agent: { id: string }; depth: number };
+	{ kind: "job"; job: StockJobItem; depth: number } | { kind: "agent"; agent: { id: string }; depth: number };
 
 export type BuildJobTree = (
 	jobs: readonly StockJobItem[],

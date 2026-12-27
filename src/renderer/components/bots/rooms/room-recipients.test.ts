@@ -46,3 +46,45 @@ test("an answer posted before a handoff stays whole while only the task folds", 
 	expect(askedBy(task, members).bots.map(bot => bot.id)).toEqual([other.id]);
 	expect(amongBots(task, members)).toBe(true);
 });
+
+test.each(["~~~md\n@all\n~~~", "```md\n@all\n````", "~~~\n@전체"])(
+	"a quoted call in %j neither addresses everyone nor folds a reply to the owner",
+	text => {
+		const members = [
+			{ id: "rex", name: "Rex" },
+			{ id: "ada", name: "Ada" },
+		];
+		const at = "2026-12-26T01:00:00Z";
+		const ask: RoomMessage = {
+			id: "ask",
+			seq: 1,
+			root: 1,
+			hops: 0,
+			at,
+			author: "owner",
+			name: "",
+			text: "@Rex report",
+			turns: [{ bot: "rex", name: "Rex", state: "asked", at }],
+		};
+		const reply: RoomMessage = {
+			id: "reply",
+			seq: 2,
+			root: 1,
+			hops: 1,
+			at,
+			author: "rex",
+			name: "Rex",
+			text,
+			turns: [{ bot: "ada", name: "Ada", state: "asked", at }],
+		};
+		const writing = writingTo(reply.author, ask, [ask], members, "ada");
+		expect(writing(text)).toEqual({ bots: [] });
+		const recipients = askedBy(reply, members);
+		expect(recipients.everyone).toBeUndefined();
+		expect(recipients.bots.map(bot => bot.id)).toEqual(["ada"]);
+		expect(amongBots(reply, members)).toBe(false);
+		const task = `@Ada check\n${text}`;
+		expect(writing(task)).toEqual(recipients);
+		expect(amongBots({ ...reply, text: task }, members)).toBe(true);
+	},
+);

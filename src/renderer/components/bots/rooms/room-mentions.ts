@@ -5,6 +5,7 @@
  */
 import { WORD_CHAR } from "../../../../../resources/gui-bridge/word-char";
 import { type Bot, ROOM_EVERYONE } from "../../../../shared/bots";
+import { openFenceStart } from "../../../lib/streaming-markdown";
 
 export interface MentionQuery {
 	/** Where its `@` stands. */
@@ -76,20 +77,36 @@ function endsName(rest: string): boolean {
 	);
 }
 
-/** `text` with its code (fenced and inline) blanked, as the core blanks it (`spoken`): a quoted `@name` calls nobody. */
-export function spokenText(text: string): string {
+/** Inline code cannot reach across a fenced block (the core's `inline_prose`). */
+function inlineProse(text: string, streaming = false): string {
 	const runs = [...text.matchAll(/`+/g)];
 	let spoken = "";
-	let from = 0;
 	for (let at = 0; at < runs.length; at++) {
 		const open = runs[at];
-		// A run of the same length closes it; without one the ticks are plain text.
-		const close = runs.findIndex((run, index) => index > at && run[0].length === open[0].length);
-		spoken += `${text.slice(from, open.index)} `;
-		if (close > 0) at = close;
-		from = runs[at].index + runs[at][0].length;
+		spoken += text.slice(spoken.length, open.index);
+		// Only a run of the same length closes it. The last run on a growing line can still find its match.
+		let close = at + 1;
+		while (close < runs.length && runs[close][0].length !== open[0].length) close++;
+		if (close < runs.length) at = close;
+		else if (streaming && at === runs.length - 1 && !text.includes("\n", open.index))
+			return spoken.padEnd(text.length);
+		spoken = spoken.padEnd(runs[at].index + runs[at][0].length);
 	}
-	return spoken + text.slice(from);
+	return spoken + text.slice(spoken.length);
+}
+
+/**
+ * Blank closed and unfinished fences before matching inline code, as in `agentctl/rules/rooms.rs`'s `spoken`.
+ * Keep the original offsets so code cannot turn two separate words into one member's name.
+ */
+export function spokenText(text: string, streaming = false): string {
+	let spoken = "";
+	const open = openFenceStart(text, (start, end) => {
+		spoken += inlineProse(text.slice(spoken.length, start));
+		spoken = spoken.padEnd(end);
+	});
+	spoken += inlineProse(text.slice(spoken.length, open ?? text.length), streaming);
+	return spoken.padEnd(text.length);
 }
 
 export interface Mention {

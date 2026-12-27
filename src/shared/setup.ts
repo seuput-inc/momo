@@ -120,13 +120,7 @@ export type SetupItemPhase =
  * - `network`: the installer exited non-zero and its output shows it could not reach the internet (`exitCode` kept).
  */
 export type SetupFailureReason =
-	| "exit"
-	| "spawn"
-	| "not-detected"
-	| "download"
-	| "checksum"
-	| "prerequisite"
-	| "network";
+	"exit" | "spawn" | "not-detected" | "download" | "checksum" | "prerequisite" | "network";
 
 export interface SetupFailure {
 	reason: SetupFailureReason;

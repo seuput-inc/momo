@@ -8,8 +8,7 @@
 export type SplitDirection = "right" | "down";
 
 export type PaneNode =
-	| { kind: "pane"; id: string }
-	| { kind: "split"; direction: SplitDirection; a: PaneNode; b: PaneNode };
+	{ kind: "pane"; id: string } | { kind: "split"; direction: SplitDirection; a: PaneNode; b: PaneNode };
 
 export interface TerminalPanes {
 	root: PaneNode | null;

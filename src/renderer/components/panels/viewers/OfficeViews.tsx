@@ -45,9 +45,7 @@ a[title] { cursor: help; }`,
 };
 
 type DocxPhase =
-	| { status: "rendering" }
-	| { status: "error"; failure: InlineFailure }
-	| { status: "ready"; pageWidth: number };
+	{ status: "rendering" } | { status: "error"; failure: InlineFailure } | { status: "ready"; pageWidth: number };
 
 function DocxDocument({ data }: { data: Uint8Array }) {
 	const t = useT();

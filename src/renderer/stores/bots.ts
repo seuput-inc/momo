@@ -84,8 +84,7 @@ type CommandResult = Pick<
 > &
 	Partial<Pick<ListedBotsState, "bots" | "remote">>;
 type StoreRequest =
-	| Exclude<BotsRequest, { action: ItemChangeRequest["action"] }>
-	| (ItemChangeRequest & { device: string | null });
+	Exclude<BotsRequest, { action: ItemChangeRequest["action"] }> | (ItemChangeRequest & { device: string | null });
 
 interface BotsStore {
 	/** This computer's bots, items and groups, then each paired host's (tagged `device`). */

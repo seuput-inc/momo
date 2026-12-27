@@ -31,15 +31,7 @@ export type NotebookOperation =
 	| { action: "poll"; id: string; after: number; waitMs: number };
 
 export type NotebookFailure =
-	| "invalid"
-	| "remote"
-	| "no_workspace"
-	| "no_python"
-	| "limit"
-	| "not_found"
-	| "not_ready"
-	| "too_large"
-	| "failed";
+	"invalid" | "remote" | "no_workspace" | "no_python" | "limit" | "not_found" | "not_ready" | "too_large" | "failed";
 
 export interface NotebookPoll {
 	state: NotebookKernelState;
@@ -54,8 +46,7 @@ export interface NotebookPoll {
 }
 
 export type NotebookResult =
-	| ({ ok: true } & Partial<NotebookPoll> & { id?: string })
-	| { ok: false; code: NotebookFailure; error: string };
+	({ ok: true } & Partial<NotebookPoll> & { id?: string }) | { ok: false; code: NotebookFailure; error: string };
 
 export interface NotebookApi {
 	request(tabId: string, operation: NotebookOperation): Promise<NotebookResult>;

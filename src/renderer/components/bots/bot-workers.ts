@@ -47,8 +47,7 @@ export function workerDisplayTitle(
 }
 
 type WorkerOpenTarget =
-	| { kind: "switch"; tabId: string }
-	| { kind: "open"; cwd: string; sessionPath: string; device?: string };
+	{ kind: "switch"; tabId: string } | { kind: "open"; cwd: string; sessionPath: string; device?: string };
 
 type OpenableWorker = Pick<BotWorker, "session" | "device" | "cwd" | "tabId">;
 

@@ -330,6 +330,31 @@ fn transcripts() {
 }
 
 #[test]
+fn checks_come_from_commands_not_their_lookup_arguments() {
+    for command in [
+        "cat src/App.test.tsx",
+        "cd app && /bin/cat *.test.tsx | head -n 10",
+        "rg -n 'cargo test|bun run check' scripts/",
+        "rg --files tests | grep -E 'build|lint'",
+        "git diff -- src/App.test.tsx",
+        "echo 'npm test && cargo clippy'",
+        "sed -n '1,80p' tests/check.rs",
+    ] {
+        assert!(!is_check_command(command), "{command}");
+    }
+    for command in [
+        "cat package.json && bun run check",
+        "cd app && CI=true bunx vitest run App.test.tsx | tail -n 5",
+        "rg build .; cargo +stable clippy --all-targets",
+        "momo check -- cargo test -p momo-agentctl",
+        "git diff --check",
+        "python3 -m pytest tests",
+    ] {
+        assert!(is_check_command(command), "{command}");
+    }
+}
+
+#[test]
 fn command_done_report_needs_a_successful_dispatch_to_the_opener() {
     let call = json!({"role":"assistant","content":[{
         "type":"toolCall","id":"sh","name":"bash","arguments":{"command":"echo momo_report --kind done"}

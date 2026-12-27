@@ -122,8 +122,7 @@ export function agentResultSummary(row: Record<string, unknown>): string | null 
  * stop of the run that holds the call, when it differs by call (the work board's turn spans several cards).
  */
 export type WorkEvidence =
-	| ToolEntry
-	| { entry: ToolEntry; agentName?: string; toolCallId?: string; stoppedAt?: number };
+	ToolEntry | { entry: ToolEntry; agentName?: string; toolCallId?: string; stoppedAt?: number };
 
 /** Renderer-only, narrower counterpart of stock pi-coding-agent/src/tools/shell-tokenize.ts
  * tokenizeShellSegments / extractLiteralAndChainSegments: the renderer cannot

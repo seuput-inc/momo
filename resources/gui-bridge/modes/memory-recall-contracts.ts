@@ -69,14 +69,7 @@ export const RECALL_MAX_TOKENS = 600;
 export const RECALL_JUDGE_MIN = 0.5;
 
 export type MemoryRecallKind =
-	| "decision"
-	| "rule"
-	| "gotcha"
-	| "procedure"
-	| "preference"
-	| "profile"
-	| "note"
-	| "conclusion";
+	"decision" | "rule" | "gotcha" | "procedure" | "preference" | "profile" | "note" | "conclusion";
 
 /** One note the model was given, as the transcript line names it. */
 export interface MemoryRecallItem {

@@ -37,9 +37,7 @@ export function peerOverlap(files: readonly string[], peers: CheckoutPeers | nul
 
 /** How a tap on one peer opens it, from where the board's own session runs. */
 export type PeerOpen =
-	| { kind: "switch"; tabId: string }
-	| { kind: "path"; sessionPath: string; device?: string }
-	| null;
+	{ kind: "switch"; tabId: string } | { kind: "path"; sessionPath: string; device?: string } | null;
 
 /**
  * A peer tab this window holds is switched to; any other with a session file opens by that file on the computer the

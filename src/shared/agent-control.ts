@@ -82,8 +82,7 @@ export const AGENT_VIEW_SHEETS = ["jobs", "logs", "tree", "work"] as const;
  * the window's Undo button writes through the focused tab, so such a toast carries no step.
  */
 export type AppUndo =
-	| { kind: "pref"; key: string; value: unknown }
-	| { kind: "setting"; path: string; value: unknown; device?: string };
+	{ kind: "pref"; key: string; value: unknown } | { kind: "setting"; path: string; value: unknown; device?: string };
 
 /**
  * A sidebar arrangement the person would make from a project's or a session's menu. The window applies it through the

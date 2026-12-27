@@ -298,18 +298,7 @@ export interface PreviewDevice {
 }
 /** Android's hardware keys (`back`, `home`, `apps`) and the editing keys a text field takes (both platforms). */
 export type PreviewDeviceKey =
-	| "back"
-	| "home"
-	| "apps"
-	| "backspace"
-	| "delete"
-	| "enter"
-	| "tab"
-	| "escape"
-	| "left"
-	| "right"
-	| "up"
-	| "down";
+	"back" | "home" | "apps" | "backspace" | "delete" | "enter" | "tab" | "escape" | "left" | "right" | "up" | "down";
 export type PreviewDeviceRequest =
 	| { action: "list" }
 	| { action: "screen"; platform: PreviewDevice["platform"]; id: string }

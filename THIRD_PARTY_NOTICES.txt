@@ -4553,7 +4553,7 @@ copy of the Program in return for a fee.
 
 ------------------------------------------------------------------------------
 
-katex 0.19.2 (MIT)
+katex 0.19.3 (MIT)
 
 The MIT License (MIT)
 

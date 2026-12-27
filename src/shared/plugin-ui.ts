@@ -155,8 +155,7 @@ export const PLUGIN_FRAME_RATE = 30;
  * the file (`init`) when the page has loaded and again at each `ready`.
  */
 export type PluginFrameHostMessage =
-	| { tag: typeof PLUGIN_FRAME_TAG; v: typeof PLUGIN_FRAME_VERSION; type: "page"; html: string }
-	| PluginFrameInit;
+	{ tag: typeof PLUGIN_FRAME_TAG; v: typeof PLUGIN_FRAME_VERSION; type: "page"; html: string } | PluginFrameInit;
 
 export type PluginFrameInit = {
 	tag: typeof PLUGIN_FRAME_TAG;
