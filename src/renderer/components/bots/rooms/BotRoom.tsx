@@ -130,7 +130,7 @@ function useSeenRoom(room: Room, atEnd: boolean, away: boolean): void {
 	}, [id, device, lastSeq, watched, atEnd, away, unread]);
 }
 
-/** How close a reader scrolling back toward the end must get to follow new text again. */
+/** Hide Jump to latest within this distance. Only a move back down also resumes following. */
 const END_PX = 48;
 
 interface RoomReading {
@@ -160,76 +160,88 @@ function readingAt(box: HTMLElement, posts: HTMLElement | null): RoomReading {
 	return post ? { top, anchor: { post, offset: row.getBoundingClientRect().top - edge } } : { top };
 }
 
+function restoreReading(box: HTMLElement, posts: HTMLElement | null, { anchor, top }: RoomReading) {
+	const row = anchor && posts?.querySelector(`[data-bot-room-post="${anchor.post}"]`);
+	const delta =
+		anchor && row
+			? row.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset
+			: top - box.scrollTop;
+	if (Math.abs(delta) >= 1) box.scrollTop += delta;
+}
+
 function useRoomScroll(key: string, empty: boolean) {
 	const tab = usePageTabs(s => s.tabs.find(tab => tab.kind === "room" && tab.key === key));
 	const saved = tab && roomReadings.get(tab);
 	const reading = useRef(saved);
-	const [atEnd, setAtEnd] = useState(!saved);
+	const [view, setView] = useState<"following" | "nearby" | "reading">(saved ? "reading" : "following");
 	const scroller = useRef<HTMLDivElement>(null);
 	const posts = useRef<HTMLDivElement>(null);
-	const layout = useRef({ measured: typeof ResizeObserver === "undefined", content: 0, viewport: 0, top: 0 });
-	const read = useCallback((leaving = false) => {
+	const layout = useRef({
+		measured: typeof ResizeObserver === "undefined",
+		content: 0,
+		viewport: 0,
+		top: 0,
+		up: false,
+	});
+	const restore = useCallback((source: "layout" | "scroll" | "leave" | "jump" = "layout") => {
 		const box = scroller.current;
+		if (!box?.clientHeight) return;
 		const last = layout.current;
-		if (!last.measured || !last.viewport || !box || last.top === box.scrollTop) return false;
-		const { scrollTop: top, scrollHeight: content, clientHeight: viewport } = box;
-		if (!viewport) return false;
-		// A shorter log or a taller view can clamp the offset. A collapsed log can also reopen at zero
-		// before its scroll event. Ordinary growth leaves scrollTop alone, so a move is the reader's.
+		const { scrollHeight: content, clientHeight: viewport } = box;
 		const end = Math.max(0, content - viewport);
+		const previousEnd = last.content - last.viewport;
+		const resized = content !== last.content || viewport !== last.viewport;
+		// Exclude elastic overscroll. A shorter log can clamp the old offset to the end, with
+		// subpixel rounding. Elsewhere even fractional moves belong to the reader.
+		const offset = () => Math.max(0, Math.min(box.scrollTop, end));
+		const top = offset();
 		const wasFollowing = !reading.current;
-		if (last.top > end && Math.abs(top - end) < 1) return false;
-		if (top === 0 && wasFollowing && content > last.content) return false;
-		// AppShell can shrink the outgoing view before removing it. Judge that last move in the old view.
-		const following = top > last.top && content - (leaving ? last.viewport : viewport) - top < END_PX;
-		if (!leaving && following !== wasFollowing) setAtEnd(following);
-		reading.current = following ? undefined : readingAt(box, posts.current);
+		const collapsed = top === 0 && wasFollowing && content > last.content && !last.up;
+		const up = top < last.top && end - top >= 1 && !collapsed;
+		const down = top > last.top;
+		// A live row or resize can see the reader's move before the scroll event does.
+		const moved = source !== "jump" && last.measured && last.viewport > 0 && (up || down);
+		if (moved) {
+			// A post can arrive just as the reader reaches the previous end. AppShell can also shrink
+			// the outgoing view before removing it, so judge that last move in the old viewport.
+			const gap = content - (source === "leave" ? last.viewport : viewport) - top;
+			const follow = down && (wasFollowing || Math.abs(previousEnd - top) < 1 || gap <= END_PX);
+			reading.current = follow ? undefined : readingAt(box, posts.current);
+		} else if (top === end && last.top === end && previousEnd > end && reading.current?.top === end) {
+			// The viewport reached the reader without clamping a saved place that's still out of reach.
+			reading.current = undefined;
+		}
+		if (source === "leave") return;
+		if (moved || resized || source === "jump") last.up = false;
+		const place = reading.current;
+		if (place) {
+			if (!moved && source === "layout") restoreReading(box, posts.current, place);
+		} else if (source === "jump" || !last.measured || resized) {
+			// A token that did not move the end must not interrupt a scroll finishing near it.
+			if (box.scrollTop !== end) box.scrollTop = content;
+		}
 		last.content = content;
 		last.viewport = viewport;
-		last.top = top;
-		return true;
+		last.top = offset();
+		// A short upward scroll or a temporarily clamped tab still owns its reading position. The
+		// button depends on the actual gap, including when only the log or the viewport resized.
+		if (place) setView(end - last.top <= END_PX ? "nearby" : "reading");
+		else if (!wasFollowing) setView("following");
 	}, []);
-	const restore = useCallback(
-		(jump = false) => {
-			const box = scroller.current;
-			// A live answer's layout effect or a resize can run before the pending scroll event.
-			if (!box?.clientHeight || (!jump && read())) return;
-			const last = layout.current;
-			const place = reading.current;
-			const { scrollHeight: content, clientHeight: viewport } = box;
-			if (place) {
-				const { anchor } = place;
-				const row = anchor && posts.current?.querySelector(`[data-bot-room-post="${anchor.post}"]`);
-				const delta =
-					anchor && row
-						? row.getBoundingClientRect().top - box.getBoundingClientRect().top - anchor.offset
-						: place.top - box.scrollTop;
-				if (Math.abs(delta) >= 1) box.scrollTop += delta;
-			} else if (jump || !last.measured || content !== last.content || viewport !== last.viewport) {
-				// A token that did not move the end must not interrupt a scroll finishing near it.
-				if (box.scrollTop !== Math.max(0, content - viewport)) box.scrollTop = content;
-			}
-			last.content = content;
-			last.viewport = viewport;
-			// The browser may have clamped a restored offset while a picture is still loading.
-			last.top = box.scrollTop;
-		},
-		[read],
-	);
 	useLayoutEffect(() => {
 		// The tab can switch after a movement but before its scroll event.
 		return () => {
 			if (!tab) return;
-			read(true);
+			restore("leave");
 			const place = reading.current;
 			if (place) roomReadings.set(tab, place);
 			else roomReadings.delete(tab);
 		};
-	}, [tab, read]);
+	}, [tab, restore]);
 	const jump = () => {
 		reading.current = undefined;
-		setAtEnd(true);
-		restore(true);
+		setView("following");
+		restore("jump");
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the log mounts with the first post
 	useLayoutEffect(() => {
@@ -243,8 +255,8 @@ function useRoomScroll(key: string, empty: boolean) {
 		if (posts.current) resize.observe(posts.current);
 		return () => resize.disconnect();
 	}, [empty, restore]);
-	// A single gesture can reach zero in the same frame as a new answer. Claim the view before it
-	// moves so that this is distinguishable from a log collapsing on tab return.
+	// A single gesture can reach zero as a new answer arrives. Distinguish that from a log
+	// collapsing on tab return, but wait for actual movement before giving up the live edge.
 	const startReading = (event: SyntheticEvent<HTMLDivElement>) => {
 		const box = event.currentTarget;
 		if (
@@ -255,12 +267,11 @@ function useRoomScroll(key: string, empty: boolean) {
 		)
 			return;
 		layout.current.measured = true;
-		reading.current = readingAt(box, posts.current);
-		setAtEnd(false);
+		layout.current.up = true;
 	};
 	const touch = useRef<{ x: number; y: number } | undefined>(undefined);
 	const scrollEvents: HTMLAttributes<HTMLDivElement> = {
-		onScroll: () => read(),
+		onScroll: () => restore("scroll"),
 		onWheel(event) {
 			if (event.deltaY < 0 && !event.ctrlKey) startReading(event);
 		},
@@ -280,7 +291,7 @@ function useRoomScroll(key: string, empty: boolean) {
 				startReading(event);
 		},
 	};
-	return { scroller, posts, atEnd, restore, scrollEvents, jump };
+	return { scroller, posts, view, restore, scrollEvents, jump };
 }
 
 function RoomChat({
@@ -303,7 +314,7 @@ function RoomChat({
 	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
 	const away = useRoomAway(room);
 	const empty = room.messages.length === 0 && !posting;
-	const { scroller, posts, atEnd, restore, scrollEvents, jump } = useRoomScroll(key, empty);
+	const { scroller, posts, view, restore, scrollEvents, jump } = useRoomScroll(key, empty);
 	const runs = useMemberRuns(room, members, answering);
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
@@ -318,7 +329,7 @@ function RoomChat({
 	const opened = useOpened(room.messages, open);
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these grows the room
 	useLayoutEffect(restore, [room.lastSeq, open.size, posting, asking.length, restore]);
-	useSeenRoom(room, atEnd, away !== undefined);
+	useSeenRoom(room, view === "following", away !== undefined);
 	const pending = posting && !room.messages.some(message => message.id === posting.messageId) ? posting : null;
 	return (
 		<RoomMention.Provider value={mention}>
@@ -358,7 +369,7 @@ function RoomChat({
 										device={authorDevice(room, everyone, bots, turn.bot)}
 										key={turn.bot}
 										marks={marks}
-										onGrow={atEnd ? restore : undefined}
+										onGrow={view === "following" ? restore : undefined}
 										onOpen={next => opened.setOpen(turn.bot, next)}
 										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
 										open={opened.isOpen(turn.bot)}
@@ -371,7 +382,7 @@ function RoomChat({
 							</div>
 						)}
 					</div>
-					<JumpToLatest className="bottom-3" onClick={jump} pinned={atEnd} />
+					<JumpToLatest className="bottom-3" onClick={jump} pinned={view !== "reading"} />
 				</div>
 				<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
 					<div className="omp-composer-shell relative w-full">
@@ -625,12 +636,10 @@ function RoomWorking({
 }) {
 	const t = useT();
 	const live = useLiveRoom(room, rows => rows[turn.bot]);
-	const length = live?.text.length ?? 0;
-	const previous = useRef(0);
+	// Mounting, thinking and replacing text can all change the row without adding a character.
 	useLayoutEffect(() => {
-		if (length !== previous.current) onGrow?.();
-		previous.current = length;
-	}, [length, onGrow]);
+		onGrow?.();
+	});
 	const to = recipients(live?.text ?? "");
 	const name = bot?.name ?? turn.name;
 	const words = live?.text ? (

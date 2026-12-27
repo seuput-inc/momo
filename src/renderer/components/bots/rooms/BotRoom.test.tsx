@@ -223,12 +223,15 @@ describe("a room's reading position", () => {
 	};
 	const leave = () => act(async () => useUiStore.getState().closeDestination());
 	const show = (key = "r1") => act(async () => openPageTab("room", key));
+	const jumpHidden = () => $("[data-bot-room] [data-jump-to-latest]")?.hasAttribute("aria-hidden");
 	const sendInput = (type: string, fields: object, target = scroller()) =>
 		target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), fields) as never);
+	const tops = new WeakMap<HTMLElement, number>();
 	const scroll = (top: number) =>
 		act(async () => {
 			const box = scroller();
-			box.scrollTop = top;
+			// A touch can overshoot the end even though the browser clamps script writes.
+			tops.set(box, top);
 			handlers(box).onScroll({ currentTarget: box });
 		});
 	const observers = new Map<() => void, Set<Element>>();
@@ -239,12 +242,13 @@ describe("a room's reading position", () => {
 		});
 	let height: number;
 	let content: number;
+	let writes: number;
 	beforeEach(async () => {
 		// Linkedom has no layout. A new scroller starts at zero and the browser clamps every write.
 		height = 300;
 		content = 1000;
+		writes = 0;
 		vi.stubGlobal("Element", window.Element);
-		const tops = new WeakMap<HTMLElement, number>();
 		Object.defineProperties(elementPrototype, {
 			clientHeight: { configurable: true, get: () => height },
 			scrollHeight: { configurable: true, get: () => content },
@@ -254,6 +258,7 @@ describe("a room's reading position", () => {
 					return tops.get(this) ?? 0;
 				},
 				set(this: HTMLElement, value: number) {
+					if (this.hasAttribute("data-bot-room-messages")) writes++;
 					tops.set(this, Math.max(0, Math.min(value, content - height)));
 				},
 			},
@@ -285,6 +290,125 @@ describe("a room's reading position", () => {
 		for (const key of ["clientHeight", "scrollHeight", "scrollTop"]) Reflect.deleteProperty(elementPrototype, key);
 		observers.clear();
 		vi.unstubAllGlobals();
+	});
+
+	it.each(["wheel", "touch"])("keeps following after %s input that did not move the view", async input => {
+		await act(async () => {
+			if (input === "wheel") sendInput("wheel", { deltaY: -1 });
+			else {
+				sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
+				sendInput("touchmove", { touches: [{ clientX: 10, clientY: 22 }] });
+				sendInput("touchend", { touches: [] });
+			}
+		});
+		// The last scroll can echo the same offset, or never arrive at all.
+		if (input === "wheel") await scroll(700);
+		expect.soft(jumpHidden()).toBe(true);
+		content += 180;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(880);
+	});
+
+	it("keeps following a paired group's posts, empty thinking row, stream and late card after sending", async () => {
+		const update = (posts: RoomMessage[]) =>
+			draw(
+				<BotRoom
+					room={room({ device: "mini", messages: posts, lastSeq: posts.length, ownerSeen: posts.length })}
+				/>,
+			);
+		await update(messages);
+		await resize(scroller());
+		await scroll(210);
+		await type("Make two bots");
+		await key("Enter");
+		expect(command).toHaveBeenCalledWith(expect.objectContaining({ action: "roomPost", device: "mini" }));
+		expect(scroller().scrollTop).toBe(700);
+		await scroll(700);
+		content += 90;
+		const asked = post(3, "owner", "Make two bots", [turn("ada", "asked")]);
+		await update([...messages, asked]);
+		expect(scroller().scrollTop).toBe(790);
+		const member = { bot: "ada", tabId: "a", at: 0 };
+		const source = { room: "r1", device: "mini" };
+		content += 52;
+		await live({ ...source, live: [{ ...member, phase: "thinking", text: "" }] });
+		expect($("[data-bot-room-doing]")?.textContent).toContain("Thinking");
+		expect(scroller().scrollTop).toBe(842);
+		content += 120;
+		await live({ ...source, live: [{ ...member, phase: "writing", text: "Here they are" }] });
+		expect(scroller().scrollTop).toBe(962);
+		content += 80;
+		await update([...messages, asked, post(4, "rex", "Update")]);
+		expect(scroller().scrollTop).toBe(1042);
+		content += 200;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(1242);
+		expect(jumpHidden()).toBe(true);
+	});
+
+	it.each(["scroll", "resize"])(
+		"follows a new post when the reader just reached the old bottom, %s first",
+		async first => {
+			const box = scroller();
+			await scroll(320);
+			box.scrollTop = 700;
+			content += 110;
+			if (first === "scroll") await scroll(700);
+			await resize(box.querySelector("[role=log]"));
+			expect(box.scrollTop).toBe(810);
+			expect(jumpHidden()).toBe(true);
+		},
+	);
+
+	it("ignores elastic overscroll settling back at the bottom before an image loads", async () => {
+		await scroll(716);
+		await scroll(700);
+		content += 230;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(930);
+		expect(jumpHidden()).toBe(true);
+	});
+
+	it("lets a reader move away and return in fractional steps", async () => {
+		await scroll(699.5);
+		await scroll(699);
+		await scroll(698.5);
+		content += 60;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(698.5);
+		expect(jumpHidden()).toBe(false);
+		await scroll(711.5);
+		await scroll(712);
+		expect(jumpHidden()).toBe(true);
+		content += 100;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(860);
+	});
+
+	it("resumes when the viewport reaches the exact bottom without clamping the reading position", async () => {
+		await scroll(250);
+		height = 750;
+		await resize(scroller());
+		expect(jumpHidden()).toBe(true);
+		content += 100;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(350);
+	});
+
+	it("hides the jump when a taller viewport reaches the reader, even with no scrollbar", async () => {
+		await scroll(200);
+		expect(jumpHidden()).toBe(false);
+		height = 752;
+		await resize(scroller());
+		expect(jumpHidden()).toBe(true);
+		height = content;
+		await scroll(0);
+		await resize(scroller());
+		expect(jumpHidden()).toBe(true);
+		height = 300;
+		await resize(scroller());
+		expect(scroller().scrollTop).toBe(200);
+		expect(jumpHidden()).toBe(false);
 	});
 
 	it("returns to the latest post before paint and follows late cards and a shrinking viewport", async () => {
@@ -334,16 +458,19 @@ describe("a room's reading position", () => {
 		content = 460;
 		await show();
 		expect(scroller().scrollTop).toBe(160);
+		expect(jumpHidden()).toBe(true);
 		await scroll(160); // The browser reports the clamped write as a scroll at the end.
 		content = 1200;
 		await resize(scroller().querySelector("[role=log]"));
 		expect(scroller().scrollTop).toBe(510);
+		expect(jumpHidden()).toBe(false);
 	});
 
 	it("does not confuse the browser clamping a shorter log with the reader returning to the end", async () => {
 		await scroll(420);
 		content = 600;
 		await scroll(300);
+		expect(jumpHidden()).toBe(true);
 		await resize(scroller().querySelector("[role=log]"));
 		content = 1200;
 		await resize(scroller().querySelector("[role=log]"));
@@ -411,6 +538,7 @@ describe("a room's reading position", () => {
 		expect(box.scrollTop).toBe(700);
 		content += 140;
 		box.scrollTop = 605;
+		const before = writes;
 		if (first === "scroll") await scroll(605);
 		await push(0);
 		expect(box.scrollTop).toBe(605);
@@ -422,7 +550,8 @@ describe("a room's reading position", () => {
 		await resize(box.querySelector("[role=log]"));
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("xx");
 		expect(box.scrollTop).toBe(605);
-		expect($("[data-bot-room] [data-jump-to-latest]")?.hasAttribute("aria-hidden")).toBe(false);
+		expect(writes - before).toBe(0);
+		expect(jumpHidden()).toBe(false);
 	});
 
 	it.each(["wheel", "touch", "Home"])(
@@ -437,6 +566,7 @@ describe("a room's reading position", () => {
 					sendInput("touchmove", { touches: [{ clientX: 10, clientY: 180 }] });
 				}
 			});
+			if (input === "wheel") await scroll(700); // An earlier write's scroll event can arrive first.
 			content += 120;
 			await scroll(0);
 			await resize(box.querySelector("[role=log]"));
@@ -460,6 +590,7 @@ describe("a room's reading position", () => {
 	it("lets even a short upward scroll leave the tail and does not snap a returning scroll", async () => {
 		const box = scroller();
 		await scroll(692);
+		expect(jumpHidden()).toBe(true);
 		content += 16;
 		await resize(box.querySelector("[role=log]"));
 		expect(box.scrollTop).toBe(692);
