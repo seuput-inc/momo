@@ -233,5 +233,5 @@ it("goes back and forward, and keeps pane widths within their limits", async () 
 	store().step("forward");
 	expect(store().path).toBe("b.md");
 	store().setPanes({ left: 9999, right: 1 });
-	expect(store().panes).toMatchObject({ left: 420, right: 176 });
+	expect(store().panes).toMatchObject({ left: 260, right: 240 });
 });

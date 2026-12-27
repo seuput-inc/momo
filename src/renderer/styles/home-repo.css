@@ -59,7 +59,7 @@
 	flex-wrap: wrap;
 	align-items: center;
 	gap: 6px;
-	padding: 6px 8px;
+	padding: 5px 8px;
 	border-bottom: 1px solid var(--sc-line);
 }
 /* A phone keeps the filters on one line that scrolls: the picture needs the height. */

@@ -1,12 +1,12 @@
 /** The knowledge graph page: whole or around the open document, its filters, and the same graph as a list. */
 import { List, Waypoints } from "lucide-react";
-import { useMemo, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import type { HomeRead } from "../../../shared/home-repo";
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { useHomeRepoStore } from "../../stores/home-repo";
 import { Button, Chip, EmptyState, IconButton, InlineNotice, ListRow, SegmentedChoice, Select } from "../common";
 import { GraphCanvas } from "./GraphCanvas";
-import { type GraphNode, graphModel } from "./graph-model";
+import { type GraphNode, graphClusters, graphModel, projectName } from "./graph-model";
 import { errorText, maySave } from "./home-actions";
 import { Rows } from "./Rows";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
@@ -16,10 +16,12 @@ const LIST_LIMIT = 300;
 type Scope = "all" | "local";
 
 export function GraphView({
+	leading,
 	scope,
 	onScope,
 	onMissing,
 }: {
+	leading: ReactNode;
 	scope: Scope;
 	onScope: (scope: Scope) => void;
 	onMissing: (name: string) => void;
@@ -49,11 +51,16 @@ export function GraphView({
 		() => graph.data && graphModel(graph.data.nodes, graph.data.edges, { orphans: orphans || local, missing }),
 		[graph.data, orphans, missing, local],
 	);
+	// Around one document its project says nothing: the clusters are the whole graph's.
+	const clusters = useMemo(
+		() => (model && !local ? graphClusters(model, words.noProject) : null),
+		[model, local, words],
+	);
 	const choices = useMemo(() => {
 		const sorted = (values: Iterable<string>) =>
 			[...new Set(values)].filter(Boolean).sort((a, b) => a.localeCompare(b));
 		return {
-			projects: sorted(nodes.flatMap(node => node.appliesTo.map(item => item.replace(/^project\//, "")))),
+			projects: sorted(nodes.flatMap(node => node.appliesTo.map(item => projectName(item)))),
 			tags: sorted(nodes.flatMap(node => node.tags)),
 			statuses: sorted(nodes.map(node => node.status)),
 		};
@@ -75,6 +82,7 @@ export function GraphView({
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-home-graph={scope}>
 			<div className="omp-home-graph-bar">
+				{leading}
 				<SegmentedChoice<Scope>
 					aria-label={words.graphScope}
 					fit="content"
@@ -149,7 +157,7 @@ export function GraphView({
 				(listed ? (
 					<GraphList model={model} onOpen={open} />
 				) : (
-					<GraphCanvas currentPath={path} model={model} onOpen={open} />
+					<GraphCanvas clusters={clusters} currentPath={path} model={model} onOpen={open} />
 				))}
 		</div>
 	);

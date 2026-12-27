@@ -1,4 +1,4 @@
-/** The right pane: the open document's headings, what links to it, and the commits that changed it. */
+/** The right pane: the open document's headings, what links to it, what is near it, and the commits that changed it. */
 import { Sparkles } from "lucide-react";
 import { useMemo } from "react";
 import type { HomeCommit, HomeEdge } from "../../../shared/home-repo";
@@ -8,6 +8,7 @@ import { InlineNotice, ListRow, PanelSection, TimeAgo } from "../common";
 import { errorText } from "./home-actions";
 import type { OutlineItem } from "./outline";
 import { Rows } from "./Rows";
+import { relatedDocuments } from "./related";
 import { type HomeReading, useHomeRead, useHomeRevision } from "./use-home-read";
 
 const HISTORY_LIMIT = 20;
@@ -19,7 +20,7 @@ export function DocumentAside({
 	onPicked,
 }: {
 	outline: readonly OutlineItem[];
-	links: HomeReading<{ backlinks: HomeEdge[] }>;
+	links: HomeReading<{ links: HomeEdge[]; backlinks: HomeEdge[] }>;
 	onHeading: (item: number) => void;
 	/** Something was opened from here (a phone's sheet closes). */
 	onPicked?: () => void;
@@ -32,6 +33,10 @@ export function DocumentAside({
 	const learned = useLearnedCommits();
 	const titles = useMemo(() => new Map(nodes.map(node => [node.path, node.title])), [nodes]);
 	const backlinks = links.data?.backlinks ?? [];
+	const related = useMemo(
+		() => (path && links.data ? relatedDocuments(path, nodes, links.data.links, links.data.backlinks) : []),
+		[path, nodes, links.data],
+	);
 	const top = Math.min(...outline.map(item => item.level));
 	const none = <p className="px-2 text-sc-xs text-(--sc-text-subtle)">{words.none}</p>;
 	return (
@@ -79,6 +84,23 @@ export function DocumentAside({
 					/>
 				))}
 			</PanelSection>
+			{related.length > 0 && (
+				<PanelSection className="px-1.5 pt-2 pb-1.5" label={words.related} name="home-related">
+					{related.map(({ node, shared }) => (
+						<ListRow
+							key={node.path}
+							meta={shared ?? words.linked}
+							onClick={() => {
+								useHomeRepoStore.getState().open(node.path);
+								onPicked?.();
+							}}
+							size="sm"
+							title={node.title}
+							titleText={node.path}
+						/>
+					))}
+				</PanelSection>
+			)}
 			<PanelSection className="px-1.5 pt-2 pb-1.5" label={words.changes} name="home-history">
 				{history.data === null && history.error === null && path && <Rows count={2} />}
 				{history.error !== null && (

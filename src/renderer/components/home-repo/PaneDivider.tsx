@@ -20,8 +20,8 @@ export function PaneDivider({
 		<div
 			aria-label={label}
 			aria-orientation="vertical"
-			aria-valuemax={PANE_LIMITS.max}
-			aria-valuemin={PANE_LIMITS.min}
+			aria-valuemax={PANE_LIMITS[side].max}
+			aria-valuemin={PANE_LIMITS[side].min}
 			aria-valuenow={width}
 			className="omp-home-divider"
 			data-home-divider={side}

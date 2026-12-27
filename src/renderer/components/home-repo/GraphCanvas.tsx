@@ -1,6 +1,7 @@
 /**
  * The interactive picture of the graph: drag to move, wheel or pinch to zoom, hover to light a page's neighbours, drag
- * a node, press it to open it. With the keyboard the arrows step to the nearest node that way, Enter opens it, + − 0
+ * a node, press it to open it. A large graph starts as its projects, and opens into their pages as it is zoomed in or a
+ * project is pressed. With the keyboard the arrows step to the nearest node that way, Enter opens it, + − 0
  * zoom, and each step is announced. The layout runs in a worker; where one cannot start it runs here in short steps.
  */
 import { Maximize, Minus, Plus } from "lucide-react";
@@ -8,9 +9,21 @@ import { type KeyboardEvent, type PointerEvent, useCallback, useEffect, useMemo,
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { IconButton } from "../common";
 import type { GraphWorkerReply, GraphWorkerRequest } from "./graph.worker";
-import { drawGraph, fitCamera, type GraphCamera, type GraphColors, graphColors, nodeAt, SCALE } from "./graph-canvas";
+import {
+	clusterCorners,
+	clustered,
+	clusterPlaces,
+	drawGraph,
+	fitCamera,
+	type GraphCamera,
+	type GraphColors,
+	graphColors,
+	nodeAt,
+	OPEN_ZOOM,
+	SCALE,
+} from "./graph-canvas";
 import { createGraphLayout, type GraphLayoutInput } from "./graph-layout";
-import type { GraphModel, GraphNode } from "./graph-model";
+import type { GraphClusters, GraphModel, GraphNode } from "./graph-model";
 
 /** Runs the layout and reports each picture. Returns how to hold a node, and the stop. */
 function runLayout(
@@ -73,10 +86,13 @@ const motionOff = (): boolean =>
 
 export function GraphCanvas({
 	model,
+	clusters,
 	currentPath,
 	onOpen,
 }: {
 	model: GraphModel;
+	/** The model's projects, when it has several. */
+	clusters: GraphClusters | null;
 	currentPath: string | null;
 	onOpen: (node: GraphNode) => void;
 }) {
@@ -85,7 +101,16 @@ export function GraphCanvas({
 	const canvas = useRef<HTMLCanvasElement>(null);
 	const modelRef = useRef(model);
 	modelRef.current = model;
+	const clustersRef = useRef(clusters);
+	clustersRef.current = clusters;
 	const positions = useRef<Float32Array>(new Float32Array());
+	const centres = useRef<Float32Array>(new Float32Array());
+	/** Whether projects stand for their pages now. A focus index counts within what is shown. */
+	const [grouped, setGrouped] = useState(false);
+	const groupedRef = useRef(false);
+	const fitted = useRef(1);
+	const shownModel = () => (groupedRef.current && clustersRef.current ? clustersRef.current.model : modelRef.current);
+	const shownPositions = () => (groupedRef.current ? centres.current : positions.current);
 	const camera = useRef<GraphCamera>({ x: 0, y: 0, scale: 1 });
 	/** The view follows the graph until the person moves it. */
 	const following = useRef(true);
@@ -117,18 +142,33 @@ export function GraphCanvas({
 				element.height = Math.round(height * ratio);
 			}
 			if (positions.current.length !== modelRef.current.nodes.length * 2) return;
-			if (following.current) camera.current = fitCamera(positions.current, width, height);
+			const groups = clustersRef.current;
+			const places = groups && clusterPlaces(groups, positions.current);
+			const extent = places ? Float32Array.from(clusterCorners(places)) : positions.current;
+			const whole = fitCamera(extent, width, height);
+			fitted.current = whole.scale;
+			if (following.current) camera.current = whole;
+			if (places) centres.current = places.centres;
+			const next = groups !== null && clustered(modelRef.current.nodes.length, camera.current.scale, whole.scale);
+			if (next !== groupedRef.current) {
+				groupedRef.current = next;
+				focusRef.current = -1;
+				setGrouped(next);
+				setFocus(-1);
+			}
+			const at = currentRef.current;
 			colors.current ??= graphColors(element);
 			drawGraph(context, {
-				model: modelRef.current,
-				positions: positions.current,
+				model: next && groups ? groups.model : modelRef.current,
+				positions: next ? centres.current : positions.current,
 				camera: camera.current,
 				colors: colors.current,
 				width,
 				height,
 				ratio,
 				focus: focusRef.current,
-				current: currentRef.current,
+				current: next && groups && at >= 0 ? (groups.of[at] ?? -1) : at,
+				around: groups && places && !next ? { clusters: groups, ...places } : null,
 			});
 		});
 	}, []);
@@ -150,7 +190,8 @@ export function GraphCanvas({
 		following.current = true;
 		setFocus(-1);
 		setResting(false);
-		const run = runLayout({ count: nodes.length, links: flat, positions: before }, motionOff(), reply => {
+		const input = { count: nodes.length, links: flat, groups: clusters?.of, positions: before };
+		const run = runLayout(input, motionOff(), reply => {
 			positions.current = reply.positions;
 			nodes.forEach((node, index) => {
 				places.current.set(node.id, [reply.positions[index * 2] ?? 0, reply.positions[index * 2 + 1] ?? 0]);
@@ -163,7 +204,7 @@ export function GraphCanvas({
 			run.stop();
 			layout.current = null;
 		};
-	}, [model, draw]);
+	}, [model, clusters, draw]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the drawing reads both from refs.
 	useEffect(draw, [draw, focus, current]);
@@ -218,34 +259,69 @@ export function GraphCanvas({
 	};
 	const zoomRef = useRef(zoom);
 	zoomRef.current = zoom;
+	/** Moves in on one project until its pages show. */
+	const openCluster = (cluster: number) => {
+		const { width, height } = size();
+		const members = [...(clusters?.of ?? [])].flatMap((group, index) => (group === cluster ? [index] : []));
+		const places = members.flatMap(index => [
+			positions.current[index * 2] ?? 0,
+			positions.current[index * 2 + 1] ?? 0,
+		]);
+		const near = fitCamera(Float32Array.from(places), width, height);
+		following.current = false;
+		camera.current = { ...near, scale: Math.max(near.scale, fitted.current * OPEN_ZOOM * 1.01) };
+		draw();
+	};
+	const activate = (index: number) => {
+		const node = shownModel().nodes[index];
+		if (node?.kind === "cluster") openCluster(index);
+		else if (node) onOpen(node);
+	};
 	const showAll = () => {
 		following.current = true;
 		draw();
 	};
 
 	const pointers = useRef(new Map<number, { x: number; y: number }>());
-	const press = useRef<{ node: number; x: number; y: number; moved: boolean } | null>(null);
+	const press = useRef<{ node: number; cluster: boolean; x: number; y: number; moved: boolean } | null>(null);
 	const local = (event: PointerEvent) => {
 		const bounds = event.currentTarget.getBoundingClientRect();
 		return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
 	};
 	const hit = (event: PointerEvent, point: { x: number; y: number }) =>
-		nodeAt(model, positions.current, camera.current, toGraph(point), event.pointerType === "mouse" ? 5 : 16);
+		nodeAt(shownModel(), shownPositions(), camera.current, toGraph(point), event.pointerType === "mouse" ? 5 : 16);
 	const letGo = (event: PointerEvent) => {
 		pointers.current.delete(event.pointerId);
 		const held = press.current;
 		press.current = null;
-		if (held && held.node >= 0 && held.moved) layout.current?.hold(held.node, null);
+		if (held && held.node >= 0 && !held.cluster && held.moved) layout.current?.hold(held.node, null);
 		return held;
 	};
 
+	const inView = (index: number): boolean => {
+		const { width, height } = size();
+		const { x, y, scale } = camera.current;
+		const places = shownPositions();
+		return (
+			Math.abs((places[index * 2] ?? 0) - x) * scale < width / 2 &&
+			Math.abs((places[index * 2 + 1] ?? 0) - y) * scale < height / 2
+		);
+	};
 	/** The nearest node in a direction, measured on screen within a quarter turn. */
 	const towards = (dx: number, dy: number): number => {
-		if (focus < 0) return Math.max(current, 0);
-		const at = (index: number, axis: 0 | 1) => positions.current[index * 2 + axis] ?? 0;
+		const nodes = shownModel().nodes;
+		const places = shownPositions();
+		const at = (index: number, axis: 0 | 1) => places[index * 2 + axis] ?? 0;
+		if (focus < 0) {
+			const open = groupedRef.current && current >= 0 ? (clusters?.of[current] ?? -1) : current;
+			if (open >= 0 && inView(open)) return open;
+			const { x, y } = camera.current;
+			const away = (index: number) => Math.hypot(at(index, 0) - x, at(index, 1) - y);
+			return nodes.reduce((best, _, index) => (away(index) < away(best) ? index : best), 0);
+		}
 		let best = focus;
 		let nearest = Infinity;
-		for (let index = 0; index < model.nodes.length; index++) {
+		for (let index = 0; index < nodes.length; index++) {
 			const x = at(index, 0) - at(focus, 0);
 			const y = at(index, 1) - at(focus, 1);
 			const along = x * dx + y * dy;
@@ -267,9 +343,17 @@ export function GraphCanvas({
 			ArrowDown: [0, 1],
 		};
 		const arrow = arrows[event.key];
-		if (arrow) setFocus(towards(...arrow));
+		if (arrow) {
+			const next = towards(...arrow);
+			setFocus(next);
+			if (!inView(next)) {
+				following.current = false;
+				const places = shownPositions();
+				camera.current = { ...camera.current, x: places[next * 2] ?? 0, y: places[next * 2 + 1] ?? 0 };
+			}
+		}
 		// ime-ok: the canvas takes no text, so no composition is live.
-		else if (event.key === "Enter" && model.nodes[focus]) onOpen(model.nodes[focus] as GraphNode);
+		else if (event.key === "Enter" && focus >= 0) activate(focus);
 		else if (event.key === "+" || event.key === "=") zoom(1.25);
 		else if (event.key === "-") zoom(0.8);
 		else if (event.key === "0") showAll();
@@ -277,13 +361,14 @@ export function GraphCanvas({
 		event.preventDefault();
 	};
 
-	const focused = model.nodes[focus];
+	const focused = (grouped && clusters ? clusters.model : model).nodes[focus];
 	const documents = model.nodes.filter(node => node.kind === "document").length;
 	return (
 		<div className="relative min-h-0 flex-1 overflow-hidden" data-graph-resting={resting || undefined} ref={box}>
 			<canvas
 				aria-label={fill(words.graphLabel, { nodes: documents, links: model.links.length })}
 				className="absolute inset-0 size-full touch-none outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--sc-focus-ring)]"
+				data-graph-clusters={grouped ? clusters?.model.nodes.length : undefined}
 				data-graph-links={model.links.length}
 				data-graph-nodes={model.nodes.length}
 				onKeyDown={onKeyDown}
@@ -293,7 +378,10 @@ export function GraphCanvas({
 					event.currentTarget.setPointerCapture(event.pointerId);
 					const point = local(event);
 					pointers.current.set(event.pointerId, point);
-					press.current = pointers.current.size === 1 ? { node: hit(event, point), ...point, moved: false } : null;
+					press.current =
+						pointers.current.size === 1
+							? { node: hit(event, point), cluster: groupedRef.current, ...point, moved: false }
+							: null;
 				}}
 				onPointerLeave={event => event.pointerType === "mouse" && pointers.current.size === 0 && setFocus(-1)}
 				onPointerMove={event => {
@@ -315,7 +403,7 @@ export function GraphCanvas({
 					if (!held.moved && Math.hypot(point.x - held.x, point.y - held.y) < 4) return;
 					held.moved = true;
 					following.current = false;
-					if (held.node >= 0) layout.current?.hold(held.node, toGraph(point));
+					if (held.node >= 0 && !held.cluster) layout.current?.hold(held.node, toGraph(point));
 					else {
 						camera.current.x -= (point.x - last.x) / camera.current.scale;
 						camera.current.y -= (point.y - last.y) / camera.current.scale;
@@ -324,8 +412,7 @@ export function GraphCanvas({
 				}}
 				onPointerUp={event => {
 					const held = letGo(event);
-					const node = held && !held.moved ? model.nodes[held.node] : undefined;
-					if (node) onOpen(node);
+					if (held && !held.moved && held.cluster === groupedRef.current) activate(held.node);
 				}}
 				ref={canvas}
 				role="application"
@@ -359,7 +446,10 @@ export function GraphCanvas({
 				/>
 			</div>
 			<div aria-live="polite" className="sr-only">
-				{focused && fill(words.graphNode, { title: focused.title, n: focused.degree })}
+				{focused &&
+					(focused.kind === "cluster"
+						? fill(words.graphCluster, { title: focused.title, n: focused.count ?? 0 })
+						: fill(words.graphNode, { title: focused.title, n: focused.degree }))}
 			</div>
 		</div>
 	);

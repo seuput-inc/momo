@@ -44,6 +44,10 @@ test.afterEach(async () => {
 	expect(faults, "no uncaught error on the page").toEqual([]);
 });
 
+/** Every file and worker a page asked for. */
+const requests = new WeakMap<Page, string[]>();
+const asked = (page: Page, part: string) => (requests.get(page) ?? []).filter(url => url.includes(part));
+
 interface Opening {
 	theme?: "dark" | "light";
 	home?: string;
@@ -60,6 +64,10 @@ async function openHome({ theme = "dark", home = "connected", phone, options }: 
 		...options,
 	});
 	const page = await context.newPage();
+	const loaded: string[] = [];
+	page.on("request", request => loaded.push(request.url()));
+	page.on("worker", worker => loaded.push(worker.url()));
+	requests.set(page, loaded);
 	page.on("pageerror", error => faults.push(error.message));
 	const view = phone ? "host=1&quiet=bot" : "platform=darwin";
 	await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko&nav=all&home=${home}&${view}`);
@@ -67,6 +75,17 @@ async function openHome({ theme = "dark", home = "connected", phone, options }: 
 		await reassertTouch(page);
 		await page.getByRole("button", { name: "메뉴 열기" }).click();
 	}
+	// The first screen asks for nothing of the page but its palette hook, and least of all the graph or an editor.
+	for (const part of [
+		"GraphView",
+		"GraphCanvas",
+		"graph.worker",
+		"WikiEditor",
+		"HomeMarkdown",
+		"InboxView",
+		"HomeRepoPage",
+	])
+		expect(asked(page, `/home-repo/${part}`), part).toEqual([]);
 	await page.locator('[data-sidebar-nav-row="home"]:visible').click();
 	await expect(page.locator("[data-home-workspace], [data-home-onboarding]")).toBeVisible();
 	return page;
@@ -88,7 +107,8 @@ async function openDocument(page: Page, title: string): Promise<void> {
 	// A phone's sheet closes with the pick.
 	if (!(await page.locator("html").getAttribute("data-shell"))?.startsWith("phone")) await filter.fill("");
 }
-const view = (page: Page, name: "document" | "graph" | "inbox") => page.locator(`[data-home-view="${name}"]`).click();
+const view = (page: Page, name: "document" | "graph" | "inbox" | "history") =>
+	page.locator(`[data-home-view="${name}"]`).click();
 const inboxTab = async (page: Page, name: string) => {
 	await view(page, "inbox");
 	await page.locator(`[data-tab-id="${name}"]`).click();
@@ -163,6 +183,7 @@ test("the outline moves the text, backlinks lead back, and both side panes fold 
 	await shoot(page, "document-light");
 	await aside.getByRole("button", { name: "확인", exact: true }).click();
 	await expect(document(page).getByRole("heading", { name: "확인" })).toBeFocused();
+	await expect(aside.locator('[data-panel-section="home-related"]')).toContainText("색인 재구축");
 	await page.locator("[data-home-edit]").click();
 	await expect(page.locator(".cm-content")).toBeFocused();
 	await aside.getByRole("button", { name: "구현", exact: true }).click();
@@ -180,11 +201,16 @@ test("the outline moves the text, backlinks lead back, and both side panes fold 
 	await page.mouse.down();
 	await page.mouse.move(box.x + 60, 400, { steps: 4 });
 	await page.mouse.up();
-	expect(Number(await divider.getAttribute("aria-valuenow"))).toBe(before + 60);
+	expect(Number(await divider.getAttribute("aria-valuenow"))).toBe(Math.min(260, before + 60));
+	expect(before).toBeGreaterThanOrEqual(220);
 	await page.locator('[data-home-toggle="tree"]').click();
 	await page.locator('[data-home-toggle="aside"]').click();
 	await expect(page.locator("[data-home-tree]")).toHaveCount(0);
 	await expect(aside).toHaveCount(0);
+	// With the files folded the header leads to the graph, and the files can be unfolded there.
+	await view(page, "graph");
+	await page.locator('[data-home-graph] [data-home-toggle="tree"]').click();
+	await expect(page.locator("[data-home-tree]")).toBeVisible();
 });
 
 test("suggestions after [[ leave a composed syllable alone and write the link once it is done", async () => {
@@ -266,6 +292,7 @@ test("another device's edit joins typed text, and a line both changed waits for 
 test("the graph opens pages, narrows to the current one, filters, and reads as a list", async () => {
 	const page = await openHome();
 	await openDocument(page, "오프라인 동기화");
+	expect(asked(page, "graph.worker")).toEqual([]);
 	await view(page, "graph");
 	const canvas = page.locator("[data-home-graph] canvas");
 	const count = async () => Number(await canvas.getAttribute("data-graph-nodes"));
@@ -318,7 +345,7 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await shoot(page, "inbox-dark");
 	await page.locator("[data-home-curate]").click();
 	await expect(page.locator('[data-home-view="inbox"]')).toHaveText("정리함");
-	await page.locator('[data-tab-id="history"]').click();
+	await view(page, "history");
 	const commits = page.locator("[data-home-commits] button");
 	const before = await commits.count();
 	await expect(page.locator("[data-home-commit]")).toContainText("+");
@@ -382,6 +409,33 @@ test("a phone shows one area and puts the side panes in sheets", async () => {
 	await shoot(page, "phone-graph-light");
 	const overflow = await page.evaluate(() => window.document.documentElement.scrollWidth - window.innerWidth);
 	expect(overflow).toBeLessThanOrEqual(0);
+});
+
+test("a large graph starts as its projects and opens into their pages", async () => {
+	const page = await openHome({ home: "connected&homeDocs=1000", options: { reducedMotion: "reduce" } });
+	await showsDocument(page, "index.md");
+	await view(page, "graph");
+	const canvas = page.locator("[data-home-graph] canvas");
+	const said = page.locator('[data-home-graph] [aria-live="polite"]');
+	await expect(page.locator("[data-graph-resting]")).toBeVisible();
+	// Eight projects of the added documents hold atlas and orbit too; the rest state none.
+	await expect(canvas).toHaveAttribute("data-graph-clusters", "9");
+	await shoot(page, "graph-clusters-dark");
+	await canvas.focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(said).toContainText(/, 문서 \d+개/);
+	await page.keyboard.press("Enter");
+	await expect(canvas).not.toHaveAttribute("data-graph-clusters");
+	await shoot(page, "graph-cluster-open-dark");
+	await page.keyboard.press("ArrowRight");
+	await expect(said).toContainText(/, 링크 \d+개/);
+	await page.keyboard.press("0");
+	await expect(canvas).toHaveAttribute("data-graph-clusters", "9");
+	const box = await canvas.boundingBox();
+	if (!box) throw new Error("no canvas");
+	await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+	for (let turn = 0; turn < 4; turn++) await page.mouse.wheel(0, -300);
+	await expect(canvas).not.toHaveAttribute("data-graph-clusters");
 });
 
 test("five thousand documents stay usable: the tree is cut, the graph settles off the page's thread", async () => {

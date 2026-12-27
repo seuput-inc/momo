@@ -4,7 +4,7 @@
  * approval: a proposal is applied by the curator, and a commit is undone by a commit that reverses it.
  */
 import { GitCommitHorizontal, Sparkles, Undo2 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useRef, useState } from "react";
 import type { HomeConflict, HomeProposal, HomeReceipt } from "../../../shared/home-repo";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { fill, useHomeWords } from "../../locales/home-repo";
@@ -34,7 +34,7 @@ import { type HomeReading, useHomeRead, useHomeRevision } from "./use-home-read"
 const PAGE = 100;
 const GAP_NODES = 10_000;
 
-export function InboxView({ onMissing }: { onMissing: (name: string) => void }) {
+export function InboxView({ leading, onMissing }: { leading: ReactNode; onMissing: (name: string) => void }) {
 	const words = useHomeWords();
 	const tab = useHomeRepoStore(state => state.inboxTab);
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
@@ -47,19 +47,26 @@ export function InboxView({ onMissing }: { onMissing: (name: string) => void }) 
 	};
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-home-inbox={tab}>
-			<div className="shrink-0 px-2 pt-0.5">
-				<Tabs
-					activeId={tab}
-					ariaLabel={words.inbox}
-					compact
-					onChange={id => useHomeRepoStore.getState().show("inbox", id as HomeInboxTab)}
-					tabs={(Object.keys(label) as HomeInboxTab[]).map(id => ({
-						id,
-						label: label[id],
-						badge:
-							id === "proposals" && pending > 0 ? pending : id === "conflicts" && conflicted ? "!" : undefined,
-					}))}
-				/>
+			<div className="flex shrink-0 items-center gap-1 px-1.5 pt-0.5">
+				{leading}
+				<div className="min-w-0 flex-1">
+					<Tabs
+						activeId={tab}
+						ariaLabel={words.inbox}
+						compact
+						onChange={id => useHomeRepoStore.getState().show("inbox", id as HomeInboxTab)}
+						tabs={(Object.keys(label) as HomeInboxTab[]).map(id => ({
+							id,
+							label: label[id],
+							badge:
+								id === "proposals" && pending > 0
+									? pending
+									: id === "conflicts" && conflicted
+										? "!"
+										: undefined,
+						}))}
+					/>
+				</div>
 			</div>
 			{tab === "proposals" && <Proposals />}
 			{tab === "history" && <History />}

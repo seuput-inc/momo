@@ -130,6 +130,7 @@ function HomeWorkspace() {
 			onFilter={setFilter}
 			onNew={() => setNaming({ kind: "new", name: "" })}
 			onPicked={onPicked}
+			views={!phone}
 		/>
 	);
 	const aside = (onPicked?: () => void) => (
@@ -165,17 +166,19 @@ function HomeWorkspace() {
 		<PageLayout
 			actions={
 				<>
-					<SegmentedChoice<HomeView>
-						aria-label={words.views}
-						fit="content"
-						onChange={next => {
-							if (next !== "document") store().saveAll();
-							store().show(next);
-						}}
-						optionAttr="data-home-view"
-						options={views}
-						value={view}
-					/>
+					{!treeOpen && (
+						<SegmentedChoice<HomeView>
+							aria-label={words.views}
+							fit="content"
+							onChange={next => {
+								if (next !== "document") store().saveAll();
+								store().show(next);
+							}}
+							optionAttr="data-home-view"
+							options={views}
+							value={view}
+						/>
+					)}
 					{maySave() && (
 						<IconButton
 							data-home-sync
@@ -276,9 +279,9 @@ function HomeWorkspace() {
 					<div className="flex min-h-0 min-w-0 flex-1 flex-col">
 						<Suspense fallback={<Loading />}>
 							{view === "graph" ? (
-								<GraphView onMissing={missing} onScope={setScope} scope={scope} />
+								<GraphView leading={toggleTree} onMissing={missing} onScope={setScope} scope={scope} />
 							) : (
-								<InboxView onMissing={missing} />
+								<InboxView leading={toggleTree} onMissing={missing} />
 							)}
 						</Suspense>
 					</div>

@@ -5,6 +5,7 @@ import { readFrontmatter } from "./frontmatter";
 import { filterDocuments, foldersOf, folderTree, newDocumentPath, rankDocuments } from "./home-tree";
 import { merge3, mergedText } from "./merge3";
 import { draftOutline, findHeading, savedOutline } from "./outline";
+import { relatedDocuments } from "./related";
 import { insideCode, linkIndex, linkTarget, linkText, resolveLink, wikiMatches, wikiQueryAt } from "./wiki-links";
 
 const node = (path: string, title: string, more: Partial<HomeNode> = {}): HomeNode => ({
@@ -162,7 +163,16 @@ describe("the document list", () => {
 	});
 
 	it("groups by folder and names the folders above a document", () => {
-		expect(folderTree(NODES).folders.map(folder => folder.name)).toEqual(["decisions", "archive", "a", "b"]);
+		expect(folderTree(NODES).folders.map(folder => folder.name)).toEqual(["decisions", "a", "archive", "b"]);
+		const named = ["skills", "notes", "lessons", "projects", "decisions", "playbooks"];
+		expect(folderTree(named.map(name => node(`${name}/a.md`, name))).folders.map(folder => folder.name)).toEqual([
+			"projects",
+			"decisions",
+			"lessons",
+			"playbooks",
+			"skills",
+			"notes",
+		]);
 		expect(foldersOf("a/b/c.md")).toEqual(["a", "a/b"]);
 	});
 
@@ -171,6 +181,29 @@ describe("the document list", () => {
 		expect(newDocumentPath("", "../.git/con:fig", NODES)).toBe("git/config.md");
 		expect(newDocumentPath("", " / ", NODES)).toBeNull();
 	});
+});
+
+it("relates a document to the ones it links to, then to the ones that share its rarest marks", () => {
+	const atlas = { appliesTo: ["project/atlas"] };
+	const nodes = [
+		node("own.md", "Own", { tags: ["rare", "common"], ...atlas }),
+		node("linked.md", "Linked"),
+		node("back.md", "Back", { tags: ["rare"] }),
+		node("rare.md", "Rare", { tags: ["rare"] }),
+		node("project.md", "Project", atlas),
+		node("old.md", "Old", { tags: ["rare"], status: "superseded" }),
+		node("other.md", "Other", { appliesTo: ["global"] }),
+		...["a", "b", "c", "d"].map(name => node(`${name}.md`, name, { tags: ["common"] })),
+	];
+	const edge = (source: string, target: string) => ({ source, target, rawTarget: target, kind: "wiki" as const });
+	const related = relatedDocuments("own.md", nodes, [edge("own.md", "linked.md")], [edge("back.md", "own.md")]);
+	expect(related.map(({ node: { path }, shared }) => [path, shared])).toEqual([
+		["linked.md", null],
+		["project.md", "atlas"],
+		["rare.md", "#rare"],
+		...["a", "b", "c", "d"].map(name => [`${name}.md`, "#common"]),
+	]);
+	expect(relatedDocuments("gone.md", nodes, [], [])).toEqual([]);
 });
 
 describe("a three-way merge", () => {

@@ -1,9 +1,9 @@
 /** The knowledge graph: what it holds, what is missing from it, and a layout that settles the same way every time. */
 import { describe, expect, it } from "vitest";
 import type { HomeEdge, HomeNode } from "../../../shared/home-repo";
-import { fitCamera, nodeAt, SCALE } from "./graph-canvas";
+import { clustered, clusterPlaces, fitCamera, nodeAt, SCALE } from "./graph-canvas";
 import { createGraphLayout } from "./graph-layout";
-import { graphModel, knowledgeGaps } from "./graph-model";
+import { graphClusters, graphModel, knowledgeGaps } from "./graph-model";
 
 const node = (path: string, more: Partial<HomeNode> = {}): HomeNode => ({
 	path,
@@ -47,6 +47,14 @@ describe("graphModel", () => {
 		]);
 	});
 
+	it("draws two pages that link to each other with one line", () => {
+		const model = graphModel(NODES, [edge("a.md", "b.md"), edge("b.md", "a.md")], { orphans: false, missing: true });
+		expect(model.links).toEqual([
+			{ source: 0, target: 1, kind: "link" },
+			{ source: 1, target: 0, kind: "link", twin: true },
+		]);
+	});
+
 	it("leaves out unlinked and missing pages on request, with the indexes still right", () => {
 		const model = graphModel([node("alone.md"), ...NODES.slice(0, 2)], EDGES.slice(0, 3), {
 			orphans: false,
@@ -55,6 +63,68 @@ describe("graphModel", () => {
 		expect(model.nodes.map(item => item.id)).toEqual(["a.md", "b.md"]);
 		expect(model.links).toEqual([{ source: 0, target: 1, kind: "link" }]);
 		expect(model.near).toEqual([[1], [0]]);
+	});
+});
+
+describe("the clusters", () => {
+	const scoped = [
+		node("a.md", { appliesTo: ["global", "project/atlas", "project/orbit"] }),
+		node("b.md", { appliesTo: ["project/atlas"] }),
+		node("projects/orbit/map.md"),
+		node("alone.md"),
+	];
+	const model = graphModel(
+		scoped,
+		[
+			edge("a.md", "b.md"),
+			edge("a.md", "projects/orbit/map.md"),
+			edge("projects/orbit/map.md", "b.md"),
+			edge("a.md", null, "wiki", "Plan"),
+		],
+		{ orphans: true, missing: true },
+	);
+
+	it("groups pages by project and adds up the links between them", () => {
+		const clusters = graphClusters(model, "none");
+		expect(clusters?.model.nodes.map(({ title, count }) => [title, count])).toEqual([
+			["atlas", 2],
+			["orbit", 1],
+			["none", 1],
+		]);
+		expect(clusters?.model.links).toEqual([{ source: 0, target: 1, kind: "link", count: 2 }]);
+		expect(clusters?.model.near).toEqual([[1], [0], []]);
+		// The missing page stands with the document that asks for it.
+		expect([...(clusters?.of ?? [])]).toEqual([0, 0, 1, 2, 0]);
+	});
+
+	it("groups nothing in a graph of one project", () => {
+		expect(graphClusters(graphModel(scoped.slice(0, 2), [], { orphans: true, missing: true }), "none")).toBeNull();
+	});
+
+	it("stands for its pages from afar in a large graph only", () => {
+		expect(clustered(1000, 0.2, 0.2)).toBe(true);
+		expect(clustered(1000, 0.4, 0.2)).toBe(false);
+		expect(clustered(20, 0.2, 0.2)).toBe(false);
+	});
+
+	it("lie apart in the layout, their pages together, however the pages are listed", () => {
+		const count = 90;
+		const of = Uint32Array.from({ length: count }, (_, index) => index % 3);
+		const chain = Array.from({ length: count - 3 }, (_, index) => [index, index + 3]);
+		const across = [0, 1, 1, 2, 30, 31, 61, 62];
+		const layout = createGraphLayout({ count, links: Uint32Array.from([...chain.flat(), ...across]), groups: of });
+		while (layout.tick());
+		const names = [0, 1, 2].map(at => node(`${at}.md`, { appliesTo: [`project/${at}`] }));
+		const three = graphClusters(graphModel(names, [], { orphans: true, missing: true }), "none");
+		if (!three) throw new Error("no clusters");
+		const { centres } = clusterPlaces({ model: three.model, of }, layout.positions);
+		const away = (index: number, group: number) =>
+			Math.hypot(
+				(layout.positions[index * 2] ?? 0) - (centres[group * 2] ?? 0),
+				(layout.positions[index * 2 + 1] ?? 0) - (centres[group * 2 + 1] ?? 0),
+			);
+		for (let index = 0; index < count; index++)
+			expect([0, 1, 2].sort((a, b) => away(index, a) - away(index, b))[0], `${index}`).toBe(index % 3);
 	});
 });
 

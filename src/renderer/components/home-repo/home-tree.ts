@@ -10,6 +10,10 @@ export interface HomeFolder {
 	documents: HomeNode[];
 }
 
+/** The folders a home repo is made of, in the order they are read; any other folder follows by name. */
+const FOLDER_ORDER = ["projects", "decisions", "lessons", "playbooks", "skills"];
+const folderRank = (name: string) => (FOLDER_ORDER.includes(name) ? FOLDER_ORDER.indexOf(name) : FOLDER_ORDER.length);
+
 export function folderTree(nodes: readonly HomeNode[]): HomeFolder {
 	const root: HomeFolder = { path: "", name: "", folders: [], documents: [] };
 	const known = new Map([["", root]]);
@@ -23,6 +27,7 @@ export function folderTree(nodes: readonly HomeNode[]): HomeFolder {
 		return made;
 	};
 	for (const node of nodes) folder(node.path.slice(0, Math.max(0, node.path.lastIndexOf("/")))).documents.push(node);
+	root.folders.sort((a, b) => folderRank(a.name) - folderRank(b.name) || a.name.localeCompare(b.name));
 	return root;
 }
 

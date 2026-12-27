@@ -1,20 +1,27 @@
-/** The home repo's left pane: the filter, favourites, recent documents, the folders and one line of repository state. */
+/**
+ * The home repo's left pane: the filter, the graph, the inbox and what was learned, favourites, recent documents, the
+ * folders and one line of repository state.
+ */
 import {
 	FilePlus2,
 	FileText,
 	Folder,
 	FolderOpen,
+	History,
+	Inbox,
 	Pin,
 	ShieldAlert,
 	ShieldCheck,
 	Star,
 	TriangleAlert,
+	Waypoints,
 } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import type { HomeNode } from "../../../shared/home-repo";
 import { fill, useHomeWords } from "../../locales/home-repo";
 import { useHomeRepoStore } from "../../stores/home-repo";
 import {
+	Badge,
 	IconButton,
 	InlineNotice,
 	LinkButton,
@@ -46,14 +53,18 @@ export function DocumentTree({
 	onFilter,
 	onNew,
 	onPicked,
+	views,
 }: {
 	filter: string;
 	onFilter: (filter: string) => void;
 	onNew: () => void;
 	/** A document was opened from here (a phone's sheet closes). */
 	onPicked?: () => void;
+	/** The graph and the inbox are reached from here (a phone has them in its header). */
+	views: boolean;
 }) {
 	const words = useHomeWords();
+	const view = useHomeRepoStore(state => state.view);
 	const nodes = useHomeRepoStore(state => state.nodes);
 	const listed = useHomeRepoStore(state => state.listed);
 	const truncated = useHomeRepoStore(state => state.truncated);
@@ -61,6 +72,8 @@ export function DocumentTree({
 	const path = useHomeRepoStore(state => state.path);
 	const marks = useHomeRepoStore(state => state.marks);
 	const drafts = useHomeRepoStore(state => state.drafts);
+	/** The row of the document on screen; beside the graph or the inbox no document is. */
+	const shown = view === "document" ? path : null;
 	const [expanded, setExpanded] = useState<Set<string>>(() => new Set(path ? foldersOf(path) : []));
 	useEffect(() => {
 		if (path)
@@ -112,7 +125,7 @@ export function DocumentTree({
 	const list = (paths: readonly string[]) => paths.flatMap(item => known.get(item) ?? []);
 	const favourites = list(marks.favourites);
 	const recents = list(marks.recents)
-		.filter(node => node.path !== path)
+		.filter(node => node.path !== shown)
 		.slice(0, 5);
 	const shortcuts = (label: string, items: HomeNode[], icon: ReactNode) =>
 		items.length > 0 && (
@@ -125,7 +138,7 @@ export function DocumentTree({
 						key={node.path}
 						leading={icon}
 						onClick={() => pick(node.path)}
-						selected={node.path === path}
+						selected={node.path === shown}
 						size="sm"
 						title={node.title}
 						titleText={node.path}
@@ -142,12 +155,14 @@ export function DocumentTree({
 						controlSize="sm"
 						label={words.filter}
 						onValueChange={onFilter}
-						placeholder={words.filter}
+						placeholder={words.filterShort}
+						shortcut={views ? "⌘K" : undefined}
 						value={filter}
 					/>
 				</div>
 				{maySave() && <IconButton icon={<FilePlus2 />} label={words.newDocument} onClick={onNew} size="sm" />}
 			</div>
+			{views && <Views />}
 			<div className="min-h-0 flex-1 overflow-y-auto pb-2">
 				{failure !== null && (
 					<InlineNotice className="px-2" title={errorText(words, failure, words.readFailed)} tone="warning" />
@@ -162,7 +177,7 @@ export function DocumentTree({
 							...(found.length > ROW_LIMIT ? [more("filter", found.length - ROW_LIMIT)] : []),
 						]}
 						onExpandedChange={setExpanded}
-						selectedId={path}
+						selectedId={shown}
 					/>
 				)}
 				{listed && !filtering && (
@@ -178,7 +193,7 @@ export function DocumentTree({
 								expanded={expanded}
 								nodes={branch(tree)}
 								onExpandedChange={setExpanded}
-								selectedId={path}
+								selectedId={shown}
 							/>
 						</section>
 					</>
@@ -187,6 +202,49 @@ export function DocumentTree({
 			</div>
 			<RepositoryState onPicked={onPicked} />
 		</div>
+	);
+}
+
+/** What is not a document: the graph, the inbox with what waits in it, and the commits. */
+function Views() {
+	const words = useHomeWords();
+	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
+	const view = useHomeRepoStore(state => state.view);
+	const learning = useHomeRepoStore(state => state.inboxTab === "history");
+	const show = (...next: Parameters<ReturnType<typeof useHomeRepoStore.getState>["show"]>) => {
+		const { saveAll, show: go } = useHomeRepoStore.getState();
+		saveAll();
+		go(...next);
+	};
+	const icon = "size-(--sc-icon-sm)";
+	return (
+		<nav aria-label={words.views} className="shrink-0 px-1.5 pb-1">
+			<ListRow
+				leading={<Waypoints aria-hidden className={icon} />}
+				onClick={() => show("graph")}
+				rowProps={{ "data-home-view": "graph" }}
+				selected={view === "graph"}
+				size="sm"
+				title={words.graph}
+			/>
+			<ListRow
+				leading={<Inbox aria-hidden className={icon} />}
+				meta={pending > 0 ? <Badge size="xs">{pending}</Badge> : undefined}
+				onClick={() => show("inbox", "proposals")}
+				rowProps={{ "data-home-view": "inbox" }}
+				selected={view === "inbox" && !learning}
+				size="sm"
+				title={words.inbox}
+			/>
+			<ListRow
+				leading={<History aria-hidden className={icon} />}
+				onClick={() => show("inbox", "history")}
+				rowProps={{ "data-home-view": "history" }}
+				selected={view === "inbox" && learning}
+				size="sm"
+				title={words.learningHistory}
+			/>
+		</nav>
 	);
 }
 

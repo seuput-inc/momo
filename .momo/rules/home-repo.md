@@ -21,7 +21,10 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 ## Page
 
 - `home` is a destination of its own (`stores/ui.ts`), so sessions and tabs stay as they are. The rail icon sits after Questions and shows by default.
-- Three panes: files (filter, favourites, recents, tree, firewall and sync state), document, and info (outline, backlinks, history). Both sides fold and resize between 176 and 420 px, by pointer or arrow keys. A phone shows one area and puts the sides in sheets.
+- Three panes: files (filter with the ⌘K hint, graph, inbox with its count, learning history, favourites, recents, tree, firewall and sync state), document, and info (outline, backlinks with their sentence, related documents, history). Both sides fold and resize by pointer or arrow keys, files 220 to 260 px and info 240 to 300 px (`PANE_LIMITS`). List rows are 28 px, bars 36 to 44 px. A phone shows one area and puts the sides in sheets.
+- The graph and the inbox are reached from the files pane. On a phone, or with that pane folded, the header holds the switch instead. The pane's toggle stands in all three views.
+- The tree starts with `projects`, `decisions`, `lessons`, `playbooks`, `skills`, then other folders by name.
+- Related documents (`related.ts`) are the ones this one links to, then the ones that share its tags or projects, rare marks first. Backlinks are not repeated there, and retired documents show only when linked.
 - `stores/home-repo.ts` outlives the page. Favourites and recents are kept per repository binding, pane sizes per device.
 
 ## Documents
@@ -36,6 +39,8 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 ## Graph
 
 - Canvas 2D (`graph-canvas.ts`) with the layout in a worker (`graph.worker.ts`). Where no worker starts, `GraphCanvas` runs the same layout in short steps. The layout has no randomness. With motion off or software drawing, the first picture is the settled one.
+- The whole graph is grouped by project (`graphClusters`: the first `project/` in `applies_to`, else the folder under `projects/`). Over 40 pages it starts as one circle per project, and opens into pages past 1.6 times the fitted zoom or when a circle is pressed. Up to 40 pages all of them show at once, inside their projects' circles. A graph around one document has no groups.
+- 1,000 pages stay above 50 frames a second while they settle and while they are moved. Links are stroked in short paths, because one long path of crossing lines costs several times more to paint.
 - Missing pages are dashed, replaced ones hollow with an arrow from the new page. The list view and the arrow keys give the same graph without the picture.
 
 ## ⌘K

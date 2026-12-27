@@ -87,7 +87,7 @@ const PANES_KEY = "omp.home.panes";
 const MARKS_KEY = "omp.home.marks";
 const RECENT_LIMIT = 8;
 const TREE_PAGE = 5000;
-export const PANE_LIMITS = { min: 176, max: 420 } as const;
+export const PANE_LIMITS = { left: { min: 220, max: 260 }, right: { min: 240, max: 300 } } as const;
 const DEFAULT_PANES: HomePanes = { left: 232, right: 248, leftOpen: true, rightOpen: true };
 
 function stored(key: string): unknown {
@@ -109,16 +109,16 @@ function keep(key: string, value: unknown): void {
 const paths = (value: unknown): string[] =>
 	Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
 
-const paneWidth = (value: unknown, fallback: number): number =>
+const paneWidth = (value: unknown, side: keyof typeof PANE_LIMITS): number =>
 	typeof value === "number" && Number.isFinite(value)
-		? Math.min(PANE_LIMITS.max, Math.max(PANE_LIMITS.min, Math.round(value)))
-		: fallback;
+		? Math.min(PANE_LIMITS[side].max, Math.max(PANE_LIMITS[side].min, Math.round(value)))
+		: DEFAULT_PANES[side];
 
 function storedPanes(): HomePanes {
 	const saved = (stored(PANES_KEY) ?? {}) as Partial<Record<keyof HomePanes, unknown>>;
 	return {
-		left: paneWidth(saved.left, DEFAULT_PANES.left),
-		right: paneWidth(saved.right, DEFAULT_PANES.right),
+		left: paneWidth(saved.left, "left"),
+		right: paneWidth(saved.right, "right"),
 		leftOpen: saved.leftOpen !== false,
 		rightOpen: saved.rightOpen !== false,
 	};
@@ -543,8 +543,8 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		},
 		setPanes: panes => {
 			const next = { ...get().panes, ...panes };
-			next.left = paneWidth(next.left, DEFAULT_PANES.left);
-			next.right = paneWidth(next.right, DEFAULT_PANES.right);
+			next.left = paneWidth(next.left, "left");
+			next.right = paneWidth(next.right, "right");
 			set({ panes: next });
 			keep(PANES_KEY, next);
 		},
