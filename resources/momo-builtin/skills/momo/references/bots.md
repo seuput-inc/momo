@@ -41,7 +41,11 @@ Use the current question id from `set`, `show`, or `list`. If the question chang
 
 In a group with a leader, Momo brings each new question of a member to the leader first, once, as a post in the room. The leader decides choices about the work and answers `@member` with the item, the question id, the choice and why; the member then closes its question with `self_decide` (the note names the leader and the reason) and goes on. Payment, publishing or deploying to others, deletion outside Momo's automatic cleanup rules, security, credentials, the product's direction and whatever the owner must approve stay `needs_you`: the leader only sums them up for the owner, and no answer of a leader closes them. The question stays on the owner's board until it is closed.
 
-Never ask the owner or set `needs_you` for verified automatic cleanup of finished work or expired bot, worker, build and test files and folders under OS temp roots. Delegate it under the checks in skill://momo/references/orchestration.md. Skip uncertain targets.
+Never ask the owner or set `needs_you` for automatic cleanup. Skip uncertain targets. Follow the checks in skill://momo/references/orchestration.md.
+
+- Delegate expired bot, worker, build or test files and folders under verified OS temp roots (`/tmp`, `%TEMP%`, `$TMPDIR`). Momo reclaims rebuildable caches of done, canceled or idle worktrees.
+- Leave clean Momo worktrees under `workspaces/` and their local `momo/agent/*` branches to disk care after the idle grace period. Require full merge into `dev`, `main` or the remote default (`git merge-base --is-ancestor`) and no active session, process, open item, edits or untracked data. Missing session history and past owner input are fine. Keep the sessions.
+- All other deletion requires owner approval, including unmerged worktrees or branches, remote branches, edits, untracked user files, `.env`, local databases, settings and app removal.
 
 Register each task with `momo_item` and assign disjoint files. **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Use `after` only for a required merge or file conflict. Batch newly ready items immediately. A `queued` worker starts automatically when a slot frees.
 

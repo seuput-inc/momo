@@ -1627,12 +1627,24 @@ impl AgentControl {
         let Some(tree) = &tab.worktree else {
             return false;
         };
+        // The session is deleted only after the checkout goes. A working
+        // item's throwaway/review close cannot release its paired receipt.
+        let finished_item = if tab.device.is_some() && self.worker_item_finished(tab) == Some(true)
+        {
+            std::iter::once(&tab.tab_id)
+                .chain(&tab.former_ids)
+                .find(|id| crate::remote::devices::tab::is_item_tab(id))
+                .map(String::as_str)
+        } else {
+            None
+        };
         match self
             .host
             .remove_safe_worktree(
                 &tree.reference(),
                 tab.device.as_deref(),
                 tab.session_path.as_deref(),
+                finished_item,
             )
             .await
         {
@@ -1779,6 +1791,70 @@ pub(super) mod tests {
     use super::super::super::tuning::Tuning;
     use super::super::super::{AgentControl, Files};
     use crate::agentctl::journal::system_clock;
+
+    #[tokio::test]
+    async fn paired_checkout_release_requires_the_owners_finished_item() {
+        use super::super::super::host::Services;
+        use crate::agentctl::journal::items::ItemRecord;
+        let profile = tempfile::tempdir().unwrap();
+        let (port, lines) = port_for(json!({"enabled":true,"tabs":[]}));
+        let asked = play_main(port.clone(), lines, |_, _| Ok(Value::Null));
+        let control = AgentControl::new(
+            port,
+            Caps {
+                services: Services::Desktop,
+                ..Default::default()
+            },
+            &Files {
+                items: Some(profile.path().join("items.json")),
+                ..Default::default()
+            },
+            Tuning::default(),
+            system_clock(),
+        )
+        .unwrap();
+        let key = "a".repeat(32);
+        let accepted = format!("item-{key}");
+        let worker = serde_json::from_value(json!({
+            "tabId":"restored", "formerIds":[accepted], "device":"host", "sessionPath":"worker",
+            "status":"ready", "worktree":{"path":"/worker","branch":"momo/agent/work","baseCwd":"/repo"}
+        })).unwrap();
+        control
+            .items()
+            .add(ItemRecord {
+                id: "job".into(),
+                bot: "bot".into(),
+                status: "working".into(),
+                work: Some(
+                    serde_json::from_value(json!({
+                        "generation":1,"requestedBy":"home","device":"host","acceptedTab":accepted,
+                        "session":"worker","effectKey":key
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .unwrap();
+        for status in ["working", "waiting", "needs_you", "canceled", "done"] {
+            control
+                .items()
+                .change("job", |row| row.status = status.into())
+                .unwrap();
+            control.remove_retired_worktree(&worker).await;
+            let log = asked.lock().unwrap();
+            let (_, args) = log
+                .iter()
+                .rev()
+                .find(|(op, _)| op == "removeSafeWorktree")
+                .unwrap();
+            assert_eq!(
+                args["finishedItemTab"],
+                json!((status == "done").then_some(&accepted)),
+                "{status}"
+            );
+        }
+        control.host.port().close();
+    }
 
     /// A saved session file under a fresh folder of its own.
     pub(in crate::agentctl::service::work) fn saved_file(name: &str) -> PathBuf {

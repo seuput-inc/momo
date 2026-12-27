@@ -158,11 +158,20 @@ async fn working_items_keep_builds_after_their_tabs_close() {
     control.bots().add(BotRecord {
         id: "bot-ada".into(),
         name: "Ada".into(),
-        workers: vec![BotWorker {
-            session: "review".into(),
-            cwd: "/review".into(),
-            ..Default::default()
-        }],
+        workers: vec![
+            BotWorker {
+                session: "review".into(),
+                cwd: "/review".into(),
+                branch: Some("momo/agent/review".into()),
+                ..Default::default()
+            },
+            BotWorker {
+                session: "done".into(),
+                cwd: "/done".into(),
+                branch: Some("momo/agent/done".into()),
+                ..Default::default()
+            },
+        ],
         ..Default::default()
     });
     control.fates().closed(
@@ -178,19 +187,65 @@ async fn working_items_keep_builds_after_their_tabs_close() {
         row("done", Path::new("/done")),
         row("remote", Path::new("/local")),
     ];
-    let active = control.build_users().unwrap();
-    let folders = control.working_folders(&active, &catalog);
+    for status in ["working", "waiting", "needs_you", "done", "canceled"] {
+        control
+            .items()
+            .change("active", |item| item.status = status.into())
+            .unwrap();
+        let users = control.build_users().unwrap();
+        let folders = control.working_folders(&users, &catalog);
+        assert!(!users.uses_branch("momo/agent/done"));
+        if matches!(status, "done" | "canceled") {
+            assert!(!users.uses_branch("momo/agent/review"));
+            assert!(users.sessions.is_empty() && folders.is_empty(), "{status}");
+        } else {
+            assert!(users.uses_branch("momo/agent/review"));
+            assert_eq!(
+                folders,
+                std::collections::HashSet::from(["/work", "/review", "/former"].map(str::to_owned)),
+                "{status}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_link_alone_keeps_the_checkout_until_the_item_closes() {
+    use crate::agentctl::journal::items::ItemLink;
+    let root = Scratch::new();
+    let (control, _) = rig_files(
+        json!({"enabled":true,"tabs":[]}),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(|_, _| None),
+    );
+    let file = root.0.join("worker/report").to_string_lossy().into_owned();
+    control
+        .items()
+        .add(ItemRecord {
+            id: "review".into(),
+            bot: "bot-ada".into(),
+            status: "needs_you".into(),
+            links: vec![ItemLink {
+                kind: "file".into(),
+                target: file.clone(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let users = control.build_users().unwrap();
+    assert!(users.sessions.is_empty());
     assert_eq!(
-        folders,
-        std::collections::HashSet::from(["/work", "/review", "/former"].map(str::to_owned))
+        control.working_folders(&users, &[]),
+        std::collections::HashSet::from([file])
     );
     control
         .items()
-        .change("active", |item| item.status = "done".into())
+        .change("review", |item| item.status = "canceled".into())
         .unwrap();
     let closed = control.build_users().unwrap();
-    assert!(closed.sessions.is_empty());
-    assert!(control.working_folders(&closed, &catalog).is_empty());
+    assert!(control.working_folders(&closed, &[]).is_empty());
 }
 
 /// A message to the saved session `path` that it does not have yet.

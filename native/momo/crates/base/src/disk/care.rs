@@ -20,9 +20,11 @@ pub const MIN_ARTIFACT_IDLE_MS: u64 = 2 * 3_600_000;
 const CHANNEL: &str = "disk-care:state";
 type Receipt = watch::Receiver<Option<Result<Value, Fault>>>;
 type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<String>>>;
-type ArtifactSweep = fn(Scope, u64) -> crate::server::Closing<'static, Result<(u64, usize), Fault>>;
+type WorkspaceSweep =
+    fn(Scope, u64) -> crate::server::Closing<'static, Result<(u64, usize), Fault>>;
 struct DesktopHooks {
-    artifacts: ArtifactSweep,
+    artifacts: WorkspaceSweep,
+    worktrees: WorkspaceSweep,
     sessions: SessionFiles,
     paired: fn(&str, &Value),
 }
@@ -30,10 +32,16 @@ static HOOKS: OnceLock<DesktopHooks> = OnceLock::new();
 
 /// Install the higher layer's live index projection. A missing or unavailable
 /// index keeps every terminal's history.
-pub fn bind_desktop(sessions: SessionFiles, artifacts: ArtifactSweep, paired: fn(&str, &Value)) {
+pub fn bind_desktop(
+    sessions: SessionFiles,
+    artifacts: WorkspaceSweep,
+    worktrees: WorkspaceSweep,
+    paired: fn(&str, &Value),
+) {
     let _ = HOOKS.set(DesktopHooks {
         sessions,
         artifacts,
+        worktrees,
         paired,
     });
 }
@@ -215,28 +223,34 @@ impl Desktop {
         if checks {
             // Match src/shared/disk-care.ts. Under pressure, reclaim idle builds
             // before the heavy command admission floor is reached.
-            if let Some(hooks) = HOOKS.get()
-                && !cfg!(windows)
-            {
+            if let Some(hooks) = HOOKS.get() {
                 let idle = if trigger == "pressure" {
                     MIN_ARTIFACT_IDLE_MS
                 } else {
                     3 * 24 * 3_600_000
                 };
-                let cutoff = started.saturating_sub(idle);
-                let sweep = tokio::select! {
-                    _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
-                    result = (hooks.artifacts)(self.scope.clone(), cutoff) => result,
-                };
-                match sweep {
-                    Ok((bytes, count)) if count > 0 => {
-                        self.report("artifacts", json!({"bytes":bytes,"count":count}));
-                        tally.add("artifacts", bytes, count);
+                for (kind, run, grace) in [
+                    ("worktree-landed", hooks.worktrees, MIN_ARTIFACT_IDLE_MS),
+                    ("artifacts", hooks.artifacts, idle),
+                ] {
+                    if kind == "artifacts" && cfg!(windows) {
+                        continue;
                     }
-                    Ok(_) => {}
-                    Err(e) => {
-                        tally.failed += 1;
-                        self.report("failed", json!({"step":"artifacts","error":e.message}));
+                    tree::live(&self.scope)?;
+                    let sweep = tokio::select! {
+                        _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
+                        result = run(self.scope.clone(), started.saturating_sub(grace)) => result,
+                    };
+                    match sweep {
+                        Ok((bytes, count)) if count > 0 => {
+                            self.report(kind, json!({"bytes":bytes,"count":count}));
+                            tally.add(kind, bytes, count);
+                        }
+                        Ok(_) => {}
+                        Err(error) => {
+                            tally.failed += 1;
+                            self.report("failed", json!({"step":kind,"error":error.message}));
+                        }
                     }
                 }
             }

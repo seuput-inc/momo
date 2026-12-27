@@ -26,7 +26,7 @@ Sync commit: the `syncCommit` of `worker-reopen` in `formal/manifest.json`. The 
 | `Acquire`, `Admit`, `Released`, `TimeOut` | `pool/windows.rs` `try_acquire`, `acquire_slot`; `removing::way` | `Admit` is the stretch from `way`'s last look to the reserved entry. A folder seen to be there again after its removal is let in |
 | `Register`, `Opened` | `acquire_as`, `register_session_file_of`, `Opening::opened` | the check and the registration are one stretch: the desktop answers `acquired` without yielding |
 | `Candidate` to `Erase` | `work/retire.rs`, `desktop_gui/repository.rs`, `sessions/ipc/lifecycle.rs` | the reads between two looks at the mark are one step |
-| `AskBefore*`, `SwapBefore*` | the closure `Claim::commit` returns | reading `asked` and the swap are two steps, because an open runs on another thread than git |
+| `AskBefore*`, `SwapBefore*` | the closure `Claim::commit` returns | Reading `asked` and the swap are two steps because an open runs on another thread than Git. Once committed, the closure returns true without repeating the session or checkout checks, even when Git calls it again after the archive hook. |
 | `PersonDeletes` to `PersonDrops` | `sessions.delete` without `onlyIfClosed`; `claim_removal` | |
 | `Restart` | a new core | folder and session are all that is left |
 
@@ -62,7 +62,7 @@ Each constant is TRUE for the code. FALSE gives back what #979 (`1d38179e7`) did
 ## Assumptions (each a place a bug could hide)
 
 - A1: the pool's tasks run on one thread, and `ask` for `blocked`, `spawn` and `acquired` answers on the desktop without yielding (`desktop_ask`). An await added between the last check and the registration in `acquire_as` needs its own step in the model.
-- A2: `open_folders` is read in the same stretch as `Claim::take`, and a reserved entry has its folder (`sync_local_status`) before anything yields.
+- A2: `tabs_in` snapshots `tab_folders` in the same stretch as `Claim::take`, before resolving real paths. A reserved entry has its folder (`sync_local_status`) before anything yields.
 - A3: a session has one mark however it is named: `asked_keys` covers a native id and each journal ref it can have.
 - A4: only a removal under a claim deletes the folder. One deleted outside Momo is read as missing.
 - A5: the table above is complete.

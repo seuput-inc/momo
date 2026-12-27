@@ -391,6 +391,78 @@ fn taken(taken: &[String], path: &Path) -> bool {
     })
 }
 
+fn directory(path: &Path) -> bool {
+    path.symlink_metadata()
+        .is_ok_and(|meta| meta.is_dir() && !disk::linked(&meta))
+}
+
+/// The actual workspaces folder, never a link to another root.
+pub fn workspace_root(home: &Path) -> Option<PathBuf> {
+    let root = crate::paths::workspaces_root(home);
+    (directory(root.parent()?) && directory(&root)).then_some(root)
+}
+
+fn read_marker(project: &Path) -> std::io::Result<String> {
+    let file = project.join(crate::paths::REPO_MARK);
+    let meta = file.symlink_metadata()?;
+    if !meta.is_file() || disk::linked(&meta) || meta.len() > 32768 {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    std::fs::read_to_string(file)
+}
+
+/// Validate a surviving Momo repository marker before looking for leftover branches.
+pub fn workspace_owner(project: &Path) -> std::io::Result<String> {
+    if !directory(project) {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    let text = read_marker(project)?;
+    let repo = text.trim();
+    if !Path::new(repo).is_absolute()
+        || !crate::paths::repo_workspace_names(repo)
+            .iter()
+            .any(|name| project.file_name() == Some(name.as_ref()))
+    {
+        return Err(std::io::ErrorKind::InvalidData.into());
+    }
+    Ok(repo.to_owned())
+}
+
+/// Check the spelling before resolving anything. A symlink at the root,
+/// repository folder or checkout cannot grant access to its destination.
+pub fn managed_worker(home: &Path, repo: &str, path: &Path) -> Option<String> {
+    // Path::components normalizes an interior "." before we can reject it.
+    if path
+        .to_str()?
+        .split(std::path::is_separator)
+        .any(|part| matches!(part, "." | ".."))
+    {
+        return None;
+    }
+    let workspaces = workspace_root(home)?;
+    let project = path.parent()?;
+    if !crate::paths::same_folder(project.parent()?, &workspaces)
+        || !crate::paths::repo_workspace_names(repo)
+            .iter()
+            .any(|name| project.file_name() == Some(name.as_ref()))
+    {
+        return None;
+    }
+    if !directory(project) || !directory(path) {
+        return None;
+    }
+    let git = path.join(".git").symlink_metadata().ok()?;
+    if !git.is_file() || disk::linked(&git) {
+        return None;
+    }
+    match workspace_owner(project) {
+        Ok(owner) if crate::paths::same_folder(Path::new(&owner), Path::new(repo)) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        _ => return None,
+    }
+    disk::directory_identity(path).ok()
+}
+
 /// What a folder below `~/momo/workspaces` is to a repository (`repo_workspace`).
 #[derive(Debug, PartialEq)]
 enum Held {
@@ -405,21 +477,17 @@ enum Held {
 fn held(folder: &Path, primary: &str) -> Held {
     match std::fs::symlink_metadata(folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Held::Free,
-        Ok(meta) if meta.is_dir() && !disk::linked(&meta) => {
-            match std::fs::read_to_string(folder.join(crate::paths::REPO_MARK)) {
-                Ok(text)
-                    if crate::paths::same_folder(Path::new(text.trim()), Path::new(primary)) =>
-                {
-                    Held::Ours
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    let empty =
-                        std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
-                    if empty { Held::Free } else { Held::Other }
-                }
-                _ => Held::Other,
+        Ok(meta) if meta.is_dir() && !disk::linked(&meta) => match read_marker(folder) {
+            Ok(text) if crate::paths::same_folder(Path::new(text.trim()), Path::new(primary)) => {
+                Held::Ours
             }
-        }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let empty =
+                    std::fs::read_dir(folder).is_ok_and(|mut entries| entries.next().is_none());
+                if empty { Held::Free } else { Held::Other }
+            }
+            _ => Held::Other,
+        },
         _ => Held::Other,
     }
 }
@@ -1311,6 +1379,32 @@ async fn remove_strictly(
     }
 }
 
+/// Keep the other system's registrations and existing locks during every prune.
+async fn prune(git: &Git, primary: &str) -> Result<(), Fault> {
+    if let Some(pruned) =
+        super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
+    {
+        pruned?;
+    }
+    Ok(())
+}
+
+/// Git removes the worker's own registration with its checkout. A further
+/// repository-wide prune must spare any unrelated, temporarily missing tree.
+pub async fn prune_retired(git: &Git, primary: &str) -> Result<(), Fault> {
+    let pending = git
+        .raw(primary, &["worktree", "prune", "--dry-run"])
+        .await?;
+    if pending.code == 0
+        && !pending.truncated
+        && pending.stdout.is_empty()
+        && pending.stderr.is_empty()
+    {
+        prune(git, primary).await?;
+    }
+    Ok(())
+}
+
 /// The removal `removal` cleared, by the one strict removal: the checkout goes only while it is still `expect`, with
 /// `force` exactly the uncommitted changes and own commits `removal` read (`work`); personal branches stay; git's list is
 /// pruned.
@@ -1322,11 +1416,7 @@ pub async fn remove(
     work: Option<&crate::disk::removal::Work>,
 ) -> Result<Removed, Fault> {
     remove_strictly(git, path, expect, work.map(approval_of), true).await?;
-    if let Some(pruned) =
-        super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
-    {
-        pruned?;
-    }
+    prune(git, primary).await?;
     Ok(Removed { removed: true })
 }
 
@@ -1614,11 +1704,7 @@ pub async fn session_remove(
             )));
         }
     }
-    if let Some(pruned) =
-        super::prune_guard::guarded(git, primary, git.raw(primary, &["worktree", "prune"])).await
-    {
-        pruned?;
-    }
+    prune(git, primary).await?;
     if moved || base_commit.is_empty() {
         return Ok(());
     }
@@ -2078,7 +2164,7 @@ mod fetch_tests {
         .await
         .unwrap();
         assert_eq!(sh(&clone, &["rev-parse", "dev"]), before);
-        super::super::branches::drop_landed_remote(&git(), s(&clone), "dev", None)
+        super::super::branches::drop_landed_remote(&git(), s(&clone), "dev", &before)
             .await
             .unwrap();
         assert_eq!(sh(&bare, &["rev-parse", "dev"]), before);
@@ -2166,6 +2252,25 @@ mod add_tests {
     use super::*;
     use crate::git::run::test_support::runner;
     use crate::git::scm::test_support::{repo_at, sh};
+
+    #[test]
+    fn managed_workers_reject_dot_steps_in_the_original_path() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        let root = crate::paths::workspaces_root(home.path());
+        let project = root.join("repo");
+        let worker = project.join("worker");
+        std::fs::create_dir_all(&worker).unwrap();
+        // Even a linked checkout at the workspace root must not pass as "repo/..".
+        for folder in [&worker, &root] {
+            std::fs::write(folder.join(".git"), "gitdir: admin").unwrap();
+        }
+        let managed = |path: &Path| managed_worker(home.path(), repo.to_str().unwrap(), path);
+        assert!(managed(&worker).is_some());
+        assert!(managed(&project.join("./worker")).is_none());
+        assert!(managed(&worker.join(".")).is_none());
+        assert!(managed(&project.join("..")).is_none());
+    }
 
     #[test]
     fn malformed_worktree_locations_fail_before_mkdir() {

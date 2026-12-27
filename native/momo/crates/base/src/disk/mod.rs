@@ -22,6 +22,7 @@ pub use cleanup::holds as cleanup_holds;
 mod facts;
 mod fence;
 pub use aside::{Confirmed, Judged, SetAside};
+pub(crate) use facts::in_progress;
 pub use facts::judge_artifacts;
 pub use fence::{Removing, arrived, arriving, restoring, restoring_any};
 pub mod history_usage;

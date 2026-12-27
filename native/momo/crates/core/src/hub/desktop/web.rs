@@ -478,7 +478,7 @@ pub(super) fn peer_request(
                     .map_err(Into::into);
             }
             name if name.starts_with("host.git.") => {
-                return super::peer_services::git(name, params)
+                return super::peer_services::git(name, params, &peer, wire.link)
                     .await
                     .map_err(Into::into);
             }

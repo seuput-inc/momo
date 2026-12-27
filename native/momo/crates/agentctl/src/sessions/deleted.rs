@@ -776,6 +776,17 @@ pub fn has_of(path: &str, device: Option<&str>, backend: Option<BackendId>) -> b
     })
 }
 
+/// Only a deletion of this local session releases a paired worker's checkout.
+/// A handoff fences local opens too, while the session may still need its files.
+pub(crate) fn deleted_locally(path: &str, backend: Option<BackendId>) -> bool {
+    let current = stores().current.clone();
+    with(current.as_deref(), |store| {
+        store.get_of(path, None, backend).is_some_and(|entry| {
+            entry.handoff.is_none() && (entry.backend.is_none() || entry.backend == backend)
+        })
+    })
+}
+
 /// Every tombstone of the profile's record, oldest first (the agent-control service's `Tombstones::of_record`).
 pub fn list() -> Vec<Value> {
     let current = stores().current.clone();

@@ -116,7 +116,7 @@ const PLAIN_CONTRACT = WORKER.text.replace("{scope}", `${WORKER.plain}\n- ${WORK
 /** `finished` stands here alone: the plain worker a bot's chat opened. Any other worker or chat gets no such exception. */
 const BOTS_PLAIN_CONTRACT = WORKER.text.replace(
 	"{scope}",
-	`${WORKER.plain}\n- ${WORKER.cleanup}\n${WORKER.finished}\n${SECTION.tempCleanup}`,
+	`${WORKER.plain}\n- ${WORKER.cleanup}\n${WORKER.finished}\n${SECTION.tempCleanup}\n${SECTION.worktreeCleanup}`,
 );
 
 function text(value: unknown, field: string): string {

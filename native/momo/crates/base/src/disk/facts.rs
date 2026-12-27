@@ -123,6 +123,13 @@ async fn read_files(git: &Git, worktree: &str, strict: bool) -> Result<Files, Fa
     if others.code != 0 || others.truncated {
         return Err(git_failure(format!("git ls-files failed in {worktree}")));
     }
+    if strict
+        && [status.stdout.as_slice(), others.stdout.as_slice()]
+            .iter()
+            .any(|bytes| std::str::from_utf8(bytes).is_err())
+    {
+        return Err(git_failure(format!("Unrepresentable path in {worktree}")));
+    }
     let fingerprint = status.text();
     let (ignored, untracked, changed) = parse_status(&fingerprint);
     let trimmed: Vec<&str> = ignored
@@ -146,6 +153,11 @@ async fn read_files(git: &Git, worktree: &str, strict: bool) -> Result<Files, Fa
         return Err(git_failure(format!(
             "git ls-files failed in {worktree}: {}",
             js_trim(&listed.stderr)
+        )));
+    }
+    if strict && std::str::from_utf8(&listed.stdout).is_err() {
+        return Err(git_failure(format!(
+            "Unrepresentable index path in {worktree}"
         )));
     }
     let listed = listed.text();
@@ -455,14 +467,76 @@ pub async fn judge_artifacts(
     cutoff: u64,
     scope: &Scope,
 ) -> Result<Option<Judged>, Fault> {
+    judge(git, primary, worktree, cutoff, scope, false).await
+}
+
+/// A worker removal has to account for *every* ignored entry. Hold the
+/// resulting Cargo locks until Git finishes. Never move a cache as part of
+/// judging a checkout that may still have to stay.
+pub(super) async fn judge_worker(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+) -> Result<Option<Judged>, Fault> {
+    judge(git, primary, worktree, cutoff, git.scope(), true).await
+}
+
+fn worker_output(entry: &str) -> bool {
+    entry
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .is_some_and(|name| {
+            matches!(name, "target" | "node_modules" | "out" | "dist") || name.starts_with(".next")
+        })
+}
+
+/// Keep local environment files and databases even when someone added
+/// them to git. Tracked configuration templates remain project inputs.
+fn tracked_data(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        ".env.example" | ".env.sample" | ".env.template"
+    ) || name.ends_with(".env") && !name.starts_with(".env")
+    {
+        return false;
+    }
+    super::aside::personal(&name) || super::aside::key(&name)
+}
+
+async fn judge(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+    whole: bool,
+) -> Result<Option<Judged>, Fault> {
     use crate::git::worktree::registered_linked;
     let (repo, real) = registered_linked(git, worktree).await?;
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
         return Ok(None);
     }
-    let (cut_off, held) = (real.clone(), scope.clone());
-    blocking(move || drop_confirmed(Path::new(&cut_off), &held)).await?;
-    let files = read_files(git, worktree, true).await?;
+    if !whole {
+        let (cut_off, held) = (real.clone(), scope.clone());
+        blocking(move || drop_confirmed(Path::new(&cut_off), &held)).await?;
+    }
+    let mut files = read_files(git, worktree, true).await?;
+    if whole {
+        if files.dirty_count() != 0
+            || !files.untracked.is_empty()
+            || files
+                .ignored
+                .iter()
+                .any(|entry| !worker_output(&entry.path))
+            || files.tracked.iter().any(|path| tracked_data(path))
+        {
+            return Ok(None);
+        }
+        files.tracked.push(".git".to_owned());
+    }
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
     for entry in files.ignored {
@@ -473,6 +547,10 @@ pub async fn judge_artifacts(
             _ => ignored.push(entry.path),
         }
     }
+    if whole && !ignored.is_empty() {
+        return Ok(None);
+    }
+    let required = entries.len();
     let activity = Arc::new(Activity {
         tracked: files.tracked,
         untracked_files: files.untracked_files,
@@ -489,7 +567,7 @@ pub async fn judge_artifacts(
             cutoff,
         }))
     };
-    if entries.is_empty() {
+    if !whole && entries.is_empty() {
         return judged(Vec::new());
     }
     if last_activity(git, worktree, activity.clone(), scope)
@@ -498,10 +576,14 @@ pub async fn judge_artifacts(
     {
         return Ok(None);
     }
-    if process_folders(scope)
-        .await?
-        .is_none_or(|dirs| dirs.iter().any(|dir| Path::new(dir).starts_with(worktree)))
-    {
+    // Windows checks held directory handles after verifying the whole tree.
+    // A build-only pass still requires a process cwd inventory.
+    let idle = if cfg!(windows) {
+        whole
+    } else {
+        worker_idle(worktree, scope).await?
+    };
+    if !idle {
         return Ok(None);
     }
     let list = git
@@ -533,7 +615,7 @@ pub async fn judge_artifacts(
     let names: Vec<&str> = candidates.iter().map(|c| c.entry.as_str()).collect();
     let still = ignored_only(git, worktree, &names).await?;
     candidates.retain(|candidate| still.contains(&candidate.entry));
-    if in_progress(git, worktree).await?.is_some() {
+    if (whole && candidates.len() != required) || in_progress(git, worktree).await?.is_some() {
         return Ok(None);
     }
     judged(candidates)
@@ -631,6 +713,40 @@ fn reclaimable(
         id,
         installed,
         _locks: locks,
+    }))
+}
+
+/// Last process check under the removal claim. Windows has no cwd
+/// inventory. A handle in a subdirectory can keep it busy even when the
+/// root can be opened for deletion.
+#[cfg(windows)]
+pub(super) async fn worker_idle(worktree: &str, scope: &Scope) -> Result<bool, Fault> {
+    fn available(path: &Path, scope: &Scope) -> std::io::Result<bool> {
+        if scope.cancelled() {
+            return Ok(false);
+        }
+        // Hold each ancestor without following a junction. DELETE access
+        // fails if a working directory handle denies delete sharing.
+        let _held = super::saved::entry::windows_directory(path, 0x10080)?;
+        for entry in std::fs::read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() && !available(&entry.path(), scope)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    let root = worktree.to_owned();
+    let scope = scope.clone();
+    blocking(move || available(Path::new(&root), &scope).unwrap_or(false)).await
+}
+
+#[cfg(not(windows))]
+pub(super) async fn worker_idle(worktree: &str, scope: &Scope) -> Result<bool, Fault> {
+    Ok(process_folders(scope).await?.is_some_and(|folders| {
+        !folders
+            .iter()
+            .any(|folder| super::cleanup::holds(worktree, folder))
     }))
 }
 
@@ -767,6 +883,40 @@ pub(super) mod tests {
         let judged = judge_artifacts(git, primary, worktree, cutoff, &scope).await;
         let aside = judged.unwrap()?.set_aside(&|| true)?;
         aside.settle(git, &scope).await.unwrap()?.confirm(&|| true)
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn a_held_subdirectory_protects_the_whole_worker_on_windows() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("src/nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let scope = Scope::detached();
+        let path = dir.path().to_str().unwrap();
+        assert!(worker_idle(path, &scope).await.unwrap());
+        let handle = super::super::saved::entry::directory(&nested).unwrap();
+        assert!(!worker_idle(path, &scope).await.unwrap());
+        drop(handle);
+        assert!(worker_idle(path, &scope).await.unwrap());
+    }
+
+    #[test]
+    fn tracked_environment_templates_are_distinct_from_local_data() {
+        for name in [
+            "service/.env",
+            ".ENV.production",
+            "db/user.sqlite3",
+            "signing.key",
+        ] {
+            assert!(tracked_data(name), "{name}");
+        }
+        for name in [
+            "service/.env.example",
+            "packaging/ai-memory.env",
+            "db/schema.sql",
+        ] {
+            assert!(!tracked_data(name), "{name}");
+        }
     }
 
     /// F33: a shell steps into `target/debug` between the last look at the running processes and the deletion.

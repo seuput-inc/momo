@@ -577,7 +577,7 @@ impl AgentControl {
     ) -> String {
         let removal = self
             .host
-            .remove_safe_worktree(worktree, device, session)
+            .remove_safe_worktree(worktree, device, session, None)
             .await
             .ok()
             .flatten();

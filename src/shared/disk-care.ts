@@ -49,8 +49,8 @@ export interface DiskUsage {
 /**
  * What a run did, one kind per row:
  * - `artifacts`: build output and dependencies dropped from an idle worktree (the project makes them again);
- * - `worktree-landed`, `worktree-saved`: runs of an earlier Momo only (removed landed worktrees; saved then removed
- *   idle ones). No run makes them now: whole workspaces go by the cleanup rules, saving nothing;
+ * - `worktree-landed`: idle, clean Momo worker checkouts with every commit in an integration branch;
+ * - `worktree-saved`: an earlier Momo saved then removed an idle worktree;
  * - `http-cache`: the app's own HTTP cache cleared past its size bound;
  * - `bun-cache`: Bun's install cache cleared past its size bound while no install ran;
  * - `bun-transpiler-cache`: Bun's runtime transpiler cache cleared past its size bound;

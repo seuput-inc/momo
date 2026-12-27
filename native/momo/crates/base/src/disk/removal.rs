@@ -324,8 +324,11 @@ fn status_paths(listed: &str) -> Vec<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protect {
     All,
-    WorkerCaches,
-    NonIgnored,
+    /// Worktree retirement permits only verified build output. An explicit
+    /// worker exit has its own activity receipt, the retry has an idle cutoff.
+    Worker {
+        cutoff: u64,
+    },
 }
 
 /// The work a removal of the worktree at `identity` would lose, read now. `keep_branch`: the branch stays, so its
@@ -362,16 +365,12 @@ async fn inspect(
     let mut dirty: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
     dirty.extend(crate::git::worktree::hidden_changes(git, path).await?);
     let local = match protect {
-        Protect::All | Protect::WorkerCaches => {
-            super::local_files::unsaved_except_caches(
-                git,
-                path,
-                &identity.primary,
-                protect == Protect::WorkerCaches,
-            )
-            .await?
-        }
-        Protect::NonIgnored => super::local_files::LocalFiles::default(),
+        Protect::All => super::local_files::unsaved(git, path, &identity.primary).await?,
+        // judge_worker verifies every ignored entry under the removal claim.
+        Protect::Worker { .. } => super::local_files::LocalFiles {
+            paths: Vec::new(),
+            complete: true,
+        },
     };
     let submodules = crate::git::worktree::holds_submodules(git, path).await?;
     let operation = super::facts::in_progress(git, path)
@@ -460,11 +459,8 @@ async fn seal(
         return Err(keep(format!("the index of {path} could not be read whole")));
     }
     let mut files: BTreeSet<String> = status_paths(&status.text()).into_iter().collect();
-    if with_ignored {
-        let Some(ignored) =
-            super::local_files::ignored_except_caches(git, path, protect == Protect::WorkerCaches)
-                .await?
-        else {
+    if with_ignored && protect == Protect::All {
+        let Some(ignored) = super::local_files::list_non_cache_ignored(git, path).await? else {
             return Err(keep(format!(
                 "ignored files of {path} could not be read whole"
             )));
@@ -497,16 +493,21 @@ async fn seal(
 type Write = Box<dyn FnOnce() + Send>;
 
 #[cfg(test)]
-pub static AFTER_JUDGING: std::sync::Mutex<Vec<(String, Write)>> =
-    std::sync::Mutex::new(Vec::new());
+type Writes = std::sync::Mutex<Vec<(String, Write)>>;
+
+#[cfg(test)]
+static AFTER_JUDGING: Writes = Writes::new(Vec::new());
+
+#[cfg(test)]
+static AFTER_SEAL: Writes = Writes::new(Vec::new());
 
 #[cfg(test)]
 use crate::relock::Relock;
 
 #[cfg(test)]
-fn after_judging(path: &str) {
+fn apply_writes(writes: &Writes, path: &str) {
     let due: Vec<Write> = {
-        let mut hooks = AFTER_JUDGING.relock();
+        let mut hooks = writes.relock();
         let (due, rest) = std::mem::take(&mut *hooks)
             .into_iter()
             .partition::<Vec<_>, _>(|(at, _)| at == path);
@@ -724,9 +725,27 @@ async fn remove(
             true
         }
     };
+    let outputs = if let Protect::Worker { cutoff } = protect {
+        let Some(outputs) =
+            super::facts::judge_worker(git, &now.primary, &now.path, cutoff).await?
+        else {
+            return Err(keep("Worker checkout still in use or holding local files"));
+        };
+        Some(outputs)
+    } else {
+        None
+    };
     #[cfg(test)]
-    after_judging(&now.path);
-    // The last step before git: who it is and what it holds are still what was judged.
+    apply_writes(&AFTER_JUDGING, &now.path);
+    if outputs.is_some() {
+        let Some(branch) = now.branch.as_deref() else {
+            return Err(keep("Detached worker"));
+        };
+        if !crate::git::branches::worker_integrated(git, &now.primary, branch, &now.head).await? {
+            return Err(keep("Worker commits have not landed"));
+        }
+    }
+    // Who it is and what it holds are still what was judged.
     if identity(git, &now.path).await? != now {
         return Err(keep(format!(
             "{} changed while it was judged (a commit, or its branch moved)",
@@ -739,6 +758,24 @@ async fn remove(
             now.path
         )));
     }
+    // The seal cannot see writes inside ignored directories. Inspect them
+    // after the Git checks and keep their locks through git_remove.
+    let _outputs = if let Some(outputs) = outputs {
+        #[cfg(test)]
+        apply_writes(&AFTER_SEAL, &now.path);
+        let Some(outputs) = outputs.recheck(git.scope()).await? else {
+            return Err(keep("Worker build output changed during inspection"));
+        };
+        let Some(ignored) = super::local_files::ignored_entries(git, &now.path).await? else {
+            return Err(keep("Unable to verify ignored files"));
+        };
+        if !outputs.matches(&ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
+            return Err(keep("Worker files or processes changed"));
+        }
+        Some(outputs)
+    } else {
+        None
+    };
     if !go() {
         return Err(keep(format!("{} is wanted again", now.path)));
     }
@@ -830,34 +867,30 @@ pub async fn remove_clean(
     remove_linked(git, path, expected, saved_dir, Protect::All, &|| true).await
 }
 
-/// The orphan retry has no live worker to vouch for arbitrary ignored
-/// output. Keep private files and require a recognized environment marker.
-/// `go` can still keep the folder until git deletes it: nobody asked for this.
-#[allow(clippy::too_many_arguments)]
+/// Repeat the host's root check before touching a worker. The host checks
+/// other users, item bindings and folder identity under its claim.
 pub async fn remove_worker_orphan(
     git: &Git,
     home: &Path,
     path: &str,
-    repo: &str,
-    branch: &str,
-    tip: &str,
+    expected: &Expected<'_>,
     saved_dir: &str,
+    cutoff: u64,
     go: Go<'_>,
 ) -> Result<Option<Removed>, Fault> {
-    if !branch.starts_with("momo/agent/")
-        || !crate::git::momo_made_below(home, Path::new(path)).await
+    if !expected
+        .on
+        .is_some_and(|(name, _)| name.starts_with("momo/agent/"))
+        || crate::git::worktree::managed_worker(home, expected.repo, Path::new(path)).is_none()
     {
         return Ok(None);
     }
     remove_linked(
         git,
         path,
-        &Expected {
-            repo,
-            on: Some((branch, tip)),
-        },
+        expected,
         Some(saved_dir),
-        Protect::WorkerCaches,
+        Protect::Worker { cutoff },
         go,
     )
     .await
@@ -893,7 +926,7 @@ pub(crate) async fn remove_linked(
     let request = Request {
         expect,
         delete_branch: false,
-        ignored_ok: protect == Protect::NonIgnored,
+        ignored_ok: false,
         approved: None,
         saved_dir: saved_dir.map(str::to_owned),
         maker_token: None,
@@ -957,7 +990,11 @@ pub mod tests {
     use std::process::Command;
 
     pub fn run(dir: &Path, args: &[&str]) -> String {
-        let output = Command::new("git")
+        let mut command = Command::new("git");
+        for name in crate::run::GIT_SELECTOR_VARS {
+            command.env_remove(name);
+        }
+        let output = command
             .args(args)
             .current_dir(dir)
             .env("GIT_AUTHOR_NAME", "t")
@@ -1410,7 +1447,7 @@ pub mod tests {
         use crate::git::branches::{WorktreeRef, retire_worker};
 
         let root = tempfile::tempdir().unwrap();
-        let branch = "fix/custom-worker";
+        let branch = "momo/agent/custom-worker";
         let (repo, wt) = repo_with(root.path(), "worker", branch);
         let tree = WorktreeRef {
             path: s(&wt),
@@ -1495,7 +1532,7 @@ pub mod tests {
     }
 
     #[tokio::test]
-    async fn a_fresh_worker_reclaims_dependency_and_build_caches_without_a_commit() {
+    async fn a_fresh_worker_keeps_unverified_ignored_output_even_without_a_commit() {
         use crate::git::branches::{WorktreeRef, retire_worker};
         let root = tempfile::tempdir().unwrap();
         let branch = "momo/agent/fresh";
@@ -1530,15 +1567,78 @@ pub mod tests {
             retire_worker(&git(), &tree, None, &|| true)
                 .await
                 .unwrap()
-                .is_some()
+                .is_none()
         );
+        assert!(deep.join("output").exists());
+        assert!(!run(&repo, &["branch", "--list", branch]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn even_a_verified_target_keeps_personal_files_links_and_late_writes() {
+        use crate::git::branches::{WorktreeRef, retire_worker};
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/verified";
+        let (repo, wt) = repo_with(root.path(), "worker", branch);
+        commit(&wt, ".gitignore", "target/\n.venv/\n.env\n*.db\n*.key\n");
+        run(&repo, &["merge", "--ff-only", branch]);
+        let tree = WorktreeRef {
+            path: s(&wt),
+            branch: branch.into(),
+            base_cwd: s(&repo),
+        };
+        let target = wt.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(
+            target.join("CACHEDIR.TAG"),
+            "Signature: 8a477f597d28d172789f06886806bc55\n",
+        )
+        .unwrap();
+        let remove = async || retire_worker(&git(), &tree, None, &|| true).await.unwrap();
+        for file in [
+            ".env",
+            "local.db",
+            "private.key",
+            "target/.env.local",
+            "target/local.sqlite3",
+            "target/private.pem",
+            "target/credentials.json",
+        ] {
+            let path = wt.join(file);
+            std::fs::write(&path, "mine").unwrap();
+            assert!(remove().await.is_none(), "{file}");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "mine");
+            std::fs::remove_file(path).unwrap();
+        }
+        for link in [wt.join(".venv"), target.join("outside")] {
+            symlink(&repo, &link).unwrap();
+            assert!(remove().await.is_none());
+            assert!(link.is_symlink() && repo.join("a.txt").exists());
+            std::fs::remove_file(link).unwrap();
+        }
+        for stage in [&AFTER_JUDGING, &AFTER_SEAL] {
+            let late = target.join("late.db");
+            stage.relock().push((
+                tree.path.clone(),
+                Box::new(move || std::fs::write(late, "late data").unwrap()),
+            ));
+            assert!(remove().await.is_none());
+            assert_eq!(
+                std::fs::read_to_string(target.join("late.db")).unwrap(),
+                "late data"
+            );
+            std::fs::remove_file(target.join("late.db")).unwrap();
+        }
+        assert!(remove().await.is_some());
         assert!(!wt.exists());
         assert!(run(&repo, &["branch", "--list", branch]).is_empty());
     }
 
     #[tokio::test]
-    async fn worker_cleanup_after_another_session_squashes_the_whole_patch() {
-        use crate::git::branches::{Removal, WorktreeRef, retire_worker};
+    async fn worker_cleanup_keeps_squashed_commits_and_their_checkout() {
+        use crate::git::branches::{WorktreeRef, retire_worker};
         let root = tempfile::tempdir().unwrap();
         let branch = "momo/agent/squash";
         let (repo, wt) = repo_with(root.path(), "worker", branch);
@@ -1568,13 +1668,14 @@ pub mod tests {
         );
         std::fs::remove_file(wt.join("pending")).unwrap();
         let tip = run(&wt, &["rev-parse", "HEAD"]);
-        let removed = retire_worker(&git(), &tree, None, &|| true)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(removed.removal, Removal::BranchKept);
+        assert!(
+            retire_worker(&git(), &tree, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
         assert_eq!(run(&repo, &["rev-parse", branch]), tip);
-        assert!(!wt.exists());
+        assert!(wt.exists());
     }
 
     #[tokio::test]

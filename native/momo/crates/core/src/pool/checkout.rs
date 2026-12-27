@@ -407,8 +407,17 @@ async fn hook_report(
     let binary = std::env::current_exe().map_err(Fault::io)?;
     let cli = binary.with_file_name(if cfg!(windows) { "momo.exe" } else { "momo" });
     let mut supervisor = Command::new(binary);
+    #[cfg(not(test))]
+    supervisor.arg("--supervise");
+    // The unit-test binary enters the real supervisor through its test harness.
+    #[cfg(test)]
+    supervisor.args([
+        "--exact",
+        "tools::tests::supervisor_stand_in",
+        "--ignored",
+        "--nocapture",
+    ]);
     supervisor
-        .arg("--supervise")
         .current_dir(if kind == "post-merge" { primary } else { tree })
         .env_clear()
         .envs(crate::run::spawn_env_base().await)
@@ -428,6 +437,8 @@ async fn hook_report(
         .map_err(Fault::internal)?
         .map_err(Fault::io)?;
     let packet = result.stdout;
+    #[cfg(test)]
+    let packet = &packet[packet.iter().position(|b| *b <= 1).unwrap_or(packet.len())..];
     let valid = packet.len() <= 8193 && packet.len() % 2 == 1 && packet[0] <= 1;
     let timed = valid && packet[0] == 1;
     let code = result

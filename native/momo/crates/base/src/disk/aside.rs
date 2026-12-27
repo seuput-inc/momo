@@ -40,6 +40,52 @@ pub struct Judged {
 }
 
 impl Judged {
+    /// Ignored directories can acquire user files without changing git status
+    /// or the directory id. Inspect their contents again with the locks held.
+    pub(super) async fn recheck(self, scope: &Scope) -> Result<Option<Self>, Fault> {
+        let scope = scope.clone();
+        blocking(move || {
+            let worktree = self.worktree.to_str()?;
+            if self.activity.latest_write(worktree, &scope).ok()?? >= self.cutoff as f64 {
+                return None;
+            }
+            for candidate in &self.candidates {
+                let place = Place {
+                    worktree: &self.worktree,
+                    entry: &candidate.entry,
+                    moved: &[],
+                    cutoff: self.cutoff,
+                    stamped: candidate.stamped,
+                };
+                let folder = (place.worktree, place.entry);
+                if at::id(folder).ok()? != candidate.id
+                    || at::keeps(folder, Some(&place), candidate.installed, None, &scope)
+                        .ok()?
+                        .is_some()
+                {
+                    return None;
+                }
+            }
+            Some(self)
+        })
+        .await
+    }
+
+    /// A whole checkout can go only with exactly the ignored directories
+    /// just inspected, still at their original identities.
+    pub(super) fn matches(&self, ignored: &[String]) -> bool {
+        self.candidates.len() == ignored.len()
+            && self
+                .candidates
+                .iter()
+                .zip(ignored)
+                .all(|(candidate, path)| {
+                    path.strip_suffix('/') == Some(candidate.entry.as_str())
+                        && at::id((&self.worktree, &candidate.entry))
+                            .is_ok_and(|id| id == candidate.id)
+                })
+    }
+
     /// Moves the folders out of the checkout. `go` is asked right before each move and once after the last: at the
     /// first no everything is back in its place and the answer is none. Quick, so a caller whose state decides `go`
     /// can run it where that state cannot change in between.
@@ -297,8 +343,7 @@ impl Confirmed {
 
 /// Whether a name says that a person's data or secrets are in the file: an environment file or a local database (its
 /// journals too). A `.git` is a repository of its own.
-#[cfg(unix)]
-fn personal(name: &str) -> bool {
+pub(super) fn personal(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let end = name.rsplit_once('.').map_or("", |(_, end)| end);
     name == ".git"
@@ -311,12 +356,22 @@ fn personal(name: &str) -> bool {
 }
 
 /// Whether a name is a key's, one that is only the ending (`.key`) too.
-#[cfg(unix)]
-fn key(name: &str) -> bool {
+pub(super) fn key(name: &str) -> bool {
     let end = name.rsplit_once('.').map_or("", |(_, end)| end);
-    ["pem", "key", "p12", "pfx"]
+    ["pem", "key", "p12", "pfx", "keystore"]
         .iter()
         .any(|kind| end.eq_ignore_ascii_case(kind))
+        || [
+            "id_rsa",
+            "id_ed25519",
+            "id_ecdsa",
+            "credentials.json",
+            "secrets.json",
+            ".netrc",
+            ".pypirc",
+        ]
+        .iter()
+        .any(|key| name.eq_ignore_ascii_case(key))
 }
 
 /// Whether the file at `path` in a `node_modules` is in a package's own folder: not at the top, not in a scope's, a
@@ -926,7 +981,7 @@ pub(super) mod at {
 
     use crate::server::Scope;
 
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct Id;
 
     impl Id {

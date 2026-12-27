@@ -1,19 +1,20 @@
 //! Retry retirement even when the worker's tab and saved session have both
 //! gone. Only local refs participate. Never contact or prune a remote.
 use super::{
-    Fault, Git, R, Scope, call, checkout, claim, claim_folder, claim_removal, default_git_runner,
-    disk, json, read, unused, workspace_roots,
+    BuildSweep, Fault, Git, R, Scope, branches, call_in, checkout, claim, claim_folder,
+    claim_removal, default_git_runner, disk, json, read, unused,
 };
 use crate::disk::{
     cleanup_holds,
     removal::{remove_worker_orphan, saved_branches},
     rules,
 };
+use crate::git::worktree::{managed_worker, workspace_owner, workspace_root};
 use crate::pool::{desktop_control, state::Ctx, windows_lifecycle};
 use momo_base::paths;
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 pub(in crate::pool) fn start(ctx: Ctx) {
     crate::pool::spawn(async move {
@@ -25,7 +26,9 @@ pub(in crate::pool) fn start(ctx: Ctx) {
             if let Err(error) = sweep_left_behind(&ctx).await {
                 eprintln!("[left-behind] {}", error.message);
             }
-            if let Err(error) = sweep(&ctx).await {
+            let cutoff =
+                momo_base::clock::now_ms().saturating_sub(crate::disk::MIN_ARTIFACT_IDLE_MS);
+            if let Err(error) = sweep(&ctx, Scope::detached(), cutoff).await {
                 eprintln!("[worker-retirement] {}", error.message);
             }
             tokio::time::sleep(Duration::from_secs(3600)).await;
@@ -100,32 +103,34 @@ async fn sweep_left_behind(ctx: &Ctx) -> R<()> {
     Ok(())
 }
 
-// The ownership marker survives removal of the last checkout. A marker is
-// a discovery hint only. Git must confirm the primary before any mutation.
-fn marked(home: &Path) -> BTreeSet<String> {
-    std::fs::read_dir(paths::workspaces_root(home))
+// The ownership marker survives removal of the last checkout. A sidebar
+// project or a branch name by itself is never proof of Momo ownership.
+fn marked(root: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(root)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|entry| {
-            let file = entry.path().join(paths::REPO_MARK);
-            let meta = file.symlink_metadata().ok()?;
-            if !meta.is_file() || meta.len() > 32768 {
-                return None;
-            }
-            let text = std::fs::read_to_string(file).ok()?;
-            let path = text.trim();
-            (Path::new(path).is_absolute()
-                && paths::repo_workspace_names(path)
-                    .iter()
-                    .any(|n| entry.file_name() == n.as_str()))
-            .then(|| path.to_owned())
-        })
+        .map(|entry| entry.path())
+        .filter_map(|path| workspace_owner(&path).ok())
         .collect()
 }
 
-async fn sweep(ctx: &Ctx) -> R<()> {
+/// Disk care and the hourly retry use one retirement policy. Run on the
+/// pool thread so a newly opened tab wins until the claim commits.
+pub(crate) fn sweep_worktrees(
+    scope: Scope,
+    cutoff: u64,
+) -> crate::server::Closing<'static, R<(u64, usize)>> {
+    use crate::pool::{DESKTOP, no_desktop, on_pool};
+    Box::pin(async move {
+        on_pool(Some(DESKTOP), move |ctx| {
+            Box::pin(async move { sweep(&ctx.ok_or_else(no_desktop)?, scope, cutoff).await })
+        })
+        .await?
+    })
+}
+
+async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<(u64, usize)> {
     let (events, profile) = ctx
         .with(|p| {
             p.desktop
@@ -134,52 +139,48 @@ async fn sweep(ctx: &Ctx) -> R<()> {
         })
         .ok_or_else(crate::pool::no_desktop)?;
     let Some(runner) = default_git_runner().await else {
-        return Ok(());
+        return Ok((0, 0));
     };
-    let git = Git::new(runner.clone(), Scope::detached());
-    let home = paths::momo_home();
-    let roots = workspace_roots(&home).await;
+    let git = Git::new(runner.clone(), scope.clone());
+    let Some(home) = disk::real(paths::momo_home()).await else {
+        return Ok((0, 0));
+    };
+    let Some(root) = workspace_root(&home) else {
+        return Ok((0, 0));
+    };
     let dir = profile.join("disk-care");
-    let prefs = profile.join("prefs.json");
-    let home_copy = home.clone();
+    let workspaces = root.clone();
     let disk_dir = dir.clone();
     let (mut repos, policy, saved) = read::blocking(move || -> R<_> {
-        let mut repos = marked(&home_copy);
-        if let Some(sidebar) = crate::prefs::get(&prefs.to_string_lossy(), "sidebarProjects")? {
-            repos.extend(
-                sidebar["projects"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|project| project["path"].as_str().map(str::to_owned)),
-            );
-        }
         Ok((
-            repos,
+            marked(&workspaces),
             rules::read_state(&disk_dir.join("cleanup.json"), momo_base::clock::now_ms())?,
             saved_branches(&disk_dir)?,
         ))
     })
     .await??;
-    let legacy = call(
+    let discovered = call_in(
         &events,
         "git.orphanRepositories",
-        json!({"git":runner,"roots":roots}),
+        json!({"git":runner,"roots":{"workspaces": root}}),
+        &scope,
     )
     .await?;
     repos.extend(
-        legacy
+        discovered
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|s| s.as_str().map(str::to_owned)),
     );
     if repos.is_empty() {
-        return Ok(());
+        return Ok((0, 0));
     }
-    let held = stored_folders(ctx).await?;
+    let mut users = BuildSweep::read(ctx).await?;
+    let mut total = (0, 0);
     let mut visited = HashSet::new();
     for path in repos {
+        crate::disk::tree::live(&scope)?;
         if !ctx.out.open() || ctx.with(|p| p.quitting) {
             break;
         }
@@ -189,6 +190,9 @@ async fn sweep(ctx: &Ctx) -> R<()> {
         let Ok(repo) = read::primary_root(&git, &path).await else {
             continue;
         };
+        if !paths::same_folder(Path::new(&repo), Path::new(&path)) {
+            continue;
+        }
         let policy = policy.resolve(Some(&repo));
         if policy.project_off
             || !policy.rules.orchestration_workers.enabled
@@ -196,21 +200,26 @@ async fn sweep(ctx: &Ctx) -> R<()> {
         {
             continue;
         }
-        let pass = Pass {
+        let mut pass = Pass {
             ctx,
             git: &git,
             repo: &repo,
             dir: &dir,
             home: &home,
-            held: &held,
+            users: &mut users,
+            scope: &scope,
             saved: &saved,
-            cutoff: SystemTime::now() - Duration::from_millis(rules::GRACE_MS as u64),
+            cutoff,
         };
-        if let Err(error) = pass.run().await {
-            eprintln!("[worker-retirement] kept {repo}: {}", error.message);
+        match pass.run().await {
+            Ok((bytes, count)) => {
+                total.0 += bytes;
+                total.1 += count;
+            }
+            Err(error) => eprintln!("[worker-retirement] kept {repo}: {}", error.message),
         }
     }
-    Ok(())
+    Ok(total)
 }
 
 /// The folders of the saved sessions, now. The catalog may still be a copy from before a session came, so the folders
@@ -228,23 +237,29 @@ pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     Ok(super::real_folders(held).await)
 }
 
-struct Pass<'a> {
-    ctx: &'a Ctx,
+struct Pass<'a, 'ctx> {
+    ctx: &'ctx Ctx,
     git: &'a Git,
     repo: &'a str,
     dir: &'a Path,
-    cutoff: SystemTime,
+    cutoff: u64,
     home: &'a Path,
-    /// As the pass began: it spares most folders the claim. Under the claim they are read again.
-    held: &'a [String],
+    users: &'a mut BuildSweep<'ctx>,
+    scope: &'a Scope,
     saved: &'a BTreeSet<String>,
 }
 
 const PREFIX: &str = "refs/heads/momo/agent/";
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     fn busy(&self, name: &str) -> bool {
-        self.saved.contains(name)
+        !self.users.current() || self.held(name)
+    }
+
+    fn held(&self, name: &str) -> bool {
+        self.scope.cancelled()
+            || self.users.working.uses_branch(name)
+            || self.saved.contains(name)
             || self.ctx.with(|pool| {
                 pool.quitting
                     || pool.entries.iter().any(|e| {
@@ -254,29 +269,10 @@ impl Pass<'_> {
             })
     }
 
-    async fn run(&self) -> R<()> {
-        // Limit ancestry proofs to durable local integration branches. Never
-        // allow another worker, detached HEAD or a tracking ref to be the proof.
-        let head = self
-            .git
-            .raw(self.repo, &["symbolic-ref", "-q", "HEAD"])
-            .await?;
-        if head.truncated || !matches!(head.code, 0 | 1) {
-            return Ok(());
-        }
-        let head = head.text();
-        let default = crate::disk::cleanup::default_base(self.git, self.repo).await?;
-        let protected = default
-            .as_deref()
-            .and_then(crate::disk::cleanup::default_branch_name);
-        let mut targets = BTreeSet::from(["refs/heads/dev", "refs/heads/main"]);
-        if let Some(branch) = head.trim().strip_prefix("refs/heads/")
-            && !crate::git::agent_branch(branch)
-            && !crate::disk::saved_branch(branch)
-        {
-            targets.insert(head.trim());
-        }
-        for target in targets {
+    async fn run(&mut self) -> R<(u64, usize)> {
+        let mut total = (0, 0);
+        let mut visited = HashSet::new();
+        for target in branches::worker_bases(self.git, self.repo).await? {
             let rows = self
                 .git
                 .raw(
@@ -285,7 +281,7 @@ impl Pass<'_> {
                         "--no-replace-objects",
                         "for-each-ref",
                         "--merged",
-                        target,
+                        &target,
                         "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)",
                         PREFIX,
                     ],
@@ -314,139 +310,200 @@ impl Pass<'_> {
                 else {
                     continue;
                 };
-                if protected == Some(name) || self.busy(name) {
+                if !visited.insert(name.to_owned()) {
+                    continue;
+                }
+                // A changed board vetoes the checkout under inspection. The next
+                // candidate, even in another repo, gets fresh bindings and paths.
+                if !self.users.current() {
+                    *self.users = BuildSweep::read(self.ctx).await?;
+                }
+                if self.held(name) {
                     continue;
                 }
                 let _lock = checkout::lock(self.repo).await;
-                if let Err(error) = self.retire(target, reference, name, tip, path).await {
-                    eprintln!("[worker-retirement] kept {name}: {}", error.message);
+                match self.retire(reference, name, tip, path).await {
+                    Ok(Some(bytes)) => {
+                        total.0 += bytes;
+                        total.1 += 1;
+                    }
+                    Ok(None) => {}
+                    Err(error) => eprintln!("[worker-retirement] kept {name}: {}", error.message),
                 }
             }
         }
-        Ok(())
+        Ok(total)
     }
 
-    async fn retire(
-        &self,
-        target: &str,
-        reference: &str,
-        name: &str,
-        tip: &str,
-        path: &str,
-    ) -> R<()> {
-        if self.busy(name) {
-            return Ok(());
+    /// Keep the conversation. A fresh, open or
+    /// unreadable session record or a pending reopen also keeps the folder.
+    async fn idle_sessions(&self, path: &str) -> R<Option<Vec<String>>> {
+        let held = |cwd: &str| cleanup_holds(path, cwd);
+        if self.users.occupied.iter().any(|cwd| held(cwd))
+            || momo_base::disk::arrived()
+                .iter()
+                .any(|cwd| held(&cwd.to_string_lossy()))
+        {
+            return Ok(None);
         }
+        let catalog = desktop_control::stored_sessions(self.ctx).await?;
+        let rows = catalog.as_array().ok_or_else(crate::pool::no_desktop)?;
+        let mut sessions = Vec::new();
+        let mut elsewhere = HashSet::new();
+        for row in rows {
+            let cwd = row["cwd"].as_str().ok_or_else(crate::pool::no_desktop)?;
+            if elsewhere.contains(cwd) {
+                continue;
+            }
+            if !held(cwd) && !held(&disk::nearest_real(Path::new(cwd)).await.to_string_lossy()) {
+                elsewhere.insert(cwd);
+                continue;
+            }
+            let Some(id) = row["path"].as_str().filter(|id| !id.is_empty()) else {
+                return Ok(None);
+            };
+            if !row["tabId"].is_null()
+                || row["heldOnHost"] == true
+                || matches!(
+                    row["status"].as_str(),
+                    Some("running" | "starting" | "resuming" | "busy")
+                )
+                || self.users.working.uses_session(id)
+                || crate::sessions::deleted::asked(id)
+                || row["modified"]
+                    .as_str()
+                    .and_then(momo_base::clock::parse_iso)
+                    .is_none_or(|at| !at.is_finite() || at >= self.cutoff as f64)
+            {
+                return Ok(None);
+            }
+            sessions.push(id.to_owned());
+        }
+        Ok(Some(sessions))
+    }
+
+    async fn retire(&self, reference: &str, name: &str, tip: &str, path: &str) -> R<Option<u64>> {
         let git = self.git;
         let repo = self.repo;
-        if !path.is_empty() {
-            let Some(real) = disk::real(path).await else {
-                return Ok(());
+        if self.busy(name) {
+            return Ok(None);
+        }
+        let mut freed = None;
+        if path.is_empty() {
+            let Some(root) = workspace_root(self.home) else {
+                return Ok(None);
             };
-            let Some(path) = real.to_str() else {
-                return Ok(());
-            };
-            // Creation precedes tab reservation. Never race an opening
-            // worker or a recent checkout replacement.
-            if !tokio::fs::symlink_metadata(real.join(".git"))
-                .await
-                .is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|at| at <= self.cutoff))
-                || self.held.iter().any(|cwd| cleanup_holds(path, cwd))
-                || [".momo/worktree-archive", ".momo/worktree-archive.cmd"]
-                    .iter()
-                    .any(|script| crate::git::seed::find_hook(repo, path, script).is_some())
+            if !paths::repo_workspace_names(repo).iter().any(|name| {
+                let project = root.join(name);
+                workspace_owner(&project)
+                    .is_ok_and(|path| paths::same_folder(Path::new(&path), Path::new(repo)))
+            }) {
+                return Ok(None);
+            }
+            // A branch can exist briefly before its checkout. Its reflog
+            // records when the ref moved even for a very old commit.
+            let log = git
+                .raw(
+                    repo,
+                    &[
+                        "reflog",
+                        "show",
+                        "-1",
+                        "--date=unix",
+                        "--format=%gD",
+                        reference,
+                    ],
+                )
+                .await?;
+            let changed = log
+                .text()
+                .trim()
+                .strip_suffix('}')
+                .and_then(|s| s.rsplit_once("@{"))
+                .and_then(|(_, time)| time.parse::<u64>().ok());
+            if log.code != 0
+                || log.truncated
+                || changed.is_none_or(|time| time.saturating_mul(1000) >= self.cutoff)
             {
-                return Ok(());
+                return Ok(None);
+            }
+        } else {
+            let real = Path::new(path);
+            let Some(identity) = managed_worker(self.home, repo, real) else {
+                return Ok(None);
+            };
+            // Creation precedes tab registration. Avoid claiming or measuring a
+            // fresh checkout, even when its tip is old and already integrated.
+            if !real.join(".git").symlink_metadata().is_ok_and(|meta| {
+                meta.modified().is_ok() && disk::mtime_ms(&meta) < self.cutoff as f64
+            }) || [".momo/worktree-archive", ".momo/worktree-archive.cmd"]
+                .iter()
+                .any(|script| crate::git::seed::find_hook(repo, path, script).is_some())
+            {
+                return Ok(None);
             }
             let events = self
                 .ctx
                 .with(|p| p.desktop.as_ref().map(|d| d.events.clone()))
                 .ok_or_else(crate::pool::no_desktop)?;
-            // Windows has no process cwd inventory. Require an unused folder
-            // handle as well as an empty session/exit roster on that host.
             if !cfg!(windows) {
-                unused(&events, &real).await?;
+                unused(&events, real).await?;
             }
-            // Nobody asked for this removal: whoever opens a tab in there goes first until git deletes the folder.
-            let claim = claim(self.ctx, &real, true).await?;
+            let claim = claim(self.ctx, real, true).await?;
             #[cfg(test)]
             super::tests::judged(path).await;
-            // A session handed over from another computer, or moved here, since the pass began.
-            if stored_folders(self.ctx)
-                .await?
-                .iter()
-                .any(|cwd| cleanup_holds(path, cwd))
-            {
-                return Ok(());
+            let Some(sessions) = self.idle_sessions(path).await? else {
+                return Ok(None);
+            };
+            let port = self.ctx.out.id();
+            if self.busy(name) || windows_lifecycle::pending_exit_in(port, path) {
+                return Ok(None);
             }
-            #[cfg(windows)]
-            {
-                use std::os::windows::fs::OpenOptionsExt;
-                // DELETE access fails if a cwd or other handle denies delete sharing.
-                std::fs::OpenOptions::new()
-                    .access_mode(0x10000)
-                    .custom_flags(0x02000000)
-                    .open(&real)
-                    .map_err(Fault::io)?;
-            }
-            if self.busy(name)
-                || windows_lifecycle::pending_exit_in(self.ctx.out.id(), path)
-                || !self.merged(target, reference, tip).await?
-            {
-                return Ok(());
-            }
+            let bytes = call_in(
+                &events,
+                "disk.sizesBytes",
+                json!({"path":path, "reuse":false}),
+                self.scope,
+            )
+            .await?;
             let dir = self
                 .dir
                 .to_str()
                 .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
-            let go = claim.commit(|| false);
-            if remove_worker_orphan(git, self.home, path, repo, name, tip, dir, &go)
+            let current = self.users.recheck();
+            let home = self.home.to_owned();
+            let scope = self.scope.clone();
+            let checkout = path.to_owned();
+            let primary = repo.to_owned();
+            let go = super::last_word(&claim, sessions, move || {
+                scope.cancelled()
+                    || !current()
+                    || windows_lifecycle::pending_exit_in(port, &checkout)
+                    || managed_worker(&home, &primary, Path::new(&checkout)).as_ref()
+                        != Some(&identity)
+            });
+            let expected = crate::disk::Expected {
+                repo,
+                on: Some((name, tip)),
+            };
+            if remove_worker_orphan(git, self.home, path, &expected, dir, self.cutoff, &go)
                 .await?
                 .is_none()
             {
-                return Ok(());
+                return Ok(None);
             }
+            freed = Some(bytes["bytes"].as_u64().unwrap_or_default());
         }
-        if self.busy(name) || !self.merged(target, reference, tip).await? {
-            return Ok(());
+        if branches::worker_integrated(git, repo, name, tip).await?
+            && !self.busy(name)
+            && !saved_branches(self.dir)?.contains(name)
+        {
+            branches::delete_at(git, repo, reference, tip).await?;
         }
-        // Git also refuses a checked-out branch (including a worktree
-        // currently rebasing) and performs its own ancestry check.
-        // Give an untracked branch its proven local integration target
-        // for this command only, even if the primary now has a different HEAD.
-        let upstream = git
-            .raw(repo, &["for-each-ref", "--format=%(upstream)", reference])
-            .await?;
-        if upstream.code != 0 || upstream.truncated {
-            return Ok(());
+        if freed.is_some() {
+            crate::git::worktree::prune_retired(git, repo).await?;
         }
-        let remote = format!("branch.{name}.remote=.");
-        let merge = format!("branch.{name}.merge={target}");
-        let mut args = vec!["--no-replace-objects"];
-        if upstream.text().trim().is_empty() {
-            args.extend(["-c", remote.as_str(), "-c", merge.as_str()]);
-        }
-        args.extend(["branch", "-d", "--", name]);
-        git.text(repo, &args).await?;
-        Ok(())
-    }
-
-    async fn merged(&self, target: &str, reference: &str, tip: &str) -> R<bool> {
-        let row = self
-            .git
-            .raw(
-                self.repo,
-                &[
-                    "--no-replace-objects",
-                    "for-each-ref",
-                    "--merged",
-                    target,
-                    "--format=%(refname)%00%(objectname)%00%(symref)",
-                    reference,
-                ],
-            )
-            .await?;
-        Ok(row.code == 0 && !row.truncated && row.text().trim() == format!("{reference}\0{tip}\0"))
+        Ok(freed)
     }
 }
 
@@ -456,6 +513,11 @@ mod tests {
     use super::*;
     use crate::git::{repo_at, run::test_support::git, sh};
     use std::fs;
+
+    async fn board(ctx: &Ctx) -> BuildSweep<'_> {
+        let control = super::super::tests::own_control(ctx, None);
+        BuildSweep::for_control(ctx, control).await.unwrap()
+    }
 
     /// One landed worker's worktree nobody uses as the pass begins. `before` runs before the pass claims it, `meanwhile`
     /// once it has.
@@ -478,13 +540,14 @@ mod tests {
         );
         let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let (git, saved, dir) = (git(), BTreeSet::new(), home.join("disk-care"));
-        let pass = Pass {
+        let mut pass = Pass {
             ctx: &ctx,
-            cutoff: SystemTime::now() + Duration::from_secs(60),
+            cutoff: momo_base::clock::now_ms() + 60_000,
             git: &git,
             repo: base.to_str().unwrap(),
             home: &home,
-            held: &[],
+            users: &mut board(&ctx).await,
+            scope: &Scope::detached(),
             saved: &saved,
             dir: &dir,
         };
@@ -498,7 +561,13 @@ mod tests {
             go.send(()).unwrap();
             meanwhile(&ctx, &tree).await;
         });
-        run.unwrap();
+        let (_, count) = run.unwrap();
+        pass.users.control.host.port().close();
+        assert_eq!(count, usize::from(!tree.exists()));
+        assert_eq!(
+            tree.exists(),
+            !sh(&base, &["branch", "--list", "momo/agent/worker"]).is_empty()
+        );
         !tree.exists()
     }
 
@@ -534,6 +603,46 @@ mod tests {
         assert!(swept(|_| json!([]), async |_, _| {}).await);
     }
 
+    #[tokio::test]
+    async fn old_owner_input_does_not_hold_a_clean_worker_or_delete_its_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let session = dir.path().join("worker.jsonl");
+        let input = r#"{"role":"user","content":"owner's old request"}"#;
+        fs::write(&session, input).unwrap();
+        let id = session.clone();
+        let old = move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2020-01-01T00:00:00Z","prompted":true}]);
+        assert!(swept(old, async |_, _| {}).await);
+        assert_eq!(fs::read_to_string(session).unwrap(), input);
+    }
+
+    #[tokio::test]
+    async fn recent_sessions_hold_the_checkout() {
+        let recent = |tree: &Path| json!([{"path":"active","cwd":tree,"modified":"2999-01-01"}]);
+        assert!(!swept(recent, async |_, _| {}).await);
+    }
+
+    #[tokio::test]
+    async fn a_running_session_with_an_old_timestamp_holds_the_checkout() {
+        let live = |tree: &Path| json!([{"path":"active","cwd":tree,"status":"running","modified":"2020-01-01"}]);
+        assert!(!swept(live, async |_, _| {}).await);
+    }
+
+    #[tokio::test]
+    async fn pending_reopen_holds_the_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("reopening.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        crate::sessions::deleted::ask(&path, None);
+        let id = path.clone();
+        let asked = move |tree: &Path| json!([{"path":id,"cwd":tree,"modified":"2021-01-01"}]);
+        let removed = swept(asked, async |_, _| {}).await;
+        crate::sessions::deleted::opened(&path);
+        assert!(!removed);
+    }
+
     /// F25: a session handed over or moved to the folder after the pass listed the sessions keeps the worktree.
     #[tokio::test]
     async fn a_session_that_came_to_the_folder_since_the_pass_began_keeps_it() {
@@ -552,12 +661,269 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_reopened_item_keeps_the_checkout_under_the_claim() {
+        use super::super::tests::{build_control, isolated};
+        use crate::agentctl::journal::items::{ItemLink, ItemRecord};
+        if !isolated("a_reopened_item_keeps_the_checkout_under_the_claim") {
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let home = disk::real(home.path())
+            .await
+            .map(|real| (real, home))
+            .unwrap();
+        let base = home.0.join("project");
+        repo_at(&base);
+        let tree = paths::workspaces_root(&home.0).join("project/agent-task");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let path = tree.to_str().unwrap();
+        let name = "momo/agent/task";
+        sh(&base, &["worktree", "add", "-qb", name, path]);
+        let next = tree.with_file_name("agent-unrelated");
+        let other = "momo/agent/unrelated";
+        sh(
+            &base,
+            &["worktree", "add", "-qb", other, next.to_str().unwrap()],
+        );
+        let file = tree.join("README.md");
+        #[cfg(unix)]
+        let file = {
+            let link = home.0.join("linked-readme");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            link
+        };
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let _service = build_control(&ctx);
+        let mut users = BuildSweep::read(&ctx).await.unwrap();
+        let control = users.control.clone();
+        let mut pass = Pass {
+            ctx: &ctx,
+            cutoff: momo_base::clock::now_ms() + 60_000,
+            git: &git(),
+            repo: base.to_str().unwrap(),
+            home: &home.0,
+            users: &mut users,
+            scope: &Scope::detached(),
+            saved: &BTreeSet::new(),
+            dir: profile.path(),
+        };
+        let (at, go) = pause(path);
+        let run = desktop_control::LISTED.scope(Box::new(|| json!([])), pass.run());
+        let (run, ()) = tokio::join!(paused_at(path, run), async {
+            at.await.unwrap();
+            control
+                .items()
+                .add(ItemRecord {
+                    id: "item".into(),
+                    bot: "bot".into(),
+                    session: "home".into(),
+                    status: "waiting".into(),
+                    links: vec![ItemLink {
+                        kind: "file".into(),
+                        target: file.to_string_lossy().into_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap();
+            go.send(()).unwrap();
+        });
+        // Refresh the bindings for the next worker in the same pass.
+        assert_eq!(run.unwrap().1, 1);
+        assert!(tree.exists());
+        assert!(!next.exists());
+        assert!(sh(&base, &["branch", "--list", other]).is_empty());
+        for status in ["working", "waiting", "needs_you", "done"] {
+            control
+                .items()
+                .change("item", |item| item.status = status.into())
+                .unwrap();
+            let result = desktop_control::LISTED
+                .scope(Box::new(|| json!([])), pass.run())
+                .await
+                .unwrap();
+            if status != "done" {
+                assert!(pass.users.occupied.contains(file.to_str().unwrap()));
+                assert!(
+                    pass.users
+                        .occupied
+                        .contains(tree.join("README.md").to_str().unwrap())
+                );
+            }
+            assert_eq!(result.1, usize::from(status == "done"), "{status}");
+            assert_eq!(tree.exists(), status != "done");
+            assert_eq!(
+                sh(&base, &["branch", "--list", name]).is_empty(),
+                status == "done"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recent_write_inside_a_clean_worker_keeps_it() {
+        let before = async |tree: &Path| {
+            let file = fs::File::open(tree.join("README.md")).unwrap();
+            file.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
+                .unwrap();
+        };
+        assert!(!swept_after(before, |_| json!([]), async |_, _| {}).await);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_process_entering_a_worker_under_the_claim_keeps_it() {
+        let mut child = None;
+        let run = swept(
+            |_| json!([]),
+            async |_, tree: &Path| {
+                child = Some(
+                    std::process::Command::new("cat")
+                        .current_dir(tree)
+                        .stdin(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap(),
+                );
+            },
+        )
+        .await;
+        let mut child = child.unwrap();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(!run);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_symlinked_checkout_or_workspace_root_never_authorizes_removal() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let root = paths::workspaces_root(home.path());
+        let project = root.join("project");
+        let tree = project.join("worker");
+        let other = home.path().join("outside");
+        let repo = home.path().join("project");
+        let repo = repo.to_str().unwrap();
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join(".git"), "outside").unwrap();
+        symlink(&other, &tree).unwrap();
+        assert!(managed_worker(home.path(), repo, &tree).is_none());
+        fs::remove_file(&tree).unwrap();
+        fs::rename(&other, &tree).unwrap();
+        assert!(managed_worker(home.path(), repo, &tree).is_some());
+        fs::rename(&root, &other).unwrap();
+        symlink(&other, &root).unwrap();
+        assert!(managed_worker(home.path(), repo, &tree).is_none());
+        assert_eq!(fs::read_to_string(tree.join(".git")).unwrap(), "outside");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_deleted_paired_worker_releases_its_checkout_but_a_pending_open_keeps_it() {
+        use super::super::tests::{build_control, isolated};
+        use crate::sessions::deleted;
+        if !isolated("a_deleted_paired_worker_releases_its_checkout_but_a_pending_open_keeps_it") {
+            return;
+        }
+        let home = paths::momo_home().canonicalize().unwrap();
+        let base = home.join("project");
+        repo_at(&base);
+        let tree = paths::workspaces_root(&home).join("project/agent-far");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let name = "momo/agent/far";
+        sh(
+            &base,
+            &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+        );
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let session = home.join("worker.jsonl").to_string_lossy().into_owned();
+        let key = "a".repeat(32);
+        let receipt = json!({
+            "peer":"owner", "tab":format!("item-{key}"), "item":"job", "generation":1, "effectKey":key,
+            "worktree":["request", {"path":tree, "branch":name, "baseCwd":base}],
+            "backend":crate::agent::BackendId::Omp, "opened":true, "session":session,
+            "first":"f".repeat(64), "confirmed":true
+        });
+        let file = profile.path().join("paired-item-opens.json");
+        let bytes = serde_json::to_vec(&[receipt]).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        let _control = build_control(&ctx);
+        let run = || {
+            desktop_control::LISTED.scope(
+                Box::new(|| json!([])),
+                sweep(&ctx, Scope::detached(), u64::MAX),
+            )
+        };
+        // First prompt delivery is not completion. A missing tab or catalog row proves nothing.
+        assert_eq!(run().await.unwrap(), (0, 0));
+        deleted::ask(&session, None);
+        deleted::add_of(&session, None, None);
+        assert_eq!(run().await.unwrap(), (0, 0));
+        assert!(tree.exists());
+        deleted::opened(&session);
+        assert_eq!(run().await.unwrap().1, 1);
+        assert!(!tree.exists());
+        assert!(sh(&base, &["branch", "--list", name]).is_empty());
+        assert_eq!(fs::read(file).unwrap(), bytes);
+        deleted::clear(&session);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn disk_care_discovers_linked_workers_and_only_managed_leftover_refs() {
+        use super::super::tests::{build_control, isolated};
+        if !isolated("disk_care_discovers_linked_workers_and_only_managed_leftover_refs") {
+            return;
+        }
+        let home = paths::momo_home().canonicalize().unwrap();
+        let base = home.join("project");
+        repo_at(&base);
+        let project = paths::workspaces_root(&home).join("project");
+        let tree = project.join("worker");
+        fs::create_dir_all(&project).unwrap();
+        let name = "momo/agent/worker";
+        let leftover = "momo/agent/leftover";
+        sh(
+            &base,
+            &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+        );
+        sh(&base, &["branch", leftover]);
+        // Even a primary checkout nested in the discovery root is not managed.
+        let other = project.join("unrelated");
+        repo_at(&other);
+        sh(&other, &["branch", leftover]);
+        sh(&other, &["checkout", "-qb", name]);
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let _control = build_control(&ctx);
+        let run = |cutoff| {
+            desktop_control::LISTED.scope(
+                Box::new(|| json!([])),
+                sweep(&ctx, Scope::detached(), cutoff),
+            )
+        };
+        assert_eq!(run(0).await.unwrap(), (0, 0));
+        assert!(tree.exists());
+        let (bytes, count) = run(u64::MAX).await.unwrap();
+        assert!(bytes > 0);
+        assert_eq!(count, 1);
+        assert!(!tree.exists());
+        assert!(sh(&base, &["branch", "--list", name]).is_empty());
+        assert!(!sh(&base, &["branch", "--list", leftover]).is_empty());
+        fs::write(project.join(paths::REPO_MARK), base.to_str().unwrap()).unwrap();
+        assert_eq!(run(u64::MAX).await.unwrap(), (0, 0));
+        assert!(sh(&base, &["branch", "--list", leftover]).is_empty());
+        assert!(other.join("README.md").exists());
+        assert!(!sh(&other, &["branch", "--list", leftover]).is_empty());
+    }
+
+    #[tokio::test]
     async fn retries_merged_workers_and_refs_without_a_session_or_worktree() {
         let home = tempfile::tempdir().unwrap();
-        let base = home.path().join("project");
+        let real_home = disk::real(home.path()).await.unwrap();
+        let base = real_home.join("project");
         repo_at(&base);
         let repo = base.to_str().unwrap();
-        let root = paths::workspaces_root(home.path()).join("project");
+        let root = paths::workspaces_root(&real_home).join("project");
         fs::create_dir_all(&root).unwrap();
         fs::write(root.join(paths::REPO_MARK), repo).unwrap();
         let legacy = paths::legacy_worktrees_root(home.path()).join("gui-old-1234567");
@@ -580,17 +946,25 @@ mod tests {
         sh(&tree, &["add", ".gitignore"]);
         sh(&tree, &["commit", "-qm", "worker feature"]);
         sh(&base, &["merge", "--ff-only", &branch("worker")]);
-        for cache in ["target", "node_modules", ".godot", ".venv"] {
-            fs::create_dir_all(tree.join(cache)).unwrap();
-            fs::write(tree.join(cache).join("output"), "generated").unwrap();
+        // A stale upstream must not keep a branch already landed in dev.
+        sh(&tree, &["branch", "--set-upstream-to=main"]);
+        #[cfg(unix)]
+        {
+            fs::create_dir(tree.join("target")).unwrap();
+            fs::write(
+                tree.join("target/CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n",
+            )
+            .unwrap();
         }
-        fs::write(tree.join(".venv/pyvenv.cfg"), "home = python").unwrap();
         add(&legacy, &branch("old"));
         let other = home.path().join("outside");
         add(&other, &branch("outside"));
         add(&root.join("personal"), "feature/personal");
         for slug in [
             "dirty",
+            "staged",
+            "private",
             "untracked",
             "ignored",
             "broken",
@@ -602,6 +976,10 @@ mod tests {
             add(&root.join(slug), &branch(slug));
         }
         fs::write(root.join("dirty/README.md"), "mine").unwrap();
+        fs::write(root.join("staged/README.md"), "mine").unwrap();
+        sh(&root.join("staged"), &["add", "README.md"]);
+        fs::write(base.join(".env"), "same").unwrap();
+        fs::write(root.join("private/.env"), "same").unwrap();
         fs::write(root.join("untracked/notes"), "mine").unwrap();
         fs::write(root.join("ignored/.env"), "mine").unwrap();
         fs::create_dir(root.join("ignored/.venv")).unwrap();
@@ -644,31 +1022,35 @@ mod tests {
         let held = super::super::real_folders(vec![stored]).await;
         let mut pass = Pass {
             ctx: &ctx,
-            cutoff: SystemTime::UNIX_EPOCH,
+            cutoff: 0,
             git: &git,
             repo,
-            home: home.path(),
-            held: &held,
+            home: &real_home,
+            users: &mut board(&ctx).await,
+            scope: &Scope::detached(),
             saved: &saved,
             dir: &dir,
         };
         // The profile's own catalog, not this computer's.
-        let run = async |pass: &Pass<'_>| {
+        let run = async |pass: &mut Pass<'_, '_>| {
             let rows = json!([{"cwd":held[0]}]);
             let listed: Box<dyn Fn() -> serde_json::Value> = Box::new(move || rows.clone());
             desktop_control::LISTED.scope(listed, pass.run()).await
         };
-        run(&pass).await.unwrap();
+        run(&mut pass).await.unwrap();
         assert!(tree.exists() && legacy.exists());
-        assert!(!present(&branch("orphan")));
-        pass.cutoff = SystemTime::now() + Duration::from_secs(60);
-        run(&pass).await.unwrap();
-        assert!(!tree.exists() && !legacy.exists());
-        for slug in ["worker", "old", "orphan"] {
+        assert!(present(&branch("orphan")));
+        pass.cutoff = momo_base::clock::now_ms() + 60_000;
+        run(&mut pass).await.unwrap();
+        assert!(!tree.exists());
+        assert!(legacy.exists() && present(&branch("old")));
+        for slug in ["worker", "orphan"] {
             assert!(!present(&branch(slug)), "{slug}")
         }
         for slug in [
             "dirty",
+            "staged",
+            "private",
             "untracked",
             "ignored",
             "broken",
@@ -698,9 +1080,10 @@ mod tests {
         );
         ctx.with(|pool| pool.entries[0].cwd = None);
         fs::remove_file(root.join("ignored/.env")).unwrap();
-        run(&pass).await.unwrap();
+        run(&mut pass).await.unwrap();
         assert!(root.join("ignored/.venv/local").exists());
         assert!(!root.join("locked").exists() && !root.join("open").exists());
-        assert!(marked(home.path()).contains(repo));
+        assert!(marked(root.parent().unwrap()).contains(repo));
+        pass.users.control.host.port().close();
     }
 }

@@ -351,6 +351,48 @@ describe("worker system maintenance", () => {
 		expect(worker.prompt()).not.toContain("OS temp roots");
 	});
 
+	it("leaves verified merged worktrees to disk care without asking about session history", async () => {
+		const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+		const rule = bot.split("\n").find(line => line.includes("Momo disk care"));
+		expect(rule).toContain("Never ask or set needs_you");
+		expect(rule).toContain("idle rebuildable caches");
+		expect(rule).toContain("clean, idle Momo worktrees");
+		expect(rule).toContain(
+			"No active session, process, open item, recent change, symlinked path, edits or untracked data",
+		);
+		const approval = bot.split("\n").find(line => line.includes("Only the owner can approve"));
+		expect(approval).toContain("unmerged worktrees/branches, edits, untracked files, .env");
+		expect(approval).toContain("remote branches");
+		const guides = [guide("orchestration"), guide("bots")];
+		for (const text of [rule, ...guides]) {
+			for (const term of [
+				"workspaces/",
+				"momo/agent/*",
+				"dev",
+				"main",
+				"remote default",
+				"git merge-base --is-ancestor",
+				"Missing session history and past owner input",
+			])
+				expect(text).toContain(term);
+		}
+		for (const text of guides) {
+			expect(text).toContain("All other deletion requires owner approval");
+			expect(text).toContain("unmerged worktrees or branches, remote branches");
+			expect(text).toContain("untracked user files, `.env`, local databases, settings and app removal");
+		}
+		for (const fields of [{ worktree: true, bot: true }, { worktree: false }, { worktree: false, bot: true }]) {
+			const worker = chat([]);
+			await worker.mark(fields);
+			if (!fields.worktree && fields.bot) {
+				expect(worker.prompt()).toContain(rule);
+				expect(worker.prompt()).toContain("Leave worktrees and branches to Momo");
+				worker.settings.mode = "write";
+			}
+			expect(worker.prompt()).not.toContain(rule);
+		}
+	});
+
 	it("requires an explicit plain open and the worker's current Full Access mode, including after restart", async () => {
 		const branch: JournalEntry[] = [];
 		const worker = chat(branch);

@@ -22,12 +22,14 @@ pub(in crate::hub::desktop) enum Case {
     Goal,
 }
 
-struct Control;
+pub(in crate::hub::desktop) struct Control {
+    pub(in crate::hub::desktop) agent: AgentControl,
+    files: Files,
+}
+
 impl Drop for Control {
     fn drop(&mut self) {
-        if let Ok(c) = service::instance(PORT) {
-            c.host.port().close();
-        }
+        self.agent.host.port().close();
         service::test_unregister(PORT);
     }
 }
@@ -46,18 +48,12 @@ async fn answer(wire: &mut Loopback, tab: &str, session: &str, allowed: bool) {
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
-pub(in crate::hub::desktop) async fn check(
-    wire: &mut Loopback,
-    profile: &Path,
-    events: Events,
-    case: Case,
-) {
-    let _seen = peer::test_owner(events.clone(), profile.to_path_buf()).await;
+pub(in crate::hub::desktop) fn control(profile: &Path, home: &Path, events: &Events) -> Control {
     let state = serde_json::from_value(json!({"enabled":true})).unwrap();
-    let port = crate::ports::Port::open(&events, PORT, state).unwrap();
+    let port = crate::ports::Port::open(events, PORT, state).unwrap();
     let files = Files {
         items: Some(profile.join("items.json")),
-        momo_home: Some(profile.into()),
+        momo_home: Some(home.into()),
         ..Default::default()
     };
     let ctl = AgentControl::new(
@@ -73,7 +69,17 @@ pub(in crate::hub::desktop) async fn check(
     .unwrap();
     ctl.host.port().test_attach(crate::pool::test_invoke);
     service::test_register(PORT, ctl.clone());
-    let _control = Control;
+    Control { agent: ctl, files }
+}
+
+pub(in crate::hub::desktop) async fn check(
+    wire: &mut Loopback,
+    profile: &Path,
+    events: Events,
+    case: Case,
+) {
+    let _seen = peer::test_owner(events.clone(), profile.to_path_buf()).await;
+    let control = control(profile, profile, &events);
     let ready = wire.request("host.item.fence", json!({})).await;
     assert_eq!(ready["result"], 1, "{ready}");
     let backend = json!({"workerRoute":null});
@@ -264,7 +270,7 @@ pub(in crate::hub::desktop) async fn check(
         };
         assert!(
             service::paired_item::permitted(
-                files.items.as_deref().unwrap(),
+                control.files.items.as_deref().unwrap(),
                 &peer,
                 &tab,
                 std::process::id(),
@@ -371,6 +377,7 @@ pub(in crate::hub::desktop) async fn check(
     // Run the worker's control call in its own task, as in the desktop.
     let worker = hosted.clone();
     let report_args = args.clone();
+    let ctl = control.agent.clone();
     let report =
         tokio::spawn(async move { ctl.run(&worker, "momo_report", report_args, None).await });
     let msg = wire.tab_event(&tab, "workerReport").await;

@@ -123,7 +123,7 @@ impl Services {
     }
 }
 
-pub(super) async fn git(method: &str, params: Value) -> R<Value> {
+pub(super) async fn git(method: &str, params: Value, peer: &str, link: u64) -> R<Value> {
     use crate::git::{branches, project::default_git_runner, run::Git};
     let invalid = || Fault::invalid_params("Invalid paired worktree request");
     if method == "host.git.create" {
@@ -172,6 +172,13 @@ pub(super) async fn git(method: &str, params: Value) -> R<Value> {
             }
             if method == "host.git.discard" {
                 return crate::pool::discard_item_tree(json!(tree)).await;
+            }
+            if let Some(tab) = params.get("finishedItemTab") {
+                // The authenticated owner can release only its exact binding.
+                // The host still checks tabs, processes, local items and Git.
+                let tab = tab.as_str().ok_or_else(invalid)?;
+                let step = json!({"op":"releaseCheckout","tree":tree,"session":params["session"]});
+                super::managed::item_receipt(peer, link, tab, step).await?;
             }
             let args = json!({"worktree":tree,"session":params["session"]});
             return crate::pool::worker_worktree("removeSafeWorktree", args).await;
