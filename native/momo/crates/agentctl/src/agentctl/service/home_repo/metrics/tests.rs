@@ -26,8 +26,16 @@ async fn gaps_keep_counts_only_and_replay_real_published_recoveries_without_extr
     ctx.note_outcome(task, false, false).await;
     ctx.note_outcome(task, true, false).await;
     assert!(ctx.priority(task).await);
-    let key = ctx.verified_recovery(task, recovery()).await.unwrap();
-    assert_eq!(key, ctx.verified_recovery(task, recovery()).await.unwrap());
+    let key = ctx
+        .verified_recovery(task, recovery(), "run")
+        .await
+        .unwrap();
+    assert_eq!(
+        key,
+        ctx.verified_recovery(task, recovery(), "run")
+            .await
+            .unwrap()
+    );
     assert!(!ctx.priority(task).await);
     fixture.manage(json!({"op":"runCurator"})).await.unwrap();
     let state = ctx
@@ -64,7 +72,7 @@ async fn replay_finds_a_verified_case_grouped_under_another_lessons_path() {
 
     let fixture = Fixture::new().await;
     let ctx = fixture.access().await;
-    ctx.verified_recovery("Parcel cache", recovery())
+    ctx.verified_recovery("Parcel cache", recovery(), "run")
         .await
         .unwrap();
     fixture.manage(json!({"op":"runCurator"})).await.unwrap();
@@ -138,11 +146,11 @@ async fn a_file_changed_while_queued_is_demoted_even_on_the_first_lookup() {
     std::fs::write(&code, "fn parser() -> usize { 1 }").unwrap();
     let mut proposal = recovery();
     proposal.applies_to.push("file:parser.rs".into());
-    ctx.verified_recovery("Parcel cache", proposal.clone())
+    ctx.verified_recovery("Parcel cache", proposal.clone(), "run")
         .await
         .unwrap();
     std::fs::write(&code, "fn parser() -> usize { 2 }").unwrap();
-    ctx.verified_recovery("Parcel cache", proposal)
+    ctx.verified_recovery("Parcel cache", proposal, "run")
         .await
         .unwrap();
     fixture

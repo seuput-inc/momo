@@ -15,6 +15,11 @@ mod watch;
 
 pub use service::{Authority, Changes, Channel, HomeRepo};
 
+/// Recheck metadata decoded from a skill before exposing it to another lane.
+pub fn validate_skill_text(text: &str) -> Result<()> {
+    firewall::validate_text(text)
+}
+
 use serde::{Deserialize, Serialize};
 use storage::open_database;
 

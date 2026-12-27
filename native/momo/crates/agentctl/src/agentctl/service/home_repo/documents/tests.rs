@@ -88,8 +88,8 @@ fn model_strings_are_plain_text_and_cannot_choose_a_file_or_create_a_link() {
         .iter()
         .find(|edit| edit.path.starts_with("skills/"))
         .unwrap();
-    assert_eq!(doc.path.matches('/').count(), 1);
-    assert!(doc.path.ends_with(".md"));
+    assert_eq!(doc.path.matches('/').count(), 2);
+    assert!(doc.path.ends_with("/SKILL.md"));
     assert!(!doc.path.contains(".."));
     assert!(!doc.markdown.contains("\npinned: true"));
     assert!(!doc.markdown.contains("[notes]("));
@@ -425,4 +425,68 @@ async fn a_reconfirmed_decision_accumulates_evidence_without_superseding_itself(
     let tree = f.read(request).await.unwrap();
     assert_eq!(tree["documents"].as_array().unwrap().len(), 2);
     assert!(read(&f, path).await.contains("status: superseded"));
+}
+
+#[test]
+fn promotion_creates_reciprocal_links_even_when_skill_arrives_first() {
+    let lesson = proposal(Kind::Lesson, "Build assets");
+    let source = learned_path(&lesson.proposal).unwrap();
+    let mut skill = proposal(Kind::Skill, "Bundle assets");
+    skill.proposal.suggested_links.push(source.clone());
+    let mut alternate = skill.clone();
+    alternate.proposal.resolution = "Reinstall dependencies".into();
+    let docs = plan(|_| Ok(json!({"documents":[]})), &[skill, lesson, alternate]).unwrap();
+    let path = "skills/bundle-assets/SKILL.md";
+    let body = &docs.iter().find(|doc| doc.path == path).unwrap().markdown;
+    assert!(body.contains("name: bundle-assets"));
+    assert!(
+        body.lines().any(|line| line.starts_with("description: ")
+            && line.contains("Recompilation uses stale assets")),
+        "{body}"
+    );
+    assert!(body.contains("Reinstall dependencies"));
+    assert_eq!(body.matches(&format!("[[{source}]]")).count(), 1);
+    let original = &docs.iter().find(|doc| doc.path == source).unwrap().markdown;
+    assert_eq!(original.matches(&format!("[[{path}]]")).count(), 1);
+}
+
+#[test]
+fn synced_patches_extend_a_matching_procedure_without_replacing_owner_notes() {
+    let mut skill = proposal(Kind::Skill, "bundle-assets");
+    skill.proposal.applies_to.clear();
+    skill.proposal.resolution = "Build the `bundle`".into();
+    let docs = plan(
+        |_| Ok(json!({"documents":[]})),
+        std::slice::from_ref(&skill),
+    )
+    .unwrap();
+    let mut doc = docs
+        .into_iter()
+        .find(|doc| doc.path.starts_with("skills/"))
+        .unwrap();
+    doc.markdown = doc
+        .markdown
+        .replacen("---\n", "---\ncustom: keep # local\n", 1);
+    doc.markdown.push_str("\nOwner notes.\n");
+    let query = |request: Value| match request["op"].as_str().unwrap() {
+        "tree" if request["prefix"] == doc.path => Ok(
+            json!({"documents":[{"path":doc.path, "appliesTo":[], "blob":"prior", "pinned":false, "title":"bundle-assets","status":"active"}]}),
+        ),
+        "tree" => Ok(json!({"documents":[]})),
+        "document" => Ok(json!({"blob":"prior","markdown":doc.markdown})),
+        _ => panic!("unexpected query"),
+    };
+    skill
+        .proposal
+        .resolution
+        .push_str("\n\n## Troubleshooting\n\nCheck the cache");
+    let updated = plan(query, std::slice::from_ref(&skill)).unwrap();
+    let after = updated.iter().find(|edit| edit.path == doc.path).unwrap();
+    assert_eq!(after.expected_blob.as_deref(), Some("prior"));
+    assert!(after.markdown.contains("custom: keep # local"));
+    assert!(after.markdown.contains("Owner notes."));
+    assert!(after.markdown.contains(&skill.proposal.resolution));
+    assert_eq!(after.markdown.matches("Build the `bundle`").count(), 1);
+    skill.proposal.resolution = "Unrelated procedure".into();
+    assert_eq!(plan(query, &[skill]).unwrap_err(), Error::Forbidden);
 }

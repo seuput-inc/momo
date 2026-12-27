@@ -554,7 +554,7 @@ impl AgentControl {
 
 enum Source {
     Local { target: Arc<Target>, key: String },
-    Builtin(Arc<str>),
+    ReadOnly(Arc<str>),
 }
 struct Candidate {
     name: String,
@@ -567,7 +567,7 @@ impl Candidate {
     fn key(&self) -> &str {
         match &self.source {
             Source::Local { key, .. } => key,
-            Source::Builtin(_) => &self.name,
+            Source::ReadOnly(_) => &self.name,
         }
     }
 
@@ -621,7 +621,7 @@ impl Candidate {
     fn load(&self, control: &AgentControl, intent: &Intent) -> Option<(String, f64)> {
         let text;
         let (body, version, rate) = match &self.source {
-            Source::Builtin(content) => (Document::parse(content).body, String::new(), 0.5),
+            Source::ReadOnly(content) => (Document::parse(content).body, String::new(), 0.5),
             Source::Local { target, key } => {
                 text =
                     bot_files::read_text(&target.folder, &target.scope.file(&self.name)).ok()??;
@@ -794,16 +794,17 @@ impl AgentControl {
         let control = self.clone();
         let caller = caller.clone();
         let mode = capabilities::approval(self, worker.unwrap_or(&caller)).await;
+        let home = self.tab_home_skills(worker.unwrap_or(&caller)).await;
         let child = worker.cloned();
         let message = message.to_owned();
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
             let child = child.as_ref();
             control.review_skills(child.unwrap_or(&caller), None);
-            let Some(mut candidates) = control.skill_candidates(&caller, child) else {
+            let Some(mut candidates) = control.skill_candidates(&caller, child, home) else {
                 return Default::default();
             };
-            // Candidates arrive in bot, project, global, then built-in order.
+            // Candidates arrive in bot, project, global, home, then built-in order.
             let mut names = BTreeSet::new();
             candidates.retain(|c| names.insert(c.name.clone()));
             // Only the command itself can invoke a visible pack skill. Narrow
@@ -883,8 +884,9 @@ impl AgentControl {
     pub(in crate::agentctl::service::work) fn skill_capabilities(
         &self,
         caller: &ControlTab,
+        home: Vec<(String, String)>,
     ) -> Option<Vec<Capability>> {
-        let candidates = self.skill_candidates(caller, None)?;
+        let candidates = self.skill_candidates(caller, None, home)?;
         Some(candidates.iter().map(Candidate::capability).collect())
     }
 
@@ -902,7 +904,7 @@ impl AgentControl {
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
             let candidates = control
-                .skill_candidates(&caller, Some(&child))
+                .skill_candidates(&caller, Some(&child), vec![])
                 .unwrap_or_default();
             let mut seen = BTreeSet::new();
             let mut warnings = Vec::new();
@@ -937,6 +939,7 @@ impl AgentControl {
         &self,
         caller: &ControlTab,
         child: Option<&ControlTab>,
+        home: Vec<(String, String)>,
     ) -> Option<Vec<Candidate>> {
         let state = self.host.state();
         if !capabilities::current(&state, caller)
@@ -979,13 +982,21 @@ impl AgentControl {
                 });
             }
         }
+        for skill in super::home::parse(home) {
+            result.push(Candidate {
+                hint: Arc::new(Hint::new(&skill.name, &skill.content)),
+                name: skill.name,
+                reference: format!("home {}", skill.location),
+                source: Source::ReadOnly(Arc::from(skill.content)),
+            });
+        }
         let active = self.builtin_skills.snapshot();
         for skill in active.iter() {
             result.push(Candidate {
                 name: skill.name.clone(),
                 hint: skill.hint.clone(),
                 reference: format!("builtin {}", skill.pack),
-                source: Source::Builtin(skill.text.clone()),
+                source: Source::ReadOnly(skill.text.clone()),
             });
         }
         // Standalone control services without desktop resources still have the CLI topics.
@@ -995,7 +1006,7 @@ impl AgentControl {
                     name: (*name).to_owned(),
                     hint: hint.clone(),
                     reference: format!("momo skills get {name}"),
-                    source: Source::Builtin(Arc::from(*text)),
+                    source: Source::ReadOnly(Arc::from(*text)),
                 });
             }
         }

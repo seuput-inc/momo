@@ -21,7 +21,7 @@ pub(in crate::agentctl::service) struct Proof {
 }
 
 impl Proof {
-    fn checked_item(&self, control: &AgentControl) -> Option<ItemRecord> {
+    fn checked_item(&self, control: &AgentControl) -> Option<(ItemRecord, String)> {
         let mut item = control.items().get(&self.item).cloned()?;
         let report = item.evidence.get(self.index)?.report.clone();
         if item.evidence.last()?.report != report {
@@ -39,9 +39,7 @@ impl Proof {
             })
             .filter_map(|row| row.run.clone())
             .collect::<Vec<_>>();
-        if passes.is_empty() {
-            return None;
-        }
+        let run = passes.last()?.clone();
         // The board retains all attempts. In this private copy only, don't
         // count the very failure that the checked repair superseded against it.
         let receipts = std::cell::LazyCell::new(momo_checks::check::Receipts::read);
@@ -54,7 +52,7 @@ impl Proof {
                     .as_deref()
                     .is_some_and(|id| receipts.recovered_failure(id, &passes)))
         });
-        (self.status_for(control, &item) == EvidenceStatus::Passed).then_some(item)
+        (self.status_for(control, &item) == EvidenceStatus::Passed).then_some((item, run))
     }
 
     pub(in crate::agentctl::service) fn verifies_home(&self, control: &AgentControl) -> bool {
@@ -108,11 +106,11 @@ pub(in crate::agentctl::service) fn home_recovery(
     tab: &ControlTab,
     report: &str,
     text: String,
-) -> Option<(Proof, momo_services::home_repo::curator::Proposal)> {
+) -> Option<(Proof, momo_services::home_repo::curator::Proposal, String)> {
     let hash = sha256_hex(report.as_bytes());
     let (_, proofs) = Cursor::default().pending(control, tab, Some(report));
     let proof = proofs.into_iter().find(|proof| proof.report == hash)?;
-    let mut item = proof.checked_item(control)?;
+    let (mut item, run) = proof.checked_item(control)?;
     // Activity persists the subject alone. Project the transient report's
     // subsequent FIX lines onto the fixed vocabulary without journaling them.
     let event = item
@@ -123,7 +121,7 @@ pub(in crate::agentctl::service) fn home_recovery(
     // This copy has already passed the stricter check above. The board's
     // aggregate note includes the failed attempt as well as its repair.
     event.note = None;
-    Some((proof, episode::verified_recovery(&item)?))
+    Some((proof, episode::verified_recovery(&item)?, run))
 }
 
 fn links(control: &AgentControl, tab: &ControlTab) -> Vec<String> {

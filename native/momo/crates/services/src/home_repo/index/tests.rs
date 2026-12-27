@@ -798,3 +798,26 @@ fn automatic_edits_preserve_unknown_frontmatter_keys_and_values() {
         );
     }
 }
+
+#[test]
+fn portable_skills_use_their_name_in_the_tree_and_keep_flat_notes_readable() {
+    let mut corpus = Corpus::new();
+    let path = "skills/parser-check/SKILL.md";
+    let legacy = "skills/parser-check-abcd.md";
+    let body = "---\nname: parser-check\ndescription: Check parser output\nstatus: active\napplies_to: [project/example]\nupdated: 2026-01-01\n---\nVerify the result.";
+    corpus.write(path, body);
+    corpus.write(legacy, "# Legacy");
+    corpus.reconcile();
+    let tree = corpus.read(json!({"op":"tree","prefix":"skills/parser-check/"}));
+    let node = &tree["documents"][0];
+    assert_eq!(node["title"], "parser-check");
+    assert_eq!(node["status"], "active");
+    assert_eq!(node["appliesTo"], json!(["project/example"]));
+    assert!(node["indexError"].is_null());
+    for (file, expected) in [(legacy, "# Legacy"), (path, body)] {
+        assert_eq!(
+            corpus.read(json!({"op":"document","path":file}))["markdown"],
+            expected
+        );
+    }
+}

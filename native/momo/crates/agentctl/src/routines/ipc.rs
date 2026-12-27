@@ -126,6 +126,31 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
             .ok_or_else(|| Fault::invalid_params("Invalid bots request"))?;
         let native = ctx.caller.desktop_window().is_some();
         match request["action"].as_str() {
+            // A peer's bot permissions do not grant access to this home
+            // repository. Only the owning page can bind a Hub read to its
+            // live workspace grant. Remote targets stay on the bot route.
+            Some("learning")
+                if request["device"].is_null()
+                    && request["request"]["op"] == "skillHub"
+                    && matches!(
+                        request["request"]["params"]["action"].as_str(),
+                        Some("list" | "preview")
+                    ) =>
+            {
+                let control = bot_service(&ctx).await?;
+                return control
+                    .skill_hub_for_page(request["request"]["params"].take(), || {
+                        native
+                            || momo_remote::web::router::allows_home_repo(
+                                &ctx,
+                                "home-repo:read",
+                                Some("document"),
+                            )
+                    })
+                    .await
+                    .map(Some)
+                    .map_err(|e| crate::agentctl::service::fault_of(&e));
+            }
             // Never expose device-wide diagnostics through the peer or agent command routes.
             Some(action @ ("decisionTrace" | "startDecisionTrace")) => {
                 if !native || request.get("device").is_some() || request.get("id").is_some() {

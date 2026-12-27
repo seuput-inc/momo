@@ -89,6 +89,7 @@ impl AgentControl {
                 Target::new(Path::new(&bot.folder), Scope::Bot, Some(id))
             }
             Some(RequestedScope::Builtin) => fail(READ_ONLY),
+            Some(RequestedScope::Home) => fail(HOME_READ_ONLY),
             None => fail("Choose a skill scope."),
         }
     }
@@ -130,11 +131,28 @@ impl AgentControl {
     }
 
     pub(in crate::agentctl::service::work) async fn skill_hub(&self, params: Value) -> R<Value> {
+        self.skill_hub_for_page(params, || false).await
+    }
+
+    pub(crate) async fn skill_hub_for_page(
+        &self,
+        params: Value,
+        can_read_home: impl Fn() -> bool,
+    ) -> R<Value> {
         let request: Request = serde_json::from_value(params)
             .map_err(|_| Fail::Tool("Invalid skill hub request.".into()))?;
         if request.scope == Some(RequestedScope::Builtin) && request.action != "preview" {
             return fail(READ_ONLY);
         }
+        if request.scope == Some(RequestedScope::Home) && request.action != "preview" {
+            return fail(HOME_READ_ONLY);
+        }
+        let home_preview = request.scope == Some(RequestedScope::Home);
+        let documents = if (request.action == "list" || home_preview) && can_read_home() {
+            self.home_skill_documents().await
+        } else {
+            vec![]
+        };
         // Don't hold the bot lifecycle or skill journal locks across a download.
         let candidate = if matches!(request.action.as_str(), "scan" | "install") {
             let candidate = source::fetch(required("source", &request.source)?, None).await?;
@@ -151,12 +169,35 @@ impl AgentControl {
         };
 
         let control = self.clone();
-        tokio::task::spawn_blocking(move || {
+        let has_home = !documents.is_empty();
+        let mut response = tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.blocking_read();
-            control.run_hub(request, candidate)
+            if request.scope == Some(RequestedScope::Home) {
+                let name = required("name", &request.name)?;
+                let Some(skill) = home::parse(documents).find(|s| s.name == name) else {
+                    return fail("Skill not found.");
+                };
+                let mut preview = History::default().preview(&skill.content);
+                preview["versions"] = json!([]);
+                return Ok(preview);
+            }
+            let list = request.action == "list";
+            let mut result = control.run_hub(request, candidate)?;
+            if list {
+                result["home"] =
+                    Value::Array(home::parse(documents).map(|s| s.summary()).collect());
+            }
+            Ok(result)
         })
         .await
-        .map_err(|e| Fail::other(e.to_string()))?
+        .map_err(|e| Fail::other(e.to_string()))??;
+        if has_home && !can_read_home() {
+            if home_preview {
+                return fail("Skill not found.");
+            }
+            response["home"] = json!([]);
+        }
+        Ok(response)
     }
 
     fn run_hub(&self, request: Request, candidate: Option<source::Candidate>) -> R<Value> {

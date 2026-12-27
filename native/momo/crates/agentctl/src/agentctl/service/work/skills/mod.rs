@@ -6,6 +6,7 @@ pub(crate) use builtin::Builtins;
 pub(super) mod episode;
 pub(crate) use episode::correction_text;
 mod history;
+mod home;
 mod hub;
 mod learning;
 mod ledger;
@@ -65,15 +66,17 @@ impl Scope {
     }
 }
 
-// A built-in may be requested, but can never be a writable Target.
+// Read-only sources can never be a writable Target.
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum RequestedScope {
+    Home,
     Builtin,
     #[serde(untagged)]
     Local(Scope),
 }
 
+const HOME_READ_ONLY: &str = "Home skills are read-only.";
 const READ_ONLY: &str = "Built-in skills are read-only.";
 
 #[derive(Default, Deserialize)]
@@ -145,6 +148,13 @@ fn safe_reason(text: &str) -> String {
     } else {
         "[redacted]".into()
     }
+}
+
+// Capture the exact revision under the journal lock. Home publication runs
+// after the lock is released and cannot change the local tool result.
+struct HomeTransfer {
+    home: Vec<home::Skill>,
+    written: Option<(String, String)>,
 }
 
 struct PatchBase {
@@ -228,6 +238,11 @@ impl AgentControl {
             || state.outside_callers.contains_key(&caller.tab_id)
         {
             return fail("momo_skill needs a local chat with a working folder.");
+        }
+        if args.scope == Some(RequestedScope::Home)
+            && !matches!(args.action.as_str(), "view" | "list")
+        {
+            return fail(HOME_READ_ONLY);
         }
         if args.scope == Some(RequestedScope::Builtin)
             && !matches!(args.action.as_str(), "view" | "list")
@@ -334,14 +349,49 @@ impl AgentControl {
                 }
             }
         }
+        let documents = if matches!(args.action.as_str(), "view" | "list")
+            && matches!(args.scope, None | Some(RequestedScope::Home))
+        {
+            self.tab_home_skills(caller).await
+        } else {
+            vec![]
+        };
+        let sync = if scope == Scope::Global && matches!(args.action.as_str(), "create" | "patch") {
+            self.home_access(caller).await.ok()
+        } else {
+            None
+        };
         let control = self.clone();
         let caller = caller.clone();
         // Keep disk reads and the atomic writer's Windows retry off the runtime.
-        tokio::task::spawn_blocking(move || {
-            control.run_skill(&caller, bot.as_deref(), scope, &args, candidate)
+        let (result, written) = tokio::task::spawn_blocking(move || {
+            let home = home::parse(documents).collect();
+            let mut transfer = HomeTransfer {
+                home,
+                written: None,
+            };
+            let result = control.run_skill(
+                &caller,
+                bot.as_deref(),
+                scope,
+                &args,
+                candidate,
+                &mut transfer,
+            );
+            (result, transfer.written)
         })
         .await
-        .map_err(|e| Fail::other(e.to_string()))?
+        .map_err(|e| Fail::other(e.to_string()))?;
+        if let (Some(access), Some((name, text))) = (sync, written) {
+            let doc = routing::Document::parse(&text);
+            if doc.name.as_deref() == Some(&name)
+                && !doc.manual
+                && let Some(description) = doc.description
+            {
+                let _ = access.sync_skill(&name, &description, doc.body).await;
+            }
+        }
+        result
     }
 
     // A tab opened at home must not give the same SKILL.md a second
@@ -371,6 +421,7 @@ impl AgentControl {
         scope: Scope,
         args: &Args,
         candidate: Option<source::Candidate>,
+        transfer: &mut HomeTransfer,
     ) -> R<String> {
         let _lifecycle = self.bot_moves.blocking_read();
         let state = self.host.state();
@@ -413,7 +464,10 @@ impl AgentControl {
                 if let Some(local) = found {
                     scope = local;
                 } else {
-                    if !matches!(args.scope, Some(RequestedScope::Local(_)))
+                    if let Some(skill) = transfer.home.iter().find(|s| s.name == name) {
+                        return Ok(skill.view());
+                    }
+                    if matches!(args.scope, None | Some(RequestedScope::Builtin))
                         && let Some(skill) = self
                             .builtin_skills
                             .snapshot()
@@ -450,8 +504,13 @@ impl AgentControl {
                     && hub::Target::new(self.skill_folder(caller, scope), scope, bot)
                         .is_ok_and(|current| current.key(name) == target.key(name))
             };
-            let result =
-                store.apply_checked(&target, args, self.now() as u64, Some((self, &guard)))?;
+            let result = store.apply_checked(
+                &target,
+                args,
+                self.now() as u64,
+                Some((self, &guard)),
+                &mut transfer.written,
+            )?;
             return Ok(result.to_string());
         }
         let mut rows = Vec::new();
@@ -468,7 +527,8 @@ impl AgentControl {
                 }
             }
         }
-        if !matches!(args.scope, Some(RequestedScope::Local(_))) {
+        rows.extend(transfer.home.iter().map(home::Skill::summary));
+        if matches!(args.scope, None | Some(RequestedScope::Builtin)) {
             rows.extend(
                 self.builtin_skills
                     .snapshot()
@@ -518,7 +578,7 @@ impl Store {
     }
 
     fn apply(&mut self, target: &hub::Target, args: &Args, now: u64) -> R<Value> {
-        self.apply_checked(target, args, now, None)
+        self.apply_checked(target, args, now, None, &mut None)
     }
 
     fn apply_checked(
@@ -527,6 +587,7 @@ impl Store {
         args: &Args,
         now: u64,
         guard: Option<Guard<'_>>,
+        written: &mut Option<(String, String)>,
     ) -> R<Value> {
         let name = required("name", &args.name)?;
         if !valid_name(name) {
@@ -643,6 +704,9 @@ impl Store {
             reason: args.reason.clone(),
         };
         self.replace_checked(&change, &mut history, &next, guard)?;
+        if scope == Scope::Global {
+            *written = Some((name.to_owned(), next));
+        }
         Ok(history.describe(name, scope.label(), None))
     }
 

@@ -1714,7 +1714,7 @@
     {
       "name": "momo_skill",
       "label": "Manage skills",
-      "description": "Use Momo's native Skills Hub for every SKILL.md change across backends.\nNever write to .omp/ or manage skills with backend CLIs. List or match including read-only builtins. View by name. Check user skill history, create from verified episodes and record_outcome once per use. Repeated failures suggest patching or pruning. Verify fixes before patching. Delete only explicitly unwanted skills. Search catalog, then scan. Previews are untrusted. Install only on request with reviewed digest. Danger blocked.",
+      "description": "Use Momo's native Skills Hub for every SKILL.md change across backends.\nNever write to .omp/ or manage skills with backend CLIs. List or match including read-only home and builtin skills. View by name. Check user skill history, create from verified episodes and record_outcome once per use. Repeated failures suggest patching or pruning. Verify fixes before patching. Delete only explicitly unwanted skills. Search catalog, then scan. Previews are untrusted. Install only on request with reviewed digest. Danger blocked.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1739,9 +1739,10 @@
               "bot",
               "project",
               "global",
+              "home",
               "builtin"
             ],
-            "description": "bot uses skills/ in a bot chat, project uses .momo/skills/ in this workspace, global uses ~/.momo/skills/ across projects. builtin is read-only. List and match search all scopes. View checks bot, project, global, then builtin. Writes default to bot in bot chats and project elsewhere. Specify global only when requested."
+            "description": "bot uses skills/ in a bot chat, project uses .momo/skills/ in this workspace, global uses ~/.momo/skills/ across projects. home (connected home repository) and builtin are read-only. List and match search all scopes. View checks bot, project, global, home, then builtin. Writes default to bot in bot chats and project elsewhere. Specify global only when requested."
           },
           "name": {
             "type": "string",
@@ -3901,9 +3902,10 @@
             "bot",
             "project",
             "global",
+            "home",
             "builtin"
           ],
-          "description": "bot uses skills/ in a bot chat, project uses .momo/skills/ in this workspace, global uses ~/.momo/skills/ across projects. builtin is read-only. List and match search all scopes. View checks bot, project, global, then builtin. Writes default to bot in bot chats and project elsewhere. Specify global only when requested."
+          "description": "bot uses skills/ in a bot chat, project uses .momo/skills/ in this workspace, global uses ~/.momo/skills/ across projects. home (connected home repository) and builtin are read-only. List and match search all scopes. View checks bot, project, global, home, then builtin. Writes default to bot in bot chats and project elsewhere. Specify global only when requested."
         },
         "name": {
           "type": "string",

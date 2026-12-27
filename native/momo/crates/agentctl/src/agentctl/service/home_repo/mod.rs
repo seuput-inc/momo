@@ -6,6 +6,7 @@ mod evidence;
 pub(crate) mod jit;
 pub(crate) mod learning;
 mod metrics;
+mod skills;
 mod tools;
 
 use std::{
