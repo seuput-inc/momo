@@ -86,27 +86,30 @@ impl Prepared {
             ..
         } = read;
         let note = update["note"].as_str();
-        let replay = if matches!(request.replay, Replay::Never) || update["snapshot"] == true {
-            if let Some(note) = note {
-                context_compiler::append_turn_context(input, note);
-            }
-            match request.replay {
-                Replay::Never => None,
-                _ => note.map(str::to_owned),
-            }
+        let snapshot = update["snapshot"] == true;
+        let replay = if matches!(request.replay, Replay::Never) {
+            None
+        } else if snapshot {
+            note.map(str::to_owned)
+        } else if note.is_some() {
+            after_patch
         } else {
-            // A live conversation gets only the patch. A stateless request
-            // or a rollover needs exactly one complete, current snapshot.
-            if matches!(request.replay, Replay::OnRollover) {
-                input.live_memory_patch = note.map(str::to_owned);
-            }
-            input.prior_memory = if note.is_some() {
-                after_patch
-            } else {
-                request.previous.and_then(|held| held.replay)
-            };
-            input.prior_memory.clone()
+            request.previous.and_then(|held| held.replay)
         };
+        match request.replay {
+            // Direct API always needs one complete note in the same slot,
+            // including the first turn and the first turn after compaction.
+            Replay::EveryRequest => input.prior_memory.clone_from(&replay),
+            Replay::OnRollover if !snapshot => {
+                input.live_memory_patch = note.map(str::to_owned);
+                input.prior_memory.clone_from(&replay);
+            }
+            Replay::OnRollover | Replay::Never => {
+                if let Some(note) = note {
+                    context_compiler::append_turn_context(input, note);
+                }
+            }
+        }
         let _ = request.receipt.set(Delivered {
             cursor: update["cursor"].take(),
             replay,
@@ -266,6 +269,41 @@ mod tests {
                 name: "Ada".into(),
                 first_run: false,
             });
+            if matches!(backend, BackendId::DirectApi(_)) {
+                lane.mcp_context = Some("MCP servers: test".into());
+                let body = "메모 🚀\n".repeat(256);
+                std::fs::write(&path, &body).unwrap();
+                let first = turn(&mut lane, true, true).await;
+                let replay = turn(&mut lane, false, true).await;
+                let (a, start) = context_compiler::direct_system(&first).unwrap();
+                let (b, next) = context_compiler::direct_system(&replay).unwrap();
+                let note = bot_rules::quoted_memory(Some(&body));
+                // Previously the snapshot went after guidance and its replay
+                // before MCP. Compare the same bytes across the two turns.
+                let raw = first.system_prompt.as_deref().unwrap();
+                let old_first = format!("{raw}\n\n{note}");
+                let mut old_replay = raw.to_owned();
+                old_replay.insert_str(start, &format!("\n\n{note}"));
+                let common =
+                    |x: &str, y: &str| x.bytes().zip(y.bytes()).take_while(|(a, b)| a == b).count();
+                let before = common(&old_first, &old_replay);
+                let after = common(&a, &b);
+                eprintln!(
+                    "Direct bot system prefix: {before} -> {after}/{} bytes",
+                    a.len()
+                );
+                assert!(before < after);
+                assert_eq!(after, a.len());
+                assert_eq!((start, a.len()), (next, b.len()));
+                assert_eq!(
+                    &a[start..],
+                    format!("\n\nMCP servers: test\n\n{note}\n\nwarning")
+                );
+                for input in [first, replay] {
+                    assert_eq!(input.prior_memory.as_ref(), Some(&note));
+                    assert!(!json!(input).to_string().contains("메모 🚀"));
+                }
+            }
             if matches!(
                 backend,
                 BackendId::DirectApi(_) | BackendId::ProviderCli(Antigravity)
@@ -401,27 +439,13 @@ mod tests {
                 session,
                 123,
             );
-            assert!(
-                turn(&mut lane, false, false)
-                    .await
-                    .system_prompt
-                    .unwrap()
-                    .contains(&base)
-            );
-            assert!(
-                turn(&mut lane, false, true)
-                    .await
-                    .system_prompt
-                    .unwrap()
-                    .contains(&base)
-            );
-            assert!(
-                turn(&mut lane, true, true)
-                    .await
-                    .system_prompt
-                    .unwrap()
-                    .contains(&base)
-            );
+            let sent = |input: TurnInput| match backend {
+                BackendId::DirectApi(_) => context_compiler::direct_system(&input).unwrap().0,
+                _ => input.system_prompt.unwrap(),
+            };
+            for (fresh, delivered) in [(false, false), (false, true), (true, true)] {
+                assert!(sent(turn(&mut lane, fresh, delivered).await).contains(&base));
+            }
             // Both records point at the new folder, so ownership checks alone
             // would still pass. Never replay the old folder's memory or cursor.
             let (mut input, request) = lane.prepare_input("lane958", "go".into(), false);
@@ -454,29 +478,11 @@ mod tests {
                 publish(backend, json!({}), true, folder);
             }
             ctl.bots().change("b958", |bot| bot.paused = true);
-            assert!(
-                !turn(&mut lane, false, true)
-                    .await
-                    .system_prompt
-                    .unwrap()
-                    .contains(&base)
-            );
+            assert!(!sent(turn(&mut lane, false, true).await).contains(&base));
             ctl.bots().change("b958", |bot| bot.paused = false);
-            assert!(
-                turn(&mut lane, false, true)
-                    .await
-                    .system_prompt
-                    .unwrap()
-                    .contains(&base)
-            );
+            assert!(sent(turn(&mut lane, false, true).await).contains(&base));
             lane.bot.as_mut().unwrap().id = "wrong".into();
-            assert!(
-                !turn(&mut lane, true, true)
-                    .await
-                    .system_prompt
-                    .unwrap()
-                    .contains(&base)
-            );
+            assert!(!sent(turn(&mut lane, true, true).await).contains(&base));
         }
         publish(BackendId::Omp, json!({}), true, folder);
         let stock = Handoff::default()

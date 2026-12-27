@@ -1468,14 +1468,22 @@ impl ServerTools {
         )
     }
 
+    // A connection opened lazily after a cache hit can receive the same
+    // tools/list_changed notice as the one that fetched the original list.
+    async fn connect(server: UserMcpServer, root: &Path) -> Option<McpClient> {
+        let key = Self::cache_key(&server, root);
+        let mut client = McpClient::connect(server.transport, root).await?;
+        client.listing.cache_key = Some(key);
+        Some(client)
+    }
+
     // A malformed page is a discovery failure. Never authorize a partial
     // listing or hide a server's tools by caching a failed listing as empty.
     async fn live(server: &UserMcpServer, root: &Path) -> Option<(McpClient, Vec<ListedTool>)> {
         let deadline = Instant::now() + DISCOVERY_TIMEOUT;
-        let mut client = timeout_at(deadline, McpClient::connect(server.transport.clone(), root))
+        let mut client = timeout_at(deadline, Self::connect(server.clone(), root))
             .await
             .ok()??;
-        client.listing.cache_key = Some(Self::cache_key(server, root));
         match timeout_at(deadline, client.list(ListedTool::parse)).await {
             Ok(Some(list)) => Some((client, list)),
             _ => {
@@ -1557,13 +1565,34 @@ struct TurnClient {
     client: Option<McpClient>,
 }
 
+// Only the model can omit the text fallback. A plan may select any original
+// field, and must check the whole response for reflected credentials first.
+fn model_output(mut value: Value) -> String {
+    if value.get("isError").is_none_or(|flag| flag == false)
+        && let Some([block]) = value["content"].as_array().map(Vec::as_slice)
+        && block["type"] == "text"
+        && block.as_object().is_some_and(|fields| fields.len() == 2)
+        && let Some(text) = block["text"].as_str()
+        && let structured @ (Value::Object(_) | Value::Array(_)) = &value["structuredContent"]
+        && super::tool_output::same_json_value(text, structured)
+    {
+        value["content"] = json!([]);
+    }
+    value.to_string()
+}
+
 impl TurnClient {
     fn allowed(&self) -> bool {
         !self.bot
             || !matches!(bot_scope(&self.root), Some(Some(allowed)) if !allowed.contains(&self.server))
     }
 
-    async fn call(&mut self, original: &str, args: &Value) -> Option<ToolExecutionResult> {
+    async fn call(
+        &mut self,
+        original: &str,
+        args: &Value,
+        output: fn(Value) -> String,
+    ) -> Option<ToolExecutionResult> {
         let denied = || ToolExecutionResult {
             is_error: true,
             output: UserMcpSkip::NotAllowed.code().into(),
@@ -1573,7 +1602,11 @@ impl TurnClient {
             if !self.allowed() {
                 return Some(denied());
             }
-            self.client = Some(McpClient::connect(self.transport.clone(), &self.root).await?);
+            let server = UserMcpServer {
+                name: self.server.clone(),
+                transport: self.transport.clone(),
+            };
+            self.client = Some(ServerTools::connect(server, &self.root).await?);
         }
         // Both an approval card and the initialize handshake can outlast a grant.
         if !self.allowed() {
@@ -1589,7 +1622,7 @@ impl TurnClient {
             .await?;
         Some(ToolExecutionResult {
             is_error: value["isError"].as_bool().unwrap_or(false),
-            output: value.to_string(),
+            output: output(value),
         })
     }
 }
@@ -1607,16 +1640,47 @@ pub(crate) struct DirectMcp {
     clients: Vec<TurnClient>,
     routes: BTreeMap<String, (usize, String)>,
     failed_servers: BTreeSet<String>,
+    // Include the resolved transport, even for a failed or empty listing. A
+    // replacement server can reuse both the old server name and tool alias.
+    fingerprints: BTreeMap<String, String>,
 }
 
 impl DirectMcp {
-    pub(crate) fn server_for(&self, name: &str) -> Option<&str> {
+    pub(crate) fn server_fingerprint(&self, name: &str) -> Option<&str> {
         let (index, _) = self.routes.get(name)?;
-        Some(&self.clients[*index].server)
+        self.fingerprints
+            .get(&self.clients[*index].server)
+            .map(String::as_str)
     }
 
-    pub(crate) fn discovery_failed(&self, server: &str) -> bool {
-        self.failed_servers.contains(server)
+    pub(crate) fn discovery_failed(&self, fingerprint: &str) -> bool {
+        self.failed_servers.iter().any(|name| {
+            self.fingerprints
+                .get(name)
+                .is_some_and(|id| id == fingerprint)
+        })
+    }
+
+    fn fingerprints(mcp: &UserMcp) -> BTreeMap<String, String> {
+        mcp.servers
+            .iter()
+            .map(|server| {
+                (
+                    server.name.clone(),
+                    UserMcp::fingerprint_of(std::slice::from_ref(server)),
+                )
+            })
+            .collect()
+    }
+
+    /// Check live host grants, project trust and credentials before reusing
+    /// the turn's clients. Rechecking a listing starts no process.
+    pub(crate) fn is_current(&self, spec: &SessionSpec, backend: BackendId) -> bool {
+        self.clients.iter().all(|c| {
+            c.client
+                .as_ref()
+                .is_none_or(|client| !client.listing.changed)
+        }) && self.fingerprints == Self::fingerprints(&Self::config(spec, backend))
     }
 
     pub(crate) fn has_tools(&self) -> bool {
@@ -1637,18 +1701,28 @@ impl DirectMcp {
         schemas: &mut Vec<ToolSchema>,
         summaries: Option<&mut Vec<Capability>>,
     ) -> Self {
+        Self::list_config(
+            spec,
+            backend,
+            schemas,
+            summaries,
+            Self::config(spec, backend),
+        )
+        .await
+    }
+
+    fn config(spec: &SessionSpec, backend: BackendId) -> UserMcp {
         if spec.approval_mode == ApprovalMode::ReadOnly {
-            return Self::default();
+            return UserMcp::default();
         }
         // Discovery itself starts processes and can send configured headers.
         // A checkout cannot supply either before an Ask card has even appeared.
         let project =
             (spec.approval_mode == ApprovalMode::FullAccess).then_some(spec.cwd.as_path());
         let Some(source) = UserMcpSource::hosted(spec) else {
-            return Self::default();
+            return UserMcp::default();
         };
-        let mcp = source.reachable(project, backend, crate::clock::wall_ms() as i64);
-        Self::list_config(spec, backend, schemas, summaries, mcp).await
+        source.reachable(project, backend, crate::clock::wall_ms() as i64)
     }
 
     async fn list_config(
@@ -1660,7 +1734,10 @@ impl DirectMcp {
     ) -> Self {
         let mut group = tokio::task::JoinSet::new();
         let keep_client = summaries.is_none();
-        let mut result = Self::default();
+        let mut result = Self {
+            fingerprints: Self::fingerprints(&mcp),
+            ..Self::default()
+        };
         for server in mcp.servers {
             // Only an admitted server can be temporarily unavailable. Remove
             // successes below, including a confirmed empty list.
@@ -1737,8 +1814,17 @@ impl DirectMcp {
     }
 
     pub(crate) async fn call(&mut self, name: &str, args: &Value) -> Option<ToolExecutionResult> {
+        self.call_with(name, args, model_output).await
+    }
+
+    async fn call_with(
+        &mut self,
+        name: &str,
+        args: &Value,
+        output: fn(Value) -> String,
+    ) -> Option<ToolExecutionResult> {
         let (index, original) = self.routes.get(name)?;
-        let call = self.clients[*index].call(original, args);
+        let call = self.clients[*index].call(original, args, output);
         Some(
             timeout(Duration::from_secs(60), call)
                 .await
@@ -1884,7 +1970,10 @@ impl ReadOnlyMcp {
             .as_mut()?
             .drain_notices()
             .await?;
-        let mut reply = self.direct.call(tool, args).await?;
+        let mut reply = self
+            .direct
+            .call_with(tool, args, |value| value.to_string())
+            .await?;
         // Check before clipping, projection or any intermediate checkpoint.
         // Keep secrets out of both the public result and same-server chaining.
         if self.direct.clients[0]
@@ -2079,6 +2168,35 @@ pub(crate) mod tests {
             assert_eq!(projected().servers[0].name, "notes");
             assert_eq!(session_fingerprint(&spec), initial);
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_change_on_a_lazily_connected_server_invalidates_the_cached_listing() {
+        let script = LIST_NOTES.replace(
+            "*tools/call*) echo",
+            r#"*tools/call*) echo '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'; echo"#,
+        );
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        let tools = discover_mcp_tools(&spec, backend).await;
+        let mut direct = DirectMcp::discover(&spec, backend, &mut vec![]).await;
+        assert!(direct.is_current(&spec, backend));
+        assert!(
+            !direct
+                .call(&tools[0].name, &json!({}))
+                .await
+                .unwrap()
+                .is_error
+        );
+        assert!(!direct.is_current(&spec, backend));
+        let key = ServerTools::cache_key(&UserMcp::for_plan(&spec).servers[0], dir.path());
+        assert!(!LISTINGS.relock().contains_key(&key));
     }
 
     #[cfg(unix)]
@@ -2549,6 +2667,117 @@ pub(crate) mod tests {
         assert!(!crate::sys::alive(pid));
         assert!(!dir.path().join("second-page").exists());
         assert_eq!(discover_mcp_tools(&spec, backend).await.len(), 2);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_direct_model_output_omits_a_duplicate_text_fallback() {
+        let result = json!({
+            "content":[{"type":"text","text":" { \"n\": 1 } "}],
+            "structuredContent":{"n":1},
+            "_meta":{"cursor":"next"},
+            "isError":false
+        });
+        let script = format!(
+            r#"{LIST_NOTES}
+            id=4
+            case "$call" in *tools/list*)
+                echo '{{"jsonrpc":"2.0","id":4,"result":{{"tools":[{{"name":"find","annotations":{{"readOnlyHint":true}},"inputSchema":{{}}}}]}}}}'
+                read -r call
+                id=5
+            ;; esac
+            printf '{{"jsonrpc":"2.0","id":%s,"result":%s}}\n' "$id" '{result}'
+        "#
+        );
+        let dir = agent_dir(
+            &json!({"mcpServers":{"local":{"command":"/bin/sh","args":["-c",script]}}}),
+            &[],
+        );
+        let mut spec = hosted_spec(dir.path());
+        spec.cwd = dir.path().to_owned();
+        let backend = BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic);
+        spec.backend = Some(backend);
+        let mut direct = DirectMcp::discover(&spec, backend, &mut vec![]).await;
+        let reply = direct.call("mcp__local__find", &json!({})).await.unwrap();
+        assert!(!reply.is_error);
+        let mut expected = result.clone();
+        expected["content"] = json!([]);
+        assert_eq!(reply.output, expected.to_string());
+
+        let mut plan = ReadOnlyMcp::connect(&spec, "local").await.unwrap();
+        let reply = plan.call(&spec, "find", &json!({})).await.unwrap();
+        plan.close().await;
+        assert!(!reply.is_error);
+        assert_eq!(reply.output, result.to_string());
+    }
+
+    #[test]
+    fn mcp_model_output_keeps_the_structured_value_and_metadata() {
+        let escaped = json!({
+            "content":[{"type":"text","text":r#"{"\u006e":"\u2603 \"\\,{}"}"#}],
+            "structuredContent":{"n":"☃ \"\\,{}"}
+        });
+        let result: Value = serde_json::from_str(&model_output(escaped.clone())).unwrap();
+        assert_eq!(result["content"], json!([]));
+        assert_eq!(result["structuredContent"], escaped["structuredContent"]);
+
+        let rows = vec![json!({"text":" a  b 🐈 ", "nested":[42, true, null]}); 150];
+        for (structured, text) in [
+            (
+                json!({"cursor":1,"rows":rows}),
+                json!({"rows":rows,"cursor":1}),
+            ),
+            (json!(rows), json!(rows)),
+        ] {
+            let mut original = json!({
+                "content":[{"type":"text","text":serde_json::to_string_pretty(&text).unwrap()}],
+                "structuredContent":structured,
+                "_meta":{"id":42}
+            });
+            let before = original.to_string().len();
+            let short = model_output(original.clone());
+            assert!(short.len() < before);
+            original["content"] = json!([]);
+            assert_eq!(short, original.to_string());
+            eprintln!("MCP duplicate JSON: {before} -> {} B", short.len());
+        }
+    }
+
+    #[test]
+    fn mcp_model_output_requires_an_exact_standalone_json_duplicate() {
+        let block = json!({"type":"text","text":r#"{"n":1}"#});
+        let mut changed = vec![
+            json!({"content":[block]}),
+            json!({"structuredContent":{"n":1}}),
+            json!({"content":[block],"structuredContent":{"n":1},"isError":true}),
+            json!({"content":[block],"structuredContent":{"n":2}}),
+            json!({"content":[block],"structuredContent":{"n":1,"other":true}}),
+            json!({"content":[block,{"type":"text","text":"note"}],"structuredContent":{"n":1}}),
+            json!({"content":[block,{"type":"image","data":"AA=="}],"structuredContent":{"n":1}}),
+            json!({"content":[{"type":"text","text":"1"}],"structuredContent":1}),
+            json!({"content":[{"type":"text","text":"[2,1]"}],"structuredContent":[1,2]}),
+            json!({"content":[{"type":"text","text":"[-0.0]"}],"structuredContent":[0.0]}),
+            json!({"content":[{"type":"text","text":"[1.00000000000000001]"}],"structuredContent":[1.0]}),
+        ];
+        for text in [
+            r#"note: {"n":1}"#,
+            r#"{"n":1} note"#,
+            r#"{"n":1} {"n":1}"#,
+            r#"{"n":0,"n":1}"#,
+            r#"{"n":0,"\u006e":1}"#,
+            r#"{"n":1"#,
+        ] {
+            changed
+                .push(json!({"content":[{"type":"text","text":text}],"structuredContent":{"n":1}}));
+        }
+        for key in ["annotations", "_meta"] {
+            let mut extra = block.clone();
+            extra[key] = json!({"priority":0.7});
+            changed.push(json!({"content":[extra],"structuredContent":{"n":1}}));
+        }
+        for original in changed {
+            assert_eq!(model_output(original.clone()), original.to_string());
+        }
     }
 
     #[cfg(unix)]

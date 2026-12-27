@@ -185,7 +185,10 @@ impl Sections {
 /// capability index with the rules, before mutable memory and turn guidance.
 /// Return the byte boundary for providers with explicit cache breakpoints.
 pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
-    let text = input.system_prompt.as_deref()?;
+    let Some(text) = input.system_prompt.as_deref() else {
+        // A snapshot by itself has no cacheable bytes.
+        return input.prior_memory.clone().map(|note| (note, 0));
+    };
     if !matches!((input.memory_start, input.capabilities_start), (Some(m), Some(i)) if m < i) {
         // The lane already compiled this turn. Avoid copying and rejoining
         // each section and preserve a tail at byte zero (no standing rules).
@@ -197,10 +200,18 @@ pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
                     .and_then(|prefix| prefix.strip_suffix("\n\n"))
                     .map_or(0, str::len)
             });
-        let mut system = text.to_owned();
-        if let Some(memory) = &input.prior_memory {
-            system.insert_str(end, &format!("\n\n{memory}"));
-        }
+        // Match the inspector: live MCP instructions, the current snapshot,
+        // then skill guidance and recovery. Keep them all outside the cache boundary.
+        let system = match input.prior_memory.as_deref() {
+            Some(memory) => match input
+                .turn_context_start
+                .and_then(|start| text.split_at_checked(start))
+            {
+                Some((head, tail)) => format!("{head}{memory}\n\n{tail}"),
+                None => format!("{text}\n\n{memory}"),
+            },
+            None => text.to_owned(),
+        };
         return Some((system, end));
     }
     let (parts, once) = Sections::split(text, input);
@@ -210,7 +221,7 @@ pub fn direct_system(input: &TurnInput) -> Option<(String, usize)> {
         system.push_str(&index);
     }
     let prefix = system.len();
-    for dynamic in [input.prior_memory.as_deref(), parts.memory.as_deref(), once]
+    for dynamic in [parts.memory.as_deref(), input.prior_memory.as_deref(), once]
         .into_iter()
         .flatten()
     {
@@ -244,6 +255,47 @@ mod tests {
         assert_eq!(
             input.prompt_after_compaction(),
             format!("{}\n\n{roster}", input.prompt)
+        );
+    }
+
+    #[test]
+    fn direct_memory_uses_the_inspector_slot_before_guidance_and_recovery() {
+        let note = "메모 🚀\n\nMCP servers\n\nwarning";
+        let mut bare = TurnInput::text("go");
+        assert_eq!(direct_system(&bare), None);
+        bare.prior_memory = Some(note.into());
+        assert_eq!(direct_system(&bare), Some((note.into(), 0)));
+        for mcp in [None, Some("MCP servers")] {
+            for index in ["", "inventory"] {
+                for warning in ["", "warning"] {
+                    let sections = ["rules 🔒"].into_iter().chain(mcp);
+                    let mut live = standing("go".into(), sections.clone(), 1);
+                    let mut inspector = standing("go".into(), sections.chain([note]), 1);
+                    for turn in [&mut live, &mut inspector] {
+                        route(turn, index, warning);
+                        if !warning.is_empty() {
+                            append_turn_context(turn, "goal");
+                        }
+                    }
+                    live.prior_memory = Some(note.into());
+                    assert_eq!(direct_system(&live), direct_system(&inspector));
+                }
+            }
+        }
+
+        // Older callers add the inventory after live context.
+        let mut old = standing("go".into(), ["rules", "MCP servers"].into_iter(), 1);
+        let raw = old.system_prompt.as_mut().unwrap();
+        raw.push_str("\n\n");
+        old.capabilities_start = Some(raw.len());
+        raw.push_str("inventory");
+        append_turn_context(&mut old, "warning");
+        old.prior_memory = Some(note.into());
+        let (system, end) = direct_system(&old).unwrap();
+        assert_eq!(&system[..end], "rules\n\ninventory");
+        assert_eq!(
+            &system[end..],
+            format!("\n\nMCP servers\n\n{note}\n\nwarning")
         );
     }
 
