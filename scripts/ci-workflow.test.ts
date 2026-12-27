@@ -13,8 +13,12 @@ import {
 import costs from "./e2e-shard-costs.json";
 import { deal } from "./shard-deal";
 
+function workflow(name: string) {
+	return parse(readFileSync(join(import.meta.dirname, "../.github/workflows", `${name}.yml`), "utf8"));
+}
+
 function jobs(name: string) {
-	return parse(readFileSync(join(import.meta.dirname, "../.github/workflows", `${name}.yml`), "utf8")).jobs;
+	return workflow(name).jobs;
 }
 
 interface Step {
@@ -151,6 +155,48 @@ it("partitions all Windows lib tests exactly once, including future crates (#656
 	expect(owners("momo_base")).toHaveLength(1);
 });
 
+it("leaves release commits to release.yml and keeps dev pushes free of full CI", () => {
+	const ci = workflow("ci");
+	const mac = workflow("mac-main");
+	const release = workflow("release");
+	for (const file of [ci, mac, release]) expect(file.on.push.branches).toEqual(["main"]);
+	expect(release.on.push.paths).toContain("package.json");
+	const skipRelease = "!startsWith(github.event.head_commit.message, 'release: v')";
+	for (const job of ["static", "tooling", "check", "build", "native"]) expect(ci.jobs[job].if).toContain(skipRelease);
+	expect(mac.jobs.mac.if).toContain(skipRelease);
+});
+
+it("checks the contracts and build paths in the release even without a pre-existing CI run", () => {
+	const release = jobs("release");
+	const steps: Step[] = release.static.steps;
+	expect(steps[0].with).toMatchObject({ "fetch-depth": 0, filter: "blob:none" });
+	const commands = steps.map(step => step.run).join("\n");
+	for (const command of [
+		"bun run check:types",
+		"bunx biome check",
+		"bun scripts/lint-surfaces.mjs",
+		"bun scripts/rust-runtime-scope.ts --check-inventory",
+		"bun run licenses:check",
+		'bun scripts/lint-fix-tests.mjs "$BASE..$HEAD_SHA"',
+	])
+		expect(commands).toContain(command);
+	expect(release.static.if).toContain("needs.prepare.outputs.ci_verified != 'true'");
+	const bundle: Step[] = release.build.steps;
+	const upload = bundle.findIndex(step => step.with?.name === "out");
+	expect(bundle.slice(0, upload).map(step => step.run)).toEqual(
+		expect.arrayContaining([
+			"bun run build",
+			"bun scripts/out-snapshot.ts publish",
+			"bun scripts/check-build-paths.ts",
+		]),
+	);
+	expect(release.publish.if).toContain("needs.build.result == 'success'");
+	expect(release.publish.if).toContain("needs.static.result == 'success'");
+	expect(release.check.steps).toContainEqual(
+		expect.objectContaining({ run: expect.stringContaining("work-verdict-replay.test.tsx") }),
+	);
+});
+
 it("keeps the release preflight checkout small while retaining the parent comparison (#668)", () => {
 	const release = jobs("release");
 	const checkout = release.prepare.steps.find((step: Step) => step.uses?.startsWith("actions/checkout@"));
@@ -223,6 +269,11 @@ it("keys the shared Rust cache prefix on native/momo's virtual root and cargo co
 	const steps = (dir: string): Step[] =>
 		parse(readFileSync(join(root, ".github/actions", dir, "action.yml"), "utf8")).runs.steps;
 	const cache = steps("native-toolchain").find(step => step.uses?.startsWith("Swatinem/rust-cache@"));
+	// All branches restore. Avoid a second branch-scoped copy of main's multi-GB caches.
+	expect(cache?.if).toBeUndefined();
+	const expr = (value: string) => `\${{ ${value} }}`;
+	expect(cache?.with?.["save-if"]).toBe(expr("github.ref == 'refs/heads/main'"));
+	expect(cache?.with?.["shared-key"]).toBe(expr("inputs.shared-key"));
 	const hashed = /^v0-rust-\$\{\{ hashFiles\((.+)\) \}\}$/
 		.exec(String(cache?.with?.["prefix-key"]))?.[1]
 		.split(",")

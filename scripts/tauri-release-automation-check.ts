@@ -63,6 +63,26 @@ function expectAutomation(binary: string): void {
 	console.log(`test host ${binary} holds ${found.join(", ")}: the scan sees the plugin when it is there`);
 }
 
+// Windows can spend over a second refusing a connection. Test every endpoint
+// together in each round so a slow refusal cannot delay checking another port.
+export async function requireClosedPorts(
+	ports: readonly { port: number; what: string }[],
+	exited: Promise<never>,
+	check = listening,
+): Promise<void> {
+	const endpoints = ports.flatMap(({ port, what }) => ["127.0.0.1", "::1"].map(host => ({ host, port, what })));
+	for (let round = 0; round < 3; round++) {
+		const checks = endpoints.map(async ({ host, port, what }) => {
+			assert(
+				!(await check(host, port)),
+				`${host}:${port} accepts connections although the released host got ${what}`,
+			);
+		});
+		await Promise.race([Promise.all(checks), exited]);
+		await Promise.race([delay(300), exited]);
+	}
+}
+
 async function checkRelease(): Promise<void> {
 	const binary = process.env.MOMO_TAURI_TEST_BINARY;
 	assert(binary && path.isAbsolute(binary), "MOMO_TAURI_TEST_BINARY must name the released Tauri executable");
@@ -111,17 +131,7 @@ async function checkRelease(): Promise<void> {
 						},
 					]),
 		];
-		for (let probe = 0; probe < 3; probe++) {
-			for (const { port, what } of probed) {
-				for (const host of ["127.0.0.1", "::1"]) {
-					assert(
-						!(await Promise.race([listening(host, port), app.exited])),
-						`${host}:${port} accepts connections although the released host got ${what}`,
-					);
-				}
-			}
-			await Promise.race([delay(300), app.exited]);
-		}
+		await requireClosedPorts(probed, app.exited);
 		console.log(
 			`released app started with the test profile and ${probed.map(({ name, port }) => `${name}=${port}`).join(", ")}; nothing listens on 127.0.0.1 or [::1] at ${probed.map(({ port }) => port).join(", ")}`,
 		);

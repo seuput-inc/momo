@@ -13,8 +13,8 @@ import {
 	REQUIRED_CI_JOBS,
 	REQUIRED_CORE_CI_JOBS,
 	REQUIRED_MAC_CI_JOBS,
-	readiness,
 	releaseOnlyParent,
+	reusePlan,
 	selectCandidateRuns,
 	verifyCiForSha,
 	verifyReleaseCi,
@@ -256,26 +256,27 @@ describe("release-ci-verify", () => {
 			expect((await verify([{ id: 11, macCore: "failure" }])).result).toMatchObject({ verified: false });
 		});
 
-		it("is ready only when the release takes every build, and names each one it would repeat", async () => {
-			const all = readiness(SHA, (await verify([{ id: 11 }])).result);
-			expect(all.ready).toBe(true);
-			expect(all.lines[0]).toMatch(
-				/^READY .*run 11 the Windows core and memory builds, run 11 the macOS memory build, run 11 the macOS core build\./,
-			);
-
-			const none = readiness(SHA, (await verify([{ id: 11, stored: false }])).result);
-			expect(none.ready).toBe(false);
-			expect(none.lines).toEqual([
-				expect.stringMatching(/^NOT READY .*Windows core.*no unexpired windows-core or ai-memory-Windows artifact/),
-				expect.stringMatching(/^NOT READY .*macOS memory.*no unexpired ai-memory-macOS artifact/),
-				expect.stringMatching(/^NOT READY .*macOS core.*no unexpired macos-core artifact/),
+		it("reports optional reuse without requiring a dev run or stored binaries", async () => {
+			const all = reusePlan(SHA, (await verify([{ id: 11 }])).result);
+			expect(all).toEqual([
+				expect.stringContaining("ci.yml run 11 verified"),
+				"Can reuse the Windows core and memory builds from run 11.",
+				"Can reuse the macOS memory build from run 11.",
+				"Can reuse the macOS core build from run 11.",
 			]);
-			const macOnly = readiness(SHA, (await verify([{ id: 11, macMemory: "skipped" }])).result);
-			expect(macOnly).toMatchObject({ ready: false, lines: [expect.stringContaining("macOS memory")] });
-
-			const unverified = readiness(SHA, { verified: false, reason: "no run" });
-			expect(unverified.ready).toBe(false);
-			expect(unverified.lines).toEqual([`NOT READY ${SHA}: the release runs every test group again: no run`]);
+			const none = reusePlan(SHA, (await verify([{ id: 11, stored: false }])).result);
+			expect(none.slice(1)).toEqual([
+				expect.stringMatching(
+					/^Use main's cache or build the Windows core.*no unexpired windows-core or ai-memory-Windows artifact/,
+				),
+				expect.stringMatching(/^Use main's cache or build the macOS memory.*no unexpired ai-memory-macOS artifact/),
+				expect.stringMatching(/^Use main's cache or build the macOS core.*no unexpired macos-core artifact/),
+			]);
+			const macOnly = reusePlan(SHA, (await verify([{ id: 11, macMemory: "skipped" }])).result);
+			expect(macOnly.filter(line => line.startsWith("Use main"))).toEqual([expect.stringContaining("macOS memory")]);
+			expect(reusePlan(SHA, { verified: false, reason: "no run" })).toEqual([
+				`Running all release.yml verification jobs for ${SHA} (no run).`,
+			]);
 		});
 
 		it("takes an older green run's build when the newest has none", async () => {
@@ -304,15 +305,16 @@ describe("release-ci-verify", () => {
 		});
 	});
 
-	it("warns, without failing prepare, when the release must run every test group again", () => {
+	it("defaults to a full release gate without warning that CI is missing", () => {
 		const script = path.join(ROOT, "scripts/release-ci-verify.mjs");
 		const env = { ...process.env, GITHUB_REPOSITORY: "", GITHUB_SHA: "", GH_TOKEN: "", GITHUB_OUTPUT: "" };
 		const { status, stdout } = spawnSync(process.execPath, [script], { env, encoding: "utf8" });
 		expect(status).toBe(0);
-		expect(stdout).toMatch(/^::warning::ci\.yml verification did not match .*running all release\.yml/);
+		expect(stdout).toMatch(/^::notice::Running all release\.yml verification jobs/);
+		expect(stdout).not.toMatch(/::warning::|NOT READY/);
 	});
 
-	it("tells release.yml which run holds each build, and warns about the ones it must compile", () => {
+	it("tells release.yml which run holds each build and which builds need a cache lookup", () => {
 		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "momo-ci-builds-"));
 		try {
 			const jobs = makeGreenJobs();
@@ -347,22 +349,23 @@ describe("release-ci-verify", () => {
 					},
 				);
 				expect(status).toBe(0);
-				return { outputs: fs.readFileSync(output, "utf8"), warnings: stdout.match(/^::warning::.*$/gm) ?? [] };
+				expect(stdout).not.toMatch(/::warning::|NOT READY/);
+				return {
+					outputs: fs.readFileSync(output, "utf8"),
+					missing: stdout.match(/^::notice::Use main.*$/gm) ?? [],
+				};
 			};
 			const { id } = run;
 			expect(prepare(KEPT)).toEqual({
 				outputs: `windows_run=${id}\nmac_memory_run=${id}\nmac_core_run=${id}\n`,
-				warnings: [],
+				missing: [],
 			});
 			const coreOnly = prepare(KEPT.slice(0, 1));
 			expect(coreOnly.outputs).toBe("");
-			expect(coreOnly.warnings).toHaveLength(3);
+			expect(coreOnly.missing).toHaveLength(3);
 			expect(prepare(KEPT.slice(0, 2))).toEqual({
 				outputs: `windows_run=${id}\n`,
-				warnings: [
-					expect.stringContaining("macOS memory binary, about 8 minutes"),
-					expect.stringContaining("macOS core"),
-				],
+				missing: [expect.stringContaining("macOS memory build"), expect.stringContaining("macOS core")],
 			});
 		} finally {
 			fs.rmSync(dir, { recursive: true, force: true });
@@ -502,14 +505,12 @@ describe("release-ci-verify", () => {
 		for (const [job, output] of [
 			["bins-win", "windows_run"],
 			["bins-mac", "mac_core_run"],
-			["mac", "mac_core_run"],
 		]) {
 			const core = jobs[job].steps.find(
 				(step: { uses?: string; with?: { native?: string } }) =>
 					step.uses === "./.github/actions/install" && step.with?.native === "true",
 			);
-			// ci-wait-job.sh joins the checked step before the producer saves its Rust dependency cache.
-			if (job !== "mac") expect(core.name).toBe("Stage checked native binaries");
+			expect(core.name).toBe("Stage checked native binaries");
 			expect(core.if).toBe(job === "bins-win" ? "matrix.kind == 'core'" : undefined);
 			expect(core.with["ci-run"]).toBe(
 				`\${{ needs.prepare.outputs.ci_verified == 'true' && needs.prepare.outputs.ci_verified_via == 'exact' && needs.prepare.outputs.${output} || '' }}`,
@@ -707,8 +708,7 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			// The updater can prepare its baseline as soon as bins-mac frees a runner.
-			["mac", "release-update-mac", "mac-update-candidate", "bins-mac"],
+			["mac", "release-update-mac", "mac-update-candidate", "memory"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);
@@ -723,9 +723,8 @@ describe("release-ci-verify", () => {
 			const verify = names.indexOf(os === "mac" ? "Verify bundle" : "Verify package");
 			expect(verify).toBeGreaterThan(upload);
 			expect(names.indexOf("Prove the shipped app has no WebDriver server")).toBeGreaterThan(verify);
-			expect(steps.some((step: { run?: string }) => step.run?.includes('"Stage checked native binaries"'))).toBe(
-				true,
-			);
+			const joinStep = `"Upload checked ${os === "mac" ? "macOS" : "Windows"} binaries" --required`;
+			expect(steps.some((step: { run?: string }) => step.run?.includes(joinStep))).toBe(true);
 			const stages = action(updater);
 			const join = stages.findIndex((step: { uses?: string }) => step.uses === "./.github/actions/update-candidate");
 			expect(join).toBeGreaterThan(0);
@@ -755,19 +754,25 @@ describe("release-ci-verify", () => {
 		// Run 49394112227, filter=latest. GitHub cloned the successful mac and mac-smoke
 		// rows into attempt 2 with their original completion times and new attempt numbers.
 		const completed = {
+			build: "21:13:59",
+			"bins-mac": "21:15:40",
 			mac: "21:19:54",
 			"mac-smoke": "21:21:30",
 			"release-update-mac": "21:31:01",
 			win: "21:18:08",
+			"win-smoke": "21:20:00",
 			"win-update-real (feed)": "21:21:16",
 			"win-update-real (installer)": "21:19:16",
 			"bins-win (windows, core)": "21:17:25",
+			"bins-win (windows, release)": "21:16:00",
 			"bins-win (windows, test-automation)": "21:14:02",
 			"bins-win (windows, memory)": "21:14:04",
 			"windows-app-set / win-e2e (1)": "21:20:21",
 			"windows-app-set / win-e2e (2)": "21:20:18",
 			"windows-app-set / win-e2e (3)": "21:30:42",
 			"windows-app-set / win-e2e (4)": "21:20:20",
+			"windows-app-set / win-e2e (5)": "21:20:32",
+			"windows-app-set / win-e2e (6)": "21:20:30",
 		};
 		const rows = Object.entries(completed).map(([name, time]) => ({
 			name,
@@ -798,7 +803,10 @@ describe("release-ci-verify", () => {
 		});
 
 		it.each([
+			["mac", "21:13:58"],
+			["win", "21:17:24"],
 			["mac-smoke", "21:19:53"],
+			["win-smoke", "21:18:07"],
 			["release-update-mac", "21:19:53"],
 			["win-update-real (feed)", "21:18:07"],
 			["win-update-real (installer)", "21:18:07"],
@@ -806,8 +814,20 @@ describe("release-ci-verify", () => {
 			["windows-app-set / win-e2e (2)", "21:17:24"],
 			["windows-app-set / win-e2e (3)", "21:17:24"],
 			["windows-app-set / win-e2e (4)", "21:17:24"],
+			["windows-app-set / win-e2e (5)", "21:17:24"],
+			["windows-app-set / win-e2e (6)", "21:17:24"],
 		])("rejects a cloned %s that finished before its producer despite matching run_attempt", (name, time) => {
 			expect(verify(completedAt(name, time))).not.toBe(0);
+		});
+
+		it.each(["core", "release", "memory"])("rejects a package predating a rebuilt Windows %s", kind => {
+			expect(verify(completedAt(`bins-win (windows, ${kind})`, "21:18:09"))).not.toBe(0);
+		});
+
+		it("rejects a replaced bundle, a newer Mac core and a test host newer than its smoke", () => {
+			expect(verify(completedAt("build", "21:18:09"))).not.toBe(0);
+			expect(verify(completedAt("bins-mac", "21:19:55"))).not.toBe(0);
+			expect(verify(completedAt("bins-win (windows, test-automation)", "21:20:01"))).not.toBe(0);
 		});
 
 		it.each(["core", "test-automation", "memory"])(

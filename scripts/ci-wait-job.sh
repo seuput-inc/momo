@@ -25,10 +25,11 @@ while (( SECONDS < deadline )); do
     esac
   elif [[ "$required" != --required ]]; then exit 0
   fi
-  # Four Windows shards and two updater jobs can be waiting for minutes.
-  # Poll less often while waiting on a complete binary producer.
-  case "$job_name" in
-    bins-win* | bins-linux) sleep 5 ;;
+  # Six app shards and the update gates share the API budget. Give the single
+  # installer producer a shorter wait because all the update tests follow it.
+  case "${GITHUB_JOB:-}:$job_name:$step" in
+    win:bins-win*|*:bins-linux:*) sleep 5 ;;
+    *:bins-win*|*:bins-mac:*|*:"Upload update candidate") sleep 12 ;;
     *) sleep 3 ;;
   esac
 done

@@ -94,20 +94,33 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		] as const) {
 			const steps = releaseWorkflow.jobs[jobName]?.steps ?? [];
 			const waitIdx = steps.findIndex(step => step.run?.includes(`scripts/ci-wait-job.sh "${producerName}"`));
+			const artifact = jobName === "mac" ? "macos-app-core" : "windows-app-core";
 			const nativeRestoreIdx = steps.findIndex(
-				step =>
-					step.uses === "./.github/actions/install" &&
-					step.with?.packages === "false" &&
-					step.with?.native === "true",
+				step => step.uses === "./.github/actions/run-artifact" && step.with?.name === artifact,
 			);
 			const agentDesktopIdx = steps.findIndex(step => step.run === "bun run build:agent-desktop");
 			const packageIdx = steps.findIndex(step => step.name === "Package");
 
 			expect(waitIdx, `${jobName}: wait step`).toBeGreaterThan(-1);
+			expect(steps[waitIdx].run).toContain("--required");
 			expect(nativeRestoreIdx, `${jobName}: native restore`).toBe(waitIdx + 1);
-			expect(agentDesktopIdx, `${jobName}: agent-desktop after native restore`).toBeGreaterThan(nativeRestoreIdx);
+			expect(steps[nativeRestoreIdx].with?.path).toBe(".cache/momo-bin");
+			expect(steps.some(step => step.with?.native === "true")).toBe(false);
+			const check = steps[nativeRestoreIdx + 1].run;
+			expect(check).toContain("bun scripts/build-native.ts --check");
+			if (jobName === "mac") expect(check).toContain("chmod +x .cache/momo-bin/darwin-arm64/{momo,momo-core}");
+			expect(agentDesktopIdx, `${jobName}: agent-desktop after native check`).toBeGreaterThan(nativeRestoreIdx + 1);
 			expect(agentDesktopIdx, `${jobName}: agent-desktop before Package`).toBeLessThan(packageIdx);
 		}
+		const producer = releaseWorkflow.jobs["bins-mac"].steps ?? [];
+		const upload = producer.findIndex(step => step.name === "Upload checked macOS binaries");
+		expect(producer[upload - 1].name).toBe("Stage checked native binaries");
+		expect(producer[upload].with).toMatchObject({
+			name: "macos-app-core",
+			path: ".cache/momo-bin",
+			"if-no-files-found": "error",
+			overwrite: true,
+		});
 	});
 
 	it("starts both Tauri hosts beside the native build without exceeding eight macOS runners (#1074)", () => {
@@ -115,7 +128,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
 		expect(macWave1).toBeLessThanOrEqual(8);
 		const { jobs } = releaseWorkflow;
-		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri"]) {
+		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri", "tauri-mac-clippy", "memory"]) {
 			expect(jobs[job]?.needs, job).toBe("prepare");
 			expect(jobs[job]?.if, job).toBe("needs.prepare.outputs.release == 'true'");
 			expect(jobs.publish.needs, job).toContain(job);
@@ -137,12 +150,41 @@ describe("release.yml macOS critical path guards (#202)", () => {
 				names.reduce((sum, name) => sum + macRunners(jobs[name]), 0),
 				donor,
 			).toBeLessThanOrEqual(macRunners(jobs[donor]));
-		// The two clippy checks use the runners freed by tauri when no CI run stood for the native checks.
-		expect(macRunners(jobs["native-mac-clippy"])).toBe(2);
 		expect(Object.fromEntries(takers)).toEqual({
-			tauri: ["native-mac-clippy"],
-			"bins-mac": ["release-update-mac"],
+			"tauri-mac-clippy": ["native-mac-clippy"],
+			"bins-mac": ["native-mac-targets"],
+			mac: ["tauri-mac-test"],
+			memory: ["release-update-mac"],
 		});
+	});
+
+	it("starts the slow native lint after just the macOS Tauri lint and keeps all four Tauri checks", () => {
+		const { jobs } = releaseWorkflow;
+		const first = jobs["tauri-mac-clippy"];
+		expect(first.steps).toEqual(jobs.tauri.steps);
+		expect(first["runs-on"]).toBe("macos-latest");
+		expect(first.strategy?.matrix?.include).toEqual([{ name: "macos arm64 clippy & automation", mode: "clippy" }]);
+		expect(jobs.tauri.strategy?.matrix?.include?.map(entry => [entry.os, entry.mode])).toEqual([
+			["windows-latest", "test"],
+			["windows-latest", "clippy"],
+		]);
+		const test = jobs["tauri-mac-test"];
+		expect(test["runs-on"]).toBe("macos-latest");
+		expect(test.strategy?.matrix?.include).toEqual([{ name: "macos arm64 test", mode: "test" }]);
+		expect(test.steps).toEqual(jobs.tauri.steps);
+		expect(test.if).toContain("!cancelled()");
+		expect(jobs.publish.needs).toContain("tauri-mac-test");
+		expect(jobs.publish.if).toContain("needs.tauri-mac-test.result == 'success'");
+		const alert = test.steps?.find(step => step.run?.includes("--test mac_alert"));
+		expect(alert?.if).toBe("matrix.mode == 'test' && runner.os == 'macOS'");
+		expect(jobs.memory.steps).toContainEqual(
+			expect.objectContaining({
+				run: "cargo test --locked --release -p ai-memory-store --lib v85_backup::tests",
+				"working-directory": "native/memory",
+			}),
+		);
+		expect(jobs.publish.needs).toContain("memory");
+		expect(jobs.publish.if).toContain("needs.memory.result == 'success'");
 	});
 
 	it("stages the test host once during packaging and only smokes the verified DMG (#668)", () => {
@@ -160,7 +202,8 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		const smoke = steps[join + 2]?.run;
 		expect(smoke).toContain("codesign --verify --strict");
 		expect(smoke).toContain("tauri-release-automation-check.ts --expect-automation");
-		expect(smoke).toContain("bun scripts/tauri-native-smoke.ts");
+		expect(smoke).toContain("MOMO_TEST_EDIT_MENU=1 bun scripts/tauri-native-smoke.ts");
+		expect(steps[join + 3].run).toBe('bash scripts/mac-launch-check.sh "$RUNNER_TEMP/test-app/Momo.app"');
 		expect(JSON.stringify(steps)).not.toContain("ci-wait-job.sh");
 	});
 

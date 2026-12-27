@@ -50,4 +50,8 @@ runs:
         prefix-key: v0-rust-${{ hashFiles('native/momo/Cargo.toml', 'native/momo/.cargo/config.toml') }}
         workspaces: ${{ inputs.workspaces }}
         shared-key: ${{ inputs.shared-key }}
+        # Run 52081975914 missed the Windows release and macOS test caches while dev held
+        # 3.3 GB of Rust entries. Every ref can restore main's dependencies. Only main
+        # can refresh that shared cache, so branch copies cannot evict it.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
         cache-on-failure: true
