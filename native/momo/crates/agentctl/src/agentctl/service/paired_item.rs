@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::fail::{Fail, R, fail};
-use super::types::{DeviceState, ItemOpen};
+use super::types::{DeviceState, ItemOpen, WorktreeRef};
 use super::{AgentControl, INSTANCES};
 
 // The control snapshot can lag a deletion. Consult the live store too.
@@ -37,6 +37,10 @@ struct Receipt {
     session: Option<String>,
     first: Option<String>,
     confirmed: bool,
+    // The owner closed its finished worker. This neither deletes the session
+    // nor cancels the receipt's first-delivery and generation fences.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    checkout_released: bool,
     #[serde(default)]
     aborted: bool,
 }
@@ -44,6 +48,12 @@ struct Receipt {
 impl Receipt {
     fn path(&self) -> Option<&str> {
         self.session.as_deref().or(self.observed.as_deref())
+    }
+
+    fn confirmed_session(&self) -> Option<&str> {
+        self.session.as_deref().filter(|path| {
+            !path.is_empty() && self.opened && self.confirmed && self.first.is_some()
+        })
     }
 }
 
@@ -95,6 +105,10 @@ pub(super) enum Step {
     Confirm {
         fingerprint: String,
     },
+    ReleaseCheckout {
+        session: String,
+        tree: WorktreeRef,
+    },
     // Only the local sender of this attempt can prove it never submitted.
     #[serde(skip)]
     CancelFirst {
@@ -111,12 +125,24 @@ pub(super) struct Receipts {
 impl Receipts {
     /// The owner on another computer knows the item's state. Protect its checkout even if the local
     /// worker has no tab or catalog entry, including the gap between creating a tree and opening a tab.
-    pub(super) fn protect_builds(&self, users: &mut super::work::BuildUsers) -> Option<()> {
+    pub(super) fn protect_builds(
+        &self,
+        users: &mut super::work::BuildUsers,
+        state: &super::host::HostState,
+    ) -> Option<()> {
         let rows = self.rows.as_ref()?;
         // Accept appends generations in increasing order. Review the newest of each only, including aborts.
         let mut seen = std::collections::HashSet::new();
         for row in rows.iter().rev() {
             if !seen.insert((&row.peer, &row.effect.item)) || row.aborted {
+                continue;
+            }
+            // Confirmation alone proves only delivery. Missing tabs, a lost link
+            // and an unconfirmed first prompt all leave the protection in place.
+            if let Some(session) = row.confirmed_session()
+                && (row.checkout_released || deleted::deleted_locally(session, row.backend))
+                && !state.holds_local_worker(&row.tab, session)
+            {
                 continue;
             }
             users.sessions.insert(row.tab.clone());
@@ -178,6 +204,19 @@ impl Receipts {
             if row.aborted && !matches!(step, Step::Abort { .. } | Step::Discarded) {
                 return fail("The peer launch was rolled back.");
             }
+            if let Step::ReleaseCheckout { session, tree } = &step {
+                if row.confirmed_session() != Some(session)
+                    || !matches!(&row.worktree, Some((_, Some(t)))
+                        if t.path == tree.path && t.branch == tree.branch && t.base_cwd == tree.base_cwd)
+                {
+                    return fail("The finished worker does not match this checkout.");
+                }
+                // A concurrent deletion already released this binding. No
+                // new receipt write or authorization of the session is needed.
+                if deleted::deleted_locally(session, row.backend) {
+                    return Ok(json!(true));
+                }
+            }
             if row.path().is_some_and(|p| unavailable(p, &deleted)) {
                 return fail("The worker was deleted.");
             }
@@ -229,6 +268,7 @@ impl Receipts {
                         session: None,
                         first: None,
                         confirmed: false,
+                        checkout_released: false,
                         aborted: false,
                     },
                     json!(true),
@@ -304,19 +344,20 @@ impl Receipts {
                             return fail("The worktree is not confirmed.");
                         }
                         if r.opened {
-                            return if session.is_some() && session == r.session {
-                                Ok(json!(true))
-                            } else {
-                                fail(
+                            if session.is_none() || session != r.session {
+                                return fail(
                                     "The host already accepted this tab. Its saved session must be recovered.",
-                                )
-                            };
-                        }
-                        if session.is_some() {
+                                );
+                            }
+                            if !r.checkout_released {
+                                return Ok(json!(true));
+                            }
+                        } else if session.is_some() {
                             return fail("A new managed tab cannot adopt a saved session.");
                         }
                         let mut next = r.clone();
                         next.opened = true;
+                        next.checkout_released = false;
                         (next, json!(true))
                     }
                     Step::Observe { session } | Step::Bind { session } => {
@@ -395,6 +436,14 @@ impl Receipts {
                         }
                         let mut next = r.clone();
                         next.confirmed = true;
+                        (next, json!(true))
+                    }
+                    Step::ReleaseCheckout { .. } => {
+                        if r.checkout_released {
+                            return Ok(json!(true));
+                        }
+                        let mut next = r.clone();
+                        next.checkout_released = true;
                         (next, json!(true))
                     }
                     Step::Ready | Step::Accept { .. } => unreachable!(),
@@ -528,9 +577,14 @@ impl AgentControl {
         if !state.enabled {
             return fail("Agent control is disabled.");
         }
-        self.peer_receipts
-            .relock()
-            .apply(peer, tab, step, |path| tombstoned(&state, path, None))
+        let mut receipts = self.peer_receipts.relock();
+        if let Step::ReleaseCheckout { session, .. } = &step
+            && (receipts.bound(peer, Some(tab), Some(session)).is_none()
+                || state.holds_local_worker(tab, session))
+        {
+            return fail("The finished worker is unavailable.");
+        }
+        receipts.apply(peer, tab, step, |path| tombstoned(&state, path, None))
     }
 
     pub fn reserve_peer_first(
@@ -854,6 +908,123 @@ mod tests {
     }
 
     #[test]
+    fn only_a_finished_bound_worker_releases_builds_and_a_reopen_protects_them_again() {
+        use crate::agentctl::service::{host::HostState, tests::session_tab, work::BuildUsers};
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("items.json");
+        let effect = effect('c', 1);
+        let tab = format!("item-{}", effect.effect_key);
+        let session = "/host/paired-checkout.jsonl";
+        let tree = WorktreeRef {
+            path: "/host/workspaces/repo/far".into(),
+            branch: "momo/agent/far".into(),
+            base_cwd: "/host/repo".into(),
+        };
+        let mut receipts = Receipts::new(Some(&profile));
+        for step in [
+            accept_omp(effect),
+            Step::Worktree {
+                fingerprint: "tree".into(),
+            },
+            Step::TreeCreated {
+                fingerprint: "tree".into(),
+                tree: serde_json::from_value(json!(tree)).unwrap(),
+            },
+            Step::Open { session: None },
+            Step::Bind {
+                session: session.into(),
+            },
+            Step::First {
+                session: session.into(),
+                fingerprint: "f".repeat(64),
+            },
+        ] {
+            receipts.apply("owner", &tab, step, |_| false).unwrap();
+        }
+        let holds = |rows: &Receipts, state: &HostState| {
+            let mut users = BuildUsers::default();
+            rows.protect_builds(&mut users, state).unwrap();
+            let held = users.uses_branch(&tree.branch);
+            assert_eq!(users.uses_session(&tab), held);
+            assert_eq!(users.uses_session(session), held);
+            assert_eq!(users.worktrees.contains(&tree.path), held);
+            held
+        };
+        let closed = HostState::default();
+        let release = || Step::ReleaseCheckout {
+            session: session.into(),
+            tree: tree.clone(),
+        };
+        assert!(receipts.apply("owner", &tab, release(), |_| false).is_err());
+        assert!(holds(&receipts, &closed));
+        receipts
+            .apply(
+                "owner",
+                &tab,
+                Step::Confirm {
+                    fingerprint: "f".repeat(64),
+                },
+                |_| false,
+            )
+            .unwrap();
+        assert!(receipts.apply("other", &tab, release(), |_| false).is_err());
+        let other_tree = WorktreeRef {
+            branch: "momo/agent/other".into(),
+            ..tree.clone()
+        };
+        assert!(
+            receipts
+                .apply(
+                    "owner",
+                    &tab,
+                    Step::ReleaseCheckout {
+                        session: session.into(),
+                        tree: other_tree,
+                    },
+                    |_| false
+                )
+                .is_err()
+        );
+        assert!(holds(&receipts, &closed));
+        receipts.apply("owner", &tab, release(), |_| false).unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        assert!(!holds(&receipts, &closed));
+        for open in [
+            session_tab(&tab, "pending"),
+            session_tab("new-tab", session),
+        ] {
+            let state = serde_json::from_value(json!({"tabs":[open]})).unwrap();
+            assert!(holds(&receipts, &state));
+        }
+        receipts
+            .apply(
+                "owner",
+                &tab,
+                Step::Open {
+                    session: Some(session.into()),
+                },
+                |_| false,
+            )
+            .unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        assert!(holds(&receipts, &closed));
+        assert_eq!(
+            receipts
+                .apply(
+                    "owner",
+                    &tab,
+                    Step::First {
+                        session: session.into(),
+                        fingerprint: "f".repeat(64),
+                    },
+                    |_| false
+                )
+                .unwrap(),
+            false
+        );
+    }
+
+    #[test]
     fn peer_claim_open_bind_and_first_survive_restart_without_repeating_unknown_effects() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("items.json");
@@ -909,7 +1080,9 @@ mod tests {
             "/host/tree"
         );
         let mut users = crate::agentctl::service::work::BuildUsers::default();
-        receipts.protect_builds(&mut users).unwrap();
+        receipts
+            .protect_builds(&mut users, &Default::default())
+            .unwrap();
         assert!(users.worktrees.contains("/host/tree"));
         assert!(users.uses_branch("item"));
         assert!(users.sessions.contains(&tab));

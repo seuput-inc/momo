@@ -431,6 +431,14 @@ pub fn workspace_owner(project: &Path) -> std::io::Result<String> {
 /// Check the spelling before resolving anything. A symlink at the root,
 /// repository folder or checkout cannot grant access to its destination.
 pub fn managed_worker(home: &Path, repo: &str, path: &Path) -> Option<String> {
+    // Path::components normalizes an interior "." before we can reject it.
+    if path
+        .to_str()?
+        .split(std::path::is_separator)
+        .any(|part| matches!(part, "." | ".."))
+    {
+        return None;
+    }
     let workspaces = workspace_root(home)?;
     let project = path.parent()?;
     if !crate::paths::same_folder(project.parent()?, &workspaces)
@@ -2244,6 +2252,25 @@ mod add_tests {
     use super::*;
     use crate::git::run::test_support::runner;
     use crate::git::scm::test_support::{repo_at, sh};
+
+    #[test]
+    fn managed_workers_reject_dot_steps_in_the_original_path() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        let root = crate::paths::workspaces_root(home.path());
+        let project = root.join("repo");
+        let worker = project.join("worker");
+        std::fs::create_dir_all(&worker).unwrap();
+        // Even a linked checkout at the workspace root must not pass as "repo/..".
+        for folder in [&worker, &root] {
+            std::fs::write(folder.join(".git"), "gitdir: admin").unwrap();
+        }
+        let managed = |path: &Path| managed_worker(home.path(), repo.to_str().unwrap(), path);
+        assert!(managed(&worker).is_some());
+        assert!(managed(&project.join("./worker")).is_none());
+        assert!(managed(&worker.join(".")).is_none());
+        assert!(managed(&project.join("..")).is_none());
+    }
 
     #[test]
     fn malformed_worktree_locations_fail_before_mkdir() {

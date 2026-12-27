@@ -176,7 +176,7 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<(u64, usize)> {
     if repos.is_empty() {
         return Ok((0, 0));
     }
-    let users = BuildSweep::read(ctx).await?;
+    let mut users = BuildSweep::read(ctx).await?;
     let mut total = (0, 0);
     let mut visited = HashSet::new();
     for path in repos {
@@ -200,13 +200,13 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<(u64, usize)> {
         {
             continue;
         }
-        let pass = Pass {
+        let mut pass = Pass {
             ctx,
             git: &git,
             repo: &repo,
             dir: &dir,
             home: &home,
-            users: &users,
+            users: &mut users,
             scope: &scope,
             saved: &saved,
             cutoff,
@@ -237,24 +237,27 @@ pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {
     Ok(super::real_folders(held).await)
 }
 
-struct Pass<'a> {
-    ctx: &'a Ctx,
+struct Pass<'a, 'ctx> {
+    ctx: &'ctx Ctx,
     git: &'a Git,
     repo: &'a str,
     dir: &'a Path,
     cutoff: u64,
     home: &'a Path,
-    users: &'a BuildSweep<'a>,
+    users: &'a mut BuildSweep<'ctx>,
     scope: &'a Scope,
     saved: &'a BTreeSet<String>,
 }
 
 const PREFIX: &str = "refs/heads/momo/agent/";
 
-impl Pass<'_> {
+impl Pass<'_, '_> {
     fn busy(&self, name: &str) -> bool {
+        !self.users.current() || self.held(name)
+    }
+
+    fn held(&self, name: &str) -> bool {
         self.scope.cancelled()
-            || !self.users.current()
             || self.users.working.uses_branch(name)
             || self.saved.contains(name)
             || self.ctx.with(|pool| {
@@ -266,7 +269,7 @@ impl Pass<'_> {
             })
     }
 
-    async fn run(&self) -> R<(u64, usize)> {
+    async fn run(&mut self) -> R<(u64, usize)> {
         let mut total = (0, 0);
         let mut visited = HashSet::new();
         for target in branches::worker_bases(self.git, self.repo).await? {
@@ -307,7 +310,15 @@ impl Pass<'_> {
                 else {
                     continue;
                 };
-                if !visited.insert(name.to_owned()) || self.busy(name) {
+                if !visited.insert(name.to_owned()) {
+                    continue;
+                }
+                // A changed board vetoes the checkout under inspection. The next
+                // candidate, even in another repo, gets fresh bindings and paths.
+                if !self.users.current() {
+                    *self.users = BuildSweep::read(self.ctx).await?;
+                }
+                if self.held(name) {
                     continue;
                 }
                 let _lock = checkout::lock(self.repo).await;
@@ -460,25 +471,22 @@ impl Pass<'_> {
                 .to_str()
                 .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
             let current = self.users.recheck();
-            let commit = claim.commit(move || {
-                sessions
-                    .iter()
-                    .any(|id| crate::sessions::deleted::asked(id))
+            let home = self.home.to_owned();
+            let scope = self.scope.clone();
+            let checkout = path.to_owned();
+            let primary = repo.to_owned();
+            let go = super::last_word(&claim, sessions, move || {
+                scope.cancelled()
                     || !current()
+                    || windows_lifecycle::pending_exit_in(port, &checkout)
+                    || managed_worker(&home, &primary, Path::new(&checkout)).as_ref()
+                        != Some(&identity)
             });
-            let home = self.home;
-            let scope = self.scope;
-            let go = || {
-                !scope.cancelled()
-                    && !windows_lifecycle::pending_exit_in(port, path)
-                    && managed_worker(home, repo, real).as_ref() == Some(&identity)
-                    && commit()
-            };
             let expected = crate::disk::Expected {
                 repo,
                 on: Some((name, tip)),
             };
-            if remove_worker_orphan(git, home, path, &expected, dir, self.cutoff, &go)
+            if remove_worker_orphan(git, self.home, path, &expected, dir, self.cutoff, &go)
                 .await?
                 .is_none()
             {
@@ -532,13 +540,13 @@ mod tests {
         );
         let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let (git, saved, dir) = (git(), BTreeSet::new(), home.join("disk-care"));
-        let pass = Pass {
+        let mut pass = Pass {
             ctx: &ctx,
             cutoff: momo_base::clock::now_ms() + 60_000,
             git: &git,
             repo: base.to_str().unwrap(),
             home: &home,
-            users: &board(&ctx).await,
+            users: &mut board(&ctx).await,
             scope: &Scope::detached(),
             saved: &saved,
             dir: &dir,
@@ -654,7 +662,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_reopened_item_keeps_the_checkout_under_the_claim() {
+        use super::super::tests::{build_control, isolated};
         use crate::agentctl::journal::items::{ItemLink, ItemRecord};
+        if !isolated("a_reopened_item_keeps_the_checkout_under_the_claim") {
+            return;
+        }
         let home = tempfile::tempdir().unwrap();
         let home = disk::real(home.path())
             .await
@@ -667,6 +679,12 @@ mod tests {
         let path = tree.to_str().unwrap();
         let name = "momo/agent/task";
         sh(&base, &["worktree", "add", "-qb", name, path]);
+        let next = tree.with_file_name("agent-unrelated");
+        let other = "momo/agent/unrelated";
+        sh(
+            &base,
+            &["worktree", "add", "-qb", other, next.to_str().unwrap()],
+        );
         let file = tree.join("README.md");
         #[cfg(unix)]
         let file = {
@@ -675,14 +693,16 @@ mod tests {
             link
         };
         let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
-        let users = board(&ctx).await;
-        let pass = Pass {
+        let _service = build_control(&ctx);
+        let mut users = BuildSweep::read(&ctx).await.unwrap();
+        let control = users.control.clone();
+        let mut pass = Pass {
             ctx: &ctx,
             cutoff: momo_base::clock::now_ms() + 60_000,
             git: &git(),
             repo: base.to_str().unwrap(),
             home: &home.0,
-            users: &users,
+            users: &mut users,
             scope: &Scope::detached(),
             saved: &BTreeSet::new(),
             dir: profile.path(),
@@ -691,8 +711,7 @@ mod tests {
         let run = desktop_control::LISTED.scope(Box::new(|| json!([])), pass.run());
         let (run, ()) = tokio::join!(paused_at(path, run), async {
             at.await.unwrap();
-            users
-                .control
+            control
                 .items()
                 .add(ItemRecord {
                     id: "item".into(),
@@ -709,33 +728,28 @@ mod tests {
                 .unwrap();
             go.send(()).unwrap();
         });
-        assert_eq!(run.unwrap(), (0, 0));
+        // Refresh the bindings for the next worker in the same pass.
+        assert_eq!(run.unwrap().1, 1);
         assert!(tree.exists());
+        assert!(!next.exists());
+        assert!(sh(&base, &["branch", "--list", other]).is_empty());
         for status in ["working", "waiting", "needs_you", "done"] {
-            users
-                .control
+            control
                 .items()
                 .change("item", |item| item.status = status.into())
                 .unwrap();
-            let current = BuildSweep::for_control(&ctx, users.control.clone())
-                .await
-                .unwrap();
-            if status != "done" {
-                assert!(current.occupied.contains(file.to_str().unwrap()));
-                assert!(
-                    current
-                        .occupied
-                        .contains(tree.join("README.md").to_str().unwrap())
-                );
-            }
-            let pass = Pass {
-                users: &current,
-                ..pass
-            };
             let result = desktop_control::LISTED
                 .scope(Box::new(|| json!([])), pass.run())
                 .await
                 .unwrap();
+            if status != "done" {
+                assert!(pass.users.occupied.contains(file.to_str().unwrap()));
+                assert!(
+                    pass.users
+                        .occupied
+                        .contains(tree.join("README.md").to_str().unwrap())
+                );
+            }
             assert_eq!(result.1, usize::from(status == "done"), "{status}");
             assert_eq!(tree.exists(), status != "done");
             assert_eq!(
@@ -743,7 +757,6 @@ mod tests {
                 status == "done"
             );
         }
-        users.control.host.port().close();
     }
 
     #[tokio::test]
@@ -802,6 +815,57 @@ mod tests {
         symlink(&other, &root).unwrap();
         assert!(managed_worker(home.path(), repo, &tree).is_none());
         assert_eq!(fs::read_to_string(tree.join(".git")).unwrap(), "outside");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_deleted_paired_worker_releases_its_checkout_but_a_pending_open_keeps_it() {
+        use super::super::tests::{build_control, isolated};
+        use crate::sessions::deleted;
+        if !isolated("a_deleted_paired_worker_releases_its_checkout_but_a_pending_open_keeps_it") {
+            return;
+        }
+        let home = paths::momo_home().canonicalize().unwrap();
+        let base = home.join("project");
+        repo_at(&base);
+        let tree = paths::workspaces_root(&home).join("project/agent-far");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let name = "momo/agent/far";
+        sh(
+            &base,
+            &["worktree", "add", "-qb", name, tree.to_str().unwrap()],
+        );
+        let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let session = home.join("worker.jsonl").to_string_lossy().into_owned();
+        let key = "a".repeat(32);
+        let receipt = json!({
+            "peer":"owner", "tab":format!("item-{key}"), "item":"job", "generation":1, "effectKey":key,
+            "worktree":["request", {"path":tree, "branch":name, "baseCwd":base}],
+            "backend":crate::agent::BackendId::Omp, "opened":true, "session":session,
+            "first":"f".repeat(64), "confirmed":true
+        });
+        let file = profile.path().join("paired-item-opens.json");
+        let bytes = serde_json::to_vec(&[receipt]).unwrap();
+        fs::write(&file, &bytes).unwrap();
+        let _control = build_control(&ctx);
+        let run = || {
+            desktop_control::LISTED.scope(
+                Box::new(|| json!([])),
+                sweep(&ctx, Scope::detached(), u64::MAX),
+            )
+        };
+        // First prompt delivery is not completion. A missing tab or catalog row proves nothing.
+        assert_eq!(run().await.unwrap(), (0, 0));
+        deleted::ask(&session, None);
+        deleted::add_of(&session, None, None);
+        assert_eq!(run().await.unwrap(), (0, 0));
+        assert!(tree.exists());
+        deleted::opened(&session);
+        assert_eq!(run().await.unwrap().1, 1);
+        assert!(!tree.exists());
+        assert!(sh(&base, &["branch", "--list", name]).is_empty());
+        assert_eq!(fs::read(file).unwrap(), bytes);
+        deleted::clear(&session);
     }
 
     #[cfg(unix)]
@@ -962,22 +1026,22 @@ mod tests {
             git: &git,
             repo,
             home: &real_home,
-            users: &board(&ctx).await,
+            users: &mut board(&ctx).await,
             scope: &Scope::detached(),
             saved: &saved,
             dir: &dir,
         };
         // The profile's own catalog, not this computer's.
-        let run = async |pass: &Pass<'_>| {
+        let run = async |pass: &mut Pass<'_, '_>| {
             let rows = json!([{"cwd":held[0]}]);
             let listed: Box<dyn Fn() -> serde_json::Value> = Box::new(move || rows.clone());
             desktop_control::LISTED.scope(listed, pass.run()).await
         };
-        run(&pass).await.unwrap();
+        run(&mut pass).await.unwrap();
         assert!(tree.exists() && legacy.exists());
         assert!(present(&branch("orphan")));
         pass.cutoff = momo_base::clock::now_ms() + 60_000;
-        run(&pass).await.unwrap();
+        run(&mut pass).await.unwrap();
         assert!(!tree.exists());
         assert!(legacy.exists() && present(&branch("old")));
         for slug in ["worker", "orphan"] {
@@ -1016,7 +1080,7 @@ mod tests {
         );
         ctx.with(|pool| pool.entries[0].cwd = None);
         fs::remove_file(root.join("ignored/.env")).unwrap();
-        run(&pass).await.unwrap();
+        run(&mut pass).await.unwrap();
         assert!(root.join("ignored/.venv/local").exists());
         assert!(!root.join("locked").exists() && !root.join("open").exists());
         assert!(marked(root.parent().unwrap()).contains(repo));

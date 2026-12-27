@@ -493,16 +493,21 @@ async fn seal(
 type Write = Box<dyn FnOnce() + Send>;
 
 #[cfg(test)]
-pub static AFTER_JUDGING: std::sync::Mutex<Vec<(String, Write)>> =
-    std::sync::Mutex::new(Vec::new());
+type Writes = std::sync::Mutex<Vec<(String, Write)>>;
+
+#[cfg(test)]
+static AFTER_JUDGING: Writes = Writes::new(Vec::new());
+
+#[cfg(test)]
+static AFTER_SEAL: Writes = Writes::new(Vec::new());
 
 #[cfg(test)]
 use crate::relock::Relock;
 
 #[cfg(test)]
-fn after_judging(path: &str) {
+fn apply_writes(writes: &Writes, path: &str) {
     let due: Vec<Write> = {
-        let mut hooks = AFTER_JUDGING.relock();
+        let mut hooks = writes.relock();
         let (due, rest) = std::mem::take(&mut *hooks)
             .into_iter()
             .partition::<Vec<_>, _>(|(at, _)| at == path);
@@ -731,24 +736,16 @@ async fn remove(
         None
     };
     #[cfg(test)]
-    after_judging(&now.path);
-    // Inspect inside ignored directories again. Keep the verification
-    // handles alive through git_remove, even for large builds.
-    let outputs = if let Some(outputs) = outputs {
-        let Some(outputs) = outputs.recheck(git.scope()).await? else {
-            return Err(keep("Worker build output changed during inspection"));
-        };
+    apply_writes(&AFTER_JUDGING, &now.path);
+    if outputs.is_some() {
         let Some(branch) = now.branch.as_deref() else {
             return Err(keep("Detached worker"));
         };
         if !crate::git::branches::worker_integrated(git, &now.primary, branch, &now.head).await? {
             return Err(keep("Worker commits have not landed"));
         }
-        Some(outputs)
-    } else {
-        None
-    };
-    // The last step before git: who it is and what it holds are still what was judged.
+    }
+    // Who it is and what it holds are still what was judged.
     if identity(git, &now.path).await? != now {
         return Err(keep(format!(
             "{} changed while it was judged (a commit, or its branch moved)",
@@ -761,14 +758,24 @@ async fn remove(
             now.path
         )));
     }
-    if let Some(outputs) = &outputs {
+    // The seal cannot see writes inside ignored directories. Inspect them
+    // after the Git checks and keep their locks through git_remove.
+    let _outputs = if let Some(outputs) = outputs {
+        #[cfg(test)]
+        apply_writes(&AFTER_SEAL, &now.path);
+        let Some(outputs) = outputs.recheck(git.scope()).await? else {
+            return Err(keep("Worker build output changed during inspection"));
+        };
         let Some(ignored) = super::local_files::ignored_entries(git, &now.path).await? else {
             return Err(keep("Unable to verify ignored files"));
         };
         if !outputs.matches(&ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
             return Err(keep("Worker files or processes changed"));
         }
-    }
+        Some(outputs)
+    } else {
+        None
+    };
     if !go() {
         return Err(keep(format!("{} is wanted again", now.path)));
     }
@@ -1611,16 +1618,19 @@ pub mod tests {
             assert!(link.is_symlink() && repo.join("a.txt").exists());
             std::fs::remove_file(link).unwrap();
         }
-        let late = target.join("late.db");
-        write_after_judging(&tree.path, move || {
-            std::fs::write(late, "late data").unwrap()
-        });
-        assert!(remove().await.is_none());
-        assert_eq!(
-            std::fs::read_to_string(target.join("late.db")).unwrap(),
-            "late data"
-        );
-        std::fs::remove_file(target.join("late.db")).unwrap();
+        for stage in [&AFTER_JUDGING, &AFTER_SEAL] {
+            let late = target.join("late.db");
+            stage.relock().push((
+                tree.path.clone(),
+                Box::new(move || std::fs::write(late, "late data").unwrap()),
+            ));
+            assert!(remove().await.is_none());
+            assert_eq!(
+                std::fs::read_to_string(target.join("late.db")).unwrap(),
+                "late data"
+            );
+            std::fs::remove_file(target.join("late.db")).unwrap();
+        }
         assert!(remove().await.is_some());
         assert!(!wt.exists());
         assert!(run(&repo, &["branch", "--list", branch]).is_empty());

@@ -170,6 +170,32 @@ pub(in crate::hub::desktop) async fn worktrees(
         .await;
     assert_eq!(merged["result"]["merged"], true, "{merged}");
     assert!(repo.join("work.txt").is_file());
+    // The execution host keeps the receipt after the owner closes the tab.
+    let tab = confirmed_worker(wire, 'a', &tree, session).await;
+    let held = wire
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session}),
+        )
+        .await;
+    assert_eq!(held["ok"], true, "{held}");
+    assert!(held["result"].is_null() && folder.exists(), "{held}");
+    let users = control.build_users().unwrap();
+    assert!(users.uses_session(&tab) && users.uses_session(session));
+    assert!(users.uses_branch("momo/agent/far"));
+    crate::sessions::deleted::add_of(session, None, None);
+    let users = control.build_users().unwrap();
+    assert!(!users.uses_session(session) && !users.uses_branch("momo/agent/far"));
+    wire.item_policy("other", false);
+    let denied = wire
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session,"finishedItemTab":tab}),
+        )
+        .await;
+    assert_eq!(denied["error"]["code"], "remote_blocked", "{denied}");
+    assert!(folder.exists());
+    wire.item_policy("owner", false);
     // A successful merge on the requesting computer does not release an
     // open item on the host that owns the checkout.
     control
@@ -202,12 +228,65 @@ pub(in crate::hub::desktop) async fn worktrees(
     let gone = wire
         .request(
             "host.git.retire",
-            json!({"worktree":tree,"session":session}),
+            json!({"worktree":tree,"session":session,"finishedItemTab":tab}),
         )
         .await;
     assert_eq!(gone["result"]["removal"], "removed", "{gone}");
     assert!(!folder.exists());
     assert!(sh(&repo, &["branch", "--list", "momo/agent/far"]).is_empty());
+    crate::sessions::deleted::clear(session);
+
+    // Auto-close retires a completed item's checkout before deleting its session.
+    let mut finished = input.clone();
+    finished["name"] = json!("finished");
+    let made = wire.request("host.git.create", finished).await;
+    let tree = made["result"].clone();
+    let folder = Path::new(tree["path"].as_str().unwrap());
+    let session = "/test/finished.jsonl";
+    let tab = confirmed_worker(wire, 'b', &tree, session).await;
+    let retire = json!({"worktree":tree,"session":session,"finishedItemTab":tab});
+    let mut other = retire.clone();
+    other["session"] = json!("/test/other.jsonl");
+    let refused = wire.request("host.git.retire", other).await;
+    assert_eq!(refused["ok"], false, "{refused}");
+    wire.item_policy("other", false);
+    let refused = wire.request("host.git.retire", retire.clone()).await;
+    assert_eq!(refused["error"]["code"], "remote_blocked", "{refused}");
+    wire.item_policy("owner", false);
+    assert!(control.build_users().unwrap().uses_session(session));
+    // Release never overrides local data. A later retry still sees the owner's decision.
+    let private = folder.join(".env");
+    std::fs::write(&private, "local").unwrap();
+    let kept = wire.request("host.git.retire", retire).await;
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert!(kept["result"].is_null() && private.exists(), "{kept}");
+    assert!(!control.build_users().unwrap().uses_session(session));
+    std::fs::remove_file(private).unwrap();
+    std::fs::write(folder.join("late.txt"), "late work").unwrap();
+    sh(folder, &["add", "late.txt"]);
+    sh(folder, &["commit", "-qm", "late commit"]);
+    let kept = wire
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session}),
+        )
+        .await;
+    assert_eq!(kept["ok"], true, "{kept}");
+    assert!(kept["result"].is_null() && folder.exists(), "{kept}");
+    let merged = wire
+        .request("host.git.merge", json!({"worktree":tree}))
+        .await;
+    assert_eq!(merged["result"]["merged"], true, "{merged}");
+    assert!(repo.join("late.txt").is_file());
+    let gone = wire
+        .request(
+            "host.git.retire",
+            json!({"worktree":tree,"session":session}),
+        )
+        .await;
+    assert_eq!(gone["result"]["removal"], "removed", "{gone}");
+    assert!(!folder.exists());
+    assert!(sh(&repo, &["branch", "--list", "momo/agent/finished"]).is_empty());
 
     // A session that never opened gives its untouched worktree back.
     let mut unused = input;
@@ -241,6 +320,25 @@ pub(in crate::hub::desktop) async fn worktrees(
             assert!(own.join(".git").exists(), "{method} took {folder}");
         }
     }
+}
+
+async fn confirmed_worker(wire: &Loopback, key: char, tree: &Value, session: &str) -> String {
+    let key = key.to_string().repeat(32);
+    let tab = format!("item-{key}");
+    for step in [
+        json!({"op":"accept","effect":{"item":tab,"generation":1,"effectKey":key},"backend":crate::agent::BackendId::Omp}),
+        json!({"op":"worktree","fingerprint":"request"}),
+        json!({"op":"treeCreated","fingerprint":"request","tree":tree}),
+        json!({"op":"open"}),
+        json!({"op":"bind","session":session}),
+        json!({"op":"first","session":session,"fingerprint":"f".repeat(64)}),
+        json!({"op":"confirm","fingerprint":"f".repeat(64)}),
+    ] {
+        super::super::managed::item_receipt(&wire.peer, wire.link, &tab, step)
+            .await
+            .unwrap();
+    }
+    tab
 }
 
 /// The files of the groups kept here (`~rooms`), which need no tab: a paired computer reads one by the name its post

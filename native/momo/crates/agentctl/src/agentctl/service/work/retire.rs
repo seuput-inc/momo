@@ -15,7 +15,7 @@ use crate::agentctl::journal::items::{lists_conversation, same_local_worker, wor
 use crate::relock::Relock;
 
 use super::super::AgentControl;
-use super::super::host::canonical_local_path_key;
+use super::super::host::{HostState, canonical_local_path_key};
 use super::super::text::waits;
 use super::super::types::{AgentMessage, ControlTab, StoredSession, TabStatus, WorktreeRef};
 use super::auto::{
@@ -221,12 +221,32 @@ impl BuildUsers {
     }
 }
 
+impl HostState {
+    /// A tab can survive a stale receipt, change its id, or be on its way back.
+    pub(in crate::agentctl::service) fn holds_local_worker(
+        &self,
+        tab: &str,
+        session: &str,
+    ) -> bool {
+        wanted(session)
+            || deleted::mutating(session, None)
+            || self.tabs.iter().any(|open| {
+                open.device.is_none()
+                    && (open.tab_id == tab || open.former_ids.iter().any(|id| id == tab))
+            })
+            || held(&self.tabs, None, session, file_key(session).as_deref())
+    }
+}
+
 impl AgentControl {
     /// Waiting for a dependency or an owner decision still holds the item's work. A linked file
     /// can be the only remaining reference to a checkout after a worker's tab and catalog row are gone.
     pub fn build_users(&self) -> Option<BuildUsers> {
         let mut users = BuildUsers::default();
-        self.peer_receipts.relock().protect_builds(&mut users)?;
+        let state = self.host.state();
+        self.peer_receipts
+            .relock()
+            .protect_builds(&mut users, &state)?;
         let sessions = &mut users.sessions;
         for item in self
             .items()
@@ -932,7 +952,7 @@ impl AgentControl {
         }
         let removed = match self
             .host
-            .remove_safe_worktree(&worktree, None, Some(&row.path))
+            .remove_safe_worktree(&worktree, None, Some(&row.path), None)
             .await
         {
             Ok(removed) => removed.is_some(),

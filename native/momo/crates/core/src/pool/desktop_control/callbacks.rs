@@ -1074,8 +1074,11 @@ async fn worktree_there(device: &str, method: &str, args: &Value) -> R<Value> {
         "discardWorktree" => "host.git.discard",
         _ => return Err(unsupported(method)),
     };
-    let params =
+    let mut params =
         json!({"worktree":args["worktree"],"label":args["label"],"session":args["session"]});
+    if let Some(tab) = args.get("finishedItemTab") {
+        params["finishedItemTab"] = tab.clone();
+    }
     git_there(device, route, params).await
 }
 

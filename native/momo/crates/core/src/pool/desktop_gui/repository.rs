@@ -655,15 +655,22 @@ async fn worker_worktree_on(
     let Some(home) = disk::real(&control.momo_home).await else {
         return Ok(Value::Null);
     };
-    // Creation uses the configured home (e.g. /var), while Git reports
-    // its real path (/private/var). Resolve only that trusted prefix.
-    if let Ok(relative) = Path::new(&tree.path).strip_prefix(&control.momo_home) {
+    // Check the original spelling before strip_prefix can erase a dot step.
+    // Creation uses the configured home (/var), Git its real path (/private/var).
+    let requested = Path::new(&tree.path);
+    let relative = requested.strip_prefix(&control.momo_home);
+    let root = if relative.is_ok() {
+        &control.momo_home
+    } else {
+        &home
+    };
+    let Some(identity) = worktree::managed_worker(root, &repo, requested) else {
+        return Ok(Value::Null);
+    };
+    if let Ok(relative) = relative {
         tree.path = disk::spelled(&home.join(relative));
     }
     let path = Path::new(&path);
-    let Some(identity) = worktree::managed_worker(&home, &repo, Path::new(&tree.path)) else {
-        return Ok(Value::Null);
-    };
     let session = args["session"].as_str().map(str::to_owned);
     let users = BuildSweep::for_control(ctx, control).await?;
     if !momo_base::paths::same_folder(path, Path::new(&tree.path))
@@ -681,30 +688,35 @@ async fn worker_worktree_on(
     if !cfg!(windows) || session.is_none() {
         unused(&events, path).await?;
     }
-    // Whoever opens the worker again goes first until git deletes the folder: an open already at the fence, or one
-    // still on its way there.
+    // An open wins until the archive hook starts, or until Git removes the folder without a hook.
     let claim = claim(ctx, path, true).await?;
-    let commit = last_word(&claim, session);
     let current = users.recheck();
     let port = ctx.out.id();
-    let go = || {
-        current()
-            && !crate::pool::windows_lifecycle::pending_exit_in(port, &tree.path)
-            && worktree::managed_worker(&home, &repo, path).as_ref() == Some(&identity)
-            && commit()
-    };
+    let checkout = tree.path.clone();
+    let go = last_word(&claim, session.into_iter().collect(), move || {
+        !current()
+            || crate::pool::windows_lifecycle::pending_exit_in(port, &checkout)
+            || worktree::managed_worker(&home, &repo, Path::new(&checkout)).as_ref()
+                != Some(&identity)
+    });
     let saved = dir
         .to_str()
         .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
     remove_worker(&git, &tree, Some(saved), &go).await
 }
 
-/// The claim's last word for the removal of `session`'s own worktree.
-fn last_word(claim: &Claim, session: Option<String>) -> impl Fn() -> bool + Send + Sync + 'static {
+/// Keep every veto inside the claim. Git may ask again after an archive
+/// hook has already dismantled the checkout and the decision is final.
+fn last_word(
+    claim: &Claim,
+    sessions: Vec<String>,
+    busy: impl Fn() -> bool + Send + Sync + 'static,
+) -> impl Fn() -> bool + Send + Sync + 'static {
     claim.commit(move || {
-        session
-            .as_deref()
-            .is_some_and(crate::sessions::deleted::asked)
+        busy()
+            || sessions
+                .iter()
+                .any(|id| crate::sessions::deleted::asked(id))
     })
 }
 
@@ -758,14 +770,18 @@ async fn remove_worker(
         return Ok(Value::Null);
     }
     // The hook takes apart what a reopened session would use.
-    if checkout::archives(&tree.base_cwd, &tree.path) && !go() {
-        return Ok(Value::Null);
-    }
-    if checkout::archive(git, &tree.base_cwd, &tree.path)
-        .await?
-        .is_some_and(|hook| hook["ok"] != true)
-    {
-        return Err(Fault::new("worktree_archive_failed", "Archive hook failed"));
+    if checkout::archives(&tree.base_cwd, &tree.path) {
+        if !go() {
+            return Ok(Value::Null);
+        }
+        if checkout::archive(git, &tree.base_cwd, &tree.path)
+            .await?
+            .is_some_and(|hook| hook["ok"] != true)
+        {
+            return Err(Fault::new("worktree_archive_failed", "Archive hook failed"));
+        }
+        #[cfg(test)]
+        tests::judged(&tree.path).await;
     }
     Ok(json!(branches::retire_worker(git, tree, saved, go).await?))
 }
@@ -1435,6 +1451,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_dot_at_the_home_boundary_cannot_disappear_before_validation() {
+        let mut worker = retired();
+        let home = &worker._dirs[0];
+        worker.args["worktree"]["path"] =
+            json!(momo_base::paths::workspaces_root(&home.path().join(".")).join("repo/worker"));
+        assert!(worker.remove().await.is_null());
+        assert!(Path::new(&worker.tree).join(".git").exists());
+    }
+
+    #[tokio::test]
+    async fn an_item_change_after_the_archive_hook_cannot_reverse_a_committed_removal() {
+        use crate::agentctl::journal::items::{ItemLink, ItemRecord};
+        let worker = retired();
+        let control = own_control(&worker.ctx, Some(worker._dirs[0].path().to_owned()));
+        let repo = Path::new(worker.args["worktree"]["baseCwd"].as_str().unwrap());
+        std::fs::create_dir_all(repo.join(".momo")).unwrap();
+        let (name, command) = if cfg!(windows) {
+            (
+                "worktree-archive.cmd",
+                "@echo archived > \"%MOMO_ROOT_PATH%\\archived\"\r\n",
+            )
+        } else {
+            (
+                "worktree-archive",
+                "#!/bin/sh\necho archived > \"$MOMO_ROOT_PATH/archived\"\n",
+            )
+        };
+        std::fs::write(repo.join(".momo").join(name), command).unwrap();
+        let (before, proceed) = pause(&worker.tree);
+        let (after, finish) = pause(&worker.tree);
+        let remove = worker_worktree_on(&worker.ctx, "removeSafeWorktree", &worker.args, || {
+            Ok(control.clone())
+        });
+        let (result, ()) = tokio::join!(paused_at(&worker.tree, remove), async {
+            before.await.unwrap();
+            proceed.send(()).unwrap();
+            after.await.unwrap();
+            assert!(repo.join("archived").is_file());
+            assert_eq!(worker.reopen().await, Err("worktree_removing"));
+            control
+                .items()
+                .add(ItemRecord {
+                    id: "other".into(),
+                    session: "home".into(),
+                    bot: "unrelated".into(),
+                    status: "waiting".into(),
+                    links: vec![ItemLink {
+                        kind: "file".into(),
+                        target: repo.join("archived").to_string_lossy().into_owned(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                })
+                .unwrap();
+            finish.send(()).unwrap();
+        });
+        control.host.port().close();
+        assert_eq!(result.unwrap()["removal"], "removed");
+        assert!(!Path::new(&worker.tree).exists());
+        assert_eq!(worker.reopen().await, Err("worktree_removing"));
+    }
+
+    #[tokio::test]
     async fn an_exited_worker_cannot_remove_an_open_items_folder() {
         use crate::agentctl::journal::items::{ItemLink, ItemRecord};
         let worker = retired();
@@ -1525,10 +1604,8 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     pub(super) struct BuildControl(crate::agentctl::service::AgentControl);
 
-    #[cfg(unix)]
     impl Drop for BuildControl {
         fn drop(&mut self) {
             self.0.host.port().close();
@@ -1575,7 +1652,6 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(unix)]
     pub(super) fn build_control(ctx: &super::super::Ctx) -> BuildControl {
         let control = test_control(ctx, desktop_control::PORT, None);
         crate::agentctl::service::test_register(desktop_control::PORT, control.clone());
@@ -2268,7 +2344,7 @@ mod tests {
         let worker = retired();
         let path = disk::real(&*worker.tree).await.unwrap();
         let claim = Claim::take(&worker.ctx, &path, true).unwrap();
-        let go = last_word(&claim, Some(worker.file.clone()));
+        let go = last_word(&claim, vec![worker.file.clone()], || false);
         assert!(go(), "before the hook");
         assert_eq!(worker.reopen().await, Err("worktree_removing"));
         assert!(worker.asked());
