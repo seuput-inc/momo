@@ -50,10 +50,7 @@ fn target(root: &Path, path: &str, create_dirs: bool) -> Result<Option<PathBuf>>
     for part in parts {
         dir.push(part);
         if create_dirs {
-            let mut builder = fs::DirBuilder::new();
-            #[cfg(unix)]
-            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-            match builder.create(&dir) {
+            match crate::home_repo::storage::create_dir(&dir) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error.into()),

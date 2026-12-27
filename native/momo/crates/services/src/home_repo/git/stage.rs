@@ -27,10 +27,7 @@ impl Git {
         momo_base::sys::random(&mut random)?;
         let parent = self.root.parent().ok_or(Error::InvalidPath)?;
         let path = parent.join(format!("stage-{}", momo_base::hex(&random)));
-        let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(&path)?;
+        crate::home_repo::storage::create_dir(&path)?;
         let stage = Stage(path);
         self.at(
             &stage.0,

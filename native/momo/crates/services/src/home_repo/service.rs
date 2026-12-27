@@ -86,6 +86,8 @@ pub struct HomeRepo {
     current: Mutex<Option<Arc<Binding>>>,
     transition: Mutex<()>,
     curator: OnceLock<Arc<dyn CuratorPort>>,
+    #[cfg(feature = "test-support")]
+    manual_sync: bool,
     started: tokio::sync::OnceCell<()>,
     wake: Notify,
 }
@@ -103,6 +105,8 @@ impl HomeRepo {
             current: Mutex::default(),
             transition: Mutex::default(),
             curator: OnceLock::new(),
+            #[cfg(feature = "test-support")]
+            manual_sync: false,
             started: tokio::sync::OnceCell::new(),
             wake: Notify::new(),
         })
@@ -557,6 +561,10 @@ impl HomeRepo {
     }
 
     pub async fn start(self: &Arc<Self>) -> Result<()> {
+        #[cfg(feature = "test-support")]
+        if self.manual_sync {
+            return Ok(());
+        }
         self.started
             .get_or_try_init(|| self.start_once())
             .await
@@ -725,7 +733,7 @@ impl HomeRepo {
         Arc::get_mut(&mut home).unwrap().remote = Arc::new(Local(remote.to_owned(), public));
         // Integration fixtures explicitly drive sync. Don't leave a polling
         // task or watcher behind when a desktop test calls start().
-        home.started.set(()).unwrap();
+        Arc::get_mut(&mut home).unwrap().manual_sync = true;
         home
     }
 }

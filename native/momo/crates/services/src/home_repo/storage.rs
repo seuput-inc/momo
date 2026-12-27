@@ -18,6 +18,17 @@ pub(super) fn disk_error(fault: Fault) -> Error {
     }
 }
 
+/// Create exactly one component. The caller decides whether an existing entry is safe.
+pub(super) fn create_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(path)
+    }
+    #[cfg(not(unix))]
+    fs::create_dir(path)
+}
+
 pub(super) fn directory(path: &Path) -> Result<()> {
     tree::make_dirs(path, 0o700).map_err(disk_error)?;
     let meta = fs::symlink_metadata(path)?;

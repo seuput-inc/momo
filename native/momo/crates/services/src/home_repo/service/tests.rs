@@ -990,3 +990,16 @@ async fn rebase_rechecks_the_combined_contents_without_publishing_or_losing_eith
         );
     }
 }
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn manually_driven_home_never_starts_a_watcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let remote = HomeRepo::test_server(dir.path());
+    let home = HomeRepo::test_with_remote(&dir.path().join("a"), "a", &remote, Arc::default());
+    home.start().await.unwrap();
+    manage(&home, json!({"op":"connect","repository":"sample/home"}))
+        .await
+        .unwrap();
+    assert!(home.binding().unwrap().watcher.relock().is_none());
+}

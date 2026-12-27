@@ -80,7 +80,29 @@ pub(super) struct Binding {
     generation: AtomicU64,
     pub retries: Mutex<BTreeMap<String, Arc<()>>>,
     pub watcher: Mutex<Option<notify::RecommendedWatcher>>,
-    _writer: File,
+    _writer: Writer,
+}
+
+struct Writer(File);
+
+impl Writer {
+    fn acquire(marker: &Path) -> Result<Self> {
+        let writer = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(marker)?;
+        writer.try_lock().map_err(|_| Error::CuratorBusy)?;
+        Ok(Self(writer))
+    }
+}
+
+impl Drop for Writer {
+    fn drop(&mut self) {
+        // A concurrent fork can keep the open file description alive until exec.
+        // Release the lock when the binding's last field drops, even then.
+        let _ = self.0.unlock();
+    }
 }
 
 impl Binding {
@@ -113,12 +135,7 @@ impl Binding {
         storage::directory(&dir)?;
         let marker = dir.join("writer.lock");
         storage::regular(&marker)?;
-        let writer = File::options()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(marker)?;
-        writer.try_lock().map_err(|_| Error::CuratorBusy)?;
+        let writer = Writer::acquire(&marker)?;
         let config = dir.join("binding.json");
         if let Some(previous) = storage::load::<Identity>(&config)? {
             if previous != identity {
@@ -519,5 +536,25 @@ impl Binding {
             .ok_or(Error::RevisionConflict)?;
         drop(state);
         Ok(json!({"snapshot":self.snapshot()?,"blob":blob}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_child_descriptor_cannot_keep_a_closed_binding_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("writer.lock");
+        let owner = Writer::acquire(&path).unwrap();
+        // Like fork before exec, keep the same open file description alive.
+        let inherited = owner.0.try_clone().unwrap();
+        assert!(matches!(Writer::acquire(&path), Err(Error::CuratorBusy)));
+        drop(owner);
+        let next = Writer::acquire(&path).unwrap();
+        drop(inherited);
+        assert!(matches!(Writer::acquire(&path), Err(Error::CuratorBusy)));
+        drop(next);
     }
 }
