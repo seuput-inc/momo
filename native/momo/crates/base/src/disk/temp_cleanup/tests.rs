@@ -269,20 +269,12 @@ fn a_session_inside_the_folder_holds_it_and_a_replacement_cannot_inherit_approva
 #[cfg(windows)]
 #[test]
 fn a_cleanup_handle_and_a_cwd_denying_delete_sharing_exclude_each_other() {
-    use std::os::windows::fs::OpenOptionsExt;
-
     let temp = world();
     let name = Path::new("folder");
     let path = temp.path().join(name);
     fs::create_dir(&path).unwrap();
     let entry = Entry::at(temp.path(), name, false).unwrap();
-    let cwd = || {
-        File::options()
-            .access_mode(1)
-            .share_mode(3)
-            .custom_flags(0x0200_0000)
-            .open(&path)
-    };
+    let cwd = || super::super::facts::tests::open_as_cwd(&path);
     let held = cwd().unwrap();
     assert!(entry.open_directory().is_err());
     drop(held);

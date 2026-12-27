@@ -885,6 +885,18 @@ pub(super) mod tests {
         aside.settle(git, &scope).await.unwrap()?.confirm(&|| true)
     }
 
+    /// Model a process's working directory. An attributes-only handle does not enforce sharing.
+    #[cfg(windows)]
+    pub(in crate::disk) fn open_as_cwd(path: &Path) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        std::fs::File::options()
+            .access_mode(1) // FILE_LIST_DIRECTORY
+            .share_mode(3) // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE
+            .custom_flags(0x0200_0000) // FILE_FLAG_BACKUP_SEMANTICS
+            .open(path)
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     async fn a_held_subdirectory_protects_the_whole_worker_on_windows() {
@@ -894,7 +906,7 @@ pub(super) mod tests {
         let scope = Scope::detached();
         let path = dir.path().to_str().unwrap();
         assert!(worker_idle(path, &scope).await.unwrap());
-        let handle = super::super::saved::entry::directory(&nested).unwrap();
+        let handle = open_as_cwd(&nested).unwrap();
         assert!(!worker_idle(path, &scope).await.unwrap());
         drop(handle);
         assert!(worker_idle(path, &scope).await.unwrap());

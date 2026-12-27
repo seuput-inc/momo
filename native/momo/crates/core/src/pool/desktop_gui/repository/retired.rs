@@ -762,7 +762,10 @@ mod tests {
     #[tokio::test]
     async fn a_recent_write_inside_a_clean_worker_keeps_it() {
         let before = async |tree: &Path| {
-            let file = fs::File::open(tree.join("README.md")).unwrap();
+            let file = fs::File::options()
+                .write(true)
+                .open(tree.join("README.md"))
+                .unwrap();
             file.set_modified(std::time::SystemTime::now() + Duration::from_secs(3600))
                 .unwrap();
         };

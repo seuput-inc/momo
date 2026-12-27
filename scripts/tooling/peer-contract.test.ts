@@ -26,10 +26,16 @@ const constants = new Map(
 		Array.from(source(file).matchAll(/const (\w+): &str = "([\w.]+)";/g), m => [m[1], m[2]] as const),
 	),
 );
+// A host_call re-export belongs to items_feed. The same alias in another module cannot prove a dispatch.
+const itemAliases = new Map<string, string>();
+const hostReexport = /^pub use crate::remote::devices::host_call::([A-Z_]+) as ([A-Z_]+);$/gm;
+for (const [, key, alias] of source(items).matchAll(hostReexport)) itemAliases.set(`items_feed::${alias}`, key);
+
 function methods(code: string) {
-	const resolved = code.replace(/\b(?:\w+::)+([A-Z_]+)\b/g, (name, key) =>
-		!key.endsWith("_EVENT") && constants.has(key) ? JSON.stringify(constants.get(key)) : name,
-	);
+	const resolved = code.replace(/\b(?:\w+::)+([A-Z_]+)\b/g, (name, key: string) => {
+		const target = itemAliases.get(name) ?? key;
+		return !target.endsWith("_EVENT") && constants.has(target) ? JSON.stringify(constants.get(target)) : name;
+	});
 	return captures(
 		resolved,
 		/"((?:host|workspace|fs|sessions|terminal|tabs?|macPermissions|launchProfile)\.[\w.]*\w)"/g,
@@ -133,6 +139,11 @@ it("keeps managed launches fenced through the worker's first command", () => {
 	expect(host).toContain('"ownerGrantsPeerItem"');
 	expect(client).toMatch(/request_on\(\s*Some\(link\),\s*"host.item.verdict"/);
 	expect(pool).toContain("check_peer_item(");
+});
+
+it("resolves the item query re-export only in its declaring module", () => {
+	expect(methods("items_feed::PEER_QUERY => {}")).toEqual(["host.bots.itemsV2"]);
+	expect(methods("other::PEER_QUERY => {}")).toEqual([]);
 });
 
 it("pairs each admitted desktop operation with its native host dispatch", () => {
