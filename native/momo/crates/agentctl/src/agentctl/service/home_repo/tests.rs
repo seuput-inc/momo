@@ -172,3 +172,63 @@ fn git_project_keys_are_host_scoped_and_do_not_expose_login_or_conflate_ports() 
         hosted_project("git@example.invalid:example/repo.git")
     );
 }
+
+#[tokio::test]
+async fn external_home_reads_are_bound_to_one_local_connection_and_private_binding() {
+    let fixture = Fixture::new().await;
+    fixture
+        .save("lessons/one.md", "# One\nCitrineRegression private note.\n")
+        .await;
+    fixture
+        .save("lessons/two.md", "# Two\nSee [[lessons/one]].\n")
+        .await;
+    fixture.manage(json!({"op":"sync"})).await.unwrap();
+    let id = "outside:home.mcp#1";
+    let other = "outside:home.mcp#2";
+    let ordinary = "outside:home-mcp#1";
+    let caller = json!({"cwd":fixture.dir.path()});
+    let (ctl, _) = rig_with_port(
+        port_for(json!({"enabled":true, "outsideWindow":"1",
+            "outsideCallers":{(id):caller,(other):caller,(ordinary):caller}})),
+        Caps::default(),
+        &Files {
+            momo_home: Some(fixture.dir.path().to_owned()),
+            ..Files::default()
+        },
+        Tuning::default(),
+        |op, args| {
+            Ok(match op {
+                "args.parse" => crate::agentctl::service::desktop::args::parse(args),
+                _ => Value::Null,
+            })
+        },
+    );
+    ctl.set_home_window(|win, write| (win == 1 && !write).then(|| win.to_string()));
+    let search = |who| {
+        ctl.run(
+            who,
+            "momo_home_search",
+            json!({"query":"CitrineRegression"}),
+            None,
+        )
+    };
+    assert!(search(id).await.is_error);
+    ctl.connect_home_repo(fixture.home.clone(), None).unwrap();
+    assert!(search(ordinary).await.is_error);
+    let result = search(id).await;
+    assert!(!result.is_error, "{}", result.text);
+    let hits: Value = serde_json::from_str(&result.text).unwrap();
+    let args = json!({"ref":hits["hits"][0]["ref"]});
+    let read = |who| ctl.run(who, "momo_home_read", args.clone(), None);
+    assert!(read(id).await.text.contains("private note"));
+    assert!(read(other).await.is_error);
+    let links = ctl.run(id, "momo_home_links", args, None).await;
+    let graph: Value = serde_json::from_str(&links.text).unwrap();
+    assert_eq!(graph["backlinks"].as_array().unwrap().len(), 1);
+    let external = ctl.host.state().outside_caller(id).unwrap();
+    assert!(ctl.home_access(&external).await.is_err());
+    assert!(window(&ctl, &external, true).is_none());
+    fixture.public.store(true, Ordering::Release);
+    assert!(fixture.manage(json!({"op":"sync"})).await.is_err());
+    assert!(search(id).await.is_error);
+}

@@ -40,7 +40,12 @@ impl AgentControl {
         if !plan_args(tool.name(), &mut args, false) {
             return Err(failure(Error::Forbidden));
         }
-        let ctx = self.home_access(caller).await.map_err(failure)?;
+        let ctx = if crate::agent::backends::home_read_tool(tool.name()) {
+            self.open_home(caller).await
+        } else {
+            self.home_access(caller).await
+        }
+        .map_err(failure)?;
         let version = ctx.version().await.map_err(failure)?;
         let result = ctx.execute(tool, args).await.map_err(failure)?.to_string();
         if ctx.version().await.map_err(failure)? != version

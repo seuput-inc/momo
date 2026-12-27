@@ -38,6 +38,9 @@ const PRE_AUTH_FRAME_BYTES: usize = 64 * 1024;
 pub const LINGER: Duration = Duration::from_secs(5);
 /// Output waiting to be written past this counts as backed up (node's stream high-water mark).
 const HIGH_WATER: usize = 16 * 1024;
+// A dot cannot occur in a caller-supplied name. Only a socket that opted
+// into the restricted protocol gets this connection-scoped identity.
+pub(crate) const HOME_MCP_PREFIX: &str = "outside:home.mcp#";
 const DEFAULT_CALLER: &str = "cli";
 
 fn mcp_tool(tool: crate::agent::ToolSchema) -> serde_json::Value {
@@ -323,6 +326,12 @@ impl Conn {
                     caller.name, self.serving.caller_prefix, self.number
                 );
             }
+            if self.lease.is_none() && hello.raw("homeMcp") == Some("true") {
+                caller.id = format!(
+                    "{HOME_MCP_PREFIX}{}{:020}",
+                    self.serving.caller_prefix, self.number
+                );
+            }
             let result = match serde_json::to_string(&HelloResult {
                 protocol: 1,
                 caller: self
@@ -404,11 +413,24 @@ impl Conn {
                         message: "This proof can only restart its own bot chat.".into(),
                     });
                 }
+                let home = connection.caller.id.starts_with(HOME_MCP_PREFIX);
+                let home_read = crate::agent::backends::home_read_tool;
+                if home
+                    && method != "hostTools"
+                    && !(method == "tool" && frame.text("tool").as_deref().is_some_and(home_read))
+                {
+                    return Err(router::Failure {
+                        code: "unauthorized",
+                        message: "Only read-only Home tools are available.".into(),
+                    });
+                }
                 if method == "hostTools"
-                    && let Some(scope) = lease.as_ref().filter(|scope| scope.may_discover())
+                    && (home || lease.as_ref().is_some_and(|scope| scope.may_discover()))
                 {
                     let mut tools = crate::agentctl::service::available_host_tools();
-                    if scope.has_outputs() {
+                    if home {
+                        tools.retain(|tool| home_read(&tool.name));
+                    } else if lease.as_ref().is_some_and(|scope| scope.has_outputs()) {
                         tools.push(tool_output::schema());
                     }
                     return Ok(
