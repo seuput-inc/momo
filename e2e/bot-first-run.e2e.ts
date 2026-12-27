@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
 import type { Bot } from "../src/shared/bots";
+import { spawnBotHome } from "./bot-tab";
 import { exitApp, launchApp } from "./harness";
 
 // A new bot speaks first (Orca's bot-preamble.ts:94-102, bots-create.ts:62-70; the core's bot_first_run.rs): made with
@@ -27,7 +28,7 @@ test.beforeEach(async () => {
 	const agent = path.join(profile, "agent");
 	await Promise.all([fs.mkdir(project), fs.mkdir(desktop), fs.mkdir(agent)]);
 	await fs.writeFile(path.join(desktop, "prefs.json"), JSON.stringify({ language: "en", firstRunComplete: true }));
-	// A chat is its bot's once the tab reports its session file (the core's `observe_bots`): the fake omp keeps one.
+	// Keep a real fixture journal so the Home can be opened again.
 	app = await launchApp({
 		project,
 		desktop,
@@ -73,15 +74,22 @@ test("a bot made with a purpose greets and asks first, then shows one piece of i
 	);
 	const soul = path.join(folder, "SOUL.md");
 	expect(await fs.readFile(soul, "utf8")).toContain("Keeps the README honest.");
-	expect((await scout()).firstRun).toBe(true);
+	const created = await scout();
+	expect(created.firstRun).toBe(true);
+	const ordinaryChat = () => page.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder);
+	await expect(ordinaryChat()).rejects.toThrow(/Home chat instead/);
+	expect((await scout()).home).toBeNull();
 
 	// Its home chat opens, as New bot opens it; the owner types nothing.
-	const tabId = (await page.evaluate(cwd => window.omp.tabs.spawn({ cwd, kind: "agent" }), folder))?.tabId ?? "";
-	expect(tabId).not.toBe("");
+	const tabId = await spawnBotHome(page, created.id);
 	await expect.poll(() => lastAnswer(tabId), { timeout: 60_000 }).toBe("Hi! What should I start on?");
 	const greeted = await scout();
 	expect(greeted.kickoffs).toHaveLength(1);
 	expect(greeted.firstRun).toBe(true);
+	expect(greeted.home).toBeTruthy();
+	await expect(ordinaryChat()).rejects.toThrow(/Home chat instead/);
+	expect(await spawnBotHome(page, created.id)).toBe(tabId);
+	expect(await scout()).toMatchObject({ home: greeted.home, sessions: [greeted.home] });
 	expect(await fs.readFile(soul, "utf8")).not.toContain("## How I work");
 
 	// The owner's first task: one small piece shown, SOUL.md written after it, and the first run is over.

@@ -9,6 +9,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AvailableCommand, RpcResponse } from "../../../../shared/rpc-types";
 import { loadCommandMenu } from "../../../lib/command-menu";
 import type { TabRpc } from "../../../lib/tab-rpc";
+import { useTabsStore } from "../../../stores/tabs";
 import { useComposerCommands } from "./use-composer-commands";
 
 const { document, window, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -49,9 +50,37 @@ afterEach(async () => {
 	await act(async () => root?.unmount());
 	root = undefined;
 	shown = [];
+	useTabsStore.setState({ tabs: [], activeTabId: null });
 });
 
 describe("useComposerCommands", () => {
+	it("filters stock and GUI session creation only in bot Home, including after late tab identification", async () => {
+		const rpc = { getAvailableCommands: vi.fn() } as unknown as TabRpc;
+		const blocked = ["new", "branch", "fork", "handoff", "import"];
+		const names = () => shown.map(command => command.name);
+		await render(rpc, "starting");
+		await act(async () =>
+			deliver?.(
+				blocked.map(name => ({ name, description: name, source: "builtin" })),
+				"t0",
+			),
+		);
+		expect(names()).toEqual(expect.arrayContaining(blocked));
+		await act(async () => {
+			useTabsStore.setState({
+				activeTabId: "worker",
+				tabs: [
+					{ id: "t0", botChatId: "maple", cwd: "/bot", status: "ready", kind: "agent", unreadDone: false },
+					{ id: "worker", openedBy: "t0", cwd: "/repo", status: "ready", kind: "agent", unreadDone: false },
+				],
+			});
+		});
+		expect(names().filter(name => blocked.includes(name))).toEqual([]);
+		expect(names()).toEqual(expect.arrayContaining(["new-tab", "new-chat-tab", "clear", "fresh"]));
+		await act(async () => deliver?.([{ name: "fork", description: "Fork", source: "builtin" }], "t0"));
+		expect(names().filter(name => blocked.includes(name))).toEqual([]);
+	});
+
 	it("keeps the commands it has when a read fails, and handles the failure", async () => {
 		const getAvailableCommands = vi.fn<() => Promise<RpcResponse>>(() =>
 			Promise.reject(new Error("The link to the computer dropped")),

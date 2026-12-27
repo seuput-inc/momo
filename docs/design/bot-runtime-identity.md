@@ -1,6 +1,6 @@
 # Bot runtime identity
 
-In v0.18.30 the owning host resolves **Home** for every viewer. A separate check attributes a
+The owning host resolves one **Home** per bot for every viewer. A separate check attributes a
 specific host tool call to a live bot chat. The destination tells Momo where to open or deliver
 work. Attribution says which run sent it. Neither authorizes a person-only action.
 
@@ -12,6 +12,11 @@ handle, even for a conversation with no messages. It can recover registered hist
 pending session ID with its confirmed ID and retain aliases for a switched chat. The destination
 must belong to the correct folder and device. A native resume handle also carries its backend and
 account context. An account change can keep visible history while requiring a fresh private thread.
+
+Opening a bot always goes to Home, including requests from older clients to start a new chat.
+The host rejects ordinary new tabs and session forks in the bot's folder. Existing records remain
+available through saved links. Workers open through the worker protocol and remain in their projects.
+Group rooms and Slack threads keep their separate private conversations.
 
 [botChatHome](../../src/renderer/components/bots/bot-view.ts) reads `bot.home` on desktop and paired
 clients. The [local projection](../../native/momo/crates/agentctl/src/agentctl/service/work/bots.rs)
@@ -25,10 +30,10 @@ The following path is specific to a host-issued stock chat. Other adapters retai
 and account checks.
 
 1. The [desktop entrance](../../native/momo/crates/core/src/ipc/tabs/opening.rs) accepts a bot ID
-   and a session path, with explicit null for a new chat. The
+   and a session path. An explicit null resolves Home on the host. The
    [runtime](../../native/momo/crates/agentctl/src/agentctl/runtime/bot_chat.rs) requires a unique
    exact registry ID and checks movement, pause state, tombstones and competing registrations.
-   New chats and pinned journals can qualify. A pinned file must still contain the expected stock
+   A first launch or a pinned journal can qualify. A pinned file must still contain the expected stock
    session ID and folder. A registered legacy chat can open through ordinary session handling.
 2. The [pool](../../native/momo/crates/core/src/pool/windows.rs) serializes competing opens.
    It can attach a viewer to a matching live lane after rechecking ownership. A live ordinary holder

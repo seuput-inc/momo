@@ -10,6 +10,7 @@ import { refreshNextPromptAfterBash } from "../../../hooks/use-next-prompt";
 import { hydrateTabSession } from "../../../hooks/use-rpc-events";
 import { commandMenuLoaded, loadCommandMenu } from "../../../lib/command-menu";
 import {
+	blockBotChatCommand,
 	isComposerCommand,
 	isGuiOnlyBuiltinCommand,
 	planComposerSubmit,
@@ -230,6 +231,7 @@ export function useComposerSubmit({
 			// link is back (lib/outbox-delivery.ts). A command, a shell line or a queue list needs the computer's answer
 			// now: it stays in the field.
 			if (originTab && sendsHeld(originTab)) {
+				if (blockBotChatCommand(message, originTabId)) return;
 				if (typedMode || isComposerCommand(message, commands) || parseQueueShorthand(message) !== undefined) {
 					toast({ variant: "warning", message: t("outbox.messagesOnly") });
 					return;
@@ -333,6 +335,7 @@ export function useComposerSubmit({
 				}
 				const previousImages = images;
 				const dispatchItems = items.length > 0 ? items : [""];
+				if (dispatchItems.some(item => blockBotChatCommand(item, originTabId))) return;
 				if (dispatchItems.some(item => isGuiOnlyBuiltinCommand(item, commands))) {
 					toast({ variant: "warning", message: t("input.queue.guiCommand") });
 					return;
@@ -418,6 +421,7 @@ export function useComposerSubmit({
 			// busy, and local-only resolutions rehydrate the transcript.
 			const payload = promptImages(images.map(image => image.content));
 			const submit = planComposerSubmit({
+				tabId: originTabId,
 				message: expandedProse,
 				promptMessage: expandedMessage,
 				typed: message,

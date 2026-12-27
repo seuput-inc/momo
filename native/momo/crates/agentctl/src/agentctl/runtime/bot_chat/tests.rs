@@ -127,7 +127,10 @@ async fn legacy_folder_preflight_and_rollback_keep_chat_launch_available() {
         assert!(expected.is_dir());
         assert_ne!(old.exists(), new.exists());
         assert!(control.bots().find(ADA).unwrap().moving.is_none());
-        assert_eq!(request(port, ADA, None).unwrap()["cwd"], json!(expected));
+        assert_eq!(
+            Path::new(&control.bots().find(ADA).unwrap().folder),
+            expected
+        );
         assert!(first.is_file() && !moved.exists());
         assert_eq!(
             std::fs::read_dir(old.parent().unwrap()).unwrap().count(),
@@ -170,12 +173,9 @@ async fn local_launch_pins_only_its_stock_pair_and_keeps_the_delivery_home() {
     header(foreign, "elsewhere", "other-stock");
     control.bots().observe(cwd, old);
     control.bots().observe("elsewhere", foreign);
-    let answer = request(7_601, ADA, None).unwrap();
-    let port = answer["botChatPort"].as_u64().unwrap();
-    assert_eq!(
-        answer,
-        json!({"cwd": cwd, "sessionPath": null, "botId": ADA, "botChatPort": port})
-    );
+    assert!(request(7_601, ADA, None).is_err());
+    let port = runtime_of(7_601).unwrap().bot_chat_port.unwrap();
+    assert!(bot_chat_authority(port, ADA, None).is_err());
     assert_eq!(
         request(7_601, ADA, Some(old)).unwrap()["botId"],
         Value::Null
@@ -327,7 +327,7 @@ async fn paused_moving_deleted_and_removed_bots_do_not_keep_a_grant() {
 }
 
 #[tokio::test]
-async fn registered_non_hex_bot_id_opens_legacy_and_fresh_chats_while_names_and_duplicates_fail() {
+async fn registered_non_hex_bot_id_opens_legacy_home_while_names_and_duplicates_fail() {
     let dir = tempfile::tempdir().unwrap();
     let cwd = dir.path().to_str().unwrap();
     let home = dir.path().join("dispatch-home.jsonl");
@@ -346,10 +346,7 @@ async fn registered_non_hex_bot_id_opens_legacy_and_fresh_chats_while_names_and_
         request(7_605, "courier", Some(home)).unwrap()["botId"],
         Value::Null
     );
-    assert_eq!(
-        request(7_605, "courier", None).unwrap()["botId"],
-        json!("courier")
-    );
+    assert!(request(7_605, "courier", None).is_err());
     for invalid in ["Courier", " courier", "courier\n", ""] {
         assert!(request(7_605, invalid, Some(home)).is_err());
         assert!(request(7_605, invalid, None).is_err());
@@ -622,7 +619,7 @@ async fn home_after_an_account_reset_keeps_history_but_never_reuses_a_private_th
         ..Default::default()
     });
 
-    let missing = host.open_home_chat(ADA, false).await.unwrap_err();
+    let missing = host.open_home_chat(ADA).await.unwrap_err();
     assert!(missing.has_code("needs_account"));
     assert_eq!(
         host.bots().find(ADA).unwrap().home_handle.as_ref(),
@@ -631,7 +628,7 @@ async fn home_after_an_account_reset_keeps_history_but_never_reuses_a_private_th
 
     // The first ready account is a different provider. Prefer the original backend.
     home_accounts(dir.path(), &[("other", other), ("new", codex)]);
-    let home = host.open_home_chat(ADA, false).await.unwrap();
+    let home = host.open_home_chat(ADA).await.unwrap();
     assert_eq!(home["cwd"], cwd);
     assert_ne!(home["path"], old.native_id);
     assert_eq!(home["resumeHandle"]["backend"], json!(codex));
@@ -643,15 +640,15 @@ async fn home_after_an_account_reset_keeps_history_but_never_reuses_a_private_th
             .sessions
             .contains(&old.native_id)
     );
-    assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), home);
+    assert_eq!(host.open_home_chat(ADA).await.unwrap(), home);
 
     // With no Codex account left, create a Home on the active backend.
     home_accounts(dir.path(), &[("other", other)]);
-    let next = host.open_home_chat(ADA, false).await.unwrap();
+    let next = host.open_home_chat(ADA).await.unwrap();
     assert_ne!(next["path"], home["path"]);
     assert_eq!(next["resumeHandle"]["backend"], json!(other));
     assert_eq!(next["resumeHandle"]["metadata"]["accountId"], "other");
-    assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), next);
+    assert_eq!(host.open_home_chat(ADA).await.unwrap(), next);
     host.host.port().close();
 }
 
@@ -694,10 +691,7 @@ async fn a_split_home_follows_only_its_own_worker_open_receipt_after_a_restart()
         sessions: vec!["old".into(), "sibling".into(), "current".into()],
         ..Default::default()
     });
-    assert_eq!(
-        control.open_home_chat(ADA, false).await.unwrap()["path"],
-        "old"
-    );
+    assert_eq!(control.open_home_chat(ADA).await.unwrap()["path"], "old");
     {
         let mut calls = control.calls().unwrap();
         for (key, caller) in [
@@ -717,7 +711,7 @@ async fn a_split_home_follows_only_its_own_worker_open_receipt_after_a_restart()
         }
     }
     assert_eq!(
-        control.open_home_chat(ADA, false).await.unwrap()["path"],
+        control.open_home_chat(ADA).await.unwrap()["path"],
         "current"
     );
     assert_eq!(
@@ -776,10 +770,7 @@ async fn a_split_pending_home_recovers_its_confirmed_chat_without_absorbing_a_si
         .insert("previousPendingId".into(), old.into());
     store.create_new(&header).unwrap();
     for _ in 0..2 {
-        assert_eq!(
-            control.open_home_chat(ADA, false).await.unwrap()["path"],
-            native
-        );
+        assert_eq!(control.open_home_chat(ADA).await.unwrap()["path"], native);
     }
     let saved = control.bot_named(ADA).unwrap();
     assert_eq!(saved.sessions, [native, "other"]);
@@ -854,7 +845,7 @@ async fn a_switched_home_keeps_its_new_owner_across_reopen_and_late_events() {
     assert_eq!(host.bots().find(ADA).unwrap().sessions, ["current"]);
     let late = ResumeHandle::new(backend, "late");
     assert!(host.switched_home(cwd, "old", "late", Some(late)).is_none());
-    let home = host.open_home_chat(ADA, false).await.unwrap();
+    let home = host.open_home_chat(ADA).await.unwrap();
     assert_eq!(home["path"], "current");
     assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "owner");
     assert_eq!(host.bots().find(ADA).unwrap().sessions, ["current"]);
@@ -970,7 +961,7 @@ async fn home_with_a_missing_stock_binary_uses_the_ready_coordinator() {
         backend: Some(BackendId::Omp),
         ..Default::default()
     });
-    let home = host.open_home_chat(ADA, false).await.unwrap();
+    let home = host.open_home_chat(ADA).await.unwrap();
     assert_eq!(home["resumeHandle"]["backend"], json!(codex));
     assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "coordinator");
     assert!(host.bots().find(ADA).unwrap().sessions.contains(&old));
@@ -1026,10 +1017,7 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
             backend: Some(backend),
             ..Default::default()
         });
-        let (a, b) = tokio::join!(
-            host.open_home_chat(ADA, false),
-            host.open_home_chat(ADA, false)
-        );
+        let (a, b) = tokio::join!(host.open_home_chat(ADA), host.open_home_chat(ADA));
         let mut home = a.unwrap();
         assert_eq!(b.unwrap(), home);
         if backend != BackendId::Omp {
@@ -1044,24 +1032,29 @@ async fn one_home_survives_concurrent_opens_close_restart_promotion_and_new_chat
         if matches!(backend, BackendId::ProviderCli(_)) {
             let next = crate::agent::ResumeHandle::new(backend, "thread-abcdef");
             crate::agentctl::runtime::promote_bot_home(cwd, home["path"].as_str().unwrap(), &next);
-            home = host.open_home_chat(ADA, false).await.unwrap();
+            home = host.open_home_chat(ADA).await.unwrap();
             assert_eq!(home["path"], next.native_id);
         }
         let reopened = start(port + 100);
-        assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), home);
-        // New chat on a bot with a Home adds a chat beside it: the Home stays the Home.
-        let side = reopened.open_home_chat(ADA, true).await.unwrap();
-        assert_ne!(side["path"], home["path"]);
-        assert_eq!(reopened.open_home_chat(ADA, false).await.unwrap(), home);
+        assert_eq!(reopened.open_home_chat(ADA).await.unwrap(), home);
+        let legacy = json!({"action":"homeChat","id":ADA,"newChat":true});
+        assert_eq!(reopened.bots_command(legacy.clone()).await.unwrap(), home);
+        assert_eq!(
+            reopened
+                .bots_from(legacy, "peer", "Desk", None)
+                .await
+                .unwrap(),
+            home
+        );
+        assert_eq!(reopened.open_home_chat(ADA).await.unwrap(), home);
         let bot = reopened.bots().find(ADA).unwrap().clone();
         assert_eq!(bot.home.as_deref(), home["path"].as_str());
-        assert!(bot.has_session(side["path"].as_str().unwrap()));
-        assert_eq!(bot.sessions.len(), 2);
+        assert_eq!(bot.sessions.len(), 1);
         // A Slack thread wakes a chat of its own, never the Home, and gets a new one only once that is gone.
         let thread = reopened.thread_chat(cwd, None).await.unwrap();
         let bot = reopened.bots().find(ADA).unwrap().clone();
         assert_eq!(bot.home.as_deref(), home["path"].as_str());
-        assert!(bot.sessions[2..] == [thread.clone()]);
+        assert!(bot.sessions[1..] == [thread.clone()]);
         if backend == BackendId::Omp {
             let again = reopened.thread_chat(cwd, Some(&thread)).await;
             assert_eq!(again.unwrap(), thread);
@@ -1152,10 +1145,10 @@ async fn a_late_bot_snapshot_cannot_register_the_promoted_id_as_another_chat() {
         backend: Some(backend),
         ..Default::default()
     });
-    let home = host.open_home_chat(ADA, false).await.unwrap();
-    let side = host.open_home_chat(ADA, true).await.unwrap();
+    let home = host.open_home_chat(ADA).await.unwrap();
     let pending = home["path"].as_str().unwrap();
     host.bots().change(ADA, |bot| {
+        bot.sessions.push("legacy".into());
         let handle = bot.home_handle.as_mut().unwrap();
         handle.checkpoint_cursor = Some("first-account-checkpoint".into());
         handle
@@ -1180,7 +1173,7 @@ async fn a_late_bot_snapshot_cannot_register_the_promoted_id_as_another_chat() {
     let restored = Bots::new(Some(file));
     let bot = restored.find(ADA).unwrap();
     assert_eq!(bot.home.as_deref(), Some("confirmed"));
-    assert_eq!(json!(bot.sessions), json!(["confirmed", side["path"]]));
+    assert_eq!(json!(bot.sessions), json!(["confirmed", "legacy"]));
     next.cwd = Some(cwd.into());
     assert_eq!(bot.home_handle.as_ref(), Some(&next));
     host.host.port().close();
@@ -1214,7 +1207,7 @@ async fn a_worker_in_the_bot_folder_never_creates_a_chat() {
 }
 
 #[tokio::test]
-async fn new_chat_on_a_bot_without_a_home_becomes_its_home() {
+async fn legacy_new_chat_creates_only_home_and_preserves_old_chat_files() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let root = tempfile::tempdir().unwrap();
     home_accounts(root.path(), &[("owner", crate::agent::BackendId::Omp)]);
@@ -1246,26 +1239,30 @@ async fn new_chat_on_a_bot_without_a_home_becomes_its_home() {
         backend: Some(crate::agent::BackendId::Omp),
         ..Default::default()
     });
-    let first = host.open_home_chat(ADA, true).await.unwrap();
+    let legacy = json!({"action":"homeChat","id":ADA,"newChat":true});
+    let first = host.bots_command(legacy.clone()).await.unwrap();
     assert_eq!(
         host.bots().find(ADA).unwrap().home.as_deref(),
         first["path"].as_str()
     );
-    let side = host.open_home_chat(ADA, true).await.unwrap();
-    assert_ne!(side["path"], first["path"]);
-    assert_eq!(host.open_home_chat(ADA, false).await.unwrap(), first);
+    let old = root.path().join("legacy.jsonl");
+    let side_path = old.to_str().unwrap();
+    let cwd = root.path().to_str().unwrap();
+    header(side_path, cwd, "legacy");
+    host.bots().observe(cwd, side_path);
+    let bytes = std::fs::read(side_path).unwrap();
+    assert_eq!(host.bots_command(legacy).await.unwrap(), first);
+    assert_eq!(host.open_home_chat(ADA).await.unwrap(), first);
+    assert_eq!(std::fs::read(side_path).unwrap(), bytes);
+    assert!(!root.path().join("first-1.jsonl").exists());
 
     // Set as home chat: the side chat becomes Home, the former Home stays one of its chats.
-    let side_path = side["path"].as_str().unwrap();
     let first_path = first["path"].as_str().unwrap();
     host.set_home_chat(ADA, side_path).await.unwrap();
     let bot = host.bots().find(ADA).unwrap().clone();
     assert_eq!(bot.home.as_deref(), Some(side_path));
     assert!(bot.sessions.iter().any(|s| s == first_path));
-    assert_eq!(
-        host.open_home_chat(ADA, false).await.unwrap()["path"],
-        side["path"]
-    );
+    assert_eq!(host.open_home_chat(ADA).await.unwrap()["path"], side_path);
     assert!(
         host.set_home_chat(ADA, "/elsewhere/other.jsonl")
             .await
@@ -1416,16 +1413,16 @@ async fn recovers_the_newest_registered_surviving_native_journal_and_keeps_it() 
             .into(),
         ..Default::default()
     });
-    let resolved = control.open_home_chat(ADA, false).await.unwrap();
+    let resolved = control.open_home_chat(ADA).await.unwrap();
     assert_eq!(resolved["path"], "latest-agy");
     assert_eq!(resolved["resumeHandle"]["backend"], json!(backend));
-    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), resolved);
+    assert_eq!(control.open_home_chat(ADA).await.unwrap(), resolved);
     assert_eq!(
         control.saved_native_bot_chat(ADA, "first-agy").unwrap()["path"],
         "first-agy"
     );
     assert!(control.saved_native_bot_chat(ADA, "unknown-agy").is_err());
-    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), resolved);
+    assert_eq!(control.open_home_chat(ADA).await.unwrap(), resolved);
     control.host.port().close();
 }
 
@@ -1461,10 +1458,10 @@ async fn a_registry_without_session_pointers_recovers_the_newest_real_stock_chat
         backend: Some(crate::agent::BackendId::Omp),
         ..Default::default()
     });
-    let home = control.open_home_chat(ADA, false).await.unwrap();
+    let home = control.open_home_chat(ADA).await.unwrap();
     assert_eq!(home["path"], json!(dir.path().join("new.jsonl")));
     assert!(control.bots().find(ADA).unwrap().chat_pins.is_empty());
-    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), home);
+    assert_eq!(control.open_home_chat(ADA).await.unwrap(), home);
     control.host.port().close();
 }
 
@@ -1500,10 +1497,10 @@ async fn closed_cli_home_recovers_the_catalog_identity_without_a_saved_tab() {
         folder: cwd.to_str().unwrap().into(),
         ..Default::default()
     });
-    let home = control.open_home_chat(ADA, false).await.unwrap();
+    let home = control.open_home_chat(ADA).await.unwrap();
     assert_eq!(home["path"], "saved-thread");
     assert_eq!(home["resumeHandle"]["metadata"]["accountId"], "owner");
-    assert_eq!(control.open_home_chat(ADA, false).await.unwrap(), home);
+    assert_eq!(control.open_home_chat(ADA).await.unwrap(), home);
     control.host.port().close();
 }
 
@@ -1538,10 +1535,10 @@ async fn recovers_a_hashed_cli_journal_from_a_saved_window_without_guessing_a_th
         backend: Some(backend),
         ..Default::default()
     });
-    assert!(control.open_home_chat(ADA, false).await.is_err());
+    assert!(control.open_home_chat(ADA).await.is_err());
     assert!(control.bots().find(ADA).unwrap().home.is_none());
     crate::prefs::set(cwd.join("prefs.json").to_str().unwrap(),"webTabLayouts",json!({"phone":{"tabs":[{"backend":backend,"sessionPath":h.native_id,"resumeHandle":h,"cwd":cwd}]}})).unwrap();
-    let home = control.open_home_chat(ADA, false).await.unwrap();
+    let home = control.open_home_chat(ADA).await.unwrap();
     assert_eq!(home["path"], "thread-retained");
     assert_eq!(
         home["resumeHandle"]["metadata"]["accountId"],
@@ -1640,10 +1637,7 @@ async fn windows_bot_history_binds_the_registered_thread_to_its_journal_and_enab
     ] {
         assert!(host.saved_native_bot_chat(ADA, bad).is_err(), "{bad}");
     }
-    assert_eq!(
-        host.open_home_chat(ADA, false).await.unwrap()["path"],
-        native
-    );
+    assert_eq!(host.open_home_chat(ADA).await.unwrap()["path"], native);
     let file = root.join("accounts.json");
     let mut accounts: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     accounts["accounts"][0]["enabled"] = json!(false);
@@ -1806,7 +1800,7 @@ async fn exercise_home(port: u64, saved: bool, order: &[&str]) {
                 }
             }
             "open" => {
-                let result = host.open_home_chat(ADA, false).await;
+                let result = host.open_home_chat(ADA).await;
                 // An unavailable registry may refuse a change of Home.
                 if result.is_err() && host.bots().fail_writes {
                     continue;

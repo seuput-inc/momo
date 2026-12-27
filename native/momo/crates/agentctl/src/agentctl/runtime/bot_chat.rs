@@ -67,7 +67,9 @@ fn target<'a>(
     path: Option<&str>,
 ) -> Option<Target<'a>> {
     let Some(path) = path else {
-        return Some(Target::New);
+        // A legacy lane may bootstrap an empty bot only. Recheck on launch and at the lane.
+        return (bot.home.is_none() && bot.sessions.is_empty() && bot.chat_pins.is_empty())
+            .then_some(Target::New);
     };
     if !valid_path(path)
         || deleted_path(state, path)

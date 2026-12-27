@@ -2,6 +2,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, test } from "@playwright/test";
+import { expectFlatBotRows } from "./bot-tab";
 import { exitApp, untilAnswered } from "./harness";
 import { launchRemote, makeRemoteProfile } from "./remote-harness";
 import { closeSidePanel } from "./work-rail";
@@ -37,7 +38,7 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		const views = panel.locator("[data-panel-views]");
 		const selected = (name: string) =>
 			expect(views.getByRole("button", { name, exact: true })).toHaveAttribute("aria-pressed", "true");
-		// A bot chat's panel wears the bot page's three tabs in place of the view icons.
+		// The Home inspector uses the same Items and Settings tabs as the bot page.
 		const botTabs = panel.locator("[data-bot-views]");
 		const selectedTab = (name: string) =>
 			expect(botTabs.getByRole("tab", { name, exact: true })).toHaveAttribute("aria-selected", "true");
@@ -150,11 +151,13 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await page.getByRole("menuitem", { name: "Open in file manager", exact: true }).click();
 		await expect(page.getByText("Sent the workspace folder to the file manager.", { exact: true })).toBeVisible();
 		await views.getByRole("button", { name: "Source Control" }).click();
-		await page.locator('[data-bot-row="bot-courier"]').click();
+		const courier = page.locator('[data-bot-row="bot-courier"]');
+		await courier.click();
 		await expect.poll(async () => path.normalize((await active())?.cwd ?? "")).toBe(path.normalize(folder));
+		await expectFlatBotRows(page);
 		await say("Show the project status.");
 		await selectedTab("Items");
-		await expect(botTabs.getByRole("tab")).toHaveText(["Items", "Chats", "Settings"]);
+		await expect(botTabs.getByRole("tab")).toHaveText(["Items", "Settings"]);
 		await expect(panel.locator('[data-inspector-bot="bot-courier"]')).toContainText("Courier");
 		await expect(panel.getByRole("button", { name: "SOUL.md", exact: true })).toBeVisible();
 		await expect(panel.getByRole("button", { name: "MEMORY", exact: true })).toBeVisible();
@@ -183,17 +186,22 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await paused.getByRole("button", { name: "Resume", exact: true }).click();
 		await expect(activeBot).toBeChecked();
 		await expect(paused).toHaveCount(0);
-		await botTabs.getByRole("tab", { name: "Chats", exact: true }).click();
 		await panel.locator("[data-panel-close]").click();
 		await expect(panel).toHaveCount(0);
 		await toggle.click();
-		await selectedTab("Chats");
+		await selectedTab("Settings");
 		if (!project?.sessionPath) throw new Error("Project conversation was not saved");
 		const projectRow = page.locator(`[data-session-path=${JSON.stringify(project.sessionPath)}]`).first();
 		await projectRow.click();
 		await selected("Source Control");
-		await page.locator('[data-bot-row="bot-courier"]').click();
-		await selectedTab("Chats");
+		await courier.click();
+		await selectedTab("Settings");
+		expect((await active())?.sessionPath).toBe(botSession);
+		expect(
+			(await page.evaluate(() => window.omp.tabs.list())).filter(
+				tab => path.normalize(tab.cwd) === path.normalize(folder),
+			),
+		).toHaveLength(1);
 
 		const grip = panel.getByRole("separator", { name: "Resize side panel" });
 		await grip.focus();
@@ -215,7 +223,7 @@ test("project and bot conversations keep their own inspector on reopen and on re
 		await editor.press("End");
 		await page.keyboard.type("unsaved");
 		await expect(panel.locator("[data-editor-status]")).toHaveText("Unsaved");
-		await page.locator('[data-bot-row="bot-courier"]').click();
+		await courier.click();
 		await expect(editor).toContainText("unsaved");
 		await panel.locator("[data-panel-close]").click();
 		const guard = page.getByRole("dialog").filter({ hasText: "notes.md" });

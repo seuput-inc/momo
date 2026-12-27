@@ -12,7 +12,7 @@ export interface PageTab {
 	kind: PageTabKind;
 	/** The group's or the bot's `pageKey`: its id, with the paired computer it is on. */
 	key: string;
-	/** Which of its views a bot's page shows: `items`, `chats` or `settings`. A room has one. */
+	/** Which of its views a bot's page shows: `items` or `settings`. A room has one. */
 	view: string;
 }
 

@@ -811,6 +811,8 @@ export const MessageBubble = memo(function MessageBubble({
 		}
 	};
 
+	const onBranch = readOnly || botChat ? undefined : () => void handleBranch();
+
 	const handleQuote = () => {
 		const quote = formatMessageQuote(messageText());
 		if (!quote || !tabId) return;
@@ -884,7 +886,7 @@ export const MessageBubble = memo(function MessageBubble({
 						clockRepeats={clockRepeats}
 						className="omp-user-actions"
 						copyText={messageText}
-						onBranch={readOnly ? undefined : () => void handleBranch()}
+						onBranch={onBranch}
 						onQuote={hasQuoteText && tabId ? handleQuote : undefined}
 						timestamp={timestamp}
 					/>
@@ -1012,7 +1014,7 @@ export const MessageBubble = memo(function MessageBubble({
 					className="omp-assistant-actions"
 					copyText={messageText}
 					latest={latestResponse}
-					onBranch={isAssistant && !readOnly ? () => void handleBranch() : undefined}
+					onBranch={isAssistant ? onBranch : undefined}
 					onQuote={hasQuoteText && tabId ? handleQuote : undefined}
 					timestamp={timestamp}
 				/>

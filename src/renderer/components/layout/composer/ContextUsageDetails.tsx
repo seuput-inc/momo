@@ -5,10 +5,12 @@ import { buildCurrentCommandMenu } from "../../../lib/command-registry";
 import { type ContextUsageView, formatWindow, promptCacheText } from "../../../lib/context-usage";
 import { cx, formatTokens } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { useIsBotTab } from "../../../stores/bots";
 import { openHandoffDialog } from "../../../stores/fork-handoff";
 import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
+import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { readUsage } from "../../chat/UsageRow";
@@ -65,6 +67,7 @@ export default function ContextUsageDetails({
 	const canCompact = useSessionStore(state => state.canCompact);
 	const sidecarReady = useSessionStore(state => state.status === "ready");
 	const nativeBackend = useModelStore(state => state.nativeBackend);
+	const botChat = useIsBotTab(useRuntimeTabId());
 	const lastRequest = useMessagesStore(
 		state =>
 			state.liveMessages.findLast(message => message.role === "assistant" && !!message.usage) ??
@@ -272,7 +275,7 @@ export default function ContextUsageDetails({
 						{t("contextUsage.compact")}
 					</Button>
 				)}
-				{!nativeBackend && (
+				{!nativeBackend && !botChat && (
 					<Button
 						className={sheet ? "min-h-(--sc-row-action) w-full justify-start" : undefined}
 						disabled={compacting || !sidecarReady}

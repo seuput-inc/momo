@@ -119,6 +119,32 @@ const guiOnly = (name: string): AvailableCommand => ({
 	textModeExecutable: false,
 });
 describe("planComposerSubmit", () => {
+	it("blocks typed bot session commands even when absent from completion, leaving worker commands available", () => {
+		const omp = installMockOmp();
+		useTabsStore.setState({
+			activeTabId: "worker",
+			tabs: [
+				{ id: "home", botChatId: "maple", cwd: "/bot", status: "ready", kind: "agent", unreadDone: false },
+				{ id: "worker", openedBy: "home", cwd: "/repo", status: "ready", kind: "agent", unreadDone: false },
+			],
+		});
+		try {
+			const plan = (message: string, tabId = "home") =>
+				planComposerSubmit({ tabId, message, images: [], isStreaming: false, commands: [guiOnly("settings")] });
+			for (const message of ["/new", "/BRANCH id", "/fork:1", "/handoff", "/import path"]) {
+				expect(plan(message).kind).toBe("blocked");
+			}
+			expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.homeOnly"));
+			expect(omp.rpc.prompt).not.toHaveBeenCalled();
+			expect(plan("/clear").kind).toBe("clear");
+			expect(plan("/new/project is a path")).toMatchObject({ kind: "send", isCommand: false });
+			expect(plan("explain /new")).toMatchObject({ kind: "send", isCommand: false });
+			expect(plan("/new", "worker")).toMatchObject({ kind: "send", isCommand: true });
+		} finally {
+			useTabsStore.setState({ tabs: [], activeTabId: null });
+		}
+	});
+
 	it("typed share still requires a desktop preview when Core can upload directly or discovery is pending", () => {
 		const omp = installMockOmp();
 		for (const commands of [[{ ...guiOnly("share"), textModeExecutable: true }], []]) {

@@ -53,7 +53,6 @@ import {
 import { splitTabIds } from "../../../../shared/split-layout";
 import { useSessionList } from "../../../hooks/use-session-list";
 import { useShellInput } from "../../../hooks/use-shell-mode";
-import { useBotsAvailable } from "../../../lib/bots-source";
 import { DEVICE_COLORS, type DeviceColorChoice, deviceColorOf } from "../../../lib/device-color";
 import { saveDiagnosticBundle } from "../../../lib/diagnostic-bundle";
 import { basename, copyText, formatClock } from "../../../lib/format";
@@ -74,7 +73,6 @@ import { deviceGroupKey, LOCAL_DEVICE } from "../../../lib/sidebar-memory";
 import { tabSignalPresentation } from "../../../lib/tab-signal";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { botOfFolder, useBotsStore } from "../../../stores/bots";
-import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { summariesOf, useHostedSessionsStore, useSummaryMap } from "../../../stores/hosted-sessions";
 import { pickRemoteDirectory, useTailscaleHint } from "../../../stores/remote";
@@ -95,8 +93,7 @@ import { toast, toastError } from "../../../stores/toast";
 import { useUiStore } from "../../../stores/ui";
 import { webPwa } from "../../../web/pwa";
 import { openBotDialog } from "../../bots/bot-launch";
-import { sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
-import { botTreeFacts } from "../../bots/bot-view";
+import { botWorkersOf } from "../../bots/bot-workers";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,
@@ -639,22 +636,9 @@ function DeviceSessions({
 	// time this section first saw the tab, as on the host.
 	const liveSince = useRef(new Map<string, string>());
 	const hostBots = useBotsStore(useShallow(s => s.state.bots.filter(bot => bot.device === host.deviceId)));
-	const botsAvailable = useBotsAvailable();
-	const botsNavHidden = useSidebarFolds(s => s.navHidden.bots === true);
-	const hidePausedBots = useBotsView(s => s.hidePaused);
-	const botChatsView = useBotChatsView();
-	const botsShown = botsAvailable && !botsNavHidden;
-	// The host's bots keep their chats out of its projects and Chats here while the Bots section shows, a paused or
-	// filtered-out one too (Orca lists a bot's chats under the bot only), by the host's path rules.
 	const botRows = useMemo(
 		() => botRowOwners(hostBots, sessionPathOptionsForPlatform(host.platform)),
 		[hostBots, host.platform],
-	);
-	// The bots the two bot sections list, by the same rule as this computer's own (`sidebarListedBots`).
-	const { rooms } = botChatsView;
-	const listedBots = useMemo(
-		() => sidebarListedBots(hostBots, { shown: botsShown, hidePaused: hidePausedBots, query, rooms }),
-		[botsShown, hostBots, hidePausedBots, query, rooms],
 	);
 	const tabFor = useMemo(
 		() => indexRowTabs(deviceTabs, sessionPathOptionsForPlatform(host.platform)),
@@ -693,9 +677,7 @@ function DeviceSessions({
 				closed: new Set(
 					sessions.flatMap(session => (typeof session.openedBySession === "string" ? [session.path] : [])),
 				),
-				botWorkers: new Set(
-					hostBots.flatMap(bot => (bot.workers ?? bot.workerLinks)?.map(worker => worker.session) ?? []),
-				),
+				botWorkers: new Set(hostBots.flatMap(bot => botWorkersOf(bot).map(worker => worker.session))),
 				botRows,
 				botsRoot: projectList.botsRoot,
 				projects: projectList.projects,
@@ -785,30 +767,7 @@ function DeviceSessions({
 		[tree, query, nameOf],
 	);
 	const rows = useHeld(filtered, holdRows, ownOrder);
-	const {
-		chats,
-		groups: folderGroups,
-		children: familyChildrenOf,
-		archived: archivedRows,
-		folderMissing: missingFolders,
-	} = rows;
-	// The host's projects and its bots' trees by the one projection this computer's own sidebar uses
-	// (`sidebarBotProjection`): the host's bots' folders are no projects here (orca-bots-remote), and a worker leaves
-	// its project only while the Bots section draws it under its bot's chat (`RemoteBotChats`, same `botTree`).
-	const { groups } = useMemo(
-		() =>
-			sidebarBotProjection({
-				groups: folderGroups,
-				owners: botRows,
-				bots: listedBots,
-				rows: sessions,
-				facts: botTreeFacts(projectList),
-				options: sessionPathOptionsForPlatform(host.platform),
-				query,
-				view: botChatsView,
-			}),
-		[listedBots, botRows, folderGroups, sessions, projectList, host.platform, query, botChatsView],
-	);
+	const { chats, groups, children: familyChildrenOf, archived: archivedRows, folderMissing: missingFolders } = rows;
 	// The host's tabs on paired devices its sessions opened, by the row they nest under.
 	const remoteChildrenOf = useMemo(() => {
 		const byRoot = new Map<string, SessionTab[]>();

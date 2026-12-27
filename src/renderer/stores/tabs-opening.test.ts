@@ -243,7 +243,12 @@ describe("a session no tab holds", () => {
 	});
 
 	it("shows a bot's home chat it is expected to lead to, and drops those rows when it led elsewhere", async () => {
-		const home = { cwd: "/bot", localBot: "b", botHome: { id: "b", rotate: false }, expects: "/bot/home.jsonl" };
+		const home = {
+			cwd: "/bot",
+			localBot: "b",
+			botHome: { id: "b", rotate: false },
+			expects: "/bot/home.jsonl",
+		} as const;
 		const opened = state().openTab(home);
 		const { id } = active();
 		expect(active().sessionPath).toBe("/bot/home.jsonl");

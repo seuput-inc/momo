@@ -102,8 +102,9 @@ it("synthesizes a native bot view only in its registered bot folder with the own
 	const tabs = facts.tabs.map(tab => ({ ...tab, cwd, kind: "chat" as const, status: "running", botChatId: "ada" }));
 	const botRows = botRowOwners([{ folder: cwd, home: null, sessions: [] }]);
 	const rows = sidebarRows({ ...facts, tabs, sessions: [], ownerCatalog: true, botsRoot: "/managed", botRows });
-	expect(rows.allGroups.filter(group => group.sessions.length).map(group => group.cwd)).toEqual([cwd]);
-	const row = rows.allGroups.find(group => group.cwd === cwd)?.sessions[0];
+	expect(rows.allGroups.some(group => group.cwd === cwd)).toBe(false);
+	expect(rows.sessions).toEqual([]);
+	const row = rows.botSessions.get(cwd)?.[0];
 	expect(row).toMatchObject({ path, botChatId: "ada" });
 	expect(tabOfRow(tabs, row!)?.status).toBe("running");
 	expect(rows.chats).toEqual([]);
@@ -574,6 +575,29 @@ describe("remoteOpenedChildren: a session opened on a paired device nests where 
 		const { nest } = computer([remote("r1", { openedBySession: "/s/elsewhere.jsonl" }), remote("r2", {})]);
 		expect(nest("r1")).toBeUndefined();
 		expect(nest("r2")).toBeUndefined();
+	});
+
+	it("keeps a remote worker on its own device even when a local tab holds the bot's Home", () => {
+		const cwd = "/managed/ada";
+		const home: RowTab = {
+			id: "ada",
+			sessionPath: BOSS,
+			cwd,
+			kind: "agent",
+			title: null,
+			status: "ready",
+			seenAt: "2026-10-02T00:00:00Z",
+		};
+		const worker = remote("worker", { openedBy: home.id, openedBySession: BOSS });
+		const facts = {
+			...world([]),
+			tabs: [home],
+			sessions: [{ ...listed(BOSS, 1, null), cwd }],
+			botRows: botRowOwners([{ folder: cwd, home: BOSS, sessions: [BOSS] }]),
+		};
+		const { remote: nested, rows } = familyRows(facts, [home, worker]);
+		expect(rows.botSessions.get(cwd)?.[0]?.path).toBe(BOSS);
+		expect(nested.has(worker.id)).toBe(false);
 	});
 });
 

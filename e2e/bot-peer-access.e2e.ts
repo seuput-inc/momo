@@ -3,6 +3,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
+import { startBotHome } from "./bot-tab";
 import { controlToolCaller, exitApp, pressShortcutUntilVisible, readRecords } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 
@@ -35,9 +36,11 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 		].map(bot => ({ ...bot, folder: path.join(root, bot.id) }));
 		for (const bot of fixture) await fs.mkdir(bot.folder);
 		await fs.writeFile(path.join(a.desktop, "bots.json"), JSON.stringify(fixture));
+		const senderFolder = path.join(b.root, "courier");
+		await fs.mkdir(senderFolder);
 		await fs.writeFile(
 			path.join(b.desktop, "bots.json"),
-			JSON.stringify([{ id: "sender", name: "Courier", folder: b.project, allPaired: true }]),
+			JSON.stringify([{ id: "sender", name: "Courier", folder: senderFolder, allPaired: true }]),
 		);
 		owner = await launchRemote(a);
 		const before = await review(owner.page);
@@ -55,31 +58,19 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 		await afterRestart.getByRole("button", { name: "Cancel" }).click();
 		await local.getByRole("button", { name: "Back to session" }).click();
 		const freshFolder = path.join(root, "new");
-		await local.evaluate(folder => window.omp.bots.command({ action: "create", name: "New", folder }), freshFolder);
+		const made = await local.evaluate(
+			folder => window.omp.bots.command({ action: "create", name: "New", folder }),
+			freshFolder,
+		);
 		const homes = new Map<string, string>();
-		for (const [name, folder] of [
-			["Ada", fixture[0].folder],
-			["New", freshFolder],
-		] as const) {
-			const id = randomUUID();
-			const dir = path.join(a.env.PI_CODING_AGENT_DIR, "sessions", "fixture");
-			await fs.mkdir(dir, { recursive: true });
-			const file = path.join(dir, `2026-11-27T00-00-00Z_${id}.jsonl`);
-			const timestamp = new Date().toISOString();
-			await fs.writeFile(file, `${JSON.stringify({ type: "session", version: 3, id, timestamp, cwd: folder })}\n`);
-			const tab = await local.evaluate(
-				([cwd, sessionPath]) => window.omp.tabs.spawn({ cwd, sessionPath }),
-				[folder, file],
-			);
-			expect(tab).toBeTruthy();
-			const tabId = tab?.tabId ?? "";
-			await expect
-				.poll(async () => (await local.evaluate(() => window.omp.tabs.list())).find(t => t.tabId === tabId)?.status)
-				.toBe("ready");
-			await local.evaluate(
-				t => window.omp.rpc.commandForTab(t, { type: "prompt", message: "Start the bot home chat" }),
-				tabId,
-			);
+		for (const name of ["Ada", "New"]) {
+			const receiver = made.bots.find(bot => bot.name === name);
+			if (!receiver) throw new Error(`No bot named ${name}`);
+			const tabId = await startBotHome(local, receiver.id, "Start the bot home chat");
+			const file = (await local.evaluate(() => window.omp.tabs.list())).find(
+				tab => tab.tabId === tabId,
+			)?.sessionPath;
+			if (!file) throw new Error(`Missing home journal for ${name}`);
 			await expect
 				.poll(
 					async () =>
@@ -92,24 +83,13 @@ test("the first refused paired bot message asks the owner once; only an allowed 
 		}
 		peer = await launchRemote(b);
 		const client = peer.page;
-		const sender = (await client.evaluate(() => window.omp.tabs.list())).find(tab => tab.active);
-		if (!sender) throw new Error("The sending bot has no chat");
-		await client.evaluate(
-			id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "Start Courier" }),
-			sender.tabId,
-		);
-		await expect
-			.poll(async () => {
-				const state = await client.evaluate(() => window.omp.bots.command({ action: "get" }));
-				return state.bots.find(bot => bot.id === "sender")?.home;
-			})
-			.toBeTruthy();
+		const sender = await startBotHome(client, "sender", "Start Courier");
 		await client.evaluate(() => window.omp.remote.setDeviceName("Notebook"));
 		await connectHost(local, client, "Studio");
 		await expect
 			.poll(async () => (await client.evaluate(() => window.omp.remote.getState())).hosts[0]?.state)
 			.toBe("online");
-		const call = await controlToolCaller(client, b.record, sender.tabId);
+		const call = await controlToolCaller(client, b.record, sender);
 		const send = (bot: string, message: string, requestId = randomUUID()) =>
 			call("momo_session_send", { session: `bot:${bot}@Studio`, message, request_id: requestId });
 		const delivered = async (bot: string) => {

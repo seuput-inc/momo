@@ -63,11 +63,10 @@ import {
 	indexShownTabs,
 	isChatSession,
 	type RowGroup,
-	type RowSession,
 	type RowTab,
 	rowsWaiting,
 	type SidebarFacts,
-	sameSessionPath,
+	type RowSession as SidebarSession,
 } from "../../../../shared/sidebar-rows";
 import { splitTabIds } from "../../../../shared/split-layout";
 import { useHostSessionLists } from "../../../hooks/use-host-session-lists";
@@ -88,7 +87,6 @@ import { actionKbd } from "../../../lib/keymap";
 import { useMinuteTick } from "../../../lib/now-tick";
 import { reorderProjects, withLocalProjectOrder } from "../../../lib/project-order";
 import { useProjectNames } from "../../../lib/project-origin";
-import { holdsBot } from "../../../lib/rooms";
 import { sessionForkOrigin } from "../../../lib/session-fork";
 import { laneState } from "../../../lib/session-lane";
 import type { RunFacts } from "../../../lib/session-run";
@@ -111,18 +109,7 @@ import { isTabFailed, tabSignalPresentation } from "../../../lib/tab-signal";
 import { chromePlatform } from "../../../lib/window-chrome";
 import { pickWorkspaceDirectory } from "../../../lib/workspace-dirs";
 import { ensureAgentReviewSubscription, useAgentReviewStore } from "../../../stores/agent-review";
-import {
-	botChatReplaced,
-	botOfFolder,
-	botOfSession,
-	currentBotChat,
-	editingBotChat,
-	ensureBots,
-	hasBotChatAlias,
-	listedBotItems,
-	useBotsStore,
-} from "../../../stores/bots";
-import { useBotChatsView, useBotsView } from "../../../stores/bots-view";
+import { botOfSession, botOfTab, ensureBots, listedBotItems, useBotsStore } from "../../../stores/bots";
 import { type BranchRow, branchPrOf, branchPrTone, useBranchPrs, watchBranchPrs } from "../../../stores/branch-prs";
 import { ensureClosedChildren, useClosedChildrenStore } from "../../../stores/closed-children";
 import { LOCAL_SUMMARIES, summariesOf, summaryMap, useHostedSessionsStore } from "../../../stores/hosted-sessions";
@@ -142,18 +129,9 @@ import { type SessionTab, tabAutoTitle, useTabsStore } from "../../../stores/tab
 import { toast, toastError } from "../../../stores/toast";
 import { type PanelTab, showsStripTab, useUiStore } from "../../../stores/ui";
 import { webRuntime } from "../../../web/runtime";
-import { BotHomeIcon, BotHomeRow } from "../../bots/BotHomeRow";
-import { isOwnedLocalBotTab, openBotChat, openBotDialog } from "../../bots/bot-launch";
-import { botChatsDrawn, botChatsPlace, sidebarBotProjection, sidebarListedBots } from "../../bots/bot-projection";
-import {
-	type BotChatFacts,
-	type BotTreeFacts,
-	botFacts,
-	botMatches,
-	botTree,
-	botTreeFacts,
-	botWorkRuns,
-} from "../../bots/bot-view";
+import { openBotDialog } from "../../bots/bot-launch";
+import { type BotChatFacts, botFacts, botMatches, botWorkRuns } from "../../bots/bot-view";
+import { botWorkersOf } from "../../bots/bot-workers";
 import {
 	anchorFromEvent,
 	anchorFromMenuKey,
@@ -224,6 +202,7 @@ import { SidebarRail } from "./SidebarRail";
 export { SidebarRail };
 
 import { useListFocusHandoff } from "./list-focus-handoff";
+import { anchorBelow, SessionRowMenuButton } from "./SessionRowMenuButton";
 import { SidebarOptions } from "./SidebarOptions";
 import { PinMenu, type PinMenuState, pinMenuHandlers } from "./SidebarPinsSheet";
 import { isProjectSectionFold, projectSectionFold, SidebarProjectSection } from "./SidebarProjectSection";
@@ -251,17 +230,7 @@ import { useCustomizeSidebarItem, useHelpItems } from "./sidebar-help";
 import { SidebarHoldContext, useHeld, usePointingAt } from "./sidebar-hold";
 import { activateSessions, SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarReviews } from "./sidebar-review";
-import { anchorBelow, canRenameBotChat, SessionRowMenuButton, useBotChatMenu } from "./use-bot-chat-menu";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
-
-/**
- * A sidebar row: an indexed session, or one synthesized from an open tab the
- * global index has not listed yet (a brand-new or still-empty session). The
- * sidebar is the only session navigator, so every open tab keeps a row.
- * Live-only rows (`liveTabId` set) have no transcript file yet: nothing to
- * rename, pin, or delete.
- */
-type SidebarSession = RowSession & { workerBot?: BotRecord };
 
 /** A catalog row can switch from its tab key to its file before the next listing. Match either identity,
  * plus uncatalogued bot chats and sessions this computer runs for a paired device. */
@@ -320,12 +289,12 @@ function SidebarBotList({
 	bots,
 	hosts,
 	query,
-	rowsFor,
+	rows,
 }: {
 	bots: readonly BotRecord[];
 	hosts: readonly HostView[];
 	query: string;
-	rowsFor: (lists: ReturnType<typeof useHostSessionLists>) => BotRow[];
+	rows: BotRow[];
 }) {
 	const devices = useMemo(() => [...new Set(bots.flatMap(bot => (bot.device ? [bot.device] : [])))], [bots]);
 	// A paired host's list names the opener of a worker a bot opened there.
@@ -333,7 +302,6 @@ function SidebarBotList({
 		devices,
 		devices.filter(device => hosts.some(host => host.deviceId === device && host.state === "online")),
 	);
-	const rows = useMemo(() => rowsFor(lists), [rowsFor, lists]);
 	// A session and the item that owns it can change independently. Read both together, publishing
 	// the new order and working marks only when those facts change. Each row reads its own counts.
 	const read = useMemo(() => {
@@ -380,32 +348,6 @@ function sessionRowKey(session: SessionInfo) {
 	return session.device ? `device-session:${session.device}:${session.path}` : `session:${session.path}`;
 }
 
-/** Let Collapse mount the chat rows. A folded bot only needs its summary. */
-function LocalBotChats({
-	bot,
-	editingPath,
-	chats,
-	workers,
-	renderRow,
-}: {
-	bot: BotRecord;
-	editingPath?: string;
-	chats: readonly SidebarSession[];
-	workers?: ReadonlyMap<string, readonly SidebarSession[]>;
-	renderRow: (session: SidebarSession, nested: boolean, variant?: BotRecord) => ReactNode;
-}) {
-	return chats.map(session => (
-		<Fragment key={sameSessionPath(editingPath, session.path) ? "bot-rename:" : (session.sessionRef ?? session.path)}>
-			{renderRow(session, true, bot)}
-			{workers?.has(session.path) && (
-				<div className="pl-3" data-bot-worker-rows={session.path}>
-					{workers.get(session.path)?.map(worker => renderRow({ ...worker, workerBot: bot }, true))}
-				</div>
-			)}
-		</Fragment>
-	));
-}
-
 interface WorkspaceGroup extends RowGroup {
 	name: string;
 	/** The full path: the group header's tooltip. */
@@ -416,11 +358,6 @@ interface WorkspaceGroup extends RowGroup {
 const SidebarCloneDialog = lazy(() => import("./SidebarCloneDialog"));
 /** A project header's Move to group, Rename group and Appearance dialogs, on first use. */
 const ProjectDialog = lazy(() => import("./ProjectDialogs"));
-/** A paired host's bot's chats under its row (the host's session list), once a row of one unfolds. */
-const RemoteBotChats = lazy(() =>
-	import("../../bots/RemoteBotChats").then(module => ({ default: module.RemoteBotChats })),
-);
-
 /** A delete the row or context menu queued, awaiting the confirmation dialog. */
 type PendingDelete =
 	| { kind: "session"; session: SidebarSession }
@@ -559,14 +496,10 @@ export const Sidebar = memo(function Sidebar({
 	const listRoot = useRef<HTMLElement>(null);
 	useListFocusHandoff(listRoot);
 	const keymapOverrides = useUiStore(state => state.keymapOverrides);
-	// Hiding the Bots nav row from this device's sidebar hides the Bots section too (Settings › Bots shows it again):
-	// then a bot's chats list under its folder as any project's.
 	const botsAvailable = useBotsAvailable();
 	const botsNavHidden = useSidebarFolds(state => state.navHidden.bots === true);
 	const botsShown = botsAvailable && !botsNavHidden;
 	const bots = useBotsStore(useShallow(s => s.state.bots));
-	const hidePausedBots = useBotsView(state => state.hidePaused);
-	const botChatsView = useBotChatsView();
 	useEffect(() => {
 		if (botsShown) ensureBots();
 	}, [botsShown]);
@@ -637,9 +570,9 @@ export const Sidebar = memo(function Sidebar({
 	// clicks only queue it: the dialog names the target and states the
 	// consequence before anything is removed.
 	const [pendingDelete, setPendingDelete] = useState<PendingDelete | null>(null);
-	const editor = useRenameDraft<{ key: string; chat?: { bot: BotRecord; path: string } }>(t("sidebar.renameFailed"));
+	const editor = useRenameDraft<{ key: string }>(t("sidebar.renameFailed"));
 	const rename = editor.draft?.target;
-	const renamingSessionKey = rename?.chat ? null : (rename?.key ?? null);
+	const renamingSessionKey = rename?.key ?? null;
 	const [groupMenu, setGroupMenu] = useState<{ anchor: ContextMenuAnchor; group: WorkspaceGroup } | null>(null);
 	const [sessionMenu, setSessionMenu] = useState<{ anchor: ContextMenuAnchor; session: SidebarSession } | null>(null);
 	// The menu of a family row for a session another computer runs (`remoteFamilyChildFor`): that computer's session.
@@ -929,24 +862,12 @@ export const Sidebar = memo(function Sidebar({
 	// Session folders main found missing on disk: git's origin only marks a gone Momo worktree.
 	const goneFolders = useMemo(() => new Set(projectList.gone ?? []), [projectList.gone]);
 	const localBots = useMemo(() => bots.filter(bot => !bot.device), [bots]);
-	const { rooms: botRooms } = botChatsView;
-	const sidebarBots = useMemo(
-		() => sidebarListedBots(localBots, { shown: botsShown, hidePaused: hidePausedBots, query, rooms: botRooms }),
-		[botsShown, localBots, hidePausedBots, query, botRooms],
-	);
-	// Every bot of this computer keeps its chats out of the projects and Chats while the Bots section shows, paused or
-	// filtered out of it as well (Orca lists a bot's chats under the bot only).
 	const botRows = useMemo(() => botRowOwners(localBots), [localBots]);
 	const summaryByPath = useLocalRowSummaries(sessions, localTabs, botRows.chats, sessionMenu?.session);
-	const homeTitle = t("bots.chats.home");
-	const homeTitleOf = useCallback(
-		(path: string) => t("bots.chats.homeOf", { name: botRows.homeName(path) ?? "" }),
-		[botRows, t],
-	);
 	const workerOpeners = useMemo(() => {
 		const openers = new Map<string, string | undefined>();
 		for (const bot of localBots)
-			for (const worker of bot.workers ?? []) openers.set(worker.session, worker.openedBySession);
+			for (const worker of botWorkersOf(bot)) openers.set(worker.session, worker.openedBySession);
 		return openers;
 	}, [localBots]);
 	const tabForSession = useMemo(() => indexRowTabs(localTabs), [localTabs]);
@@ -960,8 +881,6 @@ export const Sidebar = memo(function Sidebar({
 				const review = reviewOfPath.get(reviewKey(undefined, session.path));
 				return {
 					...session,
-					...(!session.device &&
-						botRows.isHome(session.path) && { title: homeTitleOf(session.path), autoTitle: undefined }),
 					childProblem: review?.failed ? "failed" : reviewUnmerged(review) ? "unmerged" : session.childProblem,
 					openedBySession:
 						session.openedBySession ??
@@ -1034,7 +953,6 @@ export const Sidebar = memo(function Sidebar({
 			reviewOfPath,
 			workerOpeners,
 			botRows,
-			homeTitleOf,
 			ownerCatalog,
 			rowTabs,
 			hostedByKey,
@@ -1107,55 +1025,7 @@ export const Sidebar = memo(function Sidebar({
 		[projectName, groupAliases],
 	);
 	const allGroups = useMemo(() => rows.allGroups.map(named), [rows, named]);
-	// The bots the Bots section lists.
-	const botFolders = useMemo(() => new Set(sidebarBots.map(bot => bot.folder)), [sidebarBots]);
-	// This computer's projects and its bots' trees by the one projection a paired device's section of it uses
-	// (`sidebarBotProjection`): a bot's folder is no project (its chats list under the bot in the Bots section), and a
-	// worker leaves its project only while the Bots section draws it under its bot's chat.
-	const closedTabs = useTabsStore(s => s.closedTabs);
-	const localBotFacts = useMemo<BotTreeFacts>(
-		() => ({
-			archived: archivedSessions,
-			tabs: profileTabs,
-			closedTabs,
-			summaries: summaryByPath,
-			...(projectList.gone ? { gone: projectList.gone } : {}),
-			...(projectList.botsRoot ? { botsRoot: projectList.botsRoot } : {}),
-			sessionParents,
-		}),
-		[
-			archivedSessions,
-			profileTabs,
-			closedTabs,
-			summaryByPath,
-			projectList.gone,
-			projectList.botsRoot,
-			sessionParents,
-		],
-	);
-	const botProjection = useMemo(
-		() =>
-			sidebarBotProjection({
-				groups: rows.groups,
-				owners: botRows,
-				bots: sidebarBots,
-				rows: rows.sessions,
-				facts: localBotFacts,
-				query,
-				view: botChatsView,
-			}),
-		[rows, botRows, sidebarBots, localBotFacts, query, botChatsView],
-	);
-	/** A bot of this computer's tree: the projection's, else (a bot the section does not list) one holding no worker. */
-	const localBotTree = useCallback(
-		(bot: BotRecord) =>
-			botProjection.trees.get(bot.id) ?? {
-				...botTree(bot, rows.sessions, localBotFacts, undefined, query),
-				children: new Map<string, SidebarSession[]>(),
-			},
-		[botProjection, rows, localBotFacts, query],
-	);
-	const groups = useMemo(() => botProjection.groups.map(named), [botProjection, named]);
+	const groups = useMemo(() => rows.groups.map(named), [rows, named]);
 	const projectDropped = useSidebarListMotion(
 		localMotionRef,
 		groups.map(group => group.cwd),
@@ -1373,28 +1243,6 @@ export const Sidebar = memo(function Sidebar({
 				? { ...session, cwd: recordedCwd }
 				: session;
 		const owner = tabForSession(session);
-		// The web host resolves a native bot ID through the bot service too. Ordinary spawn and
-		// switching an empty tab cannot claim a bot journal. Desktop also adjudicates shared/asleep tabs.
-		const localBot = reopened.device === undefined ? botOfSession(localBots, reopened.path) : undefined;
-		// A grouped row may carry the previous chat's liveTabId. Let the launcher check the exact path.
-		if (
-			localBot &&
-			((owner && !sameSessionPath(owner.sessionPath, reopened.path) && hasBotChatAlias(localBot, reopened.path)) ||
-				(webRuntime() ? !owner && isNativeSessionId(reopened.path) : !isOwnedLocalBotTab(owner)))
-		) {
-			logSelection(
-				{
-					list: "local",
-					how: owner ? "focus" : "open",
-					archived: archivedIds.has(session.id),
-					held: rows.held.has(session.path),
-				},
-				session,
-				owner,
-			);
-			void openBotChat(localBot, reopened.path).catch(() => {});
-			return;
-		}
 		useUiStore.getState().closeDestination();
 		if (owner !== undefined && owner.id === activeTabId) return;
 		const how = owner ? "focus" : "open";
@@ -1550,47 +1398,23 @@ export const Sidebar = memo(function Sidebar({
 		}
 	};
 
-	const startRename = (session: SidebarSession, bot?: BotRecord) => {
-		if (!session.device && botRows.isHome(session.path)) return;
-		const owner = bot ?? session.workerBot;
-		if (owner && botChatReplaced(owner, session.path))
-			return toast({ variant: "error", message: t("sidebar.renameFailed") });
-		editor.start(
-			{ key: sessionRowKey(session), chat: bot && { bot, path: session.path } },
-			sessionDisplayTitle(session, ""),
-		);
+	// A project action may outlive its row if the host registers a bot session while the menu is open.
+	const belongsToBot = (session: SidebarSession) =>
+		!!botOfSession(useBotsStore.getState().state.bots, session.path, session.device);
+	const startRename = (session: SidebarSession) => {
+		if (!belongsToBot(session)) editor.start({ key: sessionRowKey(session) }, sessionDisplayTitle(session, ""));
 	};
-	const chatMenu = useBotChatMenu(startRename);
-	const commitRename = (
-		session: SidebarSession,
-		tabId: string | undefined,
-		value: string,
-		via: "enter" | "blur",
-		bot?: BotRecord,
-	) => {
+	const commitRename = (session: SidebarSession, tabId: string | undefined, value: string, via: "enter" | "blur") => {
 		if (!rename) return;
-		const target =
-			bot && rename.chat && currentBotChat(rename.chat.bot, rename.chat.path, { editingPath: session.path });
-		const blocked =
-			(bot && (!target || target.home)) || (session.workerBot && botChatReplaced(session.workerBot, session.path));
 		const save = async (name: string) => {
-			await sessionListFeed("global", session.device).renameSession(target?.path ?? session.path, name);
+			await sessionListFeed("global", session.device).renameSession(session.path, name);
 			// Keep the owning pane's title bar in sync, including in a split.
-			const store = sessionRuntimeStore<SessionStore>((target ? target.tab?.id : tabId) ?? null, "session");
-			if (store?.getState().sessionId === (target?.tab?.sessionId ?? session.id))
-				store.setState({ sessionName: name });
+			const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
+			if (store?.getState().sessionId === session.id) store.setState({ sessionName: name });
 		};
-		void editor.commit(value, via, blocked ? undefined : save, () => {
+		void editor.commit(value, via, belongsToBot(session) ? undefined : save, () => {
 			if (via === "enter") refocusRow.current = { key: sessionRowKey(session) };
 		});
-	};
-
-	// A local worker uses the ordinary session dialog, including its Stop and delete action.
-	const workerReplaced = (session: SidebarSession) => {
-		if (!session.workerBot || !botChatReplaced(session.workerBot, session.path)) return false;
-		setPendingDelete(null);
-		toast({ variant: "error", message: t("bots.chats.deleteFailed") });
-		return true;
 	};
 
 	/**
@@ -1606,7 +1430,7 @@ export const Sidebar = memo(function Sidebar({
 			action: {
 				label: t("sidebar.stopAndDelete"),
 				run: () => {
-					if (workerReplaced(session)) return;
+					if (belongsToBot(session)) return setPendingDelete(null);
 					void window.omp.sessions.stop(session.path, undefined).then(
 						() => confirmDeleteSession(session),
 						error => toastError({ title: t("sidebar.stopFailed"), error }),
@@ -1618,8 +1442,7 @@ export const Sidebar = memo(function Sidebar({
 	};
 
 	const confirmDeleteSession = async (session: SidebarSession) => {
-		if (workerReplaced(session)) return;
-		if (botRows.isHome(session.path)) {
+		if (belongsToBot(session)) {
 			setPendingDelete(null);
 			return;
 		}
@@ -1644,7 +1467,7 @@ export const Sidebar = memo(function Sidebar({
 				return;
 			}
 			// Main waits for that tab's omp to exit, then deletes the stored file (session-mutations.ts).
-			if (workerReplaced(session)) return;
+			if (belongsToBot(session)) return setPendingDelete(null);
 			await deleteSession(session.path, nativeOwner);
 			if (neighbor) refocusRow.current = { key: neighbor, leaving };
 			setPendingDelete(null);
@@ -1683,7 +1506,7 @@ export const Sidebar = memo(function Sidebar({
 		const running = rows.filter(isSessionBusy);
 		try {
 			for (const session of rows) {
-				if (running.includes(session) || botRows.isHome(session.path)) continue;
+				if (running.includes(session) || belongsToBot(session)) continue;
 				const tab = tabForSession(session);
 				const nativeOwner = nativeDeleteTargetOf(session.path, tab);
 				// eslint-disable-next-line no-await-in-loop -- sequential, keep FS load bounded
@@ -1710,86 +1533,16 @@ export const Sidebar = memo(function Sidebar({
 	// Roving focus: items render with tabIndex -1; the effect below makes the
 	// remembered (else current, else first) item the list's single tab stop.
 	const activeSessionKey = allSessions.find(isShownSession)?.path;
-	const botRowsShown = !botChatsView.folded || !!query || (!!botChatsView.rooms?.length && !botChatsView.groupsFolded);
-	const focused = sessionShown && botsShown && botRowsShown ? activeTab : undefined;
+	const focused = sessionShown ? activeTab : undefined;
 	const file = focused?.sessionPath ?? (focused && !focused.device ? activeSessionKey : undefined);
-	const chatBot = focused
-		? (botOfSession(bots, file, focused.device) ?? botOfFolder(bots, focused.cwd, focused.device))
-		: undefined;
-	const owner =
-		chatBot ??
-		(focused && file
-			? bots.find(
-					bot =>
-						bot.device === focused.device &&
-						(bot.workers ?? bot.workerLinks)?.some(worker => worker.session === file),
-				)
-			: undefined);
-	const home =
-		owner !== undefined &&
-		((file !== undefined &&
-			sameSessionPath(
-				owner.home,
-				file,
-				sessionPathOptionsForPlatform(hosts.find(host => host.deviceId === owner.device)?.platform),
-			)) ||
-			(!owner.home && !focused?.sessionPath && chatBot === owner));
-	const remoteDevice = !home && owner?.device && botMatches(owner, query) ? owner.device : undefined;
-	const readRemote =
-		remoteDevice !== undefined && hosts.some(host => host.deviceId === remoteDevice && host.state === "online");
-	const { sessions: remoteSessions } = useSessionList("global", remoteDevice, { read: readRemote });
-	const remoteProjects = useProjectList(remoteDevice, readRemote);
-	const remotePlatform = hosts.find(host => host.deviceId === remoteDevice)?.platform;
-	const currentBot = useMemo(() => {
-		if (!owner) return;
-		const grouped = botChatsView.rooms?.some(room => holdsBot(room, owner));
-		// Its row is under its groups, which keep a paused member, or under Bots.
-		if (!query && (grouped ? botChatsView.groupsFolded : botChatsView.folded || (hidePausedBots && owner.paused)))
-			return;
-		const byName = botMatches(owner, query);
-		if (home && (byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase()))) return owner;
-		if (owner.device && !byName) return;
-		// The same tree the Bots section draws (`sidebarBotProjection`, `RemoteBotChats`): a worker counts as nested only
-		// while that section draws it under its bot's chat.
-		const drawn = botChatsDrawn(owner, botChatsView, query);
-		const tree = remoteDevice
-			? botTree(
-					owner,
-					profileScopedSessions(remoteSessions, remoteProjects),
-					botTreeFacts(remoteProjects),
-					sessionPathOptionsForPlatform(remotePlatform),
-					query,
-				)
-			: localBotTree(owner);
-		const children = drawn ? tree.children : new Map<string, readonly { path: string }[]>();
-		const chats = tree.chats;
-		if (!byName && !chats?.length) return;
-		const nested = chats?.some(chat => chat.path === file || children.get(chat.path)?.some(row => row.path === file));
-		if (nested) return !query && !botChatsPlace(owner, botChatsView) ? owner : undefined;
-		// An unlisted chat still has its bot. A worker without a listed opener stays in its project.
-		return chatBot;
-	}, [
-		owner,
-		query,
-		hidePausedBots,
-		remoteDevice,
-		remoteSessions,
-		remoteProjects,
-		remotePlatform,
-		localBotTree,
-		homeTitle,
-		home,
-		file,
-		botChatsView,
-		chatBot,
-	]);
+	const currentBot = botsShown ? botOfTab(focused, bots) : undefined;
 	const selectionOf = useRowSelection(activeTabId, sessionShown, currentBot !== undefined);
 	const activeRovingKey = currentBot
 		? currentBot.device
 			? `bot:${currentBot.device}:${currentBot.id}`
 			: `bot:${currentBot.id}`
-		: owner?.device && file
-			? `device-session:${owner.device}:${file}`
+		: focused?.device && file
+			? `device-session:${focused.device}:${file}`
 			: activeSessionKey && `session:${activeSessionKey}`;
 	const onListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
 		if (event.key === "Escape" && clearPicks()) {
@@ -1978,17 +1731,11 @@ export const Sidebar = memo(function Sidebar({
 			statusLabel,
 		};
 	};
-	const renderRenameField = (
-		session: SidebarSession,
-		key: string,
-		tabId: string | undefined,
-		indent: string,
-		bot?: BotRecord,
-	) => (
+	const renderRenameField = (session: SidebarSession, key: string, tabId: string | undefined, indent: string) => (
 		<div
 			className={cx("omp-sidebar-session-rename grid content-center py-0.5 pr-1", indent)}
 			data-flip-key={`session:${session.path}`}
-			key={bot ? rename?.key : (session.sessionRef ?? session.path)}
+			key={session.sessionRef ?? session.path}
 		>
 			<SidebarRenameField
 				onCancel={() => {
@@ -1997,7 +1744,7 @@ export const Sidebar = memo(function Sidebar({
 					});
 				}}
 				onChange={editor.change}
-				onCommit={(value, via) => commitRename(session, tabId, value, via, bot)}
+				onCommit={(value, via) => commitRename(session, tabId, value, via)}
 				onGenerated={title => {
 					// The omp saved it: show it in the owning tab's title bar and close the field.
 					const store = sessionRuntimeStore<SessionStore>(tabId ?? null, "session");
@@ -2006,7 +1753,7 @@ export const Sidebar = memo(function Sidebar({
 						refocusRow.current = { key };
 					});
 				}}
-				tabId={bot ? currentBotChat(bot, session.path)?.tab?.id : tabId}
+				tabId={tabId}
 				saving={editor.draft?.saving}
 				value={editor.draft?.name ?? ""}
 			/>
@@ -2442,7 +2189,7 @@ export const Sidebar = memo(function Sidebar({
 					setSessionMenu(null);
 				},
 				// A bot's own chat is not handed to a bot; a paired host's rows have their own menu (SidebarDevices).
-				...(botsShown && !botFolders.has(session.cwd) && session.device === undefined
+				...(botsShown && session.device === undefined
 					? {
 							handToBot: then(() =>
 								openBotDialog({
@@ -2538,7 +2285,7 @@ export const Sidebar = memo(function Sidebar({
 	};
 
 	/** `archived`: a row of the Archived section. */
-	const renderSessionRow = (session: SidebarSession, nested = false, variant?: "archived" | BotRecord) => {
+	const renderSessionRow = (session: SidebarSession, nested = false, variant?: "archived") => {
 		const key = `session:${session.path}`;
 		// It left while the person points at the list: its place stays, empty, until the pointer leaves.
 		if (session.departed)
@@ -2573,51 +2320,37 @@ export const Sidebar = memo(function Sidebar({
 			variant === "archived"
 				? []
 				: [
-						...(familyChildrenOf.get(session.path) ?? [])
-							.filter(child => !botProjection.nested.has(child.path))
-							.map(child => familyChildFor(child)),
+						...(familyChildrenOf.get(session.path) ?? []).map(child => familyChildFor(child)),
 						...(remoteChildrenOf.get(session.path) ?? []).map(child => remoteFamilyChildFor(child)),
 					];
 		// The name the running omp reports (its summary) outranks the index's, which follows the journal later.
-		const bot = typeof variant === "object" ? variant : undefined;
-		const homeChat = !session.device && botRows.isHome(session.path);
-		const shownParts = homeChat
-			? { title: homeTitleOf(session.path) }
-			: sessionDisplayParts(
-					{
-						...session,
-						...(summary?.title ? { title: summary.title } : {}),
-						autoTitle: summary
-							? summary.autoTitle
-							: tab?.autoTitle === undefined
-								? session.autoTitle
-								: (tab.autoTitle ?? undefined),
-					},
-					"",
-				);
+		const shownParts = sessionDisplayParts(
+			{
+				...session,
+				...(summary?.title ? { title: summary.title } : {}),
+				autoTitle: summary
+					? summary.autoTitle
+					: tab?.autoTitle === undefined
+						? session.autoTitle
+						: (tab.autoTitle ?? undefined),
+			},
+			"",
+		);
 		// A row with no name reads as its task, else a placeholder.
 		const titleParts: TitleParts = shownParts.title
 			? shownParts
 			: {
-					title:
-						tab?.task ||
-						(bot ? t("bots.chats.untitled") : indexed ? t("sidebar.untitled") : t("sidebar.newSession")),
+					title: tab?.task || (indexed ? t("sidebar.untitled") : t("sidebar.newSession")),
 				};
 		const title = combinedTitle(titleParts);
 		const fork = sessionForkOrigin(session, sessionsByPathOrId);
 		const pinned = pinnedSessions.includes(session.path);
-		const openMenu = (anchor: ContextMenuAnchor) =>
-			bot ? chatMenu.open({ anchor, bot, session }) : setSessionMenu({ anchor, session });
-		// A bot's chats have no archive or project bulk actions.
-		const pickable = !bot && !homeChat && indexed && session.device === undefined;
-		const canRename = !homeChat && (bot ? canRenameBotChat(session.path, !!tab) : indexed);
-		const deletable = !homeChat && (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
+		const openMenu = (anchor: ContextMenuAnchor) => setSessionMenu({ anchor, session });
+		const pickable = indexed && session.device === undefined;
+		const deletable = (indexed || canDeleteSessionRow(session.path, tab)) && !busy;
 		const tabIndex = -1;
-		if (
-			!homeChat &&
-			(bot ? sameSessionPath(editingBotChat(bot, rename?.chat), session.path) : renamingSessionKey === key)
-		)
-			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1", bot);
+		if (renamingSessionKey === key)
+			return renderRenameField(session, key, tab?.id, nested ? "omp-sidebar-session-rename-nested" : "pl-1");
 		// What a session in a linked worktree is for (parallel work, a branch): its tooltip and
 		// screen-reader text say it. git's answer, else (a worktree being made) the tab's binding.
 		const chat = session.kind === "chat";
@@ -2718,7 +2451,7 @@ export const Sidebar = memo(function Sidebar({
 		// The age slot: the waiting token (a mark that stays), else the time since it last did something.
 		const age = waiting || !indexed ? null : <TimeAgo className="text-(--sc-text-subtle)" iso={session.modified} />;
 		// On a touch screen a swipe uncovers the row's everyday actions, taken from its own menu (session-menu.ts).
-		const swipe = touchInput && !bot ? sessionSwipeItems(rowMenuItems(session, { x: 0, y: 0 })) : {};
+		const swipe = touchInput ? sessionSwipeItems(rowMenuItems(session, { x: 0, y: 0 })) : {};
 		return (
 			<Fragment key={session.sessionRef ?? session.path}>
 				<SwipeActions {...swipe}>
@@ -2730,7 +2463,7 @@ export const Sidebar = memo(function Sidebar({
 									prTone={pr ? branchPrTone(pr) : undefined}
 									state={lane}
 								/>
-								{homeChat ? <BotHomeIcon /> : <SessionRowArtwork target={target} />}
+								<SessionRowArtwork target={target} />
 							</span>
 						}
 						buttonProps={{
@@ -2761,13 +2494,12 @@ export const Sidebar = memo(function Sidebar({
 								} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
 									// Alt+↑/↓ moves the row in its list, as a project header and a device section do.
 									if (moveSession(session, event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
-								} else if (event.key === "F2" && canRename) {
+								} else if (event.key === "F2" && indexed) {
 									event.preventDefault();
-									startRename(session, bot);
+									startRename(session);
 								} else if (event.key === "Delete" && deletable) {
 									event.preventDefault();
-									if (bot) chatMenu.askDelete({ bot, path: session.path, title });
-									else setPendingDelete({ kind: "session", session });
+									setPendingDelete({ kind: "session", session });
 								} else if (
 									(event.key === "ArrowRight" || event.key === "ArrowLeft") &&
 									(summary?.agents.length ?? 0) + opened.length > 0
@@ -2806,7 +2538,7 @@ export const Sidebar = memo(function Sidebar({
 										tabId={openTabId ?? null}
 									/>
 								)}
-								{(indexed || bot) && <SessionRowMenuButton onOpen={openMenu} />}
+								{indexed && <SessionRowMenuButton onOpen={openMenu} />}
 							</SessionRowEnd>
 						}
 						onClick={event => {
@@ -2849,7 +2581,6 @@ export const Sidebar = memo(function Sidebar({
 							// An unseen finish also bolds the title (Orca's unread card).
 							"data-unseen": lane === "done" || undefined,
 							"data-session-path": session.path,
-							"data-bot-chat": homeChat ? "home" : bot ? "side" : undefined,
 							// The tooltip names the account the open session runs on, read as the pointer arrives.
 							onMouseEnter: tab ? () => askTabAccount(tab.id) : undefined,
 							"data-folder-missing": folderMissing || undefined,
@@ -3051,79 +2782,30 @@ export const Sidebar = memo(function Sidebar({
 		);
 	};
 
-	// The Bots section's rows: each bot with what its chats' rows say (`botFacts`) and those rows; a filter keeps a bot
-	// its name or purpose matches (all its chats) or whose chats match (only those). A paired host's bot folds its chats
-	// (the host's sessions in its folder, which the host's section leaves out of its projects) under its row.
-	const botRowsFor = (botHostLists: ReturnType<typeof useHostSessionLists>): BotRow[] =>
-		bots.flatMap(bot => {
-			// This computer's bot reads the projection's tree (Home first, then the newest, as a paired host's bot does).
-			const tree = bot.device ? undefined : localBotTree(bot);
-			const all = tree?.all ?? [];
-			const byName = !query || botMatches(bot, query);
-			const showHome = byName || homeTitle.toLocaleLowerCase().includes(query.toLocaleLowerCase());
-			const shown = tree?.chats ?? [];
-			const homeMissing = showHome && !shown.some(session => botRows.isHome(session.path));
-			const remote = bot.device && showHome;
-			const previous = chatMenu.matches(bot, bot.device ? (botHostLists.get(bot.device) ?? []) : sessions, query);
-			if (!showHome && !previous.length && (bot.device || shown.length === 0)) return [];
-			const chats: BotChatFacts[] = all.map(session => {
-				const state = sessionRowState(session);
-				return {
-					path: session.path,
-					title: botRows.isHome(session.path) ? homeTitleOf(session.path) : sessionDisplayTitle(session, ""),
-					modified: session.modified,
-					waiting: state.waitingLabel,
-					running: state.running,
-					failed: state.failed,
-					unread: state.done,
-				};
-			});
-			const editingPath = editingBotChat(bot, rename?.chat);
-			return [
-				{
-					bot,
-					chatFacts: chats,
-					chats: remote ? (
-						<Suspense fallback={previous}>
-							{previous}
-							<RemoteBotChats
-								editingPath={editingPath}
-								onMenu={chatMenu.open}
-								bot={bot}
-								selectionOf={selectionOf}
-								homeOnly={!byName}
-								renameField={(session, tabId) => {
-									const row = { ...session, device: bot.device };
-									const key = sessionRowKey(row);
-									return renderRenameField(row, key, tabId, "omp-sidebar-session-rename-nested", bot);
-								}}
-							/>
-						</Suspense>
-					) : (
-						<>
-							{previous}
-							{homeMissing && (
-								<BotHomeRow
-									bot={bot}
-									sidebar
-									onMenu={anchor => chatMenu.open({ anchor, bot, session: null })}
-								/>
-							)}
-							<LocalBotChats
-								editingPath={editingPath}
-								bot={bot}
-								chats={shown}
-								workers={tree?.children}
-								renderRow={renderSessionRow}
-							/>
-						</>
-					),
-					chatCount:
-						previous.length + (remote ? Math.max(1, bot.sessions.length) : shown.length + Number(homeMissing)),
-					current: currentBot === bot,
-				},
-			];
-		});
+	// Bot sessions contribute activity to their one bot row. Never expose their files in search or menus.
+	const botEntries = (): BotRow[] =>
+		bots
+			.filter(bot => botMatches(bot, query))
+			.map(bot => ({
+				bot,
+				current: currentBot === bot,
+				chatFacts: bot.device
+					? []
+					: (rows.botSessions.get(bot.folder) ?? []).map(session => {
+							const state = sessionRowState(session);
+							return {
+								path: session.path,
+								title: botRows.isHome(session.path)
+									? t("bots.chats.homeOf", { name: bot.name })
+									: sessionDisplayTitle(session, ""),
+								modified: session.modified,
+								waiting: state.waitingLabel,
+								running: state.running,
+								failed: state.failed,
+								unread: state.done,
+							};
+						}),
+			}));
 
 	// This device's own list; once a host is paired it is one of the device sections, under its own header.
 	const localList = (
@@ -3390,7 +3072,7 @@ export const Sidebar = memo(function Sidebar({
 					data-sidebar-held-back={rowsHeldBack}
 				>
 					<SidebarHoldContext.Provider value={pointing}>
-						{botsShown && <SidebarBotList bots={bots} hosts={hosts} query={query} rowsFor={botRowsFor} />}
+						{botsShown && <SidebarBotList bots={bots} hosts={hosts} query={query} rows={botEntries()} />}
 						{/* One tree whether or not a host is paired, so pairing (or the host list's first read at launch)
 					    never remounts this device's list. */}
 						<SidebarDeviceSections
@@ -3587,7 +3269,6 @@ export const Sidebar = memo(function Sidebar({
 					);
 				})()}
 
-			{chatMenu.overlays}
 			{/* Session row menu: the one builder every device's rows use (session-menu.ts). */}
 			{sessionMenu &&
 				(() => {

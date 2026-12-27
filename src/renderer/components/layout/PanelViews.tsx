@@ -14,7 +14,6 @@ import { LiveAgents } from "../agents/LiveAgents";
 export { PanelDockControls } from "./PanelDock";
 export { PanelStrip } from "./PanelStrip";
 
-import { BotChats } from "../bots/BotChats";
 import { BotInspectorHome } from "../bots/BotInspectorHome";
 import { BotSettings } from "../bots/BotSettings";
 import { RoomPanel } from "../bots/rooms/RoomPanel";
@@ -61,10 +60,9 @@ export function PanelView({ panelTab, subagent, plugin = null }: PanelViewProps)
 			{panelTab === "agents" && <LiveAgents />}
 			{panelTab === "checks" && <WorkspaceChecks />}
 			{panelTab === "bot-home" && bot && <BotInspectorHome bot={bot} />}
-			{/* The bot page's Chats and Settings, as its tabs show them; each scrolls inside the panel. */}
-			{(panelTab === "bot-chats" || panelTab === "bot-settings") && bot && (
+			{panelTab === "bot-settings" && bot && (
 				<div className="min-h-0 min-w-0 flex-1 overflow-auto" data-inspector-bot-view={panelTab}>
-					{panelTab === "bot-chats" ? <BotChats bot={bot} /> : <BotSettings bot={bot} />}
+					<BotSettings bot={bot} />
 				</div>
 			)}
 			{(panelTab === "room-items" || panelTab === "room-members") && <RoomPanel view={panelTab} />}

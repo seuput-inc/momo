@@ -3,14 +3,15 @@ import { create } from "zustand";
 import type { Bot, BotsRequest, BotsState, ItemChangeRequest } from "../../shared/bots";
 import type { ListedBotsState, ListedItem } from "../../shared/items-v2";
 import { isNativeSessionId } from "../../shared/native-session";
-import { findSessionTab, type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
-import { botChatTarget, registeredBotPath, replacementChat } from "../lib/bot-session";
+import { type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
+import { registeredBotPath } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
 import { sessionPathOptionsForDevice, useRemoteStore } from "./remote";
 import { useSidebarPrefs } from "./sidebar-prefs";
-import { type SessionTab, useTabsStore } from "./tabs";
+import { type SessionTab, tabSessionPath, useTabsStore } from "./tabs";
+import { toast } from "./toast";
 
 const EMPTY: ListedBotsState = { bots: [], items: [] };
 const sources = new Map<string | null, ItemFeed>();
@@ -498,96 +499,41 @@ export function botOfSession(
 		: undefined;
 }
 
-/** The draft belongs to its bot even when an old file reappears under a project. */
-export function editingBotChat(bot: Bot, edit?: { bot: Bot; path: string } | null) {
-	if (!edit || edit.bot.id !== bot.id || edit.bot.device !== bot.device) return;
-	return registeredBotPath(bot, edit.path, sessionPathOptionsForDevice(bot.device)) ?? edit.path;
-}
-
-function botInFeed(displayed: Bot) {
-	return useBotsStore
-		.getState()
-		.state.bots.find(entry => entry.device === displayed.device && entry.id === displayed.id);
-}
-
-/** A menu can outlive its row. Do not start a new edit on its replacement. */
-export function botChatReplaced(displayed: Bot, path: string) {
-	return replacementChat(botInFeed(displayed) ?? displayed, path, sessionPathOptionsForDevice(displayed.device));
-}
-
-/** A menu opened on a registered row must not act on a tab left behind by a
- * registry update. Older hosts can drop the ID without publishing an alias. */
-export function botChatRetired(displayed: Bot, path: string) {
-	const latest = botInFeed(displayed);
-	const options = sessionPathOptionsForDevice(displayed.device);
+/** Prefer the host's dedicated lane id. A registered Home can outlive a folder rename. */
+export function botOfTab(tab: SessionTab | undefined, bots: readonly Bot[]): Bot | undefined {
+	if (!tab) return;
+	if (tab.botChatId) return bots.find(bot => bot.id === tab.botChatId && bot.device === tab.device);
+	const options = sessionPathOptionsForDevice(tab.device);
 	return (
-		!!replacementChat(latest ?? displayed, path, options) ||
-		!!(
-			latest &&
-			latest !== displayed &&
-			registeredBotPath(displayed, path, options) &&
-			!registeredBotPath(latest, path, options)
-		)
+		botOfSession(bots, tabSessionPath(tab), tab.device, options) ?? botOfFolder(bots, tab.cwd, tab.device, options)
 	);
 }
 
-/** A provider switch may reach the tab before the registry. Saved files can still
- * be managed independently when their former tab opens another file. */
-export function botChatSwitched(bot: Bot, path: string, tabId?: string) {
-	if (botChatRetired(bot, path)) return true;
-	if (!tabId) return false;
-	const tab = useTabsStore.getState().tabs.find(row => row.id === tabId && row.device === bot.device);
-	return (
-		!!tab &&
-		(isNativeSessionId(path) || (tab.sessionPath && isNativeSessionId(tab.sessionPath))) &&
-		!sameSessionPath(path, tab.sessionPath, sessionPathOptionsForDevice(bot.device))
+export function isBotTab(tab: SessionTab | undefined, bots: readonly Bot[]): boolean {
+	return Boolean(tab?.botChatId || botOfTab(tab, bots));
+}
+
+export function useIsBotTab(tabId?: string | null): boolean {
+	const tab = useTabsStore(s => s.tabs.find(t => t.id === (tabId ?? s.activeTabId)));
+	return useBotsStore(s => isBotTab(tab, s.state.bots));
+}
+
+export function isBotTabNow(tabId?: string | null): boolean {
+	const { tabs, activeTabId } = useTabsStore.getState();
+	return isBotTab(
+		tabs.find(tab => tab.id === (tabId ?? activeTabId)),
+		useBotsStore.getState().state.bots,
 	);
 }
 
-/** Only a confirmed link involving this row changes how its actions resolve. */
-export function hasBotChatAlias(bot: Bot, path: string | null) {
-	if (!path || !bot.sessionAliases) return false;
-	const options = sessionPathOptionsForDevice(bot.device);
-	return Object.entries(bot.sessionAliases).some(
-		([old, next]) =>
-			(sameSessionPath(path, old, options) || sameSessionPath(path, next, options)) &&
-			replacementChat(bot, old, options),
-	);
+/** These session commands start a new conversation in the current folder. */
+export function createsBotChat(command: string): boolean {
+	return ["new", "branch", "fork", "handoff", "import"].includes(command);
 }
 
-/** An alias-only match can mean either feed-first delivery or a return to A.
- * A direct B tab resolves that ambiguity even if A is also open. */
-export function currentBotChat(
-	displayed: Bot,
-	rowPath: string,
-	{
-		tabs = useTabsStore.getState().tabs,
-		editingPath = rowPath,
-	}: { tabs?: readonly SessionTab[]; editingPath?: string } = {},
-) {
-	const options = sessionPathOptionsForDevice(displayed.device);
-	const known = botInFeed(displayed);
-	const bot = known ?? displayed;
-	const aliased = hasBotChatAlias(bot, rowPath) || (bot !== displayed && hasBotChatAlias(displayed, rowPath));
-	const state = { aliased, bot, home: sameSessionPath(bot.home, editingPath, options), inFeed: !!known };
-	if (!aliased) {
-		if (!sameSessionPath(rowPath, editingPath, options)) return;
-		const tab = findSessionTab(tabs, rowPath, bot.device, options);
-		if (bot !== displayed && botChatRetired(displayed, rowPath)) return;
-		return { ...state, path: rowPath, tab };
-	}
-	const { tab, path, registered } = botChatTarget(tabs, bot, rowPath, options);
-	// Only a registered chat's editor that has visibly moved may follow an alias.
-	// Menus, worker rows and confirmations stay on the path the user saw.
-	if (!sameSessionPath(editingPath, path, options)) return;
-	const original = registeredBotPath(displayed, rowPath, options);
-	if (original && !registered) return;
-	if (
-		!sameSessionPath(rowPath, path, options) &&
-		(!sameSessionPath(original, rowPath, options) || findSessionTab(tabs, rowPath, bot.device, options))
-	)
-		return;
-	if (tab && (tab.unstarted || tab.placeholder || (tab.botChatId && tab.botChatId !== bot.id))) return;
-	if (tab && !sameSessionPath(tab.sessionPath, path, options)) return;
-	return { ...state, path, tab };
+/** Give keyboard and native menu users the same explanation as a blocked command. */
+export function blockNewBotChat(tabId?: string | null): boolean {
+	if (!isBotTabNow(tabId)) return false;
+	toast({ variant: "warning", message: translate("bots.homeOnly") });
+	return true;
 }

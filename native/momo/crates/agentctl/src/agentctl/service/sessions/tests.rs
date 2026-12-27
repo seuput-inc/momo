@@ -2811,7 +2811,7 @@ async fn a_bot_workers_spawn_does_not_hold_the_bot_lock_other_homes_wait_on() {
     assert!(control.bot_moves.try_read().is_ok());
     let home = tokio::time::timeout(
         std::time::Duration::from_secs(2),
-        control.open_home_chat("bea", false),
+        control.open_home_chat("bea"),
     )
     .await;
     assert!(home.is_ok(), "open_home_chat waited behind a bot's spawn");

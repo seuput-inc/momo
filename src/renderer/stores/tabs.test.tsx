@@ -707,6 +707,65 @@ describe("tabs store switch", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t1");
 	});
 
+	it("opens a plain new tab in Work from a bot before its registry has loaded (#1096)", async () => {
+		omp.tabs.list.mockResolvedValue([{ ...tabInfo("t0", "/bots/maple"), botChatId: "maple" }]);
+		await useTabsStore.getState().reconcileTabs();
+		omp.tabs.spawn.mockResolvedValue({ tabId: "plain", cwd: "/work" });
+
+		expect(await useTabsStore.getState().openTab()).toBe("plain");
+		expect(omp.tabs.spawn).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ cwd: undefined, kind: "agent", defaultWorkspace: true }),
+		);
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+	});
+
+	it.each([undefined, "studio"])("reserves only the bot folder on its own host (%s, #1096)", async device => {
+		const bot = {
+			id: "maple",
+			device,
+			name: "Maple",
+			folder: "/private/tmp/bots/maple",
+			home: "thread_home",
+			sessions: ["thread_home", "/s/old.jsonl"],
+			paused: false,
+			model: null,
+			autoApprove: false,
+			reach: [],
+			staleDays: null,
+			createdAt: "2026-12-01T00:00:00Z",
+		};
+		const previous = useBotsStore.getState().state;
+		onTestFinished(() => useBotsStore.setState({ state: previous }));
+		useBotsStore.setState({ state: { bots: [bot], items: [] } });
+		const cwd = "/tmp/bots/maple";
+		omp.tabs.list.mockResolvedValue([{ ...tabInfo("t0", cwd), device }]);
+		await useTabsStore.getState().reconcileTabs();
+		const { openTab } = useTabsStore.getState();
+		expect(await openTab({ cwd, device })).toBeNull();
+		expect(useToastStore.getState().toasts.at(-1)?.message).toBe(translate("bots.homeOnly"));
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "plain", cwd: "/work" });
+		expect(await openTab({ device })).toBe("plain");
+		expect(omp.tabs.spawn).toHaveBeenCalledExactlyOnceWith({ defaultWorkspace: true, kind: "agent", device });
+
+		const worktree = { name: "worker", branch: "worker", baseCwd: "/project", path: "/project/tree" };
+		for (const [tabId, args] of [
+			["old", { cwd, sessionPath: "/s/old.jsonl", device }],
+			["elsewhere", { cwd, device: device ? undefined : "studio" }],
+			["worker", { cwd: worktree.path, worktree, device }],
+		] as const) {
+			omp.tabs.spawn.mockResolvedValueOnce({ tabId, cwd: args.cwd });
+			expect(await openTab(args)).toBe(tabId);
+			expect(omp.tabs.spawn).toHaveBeenLastCalledWith({
+				...args,
+				kind: "agent",
+				...("sessionPath" in args && { tabId: expect.any(String) }),
+			});
+		}
+	});
+
 	it("keeps the resolved home when a pathless starting status beats the open response", async () => {
 		seedTabs();
 		const bot = { id: "bot", folder: "/bots/스풋게임즈", home: "thread_home" };

@@ -395,6 +395,7 @@ pub(super) fn shares_window_tab(win: i64, owner_win: i64, home: bool) -> bool {
 /// A refusal leaves the caller with no new tab. Only Held may be resolved by joining another tab.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum AcquireRefusal {
+    BotHomeOnly,
     Deleted,
     Mutating,
     Held,
@@ -406,6 +407,23 @@ pub(super) enum AcquireRefusal {
 }
 
 impl AcquireRefusal {
+    pub(super) async fn for_bot(cwd: &str, session: Option<&str>) -> Option<Self> {
+        let control = crate::agentctl::service::instance(super::desktop_control::PORT).ok()?;
+        if !control.bot_chat_would_be_new(cwd, session) {
+            return None;
+        }
+        // Older stock files can predate the registry. A missing file would start a fresh chat.
+        if let Some(path) = session
+            && crate::sessions::ipc::stock_file(path)
+            && tokio::fs::metadata(path)
+                .await
+                .is_ok_and(|file| file.is_file())
+        {
+            return None;
+        }
+        Some(Self::BotHomeOnly)
+    }
+
     pub(super) fn for_file(
         path: &str,
         device: Option<&str>,
@@ -422,6 +440,7 @@ impl AcquireRefusal {
 
     pub(super) fn fault(self) -> Fault {
         let (code, message) = match self {
+            Self::BotHomeOnly => ("bot_home_only", "Open the bot’s Home chat instead."),
             Self::Deleted => ("session_deleted", "Session was deleted"),
             Self::Mutating => (
                 "session_mutating",
@@ -558,7 +577,11 @@ impl Ctx {
             args.tab = self.with(Pool::mint_tab_id);
         }
         let id = args.tab.clone();
-        Ok(self.acquire(args, None).await?.0.then_some(id))
+        match self.try_acquire(args, None).await? {
+            Ok(()) => Ok(Some(id)),
+            Err(reason @ AcquireRefusal::BotHomeOnly) => Err(reason.fault()),
+            Err(_) => Ok(None),
+        }
     }
 
     /// Opening a chat and typing in it are separate actions. Keep the
@@ -825,6 +848,16 @@ impl Ctx {
         args: Acquire,
         restored: Option<&Value>,
     ) -> R<Result<(), AcquireRefusal>> {
+        // Desktop, web and paired tab.open converge here on the owning host. Only control and
+        // the peer worker protocol can set these flags, never a tab:spawn payload.
+        if args.device.is_none()
+            && !args.agent_opened
+            && !args.remote_parent
+            && let Some(reason) =
+                AcquireRefusal::for_bot(&args.cwd, args.session_path.as_deref()).await
+        {
+            return Ok(Err(reason));
+        }
         let backend = args.backend.or_else(|| {
             restored
                 .and_then(|r| r.get("backend"))
@@ -2355,6 +2388,86 @@ mod switched_bot_tests {
     use crate::server::Events;
 
     #[tokio::test]
+    async fn bot_home_only_blocks_fresh_tabs_and_forks_but_allows_reopen_and_workers() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (dir, ctx) = test_desktop_without_omp();
+        let cwd = dir.path().to_str().unwrap();
+        let project = dir.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let home = dir.path().join("home.jsonl").display().to_string();
+        let legacy = dir.path().join("legacy.jsonl").display().to_string();
+        std::fs::write(&home, "home").unwrap();
+        std::fs::write(&legacy, "history").unwrap();
+        let (events, _tx, _rx) = Events::capture();
+        let control = bot_control(&events, PORT, dir.path(), &home);
+        service::test_register(PORT, control.clone());
+        ctx.with(|pool| {
+            pool.windows.entry(6).or_default();
+            pool.entry_mut("held").unwrap().cwd = Some(cwd.into());
+        });
+        let open = |folder: &str, path: Option<&str>| Acquire {
+            win: 6,
+            cwd: folder.into(),
+            session_path: path.map(str::to_owned),
+            kind: "agent".into(),
+            fresh: path.is_none(),
+            defer_start: true,
+            ..Default::default()
+        };
+        for request in [
+            open(cwd, None),
+            open(&format!("{cwd}/project/.."), None),
+            open(cwd, Some("momo-pending-forged")),
+            open(
+                cwd,
+                Some(&dir.path().join("missing.jsonl").display().to_string()),
+            ),
+        ] {
+            let error = ctx.open_window_tab(request).await.unwrap_err();
+            assert_eq!(error.code, "bot_home_only");
+        }
+        for kind in [
+            "new_session",
+            "fork_from",
+            "fork",
+            "branch",
+            "handoff",
+            "import_foreign_session",
+        ] {
+            let result = crate::pool::desktop_gui::page(
+                &ctx,
+                "held",
+                &json!({"command":{"type":kind},"win":6}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["code"], "bot_home_only", "{kind}");
+        }
+        assert_eq!(ctx.with(|pool| pool.entries.len()), 1);
+        for request in [
+            open(cwd, Some(&home)),
+            open(cwd, Some(&legacy)),
+            open(project.to_str().unwrap(), None),
+            Acquire {
+                agent_opened: true,
+                opener: Some("held".into()),
+                ..open(project.to_str().unwrap(), None)
+            },
+            Acquire {
+                agent_opened: true,
+                opener: Some("held".into()),
+                ..open(cwd, None)
+            },
+        ] {
+            let tab = ctx.open_window_tab(request).await.unwrap().unwrap();
+            ctx.release(&tab).await.unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(&legacy).unwrap(), "history");
+        service::test_unregister(PORT);
+        control.host.port().close();
+    }
+
+    #[tokio::test]
     async fn switched_bot_other_window_joins_unsaved_home_without_a_grant() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         let (dir, ctx) = test_desktop_without_omp();
@@ -2416,7 +2529,7 @@ mod switched_bot_tests {
                     }
                     "other window" => {
                         publish(&b);
-                        let home = ctl.open_home_chat("ada", false).await.unwrap();
+                        let home = ctl.open_home_chat("ada").await.unwrap();
                         assert_eq!(home["path"], b);
                         let held = launch().unwrap();
                         assert!(held.get("botChatPort").is_none());

@@ -4,13 +4,14 @@
  */
 
 import { ArrowDownAZ, Check, Clock, Folder, FolderTree, Globe, History, MessageCircle, Plus } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { botRowOwners, orphanBotRow } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { indexSessionTabs } from "../../../shared/session-path-match";
 import { useOverlayPresence } from "../../hooks/use-overlay-presence";
 import { opensInOwnTab, requestSessionSwitch, switchSessionNow } from "../../hooks/use-session-switch";
 import { replacementChat } from "../../lib/bot-session";
+import { lazyChunk } from "../../lib/chunk-load";
 import { type InlineFailure, inlineFailure } from "../../lib/error-detail";
 import { formatTimeAgo, shortenPath } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -35,7 +36,6 @@ import { sessionListFeed } from "../../stores/session-list";
 import { useSidebarProjects } from "../../stores/sidebar-projects";
 import { focusSessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
-import { PreviousChatPeek } from "../bots/use-previous-chats";
 import {
 	Badge,
 	Chip,
@@ -51,6 +51,10 @@ import {
 import { SessionStatusLane } from "../layout/sidebar/SessionStatusLane";
 import { PickerBodyState, PickerModal, usePickerNav } from "./picker-shell";
 import { VirtualPickerRows } from "./VirtualPickerRows";
+
+const SessionPeekSheet = lazyChunk(() =>
+	import("../board/SessionPeekSheet").then(m => ({ default: m.SessionPeekSheet })),
+);
 
 type SessionScope = "local" | "global";
 type StateChip = "needs" | "working" | "open";
@@ -370,10 +374,13 @@ function SessionPicker({ open }: { open: boolean }) {
 
 	if (preview)
 		return (
-			<PreviousChatPeek
-				chat={{ ...preview, title: sessionDisplayParts(preview, t("sessionPicker.untitled")).title }}
-				onClose={() => setPreview(null)}
-			/>
+			<Suspense fallback={null}>
+				<SessionPeekSheet
+					card={{ sessionPath: preview.path, device: preview.device }}
+					title={sessionDisplayParts(preview, t("sessionPicker.untitled"))}
+					onClose={() => setPreview(null)}
+				/>
+			</Suspense>
 		);
 	return (
 		<PickerModal

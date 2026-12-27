@@ -99,8 +99,8 @@ describe("a page tab's place in the strip", () => {
 		// The view a tab was left on stays unless one is asked for.
 		openPageTab("bot", "bot-1");
 		expect(usePageTabs.getState().tabs[1]?.view).toBe("settings");
-		openPageTab("bot", "bot-1", "chats");
-		expect(usePageTabs.getState().tabs[1]?.view).toBe("chats");
+		openPageTab("bot", "bot-1", "items");
+		expect(usePageTabs.getState().tabs[1]?.view).toBe("items");
 	});
 
 	it("keeps its place as sessions open after it and its neighbour closes", () => {

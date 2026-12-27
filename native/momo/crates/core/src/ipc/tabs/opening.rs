@@ -305,6 +305,13 @@ pub(super) fn bot(ctx: IpcContext, request: &Value, home: bool) -> Handled {
     }) && request
         .get("sessionPath")
         .is_some_and(|value| value.is_null() || path.is_some());
+    // Legacy desktop clients used {botId, sessionPath: null} for a new chat.
+    if valid
+        && path.is_none()
+        && let Some(id) = id.as_deref()
+    {
+        return super::open_home(ctx, id, None, true, None, request);
+    }
     let picked = text(request, "tabId");
     Box::pin(async move {
         let (Some(win), Some(id), true) = (pool_window(&ctx), id, valid) else {
@@ -313,9 +320,6 @@ pub(super) fn bot(ctx: IpcContext, request: &Value, home: bool) -> Handled {
         let opening = path.as_deref().map(|path| Opening::begin(path, None));
         let mut launch = sessions::bot_launch(&id, path.as_deref()).await?;
         if launch["botId"].is_null() {
-            if path.is_none() {
-                return Ok(Some(Value::Null));
-            }
             let reply = spawn(
                 ctx,
                 json!({"cwd":launch["cwd"],"kind":"agent","sessionPath":path,"tabId":picked}),

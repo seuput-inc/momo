@@ -62,13 +62,13 @@ html[data-input="touch"] :is(.omp-session-sidebar, .omp-sidebar-session-rename) 
 	line-height: calc(20 / 13);
 }
 
-/* Keep the fold beside the name, leaving the whole second line for counts at 220px.
+/* Keep the group fold beside the name, leaving the whole second line for counts at 220px.
    On touch the fold still owns the full height at the row's edge. */
 .omp-sidebar-bot-row [data-list-row-end] {
 	display: contents;
 }
 
-html:not([data-input="touch"]) .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) :is([data-bot-row], [data-bot-group-row]) {
+html:not([data-input="touch"]) .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) [data-bot-group-row] {
 	padding-inline-end: var(--sc-space-6);
 }
 

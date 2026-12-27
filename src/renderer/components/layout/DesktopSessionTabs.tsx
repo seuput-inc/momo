@@ -10,7 +10,7 @@ import { roomByKey } from "../../lib/rooms";
 import { combinedTitle } from "../../lib/session-title";
 import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
-import { useBotsStore } from "../../stores/bots";
+import { useBotsStore, useIsBotTab } from "../../stores/bots";
 import { isPageTab, mergeStrip, type PageTab, stripItemsOf, usePageTabs } from "../../stores/page-tabs";
 import { useSessionStore } from "../../stores/session";
 import { stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
@@ -73,6 +73,7 @@ function ActiveSessionActions({
 }) {
 	const t = useT();
 	const streaming = useSessionStore(s => s.isStreaming);
+	const botSession = useIsBotTab();
 	const activeTabId = useTabsStore(s => s.activeTabId);
 	const [menu, setMenu] = useState<ContextMenuAnchor | null>(null);
 	const [panel, setPanel] = useState<"rename" | "details" | null>(null);
@@ -109,7 +110,7 @@ function ActiveSessionActions({
 					ariaLabel={t("titlebar.actions")}
 					items={[
 						...(selectionItem ? [selectionItem] : []),
-						...sessionCommands(t, home ? undefined : () => setPanel("rename")),
+						...sessionCommands(t, botSession, home ? undefined : () => setPanel("rename")),
 						{
 							id: "project",
 							icon: FolderOpen,

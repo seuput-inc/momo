@@ -1,25 +1,19 @@
 /**
- * The sidebar's Bots section above the projects (Orca's `SidebarBotsSection.tsx:174-385`; the owner's decision of
- * 25 Nov 2026): one header like the Chats section's (fold, the folded bots' faces, collapse all, options, "+"), then
- * one row per bot, each unfolding to its chats (the session rows the list draws for the bot's folder, so a chat keeps
- * its status, menu and family). Mounted only while the bots feature is available (`useBotsAvailable`), pinned atop the
- * lists as Orca's `SidebarBotsSplit.tsx` pins it (without its resizable split). There is no page of bots (the owner's
- * call, 25 Dec 2026): each bot's items, chats and settings are a tab of the strip its row's menu opens.
- *
+ * Each bot opens Home on its owning device. Only groups unfold to show their members.
+ * Keep work counts and sorting independent of whether the bot has an open tab.
  * - "+" (Orca's :247-297): New bot, Browse templates, Import from another app, New group. Share by link is Orca
  *   Cloud's, so it is not here. The bot groups stand above the bots (`SidebarBotGroups`),
  *   each with its members under it: only a bot in no group is listed here. A search lists every bot it finds.
  * - Options (`BotSidebarOptionsMenu.tsx:16-90`): Sort by Manual, Agent activity, Recent or Name; Hide paused bots.
  * - A row: face and exception mark on the left, name and paired host above the open work counts, one line when idle.
- *   The fold is a separate control at the end of the row. A click on the bot opens its
- *   home chat; its menu renames it in place, opens its items or settings in a tab, pauses it, copies its folder, moves it in the
+ *   Its menu renames it in place, opens its items or settings in a tab, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
  * - A bot row drags to a new place (pointer, armed after a short move so a click still opens it, as a project does);
  *   the drop switches the sort to Manual and keeps the person's order, keyed by `botOrderKey` so a paired host's bot
  *   and one here never trade places by a shared id; a bot hidden at the time keeps its place. The drop's click does not
  *   open the bot, and the row neither selects text nor scrolls under a mouse while dragged. Other orders glide
  *   (`useSidebarListMotion`).
- * - The sidebar's search finds bots by name and purpose, and a bot whose chats match (FK-B09).
+ * - The sidebar's search finds bots by name and purpose.
  * - With no bots, the header still opens the creation menu.
  */
 import { DndContext } from "@dnd-kit/core";
@@ -29,9 +23,6 @@ import {
 	ArrowUp,
 	Bot as BotIcon,
 	BotMessageSquare,
-	ChevronDown,
-	ChevronsDownUp,
-	ChevronsUpDown,
 	Copy,
 	Download,
 	LayoutTemplate,
@@ -45,7 +36,7 @@ import {
 	Trash2,
 	UsersRound,
 } from "lucide-react";
-import { Fragment, type ReactNode, useId, useMemo, useState } from "react";
+import { Fragment, useId, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { type Bot, type Room, toBot } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -64,7 +55,6 @@ import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
 import { BotWorkCounts, useBotWork } from "../../bots/BotWorkCounts";
 import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch";
 import { botPageKey, openBotPage } from "../../bots/bot-page";
-import { botChatsPlace, memberChatsKey } from "../../bots/bot-projection";
 import { type BotFacts, botOrderKey, foldedFaces, keepUnshownOrder, sortBots } from "../../bots/bot-view";
 import { roomAway } from "../../bots/rooms/room-faces";
 import {
@@ -91,10 +81,6 @@ const NO_ROOMS: Room[] = [];
 export interface SidebarBotEntry {
 	bot: Bot;
 	facts: BotFacts;
-	/** Its chats' rows as the list draws them. */
-	chats: ReactNode;
-	chatCount: number;
-	/** The bot row represents the shown chat instead of a visible session row. */
 	current: boolean;
 }
 
@@ -110,7 +96,7 @@ function BotRow({
 	entry,
 	buttonProps,
 	...controls
-}: { entry: SidebarBotEntry } & Pick<ListRowProps, "buttonProps" | "onClick" | "trailing">) {
+}: { entry: SidebarBotEntry } & Pick<ListRowProps, "buttonProps" | "onClick">) {
 	const t = useT();
 	const { bot, facts: fact } = entry;
 	const stateId = useId();
@@ -209,8 +195,6 @@ export function SidebarBots({
 		view.hidePaused && !filtering,
 	);
 	const folded = view.folded && !filtering;
-	const place = (bot: Bot) => botChatsPlace(bot, { ...view, folded: false, groupsFolded: false, rooms });
-	const allOpen = sorted.length > 0 && sorted.every(bot => view.open.includes(bot.id));
 	const needsYou = solo.reduce((sum, entry) => sum + entry.facts.needsYou, 0);
 
 	const lane = useLaneSort(sorted.map(botOrderKey), filtering, next => {
@@ -377,22 +361,6 @@ export function SidebarBots({
 						))}
 				</span>
 			)}
-			{!folded && sorted.length > 1 && (
-				<IconButton
-					className="text-(--sc-text-subtle) hover:text-(--sc-text)"
-					data-bots-collapse-all
-					icon={allOpen ? <ChevronsDownUp /> : <ChevronsUpDown />}
-					label={allOpen ? t("bots.section.collapseAll") : t("bots.section.expandAll")}
-					onClick={() =>
-						view.setAllOpen(
-							sorted.map(bot => bot.id),
-							!allOpen,
-						)
-					}
-					size="sm"
-					tabIndex={-1}
-				/>
-			)}
 			{!folded && total > 0 && (
 				<MenuButton
 					className="text-(--sc-text-subtle) hover:text-(--sc-text)"
@@ -457,10 +425,6 @@ export function SidebarBots({
 	const row = (bot: Bot, room?: Room) => {
 		const entry = byBot.get(bot);
 		if (!entry) return null;
-		// One place holds its chats and their workers: a filter lists the bot under Bots too, and draws them there.
-		const open = filtering ? !room : place(bot) === (room ? memberChatsKey(room, bot) : bot.id);
-		const setOpen = (next: boolean) => (room ? view.setMemberOpen(room, bot, next) : view.setOpen(bot.id, next));
-		const holds = entry.chatCount > 0 && !(filtering && room);
 		const fact = entry.facts;
 		const own = bot.device ? `bot:${bot.device}:${bot.id}` : `bot:${bot.id}`;
 		const key = room ? `${roomKey(room)}:${own}` : own;
@@ -490,18 +454,6 @@ export function SidebarBots({
 				</div>
 			);
 		const offline = bot.device !== undefined && lost.has(bot.device);
-		const fold = holds && (
-			<IconButton
-				aria-expanded={open}
-				className="omp-sidebar-bot-fold relative z-(--sc-z-raised)"
-				data-bot-fold={bot.id}
-				icon={<ChevronDown className={cx("transition-transform", !open && "-rotate-90")} />}
-				label={open ? t("bots.row.fold", { name: bot.name }) : t("bots.row.unfold", { name: bot.name })}
-				onClick={() => setOpen(!open)}
-				size="inline"
-				tabIndex={-1}
-			/>
-		);
 		const body = (dragHandle?: Record<string, unknown>) => (
 			<div data-bot-entry={bot.id} data-bot-order-key={botOrderKey(bot)} data-flip-key={key}>
 				<HoverCard content={<BotHoverCard bot={bot} facts={fact} />}>
@@ -521,7 +473,6 @@ export function SidebarBots({
 					>
 						<BotRow
 							entry={entry}
-							trailing={fold}
 							buttonProps={{
 								tabIndex: -1,
 								"data-roving-item": key,
@@ -537,10 +488,6 @@ export function SidebarBots({
 										event.preventDefault();
 										setDraft(bot.name);
 										setRenaming(botPageKey(bot.id, bot.device));
-									} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
-										if ((event.key === "ArrowRight") === open || !holds) return;
-										event.preventDefault();
-										setOpen(!open);
 									}
 								},
 							}}
@@ -550,11 +497,6 @@ export function SidebarBots({
 						/>
 					</div>
 				</HoverCard>
-				<Collapse open={open && holds}>
-					<div className="space-y-px pl-3" data-bot-chats={bot.id}>
-						{entry.chats}
-					</div>
-				</Collapse>
 			</div>
 		);
 		// A member keeps its group's order: only a bot under Bots drags.

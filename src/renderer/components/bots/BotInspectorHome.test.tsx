@@ -13,7 +13,7 @@ import { TabRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { setBotFileDraft, unsavedBotFiles, useBotFileDrafts } from "../../stores/bot-file-drafts";
 import { useBotQuestionsUi } from "../../stores/bot-questions";
 import { ensureBots, resetBotsForTest, useBotsStore } from "../../stores/bots";
-import { usePageTabs, useShownPageTab } from "../../stores/page-tabs";
+import { openPageTab, usePageTabs, useShownPageTab } from "../../stores/page-tabs";
 import { resetSessionListFeeds, sessionListFeed } from "../../stores/session-list";
 import { type SessionTab, useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
@@ -2165,18 +2165,17 @@ describe("the panel beside a bot chat", () => {
 		expect(preview?.className).toContain("[--hit-gap-x:2px]!");
 	}
 
-	it("shows the bot's three tabs, Items, Chats and Settings, and each view in the panel (#559)", async () => {
+	it("shows only Items and Settings beside a bot chat, with the question count on Items (#1096)", async () => {
 		await mountPanel();
 		const doc = globalThis.document;
 		const tabs = () => [...doc.querySelectorAll("[data-bot-views] [data-tab-id]")];
 		const chosen = () => tabs().find(tab => tab.getAttribute("aria-selected") === "true");
-		// The bot page's strip with Chats: three tabs in its order, the question count on Items.
-		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "chats", "settings"]);
-		expect(tabs().map(tab => tab.textContent)).toEqual(["Items1", "Chats", "Settings"]);
+		expect(tabs().map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "settings"]);
+		expect(tabs().map(tab => tab.textContent)).toEqual(["Items1", "Settings"]);
 		expect(chosen()?.getAttribute("data-tab-id")).toBe("items");
-		// The workspace tools have their own row, leaving the three tabs and close together.
+		// The workspace tools have their own row, leaving both tabs and close together.
 		expect(doc.querySelector("[data-panel-views]")).toBeNull();
-		expect(doc.querySelectorAll(".omp-panel-topbar button")).toHaveLength(4);
+		expect(doc.querySelectorAll(".omp-panel-topbar button")).toHaveLength(3);
 		expect(doc.querySelector("[data-inspector-bot]")).not.toBeNull();
 
 		await click('[data-bot-views] [data-tab-id="settings"]');
@@ -2187,12 +2186,6 @@ describe("the panel beside a bot chat", () => {
 		).not.toBeNull();
 		// The page it would have left for stays closed.
 		expect(useUiStore.getState().destination).toBe("session");
-
-		await click('[data-bot-views] [data-tab-id="chats"]');
-		expect(useUiStore.getState().panelTab).toBe("bot-chats");
-		expect(
-			doc.querySelector(`[data-inspector-bot-view="bot-chats"] [data-bot-chats-panel="${bot.id}"]`),
-		).not.toBeNull();
 
 		await click('[data-inspector-tab="terminal"]');
 		expect(chosen()).toBeUndefined();
@@ -2207,9 +2200,8 @@ describe("the panel beside a bot chat", () => {
 		expectTouchBounds();
 		const bar = document.querySelector("[data-panel-tabbar]")!;
 		expect(bar.getAttribute("aria-label")).toBe("Primary views");
-		expect([...bar.querySelectorAll("button")].map(tab => tab.textContent)).toEqual(["Items", "Chats", "Settings"]);
+		expect([...bar.querySelectorAll("button")].map(tab => tab.textContent)).toEqual(["Items", "Settings"]);
 		for (const [view, target] of [
-			["bot-chats", "[data-bot-chats-panel]"],
 			["bot-settings", "[data-bot-settings]"],
 			["bot-home", "[data-inspector-bot]"],
 		]) {
@@ -2232,6 +2224,10 @@ describe("the panel beside a bot chat", () => {
 		useTabsStore.setState({ tabs: [{ ...botTab, device: paired.device }] });
 		await mountPanel("tablet-portrait");
 		expectTouchBounds();
+		expect([...document.querySelectorAll("[data-bot-views] [data-tab-id]")].map(tab => tab.textContent)).toEqual([
+			"Items",
+			"Settings",
+		]);
 		const home = () => document.querySelector("[data-inspector-bot]")?.getAttribute("data-inspector-bot");
 		expect(home()).toBe(paired.id);
 		await click('[data-inspector-tab="terminal"]');
@@ -2465,7 +2461,7 @@ it("reads live models once for both lists on the board and keeps idle, approved 
 	}
 });
 
-it("opens a bot on Items with only Items and Settings, and Chats while it has no home chat (#1019)", async () => {
+it("opens a bot on Items with only Items and Settings (#1019, #1096)", async () => {
 	expect(botPageTab("activity")).toBe("items");
 	openBotPage(bot.id, "settings");
 	openBotPage(bot.id);
@@ -2481,21 +2477,6 @@ it("opens a bot on Items with only Items and Settings, and Chats while it has no
 	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "settings"]);
 	expect(tabs[0].getAttribute("aria-selected")).toBe("true");
 	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
-	// A tab left on Chats by an earlier version shows Items; without a home chat Chats is the way to the bot's chats.
-	await act(async () => openBotPage(bot.id, "chats"));
-	expect(document.querySelector('[data-bot-pane-tabs] [aria-selected="true"]')?.getAttribute("data-tab-id")).toBe(
-		"items",
-	);
-	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
-	const { state } = useBotsStore.getState();
-	await act(async () =>
-		useBotsStore.setState({ state: { ...state, bots: state.bots.map(known => ({ ...known, home: null })) } }),
-	);
-	expect(document.querySelector('[data-bot-pane-tabs] [aria-selected="true"]')?.getAttribute("data-tab-id")).toBe(
-		"chats",
-	);
-	expect(document.querySelector("[data-bot-chats-panel]")).not.toBeNull();
-	await act(async () => useBotsStore.setState({ state }));
 	await click('[data-bot-pane-tabs] [data-tab-id="settings"]');
 	expect(document.querySelector("[data-bot-settings] [data-bot-automations]")).not.toBeNull();
 	// The view is the tab's own: a look at the home chat and back finds it as it was; opening the bot again goes to Items.
@@ -2503,6 +2484,39 @@ it("opens a bot on Items with only Items and Settings, and Chats while it has no
 	await act(async () => openBotPage(bot.id));
 	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
 	expect(usePageTabs.getState().tabs).toHaveLength(1);
+	await click('[data-bot-pane-header] button[aria-haspopup="menu"]');
+	expect([...document.querySelectorAll("[data-menu-item]")].map(item => item.textContent)).toEqual([
+		"Pause bot",
+		"Export to a file",
+		"Copy path",
+	]);
+});
+
+it("restores a legacy Chats tab as Items and keeps Home available even before the first message (#1096)", async () => {
+	const fresh = { ...bot, home: null, sessions: [] };
+	useBotsStore.setState({ state: { bots: [fresh], items: [] } });
+	useTabsStore.setState({ activeTabId: plainTab.id, tabs: [plainTab] });
+	const open = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue(botTab.id);
+	onTestFinished(() => open.mockRestore());
+	openPageTab("bot", bot.id, "chats");
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<ShownPageTab />
+			</I18nProvider>,
+		),
+	);
+	const tabs = [...document.querySelectorAll("[data-bot-pane-tabs] [data-tab-id]")];
+	expect(tabs.map(tab => tab.getAttribute("data-tab-id"))).toEqual(["items", "settings"]);
+	expect(tabs[0].getAttribute("aria-selected")).toBe("true");
+	expect(document.querySelector("[data-bot-items]")).not.toBeNull();
+	expect(document.querySelector("[data-bot-chats-panel], [data-bot-new-chat]")).toBeNull();
+	await click("[data-bot-open-home]");
+	expect(open).toHaveBeenCalledExactlyOnceWith({
+		cwd: bot.folder,
+		localBot: bot.id,
+		botHome: { id: bot.id, rotate: false },
+	});
 });
 
 it("keeps an unsaved SOUL.md edit when the bot's page turns to Items or its tab is drawn anew (#1019)", async () => {

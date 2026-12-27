@@ -5,6 +5,8 @@
  */
 
 import { create } from "zustand";
+import { blockNewBotChat } from "./bots";
+import { focusedRuntimeTabId } from "./session-runtime-context";
 
 interface ForkHandoffStore {
 	handoffDialogOpen: boolean;
@@ -14,7 +16,9 @@ interface ForkHandoffStore {
 
 export const useForkHandoffStore = create<ForkHandoffStore>()(set => ({
 	handoffDialogOpen: false,
-	openHandoffDialog: () => set({ handoffDialogOpen: true }),
+	openHandoffDialog: () => {
+		if (!blockNewBotChat(focusedRuntimeTabId())) set({ handoffDialogOpen: true });
+	},
 	closeHandoffDialog: () => set({ handoffDialogOpen: false }),
 }));
 

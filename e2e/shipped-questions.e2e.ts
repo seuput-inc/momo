@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { openBotTab } from "./bot-tab";
+import { openBotTab, startBotHome } from "./bot-tab";
 import { controlToolCaller, exitApp, untilAnswered } from "./harness";
 import { connectHost, launchRemote, makeRemoteProfile, type RemoteInstance } from "./remote-harness";
 import { before, shot, shots, withPhone } from "./shipped-capture";
@@ -64,16 +64,7 @@ if (shots) {
 				);
 				const bot = made.bots.find(bot => bot.name === botName);
 				if (!bot) throw new Error("The host did not create the bot");
-				const tab = await a.evaluate(async cwd => (await window.omp.tabs.spawn({ cwd }))?.tabId, folder);
-				if (!tab) throw new Error("The host did not open the bot's chat");
-				await expect
-					.poll(
-						() => a.evaluate(async id => (await window.omp.tabs.list()).find(t => t.tabId === id)?.status, tab),
-						{ timeout },
-					)
-					.toBe("ready");
-				await prompt(a, tab, "배포 안내서를 준비해 주세요.");
-				await untilAnswered(a, tab);
+				const tab = await startBotHome(a, bot.id, "배포 안내서를 준비해 주세요.");
 				const tool = await controlToolCaller(a, profile.record, tab);
 				const item = async (args: Record<string, unknown>) => {
 					const result = await tool("momo_item", args);

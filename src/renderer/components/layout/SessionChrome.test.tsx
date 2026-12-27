@@ -236,7 +236,9 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 	expect(menu).toBeInstanceOf(HTMLElement);
 	await act(async () => (menu as unknown as TestButton).click());
 	expect(document.querySelector('[role="menu"]')).not.toBeNull();
-	expect(document.querySelector('[role="menu"]')?.textContent).not.toContain(translate("titlebar.rename"));
+	const actions = document.querySelector('[role="menu"]')?.textContent;
+	for (const key of ["titlebar.rename", "cmd.branch", "cmd.import"]) expect(actions).not.toContain(translate(key));
+	expect(actions).toContain(translate("cmd.tree"));
 });
 
 describe("WebSessionBar", () => {

@@ -58,6 +58,7 @@ import type {
 	IpcShownElsewhere,
 	IpcSignIn,
 	IpcSignInRelay,
+	IpcSpawnTabPayload,
 	IpcSpawnTabResult,
 	IpcTabInfo,
 	IpcTabRunOutcome,
@@ -104,6 +105,7 @@ import { isSessionHeld } from "../lib/tab-signal";
 import { flushTabSnapshot, limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
 import { webRuntime } from "../web/runtime";
+import { botOfFolder, useBotsStore } from "./bots";
 import {
 	type ComposerImage,
 	type ComposerStore,
@@ -1227,9 +1229,9 @@ async function openInMain(
 	try {
 		result =
 			args?.localBot !== undefined
-				? args.botHome
-					? await window.omp.tabs.openBotChat(args.localBot, null, args.botHome.rotate ? "new" : "home", shownAs)
-					: await window.omp.tabs.openBotChat(args.localBot, args.sessionPath ?? null, undefined, shownAs)
+				? args.botHome || !args.sessionPath
+					? await window.omp.tabs.openBotChat(args.localBot, null, "home", shownAs)
+					: await window.omp.tabs.openBotChat(args.localBot, args.sessionPath, undefined, shownAs)
 				: await window.omp.tabs.spawn({
 						// Work and chat tabs run in the default workspace main picks.
 						cwd: args?.work || kind === "chat" ? undefined : cwd || undefined,
@@ -1323,15 +1325,7 @@ async function openInMain(
 	const sessionPath = result.sessionPath ?? args?.sessionPath;
 	// A new session in a folder makes that folder a project of the sidebar (a worktree: its project), so it
 	// stays listed after the session goes. A reopened session's folder is listed already, or was removed.
-	if (
-		resolvedCwd &&
-		kind === "agent" &&
-		!args?.localBot &&
-		!args?.botHome &&
-		!args?.sessionPath &&
-		!args?.work &&
-		!args?.placeholder
-	)
+	if (resolvedCwd && startsProjectSession(args) && !args?.placeholder)
 		void window.omp.sidebarProjects?.command({ action: "add", path: resolvedCwd }, device).catch(() => undefined);
 	const picture = get().tabs.find(tab => tab.id === shownAs && tab.opening);
 	// Main went on to another session than the one expected (a reset home chat): none of the shown rows are its.
@@ -1598,7 +1592,7 @@ export interface OpenTabArgs {
 	sessionPath?: string;
 	/** Bots UI only. Calls a separate host IPC with just this registry key and the requested path. */
 	localBot?: string;
-	botHome?: { id: string; rotate: boolean };
+	botHome?: IpcSpawnTabPayload["botHome"];
 	/** The session the open is expected to lead to when only main can say (`botHome`): shown until it does. */
 	expects?: string;
 	kind?: SessionKind;
@@ -1615,6 +1609,10 @@ export interface OpenTabArgs {
 	/** Reopen Closed Tab: the backend and resume handle the closed tab ran on (`ClosedTab`). */
 	backend?: IpcAgentBackendId;
 	resumeHandle?: unknown;
+}
+
+function startsProjectSession(args: OpenTabArgs | undefined): boolean {
+	return args?.kind !== "chat" && !args?.work && !args?.sessionPath && !args?.botHome && args?.localBot === undefined;
 }
 
 export interface TabsStore {
@@ -2101,9 +2099,23 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// A `worktree.onStart` worktree belongs to its tab's session: a new tab
 		// starts from the checkout it was forked from (and gets its own worktree).
 		const lifecycleSource = activeTab?.worktree?.lifecycle ? activeTab.worktree.baseCwd : undefined;
-		const cwd =
+		let cwd =
 			args?.cwd ??
 			(inheritCwd ? lifecycleSource || runtimeCwd || activeTab?.cwd || useSessionStore.getState().cwd : "");
+		if (startsProjectSession(args)) {
+			const options = sessionPathOptionsForDevice(device);
+			const botTab =
+				inheritCwd && activeTab?.botChatId && (!args?.cwd || sameSessionPath(cwd, activeTab.cwd, options));
+			if (botTab || botOfFolder(useBotsStore.getState().state.bots, cwd, device, options)) {
+				if (args?.cwd) {
+					toast({ variant: "warning", message: translate("bots.homeOnly") });
+					return Promise.resolve(null);
+				}
+				// Omitting cwd alone lets the host inherit the bot folder again. New Tab opens in Work.
+				args = { ...args, work: true };
+				cwd = "";
+			}
+		}
 		// A stored session shows in the frame of the pick, with the rows its journal has. Main answers later: up to
 		// seconds on a busy computer or a slow link, with nothing on screen until then (#1009).
 		const id = sessionPath && !args?.restoreSaved ? newTabId() : undefined;

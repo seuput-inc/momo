@@ -171,6 +171,15 @@ afterEach(() => {
 omp = installMockOmp();
 
 describe("switchSessionNow F-OWN owner guard", () => {
+	it("leaves Home and its draft intact on New Session, even before the bot feed arrives", async () => {
+		seedTabs();
+		useTabsStore.setState(({ tabs }) => ({ tabs: [{ ...tabs[0], botChatId: "ada" }] }));
+		useComposerStore.getState().setDraft("Continue here");
+		await expect(newSessionNow()).resolves.toMatchObject({ data: { cancelled: true } });
+		expect(omp.rpc.newSession).not.toHaveBeenCalled();
+		expect(useComposerStore.getState().draft).toBe("Continue here");
+	});
+
 	it("clears old todo history and agents before a successful new session hydrates", async () => {
 		useTodoStore.getState().setPhases([{ name: "old phase", tasks: [] }]);
 		useTodoStore.getState().setPhases([{ name: "old updated phase", tasks: [] }]);

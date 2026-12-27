@@ -692,13 +692,18 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		tabs: {
 			list: call(IPC_COMMANDS.GET_TABS),
 			seenSinceRun: call(IPC_COMMANDS.TABS_SEEN_SINCE_RUN),
-			spawn: call(IPC_COMMANDS.SPAWN_TAB),
+			// A caller with the old arguments must ask even an older host for the one Home.
+			spawn: payload =>
+				transport.invoke(
+					IPC_COMMANDS.SPAWN_TAB,
+					payload.botHome ? { ...payload, botHome: { id: payload.botHome.id, rotate: false } } : payload,
+				),
 			worktreeOn: call(IPC_COMMANDS.WORKTREE_ON),
 			openBotChat: (botId, sessionPath, home, tabId) =>
 				transport.invoke(IPC_COMMANDS.OPEN_BOT_CHAT, {
 					botId,
 					sessionPath,
-					...(home && { home }),
+					...((home || !sessionPath) && { home: "home" }),
 					...(tabId && { tabId }),
 				}),
 			close: async (tabId, expectedTurn, options) => {

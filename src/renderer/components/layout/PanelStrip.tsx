@@ -1,5 +1,5 @@
 /**
- * The strip on the head's line of a docked panel beside a bot's chat (its Items, Chats and Settings, `BotTabs`) or a bot group's
+ * The strip on the head's line of a docked panel beside a bot's chat (its Items and Settings, `BotTabs`) or a bot group's
  * room (Items and Members). It travels with the views (`PanelViews`): a phone, whose panel names its views in the bar
  * under the thumb, never draws it.
  */
@@ -8,13 +8,10 @@ import { useInspectorNeedsYou } from "../../hooks/use-chat-inspector";
 import { useT } from "../../lib/i18n";
 import { type InspectorTab, type PanelView, useUiStore } from "../../stores/ui";
 import { BotTabs } from "../bots/BotTabs";
-import type { BotPageTab } from "../bots/bot-page";
+import { BOT_PAGE_TABS, type BotPageTab } from "../bots/bot-page";
 import { Tabs } from "../common";
 
-const BOT_VIEWS = { items: "bot-home", chats: "bot-chats", settings: "bot-settings" } satisfies Record<
-	BotPageTab,
-	InspectorTab
->;
+const BOT_VIEWS = { items: "bot-home", settings: "bot-settings" } satisfies Record<BotPageTab, InspectorTab>;
 
 export interface PanelStripProps {
 	/** The bot whose chat the panel follows; undefined beside a group's room. */
@@ -27,7 +24,7 @@ export function PanelStrip({ bot, panelTab }: PanelStripProps) {
 	const setPanelTab = useUiStore(s => s.setPanelTab);
 	const needsYou = useInspectorNeedsYou();
 	if (bot) {
-		const shown = (Object.keys(BOT_VIEWS) as BotPageTab[]).find(tab => BOT_VIEWS[tab] === panelTab);
+		const shown = BOT_PAGE_TABS.find(tab => BOT_VIEWS[tab] === panelTab);
 		return (
 			<BotTabs
 				activeId={shown ?? null}

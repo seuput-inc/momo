@@ -15,7 +15,6 @@ const tabsState = vi.hoisted(() => ({
 	openTab: vi.fn(async (_args: unknown) => "opened" as string | null),
 }));
 const focusSessionTab = vi.hoisted(() => vi.fn(async (_id: string) => {}));
-const syncBotFeed = vi.hoisted(() => vi.fn());
 const command = vi.hoisted(() => vi.fn());
 const botsState = vi.hoisted(() => ({ bots: [] as { id: string; device?: string; home: string | null }[] }));
 
@@ -30,7 +29,6 @@ vi.mock("../../stores/remote", () => ({
 	},
 }));
 vi.mock("../../stores/bots", () => ({
-	syncBotFeed,
 	useBotsStore: { getState: () => ({ command, state: { bots: botsState.bots, remote: [] } }) },
 }));
 vi.mock("../../stores/ui", () => ({
@@ -52,7 +50,7 @@ describe("openBotHome", () => {
 		botsState.bots = [];
 	});
 
-	it("reads the last rows of the chat it opens beside the open, never of a worker or a chat being replaced (#1009)", async () => {
+	it("reads the last rows of the chat it opens beside the open, never of a worker (#1009)", async () => {
 		const bot = { id: "b1", folder: "/bot", home: "thread_home", sessions: ["thread_home", "thread_side"] };
 		await openBotHome(bot);
 		await openBotChat(bot, "thread_side");
@@ -63,7 +61,6 @@ describe("openBotHome", () => {
 			["thread_side", "far", "b1"],
 		]);
 		storedTail.mockClear();
-		await openBotHome(bot, undefined, true);
 		await openBotChat(bot, "thread_worker");
 		const homeless = { ...bot, home: null };
 		await openBotHome(homeless);
@@ -186,7 +183,7 @@ describe("openBotHome", () => {
 		expect(tabsState.openTab).not.toHaveBeenCalled();
 	});
 
-	it("asks the host when the home tab is not open, and refreshes only that host after a new side chat", async () => {
+	it("asks the host for Home once, then focuses the same paired tab", async () => {
 		botsState.bots = [{ id: "b1", device: "far", home: "/far/bot/home.jsonl" }];
 		expect(await openBotHome({ id: "b1", folder: "/far/bot", device: "far" })).toBe("opened");
 		expect(tabsState.openTab).toHaveBeenLastCalledWith({
@@ -198,14 +195,9 @@ describe("openBotHome", () => {
 		tabsState.tabs = [
 			{ id: "home-tab", kind: "agent", cwd: "/far/bot", sessionPath: "/far/bot/home.jsonl", device: "far" },
 		];
-		expect(await openBotHome({ id: "b1", folder: "/far/bot", device: "far" }, undefined, true)).toBe("opened");
-		expect(tabsState.openTab).toHaveBeenLastCalledWith({
-			cwd: "/far/bot",
-			botHome: { id: "b1", rotate: true },
-			device: "far",
-		});
-		expect(focusSessionTab).not.toHaveBeenCalled();
-		expect(syncBotFeed).toHaveBeenCalledExactlyOnceWith("far", true);
+		expect(await openBotHome({ id: "b1", folder: "/far/bot", device: "far" })).toBe("home-tab");
+		expect(tabsState.openTab).toHaveBeenCalledTimes(1);
+		expect(focusSessionTab).toHaveBeenCalledWith("home-tab");
 	});
 });
 

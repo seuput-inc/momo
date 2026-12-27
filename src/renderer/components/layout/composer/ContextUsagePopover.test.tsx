@@ -9,6 +9,7 @@ import { useForkHandoffStore } from "../../../stores/fork-handoff";
 import { useMessagesStore } from "../../../stores/messages";
 import { useModelStore } from "../../../stores/model";
 import { useSessionStore } from "../../../stores/session";
+import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { advance, useTimeoutClock } from "../../../test-support/clock";
 
@@ -141,6 +142,7 @@ afterEach(async () => {
 	useMessagesStore.getState().reset();
 	useModelStore.setState({ model: null, nativeBackend: false });
 	useSessionStore.getState().reset();
+	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useUiStore.getState().closeSessionOverlays();
 });
 
@@ -635,6 +637,17 @@ describe("ContextUsagePopover", () => {
 			| HTMLButtonElement
 			| undefined;
 	}
+
+	it("keeps compaction and the full report in bot Home without offering a handoff", async () => {
+		useTabsStore.setState({
+			activeTabId: "home",
+			tabs: [{ id: "home", botChatId: "maple", cwd: "/bot", kind: "agent", status: "ready", unreadDone: false }],
+		});
+		await openPinned();
+		expect(buttonNamed(translate("contextUsage.handoff"))).toBeUndefined();
+		expect(buttonNamed(translate("contextUsage.compact"))).toBeDefined();
+		expect(buttonNamed(translate("contextUsage.fullReport"))).toBeDefined();
+	});
 
 	it("hands the conversation off to a new session from the popover", async () => {
 		await openPinned();

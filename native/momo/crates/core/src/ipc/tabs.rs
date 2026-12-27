@@ -243,14 +243,14 @@ pub(super) fn ipc_open_bot_chat(ctx: IpcContext, args: Vec<Value>) -> Handled {
     }
     let payload = args.first().unwrap_or(&Value::Null);
     if let Some(id) = payload["botId"].as_str() {
-        if let Some(home @ ("home" | "new")) = payload["home"].as_str() {
-            return open_home(ctx, id, home == "new", None, true, None, payload);
+        if matches!(payload["home"].as_str(), Some("home" | "new")) {
+            return open_home(ctx, id, None, true, None, payload);
         }
         if let Some(path) = payload["sessionPath"]
             .as_str()
             .filter(|path| momo_agentctl::schedules::rules::native_session_id(path))
         {
-            return open_home(ctx, id, false, None, true, Some(path), payload);
+            return open_home(ctx, id, None, true, Some(path), payload);
         }
     }
     opening::bot(ctx, payload, false)
@@ -360,13 +360,12 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
     }
     if momo_base::json::truthy(&payload["botHome"]) {
         let home = &payload["botHome"];
-        let (Some(id), Some(rotate)) = (home["id"].as_str(), home["rotate"].as_bool()) else {
+        let Some(id) = home["id"].as_str() else {
             return Box::pin(async { Ok(Some(Value::Null)) });
         };
         return open_home(
             ctx,
             id,
-            rotate,
             payload["device"].as_str().filter(|id| !id.is_empty()),
             false,
             payload["sessionPath"].as_str(),
@@ -407,7 +406,6 @@ pub(super) fn ipc_worktree_on(ctx: IpcContext, args: Vec<Value>) -> Handled {
 fn open_home(
     ctx: IpcContext,
     id: &str,
-    rotate: bool,
     device: Option<&str>,
     dedicated: bool,
     session: Option<&str>,
@@ -416,7 +414,7 @@ fn open_home(
     if pool_window(&ctx).is_none() {
         return Box::pin(async { Ok(Some(Value::Null)) });
     }
-    let mut request = json!({"action":"homeChat","id":id,"newChat":rotate});
+    let mut request = json!({"action":"homeChat","id":id});
     if let Some(device) = device {
         request["device"] = json!(device);
     }

@@ -100,17 +100,28 @@ describe("SelectionQuotePopover helpers", () => {
 	});
 
 	it.each([
-		{ lang: "en", labels: ["Quote", "Copy", "New chat"], target: "tab-1", action: 0 },
-		{ lang: "ko", labels: ["인용", "복사", "새 채팅"], target: "tab-new", action: 2 },
+		{ lang: "en", labels: ["Quote", "Copy", "New chat"], target: "tab-1", action: 0, bot: false },
+		{ lang: "ko", labels: ["인용", "복사", "새 채팅"], target: "tab-new", action: 2, bot: false },
+		{ lang: "en", labels: ["Quote", "Copy"], target: "tab-1", action: 0, bot: true },
 	] as const)(
-		"quotes selected prose into $target with the compact $lang toolbar",
-		async ({ lang, labels, target, action }) => {
+		"quotes selected prose into $target with the compact $lang toolbar (bot: $bot)",
+		async ({ lang, labels, target, action, bot }) => {
 			setLanguageOverride(lang);
 			const openTab = vi.spyOn(useTabsStore.getState(), "openTab").mockResolvedValue("tab-new");
 			vi.useFakeTimers();
 			try {
 				useTabsStore.setState({
-					tabs: [{ id: "tab-1", cwd: "/repo", status: "ready", kind: "agent", unreadDone: false, title: "Main" }],
+					tabs: [
+						{
+							id: "tab-1",
+							cwd: "/repo",
+							status: "ready",
+							kind: "agent",
+							unreadDone: false,
+							title: "Main",
+							botChatId: bot ? "maple" : undefined,
+						},
+					],
 					activeTabId: "tab-1",
 				});
 

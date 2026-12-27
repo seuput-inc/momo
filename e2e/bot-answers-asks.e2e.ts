@@ -3,6 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import type { ElectronApplication } from "playwright";
+import { startBotHome } from "./bot-tab";
 import { controlToolCaller, exitApp, launchApp, openedSessions, readRecords } from "./harness";
 
 // A session working on a bot's request raises its form to that bot, not the owner (the owner's decision of 27 Nov 2026;
@@ -41,22 +42,15 @@ test.beforeEach(async () => {
 	await page.waitForFunction(() => window.omp?.rpc != null);
 	await expect.poll(async () => (await page.evaluate(() => window.omp.sidecar.getStatus())).status).toBe("ready");
 
-	// The bot Ada and its chat, which joins it once the chat has a session file.
+	// The bot Ada and its Home, resolved by the owning host.
 	const folder = path.join(profile, "bots", "ada");
-	await page.evaluate(cwd => window.omp.bots.command({ action: "create", name: "Ada", folder: cwd }), folder);
-	chat = (await page.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder))?.tabId ?? "";
-	expect(chat).not.toBe("");
-	await expect.poll(() => status(chat), { timeout: 60_000 }).toBe("ready");
-	await page.evaluate(id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "Hello" }), chat);
-	await expect
-		.poll(
-			async () => {
-				const state = await page.evaluate(() => window.omp.bots.command({ action: "get" }));
-				return state.bots.find(bot => bot.name === "Ada")?.home ?? null;
-			},
-			{ timeout: 60_000 },
-		)
-		.not.toBeNull();
+	const made = await page.evaluate(
+		cwd => window.omp.bots.command({ action: "create", name: "Ada", folder: cwd }),
+		folder,
+	);
+	const ada = made.bots.find(bot => bot.name === "Ada");
+	if (!ada) throw new Error("Missing bot Ada");
+	chat = await startBotHome(page, ada.id, "Hello");
 });
 
 test.afterEach(async () => {
@@ -65,10 +59,6 @@ test.afterEach(async () => {
 	if (profile) await fs.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 	expect(errors).toEqual([]);
 });
-
-async function status(tabId: string): Promise<string | undefined> {
-	return (await page.evaluate(() => window.omp.tabs.list())).find(tab => tab.tabId === tabId)?.status;
-}
 
 async function botCalls(name: string, args: Record<string, unknown>): Promise<{ text: string; isError: boolean }> {
 	return (await controlToolCaller(page, record, chat))(name, args);

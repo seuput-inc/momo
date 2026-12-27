@@ -5,7 +5,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { STRESS_PROMPT } from "../src/renderer/dev-harness/fixture";
 import { en } from "../src/renderer/locales/en";
 import { ko } from "../src/renderer/locales/ko";
-import { openBotTab } from "./bot-tab";
+import { expectFlatBotRows, openBotTab, spawnBotHome } from "./bot-tab";
 import {
 	availableSummary,
 	availableVersion,
@@ -478,17 +478,20 @@ async function openDrawer(page: Page, look: Look): Promise<void> {
 	await page.locator("[data-drawer]").waitFor({ state: "visible", timeout: 10_000 });
 }
 
-/** The view's own computer has a bot to show: "Parity bot", made through the app's own bots API when it has none. */
-async function ensureParityBot(page: Page): Promise<void> {
-	await page.evaluate(async () => {
-		const state = await window.omp.bots.command({ action: "get" });
-		if (state.bots.length === 0)
-			await window.omp.bots.command({
+/** A bot on this computer, independent of the Homes other surfaces opened earlier. */
+async function ensureParityBot(page: Page, name = "Parity bot"): Promise<string> {
+	return page.evaluate(async name => {
+		let state = await window.omp.bots.command({ action: "get" });
+		if (!state.bots.some(bot => bot.name === name))
+			state = await window.omp.bots.command({
 				action: "create",
-				name: "Parity bot",
+				name,
 				purpose: "Keeps an eye on the parity sheet.",
 			});
-	});
+		const bot = state.bots.find(bot => bot.name === name);
+		if (!bot) throw new Error(`Missing ${name}`);
+		return bot.id;
+	}, name);
 }
 
 /** Checks `ready` every 250 ms until it holds, for `timeoutMs`; throws `what` when it never does. */
@@ -501,31 +504,23 @@ async function until(ready: () => Promise<boolean>, what: string, timeoutMs = 30
 }
 
 /**
- * The parity bot has items to show (bot-items, bot-item): a chat opened in its folder adds two the way a bot does,
+ * The parity bot has items to show (bot-items, bot-item): its Home adds two the way a bot does,
  * `momo_item add` through the fake omp's host tool (e2e/fixture/rpc-ui.ts), then closes again.
  */
-async function ensureParityItems(page: Page): Promise<void> {
-	await ensureParityBot(page);
-	const folder = await page.evaluate(async () => {
-		const state = await window.omp.bots.command({ action: "get" });
-		return state.items.length > 0 ? null : (state.bots[0]?.folder ?? null);
-	});
-	if (!folder) return;
-	const tabId = (await page.evaluate(cwd => window.omp.tabs.spawn({ cwd }), folder))?.tabId;
-	if (!tabId) throw new Error("no chat opened in the parity bot's folder");
+async function ensureParityItems(page: Page, bot: string): Promise<void> {
+	const items = () =>
+		page.evaluate(
+			async id => (await window.omp.bots.command({ action: "get" })).items.filter(item => item.bot === id).length,
+			bot,
+		);
+	if ((await items()) >= 2) return;
+	const tabId = await spawnBotHome(page, bot);
 	const tool = (args: Record<string, unknown>) =>
 		page.evaluate(([id, command]) => window.omp.rpc.commandForTab(id, { type: "bash", command }), [
 			tabId,
 			`fixture:host-tool:momo_item ${JSON.stringify(args)}`,
 		] as const);
 	try {
-		await until(
-			async () =>
-				(await page.evaluate(() => window.omp.tabs.list())).some(
-					tab => tab.tabId === tabId && tab.status === "ready",
-				),
-			"the parity bot's chat never became ready",
-		);
 		await tool({
 			action: "add",
 			title: "Compare the parity sheet",
@@ -534,10 +529,7 @@ async function ensureParityItems(page: Page): Promise<void> {
 			status: "working",
 		});
 		await tool({ action: "add", title: "Plan the next surface" });
-		await until(
-			async () => (await page.evaluate(() => window.omp.bots.command({ action: "get" }))).items.length >= 2,
-			"the parity bot's items never arrived",
-		);
+		await until(async () => (await items()) >= 2, "the parity bot's items never arrived");
 	} finally {
 		await page.evaluate(id => window.omp.tabs.close(id), tabId);
 	}
@@ -545,9 +537,10 @@ async function ensureParityItems(page: Page): Promise<void> {
 
 /** The parity bot's tab, its Items view chosen and its list shown (not an item another surface opened). */
 async function openParityItems(page: Page, look: Look): Promise<void> {
-	await ensureParityItems(page);
+	const bot = await ensureParityBot(page);
+	await ensureParityItems(page, bot);
 	await openDrawer(page, look);
-	await openBotTab(page, null);
+	await openBotTab(page, bot);
 	await closeParityItem(page);
 }
 
@@ -2734,12 +2727,14 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "sidebar-bots",
 		area: "A",
-		title: "The sidebar's Bots section: the header with its options and +, a bot's row with its second line",
+		title: "The Bots section with a single row per bot and direct access to Home",
 		open: async (page, look) => {
-			await ensureParityBot(page);
+			const bot = await ensureParityBot(page);
 			await openDrawer(page, look);
 			const toggle = page.locator("[data-sidebar-bots-toggle]:visible").first();
 			if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+			await expect(page.locator(`[data-sidebar-bots] [data-bot-row="${bot}"]:visible`)).toBeVisible();
+			await expectFlatBotRows(page);
 		},
 		ready: "[data-sidebar-bots] [data-bot-row]",
 		when: () => false,
@@ -2748,11 +2743,12 @@ export const SURFACES: readonly Surface[] = [
 	{
 		id: "bot-pane",
 		area: "B",
-		title: "A bot's tab: its page (header, Items, Chats, Settings views)",
+		title: "A bot's page with its header, Items and Settings",
 		open: async (page, look) => {
-			await ensureParityBot(page);
+			const bot = await ensureParityBot(page);
 			await openDrawer(page, look);
-			await openBotTab(page, null);
+			const pane = await openBotTab(page, bot);
+			await expect(pane.locator("[data-bot-pane-tabs] [data-tab-id]")).toHaveCount(2);
 		},
 		ready: "[data-bot-pane] [data-bot-items]",
 		settle: 600,
@@ -2806,9 +2802,9 @@ export const SURFACES: readonly Surface[] = [
 			area: "B",
 			title,
 			open: async (page, look) => {
-				await ensureParityBot(page);
+				const bot = await ensureParityBot(page);
 				await openDrawer(page, look);
-				await openBotTab(page, null, "settings");
+				await openBotTab(page, bot, "settings");
 				if (step === "learning") {
 					await page.locator("[data-bot-learning-open]:visible").first().click();
 					return;
@@ -2914,12 +2910,13 @@ export const SURFACES: readonly Surface[] = [
 		area: "B",
 		title: "A bot group's room: its posts and its box, laid out as a session's chat",
 		open: async (page, look) => {
-			await ensureParityBot(page);
-			await page.evaluate(async () => {
+			// Group membership moves a bot out of the top-level list. Keep the other surfaces' bots there.
+			const member = await ensureParityBot(page, "Parity group member");
+			await page.evaluate(async member => {
 				const state = await window.omp.bots.command({ action: "get" });
-				if ((state.rooms ?? []).length === 0 && state.bots[0])
-					await window.omp.bots.command({ action: "roomCreate", name: "Parity group", bots: [state.bots[0].id] });
-			});
+				if ((state.rooms ?? []).length === 0)
+					await window.omp.bots.command({ action: "roomCreate", name: "Parity group", bots: [member] });
+			}, member);
 			await openDrawer(page, look);
 			await page.locator("[data-bot-group-row]:visible").first().click();
 		},

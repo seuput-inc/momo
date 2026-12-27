@@ -13,7 +13,7 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { expect, type Page, test } from "@playwright/test";
-import { openBotTab } from "./bot-tab";
+import { expectFlatBotRows, openBotTab, seedBotJournal, startBotHome } from "./bot-tab";
 import { initRepo } from "./fixture/test-repos";
 import { controlToolCaller, cssString, exitApp, openedSessions, untilAnswered } from "./harness";
 import {
@@ -31,22 +31,14 @@ async function until(ready: () => Promise<boolean>, what: string): Promise<void>
 	await expect.poll(ready, { message: what, timeout: 30_000 }).toBe(true);
 }
 
-/** A: makes the bot and, from a chat in its folder (its home), an item that asks its owner which day. */
+/** A makes a bot and asks its owner which day from the bot's Home. */
 async function botWithQuestion(a: Page): Promise<{ id: string; home: string; folder: string }> {
 	const made = await a.evaluate(() =>
 		window.omp.bots.command({ action: "create", name: "Courier", purpose: "Carries notes between computers." }),
 	);
 	const bot = made.bots.find(known => known.name === "Courier");
 	if (!bot) throw new Error("the bot was not made");
-	const tabId = (await a.evaluate(cwd => window.omp.tabs.spawn({ cwd }), bot.folder))?.tabId;
-	if (!tabId) throw new Error("no chat opened in the bot's folder");
-	await until(
-		async () =>
-			(await a.evaluate(() => window.omp.tabs.list())).some(tab => tab.tabId === tabId && tab.status === "ready"),
-		"the bot's chat never became ready",
-	);
-	// A chat with a turn in it: the host's session list holds only sessions with content, as the sidebar does.
-	await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "prompt", message: "Hello, Courier" }), tabId);
+	const tabId = await startBotHome(a, bot.id, "Hello, Courier");
 	const tool = (args: Record<string, unknown>) =>
 		a.evaluate(([id, command]) => window.omp.rpc.commandForTab(id, { type: "bash", command }), [
 			tabId,
@@ -70,29 +62,7 @@ async function seedStoredBot(
 	sessionId: string,
 	text: string,
 ) {
-	const journal = path.join(
-		profile.env.PI_CODING_AGENT_DIR,
-		"sessions",
-		"fixture",
-		`1761955200000_${sessionId}.jsonl`,
-	);
-	const timestamp = "2025-11-01T00:00:00.000Z";
-	await fs.mkdir(path.dirname(journal), { recursive: true });
-	await fs.writeFile(
-		journal,
-		[
-			{ type: "session", version: 3, id: sessionId, timestamp, cwd: bot.folder },
-			{
-				type: "message",
-				id: "handover",
-				parentId: null,
-				timestamp,
-				message: { role: "user", content: text, timestamp: Date.parse(timestamp) },
-			},
-		]
-			.map(entry => `${JSON.stringify(entry)}\n`)
-			.join(""),
-	);
+	const journal = await seedBotJournal(profile.env.PI_CODING_AGENT_DIR, bot.folder, sessionId, text);
 	await fs.writeFile(
 		path.join(profile.desktop, "bots.json"),
 		JSON.stringify([{ ...bot, home: journal, sessions: [journal] }]),
@@ -157,9 +127,8 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		}, "B never listed A's bot");
 		const row = b.locator(`[data-bot-entry="${courier.id}"]`);
 		await expect(row.locator(`[data-bot-owner="${deviceId}"]`)).toHaveText("Studio");
-		// Its chats fold under its row, never as a project of A's section.
-		await row.locator(`[data-bot-fold="${courier.id}"]`).click();
-		await expect(row.getByRole("button", { name: "Courier Home chat", exact: true })).toBeVisible();
+		// One row opens Home. No nested chat list or duplicate project on the paired computer.
+		await expectFlatBotRows(b);
 		await expect(b.locator(`[data-device-group=${JSON.stringify(courier.folder)}]`)).toHaveCount(0);
 		await b.screenshot({ path: "test-results/bots-remote-listed.png", scale: "css", animations: "disabled" });
 		await expect(await openBotTab(b, courier.id)).toContainText("Studio");
@@ -169,10 +138,11 @@ test("a bot made on one computer is listed, chatted with and answered on its pai
 		await until(
 			async () =>
 				(await b.evaluate(() => window.omp.tabs.list())).some(
-					tab => tab.device === deviceId && tab.sessionPath === courier.home,
+					tab => tab.active && tab.device === deviceId && tab.sessionPath === courier.home,
 				),
 			"B never opened the bot's home chat on A",
 		);
+		await expectFlatBotRows(b);
 
 		// B answers the question; the same answer sent again (one request id) changes nothing on A.
 		const answer = { action: "item" as const, id: itemId, answer: { choice: 1, question }, requestId: "b-answer-1" };
@@ -386,12 +356,12 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		expect(worker).not.toBe(humanFile);
 		const branch = await a.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), child);
 		expect(branch).toMatchObject({ success: true, data: { sessionFile: worker } });
-		const workerRows = `[data-bot-worker-rows=${cssString(opener)}]`;
 		const workerFile = cssString(worker);
-		const localRow = a.locator(`${workerRows} [data-session-path=${workerFile}]`);
-		const fold = a.locator(`[data-bot-fold="${bot.id}"]`);
-		if ((await fold.getAttribute("aria-expanded")) === "false") await fold.click();
-		await expect(localRow).toBeVisible();
+		const project = cssString(profile.project);
+		const toggle = a.locator(`[data-workspace-group=${project}] button[aria-expanded]`).first();
+		if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
+		await expect(a.locator(`[data-session-group=${project}] [data-session-path=${workerFile}]`)).toBeVisible();
+		await expect(a.locator(`.omp-session-sidebar [data-session-path=${workerFile}]`)).toHaveCount(1);
 		const stopped = await call("momo_session_stop", { session: child, close: true });
 		expect(stopped.isError, stopped.text).toBe(false);
 		await expect.poll(async () => (await tabs()).some(tab => tab.tabId === child)).toBe(false);
@@ -402,20 +372,19 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		const b = client.page;
 		const botRow = b.locator(`[data-bot-entry="${bot.id}"]`);
 		await expect(botRow.locator(`[data-bot-owner="${device}"]`)).toHaveText("Studio", { timeout: 60_000 });
-		const open = botRow.locator(`[data-bot-fold="${bot.id}"]`);
-		if ((await open.getAttribute("aria-expanded")) === "false") await open.click();
-		const childRow = botRow.locator(`${workerRows} button[data-roving-item]`);
-		await expect(childRow).toHaveCount(1);
+		await expectFlatBotRows(b);
 		for (const toggle of [
 			b.locator(`[data-sidebar-device-toggle="${device}"]`),
 			b.locator(`[data-roving-item=${cssString(`device-group:${device}:${profile.project}`)}]`),
 		]) {
 			if ((await toggle.getAttribute("aria-expanded")) === "false") await toggle.click();
 		}
-		const humanRow = b.locator(`[data-device-session=${cssString(humanFile)}]`);
+		const section = b.locator(`[data-sidebar-device="${device}"]`);
+		const humanRow = section.locator(`[data-device-session=${cssString(humanFile)}]`);
+		const childRow = section.locator(`[data-device-session=${workerFile}]`);
 		await expect(humanRow).toBeVisible();
-		await expect(b.locator(`[data-device-session=${workerFile}]`)).toHaveCount(0);
-		await childRow.click();
+		await expect(childRow).toHaveCount(1);
+		await childRow.locator("button[data-roving-item]").click();
 		const resumed = () => b.evaluate(async () => (await window.omp.tabs.list()).find(tab => tab.active));
 		await expect.poll(resumed).toMatchObject({ device, sessionPath: worker, status: "ready" });
 		const tab = await resumed();
@@ -431,13 +400,9 @@ test(restoreWorker, { tag: "@smoke" }, async () => {
 		const state = await b.evaluate(id => window.omp.rpc.commandForTab(id, { type: "get_state" }), tab.tabId);
 		expect(state).toMatchObject({ success: true, data: { sessionFile: worker } });
 		const workerKey = `[data-roving-item=${cssString(`device-session:${device}:${worker}`)}]`;
-		await expect(botRow.locator(`${workerRows} ${workerKey}`)).toBeVisible();
-		await expect(b.locator(`[data-bot-worker-rows] ${workerKey}`)).toHaveCount(1);
-		await expect(
-			b
-				.locator(`[data-sidebar-device="${device}"]`)
-				.locator(`[data-device-session=${workerFile}], [data-session-path=${workerFile}]`),
-		).toHaveCount(0);
+		await expect(childRow.locator(workerKey)).toBeVisible();
+		await expect(b.locator(workerKey)).toHaveCount(1);
+		await expectFlatBotRows(b);
 		await expect(humanRow).toBeVisible();
 		await test.info().attach("paired-saved-worker", { body: await b.screenshot(), contentType: "image/png" });
 	} finally {

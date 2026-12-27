@@ -26,6 +26,7 @@ import { isNativeSessionId } from "../../shared/native-session";
 import type { RpcResponse } from "../../shared/rpc-types";
 import { translate } from "../lib/i18n";
 import { sessionDisplayTitle } from "../lib/session-title";
+import { blockNewBotChat } from "../stores/bots";
 import { hasComposerDraft, useComposerStore } from "../stores/composer";
 import { useExtensionUiStore } from "../stores/extension-ui";
 import { useForkHandoffStore } from "../stores/fork-handoff";
@@ -84,6 +85,9 @@ export function resetSessionSurface(closeOverlays = true): void {
 /** Start a new in-place session and remove the previous surface at the commit boundary. */
 export async function newSessionNow(): Promise<RpcResponse> {
 	const runtime = focusedSessionRuntime();
+	if (blockNewBotChat(runtime?.tabId)) {
+		return { type: "response", command: "new_session", success: true, data: { cancelled: true } };
+	}
 	const response = await (runtime ? createTabRpc(runtime.command) : window.omp.rpc).newSession();
 	if (!response.success) throw new Error(response.error);
 	if ((response.data as { cancelled?: boolean } | undefined)?.cancelled) return response;

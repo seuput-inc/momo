@@ -48,7 +48,7 @@ import { cx } from "../../lib/format";
 import { useCurrentLang, useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { type TabRpc, useTabRpc } from "../../lib/tab-rpc";
-import { useBotsStore } from "../../stores/bots";
+import { createsBotChat, useBotsStore, useIsBotTab } from "../../stores/bots";
 import { useModelStore } from "../../stores/model";
 import { useSessionStore } from "../../stores/session";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
@@ -202,6 +202,7 @@ export function CommandPalette() {
 	const keymapOverrides = useUiStore(s => s.keymapOverrides);
 	const botsAvailable = useBotsAvailable();
 	const fixedTitle = Boolean(useBotHomeName());
+	const botSession = useIsBotTab(commandTabId);
 	const bots = useBotsStore(s => s.state.bots);
 	const menuItems = useMemo(
 		() => [
@@ -209,6 +210,7 @@ export function CommandPalette() {
 				createCommandContext(
 					{
 						fixedTitle,
+						botSession,
 						isStreaming,
 						fastModeEnabled,
 						autoCompaction,
@@ -220,11 +222,12 @@ export function CommandPalette() {
 					},
 					{ t, rpc: tabRpc, hydrateSession: () => (tabId ? hydrateTabSession(tabId) : hydrateSession()) },
 				),
-			),
+			).filter(item => !botSession || !createsBotChat(item.name)),
 			...(botsAvailable ? botPaletteItems(bots, t) : []),
 		],
 		[
 			fixedTitle,
+			botSession,
 			botsAvailable,
 			bots,
 			t,

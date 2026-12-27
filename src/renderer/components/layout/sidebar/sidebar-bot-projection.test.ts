@@ -1,20 +1,12 @@
-/**
- * #163: one computer's sidebar projects and Bots section, drawn by its own window (local) and by a paired device's
- * section of it (remote, from a Mac and from a Windows computer), out of the same host data. The owner's report: a bot
- * on the MacBook ran a worker in `seuoffice`; the Mac mini listed it in that project, the MacBook and the Windows
- * computer drew it nowhere (it had left its project for a bot whose chats were folded). Every viewer now runs the one
- * projection (`sidebarBotProjection`), and a worker leaves its project only for a bot that draws it.
- */
+/** A bot worker stays in its own project on the host and paired viewers, even with Home open (#163, #179). */
 import { describe, expect, it } from "vitest";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import type { Bot } from "../../../../shared/bots";
 import type { SessionInfo } from "../../../../shared/ipc-types";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
-import { type RowGroup, type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
+import { type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
 import { sessionDisplayTitle, sessionHasContent } from "../../../lib/session-title";
 import { reportLatency } from "../../../test-support/interaction-latency";
-import { type BotChatsView, botChatsDrawn, botChatsPlace, sidebarBotProjection } from "../../bots/bot-projection";
-import type { BotTreeFacts } from "../../bots/bot-view";
 
 const HOST = "macbook";
 const HOME = "/Users/seuput";
@@ -78,12 +70,10 @@ const yuyu = (device?: string): Bot => ({
 	createdAt: "2026-12-01T00:00:00.000Z",
 });
 
-const projectFacts: BotTreeFacts = { archived: [], gone: [], botsRoot: BOTS_ROOT, sessionParents: {} };
-
 type Viewer = "local-mac" | "remote-mac" | "remote-windows";
 
 /** What each viewer gathers of the MacBook's sessions, as `Sidebar.tsx` and `SidebarDevices.tsx` do, then projects. */
-function project(viewer: Viewer, view: BotChatsView, query = "") {
+function project(viewer: Viewer, overrides: Partial<SidebarFacts> = {}) {
 	const remote = viewer !== "local-mac";
 	// The host is the MacBook for all three: a paired viewer reads its rows by the host's path rules.
 	const options = remote ? sessionPathOptionsForPlatform("darwin") : undefined;
@@ -127,108 +117,40 @@ function project(viewer: Viewer, view: BotChatsView, query = "") {
 		archived: new Set(),
 		nested: new Set(),
 		order: { pinnedSessions: [], pinnedGroups: [], groupOrder: [], sessionOrder: () => undefined },
-		query,
+		query: "",
 		nameOf: key => key,
 		...(options ? { pathOptions: options } : {}),
 	};
-	const rows = sidebarRows(facts);
-	const projection = sidebarBotProjection<RowGroup, SessionInfo>({
-		groups: rows.groups,
-		owners,
-		bots: [bot],
-		// This computer's own rows (with its live ones) locally; the host's list on a paired device.
-		rows: remote ? sessions : rows.sessions,
-		facts: projectFacts,
-		...(options ? { options } : {}),
-		query,
-		view,
-	});
-	return {
-		projects: projection.groups.map(group => ({
-			project: group.cwd,
-			sessions: group.sessions.map(row => row.path),
-			folded: group.folded.map(row => row.path),
-		})),
-		bots: [...projection.trees].map(([id, tree]) => ({
-			id,
-			chats: tree.chats.map(row => row.path),
-			workers: [...tree.children].map(([chat, rows]): [string, string[]] => [chat, rows.map(row => row.path)]),
-		})),
-	};
+	return sidebarRows({ ...facts, ...overrides });
 }
 
 const VIEWERS: Viewer[] = ["local-mac", "remote-mac", "remote-windows"];
-/**
- * Every place a viewer draws a session: its projects' rows, and the Bots section's workers only while that section
- * shows the bot's chats (`SidebarBots` folds them away otherwise).
- */
-const drawn = (shape: ReturnType<typeof project>, view: BotChatsView, query: string) => [
-	...shape.projects.flatMap(group => [...group.sessions, ...group.folded]),
-	...(botChatsDrawn(yuyu(), view, query) ? shape.bots.flatMap(bot => bot.workers.flatMap(([, rows]) => rows)) : []),
-];
-
-const GROUPED: BotChatsView = {
-	folded: false,
-	groupsFolded: false,
-	open: [],
-	rooms: [
-		{ id: "crew", members: ["yuyu"] },
-		{ id: "ops", members: ["other", "yuyu"] },
-	],
-};
 
 describe("one projection of a computer's sidebar for every viewer (#163)", () => {
-	it("draws a grouped bot's chats in one place, also when two of its groups say they hold them", () => {
-		const bot = { id: "yuyu" };
-		const open = ["crew", "ops", "crew/yuyu", "ops/yuyu", "yuyu"];
-		expect(botChatsPlace(bot, { ...GROUPED, open })).toBe("crew/yuyu");
-		expect(botChatsPlace(bot, { ...GROUPED, open: ["ops", "crew/yuyu", "ops/yuyu"] })).toBe("ops/yuyu");
-		expect(botChatsPlace(bot, { ...GROUPED, open: ["yuyu"] })).toBeUndefined();
-		expect(botChatsPlace(bot, { ...GROUPED, rooms: [], open })).toBe("yuyu");
+	it.each(VIEWERS)("keeps the worker visible once in its worktree's project on %s", viewer => {
+		const rows = project(viewer);
+		expect(rows.groups.map(group => group.cwd)).toEqual([PROJECT]);
+		expect(rows.groups[0]?.sessions.map(row => row.path)).toEqual([human.path, worker.path]);
+		expect(rows.rootOf.has(worker.path)).toBe(false);
+		expect(rows.botSessions.get(BOT_FOLDER)?.map(row => row.path)).toEqual([home.path, opener.path]);
+		expect(project(viewer, { query: "seuoffice" }).groups[0]?.sessions.map(row => row.path)).toContain(worker.path);
+		expect(project(viewer, { query: "yuyu-2" }).groups).toEqual([]);
 	});
 
-	const views: Array<[string, BotChatsView, string]> = [
-		["the bot folded", { folded: false, open: [] }, ""],
-		["the bot unfolded", { folded: false, open: ["yuyu"] }, ""],
-		["the Bots section folded", { folded: true, open: ["yuyu"] }, ""],
-		["a filter finding the bot", { folded: false, open: [] }, "유유"],
-		["a filter finding the worker only", { folded: false, open: ["yuyu"] }, "seuoffice"],
-		// Its row is under its groups (#1013): only what is unfolded there draws its chats.
-		["its group folded", { ...GROUPED, open: ["crew/yuyu"] }, ""],
-		["its group unfolded and the bot folded in it", { ...GROUPED, open: ["crew"] }, ""],
-		["the bot unfolded in its group", { ...GROUPED, open: ["crew", "crew/yuyu"] }, ""],
-		["the bot unfolded in a folded group, the other group open", { ...GROUPED, open: ["ops", "crew/yuyu"] }, ""],
-		["both its groups unfolded", { ...GROUPED, open: ["crew", "ops", "ops/yuyu"] }, ""],
-		["the Bots section folded and its group open", { ...GROUPED, folded: true, open: ["crew", "crew/yuyu"] }, ""],
-		["the Bot groups section folded", { ...GROUPED, groupsFolded: true, open: ["yuyu", "crew", "crew/yuyu"] }, ""],
-		["what it had open under Bots before it joined", { ...GROUPED, open: ["yuyu"] }, ""],
-		["a filter finding a grouped bot", { ...GROUPED, open: ["crew", "crew/yuyu"] }, "유유"],
-	];
-
-	it.each(views)(
-		"draws the same projects and bots on the MacBook, a Mac and a Windows viewer with %s",
-		(_, view, q) => {
-			const [local, ...remote] = VIEWERS.map(viewer => project(viewer, view, q));
-			for (const shape of remote) expect(shape).toEqual(local);
-		},
-	);
-
-	it.each(views)("never draws the running worker nowhere, nor twice, with %s", (_, view, q) => {
-		for (const viewer of VIEWERS)
-			expect(drawn(project(viewer, view, q), view, q).filter(path => path === worker.path)).toHaveLength(1);
-	});
-
-	it("keeps the running worker in seuoffice under a folded bot, and under its chat once the bot unfolds", () => {
-		for (const viewer of VIEWERS) {
-			const folded = project(viewer, { folded: false, open: [] });
-			expect(folded.projects).toEqual([{ project: PROJECT, sessions: [human.path, worker.path], folded: [] }]);
-			expect(folded.bots).toEqual([{ id: "yuyu", chats: [home.path, opener.path], workers: [] }]);
-			const open = project(viewer, { folded: false, open: ["yuyu"] });
-			expect(open.projects).toEqual([{ project: PROJECT, sessions: [human.path], folded: [] }]);
-			expect(open.bots).toEqual([
-				{ id: "yuyu", chats: [home.path, opener.path], workers: [[opener.path, [worker.path]]] },
-			]);
-		}
+	it.each(VIEWERS)("keeps archived bot files, aliases and empty bot projects out of the lists on %s", viewer => {
+		const old = info("/s/old.jsonl", PROJECT);
+		const journal = info("momo-journal:bot", PROJECT, { viewPath: home.path });
+		const inside = info("/s/inside", `${BOT_FOLDER}/notes`);
+		const rows = project(viewer, {
+			botRows: botRowOwners([{ ...yuyu(), sessionAliases: { [old.path]: home.path } }]),
+			sessions: [home, old, journal, inside, human],
+			archived: new Set([old.id, home.id, inside.id, human.id]),
+			projects: [{ path: BOT_FOLDER, addedAt: 1 }],
+		});
+		expect(rows.archived.map(row => row.path)).toEqual([human.path]);
+		expect(rows.groups).toEqual([]);
+		expect(rows.chats).toEqual([]);
+		expect(rows.botSessions.get(BOT_FOLDER)?.map(row => row.path)).toContain(journal.path);
 	});
 });
 
@@ -274,10 +196,7 @@ describe("a removed project's running bot workers on every viewer (#179)", () =>
 	 * What one viewer draws of the MacBook: `homeTab` puts 유유's Home in a tab of the viewer's; `homeListed` has the
 	 * host's index list the Home (else only a tab makes a row of it).
 	 */
-	function draw179(
-		viewer: Viewer179,
-		{ homeTab, homeListed, view }: { homeTab: boolean; homeListed: boolean; view: BotChatsView },
-	) {
+	function draw179(viewer: Viewer179, { homeTab, homeListed }: { homeTab: boolean; homeListed: boolean }) {
 		const remote = viewer !== "macbook";
 		const options = remote ? sessionPathOptionsForPlatform("darwin") : undefined;
 		const host = bot(remote ? HOST : undefined);
@@ -326,28 +245,12 @@ describe("a removed project's running bot workers on every viewer (#179)", () =>
 			...(options ? { pathOptions: options } : {}),
 		};
 		const rows = sidebarRows(facts);
-		const projection = sidebarBotProjection<RowGroup, SessionInfo>({
-			groups: rows.groups,
-			owners,
-			bots: [host],
-			rows: remote ? sessions : rows.sessions,
-			facts: projectFacts,
-			...(options ? { options } : {}),
-			query: "",
-			view,
-		});
-		const projects = projection.groups.map(group => ({
+		return rows.groups.map(group => ({
 			project: group.cwd,
 			sessions: group.sessions.map(row => row.path),
 		}));
-		const underBot = botChatsDrawn(host, view, "")
-			? [...(projection.trees.get("yuyu")?.children.values() ?? [])].flat().map(row => row.path)
-			: [];
-		return { projects, underBot };
 	}
 
-	const FOLDED: BotChatsView = { folded: false, open: [] };
-	const OPEN: BotChatsView = { folded: false, open: ["yuyu"] };
 	const paths = workers.map(row => row.path);
 
 	it.each([
@@ -357,68 +260,14 @@ describe("a removed project's running bot workers on every viewer (#179)", () =>
 		["Case 3: the MacBook itself without it", "macbook", false],
 		["the Mac mini with it open", "mac-mini", true],
 		["the desktop without it", "desktop", false],
-	] as const)("%s lists seuoffice with both running workers while 유유 is folded", (_, viewer, homeTab) => {
+	] as const)("%s lists seuoffice with both running workers", (_, viewer, homeTab) => {
 		for (const homeListed of [false, true])
-			expect(draw179(viewer, { homeTab, homeListed, view: FOLDED })).toEqual({
-				projects: [{ project: REMOVED, sessions: paths }],
-				underBot: [],
-			});
+			expect(draw179(viewer, { homeTab, homeListed })).toEqual([{ project: REMOVED, sessions: paths }]);
 	});
-
-	it("draws the same sidebar on every viewer, Home tab or not", () => {
-		for (const homeListed of [false, true])
-			for (const view of [FOLDED, OPEN]) {
-				const reference = draw179("mac-mini", { homeTab: false, homeListed, view });
-				for (const viewer of ["desktop", "mac-mini", "macbook"] as const)
-					for (const homeTab of [false, true]) {
-						// Without a listed Home, only the MacBook's own rows know a tab's Home: it may draw them under it.
-						if (!homeListed && view === OPEN && viewer === "macbook" && homeTab) continue;
-						expect(draw179(viewer, { homeTab, homeListed, view })).toEqual(reference);
-					}
-			}
-	});
-
-	it("Case 4: under the unfolded 유유 the workers list once, under its Home, and leave seuoffice", () => {
-		for (const viewer of ["desktop", "mac-mini", "macbook"] as const)
-			for (const homeTab of [false, true]) {
-				const shape = draw179(viewer, { homeTab, homeListed: true, view: OPEN });
-				expect(shape).toEqual({ projects: [], underBot: paths });
-			}
-	});
-
-	it("never draws a running worker nowhere, nor twice", () => {
-		for (const viewer of ["desktop", "mac-mini", "macbook"] as const)
-			for (const homeTab of [false, true])
-				for (const homeListed of [false, true])
-					for (const view of [FOLDED, OPEN]) {
-						const shape = draw179(viewer, { homeTab, homeListed, view });
-						const drawnPaths = [...shape.projects.flatMap(group => group.sessions), ...shape.underBot];
-						for (const path of paths) expect(drawnPaths.filter(entry => entry === path)).toHaveLength(1);
-					}
-	});
-});
-
-it("shares one host listing while preserving each bot's folder chats, registered refs and workers", () => {
-	const other = { ...yuyu(), id: "other", folder: `${BOTS_ROOT}/other`, home: human.path, workers: [], sessions: [] };
-	const bots = [yuyu(), other];
-	const extra = info("/s/new", other.folder);
-	const away = info("/s/away", other.folder, { device: "remote" });
-	const projection = sidebarBotProjection({
-		groups: [],
-		owners: botRowOwners(bots),
-		bots,
-		rows: [home, opener, worker, human, extra, away],
-		facts: projectFacts,
-		query: "",
-		view: { folded: false, open: ["yuyu", "other"] },
-	});
-	expect(projection.trees.get("yuyu")?.all).toEqual([home, opener]);
-	expect(projection.trees.get("other")?.all).toEqual([human, extra]);
-	expect(projection.trees.get("yuyu")?.children.get(opener.path)).toEqual([worker]);
 });
 
 it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
-	"times changes to the expanded bot among 20 bots and 2,500 sessions",
+	"times separating activity for 20 bots among 2,500 sessions",
 	() => {
 		const bots = Array.from({ length: 20 }, (_, i) => ({
 			...yuyu(),
@@ -435,19 +284,11 @@ it.runIf(process.env.MOMO_INTERACTION_PERF === "1")(
 		const durations: number[] = [];
 		for (let i = -5; i < 100; i++) {
 			const start = performance.now();
-			const projection = sidebarBotProjection({
-				groups: [],
-				owners,
-				bots,
-				rows,
-				facts: projectFacts,
-				query: "",
-				view: { folded: false, open: [String((i + 5) % bots.length)] },
-			});
+			const projection = project("local-mac", { botRows: owners, sessions: rows, tabs: [] });
 			const elapsed = performance.now() - start;
-			expect(projection.trees.get("0")?.chats).toHaveLength(10);
+			expect(projection.botSessions.get(bots[0]!.folder)).toHaveLength(10);
 			if (i >= 0) durations.push(elapsed);
 		}
-		reportLatency("sidebar bot trees", durations);
+		reportLatency("sidebar bot activity", durations);
 	},
 );

@@ -1,5 +1,5 @@
 /**
- * The window's page tabs: a bot group's room and a bot's page (its items, chats and settings) as ordinary tabs of the
+ * The window's page tabs: a bot group's room and a bot's page (its items and settings) as ordinary tabs of the
  * strip, beside the sessions' (`stores/tabs.ts`). They run nothing, so the core and its tab list never hear of them: this
  * store keeps which are open, which view each shows and where they stand among the session tabs, and
  * `lib/page-tab-memory.ts` keeps it over a restart. The one on screen is the ui store's `pageTab`
