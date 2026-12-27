@@ -75,20 +75,22 @@ async fn a_missing_or_unsafe_answer_uses_the_original_rules_without_rejecting_th
     .await;
     let custom = save(&home, "custom.md", None, "---\ncolor: red\n---\n# User\n").await;
     let large = "a".repeat(firewall::FILE_LIMIT + 1);
-    for (i, (path, blob, content)) in [
+    let agents = remote.server(&["rev-parse", "HEAD:AGENTS.md"]);
+    let ignore = remote.server(&["rev-parse", "HEAD:.gitignore"]);
+    let cases = [
         ("", None, ""),
         ("bad.md", None, "password: never-publish"),
         ("bad.md", None, large.as_str()),
         ("bad.md", None, "[[missing.md]]"),
         ("../outside.md", None, "Outside"),
         ("lessons/AGENTS.md", None, "Instructions"),
-        (".gitignore", None, "Ignore everything"),
+        ("AGENTS.md", Some(agents), "Replace instructions"),
+        (".gitignore", Some(ignore), "Ignore everything"),
         ("pinned.md", Some(pinned), "Overwrite"),
         ("custom.md", Some(custom), "Drop frontmatter"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ];
+    let count = cases.len();
+    for (i, (path, blob, content)) in cases.into_iter().enumerate() {
         let mut result = advice();
         result.edits[0] = DocumentEdit {
             path: path.into(),
@@ -100,15 +102,14 @@ async fn a_missing_or_unsafe_answer_uses_the_original_rules_without_rejecting_th
         submit_titled(&home, &format!("Case {i}")).await;
         curate(&home).await.unwrap();
         assert_eq!(port.prepared.load(Ordering::Acquire), i + 1);
-        assert!(
-            remote
-                .server(&["show", "--name-only", "--format=", "HEAD"])
-                .contains(&format!("safe-{i}.md"))
+        assert_eq!(
+            remote.server(&["show", "--name-only", "--format=", "HEAD"]),
+            format!("lessons/safe-{i}.md")
         );
     }
     let history = read(&home, json!({"op":"learning"})).await.unwrap();
     let receipts = history["receipts"].as_array().unwrap();
-    assert_eq!(receipts.len(), 9);
+    assert_eq!(receipts.len(), count);
     assert!(
         receipts
             .iter()
@@ -158,6 +159,95 @@ async fn inference_holds_neither_lock_and_an_owner_sync_invalidates_the_answer()
             .server(&["ls-tree", "-r", "--name-only", "HEAD"])
             .contains("atomic.md")
     );
+}
+
+#[tokio::test]
+async fn an_owner_sync_fences_advice_even_if_the_head_did_not_move() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let original = remote.tip();
+    submit(&home).await;
+    let owner = home.clone();
+    *port.advisor.relock() = Some(Box::new(move || {
+        tokio::runtime::Handle::current()
+            .block_on(sync(&owner))
+            .unwrap();
+        Some(advice())
+    }));
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert_eq!(remote.tip(), original);
+    assert!(port.candidates.relock().is_empty());
+    assert!(port.active.relock().is_none());
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"][0]["state"],
+        "queued"
+    );
+
+    // Unrelated incoming proposals can wait for the next batch without
+    // invalidating a fresh answer for the current one.
+    let owner = home.clone();
+    *port.advisor.relock() = Some(Box::new(move || {
+        tokio::runtime::Handle::current().block_on(submit_titled(&owner, "Later lesson"));
+        Some(advice())
+    }));
+    curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "2");
+    assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    let queued = read(&home, json!({"op":"inbox"})).await.unwrap();
+    assert_eq!(queued["receipts"].as_array().unwrap().len(), 1);
+    assert_eq!(queued["receipts"][0]["proposal"]["title"], "Later lesson");
+}
+
+#[tokio::test]
+async fn a_replaced_lease_or_an_unsynced_edit_during_inference_keeps_the_proposal_queued() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    submit(&home).await;
+    let other = port.clone();
+    *port.advisor.relock() = Some(Box::new(move || {
+        *other.active.relock() = Some("another-writer".into());
+        Some(advice())
+    }));
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert_eq!(
+        port.active.relock().take().as_deref(),
+        Some("another-writer")
+    );
+
+    // A repeated term cannot reclaim the released batch, even with quorum.
+    port.term.store(0, Ordering::Release);
+    let owner = home.clone();
+    *port.advisor.relock() = Some(Box::new(move || {
+        tokio::runtime::Handle::current().block_on(save(
+            &owner,
+            "lessons/atomic.md",
+            None,
+            "Owner draft",
+        ));
+        Some(advice())
+    }));
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert!(port.advisor.relock().is_some());
+    assert_eq!(curate(&home).await, Err(Error::CuratorBusy));
+    assert!(port.advisor.relock().is_none());
+    assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    assert!(port.candidates.relock().is_empty());
+    assert_eq!(remote.count(), "1");
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"][0]["state"],
+        "queued"
+    );
+    curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "3");
+    assert_eq!(
+        remote.server(&["show", "HEAD:lessons/atomic.md"]),
+        "Owner draft"
+    );
+    assert_eq!(port.prepared.load(Ordering::Acquire), 1);
 }
 
 #[tokio::test]

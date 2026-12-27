@@ -56,7 +56,7 @@ impl Fixture {
             .await
     }
 
-    pub(crate) async fn access(&self) -> HomeAccess {
+    pub(crate) fn owner(&self) -> (AgentControl, ControlTab) {
         let cwd = self.dir.path().join("work");
         std::fs::create_dir_all(&cwd).unwrap();
         let (control, _) = rig_with_port(
@@ -71,12 +71,66 @@ impl Fixture {
                 ..Files::default()
             },
             Tuning::default(),
-            |_, _| Ok(Value::Null),
+            |op, args| {
+                Ok(match op {
+                    "args.parse" => crate::agentctl::service::desktop::args::parse(args),
+                    "stored" => json!([]),
+                    _ => Value::Null,
+                })
+            },
         );
         control.set_home_window(|win, _| (win > 0).then(|| win.to_string()));
         control.connect_home_repo(self.home.clone(), None).unwrap();
         let caller = control.host.state().tabs[0].clone();
+        (control, caller)
+    }
+
+    pub(crate) async fn access(&self) -> HomeAccess {
+        let (control, caller) = self.owner();
         control.home_access(&caller).await.unwrap()
+    }
+
+    pub(crate) async fn publish_due(&self) {
+        let home = self.home.clone();
+        tokio::task::spawn_blocking(move || home.test_background_sync())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(crate) fn server(&self, args: &[&str]) -> String {
+        let mut git = std::process::Command::new("git");
+        for var in momo_base::run::GIT_SELECTOR_VARS {
+            git.env_remove(var);
+        }
+        let result = git
+            .current_dir(self.dir.path().join("server.git"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    }
+
+    pub(crate) fn inbox_exists(&self) -> bool {
+        self.dir
+            .path()
+            .join("a/home-repo")
+            .join(self.home.active_binding().unwrap())
+            .join("inbox.sqlite")
+            .is_file()
     }
 }
 

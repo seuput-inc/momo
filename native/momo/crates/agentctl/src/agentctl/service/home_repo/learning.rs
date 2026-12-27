@@ -167,7 +167,7 @@ impl Tracker {
                     .as_str()
                     .filter(|text| text.len() <= 256 * 1024)
                     .unwrap_or_default();
-                let text = output.to_ascii_lowercase();
+                let text = momo_base::vt::strip_vt_control_characters(output).to_ascii_lowercase();
                 if error {
                     self.passed.remove(&run.key);
                     let issue = check::failure(&text);

@@ -9,9 +9,16 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use tokio::sync::{Notify, mpsc};
 
-/// Two providers offer the same concrete model. The worker, coordinator and
-/// default fallback all have a third account with a different model.
-fn fixture(curator: bool) -> (tempfile::TempDir, Arc<AccountRegistry>) {
+enum Pool {
+    Empty,
+    Primary,
+    Alternate,
+}
+
+/// The worker, coordinator and default fallback all have a third account
+/// with a different model. The second provider can mirror the first model.
+fn fixture(pool: Pool) -> (tempfile::TempDir, Arc<AccountRegistry>) {
+    let alternate = matches!(pool, Pool::Alternate);
     let folder = tempfile::tempdir().unwrap();
     let registry = Arc::new(AccountRegistry::new(folder.path()));
     let account = |id: &str, provider: &str, model: &str, name: &str| {
@@ -28,7 +35,7 @@ fn fixture(curator: bool) -> (tempfile::TempDir, Arc<AccountRegistry>) {
         json!({
             "version":2, "revision":1, "accounts":[
                 account("acc_a", "open_ai", "folio", "Folio"),
-                account("acc_b", "google", "folio", "Folio Mirror"),
+                account("acc_b", "google", if alternate { "atlas" } else { "folio" }, "Folio Mirror"),
                 account("acc_c", "open_ai", "other", "Other")
             ]
         })
@@ -40,8 +47,12 @@ fn fixture(curator: bool) -> (tempfile::TempDir, Arc<AccountRegistry>) {
         "worker":other,"defaultCoordinator":other,"fastHelper":other,
         "fallback":{"enabled":true,"triggers":["rate_limit"],"defaultChain":[other],"roleChains":{}}
     });
-    if curator {
+    if !matches!(pool, Pool::Empty) {
         config["curator"] = json!({"accountId":"acc_a","modelId":"folio","effort":"high"});
+    }
+    if alternate {
+        config["roleAlternates"] =
+            json!({"curator":[{"accountId":"acc_b","modelId":"atlas","effort":"low"}]});
     }
     let saved = registry.orchestration_update(serde_json::from_value(config).unwrap());
     assert!(saved.ok, "{:?}", saved.error);
@@ -56,6 +67,7 @@ struct Script {
     stopped: Notify,
     stops: AtomicU64,
     hang: bool,
+    check_prompt: Option<fn(&str)>,
 }
 
 struct Fake(BackendId, Arc<Script>);
@@ -100,7 +112,11 @@ impl AgentAdapter for Fake {
         input: TurnInput,
     ) -> BoxFuture<'a, Result<(), AgentError>> {
         Box::pin(async move {
-            assert_eq!(input.prompt, "proposal");
+            if let Some(check) = self.1.check_prompt {
+                check(&input.prompt);
+            } else {
+                assert_eq!(input.prompt, "proposal");
+            }
             self.1.sent.notify_one();
             if self.1.hang {
                 std::future::pending::<()>().await;
@@ -156,9 +172,27 @@ fn done(reason: TurnFinishReason) -> AgentEvent {
     }
 }
 
+/// Only for a test running alone in a child process. Exercise account
+/// selection, generation and shutdown, substituting just the model adapter.
+pub(crate) fn use_test_curator(answer: String, check_prompt: fn(&str)) -> tempfile::TempDir {
+    let (profile, registry) = fixture(Pool::Primary);
+    let script = Arc::new(Script {
+        check_prompt: Some(check_prompt),
+        ..Default::default()
+    });
+    script
+        .replies
+        .lock()
+        .unwrap()
+        .push_back(vec![delta(answer), done(TurnFinishReason::Completed)]);
+    crate::accounts::set_shared_registry_for_test(Some(registry));
+    crate::agent::ipc::set_shared_adapters_for_test(adapters(&script));
+    profile
+}
+
 #[tokio::test]
 async fn empty_pool_and_different_profile_cannot_use_other_roles() {
-    let (folder, registry) = fixture(false);
+    let (folder, registry) = fixture(Pool::Empty);
     let script = Arc::new(Script::default());
     assert!(select(&registry, false).is_none());
     assert!(
@@ -172,7 +206,7 @@ async fn empty_pool_and_different_profile_cannot_use_other_roles() {
             .assignments_snapshot()
             .is_empty()
     );
-    let (other, _) = fixture(true);
+    let (other, _) = fixture(Pool::Primary);
     assert!(curator_model(other.path()).is_none());
     assert!(curate(other.path(), "proposal".into()).await.is_none());
 }
@@ -180,7 +214,7 @@ async fn empty_pool_and_different_profile_cannot_use_other_roles() {
 #[tokio::test]
 async fn quota_rejection_rotates_across_providers_and_never_uses_the_default_chain() {
     for spent in [false, true] {
-        let (folder, registry) = fixture(true);
+        let (folder, registry) = fixture(Pool::Primary);
         let book = crate::usage::book_for_dir(folder.path());
         for _ in 0..2 {
             assert_eq!(select(&registry, false).unwrap().1, "Folio");
@@ -239,6 +273,47 @@ async fn quota_rejection_rotates_across_providers_and_never_uses_the_default_cha
 }
 
 #[tokio::test]
+async fn quota_error_alone_rotates_to_the_other_configured_provider_and_model() {
+    let (_folder, registry) = fixture(Pool::Alternate);
+    let script = Arc::new(Script::default());
+    script.replies.lock().unwrap().extend([
+        vec![AgentEvent::Error {
+            code: "quota_error".into(),
+            message: "Request refused".into(),
+            retryable: false,
+        }],
+        vec![delta("{}"), done(TurnFinishReason::Completed)],
+    ]);
+    let answer = run(registry, adapters(&script), "proposal".into(), TIMEOUT).await;
+    let specs = script.specs.lock().unwrap();
+    // With equal quota the starting slot rotates. Either first choice must
+    // give way to the other model, keeping its own account and effort.
+    assert_eq!(specs.len(), 2);
+    let mut selections: Vec<_> = specs
+        .iter()
+        .map(|spec| {
+            (
+                spec.account_id.as_deref().unwrap(),
+                spec.model.as_deref().unwrap(),
+                spec.effort.as_deref().unwrap(),
+            )
+        })
+        .collect();
+    let winner = if selections[1].0 == "acc_a" {
+        "Folio"
+    } else {
+        "Folio Mirror"
+    };
+    selections.sort_unstable();
+    assert_eq!(
+        selections,
+        [("acc_a", "folio", "high"), ("acc_b", "atlas", "low")]
+    );
+    assert_eq!(answer, Some((winner.into(), "{}".into())));
+    assert_eq!(script.stops.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
 async fn rejects_partial_oversized_and_tool_replies_without_a_second_charge() {
     for reply in [
         vec![delta("{}"), exhausted()],
@@ -255,7 +330,7 @@ async fn rejects_partial_oversized_and_tool_replies_without_a_second_charge() {
             retryable: true,
         }],
     ] {
-        let (_folder, registry) = fixture(true);
+        let (_folder, registry) = fixture(Pool::Primary);
         let script = Arc::new(Script::default());
         script.replies.lock().unwrap().push_back(reply);
         assert!(
@@ -271,7 +346,7 @@ async fn rejects_partial_oversized_and_tool_replies_without_a_second_charge() {
 #[tokio::test(start_paused = true)]
 async fn deadline_and_caller_cancellation_both_stop_the_one_off_session() {
     for cancel in [false, true] {
-        let (_folder, registry) = fixture(true);
+        let (_folder, registry) = fixture(Pool::Primary);
         let script = Arc::new(Script {
             hang: true,
             ..Default::default()
@@ -296,7 +371,7 @@ async fn deadline_and_caller_cancellation_both_stop_the_one_off_session() {
 
 #[test]
 fn the_local_engine_name_never_includes_an_account_or_a_secret() {
-    let (_folder, registry) = fixture(true);
+    let (_folder, registry) = fixture(Pool::Primary);
     let (mut choice, _) = select(&registry, false).unwrap();
     let mut account = registry.get_account(&choice.account_id).unwrap();
     for name in [

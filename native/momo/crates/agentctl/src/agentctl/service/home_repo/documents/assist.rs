@@ -255,7 +255,17 @@ fn plan_assisted(
         return Err(Error::TooLarge);
     }
     let (model, text) = ask(prompt).ok_or(Error::Offline)?;
-    let answer = serde_json::from_str(text.trim()).map_err(|_| Error::Forbidden)?;
+    // Accept one explicitly labelled JSON block only when it occupies the
+    // whole reply. Never search surrounding model prose for a usable object.
+    let mut body = text.trim();
+    if body.starts_with("```") {
+        let (label, rest) = body.split_once('\n').ok_or(Error::Forbidden)?;
+        if !label.trim_end().eq_ignore_ascii_case("```json") {
+            return Err(Error::Forbidden);
+        }
+        body = rest.strip_suffix("\n```").ok_or(Error::Forbidden)?;
+    }
+    let answer = serde_json::from_str(body).map_err(|_| Error::Forbidden)?;
     let plans = grouped(&catalog, drafts, &pages, answer)?;
     Ok(Assistance {
         model,

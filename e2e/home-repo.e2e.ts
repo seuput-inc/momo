@@ -11,7 +11,7 @@ import { createServer, type ViteDevServer } from "vite";
 import { POST_COMPOSITION_MS } from "../src/renderer/lib/ime";
 import { freePort } from "./fixture/test-ports";
 import { reassertTouch } from "./fixture/touch-emulation";
-import { variants } from "./harness";
+import { cssString, variants } from "./harness";
 
 const SHOTS = process.env.MOMO_HOME_REPO_SHOTS;
 
@@ -270,19 +270,28 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 	await expect(page.locator("[data-home-aside]")).toContainText("Update");
 });
 
-test("offline, a new document and an edit show at once although nothing is pushed", async () => {
+test("offline, creates, edits and renames refresh the tree, graph and backlinks without a push", async () => {
 	const page = await openHome({ home: "connected&homeOffline=1" });
-	const head = () =>
+	const status = () =>
 		page.evaluate(async () => {
 			const reply = await window.omp.homeRepo.read({ op: "status" });
-			return reply.op === "status" ? reply.snapshot?.head : null;
+			if (reply.op !== "status" || !reply.snapshot) throw new Error("no home repo");
+			return reply.snapshot;
 		});
-	const pushed = await head();
+	const { head, generation } = await status();
+	expect(head).toBeTruthy();
+	const offlineAfter = async (before: number) => {
+		const current = await status();
+		expect(current).toMatchObject({ head, sync: "offline" });
+		expect(current.generation).toBeGreaterThan(before);
+		return current.generation;
+	};
 	await page.locator("[data-home-tree]").getByRole("button", { name: "새 문서" }).click();
 	const dialog = page.getByRole("dialog");
 	await dialog.locator("input").fill("projects/오프라인 메모");
 	await dialog.getByRole("button", { name: "생성" }).click();
 	await showsRow(page, "오프라인 메모");
+	const created = await offlineAfter(generation);
 	const editor = page.locator(".cm-content");
 	await expect(editor).toBeFocused();
 	await page.keyboard.press("ControlOrMeta+a");
@@ -290,9 +299,43 @@ test("offline, a new document and an edit show at once although nothing is pushe
 	await page.keyboard.press("ControlOrMeta+s");
 	await showsRow(page, "바뀐 제목");
 	await expect(page.locator("[data-home-state]")).toHaveAttribute("data-home-state", "offline");
-	expect(await head()).toBe(pushed);
+	const edited = await offlineAfter(created);
+	await page.locator("[data-home-edit]").click();
+	await page.getByRole("button", { name: "문서 메뉴" }).click();
+	await page.getByRole("menuitem", { name: "이름 변경·이동" }).click();
+	await dialog.locator("input").fill("lessons/이동한 메모");
+	await dialog.getByRole("button", { name: "저장" }).click();
+	const moved = "lessons/이동한 메모.md";
+	await showsDocument(page, moved);
+	const treeRow = (file: string) => page.locator(`[data-tree-id=${cssString(file)}]`);
+	await expect(treeRow("projects/오프라인 메모.md")).toHaveCount(0);
+	await expect(treeRow(moved)).toHaveText("바뀐 제목");
+	const renamed = await offlineAfter(edited);
 	await openDocument(page, "용어집");
-	await expect(page.locator('[data-panel-section="home-backlinks"]')).toContainText("바뀐 제목");
+	const backlinks = page.locator('[data-panel-section="home-backlinks"]');
+	await expect(backlinks).toContainText("바뀐 제목");
+	await openHomeGraphList(page);
+	const graph = page.locator("[data-home-graph-list]");
+	await expect(graph.getByRole("button", { name: "바뀐 제목" })).toBeVisible();
+	// A save by another window must refresh the graph while it stays open.
+	await page.evaluate(async path => {
+		const repo = window.omp.homeRepo;
+		const doc = await repo.read({ op: "document", path });
+		if (doc.op !== "document") throw new Error("no document");
+		await repo.save({
+			opId: crypto.randomUUID(),
+			path,
+			expectedBlob: doc.blob,
+			markdown: doc.markdown.replace("바뀐 제목", "다른 창에서 수정"),
+		});
+	}, moved);
+	await offlineAfter(renamed);
+	await expect(graph.getByRole("button", { name: "다른 창에서 수정" })).toBeVisible();
+	await expect(graph.getByRole("button", { name: "바뀐 제목" })).toHaveCount(0);
+	await graph.getByRole("button", { name: "용어집" }).click();
+	await backlinks.getByRole("button", { name: "다른 창에서 수정" }).click();
+	await showsDocument(page, moved);
+	await expect(document(page)).toContainText("다른 창에서 수정");
 });
 
 test("another device's edit joins typed text, and a line both changed waits for a choice", async () => {

@@ -275,6 +275,51 @@ async fn connect_sync_and_publication_each_fail_closed_for_public_or_changed_acc
 }
 
 #[tokio::test]
+async fn reconnecting_the_same_repository_never_restores_old_access() {
+    let remote = Remote::new();
+    let home = remote.device("a");
+    let connect = json!({"op":"connect","repository":"sample/home"});
+    let tree = json!({"op":"tree"});
+    assert_eq!(read(&home, tree.clone()).await, Err(Error::NotConnected));
+    assert_eq!(Error::NotConnected.code(), "not_connected");
+    manage(&home, connect.clone()).await.unwrap();
+    let grant = json!({"op":"grant","grant":{"read":true,"manage":true,"save":true}});
+    home.request(
+        Channel::Manage,
+        grant,
+        Arc::new(|| true),
+        Some("peer".into()),
+    )
+    .await
+    .unwrap();
+    let (id, _, access) = home.agent_binding().unwrap();
+    assert!(home.peer_grant(&id, "peer").read);
+    assert!(access());
+    manage(&home, json!({"op":"disconnect"})).await.unwrap();
+    assert!(!access());
+    assert_eq!(read(&home, tree.clone()).await, Err(Error::NotConnected));
+    assert_eq!(sync(&home).await, Err(Error::NotConnected));
+    assert_eq!(
+        write(
+            &home,
+            json!({"opId":"edit","path":"old.md","expectedBlob":null,"markdown":"text"})
+        )
+        .await,
+        Err(Error::NotConnected)
+    );
+    manage(&home, connect).await.unwrap();
+    assert_eq!(home.active_binding().as_ref(), Some(&id));
+    assert_eq!(home.peer_grant(&id, "peer"), HomeRepoGrant::default());
+    assert_eq!(
+        home.request(Channel::Read, tree.clone(), access, None)
+            .await,
+        Err(Error::Forbidden)
+    );
+    read(&home, tree).await.unwrap();
+    assert_eq!(remote.count(), "1");
+}
+
+#[tokio::test]
 async fn three_writers_rebase_then_show_conflicts_and_revert_without_rewriting_history() {
     let remote = Remote::new();
     let a = remote.connected("a").await;
@@ -354,6 +399,71 @@ async fn three_writers_rebase_then_show_conflicts_and_revert_without_rewriting_h
             .await
             .unwrap()["markdown"],
         theirs
+    );
+}
+
+#[tokio::test]
+async fn offline_create_edit_and_rename_refresh_the_index_without_moving_head() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let head = remote.tip();
+    remote.offline.store(true, Ordering::Release);
+    assert_eq!(sync(&home).await, Err(Error::Offline));
+    let status = read(&home, json!({"op":"status"})).await.unwrap();
+    let mut generation = status["snapshot"]["generation"].as_u64().unwrap();
+    let old = "lessons/local.md";
+    let new = "lessons/renamed.md";
+    let mut blob = Value::Null;
+    for (step, path, text) in [
+        ("create", old, "# Draft\n"),
+        ("edit", old, "# Updated\n\n[[index]]\n"),
+        ("rename", new, "# Updated\n\n[[index]]\n"),
+    ] {
+        let mut req = json!({"opId":step,"path":path,"expectedBlob":blob,"markdown":text});
+        if step == "rename" {
+            req["renameFrom"] = json!(old);
+        }
+        let saved = write(&home, req).await.unwrap();
+        blob = saved["blob"].clone();
+        let snapshot = &saved["snapshot"];
+        assert_eq!(snapshot["head"], head);
+        let next = snapshot["generation"].as_u64().unwrap();
+        assert!(next > generation, "{step}");
+        generation = next;
+        let tree = read(&home, json!({"op":"tree","prefix":"lessons/"}))
+            .await
+            .unwrap();
+        assert_eq!(tree["documents"].as_array().unwrap().len(), 1);
+        assert_eq!(tree["documents"][0]["path"], path);
+        assert_eq!(tree["documents"][0]["blob"], blob);
+        let links = read(&home, json!({"op":"links","path":"index.md"}))
+            .await
+            .unwrap();
+        let graph = read(&home, json!({"op":"graph"})).await.unwrap();
+        for edges in [&links["backlinks"], &graph["edges"]] {
+            let sources: Vec<_> = edges
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|e| e["target"] == "index.md")
+                .filter_map(|e| e["source"].as_str())
+                .filter(|source| source.starts_with("lessons/"))
+                .collect();
+            if step == "create" {
+                assert!(sources.is_empty());
+            } else {
+                assert_eq!(sources, [path]);
+            }
+        }
+    }
+    assert_eq!(sync(&home).await, Err(Error::Offline));
+    assert_eq!(remote.tip(), head);
+    remote.offline.store(false, Ordering::Release);
+    sync(&home).await.unwrap();
+    assert_eq!(remote.count(), "2");
+    assert_eq!(
+        remote.server(&["ls-tree", "-r", "--name-only", "HEAD", "lessons/"]),
+        new
     );
 }
 
@@ -464,6 +574,9 @@ async fn only_the_binding_can_save_and_external_edits_and_staging_survive() {
         ".momo/settings.md",
         "index.sqlite",
         "../escape.md",
+        ".gitignore",
+        "files/image.png",
+        "files/script.py",
         "files/a.sh",
         ".git/refs/main.md",
     ] {

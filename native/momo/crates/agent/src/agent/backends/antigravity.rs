@@ -7519,6 +7519,24 @@ done"#,
 
     #[cfg(unix)]
     #[tokio::test]
+    async fn acp_home_reference_reaches_only_the_current_prompt() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = fake_acp_script(dir.path(), "edit");
+        let adapter = AntigravityCliAdapter::with_binary(fake_agy(dir.path(), "1.5.23", &body));
+        let spec = SessionSpec::new("home-acp", dir.path());
+        let expected = super::super::test_steps::home_reference_turns(&adapter, spec).await;
+        let prompts = prompts_sent(dir.path());
+        assert_eq!(prompts.len(), 2);
+        for (frame, text) in prompts.iter().zip(expected) {
+            assert_eq!(
+                frame["params"]["prompt"],
+                json!([{"type":"text","text":text}])
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
     async fn acp_full_access_runs_tools_without_prompts_or_mode_notice() {
         let dir = tempfile::tempdir().unwrap();
         let body = fake_acp_script(dir.path(), "edit").replace("NEED_ASK=0", "NEED_ASK=1");
@@ -10259,6 +10277,14 @@ done"#;
             crate::agent::turn_state::resets_at_ms(&msg429),
             Some(1_800_000_000_000)
         );
+        let (code, message) = normalize_antigravity_error(
+            "antigravity_error",
+            Some(-32000),
+            "Request refused",
+            Some(&json!({"code":"quota_error","retryAfterMs":45000})),
+        );
+        assert_eq!(code, "account_quota_exhausted");
+        assert!(message.contains("retry-after-ms=45000"));
     }
 
     const BAD_ARGUMENT: &str =

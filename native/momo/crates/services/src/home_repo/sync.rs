@@ -38,15 +38,19 @@ enum Task<'a> {
 /// The journal's leader and the quorum still fence the outstanding batch.
 struct Flight<'a> {
     binding: &'a Binding,
-    held: Option<MutexGuard<'a, ()>>,
+    held: Option<MutexGuard<'a, u64>>,
     asked: bool,
 }
 
 impl<'a> Flight<'a> {
     fn start(binding: &'a Binding) -> Result<Self> {
+        // Even a sync that leaves HEAD unchanged supersedes pending advice.
+        // The UI generation also advances for unrelated queued proposals.
+        let mut held = binding.flight.try_lock().map_err(|_| Error::CuratorBusy)?;
+        *held = held.wrapping_add(1);
         Ok(Self {
             binding,
-            held: Some(binding.flight.try_lock().map_err(|_| Error::CuratorBusy)?),
+            held: Some(held),
             asked: false,
         })
     }
@@ -58,14 +62,15 @@ impl<'a> Flight<'a> {
         self.asked = true;
         let binding = self.binding;
         let epoch = binding.epoch.load(Ordering::SeqCst);
-        drop(self.held.take());
+        let sequence = *self.held.take().ok_or(Error::CuratorBusy)?;
         let advice = job.port.assist(&claim.lease, &claim.proposals);
         self.held = Some(binding.flight.try_lock().map_err(|_| Error::CuratorBusy)?);
 
         binding.live(job.access)?;
         {
             let local = binding.local.relock();
-            if binding.epoch.load(Ordering::SeqCst) != epoch
+            if self.held.as_deref() != Some(&sequence)
+                || binding.epoch.load(Ordering::SeqCst) != epoch
                 || !binding.verified.load(Ordering::Acquire)
                 || local.sync != SyncState::Clean
                 || local.inbox.dirty()?

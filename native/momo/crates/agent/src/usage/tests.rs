@@ -1440,6 +1440,7 @@ fn credit_exhaustion_requires_a_rejection_on_every_backend() {
             json!({"message":"Your credit balance is too low to access this API."}),
             json!({"message":"Your quota has been exceeded."}),
             json!({"code":"insufficient_quota"}),
+            json!({"code":"quota_error"}),
             json!({"code":"billing_hard_limit_reached"}),
             json!({"code":"credits_exhausted"}),
             json!({"code":"HTTP_402"}),
@@ -1451,6 +1452,7 @@ fn credit_exhaustion_requires_a_rejection_on_every_backend() {
         for text in [
             "The billing portal is unavailable",
             "Permission denied reading credits or quota",
+            "Could not read quota_error details",
             "All available accounts have exhausted their quota",
             "Could not fetch usage limits",
         ] {
@@ -1459,6 +1461,11 @@ fn credit_exhaustion_requires_a_rejection_on_every_backend() {
                 "{backend:?}: {text}"
             );
         }
+        assert!(!explicit(&json!({"code":"fetch_quota_error"}), backend));
+        assert!(!explicit(
+            &json!({"code":"quota_error","message":"All available accounts have exhausted their quota"}),
+            backend
+        ));
     }
 }
 

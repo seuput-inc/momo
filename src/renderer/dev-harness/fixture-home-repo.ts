@@ -256,6 +256,10 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 					},
 				]
 			: [];
+	for (const { path, local } of conflicts) {
+		if (local === null) documents.delete(path);
+		else documents.set(path, local);
+	}
 
 	/** The newest commit GitHub has; the ones over it wait for a push. */
 	let head = commits[0]?.oid ?? "";

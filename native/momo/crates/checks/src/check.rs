@@ -117,6 +117,30 @@ impl Receipts {
             .is_some_and(|run| self.current(run, digest))
     }
 
+    /// A report can include the failed attempt as well as the repair. Only
+    /// the latest successful rerun of that exact check by the same session
+    /// can replace it. The caller still validates the passing run's files.
+    pub fn recovered_failure(&self, id: &str, passes: &[String]) -> bool {
+        let Some(old) = self.0.iter().find(|r| r.id == id) else {
+            return false;
+        };
+        old.state == State::Failed
+            && old.session.as_ref().is_some_and(|tag| !tag.is_empty())
+            && old.changed_during.is_empty()
+            && old.inputs.is_some()
+            && self.0.iter().find(|r| r.key == old.key).is_some_and(|new| {
+                passes.contains(&new.id)
+                    && new.state == State::Passed
+                    && new.session == old.session
+                    && new.root == old.root
+                    && new.cwd == old.cwd
+                    && new.argv == old.argv
+                    && old.ended.is_some_and(|end| end <= new.started)
+                    && new.inputs != old.inputs
+                    && self.current(new, new.inputs.as_deref())
+            })
+    }
+
     pub fn files_match(&self, id: &str, digest: Option<&str>) -> bool {
         if !self.matches(id, digest) {
             return false;
@@ -2037,6 +2061,42 @@ mod tests {
         .unwrap();
         store.create(&run).unwrap();
         run
+    }
+
+    #[test]
+    fn only_a_later_successful_rerun_of_the_same_session_and_check_can_prove_a_repair() {
+        let store = cache_store("repair");
+        let mut first = earlier_run(&store, "first", "failed", &"a".repeat(64));
+        first.session = Some("worker".into());
+        let mut second = earlier_run(&store, "second", "passed", &"b".repeat(64));
+        second.session = first.session.clone();
+        second.started = 3;
+        second.ended = Some(4);
+        let valid = |run: Run| {
+            Receipts(vec![run, first.clone()]).recovered_failure("first", &["second".into()])
+        };
+        assert!(valid(second.clone()));
+        let mut wrong = second.clone();
+        wrong.session = Some("other".into());
+        assert!(!valid(wrong));
+        let mut wrong = second.clone();
+        wrong.cwd.push_str("/other");
+        assert!(!valid(wrong));
+        let mut wrong = second.clone();
+        wrong.argv.push("--list".into());
+        assert!(!valid(wrong));
+        let mut wrong = second.clone();
+        wrong.inputs.clone_from(&first.inputs);
+        assert!(!valid(wrong));
+        let mut wrong = second.clone();
+        wrong.started = 1;
+        assert!(!valid(wrong));
+        let mut wrong = second.clone();
+        wrong.changed_during.push("source".into());
+        assert!(!valid(wrong));
+        second.state = State::Failed;
+        assert!(!valid(second));
+        fs::remove_dir_all(store.dir).unwrap();
     }
 
     #[test]

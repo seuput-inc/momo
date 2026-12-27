@@ -5299,6 +5299,47 @@ url = "http://127.0.0.1:9/mcp"
     }
 
     #[tokio::test]
+    async fn codex_app_server_home_reference_reaches_only_the_current_turn() {
+        let state = Arc::new(StdMutex::new(FakeCodex {
+            plain_form: true,
+            ..Default::default()
+        }));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let mut spec = SessionSpec::new("home-codex", "/repo");
+        spec.hosted = true;
+        let expected = super::super::test_steps::home_reference_turns(&adapter, spec).await;
+        for text in expected {
+            let turn = next_seen(&mut seen, |frame| frame["method"] == "turn/start").await;
+            assert_eq!(
+                turn["params"]["input"],
+                json!([{"type":"text","text":text}])
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn codex_exec_home_reference_reaches_only_the_current_stdin() {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = write_fake_cli(
+            dir.path(),
+            "codex",
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+cat >> inputs
+echo '{"type":"thread.started","thread_id":"thr-home"}'
+echo '{"type":"turn.completed"}'
+"#,
+        );
+        let adapter = CodexCliAdapter::with_binary(bin);
+        let spec = SessionSpec::new("home-codex-exec", dir.path());
+        let [first, second] = super::super::test_steps::home_reference_turns(&adapter, spec).await;
+        let sent = std::fs::read_to_string(dir.path().join("inputs")).unwrap();
+        assert_eq!(sent, format!("{first}\n{second}\n"));
+    }
+
+    #[tokio::test]
     async fn hosted_bot_steers_in_order_with_workspace_limits_and_no_session_grants() {
         let state = Arc::new(StdMutex::new(FakeCodex {
             skip_command: true,

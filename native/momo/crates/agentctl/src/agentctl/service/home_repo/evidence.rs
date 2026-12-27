@@ -246,7 +246,12 @@ fn scope_allowed(scope: &str) -> bool {
 mod tests;
 
 impl AgentControl {
-    pub(in crate::agentctl::service) async fn home_report(&self, tab: &ControlTab, report: String) {
+    pub(in crate::agentctl::service) async fn home_report(
+        &self,
+        tab: &ControlTab,
+        report: &str,
+        text: &str,
+    ) {
         let Ok(ctx) = self.home_access(tab).await else {
             return;
         };
@@ -255,9 +260,12 @@ impl AgentControl {
         }
         let control = self.clone();
         let tab = tab.clone();
-        let Ok(Some((proof, proposal))) =
-            tokio::task::spawn_blocking(move || skills::home_recovery(&control, &tab, &report))
-                .await
+        let report = report.to_owned();
+        let text = text.to_owned();
+        let Ok(Some((proof, proposal))) = tokio::task::spawn_blocking(move || {
+            skills::home_recovery(&control, &tab, &report, text)
+        })
+        .await
         else {
             return;
         };

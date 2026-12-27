@@ -9,6 +9,7 @@ mod bot_folders;
 mod bot_memory;
 mod bot_provenance;
 mod dispatch_queue;
+mod home_repo;
 mod hosted_workers;
 #[cfg(target_os = "linux")]
 mod item_cost;

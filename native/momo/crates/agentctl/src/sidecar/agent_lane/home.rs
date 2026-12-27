@@ -263,6 +263,75 @@ mod tests {
         assert_eq!(within_budget(async { Some(7) }).await, Some(7));
     }
 
+    #[tokio::test]
+    async fn every_backend_injects_one_to_three_hits_and_sends_an_unchanged_prompt_on_timeout() {
+        use super::super::PreparedContext;
+        use crate::agent::{DirectApiProvider, ProviderCliKind};
+
+        let backends = [
+            BackendId::ProviderCli(ProviderCliKind::Antigravity),
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            BackendId::DirectApi(DirectApiProvider::OpenAi),
+        ];
+        let fixture = Fixture::new().await;
+        let owner = fixture.owner();
+        let ctx = owner.0.home_access(&owner.1).await.unwrap();
+        let mut input = TurnInput::text("Parser E0308");
+        input.turn_gen = Some(1);
+        for count in 1..=3 {
+            fixture
+                .save(
+                    &format!("lessons/{count}.md"),
+                    &format!(
+                        "# Parser E0308 {count}\n{}\n",
+                        "형식을 확인하세요. ".repeat(30)
+                    ),
+                )
+                .await;
+            for backend in backends {
+                let mut memory = Memory::default();
+                let request = memory.start(Some(&owner), backend, &input).unwrap();
+                let hit = lookup(ctx.clone(), &request.text, &request.held, request.receipt)
+                    .await
+                    .unwrap();
+                assert_eq!(hit.turn.versions.len(), count, "{backend:?}");
+                let text = hit
+                    .inject()
+                    .scope(async { TurnReference::test_current_text() })
+                    .await;
+                assert_eq!(text.matches("lessons/").count(), count, "{backend:?}");
+                assert!(text.len() <= 400, "{backend:?}");
+                assert!(memory.finish(TurnFinishReason::Completed).is_none());
+                assert_eq!(memory.held.len(), count);
+            }
+        }
+
+        // Let the real preparation start, then advance the clock while it is
+        // resolving the local project. The send boundary must see no excerpt.
+        tokio::time::pause();
+        for backend in backends {
+            let mut memory = Memory::default();
+            let home = memory.start(Some(&owner), backend, &input);
+            assert!(home.is_some());
+            let (context, ()) = tokio::join!(biased;
+                PreparedContext::prepare(None, None, None, home),
+                tokio::time::advance(Duration::from_millis(80))
+            );
+            assert!(context.home.is_none(), "{backend:?}");
+            let text = context
+                .inject(&mut input)
+                .scope(async { TurnReference::test_current_text() })
+                .await;
+            assert!(
+                text.is_empty() && input.prompt == "Parser E0308",
+                "{backend:?}"
+            );
+            assert!(memory.finish(TurnFinishReason::Completed).is_none());
+            assert!(memory.held.is_empty());
+        }
+    }
+
     #[test]
     fn only_the_owners_typed_correction_counts() {
         let problem = "Correction: the parser is wrong";
@@ -303,32 +372,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn accepted_lane_events_create_one_private_lesson_only_after_a_completed_recovery() {
+    async fn accepted_lane_events_publish_one_private_lesson_and_recall_it_next_turn() {
         use super::super::AgentBackend;
         use crate::agent::{AgentEvent, ProviderCliKind};
 
         let fixture = Fixture::new().await;
-        let ctx = fixture.access().await;
+        let owner = fixture.owner();
+        let mut input = TurnInput::text("Parser E0308");
         let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
         let file = format!("parser_{}.rs", "part".repeat(24));
         let command = json!({"command":"cargo test -p private-argument"});
-        for reason in [
-            TurnFinishReason::Interrupted,
-            TurnFinishReason::Completed,
-            TurnFinishReason::Completed,
+        let mut lane = AgentBackend::new(backend, None, None, None);
+        for (generation, reason) in [
+            (1, TurnFinishReason::Interrupted),
+            (2, TurnFinishReason::Completed),
+            (3, TurnFinishReason::Completed),
         ] {
-            let mut lane = AgentBackend::new(backend, None, None, None);
-            let receipt = Arc::default();
-            let prepared = lookup(ctx.clone(), "Parser E0308", &[], Arc::downgrade(&receipt))
-                .await
-                .unwrap();
+            input.turn_gen = Some(generation);
+            let request = lane.memory.home.start(Some(&owner), backend, &input);
+            let prepared = prepare(request).await.unwrap();
             assert!(prepared.excerpt.is_none());
-            lane.memory.home.pending = Some(Pending {
-                backend,
-                generation: 1,
-                receipt,
-                checks: Tracker::default(),
-            });
             prepared.inject();
             for (id, name, args, failed, output) in [
                 (
@@ -355,22 +418,22 @@ mod tests {
             ] {
                 for event in [
                     AgentEvent::ToolCallStarted {
-                        call_id: id.into(),
+                        call_id: format!("{generation}-{id}"),
                         name: name.into(),
                         arguments: Some(Box::new(args)),
                     },
                     AgentEvent::ToolCallFinished {
-                        call_id: id.into(),
+                        call_id: format!("{generation}-{id}"),
                         name: Some(name.into()),
                         output: Some(output.into()),
                         is_error: failed,
                     },
                 ] {
-                    lane.translate_accepted(&event, 1, "session", 10);
+                    lane.translate_accepted(&event, generation, "session", 10);
                 }
             }
             let checks = &lane.memory.home.pending.as_ref().unwrap().checks;
-            assert_eq!(checks.outcomes(), [false, true]);
+            assert_eq!(checks.outcomes(), [false, true], "turn {generation}");
             assert_eq!(checks.proposals(false).len(), 1);
             let record = lane.memory.home.finish(reason);
             if reason == TurnFinishReason::Interrupted {
@@ -395,8 +458,75 @@ mod tests {
             .sum::<usize>();
         assert!((40..=1800).contains(&units));
         assert!(!inbox.to_string().contains("private-"));
-        fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+        assert!(fixture.inbox_exists());
+        // The miss makes its verified resolution due on the first background
+        // pass, even with only one proposal. Never expedite it by hand.
+        fixture.publish_due().await;
         let history = fixture.read(json!({"op":"learning"})).await.unwrap();
-        assert_eq!(history["receipts"][0]["state"], "published", "{history}");
+        let receipt = &history["receipts"][0];
+        assert_eq!(receipt["state"], "published", "{history}");
+        assert_eq!(receipt["curator"], json!({"mode":"rules"}));
+        assert_eq!(receipt["commit"], fixture.server(&["rev-parse", "HEAD"]));
+        assert_eq!(fixture.server(&["rev-list", "--count", "HEAD"]), "2");
+        let tree = fixture
+            .read(json!({"op":"tree","prefix":"lessons/"}))
+            .await
+            .unwrap();
+        let path = tree["documents"][0]["path"].as_str().unwrap();
+        assert!(fixture.server(&["show", "HEAD:index.md"]).contains(path));
+        let published = fixture.server(&["show", &format!("HEAD:{path}")]);
+        assert!(published.contains("E0308") && !published.contains("private-"));
+        assert_eq!(
+            fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+            json!([])
+        );
+
+        input.turn_gen = Some(4);
+        let request = lane.memory.home.start(Some(&owner), backend, &input);
+        let started = tokio::time::Instant::now();
+        let prepared = prepare(request)
+            .await
+            .expect("next-turn lookup within the deadline");
+        let elapsed = started.elapsed();
+        assert_eq!(prepared.turn.versions.len(), 1);
+        let text = prepared
+            .inject()
+            .scope(async { TurnReference::test_current_text() })
+            .await;
+        assert!(text.contains(path) && text.contains("E0308"), "{text}");
+        assert!(text.len() <= 400 && !text.contains("private-"));
+        eprintln!("Home JIT: 1 reference, {} bytes, {elapsed:?}", text.len());
+
+        let (control, caller) = owner;
+        for tool in ["momo_home_search", "momo_recall"] {
+            let mut args = json!({"query":"E0308"});
+            if tool == "momo_recall" {
+                args["include_home"] = json!(true);
+            }
+            let result = control.run(&caller.tab_id, tool, args, None).await;
+            assert!(!result.is_error, "{}", result.text);
+            let response: Value = serde_json::from_str(&result.text).unwrap();
+            let hit = &response["hits"][0];
+            if tool == "momo_recall" {
+                assert_eq!(hit["source"], "home", "{response}");
+            }
+            assert!(
+                hit["ref"].is_string() && hit["path"].is_null(),
+                "{response}"
+            );
+            let read = control
+                .run(
+                    &caller.tab_id,
+                    "momo_home_read",
+                    json!({"ref":hit["ref"]}),
+                    None,
+                )
+                .await;
+            assert!(
+                !read.is_error && read.text.contains("E0308"),
+                "{}",
+                read.text
+            );
+        }
     }
 }

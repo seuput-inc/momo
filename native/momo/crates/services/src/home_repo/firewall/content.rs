@@ -30,6 +30,8 @@ static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
 
 // Email, international and domestic telephone numbers, Korean resident numbers,
 // US social security numbers, payment card groups and local profile paths.
+// A bare macOS profile needs a boundary so projects/users/guide.md is portable.
+// Preserve the existing check for a nested path inside a profile.
 static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r#"(?ix)
@@ -42,7 +44,9 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
             | [0-9]{3} - [0-9]{2} - [0-9]{4}
             | (?: [0-9]{4} [\x20-]? ){3} [0-9]{4}
         ) (?:$|[^0-9])
-        | (?: /Users/ | [a-z]:\\Users\\ ) [^\s/\\]+ [/\\]
+        | [a-z]:[/\\]+Users[/\\]+ [^\s/\\]
+        | (?: ^ | [^\w./\\-] | file:// ) /Users/ [^\s/\\]
+        | /Users/ [^\s/\\]+ [/\\]
     "#,
     )
     .expect("home personal information patterns")

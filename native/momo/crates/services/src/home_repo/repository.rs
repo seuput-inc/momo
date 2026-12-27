@@ -73,7 +73,7 @@ pub(super) struct Binding {
     pub local: Mutex<Local>,
     pub active: AtomicBool,
     pub verified: AtomicBool,
-    pub flight: Mutex<()>,
+    pub flight: Mutex<u64>,
     grants: Mutex<BTreeMap<String, HomeRepoGrant>>,
     grant_changes: Mutex<()>,
     pub epoch: AtomicU64,
