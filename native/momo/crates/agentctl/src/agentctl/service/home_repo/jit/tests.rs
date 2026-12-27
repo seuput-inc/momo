@@ -143,3 +143,135 @@ async fn automatic_recall_injects_relevant_playbooks_and_leaves_skills_to_routin
     assert_eq!(reference.versions, [revision]);
     assert!(render(hits, &reference.versions).is_none());
 }
+
+/// Measure the private lookup after home_access resolves the local project.
+/// Count what actually fits into the prompt, including unrelated excerpts
+/// next to a correct first hit and unwanted injections on negative prompts.
+#[tokio::test]
+#[ignore = "manual end-to-end JIT lookup on 10,000 Markdown documents and 30,000 links"]
+async fn benchmark_jit_ten_thousand_documents() {
+    use std::{fs, time::Instant};
+
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    let repo = fixture
+        .dir
+        .path()
+        .join("a/home-repo")
+        .join(&ctx.binding)
+        .join("repo");
+    for folder in AUTO_FOLDERS {
+        fs::create_dir_all(repo.join(folder)).unwrap();
+    }
+    for folder in ["client", "server"] {
+        let dir = ctx.cwd.join("src").join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("codec.rs"), "fn decode_frame() {}").unwrap();
+    }
+    let project = format!("project/{}", ctx.project);
+    let cases = [
+        (
+            "lessons/client.md",
+            "Codec decodeFrame",
+            "file:src/client/codec.rs",
+        ),
+        (
+            "lessons/server.md",
+            "Codec decodeFrame",
+            "file:src/server/codec.rs",
+        ),
+        (
+            "decisions/react.md",
+            "Hydration boundary",
+            "react, typescript",
+        ),
+        ("decisions/vue.md", "Hydration boundary", "vue, typescript"),
+        ("playbooks/python.md", "RetryScheduler", "python"),
+        ("playbooks/rust.md", "RetryScheduler", "rust"),
+        ("lessons/here.md", "QueueRecovery", project.as_str()),
+        ("lessons/elsewhere.md", "QueueRecovery", "project/elsewhere"),
+        ("lessons/parser.md", "Parser E0308", "rust"),
+        ("lessons/borrow.md", "Parser E0382", "rust"),
+    ];
+    // Reuse the two seeded files so the corpus is exactly 10k.
+    let path = |i: usize| match i {
+        0 => "index.md".to_owned(),
+        1 => "AGENTS.md".to_owned(),
+        _ if i - 2 < cases.len() => cases[i - 2].0.to_owned(),
+        _ => format!("lessons/note-{i:05}.md"),
+    };
+    for i in 0_usize..10_000 {
+        let mut document =
+            if let Some((_, title, scope)) = i.checked_sub(2).and_then(|n| cases.get(n)) {
+                format!("---\napplies_to: [{scope}]\n---\n# {title}\nResolve variant {i}.")
+            } else {
+                format!("# Note{i:05}\nRust build cache and TypeScript dependencies.")
+            };
+        for step in [1, 7, 101] {
+            document.push_str(&format!(" [[{}]]", path((i + step) % 10_000)));
+        }
+        fs::write(repo.join(path(i)), document).unwrap();
+    }
+    fixture.manage(json!({"op":"reindex"})).await.unwrap();
+    let graph = fixture
+        .read(json!({"op":"graph","limit":10_000}))
+        .await
+        .unwrap();
+    assert_eq!(graph["nodes"].as_array().unwrap().len(), 10_000);
+    let edges = graph["edges"].as_array().unwrap();
+    assert_eq!(edges.len(), 30_000);
+    assert!(edges.iter().all(|e| e["target"].is_string()));
+
+    let queries = [
+        ("src/client/codec.rs decodeFrame", Some(0)),
+        ("src/server/codec.rs에서 decodeFrame 오류", Some(1)),
+        ("React hydration boundary", Some(2)),
+        ("Vue hydration boundary", Some(3)),
+        ("Python RetryScheduler", Some(4)),
+        ("Rust RetryScheduler", Some(5)),
+        ("QueueRecovery", Some(6)),
+        ("Parser E0308", Some(8)),
+        ("Parser E0382", Some(9)),
+        ("Rust build", None),
+        ("TypeScript MissingComponent", None),
+        ("Parser E0599", None),
+    ];
+    let (mut first, mut positive, mut noise, mut injected) = (0, 0, 0, 0);
+    let mut times = Vec::new();
+    for round in 0..6 {
+        for (text, expected) in queries {
+            let start = Instant::now();
+            let revision = ctx.revision().unwrap();
+            let query = features(text);
+            let answer = search(&ctx, &query, 3, true).await.unwrap();
+            let reference = render(answer["hits"].as_array().unwrap(), &[]);
+            assert_eq!(ctx.revision(), Some(revision));
+            let elapsed = start.elapsed();
+            if round == 0 {
+                continue;
+            }
+            times.push(elapsed);
+            positive += usize::from(expected.is_some());
+            if let Some(reference) = reference {
+                assert!(reference.text.len() <= BUDGET);
+                assert!((1..=3).contains(&reference.versions.len()));
+                for (rank, line) in reference.text[OPEN.len()..reference.text.len() - CLOSE.len()]
+                    .lines()
+                    .enumerate()
+                {
+                    let [source, _]: [String; 2] = serde_json::from_str(line).unwrap();
+                    let relevant = expected.is_some_and(|i| source == cases[i].0);
+                    first += usize::from(rank == 0 && relevant);
+                    noise += usize::from(!relevant);
+                    injected += 1;
+                }
+            }
+        }
+    }
+    times.sort_unstable();
+    eprintln!(
+        "10k Markdown, 30k links. JIT p95 {:?} ({} samples), correct first {first}/{positive}, noise {noise}/{injected}",
+        times[(times.len() * 95).div_ceil(100) - 1],
+        times.len(),
+    );
+}
