@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.52] - 2026-12-28
+
+홈 레포에서 문서를 편집하며 미리 보고, 관련 지식을 그래프로 탐색하고, 사서에게 정리를 맡길 수 있습니다.
+
+- **비공개 저장소 연결** — 방화벽이 연결을 막으면 원본을 그대로 두고 안전하게 정리한 Markdown만 별도 비공개 저장소에 복사해 연결할 수 있습니다. 차단된 제안은 민감한 정보를 로컬에서 지우고 다시 검사합니다.
+- **지식 그래프** — 유기적·동심원·군집 배치에서 문서를 선택하면 두 단계 안의 연결이 강조됩니다. 미니맵으로 위치를 찾고 옆 패널에서 링크와 역링크를 확인하세요.
+- **검색과 자동 참조** — 바뀐 구간만 다시 색인하고 본문 일치도와 문서 사이의 연결을 함께 반영합니다. 에이전트는 현재 파일, 언어, 오류에 맞는 자료를 먼저 참고합니다.
+- **문서 편집** — ⌘E(Windows에서는 Ctrl+E)로 읽기, 편집, 실시간 분할 미리 보기를 전환하세요. 제목과 태그를 자동 완성하고, 다른 문서에서 링크 없이 언급한 곳을 찾아 연결할 수 있습니다. 작은 그래프에는 바로 연결된 문서가 보이고 ⌘K로 검색 결과를 좁혀 미리 볼 수 있습니다.
+- **건강도와 자가 정리** — 정리함에서 고립 문서, 끊긴 링크, 오래된 문서, 중복 후보, 격리·대기 중인 제안을 확인하세요. 컴퓨터가 한가할 때나 사용자가 ‘자가 정리’를 누르면 사서가 문서를 연결하고 중복을 정리합니다. AI 모델을 지정하면 내용이 비슷한 문서도 비교합니다.
+- **작업에서 배우기** — CLI 첫 턴의 검사 기록을 보존하고 여러 백엔드의 검사 결과를 같은 기준으로 판별합니다. 검사를 통과한 작업에서 해결책을 추립니다. 제안이 3건 모이거나 첫 제안이 들어온 지 10분이 지나면 사서가 정리합니다.
+- **릴리즈 검증** — macOS Tauri 검사 부하를 나누고 Windows `agentctl` 테스트를 병렬로 실행합니다. Windows 앱 테스트 여섯 그룹은 빌드 중에 준비를 시작합니다. 탭을 다시 열 때 대화가 유지되는지도 정형 모델로 재검증했습니다.
+
+<!-- en -->
+
+Edit home repo documents beside a live preview, explore related notes in the graph and let the curator tidy up your knowledge base.
+
+- **Private repositories** — If the firewall blocks a connection, create and connect a separate private copy containing only sanitized Markdown. The original stays intact. Momo removes sensitive information from blocked proposals locally and checks them again.
+- **Knowledge graph** — Choose Organic, Rings or Clusters and select a document to highlight connections up to two links away. Find your position on the minimap and inspect links and backlinks in the side panel.
+- **Search and recall** — Momo reindexes changed sections and ranks results by both text matches and document links. Agents prioritize references that match the current file, language and error.
+- **Document editing** — Press ⌘E (Ctrl+E on Windows) to cycle through reading, editing and a split live preview. Complete headings and tags as you type, turn unlinked mentions into links and see direct neighbors in a small graph. Press ⌘K to filter and preview search results.
+- **Health and cleanup** — The Inbox flags unlinked documents, broken links, stale pages, possible duplicates and quarantined or pending proposals. The curator links documents and consolidates duplicates when idle or when you choose **Clean up**. A configured AI model can also compare similar pages.
+- **Learning from work** — Momo keeps check results from the first CLI turn and evaluates them consistently across backends. It extracts solutions from verified work. The curator processes proposals when three accumulate or the oldest has waited ten minutes.
+- **Release checks** — We redistributed macOS Tauri checks and parallelized Windows `agentctl` tests. All six Windows app test groups start preparing during the build. We also rechecked the formal model for reopening a tab with its conversation intact.
+
 ## [0.18.51] - 2026-12-28
 
 홈 레포를 한 번 연결하면 페어링한 컴퓨터에서 검증된 해결책과 스킬을 함께 쓸 수 있습니다.

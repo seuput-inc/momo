@@ -53,9 +53,13 @@
 
 ## 홈 레포에 프로젝트 기록 남기기
 
-컴퓨터의 사이드바에서 **홈 레포**를 열고 쓰기 권한이 있는 비공개 GitHub 저장소를 연결하거나 새로 만드세요. 프로젝트 결정, 작업 절차, 해결책을 일반 Markdown 파일로 기록할 수 있습니다. macOS에서는 ⌘K, Windows에서는 Ctrl+K로 문서를 검색하거나 프로젝트 그래프에서 위키 링크를 따라가세요. 에이전트도 작업 중에 이 문서를 참고합니다. **정리함**에서 자동으로 반영된 내용을 확인하고 **되돌리기**로 기존 이력을 보존하면서 변경을 취소할 수 있습니다.
+컴퓨터의 사이드바에서 **홈 레포**를 열고 쓰기 권한이 있는 비공개 GitHub 저장소를 연결하거나 새로 만드세요. 방화벽이 연결을 막으면 사서가 원본을 그대로 두고 안전하게 정리한 비공개 사본을 만들어 연결할 수 있습니다. 페어링한 컴퓨터는 각자 GitHub 권한을 확인한 뒤 연결됩니다.
 
-페어링한 컴퓨터는 각자 GitHub 권한을 확인한 뒤 같은 홈 레포에 연결됩니다. Momo는 별도 작업에서 두 번 검증한 해결책을 스킬로 저장합니다. 사서는 기본적으로 로컬 규칙에 따라 제안을 정리합니다. AI를 쓰려면 **설정 › 오케스트레이션 › 홈 레포 사서**에서 모델을 선택하세요. 외부 에이전트가 문서를 읽도록 연결하려면 홈 레포 메뉴에서 **외부 MCP 복사**를 선택하세요.
+프로젝트 결정, 작업 절차, 해결책을 Markdown으로 기록하세요. ⌘E(Windows에서는 Ctrl+E)로 읽기, 편집, 실시간 분할 미리 보기를 전환합니다. 제목과 태그를 자동 완성하고 언급된 문서를 링크로 연결하거나, 그래프에서 프로젝트나 문서를 중심으로 탐색하세요. ⌘K(Windows에서는 Ctrl+K)로 본문과 링크를 함께 반영한 검색 결과를 좁혀 미리 볼 수 있습니다.
+
+문서가 바뀌면 수정한 부분만 다시 색인합니다. 에이전트는 이 색인에서 관련 문서를 찾고 CLI 첫 턴부터 검사를 통과한 작업에서 해결책을 배웁니다. 사서는 제안에 민감한 정보가 있는지 검사하고 제안이 3건 모이거나 10분이 지나면 정리합니다. 별도 작업에서 두 번 검증한 해결책은 스킬로 저장합니다.
+
+**정리함**에서 다섯 가지 건강도 지표를 살펴보세요. **자가 정리**를 누르거나 유휴 시간에 사서가 문서를 정리하도록 두세요. **되돌리기**로 이력을 유지하며 변경을 취소할 수 있습니다. 사서는 기본적으로 로컬 규칙을 따릅니다. AI를 쓰려면 **설정 › 오케스트레이션 › 홈 레포 사서**에서 모델을 선택하세요. 외부 에이전트를 읽기 전용으로 연결하려면 홈 레포 메뉴에서 **외부 MCP 복사**를 선택하세요.
 
 ## 봇에게 작업 맡기기
 
@@ -118,13 +122,15 @@ bun run dev
 
 `bun run dev`는 필요에 따라 네이티브 실행 파일과 Tauri 호스트를 빌드하고, 변경 사항을 바로 반영하는 렌더러를 별도 `momo-dev` 프로필로 실행합니다.
 
+릴리즈 워크플로는 macOS Tauri 검사와 Windows `agentctl` 테스트를 병렬로 실행하고 빌드 중에 Windows 앱 테스트 여섯 그룹을 준비합니다.
+
 - [Rust 워크스페이스](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
 - [별도 Tauri 빌드](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell`과 의존 크레이트 `momo-shell`, `momo-shell-preview`.
 
 ## 문서
 
 - [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
-- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.51](CHANGELOG.md#01851---2026-12-28)
+- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.52](CHANGELOG.md#01852---2026-12-28)
 
 ## 기여 · 보안 · 라이선스
 
