@@ -1,6 +1,7 @@
 //! One ordered bot mirror per connected host. A signal received during a read
 //! requests its successor. Dropping the link discards any reply still in flight.
 use super::*;
+use crate::remote::devices::client::{FeedAccess, FeedNotice};
 use crate::remote::devices::{self, Devices, host_call, notices};
 use crate::routines::{item_feeds, room_feeds};
 use std::time::Duration;
@@ -17,6 +18,7 @@ struct Demand {
     // A missed delta needs a fresh legacy copy. Ordinary protocol 2 notices
     // share the wakeup but leave this number alone.
     reseed: u64,
+    notice: Option<FeedNotice>,
 }
 
 pub(crate) fn control_devices() -> Vec<Value> {
@@ -178,8 +180,25 @@ impl Services {
         let legacy = refresh.borrow().legacy;
         match data["kind"].as_str() {
             Some("itemsV2") => {
-                refresh.send_modify(|_| {});
-                item_feeds::changed(Some(device), false);
+                let (Some(link), Some(generation)) =
+                    (data["link"].as_u64(), data["generation"].as_u64())
+                else {
+                    return;
+                };
+                if source.link != Some(link)
+                    || !self
+                        .links()
+                        .is_some_and(|links| client.item_owner_on(&links, link))
+                {
+                    return;
+                }
+                let notice = FeedNotice {
+                    client: client.id,
+                    link,
+                    generation,
+                };
+                refresh.send_modify(|demand| demand.notice = Some(notice));
+                item_feeds::peer_changed(device, notice);
             }
             Some("bots") if legacy => {
                 let applied = control.bots_remote(&json!({"device":device,"name":source.name,"online":true,"change":data["data"]}));
@@ -216,6 +235,7 @@ impl Services {
         let mut since = None;
         let mut failures = 0;
         let mut listed = None;
+        let mut consumed = None;
         // The host tells what a room's members do per link: the rooms shown here are asked for on this one.
         for room in room_feeds::watched_on(&device) {
             let ask = json!({"request": room_feeds::watch_request(&room, true)});
@@ -227,8 +247,14 @@ impl Services {
             if let Some(version) = since.take() {
                 query["since"] = version;
             }
-            let read =
-                host_call::request_in(links, &device, items_feed::PEER_QUERY, query, None).await;
+            // The same watch also wakes for a legacy list and for retries. Only the first
+            // delta after a new item notice can join the viewers of this host.
+            let automatic = demand
+                .notice
+                .filter(|notice| Some(*notice) != consumed && query["since"].is_string())
+                .map(|notice| (notice, FeedAccess::Owner));
+            consumed = demand.notice;
+            let read = host_call::items_in(links, &device, query, Some(link), automatic).await;
             let mut ok = false;
             if let Ok(feed) = read
                 && feed["protocol"] == 2

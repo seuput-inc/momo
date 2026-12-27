@@ -3,6 +3,7 @@ import { act } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotWorker } from "../../../../shared/bots";
+import type { ItemsV2Request, RateWorker } from "../../../../shared/items-v2";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { PHONE_QUERY } from "../../../hooks/shell-queries";
 import { useRailHoldsWorkers } from "../../../hooks/use-panel-holds-work";
@@ -31,8 +32,16 @@ Object.assign(window, {
 	requestAnimationFrame: (callback: () => void) => setTimeout(callback, 0),
 	cancelAnimationFrame: (handle: ReturnType<typeof setTimeout>) => clearTimeout(handle),
 });
+const itemsV2 = vi.fn(
+	async (_device: string | null, _request: ItemsV2Request): Promise<unknown> => ({
+		protocol: 2,
+		bot: bots.bot?.id,
+		workers: bots.bot?.workers ?? [],
+		live: [],
+	}),
+);
 Reflect.set(window, "omp", {
-	bots: { itemsV2: async () => ({ workers: bots.bot?.workers ?? [], live: [] }) },
+	bots: { itemsV2 },
 	rpc: {
 		getJobs: vi.fn(async () => ({ type: "response", command: "get_jobs", success: true, data: { rows: [] } })),
 	},
@@ -80,7 +89,7 @@ vi.mock("../../panels/use-repository", async original => ({
 
 // A bot chat: the pane's tab is the bot's, with its items and workers.
 const bots = vi.hoisted(() => ({
-	bot: null as null | { id: string; name: string; workers: BotWorker[] },
+	bot: null as null | { id: string; name: string; device?: string; workers: BotWorker[] },
 	items: [] as unknown[],
 }));
 vi.mock("../../../lib/bots-source", () => ({ useBotsAvailable: () => bots.bot !== null }));
@@ -103,6 +112,7 @@ const actions = vi.hoisted(() => ({
 }));
 vi.mock("../../../hooks/use-chat-inspector", () => ({ revealBotPanel: actions.revealBotPanel }));
 vi.mock("../../bots/items/item-place", () => ({ showBotItemInPanel: actions.showBotItemInPanel }));
+vi.mock("../../bots/items/item-store", () => ({ openItem: vi.fn() }));
 vi.mock("../../../lib/composer-handoff", () => ({ handToTab: actions.handToTab }));
 
 // The rail reads its width once before paint and then from a ResizeObserver: both answer `layout.width`.
@@ -141,7 +151,7 @@ let container: HTMLElement;
 let pane: HTMLElement;
 let root: Root;
 
-async function mount(): Promise<void> {
+async function mount(view = <WorkRail />): Promise<void> {
 	useTabsStore.setState({
 		tabs: [{ id: "t1", cwd: "/w", status: "ready", kind: "agent", unreadDone: false }],
 		activeTabId: "t1",
@@ -156,7 +166,7 @@ async function mount(): Promise<void> {
 	await act(async () => {
 		root.render(
 			<I18nProvider>
-				<WorkRail />
+				{view}
 				<Probe />
 			</I18nProvider>,
 		);
@@ -195,6 +205,7 @@ beforeEach(() => {
 	repo.value = { changes: null, compare: null };
 	bots.bot = null;
 	bots.items = [];
+	itemsV2.mockReset();
 	board.status = { label: null, spoken: null, state: "idle" };
 	board.sheets = [];
 	for (const action of Object.values(actions)) action.mockClear();
@@ -490,12 +501,149 @@ describe("WorkRail on a phone: one dense line that opens the sheet (#72)", () =>
 		bots.bot.workers = [first, { ...second, live: { phase: "tool_running", tool: "shell" } }];
 		await act(async () => vi.advanceTimersByTimeAsync(4000));
 		expect(part("rate")?.textContent).toBe("~48 tok/s");
+		expect(itemsV2.mock.calls.map(([, request]) => request.action)).toEqual(Array(5).fill("botRates"));
 		bots.bot.workers = [first, { ...second, state: "idle" }];
 		await act(async () => vi.advanceTimersByTimeAsync(1000));
 		expect(part("rate")?.textContent).toBe("40 tok/s");
 		bots.bot.workers = [{ ...first, state: "idle" }];
 		await act(async () => vi.advanceTimersByTimeAsync(1000));
 		expect(part("rate")).toBeNull();
+	});
+
+	it("drops a carried tool rate on a new turn, item or worker device", async () => {
+		vi.useFakeTimers();
+		asPhone();
+		bots.bot = { id: "momo", name: "Momo", workers: WORKERS };
+		const sample: RateWorker = {
+			session: "s0",
+			state: "working",
+			itemId: "i1",
+			live: { elapsed: 2000, tokensPerSecond: 42 },
+		};
+		const tool = { ...sample, live: { phase: "tool_running", elapsed: 3000 } };
+		const read = (worker: RateWorker) =>
+			itemsV2.mockResolvedValueOnce({ protocol: 2, bot: "momo", workers: [worker] });
+		read(sample);
+		read(tool);
+		read({ ...tool, live: { ...tool.live, elapsed: 100 } });
+		read(sample);
+		read({ ...tool, itemId: "i2" });
+		read(sample);
+		read({ ...tool, device: "other" });
+		await mount();
+		for (const rate of [42, 0, 42, 0, 42, 0]) {
+			await act(async () => vi.advanceTimersByTimeAsync(1000));
+			expect(part("rate")?.textContent).toBe(rate ? "42 tok/s" : undefined);
+		}
+	});
+
+	it("tries botRates once on an older paired link, then polls Home for the meter", async () => {
+		vi.useFakeTimers();
+		const worker = { ...WORKERS[0]!, live: { tokensPerSecond: 28 } };
+		bots.bot = { id: "momo", device: "far", name: "Momo", workers: [worker] };
+		itemsV2.mockRejectedValueOnce(new Error("[tool_error] Invalid protocol 2 item query."));
+		await mount();
+		expect(part("rate")?.textContent).toBe("28 tok/s");
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		expect(itemsV2.mock.calls).toEqual(
+			["botRates", "botHome", "botHome"].map(action => ["far", { protocol: 2, action, bot: "momo" }]),
+		);
+	});
+
+	it("neither overlaps a slow read nor starts a fallback after the rail leaves", async () => {
+		vi.useFakeTimers();
+		bots.bot = { id: "momo", device: "far", name: "Momo", workers: WORKERS };
+		const pending = Promise.withResolvers<unknown>();
+		itemsV2.mockReturnValueOnce(pending.promise);
+		await mount();
+		await act(async () => {
+			document.dispatchEvent(new Event("visibilitychange"));
+			await vi.advanceTimersByTimeAsync(2000);
+		});
+		await act(async () => useUiStore.setState({ panelVisible: true }));
+		expect(rail()).toBeNull();
+		await act(async () => {
+			pending.reject(new Error("Invalid protocol 2 item query."));
+			await vi.advanceTimersByTimeAsync(30_000);
+		});
+		expect(itemsV2.mock.calls).toEqual([["far", { protocol: 2, action: "botRates", bot: "momo" }]]);
+	});
+
+	it("averages a group's local and paired meters, polling only members at work", async () => {
+		vi.useFakeTimers();
+		const { RoomRail } = await import("../../bots/rooms/RoomRail");
+		const members = WORKERS.map((worker, index) => {
+			const member = { id: worker.session, name: worker.title, device: index === 1 ? "far" : undefined };
+			return {
+				...member,
+				bot: {
+					...member,
+					folder: "/work",
+					home: null,
+					sessions: [],
+					paused: false,
+					model: null,
+					autoApprove: false,
+					reach: [],
+					staleDays: null,
+					createdAt: "",
+					workers: [worker],
+				},
+			};
+		});
+		itemsV2.mockImplementation(async (device, request) => {
+			if (request.action !== "botRates") throw new Error("Unexpected read");
+			const live = { tokensPerSecond: device ? 54 : 44, estimatedRate: !!device };
+			return { protocol: 2, bot: request.bot, workers: [{ session: request.bot, state: "working", live }] };
+		});
+		await mount(
+			<RoomRail
+				members={members}
+				room={{
+					id: "group",
+					name: "Group",
+					members: members.map(m => m.id),
+					replyMode: "all",
+					createdAt: "",
+					messages: [],
+					lastSeq: 0,
+					seen: {},
+					threads: {},
+				}}
+			/>,
+		);
+		expect(part("rate")?.textContent).toBe("~49 tok/s");
+		await act(async () => vi.advanceTimersByTimeAsync(1000));
+		const round = [
+			[null, { protocol: 2, action: "botRates", bot: "s0" }],
+			["far", { protocol: 2, action: "botRates", bot: "s1" }],
+		];
+		expect(itemsV2.mock.calls).toEqual([...round, ...round]);
+	});
+
+	it("suspends the meter in a hidden window and never retries a transport error as Home", async () => {
+		vi.useFakeTimers();
+		const worker = { ...WORKERS[0]!, live: { tokensPerSecond: 28 } };
+		bots.bot = { id: "momo", device: "far", name: "Momo", workers: [worker] };
+		Reflect.set(document, "visibilityState", "hidden");
+		itemsV2.mockRejectedValueOnce(new Error("[remote_timeout] No reply"));
+		try {
+			await mount();
+			await act(async () => vi.advanceTimersByTimeAsync(2000));
+			expect(itemsV2).not.toHaveBeenCalled();
+			await act(async () => {
+				Reflect.set(document, "visibilityState", "visible");
+				document.dispatchEvent(new Event("visibilitychange"));
+				await vi.advanceTimersByTimeAsync(1000);
+			});
+			expect(itemsV2.mock.calls).toEqual([["far", { protocol: 2, action: "botRates", bot: "momo" }]]);
+			expect(part("rate")).toBeNull();
+			await act(async () => vi.advanceTimersByTimeAsync(29_000));
+			expect(itemsV2.mock.calls.map(([, request]) => request.action)).toEqual(["botRates", "botRates"]);
+			expect(part("rate")?.textContent).toBe("28 tok/s");
+		} finally {
+			Reflect.set(document, "visibilityState", "visible");
+		}
 	});
 
 	it("averages each generating session once and omits the rate when no worker streams", () => {

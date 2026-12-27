@@ -6,8 +6,9 @@
  */
 import { memo, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import type { Bot, BotWorker, Room, RoomMember } from "../../../../shared/bots";
-import { useBotHome } from "../../../hooks/use-bot-home";
+import type { Bot, Room, RoomMember } from "../../../../shared/bots";
+import type { RateWorker } from "../../../../shared/items-v2";
+import { useBotRates } from "../../../hooks/use-bot-home";
 import { usePanelHoldsWork } from "../../../hooks/use-panel-holds-work";
 import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
@@ -31,20 +32,20 @@ const MemberRate = memo(function MemberRate({
 	publish,
 }: {
 	bot: Bot;
-	publish: (bot: string, workers: readonly BotWorker[] | null) => void;
+	publish: (bot: string, workers: readonly RateWorker[] | null) => void;
 }) {
 	const online = useBotsStore(s => s.hostLive(bot.device));
-	const { fresh, workers } = useBotHome(bot, { online, active: true, hasRunningWork: true });
+	const workers = useBotRates(bot, online);
 	const key = botPageKey(bot.id, bot.device);
-	useLayoutEffect(() => publish(key, fresh ? workers : null), [fresh, key, publish, workers]);
+	useLayoutEffect(() => publish(key, workers), [key, publish, workers]);
 	useLayoutEffect(() => () => publish(key, null), [key, publish]);
 	return null;
 });
 
 /** The average speed over every member's workers, as a bot's rail says its own. */
 function RoomRate({ bots, line, home }: { bots: readonly Bot[]; line: boolean; home: () => void }) {
-	const [read, setRead] = useState<ReadonlyMap<string, readonly BotWorker[]>>(new Map());
-	const publish = useCallback((bot: string, workers: readonly BotWorker[] | null) => {
+	const [read, setRead] = useState<ReadonlyMap<string, readonly RateWorker[]>>(new Map());
+	const publish = useCallback((bot: string, workers: readonly RateWorker[] | null) => {
 		setRead(known => {
 			if (known.get(bot) === (workers ?? undefined)) return known;
 			const next = new Map(known);

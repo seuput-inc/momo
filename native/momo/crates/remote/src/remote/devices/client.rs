@@ -20,10 +20,14 @@
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use futures_util::future::BoxFuture;
+use futures_util::{
+    FutureExt,
+    future::{BoxFuture, WeakShared},
+};
 
 use serde_json::{Map, Value, json};
 use tokio::sync::oneshot;
@@ -158,6 +162,59 @@ struct Inner {
 }
 
 type Answer = Result<Value, LinkError>;
+type SharedFeed = (u64, WeakShared<BoxFuture<'static, Answer>>);
+
+/// A validated item invalidation, before either the mirror or any window is woken.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct FeedNotice {
+    pub client: u64,
+    pub link: u64,
+    pub generation: u64,
+}
+
+impl FeedNotice {
+    pub fn token(self) -> String {
+        format!("{}.{}.{}", self.client, self.link, self.generation)
+    }
+}
+
+/// The router authorizes a paired page independently, and filters that page's reply.
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+pub enum FeedAccess {
+    Owner,
+    Web(String),
+}
+
+#[derive(Clone, Eq, Hash, PartialEq)]
+struct FeedKey {
+    profile: PathBuf,
+    access: FeedAccess,
+    notice: FeedNotice,
+    since: String,
+    timeout: u64,
+}
+
+/// Only callers hold the future alive. The last cancellation stops the wire read.
+struct PendingFeed {
+    client: Arc<Client>,
+    key: FeedKey,
+    id: u64,
+    link: wire::Link,
+}
+
+impl Drop for PendingFeed {
+    fn drop(&mut self) {
+        let mut requests = self.client.requests();
+        if requests
+            .feeds
+            .get(&self.key)
+            .is_some_and(|(id, _)| *id == self.id)
+        {
+            requests.feeds.remove(&self.key);
+        }
+        requests.expire(self.id, self.key.notice.link, &self.link);
+    }
+}
 
 /// Who waits for a request's answer: a caller in the core, or main's call `call` (`remote.client.send`), told by a
 /// `remote.client.answer` event; `done` ends its deadline.
@@ -176,6 +233,26 @@ struct Requests {
     link: Option<(u64, wire::Link)>,
     next: u64,
     pending: HashMap<u64, (Option<ScheduleMethod>, Waiter)>,
+    item_generation: u64,
+    feeds: HashMap<FeedKey, SharedFeed>,
+    /// Only this link rejected the lightweight worker meter.
+    home_only: Option<u64>,
+}
+
+impl Requests {
+    fn expire(&mut self, id: u64, link_id: u64, link: &wire::Link) -> Option<Waiter> {
+        let (_, waiter) = self.pending.remove(&id)?;
+        if self
+            .link
+            .as_ref()
+            .is_some_and(|(current, _)| *current == link_id)
+        {
+            link.command(Command::Send(
+                format!("{{\"t\":\"cancel\",\"id\":{id}}}").into_bytes(),
+            ));
+        }
+        Some(waiter)
+    }
 }
 
 pub struct Client {
@@ -1033,6 +1110,8 @@ impl Client {
             if link.is_some_and(|link| requests.link.as_ref().map(|(id, _)| *id) != Some(link)) {
                 return Vec::new();
             }
+            requests.feeds.clear();
+            requests.home_only = None;
             (requests.link.take(), std::mem::take(&mut requests.pending))
         };
         // Close before a failed send can report a lost link as an ordinary relay close.
@@ -1098,6 +1177,18 @@ impl Client {
                 &format!("{name} is offline"),
             ));
         };
+        let id = self.send_locked(&mut requests, &link, method, params, waiter)?;
+        Ok((id, link_id, link))
+    }
+
+    fn send_locked(
+        &self,
+        requests: &mut Requests,
+        link: &wire::Link,
+        method: &str,
+        params: Value,
+        waiter: Waiter,
+    ) -> Result<u64, LinkError> {
         requests.next += 1;
         let id = requests.next;
         let frame =
@@ -1113,24 +1204,13 @@ impl Client {
             .pending
             .insert(id, (ScheduleMethod::of(method), waiter));
         link.command(Command::Send(bytes));
-        Ok((id, link_id, link))
+        Ok(id)
     }
 
     /// Request `id` is past its deadline: the host is told to stop a read it can still stop (a write it started runs
     /// on). The waiter, if it still waits.
     fn expire(&self, id: u64, link_id: u64, link: &wire::Link) -> Option<Waiter> {
-        let mut requests = self.requests();
-        let (_, waiter) = requests.pending.remove(&id)?;
-        if requests
-            .link
-            .as_ref()
-            .is_some_and(|(current, _)| *current == link_id)
-        {
-            link.command(Command::Send(
-                format!("{{\"t\":\"cancel\",\"id\":{id}}}").into_bytes(),
-            ));
-        }
-        Some(waiter)
+        self.requests().expire(id, link_id, link)
     }
 
     /// Main's request (`remote.client.send`), answered by a `remote.client.answer` event: from the link's drain in
@@ -1175,6 +1255,99 @@ impl Client {
         timeout_ms: Option<u64>,
     ) -> BoxFuture<'static, Answer> {
         self.request_on(None, method, params, timeout_ms)
+    }
+
+    /// Only join an outstanding delta from this very notification. The peer request contains no
+    /// admission or sharing metadata. The ordinary request path still handles seeds and manual reads.
+    pub(super) fn refresh_items(
+        self: &Arc<Self>,
+        profile: &Path,
+        notice: FeedNotice,
+        access: FeedAccess,
+        since: &str,
+        timeout_ms: Option<u64>,
+    ) -> BoxFuture<'static, Answer> {
+        let timeout = timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
+        let method = super::host_call::ITEMS_QUERY;
+        let params = json!({"protocol":2,"action":"itemsFeed","since":since});
+        let mut requests = self.requests();
+        let Some((_, link)) = requests
+            .link
+            .clone()
+            .filter(|(id, _)| self.id == notice.client && *id == notice.link)
+        else {
+            return Box::pin(async { Err(LinkError::new("remote_offline", "The link closed")) });
+        };
+        if notice.generation != requests.item_generation
+            || since.is_empty()
+            || since.starts_with("v1:")
+        {
+            drop(requests);
+            return self.request_on(Some(notice.link), method, params, timeout_ms);
+        }
+        let key = FeedKey {
+            profile: profile.to_owned(),
+            notice,
+            access,
+            since: since.to_owned(),
+            timeout,
+        };
+        if let Some((id, read)) = requests.feeds.get(&key)
+            && requests.pending.contains_key(id)
+            && let Some(read) = read.upgrade()
+        {
+            return Box::pin(read);
+        }
+        let (answer, answered) = oneshot::channel();
+        let id = match self.send_locked(&mut requests, &link, method, params, Waiter::Core(answer))
+        {
+            Ok(id) => id,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let guard = PendingFeed {
+            client: self.clone(),
+            id,
+            link,
+            key: key.clone(),
+        };
+        let read = async move {
+            let _guard = guard;
+            tokio::select! {
+                answer = answered => answer.unwrap_or_else(|_| Err(LinkError::new("remote_offline", "The link closed"))),
+                () = clock::sleep(Duration::from_millis(timeout)) => {
+                    Err(LinkError::new("timeout", &format!("{method} timed out after {timeout} ms")))
+                }
+            }
+        }.boxed().shared();
+        requests
+            .feeds
+            .insert(key, (id, read.downgrade().expect("new feed read")));
+        Box::pin(read)
+    }
+
+    /// Older peers know botHome on this same channel. A real read error never probes Home,
+    /// and a replacement link gets its own capability probe.
+    pub(super) async fn bot_rates(self: &Arc<Self>, link: u64, mut params: Value) -> Answer {
+        let method = super::host_call::ITEMS_QUERY;
+        if self.requests().home_only != Some(link) {
+            match self
+                .request_on(Some(link), method, params.clone(), None)
+                .await
+            {
+                Err(error)
+                    if matches!(error.code.as_str(), "tool_error" | "invalid_params")
+                        && error.message == "Invalid protocol 2 item query." =>
+                {
+                    let mut requests = self.requests();
+                    if requests.link.as_ref().is_some_and(|(id, _)| *id == link) {
+                        requests.home_only = Some(link);
+                    }
+                }
+                other => return other,
+            }
+        }
+        params["action"] = json!("botHome");
+        self.request_on(Some(link), method, params, None).await
     }
 
     /// The challenge came from this exact connection. Never retry a
@@ -1315,6 +1488,21 @@ impl Client {
                         && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
                     {
                         match kind {
+                            "itemsV2" => {
+                                // Fence old reads before the event can wake the mirror or any viewer.
+                                let generation = {
+                                    let mut requests = self.requests();
+                                    if requests.link.as_ref().map(|(id, _)| *id) != Some(link) {
+                                        return true;
+                                    }
+                                    requests.item_generation += 1;
+                                    requests.item_generation
+                                };
+                                self.events.send(
+                                    "remote.client.notice",
+                                    &json!({"client":self.id,"link":link,"generation":generation,"kind":kind,"data":data}),
+                                );
+                            }
                             "itemCheck" => self.events.send(
                                 "remote.client.notice",
                                 &json!({"client":self.id,"link":link,"kind":kind,"data":data}),
@@ -1606,12 +1794,10 @@ mod tests {
         all
     }
 
-    #[tokio::test]
-    async fn memory_sync_sees_only_live_links_of_its_profile_and_connection() {
+    async fn devices_with(client: &Arc<Client>, dir: &Path) -> Arc<Devices> {
         use crate::remote::devices;
         use crate::server::Call;
 
-        let (client, _commands, dir, _told) = online_client_told("sync-hosts");
         let events = &client.events;
         let call = |params: Value| Call {
             params: serde_json::value::to_raw_value(&params).unwrap(),
@@ -1635,6 +1821,16 @@ mod tests {
             .inner()
             .clients
             .insert(client.device_id.clone(), client.clone());
+        device
+    }
+
+    #[tokio::test]
+    async fn memory_sync_sees_only_live_links_of_its_profile_and_connection() {
+        use crate::remote::devices;
+        let (client, _commands, dir, _told) = online_client_told("sync-hosts");
+        let events = &client.events;
+        let local = &client.identity.device_id;
+        let device = devices_with(&client, &dir).await;
         let (other, _keep, _frames) = Events::capture();
         assert!(devices::online_hosts(&other, &dir).is_none());
         assert!(devices::online_hosts(events, &dir.join("other")).is_none());
@@ -1649,6 +1845,271 @@ mod tests {
         );
         device.dispose().await;
         assert!(devices::online_hosts(events, &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn items_notice(client: &Client, told: &mut Told, link: u64) -> FeedNotice {
+        let event = json!({"event":notices::ITEMS_V2_CHANGED, "data":{"protocol":2}});
+        assert!(client.route(link, "evt", event.to_string().as_bytes()));
+        let (_, data) = told_now(told)
+            .into_iter()
+            .find(|(_, v)| v["kind"] == "itemsV2")
+            .unwrap();
+        assert_eq!(data["client"], client.id);
+        assert_eq!(data["link"], link);
+        let generation = data["generation"].as_u64().unwrap();
+        assert_eq!(client.requests().item_generation, generation);
+        FeedNotice {
+            client: client.id,
+            link,
+            generation,
+        }
+    }
+
+    fn answer_request(client: &Client, request: &Value, result: &Value) {
+        let reply = json!({"t":"res", "id":request["id"], "ok":true, "result":result});
+        assert!(client.route(
+            client.current_link().unwrap(),
+            "res",
+            reply.to_string().as_bytes()
+        ));
+    }
+
+    #[tokio::test]
+    async fn items_feed_one_host_notice_joins_a_mirror_and_three_windows_only_while_pending() {
+        use crate::remote::devices::host_call::{ITEMS_QUERY, items_in, page_items};
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, mut commands, dir, mut told) = online_client_told("items-feed");
+        let devices = devices_with(&client, &dir).await;
+        let host = &client.device_id;
+        let pin = json!("A".repeat(43));
+        client.inner().host.insert("staticPub".into(), pin.clone());
+        devices
+            .hosts
+            .relock()
+            .put(
+                json!({
+                    "deviceId":host, "name":"studio", "addresses":[], "staticPub":pin
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            )
+            .unwrap();
+        let query = json!({"protocol":2, "action":"itemsFeed", "since":"e.1"});
+        let delta = json!({"protocol":2,"kind":"delta","base":"e.1","version":"e.2"});
+        let notice = items_notice(&client, &mut told, 1);
+        let owner = || Some((notice, FeedAccess::Owner));
+        // The previous path: even identical queries without an automatic notice are four reads.
+        let mut manual: Vec<_> = (0..4)
+            .map(|_| Box::pin(page_items(&dir, host, query.clone(), None)))
+            .collect();
+        for read in &mut manual {
+            assert!(futures_util::poll!(read).is_pending());
+        }
+        assert_eq!(client.requests().pending.len(), 4);
+        for _ in 0..4 {
+            let frame = sent(&mut commands);
+            assert_eq!(frame["method"], ITEMS_QUERY);
+            answer_request(&client, &frame, &delta);
+        }
+        for read in manual {
+            assert_eq!(read.await.unwrap(), delta);
+        }
+        let mut mirror = Box::pin(items_in(&devices, host, query.clone(), Some(1), owner()));
+        assert!(futures_util::poll!(&mut mirror).is_pending());
+        let mut pages: Vec<_> = (0..3)
+            .map(|_| Box::pin(page_items(&dir, host, query.clone(), owner())))
+            .collect();
+        for read in &mut pages {
+            assert!(futures_util::poll!(read).is_pending());
+        }
+        let frame = sent(&mut commands);
+        assert_eq!(frame["params"], query);
+        assert_eq!(client.requests().pending.len(), 1);
+        assert!(commands.try_recv().is_err());
+        // Even while that exact delta is in flight, manual reads and recovery seeds go out alone.
+        let seed = json!({"protocol":2, "action":"itemsFeed"});
+        for (request, trigger) in [(&query, None), (&seed, owner()), (&seed, owner())] {
+            let mut read = Box::pin(page_items(&dir, host, request.clone(), trigger));
+            assert!(futures_util::poll!(&mut read).is_pending());
+            let separate = sent(&mut commands);
+            assert_eq!(&separate["params"], request);
+            assert_ne!(separate["id"], frame["id"]);
+            answer_request(&client, &separate, &json!("separate"));
+            assert_eq!(read.await.unwrap(), "separate");
+        }
+        // Cancelling the first caller leaves the other three in charge of the request.
+        drop(mirror);
+        assert!(commands.try_recv().is_err());
+        answer_request(&client, &frame, &delta);
+        // End of wire read, even before the first three callers have polled their replies.
+        let mut later = Box::pin(page_items(&dir, host, query.clone(), owner()));
+        assert!(futures_util::poll!(&mut later).is_pending());
+        let newer = sent(&mut commands);
+        assert_ne!(frame["id"], newer["id"]);
+        for read in pages {
+            assert_eq!(read.await.unwrap(), delta);
+        }
+        assert_eq!(client.requests().feeds.len(), 1);
+        // The host was replaced after the wire answer but before this caller ran.
+        answer_request(&client, &newer, &delta);
+        devices.hosts.relock().remove(host).unwrap();
+        assert_eq!(later.await.unwrap_err().code, "remote_offline");
+        assert!(client.requests().feeds.is_empty());
+        assert!(
+            page_items(&dir.join("other"), host, query, owner())
+                .await
+                .is_err()
+        );
+        assert!(commands.try_recv().is_err());
+        devices.dispose().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn items_feed_fences_each_notice_profile_authority_cursor_deadline_and_link() {
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, mut commands, dir, mut told) = online_client_told("items-fences");
+        let first = items_notice(&client, &mut told, 1);
+        let read = |notice, access, since: &str, timeout| {
+            client.refresh_items(&dir, notice, access, since, timeout)
+        };
+        let owner = |notice| read(notice, FeedAccess::Owner, "e.1", None);
+        let first_read = owner(first);
+        let first_frame = sent(&mut commands);
+        let next = items_notice(&client, &mut told, 1);
+        assert_ne!(next, first);
+        let shared = owner(next);
+        let also = owner(next);
+        let frame = sent(&mut commands);
+        assert!(commands.try_recv().is_err());
+        let wrong = FeedNotice {
+            client: client.id + 1,
+            ..next
+        };
+        assert_eq!(owner(wrong).await.unwrap_err().code, "remote_offline");
+        assert!(commands.try_recv().is_err());
+        let other = [
+            owner(first), // late IPC for the older push cannot join either generation
+            read(next, FeedAccess::Owner, "e.2", None),
+            read(next, FeedAccess::Owner, "e.1", Some(100)),
+            read(next, FeedAccess::Web("phone".into()), "e.1", None),
+            read(next, FeedAccess::Web("tablet".into()), "e.1", None),
+            client.refresh_items(&dir.join("other"), next, FeedAccess::Owner, "e.1", None),
+            read(next, FeedAccess::Owner, "v1:e.1", None),
+            read(next, FeedAccess::Owner, "v1:e.1", None),
+        ];
+        for (index, future) in other.into_iter().enumerate() {
+            let separate = sent(&mut commands);
+            assert_ne!(separate["id"], first_frame["id"]);
+            assert_ne!(separate["id"], frame["id"]);
+            answer_request(&client, &separate, &json!(index));
+            assert_eq!(future.await.unwrap(), index);
+        }
+        assert!(commands.try_recv().is_err());
+        // Only the last drop cancels, exactly once, on the original link.
+        drop(shared);
+        assert!(commands.try_recv().is_err());
+        drop(also);
+        assert_eq!(sent(&mut commands), json!({"t":"cancel","id":frame["id"]}));
+        assert!(commands.try_recv().is_err());
+        client.drop_requests(Some(1), &LinkError::new("remote_offline", "lost"));
+        assert_eq!(first_read.await.unwrap_err().code, "remote_offline");
+        let (link, mut replacement) = wire::Link::detached();
+        client.requests().link = Some((2, link));
+        assert_eq!(owner(next).await.unwrap_err().code, "remote_offline");
+        let fresh = items_notice(&client, &mut told, 2);
+        let a = owner(fresh);
+        let b = owner(fresh);
+        let latest = sent(&mut replacement);
+        assert!(replacement.try_recv().is_err());
+        let failure =
+            json!({"id":latest["id"],"ok":false,"error":{"code":"denied","message":"no"}});
+        assert!(client.route(2, "res", failure.to_string().as_bytes()));
+        for result in [a.await, b.await] {
+            assert_eq!(result.unwrap_err().code, "denied");
+        }
+        assert!(client.requests().pending.is_empty());
+        assert!(client.requests().feeds.is_empty());
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn items_feed_late_join_keeps_the_wire_deadline_and_expires_once() {
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, mut commands, dir, mut told) = online_client_told("items-deadline");
+        let notice = items_notice(&client, &mut told, 1);
+        let ask = || client.refresh_items(&dir, notice, FeedAccess::Owner, "e.1", Some(500));
+        clock::set_manual(10_000);
+        let mut early = ask();
+        let frame = sent(&mut commands);
+        assert!(futures_util::poll!(&mut early).is_pending());
+        clock::advance(499).await;
+        let mut late = ask();
+        assert!(futures_util::poll!(&mut late).is_pending());
+        assert!(commands.try_recv().is_err());
+        clock::advance(1).await;
+        let results = [
+            futures_util::poll!(&mut late),
+            futures_util::poll!(&mut early),
+        ];
+        clock::set_real();
+        for result in results {
+            assert!(
+                matches!(result, std::task::Poll::Ready(Err(error)) if error.code == "timeout")
+            );
+        }
+        assert_eq!(sent(&mut commands), json!({"t":"cancel","id":frame["id"]}));
+        assert!(commands.try_recv().is_err());
+        assert!(client.requests().pending.is_empty());
+        assert!(client.requests().feeds.is_empty());
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn bot_rates_probe_is_per_link_and_only_unknown_queries_fall_back_to_home() {
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, mut commands, dir) = online_client("bot-rates");
+        let query = json!({"protocol":2,"action":"botRates","bot":"b"});
+        let mut denied = Box::pin(client.bot_rates(1, query.clone()));
+        assert!(futures_util::poll!(&mut denied).is_pending());
+        let frame = sent(&mut commands);
+        assert_eq!(frame["params"], query);
+        let error = |id: &Value, code: &str, message: &str| {
+            let reply = json!({"id":id,"ok":false,"error":{"code":code,"message":message}});
+            assert!(client.route(1, "res", reply.to_string().as_bytes()));
+        };
+        error(&frame["id"], "tool_error", "No such bot on this computer.");
+        assert_eq!(denied.await.unwrap_err().code, "tool_error");
+        assert!(commands.try_recv().is_err());
+        for index in 0..2 {
+            let mut old = Box::pin(client.bot_rates(1, query.clone()));
+            assert!(futures_util::poll!(&mut old).is_pending());
+            if index == 0 {
+                let probe = sent(&mut commands);
+                assert_eq!(probe["params"], query);
+                error(&probe["id"], "tool_error", "Invalid protocol 2 item query.");
+                assert!(futures_util::poll!(&mut old).is_pending());
+            }
+            let home = sent(&mut commands);
+            assert_eq!(
+                home["params"],
+                json!({"protocol":2,"action":"botHome","bot":"b"})
+            );
+            answer_request(&client, &home, &json!({"workers":[]}));
+            assert_eq!(old.await.unwrap()["workers"], json!([]));
+        }
+        client.requests().link.as_mut().unwrap().0 = 2;
+        let mut new = Box::pin(client.bot_rates(2, query.clone()));
+        assert!(futures_util::poll!(&mut new).is_pending());
+        let current = sent(&mut commands);
+        assert_eq!(current["params"], query);
+        answer_request(&client, &current, &json!({"workers":[{"session":"s"}]}));
+        assert_eq!(new.await.unwrap()["workers"][0]["session"], "s");
+        client.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -13,24 +13,28 @@ use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::js::{one_line, trim};
 use super::super::sessions::queue::item_starts;
-use super::super::state::{BackgroundTaskInfo, LiveWorkerInfo};
+use super::super::state::{BackgroundTaskInfo, LiveWorkerInfo, WorkerRead};
 use super::super::types::{
     ControlTab, DeviceState, Schedule, ScheduleEvent, ScheduleFrequency, ScheduleRun,
     SchedulesState,
 };
 use super::super::util::join;
 use super::super::wrap::AGENT_SCHEDULE_PREFIX;
-use super::bots::{BotView, collect_worker_items, new_id, validate_item_batch, worker_tab};
-use super::item_project::item_project;
+use super::bots::{
+    BotView, collect_worker_items, new_id, validate_item_batch, worker_links, worker_state,
+    worker_tab,
+};
+use super::item_project::ItemProjects;
 use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{
     EvidenceSource, EvidenceStatus, HistoryCursor, ItemRecord, Items, STATUSES, parse_iso,
 };
-use crate::routines::sidebar_projects::listed;
+use crate::remote::devices::host_call::FeedRefresh;
+pub use crate::remote::devices::host_call::ITEMS_QUERY as PEER_QUERY;
+use crate::routines::sidebar_projects::{Listed, listed};
 
 const MAX_SAFE: u64 = (1 << 53) - 1;
-pub const PEER_QUERY: &str = "host.bots.itemsV2";
 pub const PEER_CHANGE: &str = "host.bots.itemsChange";
 /// Bound simultaneous session reads while returning a line for every running worker.
 pub(super) const LIVE_BATCH: usize = 8;
@@ -77,6 +81,47 @@ fn reply_fields(value: &mut Value, known: &[&str]) -> R<()> {
     Ok(())
 }
 
+// A peer predating botRates can answer with Home. Keep only the requested bot's meter,
+// and never mistake a malformed response for a refusal of the new query.
+fn project_rates(answer: &mut Value, bot: &str) -> R<()> {
+    reply_fields(answer, &["protocol", "bot", "workers", "legacy"])?;
+    if answer["bot"] != bot || answer.get("legacy").is_some_and(|v| v != true) {
+        return Err(invalid());
+    }
+    for worker in answer["workers"].as_array_mut().ok_or_else(invalid)? {
+        reply_fields(worker, &["session", "device", "state", "itemId", "live"])?;
+        if !worker["session"].is_string()
+            || !matches!(
+                worker["state"].as_str(),
+                Some("working" | "idle" | "closed")
+            )
+            || ["device", "itemId"]
+                .iter()
+                .any(|k| worker.get(*k).is_some_and(|v| !v.is_string()))
+        {
+            return Err(invalid());
+        }
+        if let Some(live) = worker.get_mut("live") {
+            reply_fields(
+                live,
+                &["phase", "elapsed", "tokensPerSecond", "estimatedRate"],
+            )?;
+            if live.get("phase").is_some_and(|v| !v.is_string())
+                || live.get("estimatedRate").is_some_and(|v| !v.is_boolean())
+                || live
+                    .get("elapsed")
+                    .is_some_and(|v| integer(v, 0, MAX_SAFE).is_err())
+                || live
+                    .get("tokensPerSecond")
+                    .is_some_and(|v| v.as_f64().is_none_or(|n| n < 0.0))
+            {
+                return Err(invalid());
+            }
+        }
+    }
+    Ok(())
+}
+
 enum Query<'a> {
     Feed(Option<&'a str>),
     Linked {
@@ -89,6 +134,10 @@ enum Query<'a> {
     },
     /// Host-authoritative bot Home snapshot (workers + live activity + routines + identity) (#140).
     BotHome {
+        bot: &'a str,
+    },
+    /// One sample per listed worker for the chat and room meters.
+    BotRates {
         bot: &'a str,
     },
     Page {
@@ -145,6 +194,12 @@ impl<'a> Query<'a> {
             Some("botHome") => {
                 keys(v, &["protocol", "action", "bot"])?;
                 Ok(Self::BotHome {
+                    bot: text(&v["bot"], 256)?,
+                })
+            }
+            Some("botRates") => {
+                keys(v, &["protocol", "action", "bot"])?;
+                Ok(Self::BotRates {
                     bot: text(&v["bot"], 256)?,
                 })
             }
@@ -362,21 +417,26 @@ impl View {
 
 // Runtime facts may change without a registry write. Hash only the tab facts these projections
 // read and the external SOUL files' stamps, not the item table or the host's full snapshot.
-fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64) -> u64 {
+fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64, projects: &Listed) -> u64 {
     let mut hash = DefaultHasher::new();
     rosters.hash(&mut hash);
     // What the rows call their projects.
-    listed().hash(&mut hash);
+    projects.hash(&mut hash);
     for tab in &state.tabs {
         (
             &tab.tab_id,
+            &tab.former_ids,
             &tab.session_path,
             &tab.device,
+            &tab.cwd,
+            tab.viewing,
             tab.busy,
             tab.worker_startup(),
             session_state(tab),
             tab.title.as_str(),
-            tab.worktree.as_ref().map(|w| (&w.branch, &w.path)),
+            tab.worktree
+                .as_ref()
+                .map(|w| (&w.branch, &w.path, &w.base_cwd)),
             tab.scheduled_retry
                 .as_ref()
                 .filter(|r| r.limit)
@@ -461,16 +521,16 @@ impl WorkingItem {
     }
 }
 
-fn decorate(
+fn decorate<'a>(
     row: &mut Value,
     item: &ItemRecord,
-    bot: Option<&BotRecord>,
-    state: &HostState,
+    bot: Option<&'a BotRecord>,
+    projects: &mut ItemProjects<'a>,
     now: f64,
     detail: bool,
     starts: &BTreeMap<String, &'static str>,
 ) -> f64 {
-    if let Some(project) = item_project(item, bot, state, &listed()) {
+    if let Some(project) = projects.get(item, bot) {
         row["project"] = Value::String(project.name);
         if let Some(folder) = project.folder {
             row["projectFolder"] = Value::String(folder);
@@ -485,7 +545,7 @@ fn decorate(
     }
     let mut live = false;
     let mut any_session_done = false;
-    let (stale, limit, startup) = read_facts(state, item, bot, |index, status| {
+    let (stale, limit, startup) = read_facts(projects.state, item, bot, |index, status| {
         if detail {
             row["links"][index]["state"] = json!(status);
         }
@@ -546,17 +606,27 @@ fn decorate_rows(
     items: &Items,
     bots: &[BotRecord],
     state: &HostState,
+    listed: &Listed,
     now: f64,
     starts: &BTreeMap<String, &'static str>,
 ) -> R<f64> {
+    let rows = rows.as_array_mut().ok_or_else(invalid)?;
+    if rows.is_empty() {
+        return Ok(f64::INFINITY);
+    }
+    let mut by_id = HashMap::with_capacity(bots.len());
+    for bot in bots {
+        by_id.entry(bot.id.as_str()).or_insert(bot);
+    }
+    let mut projects = ItemProjects::new(state, listed);
     let mut expires = f64::INFINITY;
-    for row in rows.as_array_mut().ok_or_else(invalid)? {
+    for row in rows {
         let item = row["id"]
             .as_str()
             .and_then(|id| items.get(id))
             .ok_or_else(invalid)?;
-        let bot = bots.iter().find(|bot| bot.id == item.bot);
-        expires = expires.min(decorate(row, item, bot, state, now, false, starts));
+        let bot = by_id.get(item.bot.as_str()).copied();
+        expires = expires.min(decorate(row, item, bot, &mut projects, now, false, starts));
     }
     Ok(expires)
 }
@@ -712,7 +782,15 @@ fn bot_home_routines(bot: &BotRecord, schedules: &SchedulesState) -> Vec<Value> 
 impl AgentControl {
     /// Only the owner's entry accepts a host. Main validates the remote reply for this request
     /// at the link boundary (including a negotiated old-host projection); errors stay errors.
-    pub async fn items_query(&self, mut request: Value) -> R<Value> {
+    pub async fn items_query(&self, request: Value) -> R<Value> {
+        self.items_query_for(request, None).await
+    }
+
+    pub(crate) async fn items_query_for(
+        &self,
+        mut request: Value,
+        refresh: Option<FeedRefresh>,
+    ) -> R<Value> {
         let device = request
             .as_object_mut()
             .and_then(|r| r.remove("device"))
@@ -724,6 +802,10 @@ impl AgentControl {
         let device = text(&device, 256)?;
         let page = matches!(query, Query::Page { .. } | Query::History(_));
         let feed = matches!(query, Query::Feed(_));
+        let rates = match query {
+            Query::BotRates { bot } => Some(bot.to_owned()),
+            _ => None,
+        };
         let mut answer: Value = if self.host.native_services() {
             if feed
                 && let Some(cached) = {
@@ -738,7 +820,14 @@ impl AgentControl {
             {
                 return Ok(feed.clone());
             }
-            self.host.peer(device, PEER_QUERY, request, None).await?
+            if feed || rates.is_some() {
+                let profile = self.bots().profile().map(Path::to_owned);
+                self.host
+                    .peer_items(profile.as_deref(), device, request, refresh)
+                    .await?
+            } else {
+                self.host.peer(device, PEER_QUERY, request, None).await?
+            }
         } else {
             if self.host.state().device(device).is_none()
                 && self.across().copies.host(device).is_none()
@@ -757,6 +846,11 @@ impl AgentControl {
         }
         if feed {
             super::rooms_shared::localize(&mut answer, device);
+        }
+        if let Some(bot) = rates {
+            project_rates(&mut answer, &bot).map_err(|_| {
+                Fail::Tool("Invalid bot rates reply from the paired computer.".into())
+            })?;
         }
         if page && let Some(next) = answer.get_mut("next").filter(|v| !v.is_null()) {
             reply_fields(next, CURSOR)?;
@@ -798,6 +892,7 @@ impl AgentControl {
         match query {
             Query::Live { bot } => self.items_live(bot).await,
             Query::BotHome { bot } => self.bot_home_snapshot(bot).await,
+            Query::BotRates { bot } => self.bot_rates(bot).await,
             Query::History(before) => {
                 let control = self.clone();
                 tokio::task::spawn_blocking(move || control.question_history(before, peer))
@@ -831,6 +926,48 @@ impl AgentControl {
         }
     }
 
+    /// A rail needs neither the bot's private history nor Home's files, schedules, jobs or item activity.
+    /// Read the visible tail under the journal locks and release both before asking any live session.
+    async fn bot_rates(&self, bot_id: &str) -> R<Value> {
+        let state = self.host.state();
+        let mut busy = HashMap::new();
+        let mut workers = Vec::new();
+        let mut running = Vec::new();
+        {
+            let bots = self.bots();
+            let bot = bots
+                .all()
+                .iter()
+                .find(|bot| bot.id == bot_id)
+                .ok_or_else(|| Fail::Tool("No such bot on this computer.".into()))?;
+            let links = collect_worker_items(&self.items(), std::slice::from_ref(bot), &state.tabs)
+                .remove(bot_id);
+            for worker in &bot.workers[bot.workers.len().saturating_sub(WORKERS_KEPT)..] {
+                let tab = worker_tab(worker, &state.tabs);
+                let (status, _) = worker_state(tab);
+                let mut row = json!({"session":worker.session, "state":status});
+                if let Some(device) = &worker.device {
+                    row["device"] = json!(device);
+                }
+                if let Some(item) = worker_links(worker, tab, links.as_ref()).next() {
+                    row["itemId"] = json!(item.id);
+                }
+                if let Some(tab) = tab.filter(|tab| tab.busy) {
+                    busy.entry(tab.tab_id.as_str()).or_insert(tab);
+                    running.push((workers.len(), tab.tab_id.as_str()));
+                }
+                workers.push(row);
+            }
+        }
+        let readings = self.live_readings(busy, WorkerRead::Rate).await;
+        for (index, id) in running {
+            if let Some(info) = readings.get(id).filter(|info| !info.is_empty()) {
+                workers[index]["live"] = info.to_worker_json();
+            }
+        }
+        Ok(json!({"protocol":2, "bot":bot_id, "workers":workers}))
+    }
+
     /// `botHome`: host-authoritative bot Home model (#140), identical for local windows and paired peers.
     /// Produces the bot's workers (with linked item metadata and live activity), live item activity lines
     /// (including todo progress and model), ranked routines from host schedules, and identity file summary.
@@ -856,18 +993,14 @@ impl AgentControl {
         let mut workers_json = self.bot_worker_rows(kept_workers, &state.tabs, Some(&item_links));
 
         // Deduplicate every busy tab across both workers and working items so each live session is queried once.
-        let mut busy_tabs: HashMap<String, ControlTab> = HashMap::new();
+        let mut busy_tabs = HashMap::new();
         for worker in kept_workers {
             if let Some(tab) = worker_tab(worker, &state.tabs).filter(|tab| tab.busy) {
-                busy_tabs
-                    .entry(tab.tab_id.clone())
-                    .or_insert_with(|| tab.clone());
+                busy_tabs.entry(tab.tab_id.as_str()).or_insert(tab);
             }
         }
         for (tab, _) in working_items.iter().flat_map(|item| &item.sessions) {
-            busy_tabs
-                .entry(tab.tab_id.clone())
-                .or_insert_with(|| tab.clone());
+            busy_tabs.entry(tab.tab_id.as_str()).or_insert(tab);
         }
 
         // Collect live tabs belonging to this bot (home/chat tabs + active workers + working items)
@@ -906,7 +1039,7 @@ impl AgentControl {
         }
         let bg_tab_list: Vec<(ControlTab, bool)> = bg_tabs.into_values().collect();
 
-        let fetch_live = self.live_readings(busy_tabs);
+        let fetch_live = self.live_readings(busy_tabs, WorkerRead::Activity);
 
         let fetch_background = async {
             let mut tasks = Vec::new();
@@ -998,7 +1131,8 @@ impl AgentControl {
 
     async fn live_readings(
         &self,
-        tabs: HashMap<String, ControlTab>,
+        tabs: HashMap<&str, &ControlTab>,
+        read: WorkerRead,
     ) -> HashMap<String, LiveWorkerInfo> {
         let tab_list: Vec<_> = tabs.into_values().collect();
         let mut info_by_tab = HashMap::new();
@@ -1008,7 +1142,7 @@ impl AgentControl {
                     .iter()
                     .map(|tab| {
                         let tab_id = tab.tab_id.clone();
-                        join::boxed(async move { (tab_id, self.live_worker_info(tab).await) })
+                        join::boxed(async move { (tab_id, self.live_worker_info(tab, read).await) })
                     })
                     .collect(),
             )
@@ -1030,9 +1164,9 @@ impl AgentControl {
         let tabs = running
             .iter()
             .flat_map(|item| &item.sessions)
-            .map(|(tab, _)| (tab.tab_id.clone(), tab.clone()))
+            .map(|(tab, _)| (tab.tab_id.as_str(), tab))
             .collect();
-        let readings = self.live_readings(tabs).await;
+        let readings = self.live_readings(tabs, WorkerRead::Activity).await;
         let live: Vec<_> = running
             .iter()
             .map(|item| item.line(&readings, false))
@@ -1146,6 +1280,7 @@ impl AgentControl {
                     &items,
                     std::slice::from_ref(bot),
                     &state,
+                    &listed(),
                     now,
                     &starts,
                 )?;
@@ -1169,7 +1304,7 @@ impl AgentControl {
                     &mut detail["item"],
                     item,
                     Some(bot),
-                    &state,
+                    &mut ItemProjects::new(&state, &listed()),
                     now,
                     true,
                     &starts,
@@ -1196,7 +1331,10 @@ impl AgentControl {
             }
             Query::Feed(_) => unreachable!(),
             // Asynchronous: `answer_items_v2` reads them.
-            Query::Live { .. } | Query::BotHome { .. } | Query::History(_) => return Err(invalid()),
+            Query::Live { .. }
+            | Query::BotHome { .. }
+            | Query::BotRates { .. }
+            | Query::History(_) => return Err(invalid()),
         };
         answer["protocol"] = json!(2);
         Ok(answer)
@@ -1216,7 +1354,8 @@ impl AgentControl {
         let rosters = self.rosters_stamp();
         let starts = item_starts(self);
         let bots = self.bots();
-        let stamp = dynamic_stamp(state, bots.all(), rosters);
+        let projects = listed();
+        let stamp = dynamic_stamp(state, bots.all(), rosters, &projects);
         let mut items = self.items();
         let clock_changed = items.refresh_archive_clock(now);
         let revision = items.feed_revision();
@@ -1230,7 +1369,15 @@ impl AgentControl {
         let mut answer = items.feed_rows(base);
         let seed = answer.get("open").is_some();
         let field = if seed { "open" } else { "set" };
-        let expiry = decorate_rows(&mut answer[field], &items, bots.all(), state, now, &starts)?;
+        let expiry = decorate_rows(
+            &mut answer[field],
+            &items,
+            bots.all(),
+            state,
+            &projects,
+            now,
+            &starts,
+        )?;
         let worker_items = if seed {
             collect_worker_items(&items, bots.all(), &state.tabs)
         } else {
@@ -1299,7 +1446,7 @@ impl AgentControl {
             return;
         }
         let rosters = self.rosters_stamp();
-        let stamp = dynamic_stamp(state, self.bots().all(), rosters);
+        let stamp = dynamic_stamp(state, self.bots().all(), rosters, &listed());
         let now = self.now();
         let Views { local, peer } = &mut *views;
         let mut changed = self.items().refresh_archive_clock(now);
