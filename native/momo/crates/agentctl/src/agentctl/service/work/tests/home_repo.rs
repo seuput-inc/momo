@@ -13,13 +13,19 @@ const SOLUTION: &str = "Rebuild the cache and rerun the failed check";
 #[derive(Clone, Copy)]
 enum Scenario {
     AllAttempts,
+    HealedDirect,
     FinalPassWithMalformedReply,
     UnrelatedFailure,
     ProblemVerdict,
 }
 
 fn curator_profile(scenario: Scenario) -> tempfile::TempDir {
-    let groups: Vec<_> = (0..3)
+    let count = if matches!(scenario, Scenario::HealedDirect) {
+        1
+    } else {
+        3
+    };
+    let groups: Vec<_> = (0..count)
         .map(|id| {
             json!({
                 "sources":[id], "summary":SUMMARY, "points":[], "links":[],
@@ -31,6 +37,26 @@ fn curator_profile(scenario: Scenario) -> tempfile::TempDir {
     let mut reply = format!("```json\n{answer}\n```");
     if matches!(scenario, Scenario::FinalPassWithMalformedReply) {
         reply.push_str("\nExtra prose");
+    }
+    if matches!(scenario, Scenario::HealedDirect) {
+        return crate::sidecar::single_shot::use_test_curator(reply, |prompt| {
+            let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+            assert_eq!(input["proposals"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                input["proposals"][0]["resolution"],
+                "Rebuild <home>/cache and run the check again."
+            );
+            for private in [
+                TAG,
+                CHECK,
+                "sensitive-fixture",
+                "PRIVATE KEY",
+                "session_id",
+                "/Users/",
+            ] {
+                assert!(!prompt.contains(private));
+            }
+        });
     }
     crate::sidecar::single_shot::use_test_curator(reply, |prompt| {
         let input: Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
@@ -109,6 +135,11 @@ fn isolated_child() -> bool {
 #[tokio::test]
 async fn checked_worker_recovery_and_direct_proposals_publish_in_one_automatic_batch() {
     exercise(Scenario::AllAttempts).await;
+}
+
+#[tokio::test]
+async fn a_workers_checked_direct_proposal_is_sanitized_before_inference() {
+    exercise(Scenario::HealedDirect).await;
 }
 
 #[tokio::test]
@@ -204,6 +235,34 @@ async fn exercise(scenario: Scenario) {
     );
     fs::write(&source, implementation("new")).unwrap();
     check(&work, "second", true);
+    if matches!(scenario, Scenario::HealedDirect) {
+        let mut draft = proposal("lesson");
+        let private = "api_key=sensitive-fixture-key\nsession_id: sensitive-fixture-id\n\
+            -----BEGIN PRIVATE KEY-----\nsensitive-fixture-pem\n-----END PRIVATE KEY-----";
+        draft["resolution"] = json!(private);
+        let rejected = tool("momo_home_propose", draft.clone()).await;
+        assert!(rejected.is_error && !rejected.text.contains("sensitive-fixture"));
+        draft["resolution"] = json!(format!(
+            "{private}\nRebuild /Users/sensitive-fixture/cache and run the check again."
+        ));
+        let admitted = tool("momo_home_propose", draft).await;
+        assert!(!admitted.is_error && admitted.text.contains("receipt"));
+        fixture.publish_due().await;
+        let history = fixture.read(json!({"op":"learning"})).await.unwrap();
+        let rows = history["receipts"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|r| r["state"] == "rejected"));
+        assert!(rows.iter().any(|r| r["state"] == "published"
+            && r["healed"] == true
+            && r["curator"] == json!({"mode":"ai","model":"Folio"})));
+        let log = fixture.server(&["log", "--all", "-p"]);
+        assert!(log.contains("run the check again"));
+        for marker in ["sensitive-fixture", "PRIVATE KEY", "session_id"] {
+            assert!(!history.to_string().contains(marker) && !log.contains(marker));
+        }
+        control.host.port().close();
+        return;
+    }
     // An automatic report includes both runs. A manual summary may mention
     // just the final pass. The board must keep the two original receipts.
     let mut checks = vec![json!({"command":format!("momo check -- {CHECK}"),"passed":true})];

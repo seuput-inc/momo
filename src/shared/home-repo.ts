@@ -134,6 +134,8 @@ export type HomeReceipt = {
 	commit: string | null;
 	/** The engine that applied the proposal, including a fallback to local rules. */
 	curator?: HomeCurator;
+	/** Local-only marker for admitted sanitized proposals. */
+	healed?: true;
 	reason?: string;
 };
 
@@ -174,9 +176,11 @@ export type HomeReadResult =
 	| { op: "conflicts"; conflicts: HomeConflict[] }
 	| { op: "inbox" | "learning"; receipts: HomeReceipt[]; truncated: boolean };
 
+/** The desktop chooses the binding. For organize, repository names the refused source. */
+export type HomeOpening = { op: "connect" | "create" | "organize"; repository: string };
 export type HomeManage = HomeTarget &
 	(
-		| { op: "connect" | "create"; repository: string }
+		| HomeOpening
 		| { op: "disconnect" | "sync" | "reindex" | "runCurator" }
 		| { op: "grant"; peer: string; grant: HomeGrant }
 		| { op: "revert"; oid: string; expectedHead: string }

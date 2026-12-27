@@ -2,7 +2,7 @@
 //! index is never used to assemble a commit. Pin both ends of a push.
 mod stage;
 mod tree;
-pub(super) use stage::Prepared;
+pub(super) use stage::{Prepared, Stage};
 
 use std::path::{Path, PathBuf};
 

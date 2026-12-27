@@ -2,20 +2,6 @@
 use super::*;
 use std::fs;
 
-fn editor(remote: &Remote) -> PathBuf {
-    git(
-        remote.dir.path(),
-        &["clone", "--template=", "server.git", "editor"],
-    );
-    remote.dir.path().join("editor")
-}
-
-fn push(dir: &Path) {
-    git(dir, &["add", "-f", "--", "."]);
-    git(dir, &["commit", "-m", "Update documents"]);
-    git(dir, &["push", "origin", "HEAD:refs/heads/main"]);
-}
-
 async fn status(home: &Arc<HomeRepo>) -> Value {
     read(home, json!({"op":"status"})).await.unwrap()["snapshot"].take()
 }

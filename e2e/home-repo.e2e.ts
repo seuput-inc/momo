@@ -158,6 +158,7 @@ test("two buttons connect a private repo; a public one is refused where it was n
 	await page.locator("[data-home-onboarding] input").fill("example/public");
 	await page.locator("[data-home-repositories] button", { hasText: "example/public" }).click();
 	await expect(page.getByRole("alert")).toContainText("Public 레포는 연결할 수 없어요");
+	await expect(page.locator("[data-home-organize]")).toHaveCount(0);
 	await page.locator("[data-home-onboarding] input").fill("example/home");
 	await page.locator("[data-home-repositories] button").click();
 	await showsDocument(page, "index.md");
@@ -565,14 +566,46 @@ for (const look of variants([
 		// A paired phone cannot connect. At phone width, exercise the owner's view of that refusal.
 		const onboarding = await openHome({ theme, lang, home: "none&homeBlocked=1", options });
 		await onboarding.locator("[data-home-connect]").click();
-		await onboarding.locator("[data-home-onboarding] input").fill("example/notes");
+		const input = onboarding.locator("[data-home-onboarding] input");
+		const organize = onboarding.locator("[data-home-blocked] + [data-home-organize]");
+		await onboarding.locator("[data-home-repositories] button", { hasText: "studio/handbook" }).click();
+		await expect(organize).toBeVisible();
+		await expect(input).toHaveValue("studio/handbook");
+		await input.fill("example/notes");
+		await expect(onboarding.locator("[data-home-blocked], [data-home-organize]")).toHaveCount(0);
 		await onboarding.locator("[data-home-repositories] button", { hasText: "example/notes" }).click();
 		if (phone) await onboarding.setViewportSize({ width: 390, height: 844 });
 		await checkBlocked(onboarding);
+		await expect(organize).toHaveAccessibleName(
+			lang === "ko" ? "사서가 호환 레포로 정리·연결" : "Let the curator create and connect a compatible copy",
+		);
+		await expect(organize).toHaveAccessibleDescription("example/notes");
+		await expect(organize).toBeInViewport({ ratio: 1 });
 		await onboarding.mouse.move(0, 0);
 		if (lang === "ko") await shoot(onboarding, `${phone ? "narrow" : "desktop"}-${theme}-firewall`);
+		await organize.click();
+		await showsDocument(onboarding, "index.md");
+		await expect(onboarding.getByRole("button", { name: "example/notes-home", exact: true })).toBeVisible();
+		await expect(onboarding.locator("[data-home-onboarding]")).toHaveCount(0);
+		if (!phone) await expect(onboarding.locator('[data-home-firewall="on"]')).toBeVisible();
+		expect(await snapshot(onboarding)).toMatchObject({ sync: "clean" });
+		await onboarding.mouse.move(0, 0);
+		if (lang === "ko" && !phone) await shoot(onboarding, `${name}-connected`);
 
-		const page = await openHome({ ...look, home: "connected&homeBlocked=1", options });
+		const paired = await openHome({ ...look, paired: true, home: "none&homeBlocked=1", options });
+		await expect(paired.locator("[data-home-connect]")).toBeDisabled();
+		await expect(paired.locator("[data-home-create]")).toBeDisabled();
+		await expect(paired.locator("[data-home-organize]")).toHaveCount(0);
+		await paired.mouse.move(0, 0);
+		if (lang === "ko") await shoot(paired, `${phone ? "mobile" : "paired"}-${theme}-onboarding`);
+
+		const page = await openHome({ ...look, home: "organized&homeBlocked=1", options });
+		await showsDocument(page, "index.md");
+		await expect(page.getByRole("button", { name: "example/notes-home", exact: true })).toBeVisible();
+		await expect(page.locator("[data-home-organize]")).toHaveCount(0);
+		expect(await snapshot(page)).toMatchObject({ binding: "home-4", sync: "clean" });
+		await page.mouse.move(0, 0);
+		if (lang === "ko" && phone) await shoot(page, `${name}-connected`);
 		await inboxTab(page, "proposals");
 		const chip = page.locator("[data-home-automation]");
 		await expect(chip).toBeInViewport({ ratio: 1 });
@@ -596,6 +629,7 @@ for (const look of variants([
 		if (lang === "ko") await shoot(page, `${name}-automation`);
 		await page.locator("[data-home-sync]").click();
 		await checkBlocked(page);
+		await expect(page.locator("[data-home-organize]")).toHaveCount(0);
 		expect(await snapshot(page)).toMatchObject({ sync: "blocked", blocked: { total: 7 } });
 		await expect(
 			page.locator("[data-toast-stack]", {

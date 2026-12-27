@@ -261,7 +261,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 	// A rejected save is private to this window. A background sync cannot clear it.
 	let refusedSave: { path: string; blocked: HomeBlocked } | null = null;
 	const mutation = async <T extends { snapshot: HomeSnapshot | null }>(
-		at: number,
+		at: number | null,
 		reply: Promise<T | HomeRefusal>,
 		path?: string,
 	): Promise<T> => {
@@ -774,9 +774,10 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		},
 		manage: async request => {
 			const at = era;
-			const opening = request.op === "connect" || request.op === "create";
+			const opening = "repository" in request;
 			const { snapshot } = await mutation(
-				at,
+				// An opening refusal describes the candidate, never the current binding.
+				opening ? null : at,
 				window.omp.homeRepo.manage(opening ? request : { binding: binding(), ...request }),
 			);
 			if (at !== era) return;

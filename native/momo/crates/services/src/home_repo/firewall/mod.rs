@@ -10,7 +10,7 @@ mod tests;
 use sha1::{Digest, Sha1};
 
 use super::{Error, Result};
-pub(super) use content::{validate_patch, validate_text};
+pub(super) use content::{sanitize, sanitize_lines, validate_patch, validate_text};
 pub(super) use files::{files, read, staged_files, walk, writable_blob, write};
 pub use report::Blocked;
 pub(super) use report::Reason;

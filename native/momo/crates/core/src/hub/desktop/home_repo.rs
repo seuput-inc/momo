@@ -160,6 +160,8 @@ impl Services {
         let op = request["op"].as_str().map(str::to_owned);
         if !request.is_object()
             || op.as_deref() == Some("curator")
+            || (op.as_deref() == Some("organize")
+                && (!desktop || channel != Channel::Manage || request.get("ownerDevice").is_some()))
             || !allowed(&ctx, name, op.as_deref())
         {
             return Err(denied());
@@ -266,7 +268,10 @@ impl Services {
         }
         if desktop
             && channel == Channel::Manage
-            && matches!(op.as_deref(), Some("connect" | "create" | "disconnect"))
+            && matches!(
+                op.as_deref(),
+                Some("connect" | "create" | "organize" | "disconnect")
+            )
             && let Some(links) = self.links()
         {
             links.home_binding_changed();
@@ -639,6 +644,7 @@ mod tests {
         ctx.caller.native_window = Some(false);
         for (channel, op) in [
             ("home-repo:manage", Some("connect")),
+            ("home-repo:manage", Some("organize")),
             ("home-repo:manage", Some("create")),
             ("home-repo:manage", Some("disconnect")),
             ("home-repo:manage", Some("grant")),

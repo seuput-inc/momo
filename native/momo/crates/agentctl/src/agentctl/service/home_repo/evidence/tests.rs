@@ -127,6 +127,73 @@ async fn direct_evidence_closes_only_the_matching_gap_in_this_project() {
 }
 
 #[tokio::test]
+async fn auto_learning_attests_the_portable_solution_and_links_the_same_lesson() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    let proposal = Proposal {
+        kind: Kind::Lesson,
+        title: "Recover the parser cache".into(),
+        problem: "Stale parser state in /home/example/cache.\nitem_id: hidden-label".into(),
+        resolution: format!(
+            "Rebuild the cache in C:\\Users\\Example\\src before running cargo test.\0\n{}\napi_key=hidden-key",
+            "noisy log ".repeat(30_000)
+        ),
+        applies_to: vec!["file:src/parser.rs".into()],
+        evidence: vec!["Native parser check passed after repair.".into()],
+        suggested_links: vec![],
+    };
+    for run in ["one", "two"] {
+        ctx.verified_recovery("parser recovery", proposal.clone(), run)
+            .await
+            .unwrap();
+        fixture.publish_due().await;
+    }
+    let history = fixture.read(json!({"op":"learning"})).await.unwrap();
+    let rows = history["receipts"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|row| row["state"] == "published"
+        && row["healed"] == true
+        && row["curator"]["mode"] == "rules"));
+    let lesson = rows
+        .iter()
+        .find(|row| row["proposal"]["kind"] == "lesson")
+        .unwrap();
+    assert!(
+        lesson["proposal"]["problem"]
+            .as_str()
+            .unwrap()
+            .contains("<home>/cache")
+    );
+    let files = fixture.server(&["ls-tree", "-r", "--name-only", "HEAD"]);
+    let lesson_path = files
+        .lines()
+        .find(|path| path.starts_with("lessons/"))
+        .unwrap();
+    let skills = ctx.home_skill_documents().await;
+    assert_eq!(skills.len(), 1);
+    assert!(skills[0].1.contains(&format!("[[{lesson_path}]]")));
+    let published = fixture.server(&["log", "--all", "-p"]);
+    assert!(
+        !published.contains("healed"),
+        "healing is a local receipt only"
+    );
+    for marker in [
+        "hidden-label",
+        "hidden-key",
+        "Example",
+        "/home/example",
+        "noisy log",
+        "item_id",
+    ] {
+        assert!(
+            !history.to_string().contains(marker),
+            "receipt contains {marker}"
+        );
+        assert!(!published.contains(marker), "publication contains {marker}");
+    }
+}
+
+#[tokio::test]
 async fn a_model_cannot_self_certify_an_unverified_failure_or_choose_the_proof() {
     let fixture = Fixture::new().await;
     let ctx = fixture.access().await;

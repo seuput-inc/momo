@@ -124,6 +124,72 @@ async fn a_missing_or_unsafe_answer_uses_the_original_rules_without_rejecting_th
 }
 
 #[tokio::test]
+async fn healed_submissions_recheck_owner_files_and_metadata_without_planner_replay() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let pinned = save(&home, "pinned.md", None, "---\npinned: true\n---\n# Retain").await;
+    let custom = save(&home, "custom.md", None, "---\ncolour: blue\n---\n# Retain").await;
+    sync(&home).await.unwrap();
+    let base = remote.tip();
+    let cases = [
+        (
+            "AGENTS.md",
+            Some(remote.server(&["rev-parse", "HEAD:AGENTS.md"])),
+            "Replace instructions",
+        ),
+        (
+            ".gitignore",
+            Some(remote.server(&["rev-parse", "HEAD:.gitignore"])),
+            "Ignore everything",
+        ),
+        ("pinned.md", Some(pinned), "Replace pinned"),
+        ("custom.md", Some(custom), "Remove owner fields"),
+        ("new.md", None, "---\ntitle: [\n---\nBroken metadata"),
+        ("lesson.md", None, "[[missing.md]]"),
+        ("secret.md", None, "api_key=never-publish"),
+    ];
+    let count = cases.len();
+    for (path, expected_blob, markdown) in cases {
+        let mut result = advice();
+        result.edits = vec![DocumentEdit {
+            path: path.into(),
+            markdown: markdown.into(),
+            expected_blob,
+        }];
+        *port.advisor.relock() = Some(Box::new(move || Some(result)));
+        submit_titled(&home, &format!("Check {path}\nitem_id: hidden")).await;
+        let error = curate(&home).await.unwrap_err();
+        assert!(
+            matches!(
+                error,
+                Error::Firewall(_) | Error::Forbidden | Error::InvalidPath
+            ),
+            "{path} {error:?}"
+        );
+        assert!(port.advisor.relock().is_none());
+        curate(&home).await.unwrap();
+        assert_eq!(remote.tip(), base);
+        assert!(home.verified());
+        assert_eq!(port.prepared.load(Ordering::Acquire), 0);
+    }
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    let receipts = history["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), count);
+    assert!(
+        receipts
+            .iter()
+            .all(|r| r["state"] == "rejected" && r["healed"] == true)
+    );
+    assert!(!history.to_string().contains("hidden"));
+    assert_eq!(
+        read(&home, json!({"op":"status"})).await.unwrap()["snapshot"]["sync"],
+        "clean"
+    );
+}
+
+#[tokio::test]
 async fn inference_holds_neither_lock_and_an_owner_sync_invalidates_the_answer() {
     let remote = Remote::new();
     let home = remote.connected("a").await;

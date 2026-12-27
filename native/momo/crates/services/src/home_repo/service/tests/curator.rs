@@ -113,13 +113,13 @@ impl CuratorPort for Quorum {
     fn model(&self) -> Option<String> {
         self.advisor.relock().is_some().then(|| "Selected".into())
     }
-    fn assist(&self, _: &Lease, _: &[Submission]) -> Option<Assistance> {
+    fn assist(&self, _: &Lease, _: &[Submission]) -> Result<Assistance> {
         let advise = self
             .advisor
             .relock()
             .take()
             .expect("no empty-pool inference");
-        advise()
+        advise().ok_or(Error::Offline)
     }
     fn prepare(&self, _: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>> {
         self.prepared.fetch_add(1, Ordering::AcqRel);
@@ -259,7 +259,8 @@ async fn ten_triggers_one_batch_and_a_late_priority_wins_a_slot() {
         .unwrap();
     {
         let binding = home.binding().unwrap();
-        let queued = binding.local.relock().inbox.queued().unwrap();
+        let (queued, healed) = binding.local.relock().inbox.queued().unwrap();
+        assert!(!healed);
         assert_eq!(queued.len(), 10);
         assert_eq!(queued[0].key().unwrap(), key);
     }
@@ -513,7 +514,8 @@ async fn reject_bad_proof_and_never_replace_pinned_or_publish_sensitive_material
     assert_eq!(curate(&a).await, Err(Error::Forbidden));
     let result = read(&a, json!({"op":"learning"})).await.unwrap();
     let receipts = result["receipts"].as_array().unwrap();
-    assert_eq!(receipts.len(), 4);
+    // Three rejected inputs have only a redacted local receipt.
+    assert_eq!(receipts.len(), 7);
     assert!(
         receipts
             .iter()

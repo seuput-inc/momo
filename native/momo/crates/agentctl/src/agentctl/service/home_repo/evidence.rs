@@ -6,7 +6,7 @@ use momo_base::sha256_hex;
 use momo_checks::check::{Receipt, Receipts};
 use momo_services::home_repo::{
     Error, Result,
-    curator::{Kind, Proposal, Submission},
+    curator::{Admission, Kind, Proposal, Submission},
 };
 use momo_services::upkeep::distill::{DigestPrompt, parse_proposals};
 use serde::{Deserialize, Serialize};
@@ -109,7 +109,8 @@ impl HomeAccess {
         mut proposal: Proposal,
         proof: Option<Proof>,
         priority: bool,
-    ) -> Result<String> {
+        digest: Option<&str>,
+    ) -> Result<(String, Option<String>)> {
         if !(self.write)()
             || capabilities::approval(&self.control, &self.caller).await
                 == crate::agent::ApprovalMode::ReadOnly
@@ -125,12 +126,11 @@ impl HomeAccess {
                 .applies_to
                 .push(format!("project/{}", self.project));
         }
-        let mut submission = Submission {
+        let mut admission = Admission::from(Submission {
             proposal,
             source: format!("host-{}", super::digest_label(&self.owner)),
             proof: "pending".into(),
-        };
-        let key = submission.key()?;
+        });
         let win = self
             .control
             .host
@@ -145,20 +145,31 @@ impl HomeAccess {
         } else {
             None
         };
-        submission.proof = serde_json::to_string(&Attestation {
-            worker: self.assignment.clone(),
-            web,
-            proof: proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key))),
-        })
-        .map_err(|_| Error::Forbidden)?;
-        if !global && let Some(path) = super::documents::learned_path(&submission.proposal) {
-            // Capture before waking the curator. Replaying the same proposal
-            // cannot clear a revalidation flag on an already published page.
-            self.decayed(&path, &submission.proposal.applies_to).await;
+        let mut learned = None;
+        if let Admission::Ready { submission, .. } = &mut admission {
+            if let Some(query) = digest {
+                validate_digest(query, &mut submission.proposal)?;
+            }
+            // Bind native recovery evidence to the exact sanitized proposal.
+            let key = submission.key()?;
+            submission.proof = serde_json::to_string(&Attestation {
+                worker: self.assignment.clone(),
+                web,
+                proof: proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key))),
+            })
+            .map_err(|_| Error::Forbidden)?;
+            if !global && let Some(path) = super::documents::learned_path(&submission.proposal) {
+                // Capture before waking the curator. Replaying the same proposal
+                // cannot clear a revalidation flag on an already published page.
+                self.decayed(&path, &submission.proposal.applies_to).await;
+                learned = Some(path);
+            }
         }
-        self.home
-            .propose_priority(submission, self.write.clone(), priority)
-            .await
+        let key = self
+            .home
+            .propose_priority(admission, self.write.clone(), priority)
+            .await?;
+        Ok((key, learned))
     }
 
     pub(super) async fn propose(&self, proposal: Proposal) -> Result<String> {
@@ -176,7 +187,9 @@ impl HomeAccess {
         .await
         .map_err(|_| Error::Forbidden)??;
         let query = proposal.problem.clone();
-        self.record(&query, proposal, Some(proof)).await
+        self.record(&query, proposal, Some(proof))
+            .await
+            .map(|(key, _)| key)
     }
 
     async fn record(
@@ -184,16 +197,17 @@ impl HomeAccess {
         query: &str,
         proposal: Proposal,
         proof: Option<Proof>,
-    ) -> Result<String> {
+    ) -> Result<(String, Option<String>)> {
         let priority = self.priority(query).await;
         // A checked direct proposal can close a matching search gap too.
         // Keep unrelated manual contributions out of the failure set.
         let recovery = priority || !matches!(proof, Some(Proof::Checks { .. }));
-        let key = self.submit(proposal, proof, priority).await?;
+        let digest = proof.is_none().then_some(query);
+        let (key, learned) = self.submit(proposal, proof, priority, digest).await?;
         if recovery {
             self.resolved(query, &key).await;
         }
-        Ok(key)
+        Ok((key, learned))
     }
 
     pub(crate) async fn sync_skill(
@@ -214,7 +228,9 @@ impl HomeAccess {
             evidence: vec!["Validated local SKILL.md saved by the skill tool.".into()],
             suggested_links: vec![],
         };
-        self.submit(proposal, None, false).await
+        self.submit(proposal, None, false, None)
+            .await
+            .map(|(key, _)| key)
     }
 
     async fn repair(
@@ -224,12 +240,12 @@ impl HomeAccess {
         proof: Option<Proof>,
         run: &str,
     ) -> Result<String> {
-        let key = self.record(query, lesson.clone(), proof.clone()).await?;
+        let (key, learned) = self.record(query, lesson.clone(), proof.clone()).await?;
         let execution = sha256_hex(run.as_bytes());
         if !run.is_empty() && self.repeated_repair(key.clone(), execution).await? {
-            lesson.applies_to.push(format!("project/{}", self.project));
-            let path = super::documents::learned_path(&lesson).ok_or(Error::InvalidPath)?;
-            lesson.applies_to.pop();
+            // The document name depends on the admitted solution, which
+            // can differ from the original recovery text.
+            let path = learned.ok_or(Error::InvalidPath)?;
             lesson.kind = Kind::Skill;
             lesson.suggested_links.push(path);
             lesson.resolution = format!(
@@ -239,7 +255,7 @@ impl HomeAccess {
             lesson
                 .evidence
                 .push("Verified on separate recovery runs.".into());
-            self.submit(lesson, proof, false).await?;
+            self.submit(lesson, proof, false, None).await?;
         }
         Ok(key)
     }
@@ -247,7 +263,7 @@ impl HomeAccess {
     pub(crate) async fn verified_recovery(
         &self,
         query: &str,
-        mut proposal: Proposal,
+        proposal: Proposal,
         run: &str,
     ) -> Result<String> {
         // The input is the local feature digest for this turn. A verified
@@ -264,23 +280,29 @@ impl HomeAccess {
         {
             return Err(Error::Forbidden);
         }
-        let task = DigestPrompt {
-            n: 1,
-            text: query.into(),
-            at: None,
-        };
-        let draft = serde_json::json!({"pages":[{
-            "kind":"gotcha","title":proposal.title,
-            "body":format!("{}\n\n{}",proposal.problem,proposal.resolution),
-            "confidence":1.0,"evidence":[task.n],
-        }]});
-        let page = parse_proposals(&draft.to_string(), &[task], &[])
-            .proposals
-            .pop()
-            .ok_or(Error::Forbidden)?;
-        proposal.title = page.title;
         self.repair(query, proposal, None, run).await
     }
+}
+
+/// Validate the solution that will actually be published. A long raw log
+/// must not displace a short repair, nor can a redacted line supply proof.
+fn validate_digest(query: &str, proposal: &mut Proposal) -> Result<()> {
+    let task = DigestPrompt {
+        n: 1,
+        text: query.into(),
+        at: None,
+    };
+    let draft = serde_json::json!({"pages":[{
+        "kind":"gotcha","title":proposal.title,
+        "body":format!("{}\n\n{}",proposal.problem,proposal.resolution),
+        "confidence":1.0,"evidence":[task.n],
+    }]});
+    let page = parse_proposals(&draft.to_string(), &[task], &[])
+        .proposals
+        .pop()
+        .ok_or(Error::Forbidden)?;
+    proposal.title = page.title;
+    Ok(())
 }
 
 fn scope_allowed(scope: &str) -> bool {

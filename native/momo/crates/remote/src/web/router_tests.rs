@@ -330,6 +330,7 @@ fn home_repo_web_calls_enforce_operation_grants_before_forwarding() {
         "grant",
         "create",
         "connect",
+        "organize",
         "disconnect",
         "curator",
         "unknown",

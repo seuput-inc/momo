@@ -7,6 +7,9 @@ use serde::{Deserialize, Serialize};
 use super::{Error, Result, firewall};
 use momo_base::{clock::wall_ms, sha256_hex};
 
+mod admission;
+pub use admission::Admission;
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
@@ -47,8 +50,10 @@ pub struct Submission {
 impl Submission {
     pub(super) fn check(&self) -> Result<()> {
         let p = &self.proposal;
+        if p.title.len() > 512 {
+            return Err(Error::TooLarge);
+        }
         if p.evidence.is_empty()
-            || p.title.len() > 512
             || self.source.len() > 512
             || self.proof.len() > 512
             || [
@@ -299,9 +304,9 @@ pub trait CuratorPort: Send + Sync {
         None
     }
     /// Bounded, optional, and called at most once per sync, outside both
-    /// binding locks. None also covers a timeout or an invalid response.
-    fn assist(&self, _lease: &Lease, _proposals: &[Submission]) -> Option<Assistance> {
-        None
+    /// binding locks. Distinguish an unavailable advisor from a rejected answer.
+    fn assist(&self, _lease: &Lease, _proposals: &[Submission]) -> Result<Assistance> {
+        Err(Error::Offline)
     }
     /// Always deterministic, including when isolating a refused proposal.
     fn prepare(&self, lease: &Lease, proposals: &[Submission]) -> Result<Vec<DocumentEdit>>;

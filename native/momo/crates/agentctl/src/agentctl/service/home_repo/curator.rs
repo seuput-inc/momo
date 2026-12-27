@@ -381,10 +381,10 @@ impl CuratorPort for Curator {
         single_shot::curator_model(&profile)
     }
 
-    fn assist(&self, lease: &Lease, proposals: &[Submission]) -> Option<Assistance> {
-        let (home, access) = self.binding(&lease.binding).ok()?;
-        let control = AgentControl(self.control.upgrade()?);
-        let profile = control.bots().profile()?.to_owned();
+    fn assist(&self, lease: &Lease, proposals: &[Submission]) -> Result<Assistance> {
+        let (home, access) = self.binding(&lease.binding)?;
+        let control = AgentControl(self.control.upgrade().ok_or(Error::CuratorBusy)?);
+        let profile = control.bots().profile().ok_or(Error::Offline)?.to_owned();
         documents::advise(&home, access, proposals, |prompt| {
             // Catalog reads may take time. Recheck provenance before sending
             // any text, without keeping a service or account lock across I/O.

@@ -6,7 +6,21 @@ use std::path::{Path, PathBuf};
 use super::{Error, Git, Result, checked_oid, directory, failure, firewall, output};
 use crate::home_repo::inbox::{Conflict, Edit};
 
-struct Stage(PathBuf);
+pub(in crate::home_repo) struct Stage(PathBuf);
+
+impl Stage {
+    pub fn create(parent: &Path) -> Result<Self> {
+        let mut random = [0; 16];
+        momo_base::sys::random(&mut random)?;
+        let path = parent.join(format!("stage-{}", momo_base::hex(&random)));
+        crate::home_repo::storage::create_dir(&path)?;
+        Ok(Self(path))
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
 
 impl Drop for Stage {
     fn drop(&mut self) {
@@ -23,12 +37,8 @@ pub(in crate::home_repo) enum Prepared {
 
 impl Git {
     fn stage(&self, start: Option<&str>) -> Result<Stage> {
-        let mut random = [0; 16];
-        momo_base::sys::random(&mut random)?;
         let parent = self.root.parent().ok_or(Error::InvalidPath)?;
-        let path = parent.join(format!("stage-{}", momo_base::hex(&random)));
-        crate::home_repo::storage::create_dir(&path)?;
-        let stage = Stage(path);
+        let stage = Stage::create(parent)?;
         self.at(
             &stage.0,
             &[

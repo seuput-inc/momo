@@ -1,6 +1,7 @@
 /**
  * The dev harness's home repo (`shared/home-repo.ts`), all of it invented: `?home=connected` opens a small knowledge
- * repository, `?home=signin` asks for a GitHub sign-in first and `?home=pending` awaits sign-in to a paired choice.
+ * repository, `?home=organized` opens a paired copy, `?home=signin` asks for a GitHub sign-in first and
+ * `?home=pending` awaits sign-in to a paired choice.
  * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
  * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale.
  * `?homeBlocked=1` refuses a connection or sync at the firewall. Saves, renames, undo and the curator change
@@ -29,6 +30,7 @@ import { IPC_COMMANDS, IPC_EVENTS } from "../../shared/ipc-types";
 import { readFrontmatter } from "../components/home-repo/frontmatter";
 import { draftOutline } from "../components/home-repo/outline";
 import { insideCode, linkIndex, resolveLink, wikiMatches } from "../components/home-repo/wiki-links";
+import { webRuntime } from "../web/runtime";
 
 const query = new URLSearchParams(location.search);
 const MODE = query.get("home");
@@ -208,11 +210,17 @@ const fail = (code: HomeErrorCode): never => {
 
 export function createHomeRepoFixture(emit: (channel: string, payload: unknown) => void, curator: () => HomeCurator) {
 	const documents = new Map(Object.entries(DOCUMENTS));
-	let connected = MODE === "connected";
+	let connected = MODE === "connected" || MODE === "organized";
 	let signedIn = MODE !== "signin" && MODE !== "pending";
 	let generation = 1;
 	let syncBlocked = false;
-	const repository: HomeRepository = { id: "home-1", repository: "example/home", branch: "main", private: true };
+	let refuseSync = BLOCKED;
+	const repository: HomeRepository = {
+		id: MODE === "organized" ? "home-4" : "home-1",
+		repository: MODE === "organized" ? "example/notes-home" : "example/home",
+		branch: "main",
+		private: true,
+	};
 	let pendingRepository = MODE === "pending" ? repository.repository : undefined;
 	const commits: (HomeCommit & { diff: string; undo?: [string, string | null][] })[] = [
 		{
@@ -297,7 +305,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		return cache;
 	};
 	const snapshot = (): HomeSnapshot => ({
-		binding: "home-1",
+		binding: repository.id,
 		generation,
 		head,
 		sync: conflicts.length > 0 ? "conflict" : head === commits[0]?.oid ? "clean" : OFFLINE ? "offline" : "pending",
@@ -518,23 +526,27 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 	};
 
 	const manage = async (request: HomeManage): Promise<HomeManageResult> => {
-		if (request.op === "connect" || request.op === "create") {
+		if ("repository" in request) {
+			if (webRuntime()) fail("forbidden");
 			if (!signedIn) fail("auth_required");
 			// The service refuses a public repository; this one stands for them.
 			if (request.repository.endsWith("/public")) fail("forbidden");
 			if (BLOCKED && request.op === "connect") return { error: "invalid_path", blocked: BLOCKED };
 			if (request.op === "create" && request.repository === "taken") fail("remote_rejected");
 			connected = true;
-			repository.repository = request.repository.includes("/")
-				? request.repository
-				: `example/${request.repository}`;
+			const copy = request.op === "organize";
+			const name = request.repository.includes("/") ? request.repository : `example/${request.repository}`;
+			repository.id = copy ? "home-4" : "home-1";
+			repository.repository = copy ? `${name}-home` : name;
+			syncBlocked = false;
+			refuseSync = copy ? undefined : BLOCKED;
 			return { snapshot: changed() };
 		}
 		if (!connected) fail("not_connected");
-		if (BLOCKED && request.op === "sync") {
+		if (refuseSync && request.op === "sync") {
 			syncBlocked = true;
 			changed();
-			return { error: "invalid_path", blocked: BLOCKED };
+			return { error: "invalid_path", blocked: refuseSync };
 		}
 		if (request.op === "disconnect") {
 			connected = false;
