@@ -748,7 +748,7 @@ async fn restored_native_dispatch_survives_a_long_turn_and_a_retry() {
         (9_345, busy("b"), "agent_control_aside"),
         (9_346, tab("b"), "prompt"),
     ] {
-        let (ctl, asked) = restored_native_worker(id, child);
+        let (ctl, asked) = restored_native_worker(id, child, false);
         // A previous collision left a low number in the mailbox.
         if command == "prompt" {
             ctl.mailbox.seed("b", 3);
@@ -783,16 +783,21 @@ async fn restored_native_dispatch_survives_a_long_turn_and_a_retry() {
     }
 }
 
-fn restored_native_worker(id: u64, mut child: Value) -> (AgentControl, Asked) {
+fn restored_native_tab(mut child: Value) -> Value {
+    child["backend"] = json!({"kind":"provider_cli","provider":"codex"});
+    child["sessionPath"] = json!("native-worker");
+    child["restored"] = json!(true);
+    child
+}
+
+fn restored_native_worker(id: u64, child: Value, force_collision: bool) -> (AgentControl, Asked) {
     let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
-    let native = "native-worker";
+    let child = restored_native_tab(child);
+    let native = child["sessionPath"].as_str().unwrap();
     let journal = crate::sessions::journal_ref(
         backend,
         &crate::agent::journal::cli_journal_id(backend, native),
     );
-    child["backend"] = json!(backend);
-    child["sessionPath"] = json!(native);
-    child["restored"] = json!(true);
     let history: Vec<_> = (1..=21)
         .map(|n| json!({"role":"user","content":format!("[momo dispatch d{n}: report]")}))
         .chain([json!({"role":"user","content":"[momo request old]"})])
@@ -814,6 +819,10 @@ fn restored_native_worker(id: u64, mut child: Value) -> (AgentControl, Asked) {
             })),
             "storedMessages" if args["session"]["path"] == journal => Ok(json!(history)),
             "storedMessages" => Err("No visible session for this caller.".into()),
+            // Exercise the refusal path even once the catalog lookup is fixed.
+            "sentMarks" if force_collision => {
+                Ok(json!({"instance":"one","journaled":args["marks"]}))
+            }
             "sentMarks" => {
                 let journaled: Vec<_> = args["marks"]
                     .as_array()
@@ -847,7 +856,7 @@ async fn restored_native_dispatch_matches_progress_and_automatic_done() {
     child["autoClosable"] = json!(true);
     child["lastRun"] = json!({"id":1,"stopReason":"stop"});
     child["closeTurn"] = json!({"pool":1,"entry":1,"turn":1});
-    let (ctl, asked) = restored_native_worker(9_347, child);
+    let (ctl, asked) = restored_native_worker(9_347, child, false);
     let progress = ctl
         .run(
             "b",
@@ -878,6 +887,58 @@ async fn restored_native_dispatch_matches_progress_and_automatic_done() {
         .collect();
     assert_eq!(done.len(), 1, "{mails:?}");
     assert_eq!(done[0]["details"]["dispatch"], "d21");
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn a_fourth_refused_send_cannot_report_the_same_finished_turn_again() {
+    let (ctl, asked) = restored_native_worker(9_349, busy("b"), true);
+    let progress = ctl
+        .run(
+            "b",
+            "momo_report",
+            json!({"kind":"progress","text":"checking","dispatch":"d21"}),
+            None,
+        )
+        .await;
+    assert!(!progress.is_error, "{}", progress.text);
+    for attempt in 1..=4 {
+        let refused = ctl
+            .run(
+                "a",
+                "momo_session_send",
+                json!({"session":"b","message":format!("follow up {attempt}")}),
+                None,
+            )
+            .await;
+        assert!(
+            refused.is_error && refused.text.contains("already has this dispatch number"),
+            "{}",
+            refused.text
+        );
+        assert!(ctl.send_outbox.as_ref().unwrap().pending().is_empty());
+        assert!(!ctl.mailbox.awaiting_receipt("b"));
+        if attempt == 3 {
+            let mut ended = restored_native_tab(tab("b"));
+            ended["autoClosable"] = json!(true);
+            ended["lastRun"] = json!({"id":1,"stopReason":"stop"});
+            ended["closeTurn"] = json!({"pool":1,"entry":1,"turn":1});
+            let idle = state(vec![tab("a"), ended]);
+            crate::ports::apply_state(ctl.host.port(), 1, &idle.to_string()).unwrap();
+        }
+        if attempt >= 3 {
+            ctl.auto_close("a").await.unwrap();
+        }
+    }
+    let done: Vec<_> = asked_with(&asked, "mail")
+        .into_iter()
+        .map(|mail| mail["details"].clone())
+        .filter(|details| details["kind"] == "done")
+        .collect();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["dispatch"], "d21");
+    assert!(done[0]["text"].as_str().unwrap().contains("Finished."));
+    assert_eq!(ctl.mailbox.current("b").as_deref(), Some("d21"));
     ctl.host.port().close();
 }
 
