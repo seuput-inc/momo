@@ -216,6 +216,36 @@ async fn a_list_names_each_session_of_the_window_and_the_stored_ones_are_a_scope
 }
 
 #[tokio::test]
+async fn a_resuming_worker_is_neither_an_idle_tab_nor_a_finished_result() {
+    let mut worker = tab("b", "/s/y_bbbb2222.jsonl");
+    worker["resuming"] = json!(true);
+    let (control, _) = rig(
+        78_922,
+        vec![tab("a", "/s/x_aaaa1111.jsonl"), worker],
+        json!({}),
+        main_of,
+    );
+    for (status, listed) in [("idle", false), ("running", true)] {
+        let list = control
+            .run("a", "momo_sessions", json!({ "status": status }), None)
+            .await;
+        assert!(!list.is_error, "{}", list.text);
+        assert_eq!(list.text.contains("- b \"b\""), listed, "{}", list.text);
+    }
+    let result = control
+        .run(
+            "a",
+            "momo_session_result",
+            json!({ "session": "b", "wait": true, "timeout_seconds": 0 }),
+            None,
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.text);
+    assert!(result.text.contains("0/1 finished"), "{}", result.text);
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn stored_on_windows_matches_antigravity_home_and_regular_journals_across_path_spellings() {
     let (control, _) = rig(
         7584,

@@ -95,6 +95,8 @@ struct Marker {
     /// One per marker object, as the WeakMap/WeakSet keys were objects.
     serial: u64,
     d: MarkerData,
+    /// Pool outcome just before the accepted command. The first finish has id 1.
+    dispatched_after: Option<u64>,
 }
 
 type Mk = Rc<RefCell<Marker>>;
@@ -312,7 +314,13 @@ pub fn open(id: u64, opts: &serde_json::value::RawValue, out: Out) -> Result<(),
         st.previous = seed
             .previous
             .into_iter()
-            .map(|d| Rc::new(RefCell::new(Marker { serial: 0, d })))
+            .map(|d| {
+                Rc::new(RefCell::new(Marker {
+                    serial: 0,
+                    d,
+                    dispatched_after: None,
+                }))
+            })
             .collect();
         st.judged = seed.judged.into_iter().collect();
         st.taken_over = seed.taken_over.into_iter().collect();
@@ -428,6 +436,7 @@ struct RunCtx {
     generation: u64,
     own: Option<Mk>,
     person_took_over: Cell<bool>,
+    last_run: Cell<u64>,
 }
 
 fn object(value: &Value) -> Option<&Map<String, Value>> {
@@ -579,6 +588,7 @@ impl Inst {
         Rc::new(RefCell::new(Marker {
             serial: self.next_id(),
             d,
+            dispatched_after: None,
         }))
     }
 
@@ -637,7 +647,17 @@ impl Inst {
         let current = self.current_facts();
         let present: HashSet<String> = current.iter().map(|fact| fact.tab_id.clone()).collect();
         for fact in &current {
-            if fact.running {
+            // The pool may see a rejected turn/start or a whole short turn in one batch.
+            // Its new outcome proves this turn already ended even if no sync saw it running.
+            let finished = fact.last_run.as_ref().is_some_and(|run| {
+                self.st
+                    .borrow()
+                    .pending
+                    .get(&fact.tab_id)
+                    .and_then(|m| m.borrow().dispatched_after)
+                    .is_some_and(|id| run.id != id)
+            });
+            if fact.running || finished {
                 self.st.borrow_mut().pending.remove(&fact.tab_id);
                 // A new turn ends the relaunch's held wait with its timer (re-review W2-B3).
                 self.end_deferred(&fact.tab_id);
@@ -1360,6 +1380,11 @@ impl Inst {
         let env = self.settled(&ctx.tab, &["fact"]).await?;
         Ok(self.stretch(env, |me| {
             let fact = me.fact_for(&ctx.tab);
+            ctx.last_run.set(
+                fact.as_ref()
+                    .and_then(|fact| fact.last_run.as_ref())
+                    .map_or(0, |run| run.id),
+            );
             if ctx.action == Action::Retry && fact.as_ref().is_some_and(Fact::blocks_retry) {
                 if !me.called_off(ctx) {
                     me.bump_cancel(&ctx.tab);
@@ -1547,6 +1572,7 @@ impl Inst {
             generation,
             own,
             person_took_over: Cell::new(false),
+            last_run: Cell::new(0),
         };
         let mut start_error = None;
         let sidecar = if self.stale(&ctx).await? {
@@ -1752,6 +1778,8 @@ impl Inst {
             // Nothing left to continue: the marker has nothing more to say.
             if !started {
                 me.st.borrow_mut().pending.remove(&tab);
+            } else if let Some(marker) = me.pending_marker(&ctx) {
+                marker.borrow_mut().dispatched_after = Some(ctx.last_run.get());
             }
             me.sync_inner();
             started

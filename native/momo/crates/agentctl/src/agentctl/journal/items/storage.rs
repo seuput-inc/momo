@@ -593,11 +593,27 @@ impl Items {
         Ok(session)
     }
 
+    /// The in-memory activity tail can have scrolled past a worker's delivery.
+    pub fn last_worker_report(&self, id: &str, work: &ItemWork) -> io::Result<Option<String>> {
+        self.db
+            .query_row(
+                "SELECT json_extract(event_json,'$.state') FROM item_event WHERE item=?1
+                  AND json_extract(event_json,'$.kind')='worker'
+                  AND json_extract(event_json,'$.link') IN (?2,?3)
+                  AND json_extract(event_json,'$.state') IS NOT NULL
+                  ORDER BY position DESC LIMIT 1",
+                (id, &work.session, &work.accepted_tab),
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
     pub fn mail_wakes_session(&self, session: &str) -> io::Result<bool> {
         self.db
             .prepare(
-                "SELECT EXISTS(SELECT 1 FROM item_mail INDEXED BY item_mail_wake
-             WHERE session=?1 AND json_extract(mail_json,'$.kind')='question')",
+                "SELECT EXISTS(SELECT 1 FROM item_mail WHERE session=?1
+                  AND json_extract(mail_json,'$.kind') IN ('question','blocked'))",
             )
             .map_err(sql)?
             .query_row([session], |r| r.get(0))

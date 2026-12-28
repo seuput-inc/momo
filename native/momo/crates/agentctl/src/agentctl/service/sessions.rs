@@ -549,6 +549,7 @@ impl AgentControl {
                 format!("\n  last answer: {}", one_line(last, SUMMARY_CHARS))
             });
         let working = tab.setup_pending
+            || tab.resuming
             || match tab.status {
                 TabStatus::Asleep => matches!(
                     tab.host_work(),
@@ -568,6 +569,7 @@ impl AgentControl {
         ) {
             SessionState::Blocked => "waiting",
             SessionState::Starting | SessionState::Working => "running",
+            SessionState::Stopped if tab.resuming => "running",
             SessionState::Stopped | SessionState::Idle => "idle",
         };
         Row {
