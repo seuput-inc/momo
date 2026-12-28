@@ -9,7 +9,7 @@
 import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
-import { openBotTab } from "./bot-tab";
+import { BUSY_GROUP_WORK, expectBusyGroupCounts, openBotTab } from "./bot-tab";
 import { freePort } from "./fixture/test-ports";
 
 // A cold Vite dev server can reload once while it optimizes dependencies; a second try is that, not a flake.
@@ -74,13 +74,11 @@ for (const phone of [false, true])
 
 for (const phone of [false, true])
 	test(`a busy group's counts stand on one line and its tab has only the spinner, faces and name (${phone ? "phone" : "desktop"})`, async () => {
-		// The sidebar lists working, needs you, waiting and planned, including the fixture's own work.
-		const page = await open(phone, "&work=1,7,2,2");
+		const page = await open(phone, BUSY_GROUP_WORK);
 		const row = page.locator("[data-bot-group-row]");
 		const counts = page.locator("[data-bot-groups] [data-bot-count]");
 		const oneLine = async () => {
-			await expect(counts).toHaveText(["9", "1", "3", "4"]);
-			await expect(counts.nth(1)).toHaveAttribute("data-bot-count", "needs_you");
+			await expectBusyGroupCounts(counts);
 			const boxes = await counts.evaluateAll(all => all.map(count => Math.round(count.getBoundingClientRect().top)));
 			expect(new Set(boxes).size).toBe(1);
 		};
