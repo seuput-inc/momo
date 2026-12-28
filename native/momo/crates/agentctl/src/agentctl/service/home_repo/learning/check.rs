@@ -1,13 +1,18 @@
 //! Extract only a fixed diagnostic and check name. Command arguments,
 //! model text and raw output never become proposal fields.
-use crate::agentctl::service::text::{check_invocation, shell_command, verifies_work};
+use crate::agentctl::service::text::{
+    check_directory, check_invocation, shell_command, verifies_work,
+};
 use momo_base::sha256_hex;
+use momo_checks::check::SessionCommand;
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub(super) struct Check {
     pub key: String,
     pub name: &'static str,
+    pub cwd: PathBuf,
+    pub command: Option<SessionCommand>,
     tests: bool,
 }
 
@@ -38,11 +43,16 @@ fn check_kind(words: &[&str]) -> Option<(&'static str, bool)> {
         ] => ("type check", false),
         ["bun" | "npm" | "pnpm", "run", "check:contracts", ..] => ("contract check", false),
         ["bun" | "npm" | "pnpm", "run", "build", ..] => ("build", false),
-        ["npm" | "pnpm", "test", ..] | ["bun" | "npm" | "pnpm", "run", "test", ..] => {
-            ("test suite", true)
-        }
-        ["bunx" | "npx" | "pnpm", "vitest", "run", ..] | ["vitest", "run", ..] => ("vitest", true),
-        ["python" | "python3", "-m", "pytest", ..] | ["pytest", ..] => ("pytest", true),
+        ["npm" | "pnpm" | "yarn", "test", ..]
+        | ["bun" | "npm" | "pnpm" | "yarn", "run", "test", ..] => ("test suite", true),
+        ["bunx" | "npx" | "pnpm" | "yarn", "vitest", ..] | ["vitest", ..] => ("vitest", true),
+        ["bunx" | "npx" | "pnpm" | "yarn", "playwright", "test", ..]
+        | ["playwright", "test", ..] => ("playwright test", true),
+        ["python" | "python3", "-m", "pytest", ..]
+        | ["pytest", ..]
+        | ["uv", "run", "pytest", ..] => ("pytest", true),
+        ["dotnet", "test", ..] => ("dotnet test", true),
+        ["dotnet", "build", ..] => ("dotnet build", false),
         ["go", "test", ..] => ("go test", true),
         _ => return None,
     })
@@ -53,6 +63,7 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
     // Antigravity's WaitMsBeforeAsync is a threshold. Only the terminal
     // result can tell whether a command finished within that window.
     if command.len() > 1024
+        || momo_services::home_repo::curator::check_prose(&command).is_err()
         || (!args["WaitMsBeforeAsync"].is_null()
             && args["WaitMsBeforeAsync"].as_f64().is_none_or(|ms| ms < 0.0))
     {
@@ -78,7 +89,15 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
     // every step really runs a check. Bind reruns to the entire invocation.
     let mut name = None;
     let mut tests = false;
-    for (index, step) in command.split("&&").enumerate() {
+    let mut working = project.join(path);
+    let mut wrapped = None;
+    let suite = if let Some((dir, suite)) = check_directory(&command) {
+        working.push(dir);
+        suite
+    } else {
+        &command
+    };
+    for step in suite.split("&&") {
         if !step
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b" ./_:-=@".contains(&b))
@@ -86,7 +105,13 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
             return None;
         }
         let invocation = check_invocation(step)?;
-        let words = invocation.split_whitespace().collect::<Vec<_>>();
+        if invocation != step.trim() {
+            wrapped = Some(invocation.to_string());
+        }
+        let mut words = invocation.split_whitespace().collect::<Vec<_>>();
+        if let Some(program) = words.first_mut() {
+            *program = program.strip_suffix(".exe").unwrap_or(program);
+        }
         if words.iter().any(|word| {
             word.split('=').any(|value| {
                 value.starts_with('/')
@@ -95,12 +120,6 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
             })
         }) {
             return None;
-        }
-        if index == 0
-            && step.trim_start().starts_with("cd ")
-            && matches!(words.as_slice(), ["cd", dir] if !dir.starts_with('-') && !dir.contains([':', '=']))
-        {
-            continue;
         }
         if !verifies_work(&invocation) {
             return None;
@@ -112,6 +131,13 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
     Some(Check {
         key: sha256_hex(format!("{cwd}\0{command}").as_bytes()),
         name: name?,
+        cwd: working,
+        // A wrapped check keeps its stronger CLI receipt. A chain is
+        // admissible for native recovery only as one indivisible check.
+        command: (!suite.contains("&&")).then(|| match wrapped {
+            Some(inner) => SessionCommand::Wrapped(inner),
+            None => SessionCommand::Shell(command.into_owned()),
+        }),
         tests,
     })
 }
@@ -128,9 +154,20 @@ fn positive_count(output: &str, label: &str) -> bool {
 }
 
 impl Check {
-    pub(super) fn passed(&self, text: &str) -> bool {
-        if text.is_empty()
+    pub(super) fn passed(&self, text: &str, explicit_zero: bool) -> bool {
+        if (!explicit_zero && text.is_empty())
             || text.contains("test result: failed")
+            || text.contains("build failed")
+            || text.contains("compilation failed")
+            || text.contains("no tests found")
+            || text.contains("no tests ran")
+            || (self.name != "go test" && text.contains("no test files"))
+            || text.contains("no tests to run")
+            || text.contains("no test is available")
+            || text.contains("no matching tests")
+            || text.contains("no tests collected")
+            || labeled_count(text, "failed:")
+            || labeled_count(text, "errors:")
             || text.contains("error[")
             || text.contains("error ts")
             || text.contains("error:")
@@ -157,7 +194,8 @@ impl Check {
                 matches!(
                     line.split_whitespace().next(),
                     Some("fail" | "failed" | "fail:" | "failed:")
-                ) || line.starts_with("--- fail:")
+                ) && !line.starts_with("failed: 0")
+                    || line.starts_with("--- fail:")
                     || line.starts_with("traceback (most recent call last)")
                     || line.ends_with("... failed")
                     || ["exit_code:", "exit code ", "exited with code "]
@@ -171,17 +209,33 @@ impl Check {
             [" pass", " passed", " test passed", " tests passed"]
                 .iter()
                 .any(|label| positive_count(text, label))
+                || labeled_count(text, "passed:")
                 || (self.name == "go test"
                     && text
                         .lines()
                         .any(|line| line.starts_with("ok  ") || line.starts_with("ok\t")))
         } else {
-            text.contains("finished ")
+            explicit_zero
+                || text.contains("finished ")
+                || text.contains("build succeeded")
+                || text.contains("0 error(s)")
+                || text.contains("all checks passed")
                 || text.contains("found 0 errors")
                 || text.contains("built in ")
                 || text.starts_with("exit_code: 0\n")
         }
     }
+}
+
+fn labeled_count(output: &str, label: &str) -> bool {
+    output.match_indices(label).any(|(at, _)| {
+        output[at + label.len()..]
+            .trim_start()
+            .split(|ch: char| !ch.is_ascii_digit())
+            .next()
+            .and_then(|n| n.parse::<usize>().ok())
+            .is_some_and(|n| n > 0)
+    })
 }
 
 /// Only classify failures reported by the adapter. No part of an unknown

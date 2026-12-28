@@ -748,9 +748,46 @@ impl CommandDetails {
         });
         Self {
             reported_done,
-            pending: !details["async"].is_null() && details["async"] != false,
+            pending: [
+                "async",
+                "background",
+                "running",
+                "isBackground",
+                "run_in_background",
+                "IsDaemon",
+                "backgroundTaskId",
+                "jobId",
+            ]
+            .iter()
+            .any(|key| !details[key].is_null() && details[key] != false)
+                || matches!(
+                    details["status"].as_str(),
+                    Some(
+                        "pending"
+                            | "running"
+                            | "in_progress"
+                            | "inProgress"
+                            | "queued"
+                            | "background"
+                    )
+                ),
             failed: details["timedOut"] == true
-                || (!details["exitCode"].is_null() && details["exitCode"] != 0),
+                || details["cancelled"] == true
+                || details["canceled"] == true
+                || details["isError"] == true
+                || details["is_error"] == true
+                || details["aborted"] == true
+                || details["success"] == false
+                || details["truncated"] == true
+                || matches!(
+                    details["status"].as_str(),
+                    Some("failed" | "canceled" | "cancelled" | "error")
+                )
+                || ["exitCode", "exit_code", "ExitCode"].iter().any(|key| {
+                    details
+                        .get(key)
+                        .is_some_and(|code| code.as_i64() != Some(0))
+                }),
         }
     }
 }

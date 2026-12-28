@@ -7,6 +7,94 @@ async fn status(home: &Arc<HomeRepo>) -> Value {
 }
 
 #[tokio::test]
+async fn pipeline_counts_only_committed_transitions_and_never_includes_submissions() {
+    use crate::home_repo::curator::{Kind, Proposal};
+
+    let remote = Remote::new();
+    let home = remote.connected("fixture-device").await;
+    let pipeline = async || status(&home).await["automation"]["pipeline"].take();
+    let empty = json!({
+        "completedTurns":0, "trackerPreserved":0, "checksVerified":0,
+        "candidatesCreated":0, "queued":0, "published":0, "rejected":0,
+        "droppedByReason":{}, "nextCuratorAt":null, "quorumStatus":null,
+    });
+    home.record_pipeline("not-this-binding", PipelineEvent::CompletedTurn);
+    assert_eq!(pipeline().await, empty);
+    let binding = home.active_binding().unwrap();
+    for event in [
+        PipelineEvent::CompletedTurn,
+        PipelineEvent::TrackerPreserved,
+        PipelineEvent::CheckVerified,
+        PipelineEvent::CandidateCreated,
+        PipelineEvent::MissingSessionGeneration,
+        PipelineEvent::NoVerifiedCheck,
+        PipelineEvent::UnsupportedCommand,
+        PipelineEvent::NoReusableCandidate,
+    ] {
+        home.record_pipeline(&binding, event);
+    }
+    let submission = Submission {
+        proposal: Proposal {
+            kind: Kind::Lesson,
+            title: "Rebuild the cache".into(),
+            problem: "Stale cache".into(),
+            resolution: "Invalidate on schema change.".into(),
+            applies_to: vec!["rust".into()],
+            evidence: vec!["cargo test".into()],
+            suggested_links: vec![],
+        },
+        source: "native-owner".into(),
+        proof: "internal-proof".into(),
+    };
+    let mut blocked = submission.clone();
+    blocked.proposal.resolution = "token=never-in-diagnostics".into();
+    let send = async |s| home.propose(s, Arc::new(|| true)).await;
+    for _ in 0..2 {
+        send(submission.clone()).await.unwrap();
+        assert_eq!(send(blocked.clone()).await, Err(Error::SecretDetected));
+    }
+    let mut expected = json!({
+        "completedTurns":1, "trackerPreserved":1, "checksVerified":1,
+        "candidatesCreated":1, "queued":1, "published":0, "rejected":1,
+        "droppedByReason":{
+            "firewall_blocked":1, "missing_session_generation":1,
+            "no_verified_check":1, "unsupported_command":1, "no_reusable_candidate":1
+        }, "quorumStatus":null,
+    });
+    let result = pipeline().await;
+    assert!(
+        result["nextCuratorAt"]
+            .as_u64()
+            .is_some_and(|ms| ms > momo_base::clock::wall_ms())
+    );
+    expected["nextCuratorAt"] = result["nextCuratorAt"].clone();
+    assert_eq!(result, expected);
+    let health = read(&home, json!({"op":"health"})).await.unwrap();
+    assert_eq!(health["pipeline"], expected);
+    // Priority makes this item immediately eligible, but a busy writer
+    // will not be tried again until the scheduled background wake.
+    let active = home.binding().unwrap();
+    assert!(active.local.relock().inbox.expedite().unwrap());
+    let retry = momo_base::clock::wall_ms() + 120_000;
+    active.pipeline.schedule(retry);
+    assert_eq!(pipeline().await["nextCuratorAt"], retry);
+    let event = home.binding().unwrap().snapshot().unwrap();
+    assert!(event.get("automation").is_none() && event.get("pipeline").is_none());
+    for op in ["status", "health"] {
+        assert_eq!(
+            home.request(Channel::Read, json!({"op":op}), Arc::new(|| false), None)
+                .await,
+            Err(Error::Forbidden)
+        );
+    }
+    assert_eq!(
+        status(&remote.connected("another-device").await).await["automation"]["pipeline"],
+        empty
+    );
+    assert_eq!(remote.count(), "1");
+}
+
+#[tokio::test]
 async fn connect_and_sync_report_five_paths_and_a_count_before_checkout() {
     let remote = Remote::new();
     let home = remote.connected("original").await;

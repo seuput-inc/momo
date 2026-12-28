@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 use super::curator::{Claim, Engine, JitHits, Kind, Proposal, Record, Submission};
+use super::diagnostics::Pipeline;
 use super::{Error, Result, firewall, open_database};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -80,7 +81,27 @@ pub(super) enum Origin {
     Revert,
 }
 
-pub(super) struct Inbox(Connection);
+pub(super) struct Inbox(Connection, pub(super) Pipeline);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Recheck {
+    Retry,
+    ReplaceExpired,
+    Queued,
+    Published,
+}
+
+// A new session or delivery envelope is not a second execution. Earlier
+// hosts did not name the execution separately from the attestation.
+fn execution(proof: &str) -> String {
+    let envelope = serde_json::from_str::<Value>(proof).ok();
+    let run = envelope
+        .as_ref()
+        .and_then(|value| value["execution"].as_str())
+        .filter(|run| !run.is_empty())
+        .unwrap_or(proof);
+    momo_base::sha256_hex(run.as_bytes())
+}
 
 pub(super) const LAST_REFACTOR: &str = "curator.lastRefactor";
 // Wake early without shrinking a single curator run or changing priority order.
@@ -165,7 +186,7 @@ impl Inbox {
         tx.execute("UPDATE proposals SET state='queued' WHERE state IN ('claimed','validated','prepared','committing') AND oid IS NULL",[])?;
         tx.execute("UPDATE leader SET token=NULL", [])?;
         tx.commit()?;
-        Ok(Self(db))
+        Ok(Self(db, Pipeline::default()))
     }
 
     #[cfg(test)]
@@ -287,12 +308,79 @@ impl Inbox {
     /// Retain the reason locally, never the rejected document, credential or
     /// attestation. An identical retry cannot generate another history row.
     pub fn quarantine(&self, key: &str, kind: Kind, reason: &str) -> Result<bool> {
-        Ok(self.0.execute(
+        let changed = self.0.execute(
             "INSERT INTO proposals(key,submission,created,state,reason) VALUES(?1,?2,?3,'rejected',?4)
              ON CONFLICT(key) DO UPDATE SET submission=excluded.submission,
                 state='rejected', reason=excluded.reason WHERE proposals.state='queued'",
             params![key,encoded(&placeholder(kind))?,integer(wall_ms())?,reason],
-        )? != 0)
+        )? != 0;
+        if changed {
+            self.1.rejected(reason);
+        }
+        Ok(changed)
+    }
+
+    /// A completed worker can attest to already queued checks from the
+    /// same source. Only the proof may change, never the admitted document.
+    pub fn seal_queued(
+        &mut self,
+        source: &str,
+        seal: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
+        let tx = self.0.transaction()?;
+        let candidates = tx
+            .prepare(
+                "SELECT key,submission FROM proposals
+            WHERE state='queued' AND json_extract(submission,'$.source')=?1",
+            )?
+            .query_map([source], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (key, data) in candidates {
+            let mut row: Submission = decoded(&data)?;
+            if let Some(proof) = seal(&row.proof) {
+                row.proof = proof;
+                if row.key()? != key {
+                    return Err(Error::Forbidden);
+                }
+                tx.execute(
+                    "UPDATE proposals SET submission=?1 WHERE key=?2 AND state='queued'",
+                    params![encoded(&row)?, key],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Replays and permanent refusals need no attestation lookup. Do not
+    /// change claimed rows or a publication awaiting ancestry confirmation.
+    pub fn recheck(&self, submission: &Submission) -> Result<Option<(Recheck, Submission)>> {
+        let key = submission.key()?;
+        let run = execution(&submission.proof);
+        let row: Option<(String, String)> = self.0.query_row(
+            "SELECT state,submission FROM proposals
+             WHERE key=?1 AND (state IN ('queued','published') OR
+                (state='rejected' AND reason IN ('invalid_evidence','evidence_expired','failed_check')))
+             AND NOT EXISTS(SELECT 1 FROM rechecks WHERE proposal=?1 AND execution=?2)",
+            params![key, run],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
+        let Some((state, data)) = row else {
+            return Ok(None);
+        };
+        let prior: Submission = decoded(&data)?;
+        if execution(&prior.proof) == run {
+            return Ok(None);
+        }
+        let check = match state.as_str() {
+            "rejected" => Recheck::Retry,
+            "queued" => Recheck::Queued,
+            "published" => Recheck::Published,
+            _ => return Ok(None),
+        };
+        Ok(Some((check, prior)))
     }
 
     pub fn propose(
@@ -300,14 +388,60 @@ impl Inbox {
         submission: &Submission,
         priority: bool,
         healed: bool,
+        verified: Option<(Recheck, String)>,
     ) -> Result<(String, bool)> {
         let key = submission.key()?;
+        // Verification ran without the binding lock. The previous proposal
+        // may have been retried, published or quarantined in the meantime.
+        let recheck = match &verified {
+            Some((checked, prior)) => self.recheck(submission)?.and_then(|(current, row)| {
+                (row.proof == *prior
+                    && (*checked == current
+                        || (*checked == Recheck::ReplaceExpired && current == Recheck::Queued)))
+                    .then_some(*checked)
+            }),
+            None => None,
+        };
         let tx = self.0.transaction()?;
-        let inserted = tx.execute("INSERT OR IGNORE INTO proposals(key,submission,created,state) VALUES(?1,?2,?3,'queued')",
-            params![key,encoded(submission)?,integer(wall_ms())?])?;
-        if inserted != 0 && healed {
-            set(&tx, &format!("curator.healed.{key}"), &true)?;
+        let inserted = tx.execute(
+            "INSERT INTO proposals(key,submission,created,state) VALUES(?1,?2,?3,'queued')
+             ON CONFLICT(key) DO UPDATE SET submission=excluded.submission, created=excluded.created,
+               state='queued', reason=NULL, oid=NULL, acknowledged=0
+             WHERE (?4 AND proposals.state='rejected') OR (?5 AND proposals.state='queued')",
+            params![key,encoded(submission)?,integer(wall_ms())?,recheck == Some(Recheck::Retry),
+                recheck == Some(Recheck::ReplaceExpired)],
+        )?;
+        if inserted != 0 {
+            if matches!(recheck, Some(Recheck::Retry | Recheck::ReplaceExpired)) {
+                tx.execute("DELETE FROM rechecks WHERE proposal=?1", [&key])?;
+                tx.execute("DELETE FROM state WHERE key='curator.healed.'||?1", [&key])?;
+            }
+            if healed {
+                set(&tx, &format!("curator.healed.{key}"), &true)?;
+            }
         }
+        // Keep the newest proof on a queued proposal without postponing
+        // its deadline. Record the displaced pass, so replaying it cannot
+        // overwrite the latest one or count as a third verification.
+        let additional = match (recheck, verified) {
+            (Some(Recheck::Queued), Some((_, prior))) => {
+                tx.execute(
+                    "UPDATE proposals SET submission=?2 WHERE key=?1 AND state='queued'",
+                    params![key, encoded(submission)?],
+                )?;
+                if healed {
+                    set(&tx, &format!("curator.healed.{key}"), &true)?;
+                }
+                Some(execution(&prior))
+            }
+            (Some(Recheck::Published), _) => Some(execution(&submission.proof)),
+            _ => None,
+        };
+        let reinforced = additional.is_some()
+            && tx.execute(
+                "INSERT OR IGNORE INTO rechecks(proposal,execution) VALUES(?1,?2)",
+                params![key, additional],
+            )? != 0;
         let promoted = priority
             && tx.execute(
                 "INSERT OR IGNORE INTO state SELECT 'curator.priority.'||key,'true'
@@ -315,7 +449,10 @@ impl Inbox {
                 [&key],
             )? != 0;
         tx.commit()?;
-        Ok((key, inserted != 0 || promoted))
+        if inserted != 0 {
+            self.1.queued();
+        }
+        Ok((key, inserted != 0 || promoted || reinforced))
     }
 
     /// Fold a manual trigger into the current batch. If it publishes before
@@ -336,6 +473,21 @@ impl Inbox {
             |r| r.get(0),
         )?;
         u64::try_from(count).map_err(|_| Error::RemoteRejected)
+    }
+
+    pub fn repeated_check(&self, key: &str) -> Result<Option<(bool, Proposal)>> {
+        let row: Option<(bool, String)> = self
+            .0
+            .query_row(
+                "SELECT p.state='published',p.submission FROM proposals p
+             WHERE p.key=?1 AND p.state!='rejected' AND
+                EXISTS(SELECT 1 FROM rechecks r WHERE r.proposal=p.key)",
+                [key],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(published, data)| Ok((published, decoded::<Submission>(&data)?.proposal)))
+            .transpose()
     }
 
     pub fn quarantined(&self) -> Result<u64> {
@@ -379,7 +531,9 @@ impl Inbox {
     pub fn list(&self, history: bool, limit: usize, offset: usize) -> Result<Value> {
         let limit = limit.clamp(1, 100);
         let mut statement = self.0.prepare(
-            "SELECT p.submission,p.created,p.state,p.oid,p.reason,engine.value,healed.key IS NOT NULL FROM proposals p
+            "SELECT p.submission,p.created,p.state,p.oid,p.reason,engine.value,healed.key IS NOT NULL,
+             CASE WHEN p.state='published' THEN 1 + (SELECT count(*) FROM rechecks WHERE proposal=p.key) END
+             FROM proposals p
              LEFT JOIN state engine ON engine.key='curator.engine.'||p.key
              LEFT JOIN state healed ON healed.key='curator.healed.'||p.key
              WHERE (p.state IN ('published','rejected'))=?1
@@ -418,6 +572,9 @@ impl Inbox {
             }
             if row.get::<_, bool>(6)? {
                 receipt["healed"] = Value::Bool(true);
+            }
+            if let Some(count) = row.get::<_, Option<i64>>(7)? {
+                receipt["verifiedCount"] = json!(count);
             }
             entries.push(receipt);
         }
@@ -491,25 +648,30 @@ impl Inbox {
 
     pub fn reject(&mut self, key: &str, reason: &str) -> Result<()> {
         let tx = self.0.transaction()?;
-        tx.execute(
+        let changed = tx.execute(
             "UPDATE proposals SET state='rejected',reason=?2 WHERE key=?1 AND state='queued'",
             params![key, reason],
         )?;
         clear_priority(&tx, key)?;
         tx.commit()?;
+        if changed != 0 {
+            self.1.rejected(reason);
+        }
         Ok(())
     }
 
     pub fn already_published(&mut self, keys: &[String], oid: &str) -> Result<()> {
         let tx = self.0.transaction()?;
+        let mut changed = 0;
         for key in keys {
-            tx.execute(
+            changed += tx.execute(
                 "UPDATE proposals SET state='published',oid=?2 WHERE key=?1 AND state='queued'",
                 params![key, oid],
             )?;
             clear_priority(&tx, key)?;
         }
         tx.commit()?;
+        self.1.published(changed);
         Ok(())
     }
 
@@ -611,7 +773,7 @@ impl Inbox {
     pub fn installed(&mut self, plan: &Publication) -> Result<()> {
         let oid = plan.oid.as_str();
         let tx = self.0.transaction()?;
-        tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
+        let changed = tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
         // Record the actual engine only after ancestry confirmation,
         // including recovery of a push whose response was lost.
         if plan.origin == Origin::Refactor {
@@ -644,6 +806,7 @@ impl Inbox {
         }
         tx.execute("DELETE FROM state WHERE key='publication'", [])?;
         tx.commit()?;
+        self.1.published(changed);
         Ok(())
     }
 
@@ -688,7 +851,7 @@ fn older_unchecked_text_is_isolated_without_blocking_the_next_submission() {
         .unwrap();
     let mut good = placeholder(Kind::Correction);
     good.proposal.resolution = "Check the revision before saving".into();
-    let (key, _) = inbox.propose(&good, false, false).unwrap();
+    let (key, _) = inbox.propose(&good, false, false, None).unwrap();
     assert!(
         !inbox
             .list(false, 10, 0)

@@ -17,6 +17,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 mod callbacks;
+#[cfg(test)]
+mod home_tests;
 mod stored;
 #[cfg(test)]
 pub(super) use stored::LISTED;

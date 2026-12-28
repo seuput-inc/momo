@@ -38,6 +38,9 @@ use crate::store::{self, Plan, Run, State, Store};
 use crate::sys::child_command;
 use crate::watch::gb;
 
+mod session;
+pub use session::{SessionCheck, SessionCommand};
+
 /// Set for a check's command: a check started inside it runs as its child (no second runner, no second slot).
 pub const RUN_ENV: &str = "MOMO_CHECK_RUN";
 /// The tag Momo gives everything a session's omp starts (`src/main/session-processes.ts`): who started a run.
@@ -89,6 +92,7 @@ pub struct Receipt {
 
 /// The latest observation of each exact (checkout, directory, argv) invalidates
 /// older inputs or outcomes even if a different session started the newer check.
+#[derive(Default)]
 pub struct Receipts(Vec<Run>);
 
 impl Receipts {
@@ -121,6 +125,9 @@ impl Receipts {
     /// the latest successful rerun of that exact check by the same session
     /// can replace it. The caller still validates the passing run's files.
     pub fn recovered_failure(&self, id: &str, passes: &[String]) -> bool {
+        if id.starts_with(session::PREFIX) {
+            return session::recovered_failure(id, passes);
+        }
         let Some(old) = self.0.iter().find(|r| r.id == id) else {
             return false;
         };
@@ -142,6 +149,9 @@ impl Receipts {
     }
 
     pub fn files_match(&self, id: &str, digest: Option<&str>) -> bool {
+        if id.starts_with(session::PREFIX) {
+            return session::matches(id, digest);
+        }
         if !self.matches(id, digest) {
             return false;
         }
@@ -160,23 +170,46 @@ impl Receipts {
 
     /// Only the host's process tag binds a check to a worker. Never infer ownership from a cwd.
     pub fn for_session(&self, tag: &str) -> Vec<Receipt> {
+        self.tagged(tag).into_iter().map(|(_, run)| run).collect()
+    }
+
+    fn tagged(&self, tag: &str) -> Vec<(u64, Receipt)> {
         self.0
             .iter()
             .rev()
             .filter(|run| !tag.is_empty() && run.session.as_deref() == Some(tag))
-            .map(|run| Receipt {
-                id: run.id.clone(),
-                command: run.argv.join(" "),
-                fingerprint: run.inputs.clone(),
-                passed: match run.state {
-                    State::Passed => Some(true),
-                    State::Failed => Some(false),
-                    _ => None,
-                },
-                stale: !run.changed_during.is_empty()
-                    || (run.inputs.is_some() && !self.current(run, run.inputs.as_deref())),
+            .map(|run| {
+                (
+                    run.started,
+                    Receipt {
+                        id: run.id.clone(),
+                        command: run.argv.join(" "),
+                        fingerprint: run.inputs.clone(),
+                        passed: match run.state {
+                            State::Passed => Some(true),
+                            State::Failed => Some(false),
+                            _ => None,
+                        },
+                        stale: !run.changed_during.is_empty()
+                            || (run.inputs.is_some() && !self.current(run, run.inputs.as_deref())),
+                    },
+                )
             })
             .collect()
+    }
+
+    /// Live observations never enter the CLI cache. A tag alone cannot ask
+    /// for one: the local lane must also supply its pinned authority.
+    pub fn for_lane(&self, tag: &str, owner: Option<&str>) -> Vec<Receipt> {
+        let Some(owner) = owner.filter(|_| !tag.is_empty()) else {
+            return self.for_session(tag);
+        };
+        let mut runs = self.tagged(tag);
+        runs.extend(session::receipts(tag, owner, self));
+        // The same command can run through either path. A newer failure
+        // must not be hidden by the order in which the stores were read.
+        runs.sort_by_key(|(started, _)| *started);
+        runs.into_iter().map(|(_, run)| run).collect()
     }
 }
 

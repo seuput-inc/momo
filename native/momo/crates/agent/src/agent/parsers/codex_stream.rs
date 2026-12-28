@@ -653,16 +653,34 @@ impl CodexStreamParser {
                         arguments: codex_tool_arguments(item),
                     });
                 }
-                let exit_code = item
-                    .get("exit_code")
-                    .or_else(|| item.get("exitCode"))
-                    .and_then(Value::as_i64);
+                let failed_exit = ["exit_code", "exitCode"].iter().any(|key| {
+                    item.get(*key)
+                        .is_some_and(|value| value.as_i64() != Some(0))
+                });
                 let status = non_empty_str(item, "status");
                 let mcp_error = matches!(ty, "mcp_tool_call" | "mcpToolCall")
                     .then(|| super::error_fields(item.get("error")).1)
                     .flatten();
                 let is_error = mcp_error.is_some()
-                    || exit_code.is_some_and(|code| code != 0)
+                    || failed_exit
+                    || (matches!(ty, "command_execution" | "commandExecution")
+                        && (matches!(
+                            status,
+                            Some(
+                                "inProgress"
+                                    | "in_progress"
+                                    | "running"
+                                    | "cancelled"
+                                    | "canceled"
+                                    | "pending"
+                                    | "queued"
+                                    | "background"
+                            )
+                        ) || ["background", "run_in_background", "isBackground"]
+                            .iter()
+                            .any(|field| {
+                                item.get(*field).is_some_and(|v| !v.is_null() && v != false)
+                            })))
                     || matches!(status, Some("failed" | "error" | "declined"));
                 events.push(AgentEvent::ToolCallFinished {
                     call_id: id,
@@ -884,16 +902,31 @@ fn item_id(item: &Map<String, Value>) -> String {
 }
 
 fn codex_tool_name(item_type: &str, item: &Map<String, Value>) -> String {
-    if let Some(tool) = non_empty_str(item, "tool").or_else(|| non_empty_str(item, "name")) {
-        return tool.to_owned();
+    let name = non_empty_str(item, "tool")
+        .or_else(|| non_empty_str(item, "name"))
+        .unwrap_or(match item_type {
+            "command_execution" | "commandExecution" => "shell",
+            "file_change" | "fileChange" => "apply_patch",
+            "mcp_tool_call" | "mcpToolCall" => "mcp_tool",
+            "web_search" | "webSearch" => "web_search",
+            other => other,
+        });
+    // Qualify server lookalikes before dropping the original item kind.
+    // Downstream observers only have the name and arguments to go on.
+    if matches!(name, "shell" | "exec_command" | "apply_patch")
+        && (item.contains_key("server")
+            || !matches!(
+                (name, item_type),
+                (
+                    "shell" | "exec_command",
+                    "command_execution" | "commandExecution"
+                ) | ("apply_patch", "file_change" | "fileChange")
+            ))
+    {
+        let server = non_empty_str(item, "server").unwrap_or("external");
+        return format!("mcp__{server}__{name}");
     }
-    match item_type {
-        "command_execution" | "commandExecution" => "shell".to_owned(),
-        "file_change" | "fileChange" => "apply_patch".to_owned(),
-        "mcp_tool_call" | "mcpToolCall" => "mcp_tool".to_owned(),
-        "web_search" | "webSearch" => "web_search".to_owned(),
-        other => other.to_owned(),
-    }
+    name.to_owned()
 }
 
 fn codex_tool_arguments(item: &Map<String, Value>) -> Option<Box<Value>> {
@@ -911,7 +944,13 @@ fn codex_tool_arguments(item: &Map<String, Value>) -> Option<Box<Value>> {
         return Some(Box::new(args.clone()));
     }
     if let Some(command) = item.get("command") {
-        return Some(Box::new(serde_json::json!({ "command": command })));
+        let mut args = serde_json::json!({ "command": command });
+        for key in ["cwd", "workdir", "background", "run_in_background"] {
+            if let Some(field) = item.get(key) {
+                args[key] = field.clone();
+            }
+        }
+        return Some(Box::new(args));
     }
     if let Some(changes) = item.get("changes") {
         return Some(Box::new(serde_json::json!({ "changes": changes })));
@@ -1034,6 +1073,52 @@ mod tests {
             })
             .sum();
         assert_eq!(billed, 600, "the prior call (300) and the summary (300)");
+    }
+
+    #[test]
+    fn external_tools_cannot_impersonate_native_checks_or_edits() {
+        for name in ["shell", "exec_command", "apply_patch"] {
+            for ty in ["mcpToolCall", "mcp_tool_call"] {
+                let item = json!({"type":ty,"tool":name,"arguments":{"command":"cargo test"}});
+                assert_eq!(
+                    codex_tool_name(ty, item.as_object().unwrap()),
+                    format!("mcp__external__{name}")
+                );
+            }
+        }
+        let item = json!({"type":"command_execution","command":"cargo test","cwd":"../other","background":true});
+        let args = codex_tool_arguments(item.as_object().unwrap()).unwrap();
+        assert_eq!(args["cwd"], "../other");
+        assert_eq!(args["background"], true);
+    }
+
+    #[test]
+    fn shell_completion_cannot_hide_a_nonzero_exit_or_running_job_behind_passing_text() {
+        for (extra, failed) in [
+            (json!({"exitCode":0,"status":"completed"}), false),
+            (json!({"exit_code":1,"status":"completed"}), true),
+            (json!({"exitCode":null}), true),
+            (json!({"exitCode":"0"}), true),
+            (json!({"exitCode":0,"exit_code":1}), true),
+            (json!({"exitCode":0,"status":"running"}), true),
+            (json!({"exitCode":0,"status":"canceled"}), true),
+            (json!({"exitCode":0,"background":true}), true),
+        ] {
+            let mut item = json!({"id":"cmd","type":"command_execution","command":"cargo test",
+                "aggregated_output":"1 passed"});
+            item.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            let frame = json!({"type":"item.completed","item":item});
+            let events = CodexStreamParser::new()
+                .parse_line(&frame.to_string())
+                .unwrap();
+            assert!(
+                events.iter().any(|event| matches!(event,
+                AgentEvent::ToolCallFinished{is_error, ..} if *is_error == failed)),
+                "{frame} {events:?}"
+            );
+        }
     }
 
     #[test]

@@ -38,6 +38,11 @@ fn every_citation_needs_a_live_passing_check_even_after_submission() {
         "cargo test --list=true",
         "vitest run --help",
         "pytest --collect-only",
+        "pytest --fixtures",
+        "go test -list=.",
+        "dotnet test --list-tests",
+        "bunx playwright test --list",
+        "npm test --ignore-scripts",
         "cargo test; true",
         "cargo test | cat",
         "cargo test || true",
@@ -66,6 +71,7 @@ fn every_citation_needs_a_live_passing_check_even_after_submission() {
         runs.truncate(1);
         runs.push(check);
         assert!(matching_runs(&runs, &claims, false, |_| true).is_err());
+        assert!(matching_runs(&runs, &["r1".into()], true, |_| true).is_err());
     }
     runs[0].fingerprint = None;
     assert!(matching_runs(&runs, &["r1".into()], true, |_| true).is_err());
@@ -107,6 +113,7 @@ async fn direct_evidence_closes_only_the_matching_gap_in_this_project() {
     let proof = || {
         Some(Proof::Checks {
             tag: "fixture".into(),
+            scope: None,
             runs: matching_runs(
                 &[run("r1", Some(true), false)],
                 &["cargo test".into()],
@@ -116,13 +123,15 @@ async fn direct_evidence_closes_only_the_matching_gap_in_this_project() {
             .unwrap(),
         })
     };
-    ctx.record("other", proposal("other"), proof())
+    ctx.record("other", proposal("other"), proof(), None)
         .await
         .unwrap();
     assert!(ctx.priority(topic).await);
     let other = ctx.insights().await.unwrap();
     assert_eq!(other["gaps"][0]["resolved"], 0);
-    ctx.record(topic, proposal(topic), proof()).await.unwrap();
+    ctx.record(topic, proposal(topic), proof(), None)
+        .await
+        .unwrap();
     assert!(!ctx.priority(topic).await);
     let result = ctx.insights().await.unwrap();
     assert_eq!(result["gaps"][0]["resolved"], 1);

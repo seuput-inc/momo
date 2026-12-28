@@ -1,4 +1,4 @@
-//! Only fixed, reusable techniques leave the worker's report. The same
+//! Canonical fallback for brief reports with a known technique. The same
 //! technique in either language yields the same proposal across runs.
 use momo_services::home_repo::curator::Kind;
 
@@ -9,7 +9,7 @@ pub(super) struct Practice {
     pub resolution: String,
 }
 
-pub(super) fn uncertain(sentence: &str) -> bool {
+pub(super) fn unverified(sentence: &str) -> bool {
     sentence.contains('?')
         || sentence
             .split(|c: char| !c.is_alphabetic() && c != '\'')
@@ -18,8 +18,6 @@ pub(super) fn uncertain(sentence: &str) -> bool {
                     word,
                     "not"
                         | "never"
-                        | "without"
-                        | "non"
                         | "maybe"
                         | "might"
                         | "could"
@@ -30,13 +28,6 @@ pub(super) fn uncertain(sentence: &str) -> bool {
                         | "skipped"
                         | "planned"
                         | "skip"
-                        | "drop"
-                        | "avoid"
-                        | "stop"
-                        | "remove"
-                        | "disable"
-                        | "removed"
-                        | "disabled"
                 ) || word.ends_with("n't")
             })
         || [
@@ -49,13 +40,32 @@ pub(super) fn uncertain(sentence: &str) -> bool {
             "중단",
             "취소",
             "필요합니다",
-            "제거",
-            "비활성화",
-            "없이",
-            "비원자",
         ]
         .iter()
         .any(|term| sentence.contains(term))
+}
+
+// A structural projection can retain a removal verb. The canonical
+// fallback would turn "removed backoff" into "use backoff".
+pub(super) fn uncertain(sentence: &str) -> bool {
+    unverified(sentence)
+        || sentence.split(|c: char| !c.is_alphabetic()).any(|word| {
+            matches!(
+                word,
+                "without"
+                    | "non"
+                    | "drop"
+                    | "avoid"
+                    | "stop"
+                    | "remove"
+                    | "disable"
+                    | "removed"
+                    | "disabled"
+            )
+        })
+        || ["제거", "비활성화", "없이", "비원자"]
+            .iter()
+            .any(|term| sentence.contains(term))
 }
 
 /// A completed action and a concrete technique must occur together. Neither

@@ -4,6 +4,7 @@ import type {
 	HomeChanged,
 	HomeManageResult,
 	HomeNode,
+	HomePipeline,
 	HomeRead,
 	HomeRefusal,
 	HomeSave,
@@ -622,7 +623,19 @@ describe("changes from elsewhere", () => {
 
 	it("keeps the host-selected curator across saves and pushes for this binding only", async () => {
 		const curator = { mode: "ai", model: "Chosen" } as const;
-		const automation = { lastSyncAt: 1234, curatorDevice: { name: "Studio" }, jitHits: 3, autoSkills: 2 };
+		const pipeline: HomePipeline = {
+			completedTurns: 4,
+			trackerPreserved: 3,
+			checksVerified: 2,
+			candidatesCreated: 1,
+			queued: 1,
+			published: 0,
+			rejected: 0,
+			droppedByReason: { missing_session_generation: 1, waiting_for_quorum: 1 },
+			nextCuratorAt: 7890,
+			quorumStatus: { requiredVotes: 2, receivedVotes: 1, reason: "head_mismatch" },
+		};
+		const automation = { lastSyncAt: 1234, curatorDevice: { name: "Studio" }, jitHits: 3, autoSkills: 2, pipeline };
 		snapshot = { ...bump(), curator, automation };
 		await store().refresh();
 		snapshot = { ...snapshot, curator: undefined, automation: undefined };

@@ -4,7 +4,10 @@ mod attribution;
 mod builtin;
 pub(crate) use builtin::Builtins;
 pub(super) mod episode;
+#[cfg(test)]
+pub(in crate::agentctl::service) use episode::checked_report;
 pub(crate) use episode::correction_text;
+pub(in crate::agentctl::service) use episode::{Completion, distill};
 mod history;
 mod home;
 mod hub;

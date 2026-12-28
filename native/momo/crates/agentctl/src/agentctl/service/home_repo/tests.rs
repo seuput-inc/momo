@@ -57,13 +57,20 @@ impl Fixture {
     }
 
     pub(crate) fn owner(&self) -> (AgentControl, ControlTab) {
+        let (control, caller) = self.unbound_owner();
+        control.connect_home_repo(self.home.clone(), None).unwrap();
+        (control, caller)
+    }
+
+    pub(super) fn unbound_owner(&self) -> (AgentControl, ControlTab) {
         let cwd = self.dir.path().join("work");
         std::fs::create_dir_all(&cwd).unwrap();
         let (control, _) = rig_with_port(
             port_for(json!({
                 "enabled":true, "windowOf":{"t":"1"},
                 "tabs":[{"tabId":"t","laneTab":"lane","status":"ready",
-                    "sessionPath":"s.jsonl", "sessionGeneration":1, "cwd":cwd}],
+                    "sessionPath":"s.jsonl", "sessionGeneration":1, "cwd":cwd,
+                    "processTag":sha256_hex(cwd.as_os_str().as_encoded_bytes())}],
             })),
             Caps::default(),
             &Files {
@@ -83,7 +90,6 @@ impl Fixture {
             },
         );
         control.set_home_window(|win, _| (win > 0).then(|| win.to_string()));
-        control.connect_home_repo(self.home.clone(), None).unwrap();
         let caller = control.host.state().tabs[0].clone();
         (control, caller)
     }
@@ -98,7 +104,8 @@ impl Fixture {
             "enabled":true, "windowOf":{"t":"1"},
             "tabs":[{"tabId":"t","laneTab":"lane","status":"ready",
                 "sessionPath":handle.native_id, "sessionGeneration":generation,
-                "nativeHandle":handle,"backend":handle.backend,"cwd":control.host.state().tabs[0].cwd}]
+                "nativeHandle":handle,"backend":handle.backend,"cwd":control.host.state().tabs[0].cwd,
+                "processTag":control.host.state().tabs[0].process_tag}]
         });
         crate::ports::apply_state(control.host.port(), seq, &world.to_string()).unwrap();
         control.host.state().tabs[0].clone()

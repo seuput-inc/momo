@@ -5,13 +5,22 @@ mod check;
 mod tests;
 
 use crate::agent::{BackendId, ProviderCliKind as Cli};
-use crate::agentctl::service::{text, types::CommandDetails};
+use crate::agentctl::service::{
+    text,
+    types::CommandDetails,
+    work::skills::{Completion, distill},
+};
 use check::{Check, Diagnostic};
-use momo_services::home_repo::curator::{Kind, Proposal};
+use momo_checks::check::SessionCheck;
+use momo_services::home_repo::{
+    PipelineEvent,
+    curator::{Kind, Proposal},
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, HashMap},
     path::Path,
+    sync::Arc,
 };
 
 enum Action {
@@ -28,14 +37,25 @@ enum EditTarget {
 struct Started {
     name: String,
     action: Action,
+    receipt: Option<Arc<SessionCheck>>,
+}
+
+struct Failure {
+    epoch: usize,
+    diagnosis: Option<Diagnostic>,
+    receipt: Option<Arc<SessionCheck>>,
 }
 
 #[derive(Default)]
 pub(crate) struct Tracker {
+    origin: Option<super::HomeTurn>,
+    scope: Option<String>,
+    summary: Option<Proposal>,
+    blocked: Option<PipelineEvent>,
     running: HashMap<String, Started>,
     epoch: usize,
     file: Option<String>,
-    failures: HashMap<String, (usize, Option<Diagnostic>)>,
+    failures: HashMap<String, Failure>,
     passed: BTreeMap<String, (&'static str, Option<Diagnostic>, String)>,
     outcomes: Vec<bool>,
 }
@@ -177,6 +197,49 @@ fn action(
 }
 
 impl Tracker {
+    pub(crate) fn for_turn(turn: &super::HomeTurn) -> Self {
+        Self {
+            scope: turn.shell_scope(),
+            origin: Some(turn.clone()),
+            ..Self::default()
+        }
+    }
+
+    fn count(&self, event: PipelineEvent) {
+        if let Some(origin) = &self.origin {
+            origin.count(event);
+        }
+    }
+
+    pub(crate) fn promoted(&mut self, origin: &super::HomeTurn) {
+        let named = origin.shell_scope();
+        if let (Some(pending), Some(scope)) = (&self.scope, &named) {
+            SessionCheck::promote(pending, scope);
+        }
+        self.scope = named;
+    }
+
+    fn start_check(&self, action: &Action, cwd: &Path) -> Option<Arc<SessionCheck>> {
+        let Action::Run(run, _) = action else {
+            return None;
+        };
+        let tag = self.origin.as_ref()?.caller.process_tag.as_deref()?;
+        let receipt = SessionCheck::start(
+            tag,
+            self.scope.as_deref()?,
+            cwd.into(),
+            run.cwd.clone(),
+            run.key.clone(),
+            run.command.clone(),
+            self.file.clone(),
+        );
+        let capture = receipt.clone();
+        tokio::task::spawn_blocking(move || {
+            capture.capture();
+        });
+        Some(receipt)
+    }
+
     pub(crate) fn observe(&mut self, backend: BackendId, frame: &Value, cwd: &Path) {
         let (Some(id), Some(name)) = (frame["toolCallId"].as_str(), frame["toolName"].as_str())
         else {
@@ -187,13 +250,18 @@ impl Tracker {
         }
         if frame["type"] == "tool_execution_start" {
             if let Some(action) = action(backend, name, &frame["args"], cwd, self.epoch) {
+                let receipt = self.start_check(&action, cwd);
                 self.running.insert(
                     id.to_owned(),
                     Started {
                         name: name.into(),
                         action,
+                        receipt,
                     },
                 );
+            } else if text::shell_tool(Some(backend), name) && !text::external_tool(&frame["args"])
+            {
+                self.count(PipelineEvent::UnsupportedCommand);
             }
             return;
         }
@@ -206,12 +274,24 @@ impl Tracker {
         let Some(error) = frame["isError"].as_bool() else {
             return;
         };
-        let Some(Started { action, .. }) = self.running.remove(id) else {
+        let Some(Started {
+            action, receipt, ..
+        }) = self.running.remove(id)
+        else {
             return;
         };
-        let details = CommandDetails::read(&frame["result"]["details"]);
+        let layers = [&frame["result"]["details"], &frame["result"], frame];
+        let mut details = CommandDetails::read(layers[0]);
+        for layer in &layers[1..] {
+            let flags = CommandDetails::read(layer);
+            details.pending |= flags.pending;
+            details.failed |= flags.failed;
+        }
         match action {
             Action::Edit(target) if !error && !details.pending && !details.failed => {
+                if let Some(scope) = &self.scope {
+                    SessionCheck::invalidate(scope);
+                }
                 self.epoch += 1;
                 self.file = match target {
                     EditTarget::Requested(file) => file,
@@ -231,15 +311,26 @@ impl Tracker {
                 let output = frame["result"]["content"]
                     .as_array()
                     .filter(|parts| parts.len() == 1)
+                    .filter(|parts| parts[0]["type"] == "text")
                     .and_then(|parts| parts[0]["text"].as_str())
-                    .filter(|text| text.len() <= 256 * 1024)
-                    .unwrap_or_default();
-                let text = momo_base::vt::strip_vt_control_characters(output).to_ascii_lowercase();
+                    .filter(|text| text.len() <= 256 * 1024);
+                let explicit_zero = layers.iter().any(|layer| {
+                    ["exitCode", "exit_code", "ExitCode"]
+                        .iter()
+                        .any(|key| layer[key].as_i64() == Some(0))
+                });
+                let text = momo_base::vt::strip_vt_control_characters(output.unwrap_or_default())
+                    .to_ascii_lowercase();
                 let Some(success) = text::shell_result(&details, &text) else {
                     self.passed.remove(&run.key);
                     return;
                 };
-                if error || !success || !run.passed(&text) {
+                let passed =
+                    !error && success && output.is_some() && run.passed(&text, explicit_zero);
+                if let Some(receipt) = &receipt {
+                    receipt.finish(Some(passed));
+                }
+                if !passed {
                     self.passed.remove(&run.key);
                     // Output alone can veto a correction, but cannot prove a repair.
                     let issue = if error || details.failed {
@@ -250,20 +341,35 @@ impl Tracker {
                     if issue.is_some() {
                         self.outcomes.push(false);
                     }
-                    self.failures.insert(run.key, (epoch, issue));
+                    self.failures.insert(
+                        run.key,
+                        Failure {
+                            epoch,
+                            diagnosis: issue,
+                            receipt,
+                        },
+                    );
                 } else {
+                    self.count(PipelineEvent::CheckVerified);
                     self.outcomes.push(true);
                     let issue = self.failures.remove(&run.key);
                     if self.file.is_some()
-                        && issue.is_none_or(|(version, diagnosis)| {
-                            version < epoch && diagnosis.is_some()
+                        && issue.as_ref().is_none_or(|failure| {
+                            failure.epoch < epoch && failure.diagnosis.is_some()
                         })
                     {
-                        self.passed.entry(run.key).or_insert((
+                        if let Some(current) = &receipt
+                            && let Some(old) = issue.as_ref().and_then(|f| f.receipt.as_ref())
+                        {
+                            current.after_edit(old);
+                        }
+                        let id = receipt.as_ref().map_or(id, |r| r.id());
+                        let pass = self.passed.entry(run.key).or_insert((
                             run.name,
-                            issue.and_then(|(_, diagnostic)| diagnostic),
-                            id.to_owned(),
+                            issue.and_then(|failure| failure.diagnosis),
+                            String::new(),
                         ));
+                        pass.2 = id.to_owned();
                     }
                 }
             }
@@ -273,6 +379,101 @@ impl Tracker {
 
     pub(crate) fn outcomes(&self) -> &[bool] {
         &self.outcomes
+    }
+
+    pub(crate) fn completed(&self) {
+        self.count(PipelineEvent::CompletedTurn);
+        self.count(PipelineEvent::TrackerPreserved);
+        if !self.outcomes.contains(&true) {
+            self.count(PipelineEvent::NoVerifiedCheck);
+        }
+    }
+
+    /// Never retain assistant prose. Only the last, successfully completed
+    /// step can contribute a bounded structured case to the native tracker.
+    pub(crate) fn complete_text(&mut self, text: &str, correction: bool) {
+        self.summary = None;
+        self.blocked = None;
+        if self.passed.is_empty() || text.trim().is_empty() {
+            return;
+        }
+        let completion = match Completion::parse(text) {
+            Ok(completion) => completion,
+            Err(reason) => {
+                self.blocked = Some(reason);
+                return;
+            }
+        };
+        let recovered = self.passed.values().any(|(_, issue, _)| issue.is_some());
+        self.summary = distill(completion, correction, recovered).map(|(p, _)| p);
+    }
+
+    pub(crate) async fn candidates(&self, correction: bool) -> Vec<(String, Proposal)> {
+        if let Some(reason) = self.blocked {
+            self.count(reason);
+            return Vec::new();
+        }
+        if self.passed.is_empty() || !self.running.is_empty() || !self.failures.is_empty() {
+            if self.outcomes.contains(&true) {
+                self.count(PipelineEvent::NoReusableCandidate);
+            }
+            return Vec::new();
+        }
+        let (Some(file), Some(scope)) = (&self.file, &self.scope) else {
+            self.count(PipelineEvent::NoReusableCandidate);
+            return Vec::new();
+        };
+        let mut cases = self.proposals(correction);
+        if let Some(mut report) = self.summary.clone() {
+            // A report describes the completed work once, even when several
+            // different suites passed. Prefer a diagnosed rerun as its proof.
+            let Some((name, issue, id)) = self
+                .passed
+                .values()
+                .max_by_key(|(_, issue, _)| issue.is_some())
+            else {
+                return cases;
+            };
+            report.applies_to.push(format!("file:{file}"));
+            if let Some(diagnosis) = issue {
+                report.evidence.push(format!(
+                    "Native {name} passed after resolving {}.",
+                    diagnosis.name
+                ));
+            }
+            cases = vec![(id.clone(), report)];
+        } else if cases.is_empty()
+            && let Some((name, _, id)) = self.passed.values().next()
+        {
+            // Even a terse answer can demonstrate a scoped verification
+            // procedure. Never infer a cause or quote the conversation.
+            let mut title = format!(
+                "Verify {} with {name}",
+                file.rsplit('/').next().unwrap_or(file)
+            );
+            title.truncate(title.floor_char_boundary(80));
+            cases.push((id.clone(), Proposal {
+                kind: Kind::Lesson,
+                title,
+                problem: format!("How to verify a change to {file}."),
+                resolution: format!("After editing {file}, run {name} in the same workspace and confirm it passes."),
+                applies_to: vec![format!("file:{file}")],
+                evidence: vec![format!("Native {name} passed for the edited inputs.")],
+                suggested_links: vec![],
+            }));
+        }
+        let mut verified = Vec::new();
+        for (run, case) in cases {
+            let scope = scope.clone();
+            let Ok(Some(id)) =
+                tokio::task::spawn_blocking(move || SessionCheck::verified_id(&scope, &run)).await
+            else {
+                self.count(PipelineEvent::EvidenceExpired);
+                continue;
+            };
+            verified.push((id, case));
+        }
+        verified
     }
 
     pub(crate) fn proposals(&self, correction: bool) -> Vec<(String, Proposal)> {

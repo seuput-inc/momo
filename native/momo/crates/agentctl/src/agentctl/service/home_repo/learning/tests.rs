@@ -520,3 +520,133 @@ async fn separate_verified_repairs_promote_once_with_reciprocal_links() {
         .unwrap();
     assert!(body.contains(&format!("[[{lesson}]]")));
 }
+
+#[test]
+fn foreground_commands_cover_native_test_runners_and_powershell_without_shell_escapes() {
+    let root = std::env::current_dir().unwrap();
+    for (cmd, output) in [
+        (
+            "cargo test --locked -p app",
+            "test result: ok. 2 passed; 0 failed",
+        ),
+        (
+            "cargo clippy --all-targets -- -D warnings",
+            "Finished dev profile",
+        ),
+        ("cargo check --quiet", ""),
+        ("cd native/momo && cargo test --locked", "2 passed"),
+        ("bunx vitest run components", "Tests 3 passed (3)"),
+        ("bun run check", "All checks passed"),
+        ("bun run build", "built in 1.2s"),
+        ("bun run test", "42 pass"),
+        ("npm test", "2 tests passed"),
+        ("yarn test", "2 passed"),
+        ("pnpm test", "2 passed"),
+        ("npx playwright test", "5 passed (2s)"),
+        ("playwright test", "1 passed"),
+        ("pytest -q", "2 passed in 0.1s"),
+        ("uv run pytest", "8 passed in 0.1s"),
+        ("go test ./...", "ok  example/cache 0.03s"),
+        (
+            "go test ./...",
+            "?  example/cmd [no test files]\nok\texample/cache (cached)",
+        ),
+        ("dotnet test", "Passed! - Failed: 0, Passed: 4, Total: 4"),
+        ("dotnet build", "Build succeeded.\n0 Error(s)"),
+        (
+            "powershell.exe -NoLogo -NonInteractive -Command 'cargo test'",
+            "1 passed",
+        ),
+        ("pwsh -NoProfile -c \"& dotnet build\"", "Build succeeded."),
+        (
+            r#"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe -Command "dotnet test""#,
+            "2 passed",
+        ),
+        (
+            r#""C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -c "cargo check""#,
+            "Finished dev profile",
+        ),
+    ] {
+        let check = check::parse(&json!({"cmd":cmd}), &root).unwrap_or_else(|| panic!("{cmd}"));
+        assert!(check.command.is_some(), "{cmd}");
+        assert!(
+            check.passed(&output.to_ascii_lowercase(), true),
+            "{cmd} {output}"
+        );
+        assert!(
+            !check.passed(&format!("{output}\n1 failed").to_ascii_lowercase(), true),
+            "{cmd}"
+        );
+    }
+    assert!(
+        check::parse(
+            &json!({"command":["pwsh","-NoProfile","-Command","go test ./..."]}),
+            &root
+        )
+        .is_some()
+    );
+    assert!(
+        check::parse(
+            &json!({"command":[r"C:\Program Files\PowerShell\7\pwsh.exe","-c","dotnet test"]}),
+            &root
+        )
+        .is_some()
+    );
+    let go = check::parse(&json!({"command":"go test ./..."}), &root).unwrap();
+    assert!(!go.passed("?  example/cmd [no test files]", true));
+    assert!(!go.passed("ok  example/cmd [no tests to run]", true));
+    for args in [
+        json!({"cmd":"pwsh -Command 'echo cargo test'"}),
+        json!({"cmd":"pwsh -Command 'cargo test; exit 0'"}),
+        json!({"cmd":"powershell.exe -Command \"cargo test | Out-Null\""}),
+        json!({"cmd":"pwsh -File scripts/tests.ps1"}),
+        json!({"cmd":"pwsh -Command 'Start-Job {cargo test}'"}),
+        json!({"cmd":"dotnet test --list-tests"}),
+        json!({"cmd":"cargo check --dry-run"}),
+        json!({"cmd":"pytest --fixtures"}),
+        json!({"cmd":"bunx playwright test --list"}),
+        json!({"cmd":"go test -list ."}),
+        json!({"cmd":"go test -list=."}),
+        json!({"cmd":"cd src\n&& cargo test"}),
+        json!({"cmd":"cd src &&\ncargo test"}),
+        json!({"cmd":"cd /outside && cargo test"}),
+        json!({"cmd":"cd .; echo cargo test && cargo test"}),
+        json!({"cmd":r"C:\elsewhere\pwsh.exe -Command 'cargo test'"}),
+        json!({"cmd":"cargo test --token fixture-secret"}),
+        json!({"cmd":"cargo test","isBackground":true}),
+        json!({"cmd":"cargo test","run_in_background":true}),
+        json!({"cmd":"cargo test","server":"third-party"}),
+        json!({"cmd":"cargo test","workdir":"../elsewhere"}),
+    ] {
+        assert!(check::parse(&args, &root).is_none(), "{args}");
+    }
+}
+
+#[test]
+fn every_reported_exit_and_completion_flag_must_agree() {
+    for mut result in [
+        json!({"exitCode":1}),
+        json!({"exit_code":null}),
+        json!({"ExitCode":"0"}),
+        json!({"status":"running"}),
+        json!({"success":false}),
+        json!({"truncated":true}),
+        json!({"aborted":true}),
+        json!({"jobId":"background"}),
+    ] {
+        let mut tracker = Tracker::default();
+        edit(&mut tracker, "edit");
+        start(&mut tracker, "run", "Bash", json!({"command":RUN}));
+        result["details"] = json!({"exitCode":0});
+        result["content"] = json!([{"type":"text","text":PASSED}]);
+        tracker.observe(
+            CLAUDE,
+            &json!({
+                "type":"tool_execution_end","toolCallId":"run","toolName":"Bash","isError":false,
+                "result":result,
+            }),
+            Path::new("/private/workspace"),
+        );
+        assert!(tracker.proposals(true).is_empty(), "{result}");
+    }
+}

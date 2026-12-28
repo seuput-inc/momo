@@ -15,6 +15,9 @@ struct Delivered {
 #[derive(Default)]
 pub(super) struct Memory {
     pub(super) home: super::home::Memory,
+    // The desktop integration fixture joins the same task the lane detaches.
+    #[cfg(feature = "test-support")]
+    pub(super) home_record: Option<tokio::task::JoinHandle<momo_services::home_repo::Result<()>>>,
     held: Option<Delivered>,
     pending: Option<Arc<OnceLock<Delivered>>>,
     // The roster lives exactly as long as this lane's uncompacted context.
@@ -28,7 +31,13 @@ impl Memory {
     pub(super) fn finish(&mut self, reason: TurnFinishReason) {
         // No database write or proposal publication delays the lane.
         if let Some(record) = self.home.finish(reason) {
-            tokio::spawn(record);
+            let task = tokio::spawn(record);
+            #[cfg(feature = "test-support")]
+            {
+                self.home_record = Some(task);
+            }
+            #[cfg(not(feature = "test-support"))]
+            drop(task);
         }
         let delivered = reason.delivered();
         self.roster = self.pending_roster.take().filter(|_| delivered);

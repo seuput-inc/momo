@@ -12,7 +12,7 @@ use ballot::{Ballot, Members, Receipts, Reply, Request, Round, Term, digest, maj
 use momo_base::{clock::wall_ms, relock::Relock, sha256_hex};
 use momo_remote::remote::devices::{Devices, host_call, naming::device_name};
 use momo_services::home_repo::{
-    Authority, Error, Result,
+    Authority, Error, QuorumReason, QuorumStatus, Result,
     curator::{
         ActiveDevice, Assistance, Candidate, CuratorPort, DocumentEdit, Election, Lease, Phase,
         Record, RefactorAdvice, RefactorPair, Submission, check_prose,
@@ -25,10 +25,12 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 
+type Answers = BTreeMap<String, Result<Reply>>;
+
 trait Peers: Send + Sync {
     fn members(&self, home: &HomeRepo, binding: &str) -> Members;
     fn name(&self, peer: &str) -> Option<String>;
-    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply>;
+    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> Answers;
 }
 
 struct Paired(Option<Arc<Devices>>);
@@ -57,7 +59,7 @@ impl Peers for Paired {
         members
     }
 
-    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply> {
+    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> Answers {
         let Some(links) = &self.0 else {
             return BTreeMap::new();
         };
@@ -67,12 +69,17 @@ impl Peers for Paired {
                 "request":{"op":"curator","message":question}});
             let answer =
                 host_call::request_in(links, peer, "host.homeRepo.manage", params, Some(3000))
-                    .await
-                    .ok()?;
+                    .await;
             if links.home_repo_link(peer) != Some(link) {
                 return None;
             }
-            Some((peer.clone(), serde_json::from_value::<Reply>(answer).ok()?))
+            let reply = match answer {
+                Ok(value) => serde_json::from_value(value).map_err(|_| Error::CuratorBusy),
+                Err(e) if e.code == "revision_conflict" => Err(Error::RevisionConflict),
+                Err(e) if e.code == "remote_offline" => return None,
+                Err(_) => Err(Error::CuratorBusy),
+            };
+            Some((peer.clone(), reply))
         });
         tokio::runtime::Handle::current()
             .block_on(futures_util::future::join_all(calls))
@@ -186,23 +193,83 @@ impl Curator {
     ) -> Result<BTreeMap<String, Reply>> {
         let (home, access) = self.binding(id)?;
         let actor = home.owner_device();
-        let local = self.answer(&home, actor, id, request, &access)?;
+        let local = self
+            .answer(&home, actor, id, request, &access)
+            .map_err(|error| {
+                if let Some(round) = request.round()
+                    && access()
+                    && matches!(error, Error::RevisionConflict | Error::CuratorBusy)
+                {
+                    let reason = if error == Error::RevisionConflict {
+                        QuorumReason::HeadMismatch
+                    } else {
+                        QuorumReason::VoteRefused
+                    };
+                    home.record_quorum(
+                        id,
+                        QuorumStatus {
+                            required_votes: round.members.len() / 2 + 1,
+                            received_votes: 0,
+                            reason: Some(reason),
+                        },
+                    );
+                    return Error::CuratorBusy;
+                }
+                error
+            })?;
         let mut others = voters.clone();
         others.remove(actor);
-        let mut replies = self.peers.ask(id, &others, request);
-        replies.retain(|key, _| others.contains(key));
+        let mut replies = BTreeMap::new();
+        let mut missing = QuorumReason::Offline;
+        for (peer, answer) in self.peers.ask(id, &others, request) {
+            if !others.contains(&peer) {
+                continue;
+            }
+            match answer {
+                Ok(reply) => {
+                    replies.insert(peer, reply);
+                }
+                Err(Error::RevisionConflict) => missing = QuorumReason::HeadMismatch,
+                Err(_) if matches!(missing, QuorumReason::Offline) => {
+                    missing = QuorumReason::VoteRefused
+                }
+                Err(_) => {}
+            }
+        }
         replies.insert(actor.to_owned(), local);
-        let received = replies.keys().cloned().collect();
-        if !access()
-            || request.round().is_some_and(|round| {
-                round.members != self.peers.members(&home, id)
-                    || !majority(&round.members, &received)
-                    || replies
-                        .values()
-                        .any(|reply| !majority(&reply.previous, &received))
-            })
-        {
+        if !access() {
             return Err(Error::CuratorBusy);
+        }
+        if let Some(round) = request.round() {
+            let received = replies.keys().cloned().collect();
+            let (required, reason) = if round.members != self.peers.members(&home, id) {
+                (&round.members, Some(QuorumReason::MembershipChanged))
+            } else if !majority(&round.members, &received) {
+                (&round.members, Some(missing))
+            } else if let Some(previous) = replies
+                .values()
+                .map(|r| &r.previous)
+                .find(|m| !majority(m, &received))
+            {
+                (previous, Some(QuorumReason::MembershipChanged))
+            } else {
+                (&round.members, None)
+            };
+            // A successful inspection is not a vote. A failed inspection
+            // reports the count of eligible replies that prevented a vote.
+            if reason.is_some() || !matches!(request, Request::Inspect { .. }) {
+                home.record_quorum(
+                    id,
+                    QuorumStatus {
+                        required_votes: required.len() / 2 + 1,
+                        received_votes: required.intersection(&received).count(),
+                        reason,
+                    },
+                );
+            }
+            if reason.is_some() {
+                return Err(Error::CuratorBusy);
+            }
         }
         Ok(replies)
     }
@@ -409,6 +476,15 @@ impl CuratorPort for Curator {
         self.control
             .upgrade()
             .is_some_and(|inner| evidence::valid(&AgentControl(inner), proposal))
+    }
+
+    fn verified_target(
+        &self,
+        binding: &str,
+        proposal: &momo_services::home_repo::curator::Proposal,
+    ) -> Option<(String, String)> {
+        let (home, access) = self.binding(binding).ok()?;
+        documents::verified_target(&home, access, proposal)
     }
 
     fn model(&self) -> Option<String> {

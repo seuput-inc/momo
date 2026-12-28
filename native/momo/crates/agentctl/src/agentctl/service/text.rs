@@ -680,26 +680,72 @@ fn is_word(c: char) -> bool {
     c.is_ascii_alphanumeric() || c == '_'
 }
 
+/// The only non-check step allowed before a suite is entry into one
+/// literal, workspace-relative directory. Preserve it in the citation.
+pub(super) fn check_directory(command: &str) -> Option<(&str, &str)> {
+    if command.contains(['\n', '\r']) {
+        return None;
+    }
+    let (step, suite) = command.split_once("&&")?;
+    let dir = step.trim().strip_prefix("cd ")?.trim();
+    (!dir.is_empty()
+        && !dir.starts_with(['-', '/'])
+        && dir
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"./_-".contains(&b))
+        && !dir.split('/').any(|part| part == ".."))
+    .then_some((dir, suite.trim()))
+}
+
 /// A successful process that only describes or enumerates a check cannot
 /// verify a change, even when invoked through the native check runner.
 pub(super) fn verifies_work(command: &str) -> bool {
+    let command = powershell_body(command.trim()).unwrap_or(command);
+    let command = check_directory(command).map_or(command, |(_, suite)| suite);
     !command.contains([';', '&', '|', '\n', '\r'])
         && is_check_command(command)
         && !command.split_whitespace().any(|w| {
+            let option = w.split('=').next().unwrap_or(w);
             matches!(
-                w.split('=').next().unwrap_or(w),
-                "-h" | "-V"
+                option.to_ascii_lowercase().as_str(),
+                "-h" | "/?"
+                    | "/help"
                     | "--help"
                     | "--version"
                     | "--no-run"
+                    | "--no-test"
                     | "--dry-run"
+                    | "--dryrun"
+                    | "-whatif"
+                    | "list"
                     | "--list"
+                    | "-list"
+                    | "--list-only"
+                    | "--list-report"
+                    | "--describe"
+                    | "--explain"
+                    | "--show-only"
+                    | "--ui"
+                    | "--interactive"
+                    | "--debug"
+                    | "--setup-plan"
+                    | "--setup-only"
+                    | "--fixtures"
+                    | "--fixtures-per-test"
+                    | "--markers"
+                    | "--trace-config"
+                    | "--if-present"
+                    | "--ignore-scripts"
                     | "--collect-only"
-                    | "--listTests"
-                    | "--showConfig"
-                    | "--passWithNoTests"
+                    | "--collectonly"
+                    | "-collectonly"
+                    | "--listtests"
+                    | "--list-tests"
+                    | "--showconfig"
+                    | "--passwithnotests"
                     | "--watch"
-            )
+                    | "--watchall"
+            ) || option == "-V"
         })
 }
 
@@ -732,6 +778,7 @@ pub fn is_check_command(command: &str) -> bool {
 /// The CLI owns its wrapper syntax. Only its command form runs a check.
 /// In particular `momo check status` and `momo check attach` are lookups.
 pub(super) fn check_invocation(command: &str) -> Option<Cow<'_, str>> {
+    let command = powershell_body(command).unwrap_or(command).trim();
     let mut words = command.split_whitespace();
     if !matches!(words.next(), Some("momo" | "momo.exe")) || words.next() != Some("check") {
         return Some(Cow::Borrowed(command));
@@ -827,13 +874,13 @@ pub(super) fn shell_tool(backend: Option<crate::agent::BackendId>, name: &str) -
     use crate::agent::{BackendId::*, ProviderCliKind as Cli};
     match name {
         "Bash" => matches!(backend, None | Some(ProviderCli(Cli::ClaudeCode))),
-        "shell" => matches!(backend, None | Some(ProviderCli(Cli::Codex))),
+        "shell" | "exec_command" => matches!(backend, None | Some(ProviderCli(Cli::Codex))),
         "run_command" => matches!(
             backend,
             None | Some(DirectApi(_) | ProviderCli(Cli::Antigravity))
         ),
-        "bash" => matches!(backend, None | Some(Omp)),
-        "exec_command" | "execute_command" | "bashExecution" => backend.is_none(),
+        "bash" | "bashExecution" => matches!(backend, None | Some(Omp)),
+        "execute_command" => backend.is_none(),
         _ => false,
     }
 }
@@ -851,13 +898,62 @@ fn shell_wrapper(program: &str, flag: &str) -> bool {
     ) && matches!(flag, "-c" | "-lc")
 }
 
+fn powershell(program: &str) -> bool {
+    matches!(
+        program.to_ascii_lowercase().as_str(),
+        "pwsh"
+            | "pwsh.exe"
+            | "powershell"
+            | "powershell.exe"
+            | r"c:\windows\system32\windowspowershell\v1.0\powershell.exe"
+            | r"c:\program files\powershell\7\pwsh.exe"
+    )
+}
+
+/// Accept only a foreground literal -Command invocation. The caller still
+/// validates every step of its payload as a native check.
+fn powershell_body(command: &str) -> Option<&str> {
+    let (program, mut body) = match command.chars().next()? {
+        quote @ ('\'' | '"') => {
+            let (program, rest) = command[1..].split_once(quote)?;
+            if !rest.starts_with(char::is_whitespace) {
+                return None;
+            }
+            (program, rest)
+        }
+        _ => command.split_once(char::is_whitespace)?,
+    };
+    if !powershell(program) {
+        return None;
+    }
+    loop {
+        let (flag, rest) = body.trim_start().split_once(char::is_whitespace)?;
+        body = rest.trim();
+        match flag.to_ascii_lowercase().as_str() {
+            "-noprofile" | "-nologo" | "-noninteractive" => continue,
+            "-command" | "-c" => break,
+            _ => return None,
+        }
+    }
+    if let Some(quote @ ('\'' | '"')) = body.chars().next() {
+        body = body.strip_prefix(quote)?.strip_suffix(quote)?.trim();
+    }
+    Some(body.strip_prefix("& ").unwrap_or(body).trim())
+}
+
 /// Preserve the complete command. In particular, quoted text after a
 /// shell wrapper is one program and must not hide a later failing step.
 pub(super) fn shell_command(args: &Value) -> Option<Cow<'_, str>> {
     if external_tool(args)
-        || ["run_in_background", "async", "IsDaemon"]
-            .iter()
-            .any(|key| !args[key].is_null() && args[key] != false)
+        || [
+            "run_in_background",
+            "background",
+            "async",
+            "IsDaemon",
+            "isBackground",
+        ]
+        .iter()
+        .any(|key| !args[key].is_null() && args[key] != false)
     {
         return None;
     }
@@ -869,6 +965,29 @@ pub(super) fn shell_command(args: &Value) -> Option<Cow<'_, str>> {
         return None;
     }
     if let Some(parts) = raw.as_array() {
+        if parts
+            .first()
+            .and_then(Value::as_str)
+            .is_some_and(powershell)
+        {
+            let [_, flags @ .., script] = parts.as_slice() else {
+                return None;
+            };
+            let script = script.as_str()?;
+            let flags = flags
+                .iter()
+                .map(|s| s.as_str().filter(|s| !s.contains(char::is_whitespace)))
+                .collect::<Option<Vec<_>>>()?;
+            let command = format!("pwsh {} {script}", flags.join(" "));
+            // All arguments after -Command must be one script.
+            if !matches!(
+                flags.last()?.to_ascii_lowercase().as_str(),
+                "-command" | "-c"
+            ) {
+                return None;
+            }
+            return Some(Cow::Owned(powershell_body(&command)?.to_owned()));
+        }
         if let [shell, flag, script] = parts.as_slice()
             && shell_wrapper(shell.as_str()?, flag.as_str()?)
         {
@@ -884,6 +1003,9 @@ pub(super) fn shell_command(args: &Value) -> Option<Cow<'_, str>> {
         return Some(Cow::Owned(words.join(" ")));
     }
     let command = raw.as_str()?.trim();
+    if let Some(body) = powershell_body(command) {
+        return Some(Cow::Borrowed(body));
+    }
     if let Some((shell, rest)) = command.split_once(' ')
         && let Some((flag, body)) = rest.split_once(' ')
         && shell_wrapper(shell, flag)
