@@ -82,7 +82,7 @@ async fn integration_folders_are_only_the_direct_checkout_and_hold_off_bot_moves
         &root,
         json!([{"id":"one","name":"Bot","folder":home,"managedFolder":true}]),
     );
-    assert_eq!(control.integration_folders(), [repo.clone()]);
+    assert_eq!(control.integration_folders(), std::slice::from_ref(&repo));
     for path in [&home, &nested, &other, &repo.join("../integration")] {
         assert!(control.hold_integration(path).is_none());
     }
