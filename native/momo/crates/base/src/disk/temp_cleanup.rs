@@ -97,14 +97,23 @@ enum Origin {
     },
 }
 
-fn skipped(summary: &mut Sweep, reason: &'static str) {
+pub(super) fn removal_failed(summary: &mut Sweep, kind: &str, error: std::io::Error) {
+    summary.fail(
+        "temp-folders",
+        &crate::server::Fault::new("remove_failed", format!("{kind}: {error}")),
+    );
+}
+
+fn skipped(summary: &mut Sweep, kind: &str, reason: &'static str) {
     let message = match reason {
-        "remove_failed" => "Could not finish removing temporary files",
         "unreadable" => "Could not read the temporary directory or its contents",
         "process_check_failed" => "Could not verify the running processes and open files",
         _ => return summary.keep(reason),
     };
-    summary.fail("temp-folders", &crate::server::Fault::new(reason, message));
+    summary.fail(
+        "temp-folders",
+        &crate::server::Fault::new(reason, format!("{kind}: {message}")),
+    );
 }
 
 /// The caller must hold desktop folder admission while retiring this candidate.
@@ -185,15 +194,27 @@ impl Candidate {
         #[cfg(target_os = "macos")] verify: fn(&[u8], &str) -> bool,
     ) -> Sweep {
         let mut report = Sweep::default();
+        let kind = self.kind();
         if let Err(reason) = self.retire_checked(
             &mut report,
             go,
             #[cfg(target_os = "macos")]
             verify,
         ) {
-            skipped(&mut report, reason);
+            skipped(&mut report, kind, reason);
         }
         report
+    }
+
+    fn kind(&self) -> &'static str {
+        match self.origin {
+            Origin::Worker { .. } => "worker-scratch",
+            Origin::Transfer { .. } => "handoff-in",
+            #[cfg(target_os = "macos")]
+            Origin::Fixture(_) => "test-fixture",
+            #[cfg(target_os = "macos")]
+            Origin::Playwright(_) => "playwright",
+        }
     }
 
     fn retire_checked(
@@ -268,8 +289,10 @@ impl Candidate {
         if !inspection.fixture.unchanged() {
             return Err("changed");
         }
-        tree.remove(&dir).ok_or("remove_failed")?;
-        report.add(inspection.bytes, 1);
+        match tree.remove(&dir) {
+            Ok(()) => report.add(inspection.bytes, 1),
+            Err(error) => removal_failed(report, self.kind(), error),
+        }
         Ok(())
     }
 }
@@ -310,30 +333,32 @@ struct Scan {
 }
 
 impl Scan {
-    fn add(&mut self, item: Result<Candidate, &'static str>) {
+    fn add(&mut self, kind: &str, item: Result<Candidate, &'static str>) {
         match item {
             Ok(candidate) => self.found.push(candidate),
-            Err(reason) => skipped(&mut self.summary, reason),
+            Err(reason) => skipped(&mut self.summary, kind, reason),
         }
     }
 
     fn under(
         &mut self,
         root: &Path,
+        kind: &str,
         cutoff: SystemTime,
         classify: impl Fn(&Path) -> Result<Origin, &'static str>,
     ) {
         let Ok(parent) = entry::directory(root) else {
-            skipped(&mut self.summary, "unreadable");
+            skipped(&mut self.summary, kind, "unreadable");
             return;
         };
         let Some(names) = plan::children(&parent) else {
-            skipped(&mut self.summary, "unreadable");
+            skipped(&mut self.summary, kind, "unreadable");
             return;
         };
         for name in names {
             let path = root.join(name);
             self.add(
+                kind,
                 classify(&path)
                     .and_then(|origin| Candidate::discover(&parent, path, cutoff, origin)),
             );
@@ -362,7 +387,7 @@ fn scan_in(
         if worker::private_root(&root) {
             #[cfg(target_os = "macos")]
             let evidence = std::cell::OnceCell::new();
-            scan.under(&root, cutoff, |path| {
+            scan.under(&root, "worker-scratch", cutoff, |path| {
                 let pid = worker::owner(path).ok_or("invalid_worker")?;
                 if !worker::abandoned(path) {
                     return Err("worker_active");
@@ -395,7 +420,7 @@ fn scan_in(
             test_fixture::discover(profile, &temp, cutoff, &mut scan);
         }
     } else {
-        skipped(&mut scan.summary, "unreadable");
+        skipped(&mut scan.summary, "temp-root", "unreadable");
     }
     if let Some(cutoff) = now.checked_sub(TRANSFER_TTL)
         && let Ok(profile) = fs::canonicalize(profile)
@@ -406,7 +431,7 @@ fn scan_in(
             && transfers_enabled(&profile)
             && let Some(rows) = finished(&profile)
         {
-            scan.under(&profile.join(INCOMING), cutoff, |path| {
+            scan.under(&profile.join(INCOMING), INCOMING, cutoff, |path| {
                 let id = path
                     .file_name()
                     .and_then(|n| n.to_str())

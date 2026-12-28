@@ -2,6 +2,7 @@ use super::*;
 use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind as Cli};
 use crate::agentctl::service::home_repo::learning::Tracker;
 use crate::agentctl::service::types::ControlTab;
+use std::{io::Write, time::SystemTime};
 
 const REPORT: &str = "| 구분 | 내용 |\n| --- | --- |\n| 문제 | 검색 결과에 중복 항목이 노출됩니다. |\n| 원인 | 페이지 경계에서 정렬 순서가 달라졌습니다. |\n| 해결 | 동일한 시각에는 고유 키로 순서를 고정했습니다. |\n| 검증 | 동시 입력과 페이지 이동 회귀 테스트 통과 |\nResult: ok";
 
@@ -25,6 +26,14 @@ fn observe(
     ] {
         tracker.observe(tab.backend.unwrap(), &frame, Path::new(&tab.cwd));
     }
+}
+
+fn edit_after_check(path: impl AsRef<Path>, contents: &str) {
+    let mut file = fs::File::create(path).unwrap();
+    file.write_all(contents.as_bytes()).unwrap();
+    // Linux can round an automatic mtime back before the check started.
+    // Use the check's clock so even a late input capture sees the edit.
+    file.set_modified(SystemTime::now()).unwrap();
 }
 
 fn proposal(cmd: &str) -> Value {
@@ -213,11 +222,10 @@ async fn home_learning_worker_receives_specific_check_failures_and_can_resubmit(
         0,
         "test result: ok. 1 passed",
     );
-    fs::write(
+    edit_after_check(
         Path::new(&caller.cwd).join("src/index.rs"),
         "// changed input",
-    )
-    .unwrap();
+    );
     let expired = submit().await;
     assert!(
         expired.is_error && expired.text.contains("evidence_expired"),
@@ -490,7 +498,7 @@ async fn shell_passes_attest_worker_reports_and_direct_proposals_without_a_wrapp
             "{log}"
         );
         assert!(!log.contains(TAG));
-        fs::write(root.0.join("work/src/index.rs"), "// edited").unwrap();
+        edit_after_check(root.0.join("work/src/index.rs"), "// edited");
         assert!(propose().await.is_error, "stale {command}");
         ctl.host.port().close();
     }
@@ -573,7 +581,7 @@ async fn approved_completed_worker_survives_collection_but_not_revocation() {
         world["tabs"].as_array_mut().unwrap().remove(3);
         world["deleted"] = json!({"byPath":[{"path":"/s/work.jsonl","at":10.0}]});
         crate::ports::apply_state(ctl.host.port(), 2, &world.to_string()).unwrap();
-        fs::write(root.0.join("work/src/index.rs"), "// after merge").unwrap();
+        edit_after_check(root.0.join("work/src/index.rs"), "// after merge");
         let result = fixture.manage(json!({"op":"runCurator"})).await;
         let history = fixture.read(json!({"op":"learning"})).await.unwrap();
         let published = outcome == "approved";
@@ -667,7 +675,7 @@ async fn a_new_pass_replaces_expired_proof_before_and_after_rejection() {
         observe(&mut tracker, &worker, "Bash", "cargo test", 0, "2 passed");
         let first = submit().await;
         assert!(!first.is_error, "{}", first.text);
-        fs::write(root.0.join("work/src/index.rs"), "// new code").unwrap();
+        edit_after_check(root.0.join("work/src/index.rs"), "// new code");
         assert!(submit().await.is_error);
         if reject_first {
             assert!(fixture.manage(json!({"op":"runCurator"})).await.is_err());
