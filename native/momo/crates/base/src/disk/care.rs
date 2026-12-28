@@ -144,6 +144,8 @@ impl FreeSpace {
 
 /// Even a finished item may need another incremental build right away.
 pub const MIN_ARTIFACT_IDLE_MS: u64 = 2 * 3_600_000;
+// Keep the count exact even when many checkouts fail for the same reason.
+const MAX_FAILURES: usize = 8;
 const CHANNEL: &str = "disk-care:state";
 
 pub(super) fn diagnostic(message: &str) -> String {
@@ -186,6 +188,7 @@ pub struct Sweep {
     pub count: usize,
     pub kept: BTreeMap<String, usize>,
     pub failed: usize,
+    failure_details: Vec<Value>,
 }
 
 impl Sweep {
@@ -203,20 +206,63 @@ impl Sweep {
     }
 
     pub fn fail(&mut self, step: &str, error: &Fault) {
+        self.record_failure(step, None, None, error);
+    }
+
+    pub fn fail_at(
+        &mut self,
+        step: &str,
+        path: impl AsRef<Path>,
+        branch: Option<&str>,
+        error: &Fault,
+    ) {
+        self.record_failure(step, Some(path.as_ref()), branch, error);
+    }
+
+    fn record_failure(
+        &mut self,
+        step: &str,
+        path: Option<&Path>,
+        branch: Option<&str>,
+        error: &Fault,
+    ) {
         self.failed += 1;
+        if self.failure_details.len() >= MAX_FAILURES {
+            return;
+        }
+        // Use the same redacted scalar fields for runtime logs and the saved run.
+        let mut details = json!({"step":step, "code":diagnostic(&error.code), "error":diagnostic(&error.message)});
+        if let Some(path) = path {
+            details["path"] = diagnostic(&path.to_string_lossy()).into();
+        }
+        if let Some(branch) = branch {
+            details["branch"] = diagnostic(branch).into();
+        }
+        self.failure_details.push(details.clone());
         if let Ok(Care::Desktop(service)) = super::current() {
-            service.report(
-                "failed",
-                json!({"step":step, "code":error.code,"error":diagnostic(&error.message)}),
-            );
+            // A pass can merge hundreds of individual candidate sweeps. Limit
+            // their immediate log entries together, even before the merge.
+            {
+                let mut state = service.state.relock();
+                if state.running.is_some() {
+                    if state.failure_logs >= MAX_FAILURES {
+                        return;
+                    }
+                    state.failure_logs += 1;
+                }
+            }
+            service.report("failed", details);
         } else {
-            eprintln!("[disk-care] {step}: {}", diagnostic(&error.message));
+            eprintln!("[disk-care] failed {details}");
         }
     }
 
     pub fn merge(&mut self, other: Self) {
         self.add(other.bytes, other.count);
         self.failed += other.failed;
+        let room = MAX_FAILURES - self.failure_details.len();
+        self.failure_details
+            .extend(other.failure_details.into_iter().take(room));
         for (reason, count) in other.kept {
             *self.kept.entry(reason).or_default() += count;
         }
@@ -289,6 +335,7 @@ struct State {
     saved: RunState,
     running: Option<Receipt>,
     failures: u32,
+    failure_logs: usize,
     generation: u64,
     invalid: bool,
 }
@@ -329,6 +376,7 @@ pub fn open_desktop(
             saved,
             running: None,
             failures: 0,
+            failure_logs: 0,
             generation: 0,
             invalid: false,
         }),
@@ -388,9 +436,7 @@ pub async fn close_desktop() {
 #[derive(Default)]
 struct Tally {
     actions: Vec<Value>,
-    failed: usize,
-    kept: BTreeMap<String, usize>,
-    removed: bool,
+    totals: Sweep,
     freed: u64,
 }
 
@@ -399,7 +445,8 @@ impl Tally {
         json!({
             "trigger":trigger, "startedAt":started, "endedAt":now_ms(),
             "actions":self.actions, "freedBytes":self.freed,
-            "kept":self.kept.values().sum::<usize>(), "keptReasons":self.kept, "failed":self.failed
+            "kept":self.totals.kept.values().sum::<usize>(), "keptReasons":self.totals.kept,
+            "failed":self.totals.failed, "failureDetails":self.totals.failure_details
         })
     }
 
@@ -408,17 +455,13 @@ impl Tally {
             "kind":kind, "bytes":sweep.bytes, "count":sweep.count,
             "kept":sweep.kept.values().sum::<usize>(), "keptReasons":sweep.kept, "failed":sweep.failed
         });
-        self.removed |= sweep.count > 0;
-        self.failed += sweep.failed;
-        for (reason, count) in sweep.kept {
-            *self.kept.entry(reason).or_default() += count;
-        }
+        self.totals.merge(sweep);
         self.actions.push(details.clone());
         details
     }
 
     fn add(&mut self, kind: &str, bytes: u64, count: usize) {
-        self.removed |= count > 0;
+        self.totals.add(bytes, count);
         self.actions
             .push(json!({"kind":kind, "bytes":bytes, "count":count}));
     }
@@ -507,6 +550,7 @@ impl Desktop {
         }
         let (send, receipt) = watch::channel(None);
         state.generation = state.generation.wrapping_add(1);
+        state.failure_logs = 0;
         state.running = Some(receipt.clone());
         broadcast(state.view(self.automatic));
         let service = self.clone();
@@ -597,11 +641,7 @@ impl Desktop {
             match sweep {
                 Ok(result) => self.report(kind, tally.record(kind, result)),
                 Err(error) => {
-                    tally.failed += 1;
-                    self.report(
-                        "failed",
-                        json!({"step":kind,"error":diagnostic(&error.message)}),
-                    );
+                    tally.totals.fail(kind, &error);
                 }
             }
         }
@@ -642,22 +682,21 @@ impl Desktop {
             let scope = self.scope.clone();
             let (inputs, sweep) = blocking(move || {
                 tree::live(&scope)?;
-                let temp = temp_sweep::sweep(&std::env::temp_dir(), SystemTime::now());
+                let temp = temp_sweep::sweep_report(&std::env::temp_dir(), SystemTime::now());
                 let inputs = prune_inputs(&scope)?;
                 Ok::<_, Fault>((inputs, temp))
             })
             .await??;
             if let Err(error) = self.terminal_history(&mut tally).await {
                 tree::live(&self.scope)?;
-                tally.failed += 1;
-                self.report(
-                    "failed",
-                    json!({"step":"terminal-history","error":diagnostic(&error.message)}),
-                );
+                tally.totals.fail("terminal-history", &error);
             }
-            if sweep.removed > 0 {
-                self.report("app-temp", json!(sweep));
-                tally.add("app-temp", sweep.bytes, sweep.removed);
+            if sweep.count > 0 || sweep.failed > 0 {
+                self.report(
+                    "app-temp",
+                    json!({"removed":sweep.count,"bytes":sweep.bytes,"failed":sweep.failed}),
+                );
+                tally.record("app-temp", sweep);
             }
             if inputs > 0 {
                 self.report("check-inputs", json!({"bytes":inputs}));
@@ -678,11 +717,7 @@ impl Desktop {
             match cache_policy::system_caches(cwd.clone(), &self.scope).await {
                 Ok(caches) => caches,
                 Err(error) => {
-                    tally.failed += 1;
-                    self.report(
-                        "failed",
-                        json!({"step":"caches","error":diagnostic(&error.message)}),
-                    );
+                    tally.totals.fail("caches", &error);
                     Vec::new()
                 }
             }
@@ -695,17 +730,15 @@ impl Desktop {
         for item in &caches {
             tree::live(&self.scope)?;
             if let Err(error) = self.cache(item, reading, &mut holds, &mut tally).await {
-                tally.failed += 1;
-                self.report(
-                    "failed",
-                    json!({"step":item.cache.action,"path":item.dir,"error":diagnostic(&error.message)}),
-                );
+                tally
+                    .totals
+                    .fail_at(item.cache.action, &item.dir, None, &error);
             }
         }
 
         tree::live(&self.scope)?;
         tally.freed = baseline
-            .finish(self, tally.removed, trigger == "pressure")
+            .finish(self, tally.totals.count > 0, trigger == "pressure")
             .await;
         let usage = usage::desktop(
             &self.profile,
@@ -724,20 +757,12 @@ impl Desktop {
                 if let Err(error) =
                     blocking(move || sizes::save(reading, now_ms() as f64, &scope)).await?
                 {
-                    tally.failed += 1;
-                    self.report(
-                        "failed",
-                        json!({"step":"usage","error":diagnostic(&error.message)}),
-                    );
+                    tally.totals.fail("usage", &error);
                 }
                 usage
             }
             Err(error) => {
-                tally.failed += 1;
-                self.report(
-                    "failed",
-                    json!({"step":"usage","error":diagnostic(&error.message)}),
-                );
+                tally.totals.fail("usage", &error);
                 self.state.relock().saved.usage.clone()
             }
         };
@@ -821,7 +846,7 @@ impl Desktop {
             None => cache_policy::clear_system(item, self.scope.clone()).await?,
         };
         if let Some(reason) = reason {
-            *tally.kept.entry(reason.to_owned()).or_default() += 1;
+            tally.totals.keep(reason);
             self.report("kept", json!({"path":item.dir,"reason":reason}));
         } else {
             let removed = before.saturating_sub(bytes(None).await??);
@@ -835,6 +860,84 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cleanup_failure_survives_the_temp_scan_and_run_summary() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let missing = profile.path().join("absent");
+        let (_, scan) = super::super::temp_cleanup::scan_in(
+            profile.path(),
+            &missing,
+            SystemTime::now(),
+            false,
+            #[cfg(target_os = "macos")]
+            |_| Ok(()),
+            #[cfg(target_os = "macos")]
+            |_| false,
+        );
+        let mut sweep = Sweep::default();
+        sweep.merge(scan);
+        let mut tally = Tally::default();
+        tally.record("temp-folders", sweep);
+        let run = tally.summary("startup", 1);
+        assert_eq!(run["failed"], 1);
+        assert_eq!(run["failureDetails"][0]["path"], json!(missing));
+        assert_eq!(run["failureDetails"][0]["code"], "unreadable");
+    }
+
+    #[tokio::test]
+    async fn cleanup_failure_limits_apply_across_candidates_before_and_after_merge() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let recorded = log.clone();
+        open_desktop(profile.path(), false, true, move |row| {
+            recorded.relock().push(row)
+        })
+        .unwrap();
+        let Care::Desktop(service) = super::super::current().unwrap() else {
+            unreachable!()
+        };
+        service.state.relock().running = Some(watch::channel(None).1);
+        let mut tally = Tally::default();
+        for _ in 0..2 {
+            let mut workers = Sweep::default();
+            for _ in 0..MAX_FAILURES + 1 {
+                let mut worker = Sweep::default();
+                worker.fail_at(
+                    "worker-branch",
+                    "/repo/token=hidden",
+                    Some("momo/agent/password=hidden"),
+                    &Fault::new("git", "cannot lock ref token=hidden\nprivate next line"),
+                );
+                workers.merge(worker);
+            }
+            tally.record("worktree-landed", workers);
+        }
+        service.state.relock().running.take();
+        let saved = RunState {
+            usage: Value::Null,
+            last_run: tally.summary("startup", 0),
+        };
+        run_state::save(profile.path(), &saved).unwrap();
+        let run = run_state::read(profile.path()).last_run;
+        assert_eq!(run["failed"], 2 * (MAX_FAILURES + 1));
+        let failures = run["failureDetails"].as_array().unwrap();
+        assert_eq!(failures.len(), MAX_FAILURES);
+        assert_eq!(log.relock().len(), MAX_FAILURES);
+        for (row, failure) in log.relock().iter().zip(failures) {
+            assert_eq!(row["message"], "failed");
+            assert_eq!(&row["details"], failure);
+            assert_eq!(failure["code"], "git");
+            for field in ["path", "branch", "error"] {
+                assert!(failure[field].as_str().unwrap().contains("[redacted]"));
+            }
+            assert!(!row.to_string().contains("hidden"));
+            assert!(!row.to_string().contains("private next line"));
+        }
+        close_desktop().await;
+    }
 
     #[test]
     fn unmeasured_removals_do_not_start_the_pressure_cooldown() {
@@ -911,7 +1014,7 @@ mod tests {
         let mut baseline = FreeSpace::default();
         baseline.add("workspace".into(), (42, 500, 1_000));
         tally.freed = baseline
-            .increase(tally.removed, true, |_| Some((42, 400, 1_000)))
+            .increase(tally.totals.count > 0, true, |_| Some((42, 400, 1_000)))
             .unwrap();
         let run = tally.summary("pressure", 1);
         assert_eq!(run["actions"][0]["bytes"], 100_000);
@@ -953,6 +1056,7 @@ mod tests {
         super::super::temp_cleanup::removal_failed(
             &mut failed,
             "worker-scratch",
+            Path::new("/tmp/slot"),
             std::io::Error::other("read only"),
         );
         assert_eq!(failed.failed, 1);
@@ -960,6 +1064,7 @@ mod tests {
             log.relock()
                 .iter()
                 .any(|row| row["details"]["code"] == "remove_failed"
+                    && row["details"]["path"] == "/tmp/slot"
                     && row["details"]["error"] == "worker-scratch: read only")
         );
         report_build_hold(Path::new("repo/worker"), "open_file");
@@ -1007,7 +1112,7 @@ mod tests {
             let mut baseline = FreeSpace::default();
             baseline.add("workspace".into(), (1, 100, 100_000_000));
             tally.freed = baseline
-                .increase(tally.removed, trigger == "pressure", |_| {
+                .increase(tally.totals.count > 0, trigger == "pressure", |_| {
                     Some((1, 100 + grace, 100_000_000))
                 })
                 .unwrap();

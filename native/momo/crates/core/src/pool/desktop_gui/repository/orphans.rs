@@ -389,7 +389,7 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
             match BuildSweep::read(ctx).await {
                 Ok(current) => users = current,
                 Err(error) => {
-                    total.fail("worker-assignments", &error);
+                    total.fail_at("worker-assignments", &tree.path, Some(&tree.branch), &error);
                     continue;
                 }
             }
@@ -423,7 +423,7 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
             }
             Ok(freed) => total.merge(freed),
             Err(error) if error.code == "cancelled" => return Err(error),
-            Err(error) => total.fail("orphan-worktree", &error),
+            Err(error) => total.fail_at("orphan-worktree", &tree.path, Some(&tree.branch), &error),
         }
     }
     Ok(total)

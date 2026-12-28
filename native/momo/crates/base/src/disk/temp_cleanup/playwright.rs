@@ -48,12 +48,13 @@ pub(super) fn discover(
         return;
     };
     let Ok(parent) = entry::directory(temp) else {
-        super::skipped(&mut scan.summary, "playwright", "unreadable");
+        super::skipped(&mut scan.summary, "playwright", &path, "unreadable");
         return;
     };
     scan.add(
         "playwright",
-        Candidate::discover(&parent, path, cutoff, Origin::Playwright(check)).and_then(|item| {
+        &path,
+        Candidate::discover(&parent, &path, cutoff, Origin::Playwright(check)).and_then(|item| {
             check(temp)?;
             Ok(item)
         }),
@@ -175,14 +176,10 @@ pub(super) fn retire(
             continue;
         }
         let mut inspection = Inspection::default();
-        match inspection.inspect(
-            &root,
-            &path.join(child),
-            candidate.cutoff,
-            Layout::Shard(digest),
-        ) {
+        let shard = path.join(child);
+        match inspection.inspect(&root, &shard, candidate.cutoff, Layout::Shard(digest)) {
             Ok(tree) => pending.push((tree, inspection.bytes)),
-            Err(reason) => super::skipped(report, "playwright", reason),
+            Err(reason) => super::skipped(report, "playwright", &shard, reason),
         }
     }
     if pending.is_empty() {
@@ -218,7 +215,7 @@ pub(super) fn retire(
             Ok(()) => report.add(bytes, 1),
             Err(error) => {
                 all = false;
-                super::removal_failed(report, "playwright-shard", error);
+                super::removal_failed(report, "playwright-shard", &path.join(&tree.name), error);
             }
         }
     }
@@ -227,7 +224,7 @@ pub(super) fn retire(
         && entry.still_names(&root).is_ok_and(|same| same)
         && let Err(error) = entry.remove_empty_directory()
     {
-        super::removal_failed(report, "playwright-root", error);
+        super::removal_failed(report, "playwright-root", path, error);
     }
     Ok(())
 }

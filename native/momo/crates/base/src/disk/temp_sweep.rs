@@ -68,7 +68,15 @@ fn proven(folder: &Path, id: &str) -> Option<(Vec<std::path::PathBuf>, u64, Syst
 
 /// Sweeps `temp` (the system's temp folder) as of `now`.
 pub fn sweep(temp: &Path, now: SystemTime) -> Swept {
-    let mut swept = Swept::default();
+    let report = sweep_report(temp, now);
+    Swept {
+        removed: report.count,
+        bytes: report.bytes,
+    }
+}
+
+pub(super) fn sweep_report(temp: &Path, now: SystemTime) -> super::Sweep {
+    let mut swept = super::Sweep::default();
     let Ok(entries) = fs::read_dir(temp) else {
         return swept;
     };
@@ -86,10 +94,15 @@ pub fn sweep(temp: &Path, now: SystemTime) -> Swept {
         if now.duration_since(newest).unwrap_or_default() < STALE_AGE {
             continue;
         }
-        if files.iter().all(|file| fs::remove_file(file).is_ok()) && fs::remove_dir(&folder).is_ok()
+        match files
+            .iter()
+            .try_for_each(fs::remove_file)
+            .and_then(|()| fs::remove_dir(&folder))
         {
-            swept.removed += 1;
-            swept.bytes += bytes;
+            Ok(()) => swept.add(bytes, 1),
+            Err(error) => {
+                swept.fail_at("app-temp", &folder, None, &crate::server::Fault::io(error))
+            }
         }
     }
     swept

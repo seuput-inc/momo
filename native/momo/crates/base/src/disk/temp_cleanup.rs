@@ -97,21 +97,25 @@ enum Origin {
     },
 }
 
-pub(super) fn removal_failed(summary: &mut Sweep, kind: &str, error: std::io::Error) {
-    summary.fail(
+pub(super) fn removal_failed(summary: &mut Sweep, kind: &str, path: &Path, error: std::io::Error) {
+    summary.fail_at(
         "temp-folders",
+        path,
+        None,
         &crate::server::Fault::new("remove_failed", format!("{kind}: {error}")),
     );
 }
 
-fn skipped(summary: &mut Sweep, kind: &str, reason: &'static str) {
+fn skipped(summary: &mut Sweep, kind: &str, path: &Path, reason: &'static str) {
     let message = match reason {
         "unreadable" => "Could not read the temporary directory or its contents",
         "process_check_failed" => "Could not verify the running processes and open files",
         _ => return summary.keep(reason),
     };
-    summary.fail(
+    summary.fail_at(
         "temp-folders",
+        path,
+        None,
         &crate::server::Fault::new(reason, format!("{kind}: {message}")),
     );
 }
@@ -138,7 +142,7 @@ impl Candidate {
 
     fn discover(
         parent: &File,
-        path: PathBuf,
+        path: &Path,
         cutoff: SystemTime,
         origin: Origin,
     ) -> Result<Self, &'static str> {
@@ -169,7 +173,7 @@ impl Candidate {
             return Err("recent");
         }
         Ok(Self {
-            path,
+            path: path.to_owned(),
             parent_id,
             id,
             cutoff,
@@ -201,7 +205,7 @@ impl Candidate {
             #[cfg(target_os = "macos")]
             verify,
         ) {
-            skipped(&mut report, kind, reason);
+            skipped(&mut report, kind, &self.path, reason);
         }
         report
     }
@@ -218,7 +222,7 @@ impl Candidate {
     }
 
     fn retire_checked(
-        self,
+        &self,
         report: &mut Sweep,
         go: &dyn Fn() -> bool,
         #[cfg(target_os = "macos")] verify: playwright::Digest,
@@ -235,7 +239,7 @@ impl Candidate {
             Origin::Fixture(ref fixture) => plan::Layout::Fixture(fixture.root),
             #[cfg(target_os = "macos")]
             Origin::Playwright(check) => {
-                return playwright::retire(&self, &dir, check, verify, report, go);
+                return playwright::retire(self, &dir, check, verify, report, go);
             }
             Origin::Transfer { .. } => plan::Layout::Transfer,
         };
@@ -291,7 +295,7 @@ impl Candidate {
         }
         match tree.remove(&dir) {
             Ok(()) => report.add(inspection.bytes, 1),
-            Err(error) => removal_failed(report, self.kind(), error),
+            Err(error) => removal_failed(report, self.kind(), &self.path, error),
         }
         Ok(())
     }
@@ -333,10 +337,10 @@ struct Scan {
 }
 
 impl Scan {
-    fn add(&mut self, kind: &str, item: Result<Candidate, &'static str>) {
+    fn add(&mut self, kind: &str, path: &Path, item: Result<Candidate, &'static str>) {
         match item {
             Ok(candidate) => self.found.push(candidate),
-            Err(reason) => skipped(&mut self.summary, kind, reason),
+            Err(reason) => skipped(&mut self.summary, kind, path, reason),
         }
     }
 
@@ -348,25 +352,26 @@ impl Scan {
         classify: impl Fn(&Path) -> Result<Origin, &'static str>,
     ) {
         let Ok(parent) = entry::directory(root) else {
-            skipped(&mut self.summary, kind, "unreadable");
+            skipped(&mut self.summary, kind, root, "unreadable");
             return;
         };
         let Some(names) = plan::children(&parent) else {
-            skipped(&mut self.summary, kind, "unreadable");
+            skipped(&mut self.summary, kind, root, "unreadable");
             return;
         };
         for name in names {
             let path = root.join(name);
             self.add(
                 kind,
+                &path,
                 classify(&path)
-                    .and_then(|origin| Candidate::discover(&parent, path, cutoff, origin)),
+                    .and_then(|origin| Candidate::discover(&parent, &path, cutoff, origin)),
             );
         }
     }
 }
 
-fn scan_in(
+pub(super) fn scan_in(
     profile: &Path,
     temp: &Path,
     now: SystemTime,
@@ -420,7 +425,7 @@ fn scan_in(
             test_fixture::discover(profile, &temp, cutoff, &mut scan);
         }
     } else {
-        skipped(&mut scan.summary, "temp-root", "unreadable");
+        skipped(&mut scan.summary, "temp-root", temp, "unreadable");
     }
     if let Some(cutoff) = now.checked_sub(TRANSFER_TTL)
         && let Ok(profile) = fs::canonicalize(profile)
