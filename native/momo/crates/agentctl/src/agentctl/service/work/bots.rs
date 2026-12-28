@@ -2351,7 +2351,7 @@ impl AgentControl {
             return fail("The bot's home changed. Send the message again.");
         }
         if let Some(handle) = self.chat_handle(&bot, chat)
-            && self.lost_owner(&handle)?
+            && self.needs_selection(&bot, &handle)?
         {
             self.bot_tab(name).await?;
             return self.bot_home(name, device, device_name, from_bot);
@@ -2849,7 +2849,7 @@ impl AgentControl {
                     && !bot.paused
                     && bot.home.as_deref() == Some(path)
                     && let Some(handle) = self.chat_handle(&bot, path)
-                    && matches!(self.lost_owner(&handle), Ok(true))
+                    && matches!(self.needs_selection(&bot, &handle), Ok(true))
                 {
                     // With no eligible account the exact saved Home is still readable.
                     let _ = self.bot_tab(&id).await;

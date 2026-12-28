@@ -658,16 +658,22 @@ impl AgentControl {
         let mut displaced = None;
         if let Some((path, handle)) = &resolved {
             let backend = handle.as_ref().map_or(BackendId::Omp, |h| h.backend);
-            if !accounts.iter().any(|a| {
-                a.backend == backend
-                    && (!has_ready || a.status != AccountStatus::BinaryMissing)
-                    && handle
-                        .as_ref()
-                        .is_none_or(|h| h.compatible_with_account(Some(&a.id)))
-            }) && self.chat_tab(path).is_none()
-                && !Path::new(path).is_absolute()
-                && stored_native(&profile, &bot, path).is_none()
-            {
+            let mut owners = accounts
+                .iter()
+                .filter(|a| {
+                    a.backend == backend
+                        && handle
+                            .as_ref()
+                            .is_none_or(|h| h.compatible_with_account(Some(&a.id)))
+                })
+                .peekable();
+            let unavailable = if owners.peek().is_some() {
+                // The existing fallback for a missing executable is independent of a removed login.
+                has_ready && owners.all(|a| a.status == AccountStatus::BinaryMissing)
+            } else {
+                !Path::new(path).is_absolute() && stored_native(&profile, &bot, path).is_none()
+            };
+            if unavailable && self.chat_tab(path).is_none() {
                 displaced = resolved.take().map(|(path, _)| (path, backend));
             }
         }

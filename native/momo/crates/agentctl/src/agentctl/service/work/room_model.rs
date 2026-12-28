@@ -320,15 +320,22 @@ impl AgentControl {
             .ok_or_else(needs_account)
     }
 
-    /// Only an absent owner may be replaced automatically. A disabled login, an explicit
-    /// pin or an expired login is still the owner's choice. A registry read error proves nothing.
-    pub(super) fn lost_owner(&self, handle: &ResumeHandle) -> R<bool> {
+    fn registered_owner(&self, id: &str) -> R<Option<RegisteredAccount>> {
+        let registry = self.accounts().ok_or_else(needs_account)?;
+        let (accounts, _) = registry.launch_snapshot().map_err(|_| needs_account())?;
+        Ok(accounts.into_iter().find(|account| account.id == id))
+    }
+
+    /// An explicit pick can move away from a login that can no longer start a session.
+    /// Without a pick, only a removed login can be replaced when reopening the chat.
+    pub(super) fn needs_selection(&self, bot: &BotRecord, handle: &ResumeHandle) -> R<bool> {
+        if bot.owes_model(&handle.native_id) {
+            return Ok(true);
+        }
         let Some(id) = handle.account_id() else {
             return Ok(false);
         };
-        let registry = self.accounts().ok_or_else(needs_account)?;
-        let (accounts, _) = registry.launch_snapshot().map_err(|_| needs_account())?;
-        let Some(account) = accounts.into_iter().find(|account| account.id == id) else {
+        let Some(account) = self.registered_owner(id)? else {
             return Ok(true);
         };
         if account.status == AccountStatus::NeedsAuth {
@@ -382,7 +389,7 @@ impl AgentControl {
         let Some(handle) = self.chat_handle(bot, chat) else {
             return Ok(None);
         };
-        if self.lost_owner(&handle)? {
+        if self.needs_selection(bot, &handle)? {
             self.chat_model_change(bot, chat, "", Some(&handle), None)?;
         } else if bot.home.as_deref() != Some(chat) {
             return Ok(None);
@@ -425,13 +432,12 @@ impl AgentControl {
         live_model: Option<&str>,
     ) -> R<Option<ChatModelChange>> {
         let due = bot.owes_model(chat).then(|| Pick::of(bot)).flatten();
-        let lost = match handle {
-            Some(handle) if self.lost_owner(handle)? => Some(handle),
-            _ => None,
-        };
         let pick = if let Some(pick) = due.clone() {
             pick
-        } else if let Some(handle) = lost {
+        } else if let Some(handle) = handle
+            && let Some(id) = handle.account_id()
+            && self.registered_owner(id)?.is_none()
+        {
             let model_id = live_model
                 .and_then(crate::agent::concrete_model)
                 .map(str::to_owned)
@@ -457,11 +463,12 @@ impl AgentControl {
                 effort: rest.and_then(|rest| rest.effort.clone()),
             }
         } else {
+            // Registered accounts on open chats still go through the pool's normal turn-start rotation.
             return Ok(None);
         };
         let backend = pick.backend.ok_or_else(needs_account)?;
         let (account_id, effort) = self
-            .model_account(backend, &pick, lost.is_some())?
+            .model_account(backend, &pick, due.is_none())?
             .ok_or_else(needs_account)?;
         Ok(Some(ChatModelChange {
             selection: SetTabSelectionRequest {
@@ -611,12 +618,12 @@ impl AgentControl {
             return Ok(None);
         }
         let handle = self.chat_handle(&record, &now);
-        let lost = handle
-            .as_ref()
-            .map(|handle| self.lost_owner(handle))
-            .transpose()?
-            .unwrap_or(false);
-        if !lost && !record.owes_model(&now) {
+        let due = record.owes_model(&now);
+        let needs_selection = match &handle {
+            Some(handle) => self.needs_selection(&record, handle)?,
+            None => due,
+        };
+        if !needs_selection {
             return Ok((!held.as_ref().is_some_and(|held| {
                 matches!(held.status, TabStatus::Starting | TabStatus::Restarting)
             }))
@@ -626,12 +633,11 @@ impl AgentControl {
             return Ok(None);
         };
         if held.as_ref().is_some_and(|held| {
-            !held.status.is_up()
-                && !(lost && matches!(held.status, TabStatus::Error | TabStatus::Waiting))
+            !held.status.is_up() && !matches!(held.status, TabStatus::Error | TabStatus::Waiting)
         }) {
             return Ok(None);
         }
-        let live = if let Some(held) = held.as_ref().filter(|held| lost && held.status.is_up()) {
+        let live = if let Some(held) = held.as_ref().filter(|held| !due && held.status.is_up()) {
             for_session(
                 held.pin(),
                 self.state_data(held, json!({"type":"get_state", "brief":true})),

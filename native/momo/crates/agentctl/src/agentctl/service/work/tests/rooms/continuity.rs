@@ -443,10 +443,8 @@ async fn a_direct_message_without_a_matching_account_never_opens_a_different_hom
     );
 }
 
-#[tokio::test]
-async fn an_expired_login_stays_bound_and_requests_sign_in_even_with_another_matching_login() {
-    let root = Scratch::new();
-    login(&root, "chosen");
+fn expired_login(root: &Scratch) {
+    login(root, "chosen");
     let file = root.0.join("accounts.json");
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let mut owner = doc["accounts"][1].clone();
@@ -455,6 +453,12 @@ async fn an_expired_login_stays_bound_and_requests_sign_in_even_with_another_mat
     owner["status"]["state"] = json!("needs_auth");
     doc["accounts"].as_array_mut().unwrap().push(owner);
     std::fs::write(file, doc.to_string()).unwrap();
+}
+
+#[tokio::test]
+async fn an_expired_login_stays_bound_and_requests_sign_in_even_with_another_matching_login() {
+    let root = Scratch::new();
+    expired_login(&root);
     let (team, receipts) = held(&root, "Unexpected wake".into()).await;
     saved(&root, &team, false);
     team.post("One question").await;
@@ -478,6 +482,67 @@ async fn an_expired_login_stays_bound_and_requests_sign_in_even_with_another_mat
             .iter()
             .any(|(method, _)| matches!(method.as_str(), "reach" | "selectModel"))
     );
+}
+
+#[tokio::test]
+async fn an_expired_login_yields_to_a_new_group_pick_and_delivers_the_saved_question_once() {
+    let root = Scratch::new();
+    expired_login(&root);
+    let (team, receipts) = held(&root, "Expected the saved conversation".into()).await;
+    saved(&root, &team, false);
+    team.post("Still here?").await;
+    team.until("sign-in request", |team| {
+        team.last().turns[0]
+            .error
+            .as_deref()
+            .is_some_and(|why| why.contains("[needs_auth]"))
+    })
+    .await;
+    assert!(receipts.lock().unwrap().is_empty());
+    team.command(
+        json!({"action":"roomModel", "id":team.room, "model":{"backend":CLI,"modelId":"other"}}),
+    )
+    .await;
+    team.settles().await;
+    team.until("saved question delivered", Team::turns_delivered)
+        .await;
+    team.settles().await;
+    let calls = team.asked.lock().unwrap();
+    let mut switches = calls.iter().filter(|(method, _)| method == "selectModel");
+    let (_, pick) = switches.next().unwrap();
+    assert_eq!(pick["modelId"], "other");
+    assert_eq!(pick["accountId"], "wrong");
+    assert!(switches.next().is_none());
+    assert_eq!(receipts.lock().unwrap().len(), 1);
+    assert!(team.last().turns[0].error.is_none());
+}
+
+#[tokio::test]
+async fn an_expired_login_without_a_pending_pick_still_reaches_turn_start_rotation() {
+    use crate::usage::rotation;
+    let root = Scratch::new();
+    expired_login(&root);
+    let (team, _) = held(&root, "Unexpected wake".into()).await;
+    let handle = saved(&root, &team, true);
+    let bot = team.control.bot_named("Ada").unwrap();
+    let req = rotation::Request {
+        account_id: OWNER.into(),
+        model: Some("chosen".into()),
+        ..Default::default()
+    };
+    let registry = crate::accounts::registry_for_dir(&root.0);
+    let decision = rotation::registered_for_worker(&registry, &req, None).unwrap();
+    assert_eq!(decision["action"], "switch");
+    assert_eq!(decision["accountId"], "replacement");
+    assert_eq!(req.selected_model(&decision).unwrap().0, "chosen");
+    let change = team.control.bot_model_for_turn(
+        &bot.folder,
+        OLD,
+        &tab_id(OLD),
+        Some(&handle),
+        Some("chosen"),
+    );
+    assert!(change.unwrap().is_none());
 }
 
 #[tokio::test]
