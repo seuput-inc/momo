@@ -18,6 +18,7 @@ import {
 	WEBHOOK_WHERE_OPS,
 	type WebhookWhereOp,
 } from "../../../shared/schedules";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
@@ -456,6 +457,7 @@ export function ScheduleDialog({
 	const problem = problemOf(draft);
 	const days = weekdayNames();
 	const botsAvailable = useBotsAvailable();
+	const nameOfBot = useBotFolderName();
 	const bots = useBotsStore(state => state.state.bots).filter(bot => bot.home && bot.device === device);
 	useEffect(() => {
 		if (botsAvailable) ensureBots();
@@ -529,7 +531,7 @@ export function ScheduleDialog({
 				<div className="flex min-w-0 items-center gap-2">
 					<span className="flex min-w-0 flex-1 text-sc-sm" data-schedule-cwd>
 						{form.cwd ? (
-							<PathText path={form.cwd} />
+							<PathText path={nameOfBot(form.cwd, device) ?? form.cwd} />
 						) : (
 							<span className="text-(--sc-text-muted)">{t("schedules.field.noFolder")}</span>
 						)}
@@ -558,7 +560,9 @@ export function ScheduleDialog({
 				</FieldLabel>
 				{form.fixed ? (
 					<div className="flex flex-col gap-0.5" data-schedule-fixed-trigger>
-						<span className="text-sc-md text-(--sc-text)">{frequencySummary(form.fixed)}</span>
+						<span className="text-sc-md text-(--sc-text)">
+							{frequencySummary(form.fixed, path => nameOfBot(path, device))}
+						</span>
 						<span className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.triggerFixed")}</span>
 					</div>
 				) : (

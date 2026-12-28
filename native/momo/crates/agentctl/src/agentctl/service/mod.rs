@@ -240,6 +240,8 @@ pub struct Mem {
     pub scope_probes: HashMap<String, Arc<tokio::sync::Notify>>,
     /// `<bot id>\n<folder>` moves whose directory rename failed this launch (`bot_move.rs`): tried again next launch.
     pub folder_unmoved: HashSet<String>,
+    /// Last diagnostic per bot, independent of whether the next pass may retry the move.
+    pub folder_deferrals: HashMap<String, &'static str>,
     /// Each bot chat's last finished turn (`lastRun.id`) whose memory changes were taken (`work/bot_memory.rs`).
     pub memory_runs: HashMap<String, Option<u64>>,
     /// Each bot's MEMORY.md as this launch last knew it, in the process only (Orca keeps its record text there; no

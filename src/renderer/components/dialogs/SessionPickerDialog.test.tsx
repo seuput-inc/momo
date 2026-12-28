@@ -270,6 +270,48 @@ describe("SessionPickerDialog listing", () => {
 		60_000,
 	);
 
+	it("uses the registered name in project chips, filters and rows, including after a bot rename", async () => {
+		const state = useBotsStore.getState().state;
+		const cwd = "/fixture/.momo/bots/모모-2";
+		const bot = { ...quietBots("/s/home.jsonl", true)[0]!, name: "모모", folder: cwd.normalize("NFD") };
+		useBotsStore.setState({ state: { ...state, bots: [bot] } });
+		try {
+			list.mockResolvedValueOnce([
+				{ ...session("home", "Home"), cwd },
+				{ ...session("side", "Other chat"), cwd },
+				{ ...session("repo", "Ordinary project"), cwd: "/work/website-2" },
+			]);
+			await mount();
+			const chips = () => [...document.querySelectorAll<HTMLElement>('[data-session-picker-chip="project"]')];
+			expect(chips().map(chip => chip.textContent)).toContain("모모");
+			expect(rows().join(" ")).not.toContain("모모-2");
+			expect(rows().join(" ")).toContain("website-2");
+			const togglePaths = (label: string) =>
+				act(async () => document.querySelector<HTMLElement>(`button[aria-label="${translate(label)}"]`)!.click());
+			await togglePaths("sessionPicker.hidePaths");
+			await togglePaths("sessionPicker.showPaths");
+			expect(rows().join(" ")).toContain(cwd);
+			await togglePaths("sessionPicker.hidePaths");
+			act(() => useBotsStore.setState({ state: { ...state, bots: [{ ...bot, name: "Courier" }] } }));
+			expect(rows().join(" ")).toContain("Courier");
+			await type("Courier");
+			expect(rows()).toHaveLength(2);
+			await type("repo:courier");
+			expect(rows()).toHaveLength(2);
+			await type("");
+			await act(async () =>
+				chips()
+					.find(chip => chip.textContent === "Courier")!
+					.click(),
+			);
+			expect(rows()).toHaveLength(2);
+			expect(rows().join(" ")).toContain("Other chat");
+			expect(rows().join(" ")).not.toContain("Ordinary project");
+		} finally {
+			act(() => useBotsStore.setState({ state }));
+		}
+	});
+
 	it("shows a registered bot and a moved project conversation, and drops the deleted bot", async () => {
 		const state = useBotsStore.getState().state,
 			lists = useSidebarProjects.getState().lists;

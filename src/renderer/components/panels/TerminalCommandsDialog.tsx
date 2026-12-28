@@ -1,6 +1,7 @@
 import { Pencil, Trash2 } from "lucide-react";
 import { useEffect, useId, useState } from "react";
 import { MAX_COMMAND_LABEL, MAX_COMMAND_TEXT, type TerminalCommand } from "../../../shared/terminal-commands";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { basename } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useTerminalCommandsStore } from "../../stores/terminal-commands";
@@ -21,12 +22,15 @@ export function TerminalCommandsDialog({
 	open,
 	onClose,
 	folder,
+	device,
 }: {
 	open: boolean;
 	onClose: () => void;
 	folder: string | undefined;
+	device?: string;
 }) {
 	const t = useT();
+	const botFolderName = useBotFolderName();
 	const formId = useId();
 	const commands = useTerminalCommandsStore(state => state.commands);
 	const [draft, setDraft] = useState<CommandDraft>(() => emptyDraft(folder));
@@ -113,7 +117,11 @@ export function TerminalCommandsDialog({
 										</>
 									}
 									description={item.command}
-									meta={item.folder ? basename(item.folder) : t("panel.terminal.commands.everywhere")}
+									meta={
+										item.folder
+											? (botFolderName(item.folder, device) ?? basename(item.folder))
+											: t("panel.terminal.commands.everywhere")
+									}
 									size="sm"
 									title={item.label}
 								/>

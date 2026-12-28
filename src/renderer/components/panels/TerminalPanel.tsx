@@ -1365,7 +1365,12 @@ export function TerminalSet({ tabId, scratch = false }: { tabId: string; scratch
 					/>
 				</form>
 			</Modal>
-			<TerminalCommandsDialog folder={folder} onClose={() => setCommandsOpen(false)} open={commandsOpen} />
+			<TerminalCommandsDialog
+				device={tab?.device}
+				folder={folder}
+				onClose={() => setCommandsOpen(false)}
+				open={commandsOpen}
+			/>
 		</div>
 	);
 }

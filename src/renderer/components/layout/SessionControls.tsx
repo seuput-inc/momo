@@ -10,7 +10,7 @@ import {
 	Wrench,
 } from "lucide-react";
 import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
-import { pathBaseName, worktreeFolderSlug, worktreeKindOf, worktreeLabel } from "../../../shared/project-origin";
+import { pathBaseName, worktreeKindOf, worktreeLabel } from "../../../shared/project-origin";
 import { useAutoTitle } from "../../hooks/use-auto-title";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useT } from "../../lib/i18n";
@@ -225,7 +225,7 @@ export function SessionIdentity({
 		useMemo(() => (!isChat && cwd && device === undefined ? [cwd] : []), [isChat, cwd, device]),
 	);
 	const agentLabel = t("project.worktree.agent");
-	const shown = projectNameOf(!isChat && !device && cwd ? cwd : "");
+	const shown = projectNameOf(!isChat && cwd ? cwd : "", undefined, device);
 	const binding = !isChat ? tab?.worktree : undefined;
 	const origin =
 		shown.worktree ??
@@ -235,9 +235,13 @@ export function SessionIdentity({
 			worktree: { kind: worktreeKindOf(binding.branch), branch: binding.branch, slug: binding.name },
 		});
 	const worktreeLabelText = origin ? worktreeLabel(origin, agentLabel) : null;
-	const folder = device && cwd ? worktreeFolderSlug(cwd) : shown.name;
-	const tooltip = device ? (cwd ?? "") : shown.tooltip;
-	const projectName = !isChat && cwd ? (groupAliases[cwd] ?? origin?.project ?? folder) : t("sidebar.chats");
+	const tooltip = shown.tooltip;
+	// The banner already names the bot. Keep the project switcher as the parent breadcrumb.
+	const projectName = shown.botName
+		? t("category.bots")
+		: !isChat && cwd
+			? (groupAliases[cwd] ?? origin?.project ?? shown.name)
+			: t("sidebar.chats");
 	const current = sessions.find(s => s.id === sessionId);
 	const fork = useMemo(() => {
 		if (!current?.parentSessionPath) return null;
@@ -271,7 +275,7 @@ export function SessionIdentity({
 					<span className="truncate">{projectName}</span>
 				</Button>
 			</Tooltip>
-			{details && !isChat && cwd && (
+			{details && !isChat && cwd && !shown.botName && (
 				<span className="max-w-full break-all text-sc-xs text-(--sc-text-muted)">{cwd}</span>
 			)}
 			{!details && crumbSeparator}

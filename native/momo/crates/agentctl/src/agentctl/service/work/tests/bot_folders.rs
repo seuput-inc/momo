@@ -426,14 +426,82 @@ async fn an_active_owner_and_a_real_collision_use_the_first_free_suffix() {
         root.0.join("bots").join("Ada-3")
     );
     assert!(first.is_dir() && second.join("personal.txt").is_file());
+    control.finish_moves().await;
+    assert_eq!(
+        control.mem().folder_deferrals.get("target"),
+        Some(&"target_occupied")
+    );
     confirm(&control, "first").await;
     control.bots_tick().await;
+    assert!(!control.mem().folder_deferrals.contains_key("target"));
     assert_eq!(
         Path::new(&control.bot_named("target").unwrap().folder),
         first
     );
     assert!(second.join("personal.txt").is_file());
     assert!(!target.exists());
+}
+
+#[tokio::test]
+async fn a_deferred_folder_move_logs_only_the_changed_reason_and_a_private_bot_key() {
+    let root = Scratch::new();
+    let source = folder(&root, "모모-2");
+    let target = folder(&root, "모모");
+    write(&source, "MEMORY.md");
+    let id = "private-bot-id";
+    let files = Files {
+        bots_root: Some(root.0.join("bots")),
+        ..kept_files(&root)
+    };
+    fs::write(
+        root.0.join("bots.json"),
+        json!([{"id":id,"name":"모모","folder":source}]).to_string(),
+    )
+    .unwrap();
+    let mut state = quiet_world();
+    state["tabs"][0]["cwd"] = json!(source);
+    state["tabs"][0]["busy"] = json!(true);
+    let (port, mut lines) = port_for(state);
+    let control = AgentControl::new(
+        port.clone(),
+        Caps::default(),
+        &files,
+        Tuning::default(),
+        system_clock(),
+    )
+    .unwrap();
+    control.host.set_bot_folder_claim(|_, _| {
+        Box::pin(async { Err(crate::server::Fault::new("busy", "Private error")) })
+    });
+    for _ in 0..2 {
+        control.finish_moves().await;
+    }
+    fs::remove_dir(&target).unwrap();
+    control.finish_moves().await;
+    port.push_value(1, quiet_world()).unwrap();
+    for _ in 0..2 {
+        control.finish_moves().await;
+    }
+    port.connection().send("test.done", &Value::Null);
+    let mut logs = Vec::new();
+    loop {
+        let event: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        if event["event"] == "test.done" {
+            break;
+        }
+        if event["event"] == "sessions.mutationLog" {
+            logs.push(event["data"].clone());
+        }
+    }
+    let expected = ["target_occupied", "source_active", "tab_claim"].map(|reason| {
+        json!({"source":"user-data-migration","message":"bot_folder_move_deferred",
+            "details":{"botHash":&crate::sha256_hex(id.as_bytes())[..12],"reason":reason}})
+    });
+    assert_eq!(logs, expected);
+    assert!(source.join("MEMORY.md").is_file());
+    assert!(!target.exists());
+    assert!(control.mem().folder_unmoved.is_empty());
 }
 
 #[tokio::test]
@@ -491,6 +559,10 @@ async fn a_surviving_job_does_not_make_the_same_open_chat_hibernate_on_every_pas
     for _ in 0..2 {
         control.finish_moves().await;
     }
+    assert_eq!(
+        control.mem().folder_deferrals.get(&bot.id),
+        Some(&"process_held")
+    );
     assert_eq!(
         asked
             .lock()
@@ -1355,6 +1427,10 @@ async fn an_ambiguous_project_in_an_old_registry_keeps_its_path_and_contents() {
         ]),
     );
     control.bots_tick().await;
+    assert_eq!(
+        control.mem().folder_deferrals.get("old"),
+        Some(&"ownership_unverified")
+    );
     control
         .bots_command(json!({"action":"update","id":"old","name":"research project"}))
         .await

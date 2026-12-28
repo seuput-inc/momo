@@ -1,5 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import type { AiMemorySession } from "../../../../shared/ai-memory";
+import { quietBots } from "../../../dev-harness/fixture-quiet-bot";
+import { useBotsStore } from "../../../stores/bots";
 import { MemorySessions } from "./MemorySessions";
 import { button, cleanup, click, fakeMemoryApi, installApi, mount, PROJECT, q, qa, text } from "./memory-test-harness";
 
@@ -47,10 +49,38 @@ describe("Memory › Sessions", () => {
 		expect(row).toContain("Page failed");
 	});
 
+	it("shows the local bot name in the list and observation header while querying the original project", async () => {
+		const { state } = useBotsStore.getState();
+		onTestFinished(() => useBotsStore.setState({ state }));
+		const folder = "/fixture/.momo/bots/모모-2";
+		const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, name: "모모", folder };
+		const bots = [{ ...bot, name: "Peer", device: "peer" }, bot];
+		useBotsStore.setState({ state: { ...state, bots } });
+		api.sessions.mockResolvedValue([
+			{ ...SESSION, cwd: folder },
+			{ ...SESSION, id: "other", cwd: folder, agent: "other" },
+			{ ...SESSION, id: "project", cwd: "/work/모모-2" },
+		]);
+		await mount(<MemorySessions project={PROJECT} />);
+		const row = '[data-memory-session="s-1"] button';
+		expect(text(row)).toBe("모모");
+		expect(q(row)?.getAttribute("title")).toBe("모모");
+		expect(text('[data-memory-session="other"] button')).toBe("other · 모모");
+		const projectRow = '[data-memory-session="project"] button';
+		expect(text(projectRow)).toBe("모모-2");
+		expect(q(projectRow)?.getAttribute("title")).toBe("/work/모모-2");
+		await click(q(row));
+		expect(api.observations).toHaveBeenCalledWith(PROJECT, SESSION.id, 0);
+		const heading = "[data-memory-observations] header > span[title]";
+		expect(text(heading)).toBe("모모");
+		expect(q(heading)?.getAttribute("title")).toBe("모모");
+	});
+
 	it("opens the raw observations read-only, collapses long bodies and pages by 50", async () => {
 		await mount(<MemorySessions project={PROJECT} />);
 		await click(q('[data-memory-session="s-1"] button'));
 		expect(api.observations).toHaveBeenCalledWith(PROJECT, "s-1", 0);
+		expect(text("[data-memory-observations] header > span[title]")).toBe(SESSION.cwd);
 		expect(text("[data-memory-observation]")).toContain("Prompt");
 		expect(text("[data-memory-observation]")).not.toContain("user-prompt");
 		expect(text("[data-memory-observation] pre").endsWith("…")).toBe(true);

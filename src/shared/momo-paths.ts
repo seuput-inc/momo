@@ -29,6 +29,7 @@ export function workspaceRepoName(folder: string): string | null {
 }
 
 const CANONICAL_BOTS = /^(.*?)([\\/])\.momo[\\/]bots[\\/]?$/;
+const BOT_FOLDER = /[\\/]\.(?:momo|omp)[\\/]bots[\\/][^\\/]+[\\/]?$/;
 const CANONICAL_CHATS = /^(.*?)([\\/])momo[\\/]chats[\\/]?$/;
 
 /** `pattern`'s match in `path`, ignoring case for a Windows path (a drive or `\\server` one), as its disk does. */
@@ -41,6 +42,11 @@ function canonical(pattern: RegExp, path: string): RegExpExecArray | null {
 export function managedBotRoots(root: string): string[] {
 	const match = canonical(CANONICAL_BOTS, root);
 	return match ? [root, `${match[1]}${match[2]}.omp${match[2]}bots`] : [root];
+}
+
+/** Display hint for a registered bot directly under a standard bots root. Never establishes ownership. */
+export function isDefaultBotFolder(folder: string): boolean {
+	return canonical(BOT_FOLDER, folder) !== null;
 }
 
 /** The folders whose sessions are a computer's chats: its chats workspace, and beside `<home>/momo/chats` the legacy `<home>/.omp/work`. */

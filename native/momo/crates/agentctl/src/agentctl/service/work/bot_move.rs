@@ -156,6 +156,22 @@ pub fn renamed_title(title: &str, old: &str, new: &str) -> Option<String> {
 }
 
 impl AgentControl {
+    /// The desktop writes session mutation events to logs/gui-runtime.jsonl. Never send the
+    /// folder, tab title or host error, and don't log the same wait on every sweep.
+    fn folder_deferred(&self, id: &str, reason: &'static str) {
+        if self.mem().folder_deferrals.insert(id.to_owned(), reason) == Some(reason) {
+            return;
+        }
+        self.host.port().connection().send(
+            "sessions.mutationLog",
+            &serde_json::json!({
+                "source": "user-data-migration",
+                "message": "bot_folder_move_deferred",
+                "details": {"botHash": &crate::sha256_hex(id.as_bytes())[..12], "reason": reason}
+            }),
+        );
+    }
+
     /// Treat both ends of an interrupted move as untrusted registry data. In particular
     /// an interrupted rename is not permission to restore a directory into a project.
     fn permits_move(&self, bot: &BotRecord, from: &str, to: &str) -> bool {
@@ -193,7 +209,7 @@ impl AgentControl {
     }
 
     /// A running chat, or an open descendant whose session may not be rebased onto the bot's root.
-    fn turn_in(&self, folder: &str) -> Option<String> {
+    fn turn_in(&self, folder: &str) -> Option<(String, &'static str)> {
         let state = self.host.state();
         state
             .tabs
@@ -205,7 +221,16 @@ impl AgentControl {
                         || tab.resuming
                         || !crate::agentctl::runtime::same_bot_cwd(&tab.cwd, folder))
             })
-            .map(|tab| tab.name().to_owned())
+            .map(|tab| {
+                let reason = if tab.busy {
+                    "source_active"
+                } else if tab.resuming {
+                    "source_resuming"
+                } else {
+                    "descendant_tab"
+                };
+                (tab.name().to_owned(), reason)
+            })
     }
 
     /// A name that was occupied at launch may now be available. Recheck it on edits,
@@ -364,6 +389,7 @@ impl AgentControl {
         }
         let old = bot.renamed_from.as_ref();
         let Some(root) = self.bots_root.as_deref() else {
+            self.folder_deferred(id, "root_unavailable");
             return Ok(format!("Its folder is {}.", bot.folder));
         };
         let path = Path::new(&bot.folder);
@@ -383,6 +409,9 @@ impl AgentControl {
             // Bind an upgraded registry's first move before awaiting any host service.
             bot.folder_identity = Some(folder.identity);
         } else if !legacy {
+            if bot.managed_folder != Some(false) {
+                self.folder_deferred(id, "ownership_unverified");
+            }
             if old.is_some() {
                 self.change_bot(id, |record| record.renamed_from = None)?;
             }
@@ -398,12 +427,21 @@ impl AgentControl {
             super::bot_files::rename_soul_title(path, old, &bot.name)?;
         }
         if target == bot.folder {
+            if path
+                .file_name()
+                .is_some_and(|leaf| leaf != slug(&bot.name).as_str())
+            {
+                self.folder_deferred(id, "target_occupied");
+            } else {
+                self.mem().folder_deferrals.remove(id);
+            }
             if old.is_some() {
                 self.change_bot(id, |record| record.renamed_from = None)?;
             }
             return Ok(format!("Its folder is {}.", bot.folder));
         }
-        if let Some(chat) = self.turn_in(&bot.folder) {
+        if let Some((chat, reason)) = self.turn_in(&bot.folder) {
+            self.folder_deferred(id, reason);
             return Ok(format!(
                 "Its folder moves to {target} once \"{chat}\" no longer uses it."
             ));
@@ -464,6 +502,7 @@ impl AgentControl {
                 .then(|| format!("{target} is taken"))
             });
         if let Some(why) = refused {
+            self.folder_deferred(id, "legacy_destination_unsafe");
             self.mem().folder_unmoved.insert(key);
             eprintln!(
                 "[bots] {}: its folder stays {}: {why}",
@@ -471,7 +510,8 @@ impl AgentControl {
             );
             return Ok(Some(format!("Its folder stays {}: {why}.", bot.folder)));
         }
-        if self.turn_in(&bot.folder).is_some() {
+        if let Some((_, reason)) = self.turn_in(&bot.folder) {
+            self.folder_deferred(id, reason);
             return Ok(None);
         }
         self.move_folder(&bot, &target, key).await.map(Some)
@@ -550,12 +590,15 @@ impl AgentControl {
         // preflight and the disk rename. Release before stock moves its own journals,
         // which also claim their destination through disk::arriving.
         let Some(source_claim) = crate::disk::Removing::begin(Path::new(&bot.folder)) else {
+            self.folder_deferred(&bot.id, "source_restore");
             return Ok("Its folder stays in place while it is being restored.".into());
         };
         let Some(target_claim) = crate::disk::Removing::begin(Path::new(target)) else {
+            self.folder_deferred(&bot.id, "target_restore");
             return Ok("Its folder stays in place while the destination is being restored.".into());
         };
         let Ok(_tabs) = self.host.claim_bot_folders(&bot.folder, Some(target)).await else {
+            self.folder_deferred(&bot.id, "tab_claim");
             return Ok("Its folder stays in place while another tab uses either folder.".into());
         };
         let mut sessions = self.move_sessions(bot, &bot.folder);
@@ -569,6 +612,7 @@ impl AgentControl {
                 .await
                 .is_err()
         {
+            self.folder_deferred(&bot.id, "target_tab");
             return Ok("Its folder stays in place because a tab uses the proposed folder.".into());
         }
         for row in self.host.stored(None, None).await? {
@@ -577,6 +621,7 @@ impl AgentControl {
             }
             if !within(&row.cwd, &bot.folder) {
                 if distinct && within(&row.cwd, target) && !sessions.contains(&row.path) {
+                    self.folder_deferred(&bot.id, "target_history");
                     return Ok(
                         "Its folder stays in place because another chat uses the proposed folder."
                             .into(),
@@ -590,6 +635,7 @@ impl AgentControl {
                     .as_ref()
                     .is_some_and(|owner| *owner != bot.id)
             {
+                self.folder_deferred(&bot.id, "source_history");
                 return Ok("Its folder stays in place because another chat uses it.".into());
             }
             if !sessions.contains(&row.path) {
@@ -604,6 +650,7 @@ impl AgentControl {
                         || other.chat_pins.iter().any(|pin| pin.path == *session)
                 })
         }) {
+            self.folder_deferred(&bot.id, "shared_chat");
             return Ok("Its folder stays in place because another bot uses a chat.".into());
         }
         let routines = match self
@@ -612,6 +659,7 @@ impl AgentControl {
         {
             Ok(routines) => routines,
             Err(error) => {
+                self.folder_deferred(&bot.id, "schedules");
                 return Ok(format!(
                     "Its folder stays {} for now: {}",
                     bot.folder,
@@ -628,7 +676,10 @@ impl AgentControl {
             Ok(plan) if sessions.iter().all(|s| plan.contains_key(s)) => {
                 if let Err(error) = self.host.release_folder(&bot.folder).await {
                     if error.has_code(crate::agentctl::bot_folder::PROCESS_HELD) {
+                        self.folder_deferred(&bot.id, "process_held");
                         self.mem().folder_unmoved.insert(key);
+                    } else {
+                        self.folder_deferred(&bot.id, "release_failed");
                     }
                     return Ok(format!(
                         "Its folder stays {} for now: {}",
@@ -644,6 +695,14 @@ impl AgentControl {
         };
         drop((source_claim, target_claim));
         if let Err(error) = result {
+            self.folder_deferred(
+                &bot.id,
+                if released {
+                    "move_start"
+                } else {
+                    "session_preflight"
+                },
+            );
             self.mem().folder_unmoved.insert(key);
             if released && self.bot_by_id(&bot.id)?.moving.is_none() {
                 self.host
@@ -708,6 +767,7 @@ impl AgentControl {
                 })
                 .map_err(Fail::Tool)?;
             if bot.folder == from {
+                self.folder_deferred(id, "interrupted");
                 self.bots_changed();
                 return Ok(format!("Its folder stays {from}."));
             }
@@ -732,6 +792,7 @@ impl AgentControl {
             error.message()
         };
         self.mem().folder_unmoved.insert(format!("{id}\n{from}"));
+        self.folder_deferred(id, "rollback");
         let mut actual = HashMap::new();
         let mut reverse = HashMap::new();
         let plan = sessions.unwrap_or_default();
@@ -905,6 +966,7 @@ impl AgentControl {
         self.bots_changed();
         // This is the commit point. A viewer that disconnected while the bot was moving
         // must not roll back the folder or a backend which has already resumed in it.
+        self.mem().folder_deferrals.remove(id);
         if let Err(error) = self
             .host
             .restart_folder_tabs(
@@ -1101,8 +1163,16 @@ impl AgentControl {
             })
             .cloned()
             .collect();
-        for bot in owed {
+        for bot in &owed {
             if let Err(error) = self.follow_name(&bot.id).await {
+                self.folder_deferred(
+                    &bot.id,
+                    if bot.moving.is_some() {
+                        "recovery_failed"
+                    } else {
+                        "reconcile_failed"
+                    },
+                );
                 eprintln!(
                     "[bots] {}: its folder {} has not followed its name yet: {}",
                     bot.name,
@@ -1123,8 +1193,12 @@ impl AgentControl {
             })
             .map(|bot| bot.id.clone())
             .collect();
+        self.mem()
+            .folder_deferrals
+            .retain(|id, _| owed.iter().any(|bot| &bot.id == id) || legacy.contains(id));
         for id in legacy {
             if let Err(error) = self.relocate_legacy(&id).await {
+                self.folder_deferred(&id, "legacy_relocation_failed");
                 eprintln!(
                     "[bots] {id}: its folder stays in the legacy bots folder for now: {}",
                     error.message()

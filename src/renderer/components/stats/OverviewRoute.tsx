@@ -12,7 +12,7 @@ import { useT } from "../../lib/i18n";
 import { LinkButton, SkeletonRows, Tabs } from "../common";
 import { DailyActivitySection } from "./DailyActivity";
 import { useModelShares } from "./ModelsRoute";
-import { projectLabel } from "./ProjectsRoute";
+import { useStatsProject } from "./ProjectsRoute";
 import {
 	ChartPanel,
 	MetricCard,
@@ -243,12 +243,13 @@ function TopTools({ range, open }: TopProps) {
 
 function TopProjects({ range, open }: TopProps) {
 	const t = useT();
+	const project = useStatsProject();
 	const { data, isLoading } = useStatsList<FolderRow>("/api/stats/folders", { range });
 	const rows: ShareRow[] = [...(data ?? [])]
 		.sort((a, b) => b.totalCost - a.totalCost)
 		.map(row => ({
 			key: row.folder,
-			name: row.folder ? projectLabel(row.folder) : t("stats.projects.unknown"),
+			name: row.folder ? project(row.folder).label : t("stats.projects.unknown"),
 			value: row.totalCost,
 			text: formatUsd(row.totalCost),
 		}));

@@ -9,6 +9,7 @@ import { memo, useMemo } from "react";
 import { ATTENTION_LABEL_KEY } from "../../lib/attention";
 import { useT } from "../../lib/i18n";
 import { readLastExchange } from "../../lib/last-exchange";
+import type { ProjectName } from "../../lib/project-origin";
 import { laneState } from "../../lib/session-lane";
 import type { TitleParts } from "../../lib/session-title";
 import { Badge, Button, Card, IconButton, SessionTitle, TimeAgo } from "../common";
@@ -40,7 +41,7 @@ export const BoardCardView = memo(function BoardCardView({
 }: {
 	card: BoardCard;
 	title: TitleParts;
-	project: string;
+	project: ProjectName;
 	onPeek: (card: BoardCard) => void;
 	onOpen: (card: BoardCard) => void;
 	onClose: (card: BoardCard) => void;
@@ -96,8 +97,8 @@ export const BoardCardView = memo(function BoardCardView({
 				)}
 			</div>
 			<div className="flex flex-wrap items-center gap-1.5 border-t border-(--sc-line) px-2.5 py-1 text-sc-xs text-(--sc-text-muted)">
-				<span className="max-w-full truncate font-medium" title={card.cwd}>
-					{project}
+				<span className="max-w-full truncate font-medium" title={project.tooltip}>
+					{project.name}
 				</span>
 				{card.deviceName && (
 					<Badge className="min-w-0 max-w-[45%]" variant="muted">

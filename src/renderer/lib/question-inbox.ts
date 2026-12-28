@@ -10,6 +10,7 @@ import { isSessionDown, type SessionSummary, unsavedSessionKey } from "../../sha
 import { APPROVAL_TITLE_PREFIX } from "../../shared/tool-approval";
 import { type ExtensionUiStore, isApprovalRequest, isUserBlockingRequest } from "../stores/extension-ui";
 import type { SessionTab } from "../stores/tabs";
+import { botFolderNames } from "./bot-folder-name";
 
 type Translate = (key: string, params?: Record<string, string>) => string;
 type QuestionSession = Pick<SessionSummary, "sessionPath" | "cwd" | "kind" | "title" | "autoTitle">;
@@ -107,6 +108,8 @@ export function questionRows(
 	hostSchedules: ReadonlyMap<string, Pick<SchedulesState, "schedules" | "asking">> = new Map(),
 ): QuestionRow[] {
 	const rows: QuestionRow[] = [];
+	const botName = botFolderNames(state.bots);
+	const projectOf = (cwd: string, device?: string) => botName(cwd, device) ?? worktreeFolderSlug(cwd);
 	const localPath = local && (local.tab?.sessionPath ?? unsavedSessionKey(local.tabId));
 	let listed = false;
 	function addSession(
@@ -132,7 +135,7 @@ export function questionRows(
 		const title = sameSessionPath(bot?.home, session.sessionPath, pathOptions)
 			? t("bots.chats.homeOf", { name: bot?.name ?? "" })
 			: session.title || session.autoTitle || t("sidebar.untitled");
-		const project = worktreeFolderSlug(session.cwd);
+		const project = projectOf(session.cwd, device);
 		function add(
 			requestId: string | undefined,
 			source: "ask" | "approval",
@@ -226,7 +229,7 @@ export function questionRows(
 			key: JSON.stringify([item.device, "item", item.id]),
 			source: "item",
 			item,
-			project: worktreeFolderSlug(bot?.folder ?? ""),
+			project: projectOf(bot?.folder ?? "", item.device),
 			asker: bot?.name ?? item.bot,
 			title: item.title,
 			detail: item.question.text,
@@ -248,7 +251,7 @@ export function questionRows(
 				source: "access",
 				bot,
 				...(device ? { device, deviceName: computers.find(c => c.device === device)?.name } : {}),
-				project: worktreeFolderSlug(bot.folder),
+				project: projectOf(bot.folder, device),
 				asker: bot.name,
 				askedAt: time(asker.at),
 				title: t("bots.needs.access", { name: asker.name, service }),

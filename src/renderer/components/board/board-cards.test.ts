@@ -161,11 +161,12 @@ describe("matchesBoard", () => {
 			[],
 		);
 		if (!card) throw new Error("no card");
-		const projectOf = () => "acme";
+		const project = "Courier";
 		const none = { query: "", projects: [], computers: [] };
-		expect(matchesBoard(card, { ...none, query: "hello pc-b" }, projectOf, "Fix login")).toBe(true);
-		expect(matchesBoard(card, { ...none, query: "nothing" }, projectOf, "Fix login")).toBe(false);
-		expect(matchesBoard(card, { ...none, projects: ["acme"], computers: ["pc-b"] }, projectOf, "t")).toBe(true);
-		expect(matchesBoard(card, { ...none, computers: [""] }, projectOf, "t")).toBe(false);
+		expect(matchesBoard(card, { ...none, query: "hello pc-b" }, project, "Fix login")).toBe(true);
+		expect(matchesBoard(card, { ...none, query: "courier" }, project, "Fix login")).toBe(true);
+		expect(matchesBoard(card, { ...none, query: "nothing" }, project, "Fix login")).toBe(false);
+		expect(matchesBoard(card, { ...none, projects: [project], computers: ["pc-b"] }, project, "t")).toBe(true);
+		expect(matchesBoard(card, { ...none, computers: [""] }, project, "t")).toBe(false);
 	});
 });
