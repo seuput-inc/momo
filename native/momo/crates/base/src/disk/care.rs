@@ -21,6 +21,127 @@ pub(super) fn under_pressure(free: u64, total: u64) -> bool {
     free < (total / 10).clamp(24 * GIB, 64 * GIB)
 }
 
+fn pressure_folders(profile: &Path) -> Vec<PathBuf> {
+    let home = crate::paths::momo_home();
+    vec![
+        crate::paths::workspaces_root(&home),
+        home,
+        profile.to_owned(),
+        std::env::temp_dir(),
+    ]
+}
+
+/// The bot integration checkout can be on another mount. Only query its
+/// volume, without walking the checkout or following bot links.
+#[cfg(unix)]
+fn integration_folders(home: &Path) -> Vec<PathBuf> {
+    let root = crate::paths::bots_root(home);
+    if crate::paths::real_bots_root(&root).is_err() {
+        return Vec::new();
+    }
+    let Ok(bots) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    bots.flatten()
+        .filter(|bot| bot.file_type().is_ok_and(|kind| kind.is_dir()))
+        .map(|bot| bot.path().join("integration"))
+        .filter(|path| sizes::lstat(path).is_some_and(|entry| entry.dir))
+        .collect()
+}
+
+/// APFS clones and snapshots can keep blocks allocated after an unlink.
+/// Measure the change seen by this user once per filesystem, even if the
+/// workspace, profile and temporary folder all share it.
+#[derive(Clone, Default)]
+pub(super) struct FreeSpace {
+    volumes: BTreeMap<u64, (PathBuf, u64, u64)>,
+}
+
+impl FreeSpace {
+    fn read(path: &Path, root: sizes::Entry) -> Option<(u64, u64, u64)> {
+        if !root.dir {
+            return None;
+        }
+        let (free, total) = super::volume_space(path)?;
+        let still = sizes::lstat(path)?;
+        (still.dir && root.dev == still.dev && root.ino == still.ino && total > 0 && free <= total)
+            .then_some((root.dev, free, total))
+    }
+
+    fn add(&mut self, path: PathBuf, (device, free, total): (u64, u64, u64)) {
+        self.volumes.entry(device).or_insert((path, free, total));
+    }
+
+    /// Tool cache locations become known later. Preserve the original
+    /// baseline for any volume already sampled before the first removal.
+    pub(super) async fn include(&mut self, paths: impl FnOnce() -> Vec<PathBuf> + Send + 'static) {
+        let mut next = self.clone();
+        if let Ok(samples) = blocking(move || {
+            for path in paths() {
+                if let Some(root) = sizes::lstat(&path)
+                    && !next.volumes.contains_key(&root.dev)
+                    && let Some(sample) = Self::read(&path, root)
+                {
+                    next.add(path, sample);
+                }
+            }
+            next
+        })
+        .await
+        {
+            *self = samples;
+        }
+    }
+
+    fn increase(
+        self,
+        removed: bool,
+        pressure: bool,
+        read: impl Fn(&Path) -> Option<(u64, u64, u64)>,
+    ) -> Option<u64> {
+        if !removed {
+            return Some(0);
+        }
+        self.volumes
+            .into_iter()
+            .filter_map(|(device, (path, before, total))| {
+                // Growth on a healthy volume must not defer the next low-space check.
+                if pressure && !under_pressure(before, total) {
+                    return None;
+                }
+                let (current, after, _) = read(&path)?;
+                (current == device).then(|| i128::from(after) - i128::from(before))
+            })
+            // A concurrent build can consume more than was recovered on a
+            // different volume. Clamp only the net change across the pass.
+            .reduce(i128::saturating_add)
+            .map(|net| net.clamp(0, i128::from(u64::MAX)) as u64)
+    }
+
+    pub(super) async fn finish(self, service: &Desktop, removed: bool, pressure: bool) -> u64 {
+        if !removed {
+            return 0;
+        }
+        blocking(move || {
+            self.increase(removed, pressure, |path| {
+                Self::read(path, sizes::lstat(path)?)
+            })
+        })
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            service.report(
+                "skipped",
+                json!({
+                    "step":"available-space", "reason":"no_matching_volume"
+                }),
+            );
+            0
+        })
+    }
+}
+
 /// Even a finished item may need another incremental build right away.
 pub const MIN_ARTIFACT_IDLE_MS: u64 = 2 * 3_600_000;
 const CHANNEL: &str = "disk-care:state";
@@ -204,12 +325,7 @@ pub fn open_desktop(
             rules::start_desktop(&service);
         }
         let pressure = (!isolated).then(|| Pressure {
-            folders: vec![
-                crate::paths::workspaces_root(&crate::paths::momo_home()),
-                crate::paths::momo_home(),
-                profile.to_owned(),
-                std::env::temp_dir(),
-            ],
+            folders: pressure_folders(profile),
             below_bytes: None,
         });
         owner.schedule(pressure);
@@ -251,6 +367,7 @@ struct Tally {
     actions: Vec<Value>,
     failed: usize,
     kept: BTreeMap<String, usize>,
+    removed: bool,
     freed: u64,
 }
 
@@ -268,7 +385,7 @@ impl Tally {
             "kind":kind, "bytes":sweep.bytes, "count":sweep.count,
             "kept":sweep.kept.values().sum::<usize>(), "keptReasons":sweep.kept, "failed":sweep.failed
         });
-        self.freed = self.freed.saturating_add(sweep.bytes);
+        self.removed |= sweep.count > 0;
         self.failed += sweep.failed;
         for (reason, count) in sweep.kept {
             *self.kept.entry(reason).or_default() += count;
@@ -278,7 +395,7 @@ impl Tally {
     }
 
     fn add(&mut self, kind: &str, bytes: u64, count: usize) {
-        self.freed = self.freed.saturating_add(bytes);
+        self.removed |= count > 0;
         self.actions
             .push(json!({"kind":kind, "bytes":bytes, "count":count}));
     }
@@ -469,6 +586,23 @@ impl Desktop {
         let generation = self.state.relock().generation;
         let mut tally = Tally::default();
         let checks = self.automatic && !self.isolated;
+        let mut baseline = FreeSpace::default();
+        if !self.isolated {
+            let profile = self.profile.clone();
+            baseline
+                .include(move || {
+                    let home = crate::paths::momo_home();
+                    let mut paths = pressure_folders(&profile);
+                    paths.push(crate::paths::legacy_worktrees_root(&home));
+                    #[cfg(unix)]
+                    paths.extend(integration_folders(&home));
+                    if checks {
+                        paths.push(momo_checks::check::checks_dir());
+                    }
+                    paths
+                })
+                .await;
+        }
         if !self.isolated
             && (self.automatic || trigger == "user")
             && let Some(hooks) = HOOKS.get()
@@ -525,6 +659,10 @@ impl Desktop {
                 }
             }
         };
+        if !caches.is_empty() {
+            let paths = caches.iter().map(|item| PathBuf::from(&item.dir)).collect();
+            baseline.include(move || paths).await;
+        }
         let mut holds = None;
         for item in &caches {
             tree::live(&self.scope)?;
@@ -538,6 +676,9 @@ impl Desktop {
         }
 
         tree::live(&self.scope)?;
+        tally.freed = baseline
+            .finish(self, tally.removed, trigger == "pressure")
+            .await;
         let usage = usage::desktop(
             &self.profile,
             Some(reading),
@@ -655,9 +796,9 @@ impl Desktop {
             *tally.kept.entry(reason.to_owned()).or_default() += 1;
             self.report("kept", json!({"path":item.dir,"reason":reason}));
         } else {
-            let freed = before.saturating_sub(bytes(None).await??);
-            tally.add(item.cache.action, freed, 1);
-            self.report(item.cache.action, json!({"path":item.dir,"bytes":freed}));
+            let removed = before.saturating_sub(bytes(None).await??);
+            tally.add(item.cache.action, removed, usize::from(removed > 0));
+            self.report(item.cache.action, json!({"path":item.dir,"bytes":removed}));
         }
         Ok(())
     }
@@ -666,6 +807,94 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unmeasured_removals_do_not_start_the_pressure_cooldown() {
+        let mut tally = Tally::default();
+        tally.add("artifacts", 16 << 30, 1);
+        let run = tally.summary("pressure", 1);
+        assert_eq!(run["actions"][0]["bytes"], 16_u64 << 30);
+        assert_eq!(run["freedBytes"], 0);
+        let now = run["endedAt"].as_u64().unwrap();
+        assert!(super::super::can_check_pressure(
+            &json!({"lastRun":run}),
+            now
+        ));
+    }
+
+    #[test]
+    fn only_same_volume_gains_count_once_and_pressure_uses_the_low_volumes() {
+        const GIB: u64 = 1 << 30;
+        let before = || {
+            let mut meter = FreeSpace::default();
+            meter.add("workspace".into(), (1, 14 * GIB, 926 * GIB));
+            meter.add("temp".into(), (1, 15 * GIB, 926 * GIB));
+            meter.add("profile".into(), (2, 90 * GIB, 400 * GIB));
+            meter.add("inputs".into(), (3, 9 * GIB, 200 * GIB));
+            meter.add("tools".into(), (4, 8 * GIB, 200 * GIB));
+            meter.add("unreadable".into(), (5, 4 * GIB, 200 * GIB));
+            meter
+        };
+        let after = |path: &Path| match path.to_str().unwrap() {
+            "workspace" => Some((1, 16 * GIB, 926 * GIB)),
+            "profile" => Some((2, 96 * GIB, 400 * GIB)),
+            "inputs" => Some((3, 7 * GIB, 200 * GIB)),
+            // A different volume appeared at the same path.
+            "tools" => Some((6, 100 * GIB, 200 * GIB)),
+            "unreadable" => None,
+            _ => panic!("duplicate volume"),
+        };
+        assert_eq!(before().increase(true, false, after), Some(6 * GIB));
+        assert_eq!(before().increase(true, true, after), Some(0));
+        assert_eq!(
+            before().increase(true, true, |path| {
+                if path == Path::new("inputs") {
+                    Some((3, 8 * GIB, 200 * GIB))
+                } else {
+                    after(path)
+                }
+            }),
+            Some(GIB)
+        );
+        assert_eq!(before().increase(false, true, after), Some(0));
+        assert_eq!(before().increase(true, true, |_| None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn bot_integration_volumes_are_included_without_following_links() {
+        use std::os::unix::fs::symlink;
+        let home = tempfile::tempdir().unwrap();
+        let root = crate::paths::bots_root(home.path());
+        let checkout = root.join("first/integration");
+        std::fs::create_dir_all(&checkout).unwrap();
+        std::fs::create_dir_all(root.join("second/other")).unwrap();
+        symlink(root.join("first"), root.join("alias")).unwrap();
+        symlink(&checkout, root.join("second/integration")).unwrap();
+        assert_eq!(integration_folders(home.path()), vec![checkout]);
+    }
+
+    #[test]
+    fn shared_blocks_and_concurrent_builds_can_leave_no_net_gain() {
+        let mut tally = Tally::default();
+        let mut builds = Sweep::default();
+        builds.add(100_000, 2);
+        tally.record("artifacts", builds);
+        let mut baseline = FreeSpace::default();
+        baseline.add("workspace".into(), (42, 500, 1_000));
+        tally.freed = baseline
+            .increase(tally.removed, true, |_| Some((42, 400, 1_000)))
+            .unwrap();
+        let run = tally.summary("pressure", 1);
+        assert_eq!(run["actions"][0]["bytes"], 100_000);
+        assert_eq!(run["actions"][0]["count"], 2);
+        assert_eq!(run["freedBytes"], 0);
+        let now = run["endedAt"].as_u64().unwrap();
+        assert!(super::super::can_check_pressure(
+            &json!({"lastRun":run}),
+            now
+        ));
+    }
 
     #[test]
     fn a_926_gib_volume_with_14_gib_free_is_under_pressure() {
@@ -726,6 +955,13 @@ mod tests {
                 .workspace_steps(&hooks, START, trigger, &mut tally)
                 .await
                 .unwrap();
+            let mut baseline = FreeSpace::default();
+            baseline.add("workspace".into(), (1, 100, 100_000_000));
+            tally.freed = baseline
+                .increase(tally.removed, trigger == "pressure", |_| {
+                    Some((1, 100 + grace, 100_000_000))
+                })
+                .unwrap();
             let state = RunState {
                 usage: Value::Null,
                 last_run: tally.summary(trigger, START),
@@ -733,6 +969,7 @@ mod tests {
             run_state::save(profile.path(), &state).unwrap();
             let run = run_state::read(profile.path()).last_run;
             assert_eq!(run["freedBytes"], grace);
+            assert_eq!(run["actions"][1]["bytes"], grace);
             assert_eq!(run["failed"], 1);
             assert_eq!(run["kept"], 4);
             assert_eq!(

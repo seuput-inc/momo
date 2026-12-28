@@ -13,7 +13,7 @@ use tokio::sync::watch;
 
 const SETTINGS_MS: u64 = 10_000;
 
-use crate::disk::care::diagnostic;
+use crate::disk::care::{FreeSpace, diagnostic};
 
 type Sweep = fn(PathBuf, Scope, State, u64) -> Closing<'static, Result<Vec<RunRow>, Fault>>;
 static SWEEP: OnceLock<Sweep> = OnceLock::new();
@@ -219,6 +219,12 @@ impl Local {
         let preview = !state.may_remove();
         let upgrade_at = state.upgrade_at;
         let sweep = SWEEP.get().ok_or_else(disk::unavailable)?;
+        let mut baseline = FreeSpace::default();
+        if !preview {
+            baseline
+                .include(|| vec![crate::paths::workspaces_root(&crate::paths::momo_home())])
+                .await;
+        }
         let result = sweep(
             service.profile.clone(),
             service.scope.clone(),
@@ -231,12 +237,10 @@ impl Local {
             Err(error) => (Vec::new(), Some(error)),
         };
         let mut counts = std::collections::BTreeMap::new();
-        let mut freed_bytes = 0_u64;
         for row in &mut rows {
             row.error = row.error.as_deref().map(diagnostic);
             *counts.entry(row.outcome.clone()).or_insert(0_u32) += 1;
             if row.outcome == "removed" {
-                freed_bytes = freed_bytes.saturating_add(row.size_bytes.unwrap_or(0));
                 service.report("auto-cleanup removed", json!({"run":id, "row":row}));
             } else if row.outcome == "failed" {
                 service.report(
@@ -245,9 +249,11 @@ impl Local {
                 );
             }
         }
-        if counts.contains_key("removed") {
+        let removed = !preview && counts.contains_key("removed");
+        if removed {
             disk::invalidate_usage();
         }
+        let freed_bytes = baseline.finish(service, removed, false).await;
         disk::tree::live(&service.scope)?;
         rows.sort_by_key(|row| row.outcome == "kept");
         let failed = counts.contains_key("failed");

@@ -84,7 +84,7 @@ export interface DiskCareRunSummary {
 	trigger: DiskCareTrigger;
 	startedAt: number;
 	endedAt: number;
-	/** Sum of `actions[].bytes`. */
+	/** Net increase in usable space on the measured volumes. Actions can share blocks. */
 	freedBytes: number;
 	actions: DiskCareActionTotal[];
 	/**
