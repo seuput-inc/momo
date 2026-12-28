@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.56] - 2026-12-29
+
+모델을 바꾸거나 Momo를 다시 시작한 뒤 그룹 채팅 메시지와 작업 보고가 누락되던 문제를 고쳤습니다.
+
+- **그룹 채팅** — 봇의 대화 기록을 유지하고, 이전 계정으로 로그인할 수 없어도 새로 선택한 모델과 계정으로 대기 중인 메시지를 전달합니다.
+- **작업 재개** — 모델이 요청을 거부해도 아직 답하지 않은 워커 보고를 보관합니다. 이미 도구를 실행한 작업은 자동으로 재시도하지 않습니다. 재개 중인 Codex 워커가 완료로 표시되던 문제를 고치고, 워커가 중단되면 작업을 맡긴 봇에 알립니다.
+- **저장한 세션** — 원래 계정으로 대화를 다시 열고, 세션을 찾지 못했을 때 취할 수 있는 조치를 안내합니다.
+- **봇 탭과 폴더** — 백그라운드에서 봇이 깨어나도 닫아 둔 탭이 다시 나타나지 않습니다. 폴더 목록과 터미널에 봇의 등록 이름을 표시합니다.
+- **채팅** — 동시에 실행한 도구를 한 행에 모으고, 답변보다 먼저 끝난 도구의 결과도 남깁니다. 텍스트를 선택하면 인용·복사 팝업 없이 선택 영역이 유지됩니다.
+- **디스크 정리** — 앱을 시작할 때 자동 정리를 다시 실행합니다. 사용 중인 파일과 소유 세션을 확인할 수 없는 터미널 기록을 보존하고, 병합을 확인한 워커의 빌드 파일을 정리합니다. 확보한 공간은 드라이브별로 실제 늘어난 여유 공간을 기준으로 표시합니다.
+- **유지보수** — 재시작과 디스크 정리 테스트를 보강하고 내장 matt 스킬 1.3.2의 출처 정보를 갱신했습니다.
+
+<!-- en -->
+
+Fixed missing group messages and worker reports after switching models or restarting Momo.
+
+- **Group chats** — Bots keep their conversation history and deliver pending messages with the newly selected model and account even when the previous login is unavailable.
+- **Resuming work** — Momo keeps unanswered worker reports when a model rejects a request. It skips automatic retries if a tool has already run. Codex workers no longer appear finished while resuming, and the assigning bot gets notified when a worker stops unexpectedly.
+- **Saved sessions** — Conversations reopen with their original account. If Momo can’t find a session, it explains what you can do next.
+- **Bot tabs and folders** — Background activity no longer reopens dismissed bot tabs. Folder lists and terminal labels show the bot’s registered name.
+- **Chat** — Parallel tool calls stay in one row, including results that arrive before the reply ends. Selected text stays highlighted without a floating quote and copy menu.
+- **Disk cleanup** — Automatic cleanup runs at startup again. Momo keeps open files and terminal history when it can’t verify the owning session, and removes worker builds after confirming the merge. Reclaimed space reflects the actual increase in free space on each drive.
+- **Maintenance** — Strengthened restart and cleanup tests and updated the source reference for the bundled matt 1.3.2 skills.
+
 ## [0.18.55] - 2026-12-28
 
 Windows와 macOS에서 Momo 업데이트를 더 빨리 배포할 수 있도록 릴리스 검사 순서를 바꿨습니다.
