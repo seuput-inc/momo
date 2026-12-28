@@ -1,5 +1,6 @@
 //! Keep command names, checkout roots, process arguments and credentials on the host.
 mod integration;
+pub(in crate::pool) mod merged;
 mod orphans;
 pub(in crate::pool) mod retired;
 pub(in crate::pool) mod rules;
@@ -247,6 +248,9 @@ pub(super) async fn run(
     .await;
     if changes_checkout(kind) {
         crate::git::forget_fingerprints(cwd);
+    }
+    if merged::ui_merge(cmd, &result) {
+        merged::changed();
     }
     result
 }
@@ -1006,15 +1010,34 @@ async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value>
             });
             rests && ask.is_some_and(momo_agentctl::reclaim::still)
         };
+        let base = disk::real(home).await;
+        let managed = base
+            .as_deref()
+            .and_then(|home| worktree::managed_worker(home, &repo, Path::new(&path)));
+        let tip = if managed.is_some() && !users.working.uses_branch(&tree.branch) {
+            branches::integrated_worker_tip(&git, &repo, &path, &tree.branch).await?
+        } else {
+            None
+        };
+        let kind = if let (Some(tip), Some(id)) = (tip.as_deref(), managed.as_deref())
+            && !crate::pool::worker_setup::builds::already_handled(ctx, &path, id, tip)
+        {
+            BuildKind::Merged {
+                branch: &tree.branch,
+                tip,
+            }
+        } else {
+            BuildKind::Idle(cutoff)
+        };
         let Reclaim::Ready(confirmed) = users
-            .idle_artifacts(&git, &repo, &path, BuildKind::Idle(cutoff), &scope, &free)
+            .idle_artifacts(&git, &repo, &path, kind, &scope, &free)
             .await?
         else {
             return Ok(Value::Null);
         };
         confirmed
     };
-    let (bytes, count) = confirmed.free(&scope).await?;
+    let (bytes, count) = confirmed.free_worker(&scope).await?.totals();
     if count > 0 {
         eprintln!(
             "[disk-care] freed {bytes} bytes of build output in {}",
@@ -1024,9 +1047,11 @@ async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value>
     Ok(json!({"bytes":bytes, "count":count}))
 }
 
-enum BuildKind {
+#[derive(Clone, Copy)]
+enum BuildKind<'a> {
     Idle(u64),
     Integration(u64),
+    Merged { branch: &'a str, tip: &'a str },
 }
 
 impl BuildSweep<'_> {
@@ -1037,7 +1062,7 @@ impl BuildSweep<'_> {
         git: &Git,
         repo: &str,
         checkout: &str,
-        kind: BuildKind,
+        kind: BuildKind<'_>,
         scope: &Scope,
         allowed: &dyn Fn(&[AutoCloseTurn]) -> bool,
     ) -> R<Reclaim<crate::disk::Confirmed>> {
@@ -1048,6 +1073,20 @@ impl BuildSweep<'_> {
         if self.protected(checkout) {
             return Ok(Reclaim::Keep("open_item"));
         }
+        let identity = if let BuildKind::Merged { branch, .. } = kind {
+            if self.working.uses_branch(branch) || merged::occupied(self, checkout).await? {
+                return Ok(Reclaim::Keep("active_session"));
+            }
+            let Some(home) = disk::real(momo_base::paths::momo_home()).await else {
+                return Ok(Reclaim::Keep("worker_identity"));
+            };
+            let Some(id) = worktree::managed_worker(&home, repo, Path::new(checkout)) else {
+                return Ok(Reclaim::Keep("worker_identity"));
+            };
+            Some((home, id))
+        } else {
+            None
+        };
         let Some(claim) = Claim::take(self.ctx, Path::new(checkout), true) else {
             return Ok(Reclaim::Keep("claim"));
         };
@@ -1065,12 +1104,19 @@ impl BuildSweep<'_> {
             !scope.cancelled()
                 && !claim.wanted()
                 && allowed(&turns)
+                && !crate::pool::windows_lifecycle::pending_exit_in(self.ctx.out.id(), checkout)
+                && identity.as_ref().is_none_or(|(home, id)| {
+                    worktree::managed_worker(home, repo, Path::new(checkout)).as_ref() == Some(id)
+                })
                 && self.idle(&inside).as_ref() == Some(&turns)
         };
         if !go() {
             return Ok(Reclaim::Keep("state_changed"));
         }
         let inspection = match kind {
+            BuildKind::Merged { branch, tip } => {
+                crate::disk::inspect_merged(git, repo, checkout, branch, tip, scope).await?
+            }
             BuildKind::Idle(cutoff) => {
                 crate::disk::inspect_artifacts(git, repo, checkout, cutoff, scope).await?
             }
@@ -1090,10 +1136,38 @@ impl BuildSweep<'_> {
         let settled = aside.settle(git, scope).await?;
         #[cfg(test)]
         tests::judged(checkout).await;
+        let settled = match (settled, kind) {
+            (Some(aside), BuildKind::Merged { branch, tip }) => {
+                if branches::integrated_worker_tip(git, repo, checkout, branch)
+                    .await?
+                    .as_deref()
+                    != Some(tip)
+                {
+                    return Ok(Reclaim::Keep("merge_changed"));
+                }
+                if merged::occupied(self, checkout).await? {
+                    return Ok(Reclaim::Keep("active_session"));
+                }
+                aside.still_idle().await?
+            }
+            (settled, _) => settled,
+        };
         let commit = claim.commit(|| false);
         Ok(
             match settled.and_then(|aside| aside.confirm(&|| go() && commit())) {
-                Some(confirmed) => Reclaim::Ready(confirmed),
+                Some(confirmed) => {
+                    if !matches!(kind, BuildKind::Integration(_)) {
+                        let tip = if let BuildKind::Merged { tip, .. } = kind {
+                            Some(tip)
+                        } else {
+                            None
+                        };
+                        crate::pool::worker_setup::builds::record(
+                            self.ctx, repo, checkout, tip, &confirmed,
+                        );
+                    }
+                    Reclaim::Ready(confirmed)
+                }
                 None => Reclaim::Keep("state_changed"),
             },
         )

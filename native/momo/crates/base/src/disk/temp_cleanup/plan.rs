@@ -289,6 +289,7 @@ impl Inspection {
                     entry: "",
                     cutoff: 0,
                     proof: aside::Proof::Basic,
+                    merged: false,
                     moved: &[],
                 };
                 let relative = path.strip_prefix(&self.work).map_err(|_| "unsafe_link")?;

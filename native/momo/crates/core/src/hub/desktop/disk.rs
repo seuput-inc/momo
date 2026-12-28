@@ -11,6 +11,7 @@ pub(super) fn bind() {
         crate::pool::sweep_artifacts,
         crate::pool::sweep_worktrees,
         crate::pool::sweep_temps,
+        crate::pool::watch_merged,
         |channel, view| {
             crate::pages::send(&crate::web::router::paired_windows(), channel, view);
         },

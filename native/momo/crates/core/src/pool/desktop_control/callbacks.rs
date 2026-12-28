@@ -1077,7 +1077,13 @@ pub(in crate::pool) async fn worker_worktree(ctx: &Ctx, method: &str, args: &Val
     if let Some(path) = args["session"].as_str() {
         pool::windows_lifecycle::exited(DESKTOP, path, None).await?;
     }
-    pool::desktop_gui::repository::worker_worktree(ctx, method, args).await
+    let result = pool::desktop_gui::repository::worker_worktree(ctx, method, args).await?;
+    // Both local and paired calls arrive here on the checkout owner.
+    // The merge and hooks have already released the repository lock.
+    if method == "mergeBranch" && result["merged"] == true {
+        pool::desktop_gui::repository::merged::changed();
+    }
+    Ok(result)
 }
 
 /// The same change on the paired computer that owns the checkout: its git, its hooks and its open tabs decide.

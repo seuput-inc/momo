@@ -142,6 +142,8 @@ mod tests {
             ".git/MERGE_HEAD",
             "native/momo/target/private.db",
             "native/momo/target/.env",
+            "native/momo/target/notes.rs",
+            "native/momo/target/debug/handwritten.rs",
         ] {
             let path = dir.join(marker);
             fs::write(&path, "busy").unwrap();

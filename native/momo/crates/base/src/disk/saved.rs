@@ -210,7 +210,7 @@ pub struct Dropped {
 /// an extraction writes a package's files within moments of each other.
 const INSTALLED_WITHIN: std::time::Duration = std::time::Duration::from_secs(60);
 /// What a package manager writes at the top of `node_modules` when an install ends (npm, yarn 1, pnpm, yarn berry).
-const INSTALL_MARKERS: [&str; 4] = [
+pub(super) const INSTALL_MARKERS: [&str; 4] = [
     ".package-lock.json",
     ".yarn-integrity",
     ".modules.yaml",

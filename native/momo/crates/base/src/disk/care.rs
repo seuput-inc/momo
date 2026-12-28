@@ -215,6 +215,7 @@ struct DesktopHooks {
     artifacts: fn(Scope, u64) -> Pass,
     worktrees: fn(Scope, u64, u64) -> Pass,
     temps: fn(Scope, bool) -> Pass,
+    watch_merged: fn(Scope),
     sessions: SessionFiles,
     paired: fn(&str, &Value),
 }
@@ -227,6 +228,7 @@ pub fn bind_desktop(
     artifacts: fn(Scope, u64) -> Pass,
     worktrees: fn(Scope, u64, u64) -> Pass,
     temps: fn(Scope, bool) -> Pass,
+    watch_merged: fn(Scope),
     paired: fn(&str, &Value),
 ) {
     let _ = HOOKS.set(DesktopHooks {
@@ -234,6 +236,7 @@ pub fn bind_desktop(
         artifacts,
         worktrees,
         temps,
+        watch_merged,
         paired,
     });
 }
@@ -323,6 +326,11 @@ pub fn open_desktop(
     if automatic {
         if !isolated {
             rules::start_desktop(&service);
+            if !cfg!(windows)
+                && let Some(hooks) = HOOKS.get()
+            {
+                (hooks.watch_merged)(service.scope.clone());
+            }
         }
         let pressure = (!isolated).then(|| Pressure {
             folders: pressure_folders(profile),
@@ -925,6 +933,7 @@ mod tests {
         let hooks = DesktopHooks {
             sessions: |_| Box::pin(async { None }),
             paired: |_, _| {},
+            watch_merged: |_| {},
             temps: |_, _| Box::pin(async { Err(Fault::internal("one unreadable folder")) }),
             worktrees: |_, cutoff, _| {
                 Box::pin(async move {

@@ -49,6 +49,7 @@ pub(crate) use desktop_watch::close_finished_tabs;
 mod desktop_worktree;
 pub(crate) mod peer;
 pub(crate) use desktop_gui::repository::{
+    merged::{retry as retry_merged_builds, watch as watch_merged},
     retired::{sweep_temps, sweep_worktrees},
     rules::run as run_cleanup_rules,
     sweep_artifacts,

@@ -527,6 +527,28 @@ pub async fn inspect_artifacts(
     judge(git, primary, worktree, cutoff, scope, Inspection::Builds).await
 }
 
+/// Only an integrated worker is exempt from the usual idle window.
+/// Establish the proof independently of callers' clocks and recheck it
+/// after moving builds out of the way, before confirming deletion.
+pub async fn inspect_merged(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    branch: &str,
+    tip: &str,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    if crate::git::branches::integrated_worker_tip(git, primary, worktree, branch)
+        .await?
+        .as_deref()
+        != Some(tip)
+    {
+        return Ok(Reclaim::Keep("merge_changed"));
+    }
+    let cutoff = crate::clock::now_ms().saturating_add(1);
+    judge(git, primary, worktree, cutoff, scope, Inspection::Merged).await
+}
+
 /// Only the bot registry can offer an integration checkout. It may be
 /// a main checkout. Never expose that exception to worktree removal.
 pub async fn inspect_integration(
@@ -574,6 +596,7 @@ enum Inspection<'a> {
     Worker,
     Builds,
     Integration,
+    Merged,
     OrphanBuilds(&'a str),
 }
 
@@ -636,6 +659,7 @@ async fn judge(
     use crate::git::worktree::registered_linked;
     let whole = matches!(inspection, Inspection::Worker);
     let integration = matches!(inspection, Inspection::Integration);
+    let merged = matches!(inspection, Inspection::Merged);
     let (repo, real, revision) = match inspection {
         Inspection::Integration if primary == worktree => {
             use crate::git::read;
@@ -704,11 +728,31 @@ async fn judge(
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
     for entry in files.ignored {
+        if merged && !worker_output(&entry.path) {
+            ignored.push(entry.path);
+            continue;
+        }
+        // A generic cache tag can describe a folder unrelated to a
+        // build. Only a tracked Rust workspace proves a tagged target.
+        if merged
+            && let Some(rule) = &entry.regenerable
+            && rule.reason == "cachedir-tag"
+            && !entry.path.strip_suffix("target/").is_some_and(|parent| {
+                (parent.is_empty() || parent.ends_with('/'))
+                    && files
+                        .tracked
+                        .iter()
+                        .any(|f| f == &format!("{parent}Cargo.toml"))
+            })
+        {
+            ignored.push(entry.path);
+            continue;
+        }
         match entry.regenerable {
             Some(rule)
                 if entry.path.ends_with('/') && (!integration || rule.reason == "cachedir-tag") =>
             {
-                let reason = if integration {
+                let reason = if integration || (merged && rule.reason == "cachedir-tag") {
                     "cargo-build".to_owned()
                 } else {
                     rule.reason
@@ -781,7 +825,7 @@ async fn judge(
     let candidates = blocking(move || {
         let mut candidates = Vec::new();
         for (entry, reason) in entries {
-            if let Some(candidate) = reclaimable(&root, entry, reason, cutoff, &held)? {
+            if let Some(candidate) = reclaimable(&root, entry, reason, cutoff, merged, &held)? {
                 candidates.push(candidate);
             }
         }
@@ -858,6 +902,7 @@ fn reclaimable(
     entry: String,
     reason: String,
     cutoff: u64,
+    merged: bool,
     scope: &Scope,
 ) -> std::io::Result<Option<Candidate>> {
     use regenerable::Source;
@@ -884,6 +929,7 @@ fn reclaimable(
         entry: &entry,
         moved: &[],
         cutoff,
+        merged,
         proof: match reason.as_str() {
             "momo-build" => super::aside::Proof::Stamp,
             "cargo-build" => super::aside::Proof::Cargo,
@@ -897,6 +943,7 @@ fn reclaimable(
         return Ok(None);
     }
     Ok(Some(Candidate {
+        merged,
         proof: place.proof,
         entry,
         id,
@@ -1725,6 +1772,7 @@ pub(super) mod tests {
             entry: "target",
             worktree: &tree,
             moved: &[],
+            merged: false,
             proof: super::super::aside::Proof::Basic,
             cutoff: crate::clock::now_ms().saturating_sub(super::super::care::PRESSURE_IDLE_MS),
         };

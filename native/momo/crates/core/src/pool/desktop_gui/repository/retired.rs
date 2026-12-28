@@ -172,6 +172,36 @@ fn marked(root: &Path) -> BTreeSet<String> {
         .collect()
 }
 
+pub(super) async fn repositories(
+    events: &crate::server::Events,
+    runner: &momo_base::run::Runner,
+    root: std::path::PathBuf,
+    scope: &Scope,
+    total: &mut Sweep,
+) -> R<BTreeSet<String>> {
+    let workspaces = root.clone();
+    let mut repos = read::blocking(move || marked(&workspaces)).await?;
+    let discovered = call_in(
+        events,
+        "git.orphanRepositories",
+        json!({"git":runner,"roots":{"workspaces": root}}),
+        scope,
+    )
+    .await
+    .unwrap_or_else(|error| {
+        total.fail("discover-repositories", &error);
+        json!([])
+    });
+    repos.extend(
+        discovered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_str().map(str::to_owned)),
+    );
+    Ok(repos)
+}
+
 /// A single desktop timer drives all retirement passes. Work on the
 /// pool thread so a newly opened tab wins until the claim commits.
 pub(crate) fn sweep_worktrees(
@@ -225,35 +255,16 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
         return Ok(Sweep::default());
     };
     let dir = profile.join("disk-care");
-    let workspaces = root.clone();
     let disk_dir = dir.clone();
-    let (mut repos, policy, saved) = read::blocking(move || -> R<_> {
+    let (policy, saved) = read::blocking(move || -> R<_> {
         Ok((
-            marked(&workspaces),
             rules::read_state(&disk_dir.join("cleanup.json"), momo_base::clock::now_ms())?,
             saved_branches(&disk_dir)?,
         ))
     })
     .await??;
     let mut total = Sweep::default();
-    let discovered = call_in(
-        &events,
-        "git.orphanRepositories",
-        json!({"git":runner,"roots":{"workspaces": root}}),
-        &scope,
-    )
-    .await
-    .unwrap_or_else(|error| {
-        total.fail("discover-repositories", &error);
-        json!([])
-    });
-    repos.extend(
-        discovered
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|s| s.as_str().map(str::to_owned)),
-    );
+    let repos = repositories(&events, &runner, root, &scope, &mut total).await?;
     if repos.is_empty() {
         return Ok(total);
     }
@@ -418,6 +429,102 @@ pub(super) async fn branch_idle(git: &Git, repo: &str, reference: &str, cutoff: 
         && changed.is_some_and(|time| time.saturating_mul(1000) < cutoff))
 }
 
+pub(super) struct Landed {
+    pub reference: String,
+    pub tip: String,
+    pub path: String,
+}
+
+impl Landed {
+    pub(super) fn name(&self) -> &str {
+        self.reference.trim_start_matches("refs/heads/")
+    }
+}
+
+pub(super) enum Purpose {
+    Retirement,
+    Builds,
+}
+
+/// A bulk filter only. Both callers recheck ownership and the exact
+/// integrated worker tip under the repository lock before any move.
+pub(super) async fn landed(
+    git: &Git,
+    repo: &str,
+    scope: &Scope,
+    total: &mut Sweep,
+    purpose: Purpose,
+) -> R<Vec<Landed>> {
+    let bases = match purpose {
+        Purpose::Retirement => branches::worker_bases(git, repo).await?,
+        Purpose::Builds => branches::worker_build_bases(git, repo).await?,
+    };
+    // Enumerate all worker refs once, so an unmerged checkout is visible
+    // even if this repository has no integration branch yet.
+    let args = [
+        "--no-replace-objects",
+        "for-each-ref",
+        "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)",
+        PREFIX,
+    ];
+    let output = git.raw(repo, &args).await?;
+    if output.truncated || output.code != 0 {
+        return Err(Fault::internal("Incomplete worker listing"));
+    }
+    let listing = std::str::from_utf8(&output.stdout).map_err(Fault::internal)?;
+    if listing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let merged = if bases.is_empty() {
+        String::new()
+    } else {
+        let mut query = vec![
+            "--no-replace-objects",
+            "for-each-ref",
+            "--format=%(refname)",
+        ];
+        for base in &bases {
+            query.extend(["--merged", base.as_str()]);
+        }
+        query.push(PREFIX);
+        let output = git.raw(repo, &query).await?;
+        if output.truncated || output.code != 0 {
+            return Err(Fault::internal("Incomplete merged worker listing"));
+        }
+        String::from_utf8(output.stdout).map_err(Fault::internal)?
+    };
+    let mut workers = Vec::new();
+    let merged: HashSet<_> = merged.lines().collect();
+    for line in listing.lines() {
+        crate::disk::tree::live(scope)?;
+        let mut fields = line.split('\0');
+        let (Some(reference), Some(tip), Some(""), Some(path), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            total.keep("unverified_ref");
+            continue;
+        };
+        if !reference.starts_with(PREFIX) {
+            continue;
+        }
+        if !merged.contains(reference) {
+            total.keep("unmerged");
+            continue;
+        }
+
+        workers.push(Landed {
+            reference: reference.into(),
+            tip: tip.into(),
+            path: path.into(),
+        });
+    }
+    Ok(workers)
+}
+
 enum Retirement {
     Removed(u64),
     BranchOnly,
@@ -444,65 +551,20 @@ impl Pass<'_, '_> {
 
     async fn run(&mut self) -> R<Sweep> {
         let mut total = Sweep::default();
-        let bases = branches::worker_bases(self.git, self.repo).await?;
-        // Enumerate all worker refs once, so an unmerged checkout is visible
-        // even if this repository has no integration branch yet.
-        let args = [
-            "--no-replace-objects",
-            "for-each-ref",
-            "--format=%(refname)%00%(objectname)%00%(symref)%00%(worktreepath)",
-            PREFIX,
-        ];
-        let output = self.git.raw(self.repo, &args).await?;
-        if output.truncated || output.code != 0 {
-            return Err(Fault::internal("Incomplete worker listing"));
-        }
-        let listing = std::str::from_utf8(&output.stdout).map_err(Fault::internal)?;
-        if listing.is_empty() {
-            return Ok(total);
-        }
-        let merged = if bases.is_empty() {
-            String::new()
-        } else {
-            let mut query = vec![
-                "--no-replace-objects",
-                "for-each-ref",
-                "--format=%(refname)",
-            ];
-            for base in &bases {
-                query.extend(["--merged", base.as_str()]);
-            }
-            query.push(PREFIX);
-            let output = self.git.raw(self.repo, &query).await?;
-            if output.truncated || output.code != 0 {
-                return Err(Fault::internal("Incomplete merged worker listing"));
-            }
-            String::from_utf8(output.stdout).map_err(Fault::internal)?
-        };
-        let merged: HashSet<_> = merged.lines().collect();
-        for line in listing.lines() {
+        for worker in landed(
+            self.git,
+            self.repo,
+            self.scope,
+            &mut total,
+            Purpose::Retirement,
+        )
+        .await?
+        {
             crate::disk::tree::live(self.scope)?;
-            let mut fields = line.split('\0');
-            let (Some(reference), Some(tip), Some(""), Some(path), None) = (
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-                fields.next(),
-            ) else {
-                total.keep("unverified_ref");
-                continue;
-            };
-            let Some(name) = reference
-                .strip_prefix("refs/heads/")
-                .filter(|_| reference.starts_with(PREFIX))
-            else {
-                continue;
-            };
-            if !merged.contains(reference) {
-                total.keep("unmerged");
-                continue;
-            }
+            let reference = worker.reference.as_str();
+            let name = worker.name();
+            let tip = worker.tip.as_str();
+            let path = worker.path.as_str();
             // A changed board vetoes the checkout under inspection. Refresh
             // the bindings before judging the next one.
             if !self.users.current() {

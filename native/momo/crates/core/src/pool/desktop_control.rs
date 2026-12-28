@@ -420,6 +420,7 @@ pub(super) fn push(id: u64, item: &Value) {
         );
     }
     let mut activity = item["activity"].clone();
+    let released = item["k"] == "released" || activity["type"] == "idle";
     super::spawn(async move {
         let Some(ctx) = ctx_of(DESKTOP) else { return };
         let fresh = refresh(&ctx).await.is_ok();
@@ -429,6 +430,9 @@ pub(super) fn push(id: u64, item: &Value) {
         }
         if !fresh {
             return;
+        }
+        if released {
+            super::desktop_gui::repository::merged::retry();
         }
         if let Some(tab) = activity["tabId"].as_str().map(str::to_owned)
             && let Ok(runtime) = runtime::runtime_of(PORT)

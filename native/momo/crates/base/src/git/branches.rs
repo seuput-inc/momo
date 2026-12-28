@@ -231,6 +231,118 @@ pub async fn worker_bases(git: &Git, cwd: &str) -> Result<Vec<String>, Fault> {
     integration_bases(git, cwd, default.as_deref(), None).await
 }
 
+/// Enumerating candidates may include local delivery branches too. They
+/// need independent evidence of a merge before any output can go. A plain
+/// branch copy, a symbolic ref or an archived worker cannot supply it.
+async fn other_local_branches(
+    git: &Git,
+    repo: &str,
+    contains: Option<&str>,
+) -> Result<Vec<String>, Fault> {
+    let mut args = vec![
+        "--no-replace-objects",
+        "for-each-ref",
+        "--format=%(refname)%00%(symref)",
+    ];
+    if let Some(tip) = contains {
+        args.extend(["--contains", tip]);
+    }
+    args.push("refs/heads/");
+    let rows = git
+        .run(
+            repo,
+            &args,
+            Opts {
+                env: &[super::worktree::IGNORE_GRAFTS],
+                ..Opts::default()
+            },
+        )
+        .await?;
+    if rows.truncated || rows.code != 0 {
+        return Ok(Vec::new());
+    }
+    Ok(rows
+        .text()
+        .lines()
+        .filter_map(|line| {
+            let reference = line.strip_suffix('\0')?;
+            let branch = reference.strip_prefix("refs/heads/")?;
+            (!matches!(branch, "dev" | "main" | "HEAD" | "")
+                && !super::agent_branch(branch)
+                && !crate::disk::saved_branch(branch))
+            .then(|| reference.to_owned())
+        })
+        .collect())
+}
+
+pub async fn worker_build_bases(git: &Git, repo: &str) -> Result<Vec<String>, Fault> {
+    let mut refs = worker_bases(git, repo).await?;
+    refs.extend(other_local_branches(git, repo, None).await?);
+    Ok(refs)
+}
+
+/// A merge into a project-specific local branch is sufficient to clear
+/// builds only. Verify Git's operation, the exact fast-forward destination
+/// or non-first merge parent, and the receipt's continued reachability.
+async fn explicitly_merged(git: &Git, repo: &str, tip: &str) -> Result<bool, Fault> {
+    for reference in other_local_branches(git, repo, Some(tip)).await? {
+        let log = git
+            .run(
+                repo,
+                &[
+                    "--no-replace-objects",
+                    "reflog",
+                    "show",
+                    "--grep-reflog=^merge ",
+                    "--format=%H%x00%P",
+                    &reference,
+                ],
+                Opts {
+                    env: &[super::worktree::IGNORE_GRAFTS],
+                    ..Opts::default()
+                },
+            )
+            .await?;
+        if log.code != 0 || log.truncated {
+            continue;
+        }
+        for row in log.text().lines() {
+            let Some((commit, parents)) = row.split_once('\0') else {
+                continue;
+            };
+            if (commit == tip || parents.split_ascii_whitespace().skip(1).any(|p| p == tip))
+                && reachable(git, repo, commit, &reference).await?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn reachable(git: &Git, repo: &str, tip: &str, base: &str) -> Result<bool, Fault> {
+    if git.raw(repo, &["symbolic-ref", "-q", base]).await?.code != 1 {
+        return Ok(false);
+    }
+    let proof = git
+        .run(
+            repo,
+            &[
+                "--no-replace-objects",
+                "merge-base",
+                "--is-ancestor",
+                tip,
+                base,
+            ],
+            Opts {
+                env: &[super::worktree::IGNORE_GRAFTS],
+                ..Opts::default()
+            },
+        )
+        .await?;
+    Ok(proof.code == 0 && !proof.truncated)
+}
+
 /// The bulk --merged filter takes the union of upstreams. The actual
 /// removal must use just this worker's upstream and the shared bases.
 /// A published copy of any worker is never an integration branch.
@@ -313,6 +425,38 @@ async fn integration_bases(
     Ok(bases)
 }
 
+/// A freshly-created worker often already points at dev. Shared ancestry
+/// only counts after the worker has moved off its creation commit. Verify
+/// the checked-out branch, not a name remembered by a session.
+pub async fn integrated_worker_tip(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    branch: &str,
+) -> Result<Option<String>, Fault> {
+    if !branch.starts_with("momo/agent/")
+        || crate::disk::in_progress(git, primary).await?.is_some()
+        || crate::disk::in_progress(git, worktree).await?.is_some()
+    {
+        return Ok(None);
+    }
+    let head = git.raw(worktree, &["symbolic-ref", "-q", "HEAD"]).await?;
+    if head.code != 0 || head.truncated || trimmed(&head) != format!("refs/heads/{branch}") {
+        return Ok(None);
+    }
+    let Some(tip) = resolve(git, worktree, "HEAD").await? else {
+        return Ok(None);
+    };
+    if created_at(git, primary, branch)
+        .await?
+        .is_none_or(|start| start == tip)
+        || !integrated(git, primary, branch, &tip, true).await?
+    {
+        return Ok(None);
+    }
+    Ok(Some(tip))
+}
+
 /// Unlike a comparison, retirement needs every commit, even an empty
 /// commit or one whose patch was squashed or reverted. Never follow a
 /// replacement object or use a symbolic branch as its own proof.
@@ -321,6 +465,16 @@ pub async fn worker_integrated(
     cwd: &str,
     branch: &str,
     tip: &str,
+) -> Result<bool, Fault> {
+    integrated(git, cwd, branch, tip, false).await
+}
+
+async fn integrated(
+    git: &Git,
+    cwd: &str,
+    branch: &str,
+    tip: &str,
+    for_builds: bool,
 ) -> Result<bool, Fault> {
     let default = crate::disk::cleanup::default_base(git, cwd).await?;
     if !branch.starts_with("momo/agent/")
@@ -347,28 +501,12 @@ pub async fn worker_integrated(
         return Ok(false);
     }
     for base in integration_bases(git, cwd, default.as_deref(), Some(&reference)).await? {
-        if git.raw(cwd, &["symbolic-ref", "-q", &base]).await?.code != 1 {
-            continue;
-        }
-        let proof = git
-            .run(
-                cwd,
-                &[
-                    "--no-replace-objects",
-                    "merge-base",
-                    "--is-ancestor",
-                    tip,
-                    &base,
-                ],
-                Opts {
-                    env: &[super::worktree::IGNORE_GRAFTS],
-                    ..Opts::default()
-                },
-            )
-            .await?;
-        if proof.code == 0 && !proof.truncated {
+        if reachable(git, cwd, tip, &base).await? {
             return Ok(true);
         }
+    }
+    if for_builds {
+        return explicitly_merged(git, cwd, tip).await;
     }
     Ok(false)
 }
@@ -1092,6 +1230,9 @@ async fn created_at(git: &Git, base_cwd: &str, branch: &str) -> Result<Option<St
     let reflog = git
         .raw(base_cwd, &["reflog", "show", "--format=%H", &reference])
         .await?;
+    if reflog.code != 0 || reflog.truncated {
+        return Ok(None);
+    }
     Ok(reflog
         .text()
         .split('\n')
@@ -2708,6 +2849,69 @@ pub mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn worker_builds_need_a_new_integrated_commit_on_the_exact_checked_out_branch() {
+        use crate::disk::removal_tests_support::{repo_with, run};
+        let root = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/new";
+        let (base, tree) = repo_with(root.path(), "new", branch);
+        let git = crate::git::run::test_support::git();
+        let (repo, wt) = (base.to_str().unwrap(), tree.to_str().unwrap());
+        let landed = async || integrated_worker_tip(&git, repo, wt, branch).await.unwrap();
+        assert_eq!(
+            landed().await,
+            None,
+            "a new checkout may already point to main"
+        );
+        run(&tree, &["commit", "--allow-empty", "-qm", "worker commit"]);
+        assert_eq!(landed().await, None);
+        let tip = run(&tree, &["rev-parse", "HEAD"]);
+        run(
+            &base,
+            &["update-ref", "refs/remotes/origin/dev", tip.trim()],
+        );
+        assert_eq!(landed().await.as_deref(), Some(tip.trim()));
+        std::fs::write(base.join(".git/MERGE_HEAD"), &tip).unwrap();
+        assert_eq!(landed().await, None, "unfinished merge");
+        std::fs::remove_file(base.join(".git/MERGE_HEAD")).unwrap();
+        run(&tree, &["checkout", "-qb", "other"]);
+        assert_eq!(
+            landed().await,
+            None,
+            "the checkout now belongs to a different branch"
+        );
+    }
+
+    #[tokio::test]
+    async fn worker_builds_follow_explicit_local_merges_without_broadening_retirement() {
+        use crate::disk::removal_tests_support::{repo_with, run};
+        for style in ["--ff-only", "--no-ff"] {
+            let root = tempfile::tempdir().unwrap();
+            let branch = "momo/agent/custom";
+            let (base, tree) = repo_with(root.path(), "custom", branch);
+            let git = crate::git::run::test_support::git();
+            let (repo, wt) = (base.to_str().unwrap(), tree.to_str().unwrap());
+            let landed = async || integrated_worker_tip(&git, repo, wt, branch).await.unwrap();
+            run(&tree, &["commit", "--allow-empty", "-qm", "worker"]);
+            let tip = run(&tree, &["rev-parse", "HEAD"]);
+            run(&base, &["checkout", "-qb", "local-copy", branch]);
+            assert_eq!(landed().await, None, "a local copy is not a merge");
+            run(&base, &["checkout", "-qb", "release/qa", "main"]);
+            run(&base, &["merge", "--no-edit", style, branch]);
+            run(&base, &["commit", "--allow-empty", "-qm", "later work"]);
+            assert_eq!(landed().await.as_deref(), Some(tip.trim()), "{style}");
+            assert!(
+                !worker_integrated(&git, repo, branch, tip.trim())
+                    .await
+                    .unwrap()
+            );
+            run(&base, &["checkout", "-q", "main"]);
+            assert_eq!(landed().await.as_deref(), Some(tip.trim()), "relaunch");
+            run(&base, &["branch", "-f", "release/qa", "main"]);
+            assert_eq!(landed().await, None, "a reset must invalidate old evidence");
+        }
     }
 
     #[tokio::test]
