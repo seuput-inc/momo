@@ -3254,6 +3254,23 @@ impl AntigravitySessionRuntime {
         Ok(())
     }
 
+    /// A new account can acquire a real conversation id before it accepts the
+    /// handoff. A restored adapter has only the journal, not initial_history.
+    fn keep_rejected_handoff(&self, turn_gen: Option<u64>) {
+        let mut transcript = self.journal.transcript.relock();
+        if transcript.is_stale(turn_gen) || transcript.turn_has_tools() {
+            return;
+        }
+        // Pending takes precedence over the in-memory copy. Keep that copy
+        // available to the live tab even if the journal write fails.
+        if let Err(error) = transcript.request_handoff("") {
+            eprintln!("[antigravity] could not save pending account handoff: {error}");
+        }
+        self.pending_handoff_history
+            .relock()
+            .clone_from(&self.spec.initial_history);
+    }
+
     /// The window of the model this turn runs, for a conversation agy measured: what agy said of the same model, else
     /// what the catalogs say. Unknown, nothing is decided by it.
     fn window(&self, turn: &TurnInput) -> Option<u64> {
@@ -4905,10 +4922,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                 // A conversation that continues the chat but never answered the message with the earlier ones (it
                 // failed, was stopped or refused) does not hold them: a new conversation gets them again.
                 // One too large to resume or to go on in is left before agy has to refuse it ([`rollover`]).
-                let reason = if new_conversation {
-                    None
-                } else if handoff_pending {
+                let reason = if handoff_pending {
                     Some(rollover::Reason::Pending)
+                } else if new_conversation {
+                    None
                 } else if media::over_budget(held_media, turn_media) {
                     Some(rollover::Reason::Media)
                 } else if runtime_bg.needs_room(&input) {
@@ -4994,10 +5011,8 @@ impl AgentAdapter for AntigravityCliAdapter {
                     Some(Ok(ready)) => ready,
                     Some(Err((msg, err_code, err_msg))) => {
                         let notice = if err_code == MODEL_NOT_FOUND {
-                            if !handoff.is_empty()
-                                && !runtime_bg.journal.transcript.relock().is_stale(my_gen)
-                            {
-                                *runtime_bg.pending_handoff_history.relock() = handoff;
+                            if !handoff.is_empty() {
+                                runtime_bg.keep_rejected_handoff(my_gen);
                             }
                             &err_msg
                         } else {
@@ -5361,20 +5376,14 @@ impl AgentAdapter for AntigravityCliAdapter {
                 *runtime_bg.active_turn_child.relock() = None;
                 for event in closing {
                     if let AgentEvent::Error { code, message, .. } = &event {
-                        let mut transcript = runtime_bg.journal.transcript.relock();
-                        // The replacement account also refused its first input. It has
-                        // no mail receipt of its own, only this one-shot handoff.
-                        if code == MODEL_NOT_FOUND
-                            && carried_handoff
-                            && !transcript.is_stale(my_gen)
-                            && !transcript.turn_has_tools()
-                        {
-                            runtime_bg
-                                .pending_handoff_history
-                                .relock()
-                                .clone_from(&runtime_bg.spec.initial_history);
+                        if code == MODEL_NOT_FOUND && carried_handoff {
+                            runtime_bg.keep_rejected_handoff(my_gen);
                         }
-                        transcript.record_provider_error(message, my_gen);
+                        runtime_bg
+                            .journal
+                            .transcript
+                            .relock()
+                            .record_provider_error(message, my_gen);
                     }
                     if !send_tagged(&tx, my_gen, &runtime_bg, event).await {
                         break;
@@ -10385,47 +10394,77 @@ done"#;
     #[cfg(unix)]
     #[tokio::test]
     async fn unknown_model_key_on_the_new_account_keeps_the_report_until_its_first_answer() {
-        let dir = tempfile::tempdir().unwrap();
-        let script = AgyScript {
-            refusal: UNKNOWN_MODEL_KEY,
-            ..FULL
-        };
-        let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &script))
-            .with_journal_store(Arc::new(JournalStore::new(dir.path().join("journals"))));
-        let mut spec = SessionSpec::new("recovery", dir.path());
-        spec.approval_mode = ApprovalMode::FullAccess;
-        spec.initial_history
-            .push(crate::agent::types::HistoryMessage {
-                role: "user".into(),
-                content: "Blocked report from worker".into(),
-            });
-        let mut session = adapter.start(spec).await.unwrap();
-        let mut events = session.take_events().unwrap();
-        for (generation, prompt, expected) in [
-            (1, "refuse first handoff", TurnFinishReason::Error),
-            (2, "continue", TurnFinishReason::Completed),
-            (3, "new request", TurnFinishReason::Completed),
-        ] {
-            adapter
-                .send_turn(&session, media_turn(prompt, generation, vec![]))
-                .await
-                .unwrap();
+        for (setup, reopen) in [(false, true), (false, false), (true, true), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let script = AgyScript {
+                refusal: UNKNOWN_MODEL_KEY,
+                model_fails: if setup { "conv-fresh-1" } else { "-" },
+                model_failure: UNKNOWN_MODEL_KEY,
+                ..FULL
+            };
+            let binary = media_agy(dir.path(), &script);
+            let open = || {
+                AntigravityCliAdapter::with_binary(binary.clone())
+                    .with_journal_store(Arc::new(JournalStore::new(dir.path().join("journals"))))
+            };
+            let mut adapter = open();
+            let mut spec = SessionSpec::new("recovery", dir.path());
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let mut first = spec.clone();
+            first
+                .initial_history
+                .push(crate::agent::types::HistoryMessage {
+                    role: "user".into(),
+                    content: "Blocked report from worker".into(),
+                });
+            let mut session = adapter.start(first).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            let mut turn = media_turn("refuse first handoff", 1, vec![]);
+            turn.model_override = Some("gemini-4-neon".into());
+            adapter.send_turn(&session, turn).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            assert_eq!(error_codes(&seen), [MODEL_NOT_FOUND]);
+            let (reason, handle) = finished_handle(&seen);
+            assert_eq!(reason, TurnFinishReason::Error);
+            let handle = handle.unwrap();
+            assert_eq!(handle.native_id, "conv-fresh-1");
+            if reopen {
+                // The restored tab has the real handle, but no initial history or live cache.
+                adapter.stop(&mut session).await.unwrap();
+                drop(adapter);
+                adapter = open();
+                session = adapter.resume(handle, spec).await.unwrap();
+                events = session.take_events().unwrap();
+            }
+            for (generation, prompt) in [(2, "continue"), (3, "new request")] {
+                adapter
+                    .send_turn(&session, media_turn(prompt, generation, vec![]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    finished_handle(&until_finished(&mut events).await).0,
+                    TurnFinishReason::Completed
+                );
+            }
+            adapter.stop(&mut session).await.unwrap();
+            let deliveries: Vec<_> = prompts_sent(dir.path())
+                .iter()
+                .map(|frame| {
+                    frame
+                        .to_string()
+                        .matches("Blocked report from worker")
+                        .count()
+                })
+                .collect();
+            // A setup rejection precedes session/prompt. Only the next turn should carry the report.
             assert_eq!(
-                finished_handle(&until_finished(&mut events).await).0,
-                expected
+                deliveries,
+                if setup { vec![1, 0] } else { vec![1, 1, 0] },
+                "setup={setup}, reopen={reopen}"
             );
+            // Pending opens once even when the live memory copy also exists.
+            assert_eq!(rpc_calls(dir.path(), "session/new"), 2);
         }
-        adapter.stop(&mut session).await.unwrap();
-        let deliveries: Vec<_> = prompts_sent(dir.path())
-            .iter()
-            .map(|frame| {
-                frame
-                    .to_string()
-                    .matches("Blocked report from worker")
-                    .count()
-            })
-            .collect();
-        assert_eq!(deliveries, [1, 1, 0]);
     }
 
     #[cfg(unix)]
@@ -10680,6 +10719,7 @@ done"#;
         fail: &'static str,
         hold_once: &'static str,
         model_fails: &'static str,
+        model_failure: &'static str,
         /// `session/resume` never answers, and the process reads nothing after it.
         resume_hangs: &'static str,
         /// `session/new` never answers.
@@ -10696,6 +10736,7 @@ done"#;
         fail: "-",
         hold_once: "-",
         model_fails: "-",
+        model_failure: "model unavailable here",
         resume_hangs: "-",
         new_hangs: false,
         used: 0,
@@ -10739,7 +10780,7 @@ while IFS= read -r line; do
       ;;
     *'"method":"session/set_model"'*)
       case "$sid" in
-        {model_fails}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"model unavailable here\"}}}}" ;;
+        {model_fails}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"{model_failure}\"}}}}" ;;
         *) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}" ;;
       esac
       ;;
@@ -10750,9 +10791,9 @@ while IFS= read -r line; do
       fi
       ;;
     *'"method":"session/prompt"'*)
-      case "$line" in
+      case "$sid:$line" in
         *'"text":"fail once"'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"failed\"}}}}" ; continue ;;
-        *'"text":"refuse once"'*|*'refuse first handoff'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ; continue ;;
+        *'"text":"refuse once"'*|conv-fresh-1:*'refuse first handoff'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ; continue ;;
       esac
       case "$sid" in
         {refuse}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ;;
@@ -10778,6 +10819,7 @@ done"#,
             fail = script.fail,
             hold_once = script.hold_once,
             model_fails = script.model_fails,
+            model_failure = script.model_failure,
             refusal = script.refusal,
         );
         fake_agy(dir, "1.5.23", &body)

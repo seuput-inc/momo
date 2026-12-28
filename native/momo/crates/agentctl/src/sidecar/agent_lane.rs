@@ -15668,6 +15668,17 @@ the task"
         turns: Arc<StdMutex<Vec<String>>>,
     }
 
+    pub(super) fn capture_turns(lane: &mut AgentBackend) -> Arc<StdMutex<Vec<String>>> {
+        let turns = Arc::new(StdMutex::new(Vec::new()));
+        let adapter = Arc::new(CaptureBackendAdapter {
+            backend: lane.backend,
+            turns: Arc::clone(&turns),
+        });
+        let session = quiet_session(adapter.as_ref(), "restore".into());
+        lane.active = Some(active_agent(adapter, session));
+        turns
+    }
+
     impl AgentAdapter for CaptureBackendAdapter {
         fn id(&self) -> BackendId {
             self.backend

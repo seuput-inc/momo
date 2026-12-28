@@ -349,7 +349,16 @@ impl AgentBackend {
 
         let mut batch = Vec::new();
         let mut seen = HashSet::new();
+        let restoring = input.turn_id.as_deref().is_some_and(|id| {
+            id.starts_with("momo-restart-turn:") || id.starts_with("momo-retry-turn:")
+        });
         for (position, important, note) in order {
+            // Before the CLI assigns an id, restore_interrupted includes the
+            // original prompt and its pictures. Track the wake only once.
+            if restoring && note.wake && input.prompt.contains(&format!("\n[{}]\n", note.key)) {
+                self.turn_mail.1.push(note.key);
+                continue;
+            }
             let mut budget = used.clone();
             let mut prepared = match self.batch_note(&note, position, important, &mut budget) {
                 Ok(prepared) => prepared,
@@ -988,8 +997,12 @@ mod tests {
     use base64::Engine;
 
     fn lane(dir: &std::path::Path) -> AgentBackend {
+        lane_with_id(dir, "ag-mail-batch")
+    }
+
+    fn lane_with_id(dir: &std::path::Path, native_id: &str) -> AgentBackend {
         let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
-        let handle = ResumeHandle::new(backend, "ag-mail-batch");
+        let handle = ResumeHandle::new(backend, native_id);
         let mut lane = AgentBackend::new(backend, None, None, Some(handle));
         lane.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(dir)));
         lane.accounts_override = Some(crate::accounts::registry_for_dir(dir));
@@ -1255,12 +1268,13 @@ mod tests {
         input.turn_id = Some(turn_id.clone());
         lane.include_mail_notes(&mut input);
         let (store, _) = lane.mail_store().unwrap();
+        let native_id = lane.resume_handle.as_ref().unwrap().native_id.clone();
         let mut journal = CliTranscriptJournal::new(
             lane.backend,
             "/ada".into(),
             None,
             Some(Arc::new(store)),
-            Some("ag-mail-batch"),
+            Some(&native_id),
         );
         journal
             .record_user(&input.prompt, &[], Some(&turn_id), Some(generation))
@@ -1269,7 +1283,7 @@ mod tests {
             journal.observe_event(&event, Some(generation)).unwrap();
             assert!(lane.accepts(Some(generation), &event));
             lane.settle_turn(&event);
-            lane.translate_current(&event, "ag-mail-batch", 2)
+            lane.translate_current(&event, &native_id, 2)
         };
         emit(AgentEvent::TurnStarted {
             turn_id: Some(turn_id.clone()),
@@ -1329,6 +1343,65 @@ mod tests {
         receiver.restore_mail(false).unwrap();
         assert!(receiver.mail_notes.is_empty());
         assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+    }
+
+    #[tokio::test]
+    async fn unavailable_model_restart_delivers_the_pending_report_once() {
+        use crate::sidecar::lane::Msg;
+        for native_id in ["ag-mail-batch", "momo-pending-mail"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut before = lane_with_id(dir.path(), native_id);
+            let wake = blocked_wake(&mut before, "blocked-1", true).unwrap();
+            assert!(report_turn(&mut before, &wake, Some(UNAVAILABLE), false).1);
+            drop(before);
+
+            let mut restored = lane_with_id(dir.path(), native_id);
+            restored.restore_mail(true).unwrap();
+            assert_eq!(restored.mail_notes.len(), 1);
+            assert!(blocked_wake(&mut restored, "blocked-1", true).is_none());
+            let turns = super::super::tests::capture_turns(&mut restored);
+            let (inbox, mut replies) = mpsc::unbounded_channel();
+            // A second restore reaches the lane before the provider acknowledges the first.
+            for seq in [1, 2] {
+                let DispatchOutcome::Immediate(reply) = restored
+                    .dispatch_command(
+                        &json!({"id":format!("r{seq}"),"type":"restore_interrupted"}).to_string(),
+                        "bot1",
+                        "/ada",
+                        seq,
+                        1,
+                        2_000,
+                        inbox.clone(),
+                        &mut None,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected restore result");
+                };
+                assert_eq!(reply["data"]["turn"], seq == 1);
+            }
+            assert!(matches!(
+                replies.recv().await,
+                Some(Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
+            let sent = turns.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].contains(RESTART_TURN_MARKER));
+            assert_eq!(
+                sent[0].matches("Waiting for blocked-1").count(),
+                1,
+                "{native_id}"
+            );
+            assert!(restored.mail_notes.is_empty() && restored.judge.queue.is_empty());
+            assert_eq!(
+                restored
+                    .take_outbox()
+                    .iter()
+                    .filter(|f| f["type"] == "agent_start")
+                    .count(),
+                1
+            );
+        }
     }
 
     #[test]
