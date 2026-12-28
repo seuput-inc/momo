@@ -156,7 +156,7 @@ impl Three {
             let found = mails.find(|(_, args)| args["details"]["id"] == json!(mail));
             found.map(|(_, args)| (args["tabId"].clone(), words(args).to_owned()))
         };
-        host.until("asked", |host| got(host).is_some()).await;
+        self.mac.until("asked", |_| got(host).is_some()).await;
         self.mac
             .until("its chat", |mac| mac.chat_of(&id).is_some())
             .await;
@@ -387,10 +387,14 @@ async fn a_paired_only_group_lives_on_while_a_computer_is_offline() {
         let turns = mac.record().messages[0].turns.clone();
         turns.into_iter().find(|turn| turn.bot == *of).unwrap()
     };
-    mac.until("both over", |_| !state(rex).open() && !state(uma).open())
+    // Uma's reply also asks Rex, the leader. If Mini reconnects before that
+    // report fails, Rex takes it ahead of the owner's next question.
+    mac.until("both turns and the offline report", Team::is_quiet)
         .await;
     assert_eq!(state(uma).state, "replied");
     assert_eq!(state(rex).state, "failed");
+    assert_eq!(mac.asked_last(), ["Rex"]);
+    assert_eq!(mac.last().turns[0].state, "failed");
     let why = state(rex).error.unwrap();
     assert!(why.contains("Mini is offline"), "{why}");
     assert_eq!(

@@ -278,16 +278,21 @@ export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
 
 export function executionPlans(target, tests, mine, total, lanes, platform = process.platform) {
 	if (lanes === 1) return [{ target, tests, mine, batches: invocationBatches(mine, total) }];
-	// These checks launch nested Cargo suites and resolve the project through Git.
-	// In 52171004818 Home access failed in three of four concurrent Windows
-	// libtest processes. Keep other suites off the 500 ms Git lookup path.
+	// Home receipts and private tool reads resolve the project through Git.
+	// Other libtest processes can exhaust that lookup's 500 ms budget on
+	// Windows (52171004818, 52239500095).
 	const home = [];
 	// Windows stand-in processes take turns via process-local locks (sidecar/tests.rs and stop.rs).
 	// Keep their batches sequential on the first worker to finish its other tests.
 	const sidecar = [];
 	const other = [];
 	for (const name of mine) {
-		if (platform === "win32" && name.startsWith("agentctl::service::work::tests::home_repo::")) home.push(name);
+		if (
+			platform === "win32" &&
+			(name.startsWith("agentctl::service::work::tests::home_repo::") ||
+				/^agentctl::service::ptc::tests::(?:private_home_|home_skill_reads_)/.test(name))
+		)
+			home.push(name);
 		else if (platform === "win32" && name.startsWith("sidecar::")) sidecar.push(name);
 		else other.push(name);
 	}

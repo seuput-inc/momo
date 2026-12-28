@@ -5,8 +5,11 @@ use crate::agentctl::{journal::system_clock, service::AgentControl};
 use crate::ports::Port;
 use momo_services::home_repo::{Channel, HomeRepo};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 async fn publish(cli: ProviderCliKind, recover: bool) {
+    // The pool is thread-local, but the port registry is shared by all six cases.
+    static NEXT_PORT: AtomicU64 = AtomicU64::new(1_128_001);
     let (dir, ctx) = super::super::desktop_resume::test_desktop_without_omp();
     let remote = HomeRepo::test_server(dir.path());
     let home = HomeRepo::test_with_remote(&dir.path().join("home"), "a", &remote, Arc::default());
@@ -45,7 +48,7 @@ async fn publish(cli: ProviderCliKind, recover: bool) {
     );
     let (events, _tx, _rx) = Events::capture();
     let control = AgentControl::new(
-        Port::open(&events, 1128001, state).unwrap(),
+        Port::open(&events, NEXT_PORT.fetch_add(1, Ordering::Relaxed), state).unwrap(),
         Default::default(),
         &service::Files {
             momo_home: Some(dir.path().to_owned()),

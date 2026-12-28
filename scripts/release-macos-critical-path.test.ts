@@ -356,9 +356,13 @@ describe("native-check parallel unit binary execution (#202)", () => {
 		expect(executionPlans(target, tests, tests, 1, 3, "darwin")).toHaveLength(3);
 	});
 
-	it("finishes Windows home receipt checks before competing binaries and retains their failures (#1125)", async () => {
-		const home = Array.from({ length: 7 }, (_, i) => `agentctl::service::work::tests::home_repo::case_${i}`);
-		const tests = [...home, "agentctl::service::work::other", "sidecar::one", "sidecar::two"].sort();
+	it("finishes Windows Home receipts and private tool checks before competing binaries (#1125, #1131)", async () => {
+		const home = [
+			"agentctl::service::ptc::tests::home_skill_reads_are_step_local_and_never_enter_request_replay",
+			"agentctl::service::ptc::tests::private_home_results_chain_without_journaling_content_and_are_revoked_on_replay",
+			...Array.from({ length: 7 }, (_, i) => `agentctl::service::work::tests::home_repo::case_${i}`),
+		];
+		const tests = [...home, "agentctl::service::ptc::tests::other", "sidecar::one", "sidecar::two"].sort();
 		const plans = executionPlans(target, tests, tests, 1, 4, "win32");
 		expect(plans[0].batches).toEqual([["--exact", ...home]]);
 		expect(plans.flatMap(plan => plan.mine).sort()).toEqual(tests);
