@@ -57,13 +57,13 @@
 
 프로젝트 결정, 작업 절차, 해결책을 Markdown으로 기록하세요. ⌘E(Windows에서는 Ctrl+E)로 읽기, 편집, 실시간 분할 미리 보기를 전환합니다. 제목과 태그를 자동 완성하고 언급된 문서를 링크로 연결하거나, 그래프에서 프로젝트나 문서를 중심으로 탐색하세요. ⌘K(Windows에서는 Ctrl+K)로 본문과 링크를 함께 반영한 검색 결과를 좁혀 미리 볼 수 있습니다.
 
-문서가 바뀌면 수정한 부분만 다시 색인합니다. 에이전트는 이 색인에서 관련 문서를 찾고 CLI 첫 턴부터 검사를 통과한 작업에서 해결책을 배웁니다. 사서는 제안에 민감한 정보가 있는지 검사하고 제안이 3건 모이거나 10분이 지나면 정리합니다. 별도 작업에서 두 번 검증한 해결책은 스킬로 저장합니다.
+문서가 바뀌면 수정한 부분만 다시 색인합니다. 에이전트는 이 색인에서 관련 문서를 찾습니다. 일반 채팅, 봇 채팅, 워커 세션에서 처음 검사를 통과한 작업부터 한국어와 영어 답변에서 해결책을 추립니다. 사서는 제안에 민감한 정보가 있는지 검사하고 제안이 3건 모이거나 10분이 지나면 정리합니다. 별도 작업에서 두 번 검증한 해결책은 스킬로 저장합니다.
 
-**정리함**에서 다섯 가지 건강도 지표를 살펴보세요. **자가 정리**를 누르거나 유휴 시간에 사서가 문서를 정리하도록 두세요. **되돌리기**로 이력을 유지하며 변경을 취소할 수 있습니다. 사서는 기본적으로 로컬 규칙을 따릅니다. AI를 쓰려면 **설정 › 오케스트레이션 › 홈 레포 사서**에서 모델을 선택하세요. 외부 에이전트를 읽기 전용으로 연결하려면 홈 레포 메뉴에서 **외부 MCP 복사**를 선택하세요.
+**정리함**에서 다섯 가지 건강도 지표와 제안이 누락된 이유, 사서의 다음 실행 시각과 투표 현황을 확인하세요. **자가 정리**를 누르거나 유휴 시간에 사서가 문서를 정리하도록 두세요. **되돌리기**로 이력을 유지하며 변경을 취소할 수 있습니다. 사서는 기본적으로 로컬 규칙을 따릅니다. AI를 쓰려면 **설정 › 오케스트레이션 › 홈 레포 사서**에서 모델을 선택하세요. 외부 에이전트를 읽기 전용으로 연결하려면 홈 레포 메뉴에서 **외부 MCP 복사**를 선택하세요.
 
 ## 봇에게 작업 맡기기
 
-**Living-Face** 봇은 움직이는 표정으로 상태를 알립니다. 봇과 대화하면서 **할일목록**, **채팅**, **설정**을 열 수 있습니다.
+**Living-Face** 봇은 움직이는 표정으로 상태를 알립니다. 봇과 대화하면서 **할일목록**, **채팅**, **설정**을 열 수 있습니다. 채팅, 미리 보기, 음성에서 반복되거나 문장 부호가 붙은 `NO_REPLY` 표시를 숨기고 앞에 쓴 답변은 남깁니다.
 
 - **병렬 작업** — 봇은 `momo_item`으로 작업 보드에서 할 일을 관리하고 독립된 작업을 여러 워커에게 동시에 맡깁니다. `momo_schedule`로 일회성·반복 작업을 예약할 수 있습니다. 예약한 기기에서 Momo가 실행 중이어야 합니다.
 - **로컬 메모리** — `momo_memory`로 프로젝트 결정을 기록합니다. 봇은 `momo_recall`로 숨기거나 삭제한 대화를 제외하고 자신의 여러 세션에서 메시지와 링크를 찾습니다.
@@ -122,7 +122,7 @@ bun run dev
 
 `bun run dev`는 필요에 따라 네이티브 실행 파일과 Tauri 호스트를 빌드하고, 변경 사항을 바로 반영하는 렌더러를 별도 `momo-dev` 프로필로 실행합니다.
 
-릴리즈 워크플로는 macOS Tauri 검사와 Windows `agentctl` 테스트를 병렬로 실행하고 빌드 중에 Windows 앱 테스트 여섯 그룹을 준비합니다.
+릴리스 워크플로는 macOS Tauri 검사와 Windows `agentctl` 테스트를 병렬로 실행하고 빌드 중에 Windows 앱 테스트 여섯 그룹을 준비합니다. macOS에서는 메모리 검사 직후 Clippy 대상 검사를 시작하고 세 Rust 테스트 그룹에 별도 증분 캐시를 사용합니다.
 
 - [Rust 워크스페이스](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
 - [별도 Tauri 빌드](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell`과 의존 크레이트 `momo-shell`, `momo-shell-preview`.
@@ -130,7 +130,7 @@ bun run dev
 ## 문서
 
 - [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
-- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.52](CHANGELOG.md#01852---2026-12-28)
+- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.53](CHANGELOG.md#01853---2026-12-28)
 
 ## 기여 · 보안 · 라이선스
 

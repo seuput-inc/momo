@@ -57,13 +57,13 @@ Open **Home repo** in the desktop sidebar to connect a private GitHub repository
 
 Keep decisions, playbooks and fixes in Markdown. Press ⌘E (Ctrl+E on Windows) to switch between reading, editing and a split live preview. Complete headings and tags, link mentions and explore the graph by project or around one document. Press ⌘K (Ctrl+K on Windows) to filter and preview results ranked by text and links.
 
-Momo reindexes only the sections you change. Agents use the index to find relevant notes and learn from verified work starting with the first CLI turn. The curator checks proposals for sensitive information and processes a batch after three proposals or ten minutes. Momo saves fixes verified in two separate runs as reusable skills.
+Momo reindexes only the sections you change. Agents use the index to find relevant notes. From the first successful check in a regular chat, bot chat or worker session, Momo can extract a fix from a Korean or English answer. The curator checks proposals for sensitive information and processes a batch after three proposals or ten minutes. Momo saves fixes verified in two separate runs as reusable skills.
 
-Review five health indicators in the **Inbox**. Choose **Clean up** or let the curator work when idle. Use **Undo** to reverse a change without losing its history. The curator uses local rules by default. To enable AI, choose a model under **Settings › Orchestration › Home repo curator**. For read-only access from another agent, choose **Copy external MCP config** in the home repo menu.
+Review five health indicators in the **Inbox**. See why proposals dropped out, when the curator will run next and how many votes are in. Choose **Clean up** or let the curator work when idle. Use **Undo** to reverse a change without losing its history. The curator uses local rules by default. To enable AI, choose a model under **Settings › Orchestration › Home repo curator**. For read-only access from another agent, choose **Copy external MCP config** in the home repo menu.
 
 ## Delegate to bots
 
-**Living-Face** bots show their status through animated expressions. Open **Items**, **Chats** or **Settings** beside a bot chat.
+**Living-Face** bots show their status through animated expressions. Open **Items**, **Chats** or **Settings** beside a bot chat. Chat, previews and speech hide repeated or punctuated `NO_REPLY` markers while keeping the text before them.
 
 - **Parallel work** — Bots track tasks on the Work Board with `momo_item` and delegate independent tasks to multiple workers. Schedule one-off or recurring runs with `momo_schedule` while Momo is open on the selected device.
 - **Local memory** — Save project decisions with `momo_memory`. With `momo_recall`, a bot can find messages and links across its own sessions, excluding hidden and deleted chats.
@@ -122,7 +122,7 @@ bun run dev
 
 `bun run dev` prepares the native binaries and Tauri host as needed, starts the renderer with hot reload and uses a separate `momo-dev` profile.
 
-The release workflow runs macOS Tauri checks and Windows `agentctl` tests in parallel and prepares all six Windows app test groups during the build.
+The release workflow runs macOS Tauri checks and Windows `agentctl` tests in parallel and prepares all six Windows app test groups during the build. On macOS, Clippy target checks start after the memory check and three Rust test groups keep separate incremental caches.
 
 - [Rust workspace](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
 - [Separate Tauri build](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell` with `momo-shell` and `momo-shell-preview`.
@@ -130,7 +130,7 @@ The release workflow runs macOS Tauri checks and Windows `agentctl` tests in par
 ## Docs
 
 - [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
-- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.52](CHANGELOG.md#01852---2026-12-28)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.53](CHANGELOG.md#01853---2026-12-28)
 
 ## Contributing · Security · License
 

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.53] - 2026-12-28
+
+홈 레포가 일반 채팅에서도 검증된 해결책을 다시 수집하고, 정리함에서 제안이 어디까지 진행됐는지 보여 줍니다.
+
+- **자동 학습** — 데스크톱에서 셸 검사 결과를 해당 세션과 연결합니다. 첫 검사 성공부터 한국어와 영어 답변에서 해결책을 추리고, 워커 검토와 정리가 끝나도 검증 근거를 보존합니다. 새 근거가 있으면 만료된 제안을 다시 평가합니다.
+- **정리함** — 수집부터 게시까지 단계별 건수와 누락 사유를 펼쳐 보세요. 대기 중인 제안이 있으면 사서의 다음 실행 시각과 투표 수, 필요한 정족수를 함께 표시합니다.
+- **봇 답변** — `NO_REPLY`가 문장 부호나 백틱과 붙거나 반복돼도 채팅, 미리 보기, 음성에서 숨깁니다. 표시 앞의 답변과 코드 예시는 그대로 남깁니다.
+- **릴리스 검사** — macOS에서 메모리 검사 직후 Clippy 대상 검사를 시작하고 세 Rust 테스트 그룹에 별도 증분 캐시를 적용했습니다. 페어링한 웹 페이지에서 저장하지 않은 편집 내용을 보호하는 모델도 다시 검증했습니다.
+
+<!-- en -->
+
+Momo once again collects verified fixes from regular chats and shows their progress in the home repo Inbox.
+
+- **Automatic learning** — Momo matches desktop sessions to their shell checks and extracts fixes from Korean and English answers starting with the first successful check. It retains evidence after worker review and cleanup and reassesses expired proposals when fresh evidence arrives.
+- **Inbox** — Expand the summary to see how many proposals reached each stage and why some dropped out. For pending proposals, the Inbox shows the curator’s next run, the vote count and the required quorum.
+- **Bot replies** — Chat, previews and speech now suppress repeated `NO_REPLY` markers and those wrapped in punctuation or backticks. Momo keeps the reply before a marker and preserves code examples.
+- **Release checks** — macOS Clippy target checks start as soon as the memory check finishes. Three Rust test groups now have separate incremental caches. We also reverified the model that protects unsaved edits on paired web pages.
+
 ## [0.18.52] - 2026-12-28
 
 홈 레포에서 문서를 편집하며 미리 보고, 관련 지식을 그래프로 탐색하고, 사서에게 정리를 맡길 수 있습니다.
