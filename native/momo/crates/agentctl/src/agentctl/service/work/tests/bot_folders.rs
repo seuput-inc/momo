@@ -24,7 +24,9 @@ fn host(root: &Scratch, bots: Value) -> (AgentControl, Asked) {
 }
 
 fn folder(root: &Scratch, name: &str) -> PathBuf {
-    let path = root.0.join("bots").join(name);
+    // hold_integration checks the exact spelling returned by integration_folders.
+    let mut path = root.0.join("bots");
+    path.extend(name.split('/'));
     fs::create_dir_all(&path).unwrap();
     path
 }

@@ -69,7 +69,7 @@ pub(super) fn new_document(
 ) -> Result<String> {
     let date = clock::iso(clock::wall_ms());
     let mut metadata = json!({
-        "title":p.title, "status":"active", "confidence":"high",
+        "title":p.title, "status":"active", "confidence":if p.observation() { "low" } else { "high" },
         "applies_to":p.applies_to, "updated":&date[..10]
     });
     if p.kind == Kind::Skill {

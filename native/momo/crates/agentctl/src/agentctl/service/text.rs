@@ -764,14 +764,37 @@ pub(super) fn check_directory(command: &str) -> Option<(&str, &str)> {
     .then_some((dir, suite.trim()))
 }
 
+pub(super) fn plain_check_step(step: &str) -> bool {
+    step.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ./_:-=@".contains(&b))
+}
+
+/// Match only the documented spellings of the CLI. Do not expand variables
+/// or allow a chain to turn a wrapped check into an ordinary shell receipt.
+pub(super) fn check_alias(command: &str) -> Option<(&'static str, &str)> {
+    let suite = check_directory(command).map_or(command, |(_, suite)| suite);
+    [
+        r#""$MOMO_CLI_COMMAND" check "#,
+        r#""${MOMO_CLI_COMMAND:-momo}" check "#,
+        r#""%MOMO_CLI_COMMAND%" check "#,
+        "& $env:MOMO_CLI_COMMAND check ",
+    ]
+    .into_iter()
+    .find_map(|prefix| {
+        let args = suite.strip_prefix(prefix)?;
+        plain_check_step(args).then_some((prefix, args))
+    })
+}
+
 /// A successful process that only describes or enumerates a check cannot
 /// verify a change, even when invoked through the native check runner.
 pub(super) fn verifies_work(command: &str) -> bool {
     let command = powershell_body(command.trim()).unwrap_or(command);
     let command = check_directory(command).map_or(command, |(_, suite)| suite);
-    !command.contains([';', '&', '|', '\n', '\r'])
+    let args = check_alias(command).map_or(command, |(_, args)| args);
+    !args.contains([';', '&', '|', '\n', '\r'])
         && is_check_command(command)
-        && !command.split_whitespace().any(|w| {
+        && !args.split_whitespace().any(|w| {
             let option = w.split('=').next().unwrap_or(w);
             matches!(
                 option.to_ascii_lowercase().as_str(),
@@ -818,6 +841,10 @@ pub(super) fn verifies_work(command: &str) -> bool {
 
 /// `CHECK_COMMAND`: a command line that checks the work (tests, types, lint, build), as a compare reports it.
 pub fn is_check_command(command: &str) -> bool {
+    // The call operator in the PowerShell prefix is not a separator.
+    if check_alias(command).is_some() {
+        return check_segment(command);
+    }
     // A lookup can share a line with a real check. Separators in a quoted
     // search pattern are data, even if the pattern itself names a command.
     let mut quote = None;
@@ -847,7 +874,9 @@ pub fn is_check_command(command: &str) -> bool {
 pub(super) fn check_invocation(command: &str) -> Option<Cow<'_, str>> {
     let command = powershell_body(command).unwrap_or(command).trim();
     let mut words = command.split_whitespace();
-    if !matches!(words.next(), Some("momo" | "momo.exe")) || words.next() != Some("check") {
+    if let Some((_, args)) = check_alias(command) {
+        words = args.split_whitespace();
+    } else if !matches!(words.next(), Some("momo" | "momo.exe")) || words.next() != Some("check") {
         return Some(Cow::Borrowed(command));
     }
     let args = words.map(str::to_owned).collect::<Vec<_>>();
@@ -1004,6 +1033,9 @@ fn powershell_body(command: &str) -> Option<&str> {
     }
     if let Some(quote @ ('\'' | '"')) = body.chars().next() {
         body = body.strip_prefix(quote)?.strip_suffix(quote)?.trim();
+    }
+    if check_alias(body).is_some() {
+        return Some(body);
     }
     Some(body.strip_prefix("& ").unwrap_or(body).trim())
 }
@@ -2042,6 +2074,45 @@ pub fn elsewhere(holder: Option<String>, work: Option<StoredWork>) -> OpenElsewh
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn official_cli_wrappers_match_the_inner_check_receipt_only() {
+        for prefix in [
+            r#""$MOMO_CLI_COMMAND""#,
+            r#""${MOMO_CLI_COMMAND:-momo}""#,
+            r#""%MOMO_CLI_COMMAND%""#,
+            "& $env:MOMO_CLI_COMMAND",
+        ] {
+            let command = format!("{prefix} check --full -- cargo test --locked");
+            assert_eq!(
+                check_invocation(&command).as_deref(),
+                Some("cargo test --locked"),
+                "{command}"
+            );
+            assert_eq!(
+                check_invocation(&format!("cd app && {command}")).as_deref(),
+                Some("cargo test --locked")
+            );
+            assert!(verifies_work(&command), "{command}");
+            for args in [
+                "status",
+                "attach test",
+                "-- echo cargo test",
+                "-- cargo test --no-run",
+            ] {
+                let command = format!("{prefix} check {args}");
+                assert!(!verifies_work(&command), "{command}");
+            }
+        }
+        for command in [
+            r#""$OTHER" check -- cargo test"#,
+            r#""${MOMO_CLI_COMMAND:-other}" check -- cargo test"#,
+            "& $env:OTHER check -- cargo test",
+            r#""%OTHER%" check -- cargo test"#,
+        ] {
+            assert_ne!(check_invocation(command).as_deref(), Some("cargo test"));
+        }
+    }
 
     #[test]
     fn a_check_wrapper_must_run_a_real_check() {
