@@ -2461,6 +2461,43 @@ mod tests {
     }
 
     #[test]
+    fn full_report_survives_sweeps_until_the_receiving_journal_is_deleted() {
+        use crate::agentctl::journal::attachments::ATTACHMENT_SWEEP_GRACE_MS;
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        receiver.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(
+            dir.path().join("agent-journals"),
+        )));
+        let (journals, id) = receiver.mail_store().unwrap();
+        receiver.turn_state.relock().active_turn_in_flight = true;
+        let note = report(0, "done", &"완료".repeat(MAIL_BYTES), &[]);
+        receiver.receive_mail(
+            &json!({"type":"agent_control_mail","details":{"id":"done-1","kind":"done"},
+                "content":note.content,"triggerTurn":true}),
+            "bot1", "/ada", 1, 1, 1, mpsc::unbounded_channel().0,
+        ).unwrap();
+        let prompt = receiver.judge.queue[0].request["message"].as_str().unwrap();
+        let path = PathBuf::from(prompt.split_once("[Full report: ").unwrap().1.split_once(']').unwrap().0);
+        drop(receiver);
+        let body = note.content.as_str().unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        let written = path.metadata().unwrap().modified().unwrap()
+            .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64;
+        let sweep = |elapsed: f64| {
+            let store = AttachmentStore::with_clock(Some(dir.path().join("agent-attachments")),
+                Arc::new(move || written + elapsed));
+            store.sweep(&HashSet::new())
+        };
+        assert_eq!(sweep(ATTACHMENT_SWEEP_GRACE_MS), 0);
+        let later = 87.0 * 60_000.0;
+        sweep(later);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        assert!(journals.delete(&id, None).unwrap());
+        assert_eq!(sweep(later), 1);
+        assert!(!path.exists());
+    }
+
+    #[test]
     fn mail_batch_keeps_an_oversized_decision_readable_without_cutting_utf8() {
         let dir = tempfile::tempdir().unwrap();
         let mut lane = lane(dir.path());
