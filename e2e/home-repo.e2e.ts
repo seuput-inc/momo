@@ -714,7 +714,12 @@ for (const phone of [false, true]) {
 		expect(await fits(dropped)).toBe(true);
 		const [line, reason] = [await flow.boundingBox(), await drops.first().boundingBox()];
 		if (!line || !reason) throw new Error("no line");
-		expect(reason.y, "the first reason stands on the same line").toBeLessThan(line.y + line.height);
+		// A phone's bar is two lines: the reason starts the second, beside the curator and the repair button.
+		const engine = await dropped.locator("[data-home-curator]").boundingBox();
+		const beside = phone ? engine : line;
+		if (!beside) throw new Error("no curator");
+		expect(reason.y, "the first reason stands beside what is on its line").toBeLessThan(beside.y + beside.height);
+		expect(reason.y + reason.height).toBeGreaterThan(beside.y);
 		await flow.click();
 		await expect(flow).toHaveAttribute("aria-expanded", "true");
 		await expect(dropped.locator("[data-home-figure]")).toHaveCount(13);
@@ -863,7 +868,7 @@ for (const look of variants([
 		await expect(chip).toBeInViewport({ ratio: 1 });
 		await expect(chip).toHaveAccessibleName(
 			lang === "ko"
-				? /\d{2}:\d{2}.*사서 실행 기기 Mac Studio.*\(24시간\) 12.*자동 스킬 3/s
+				? /\d+시 \d+분.*사서 실행 기기 Mac Studio.*\(24시간\) 12.*자동 스킬 3/s
 				: /\d{2}:\d{2}.*Curator runs on Mac Studio.*\(24h\) 12.*Automatic skills 3/s,
 		);
 		await page.mouse.move(0, 0);
