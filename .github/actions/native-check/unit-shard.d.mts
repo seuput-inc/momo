@@ -91,6 +91,7 @@ export declare function orderPlans<T extends { target: Pick<TestBinary, "name" |
 export declare function schedulePlans<T extends { target: Pick<TestBinary, "name" | "manifestPath">; tests: string[] }>(
 	plans: AsyncIterable<T>,
 	platform: NodeJS.Platform,
+	releaseUnits?: string,
 ): AsyncGenerator<T>;
 export declare function runPool<T>(
 	tasks: (() => Promise<T>)[] | AsyncIterable<() => Promise<T>>,

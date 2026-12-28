@@ -4,8 +4,11 @@ import { expect, it } from "vitest";
 import { parse } from "yaml";
 import {
 	crateFilterCoverage,
+	DEFAULT_PARALLEL_BINARIES,
+	executionPlans,
 	includesCrate,
 	parseCrateFilter,
+	runPlans,
 	schedulePlans,
 	selectShard,
 	unitTestLegs,
@@ -154,6 +157,7 @@ it("partitions all Windows lib tests exactly once, including future crates (#656
 	expect(owners("momo_agent")).toEqual([
 		expect.objectContaining({ checks: "unit", unitCrates: "momo_agent,momo_services" }),
 	]);
+	expect(owners("momo_services")).toEqual(owners("momo_agent"));
 	expect(owners("momo_base")).toEqual(owners("momo_future"));
 	expect(owners("momo_base")).toHaveLength(1);
 });
@@ -269,6 +273,53 @@ it.each(["win32", "linux"] as const)(
 		expect(actual.sort()).toEqual(linked.flatMap(item => item.tests).sort());
 	},
 );
+
+it("starts Windows release services on link and preserves both full suites and their failures (#1136)", async () => {
+	const pair = windowsReleaseLegs().find(leg => leg.unitCrates === "momo_agent,momo_services");
+	expect(pair).toBeDefined();
+	const plan = (name: string, count: number) => {
+		const tests = Array.from({ length: count }, (_, i) => `case_${i}`);
+		const target = { name, manifestPath: `${name}/Cargo.toml`, executable: name, kinds: ["lib"] };
+		return executionPlans(target, tests, tests, 1, 1)[0];
+	};
+	const services = plan("momo_services", 566);
+	const agent = plan("momo_agent", 1058);
+	for (const order of [
+		[services, agent],
+		[agent, services],
+	]) {
+		let linked = false;
+		async function* artifacts() {
+			yield* order;
+			linked = true;
+		}
+		const scheduled = schedulePlans(artifacts(), "win32", pair?.unitCrates);
+		expect((await scheduled.next()).value).toBe(services);
+		expect(linked).toBe(false);
+		expect((await scheduled.next()).value).toBe(agent);
+		expect(linked).toBe(true);
+		expect((await scheduled.next()).done).toBe(true);
+	}
+	async function* artifacts(fail = false) {
+		yield services;
+		if (fail) throw new Error("late Cargo failure");
+		yield agent;
+	}
+	const run = (fail: boolean) =>
+		runPlans(schedulePlans(artifacts(fail), "win32", pair?.unitCrates), DEFAULT_PARALLEL_BINARIES, async item => {
+			expect(item.batches).toEqual([[]]);
+			expect(item.mine).toBe(item.tests);
+			return item === services;
+		});
+	expect(await run(false)).toEqual([true, false]);
+	await expect(run(true)).rejects.toThrow("late Cargo failure");
+	for (const [os, units] of [
+		["win32", undefined],
+		["win32", "momo_services"],
+		["linux", pair?.unitCrates],
+	] as const)
+		expect((await schedulePlans(artifacts(), os, units).next()).value).toBe(agent);
+});
 
 // v0.18.9 (run 49782204015): 28b37ee5b changed only tauri-shell/Cargo.toml, a workspace of its own, but every Rust
 // cache's prefix hashed it, so each native/momo cache missed outright ("No cache found"): macOS integration 11m12s,
