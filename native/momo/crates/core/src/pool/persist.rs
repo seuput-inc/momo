@@ -209,6 +209,9 @@ impl Ctx {
                 if entry.agent_opened {
                     descriptor.insert("agentOpened".into(), Value::Bool(true));
                 }
+                if entry.background {
+                    descriptor.insert("background".into(), Value::Bool(true));
+                }
                 entry.save_bindings(&mut descriptor, max_former);
                 if recovering && entry.device.is_none() {
                     descriptor.insert("liveId".into(), json!(entry.tab_id));

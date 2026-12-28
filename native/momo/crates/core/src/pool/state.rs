@@ -180,6 +180,8 @@ pub(super) struct Entry {
     /// elsewhere, a relaunch's or a link's automatic reopen): it stays off the top tab strip until the person shows it,
     /// even when it has no opener to nest under.
     pub agent_opened: bool,
+    /// The window keeps a background wake off its strip. Never consulted for worker privileges.
+    pub background: bool,
     pub former: Option<(String, Vec<String>)>,
     pub session_file: Option<String>,
     /// Names the conversation the tab holds: another number, never used before in this pool, once it goes on in another
@@ -315,6 +317,7 @@ impl Entry {
             opened_by_session: None,
             opened_by_device: None,
             agent_opened: false,
+            background: false,
             former: None,
             session_file: None,
             session_generation: seq,
@@ -382,6 +385,13 @@ impl Entry {
                 .filter(|v| v.is_object())
                 .cloned();
         }
+    }
+
+    pub(super) fn opens_off_strip(&self) -> bool {
+        self.background
+            || self.agent_opened
+            || self.opened_by.is_some()
+            || self.opened_by_session.is_some()
     }
 
     /// `windowOf(entry, winId)`: whether window `win_id` shows the tab (its owner, or one of its viewers).
@@ -1196,6 +1206,9 @@ impl Pool {
         }
         if entry.agent_opened {
             payload.insert("agentOpened".into(), Value::Bool(true));
+        }
+        if entry.background {
+            payload.insert("background".into(), Value::Bool(true));
         }
         if let Some(worktree) = &entry.worktree {
             payload.insert("worktree".into(), worktree.clone());

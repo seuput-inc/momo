@@ -676,6 +676,9 @@ impl AgentControl {
         if tab.setting_up_worktree() {
             return "starting (worktree setup)".to_owned();
         }
+        if tab.resuming {
+            return "running (resuming)".to_owned();
+        }
         match tab.status {
             TabStatus::Asleep => {
                 return match tab.host_work() {

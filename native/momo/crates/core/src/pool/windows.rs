@@ -50,6 +50,8 @@ pub(super) struct Acquire {
     pub remote_parent: bool,
     /// An agent or a rule opens the tab, not the person (`Entry::agent_opened`).
     pub agent_opened: bool,
+    /// Display only. A saved chat can wake without being created as a worker.
+    pub background: bool,
     pub former_ids: Option<Vec<String>>,
     pub backend: Option<crate::agent::BackendId>,
     /// A host capability check pins launch only. An explicit backend stays pinned.
@@ -69,6 +71,7 @@ pub(crate) struct PageTab {
     /// The id the page already shows the tab under (`Pool::page_tab_id`).
     pub tab: Option<String>,
     pub agent_opened: bool,
+    pub background: bool,
     pub worker_route: Option<Value>,
     pub resume_handle: Option<crate::agent::ResumeHandle>,
     pub restore_saved: bool,
@@ -236,6 +239,7 @@ pub(crate) async fn spawn_page_tab(
             if !registered() {
                 return Ok(Some(Value::Null));
             }
+            let user_open = !request.agent_opened && !request.background;
             if let Some(path) = &request.session_path
                 && let Some(result) = ctx
                     .reopen_held_file(
@@ -243,14 +247,13 @@ pub(crate) async fn spawn_page_tab(
                         path,
                         request.device.as_deref(),
                         request.home,
-                        !request.agent_opened,
+                        user_open,
                     )
                     .await?
             {
                 return Ok(Some(result));
             }
             let fresh = request.session_path.is_none();
-            let user_reopen = !request.agent_opened && !fresh;
             let id = ctx
                 .open_window_tab(Acquire {
                     win,
@@ -263,6 +266,7 @@ pub(crate) async fn spawn_page_tab(
                     session_path: request.session_path,
                     fresh,
                     agent_opened: fresh && request.agent_opened,
+                    background: request.background || (!fresh && request.agent_opened),
                     placeholder: fresh && request.placeholder,
                     role: request.role,
                     worker_route: request.worker_route,
@@ -277,7 +281,7 @@ pub(crate) async fn spawn_page_tab(
                 })
                 .await?;
             Ok(Some(id.map_or(Value::Null, |id| {
-                if user_reopen {
+                if user_open && !fresh {
                     ctx.use_bot_chat(&id);
                 }
                 let mut reply = json!({"tabId": id});
@@ -299,11 +303,12 @@ pub(crate) async fn reopen_held_file(
     path: String,
     device: Option<String>,
     home: bool,
+    user_open: bool,
 ) -> R<Option<Value>> {
     super::on_pool(id, move |ctx| {
         Box::pin(async move {
             let Some(ctx) = ctx else { return Ok(None) };
-            ctx.reopen_held_file(win, &path, device.as_deref(), home, true)
+            ctx.reopen_held_file(win, &path, device.as_deref(), home, user_open)
                 .await
         })
     })
@@ -1202,6 +1207,7 @@ impl Ctx {
             entry.task = args.task.filter(|task| !task.is_empty());
             // Never cleared by a later acquire: the person shows the tab, which no acquire of a rule undoes.
             entry.agent_opened |= args.agent_opened;
+            entry.background |= args.background;
             if let Some(path) = unwritten {
                 entry.previous_session = Some(path.clone());
             }
@@ -1222,7 +1228,7 @@ impl Ctx {
             (entry.seq, entry.session_file.is_none(), bound)
         });
         // Main keeps who opened it, and that an agent did, for a new core's seed (`opener` item).
-        if bound || args.agent_opened {
+        if bound || args.agent_opened || args.background {
             self.push_opener(&tab);
         }
         if let Some(reason) = args.session_path.as_deref().and_then(|path| {
@@ -1260,11 +1266,12 @@ impl Ctx {
         &self,
         win: i64,
         tab: String,
-        kind: String,
-        status: String,
-        reading: Option<Value>,
         session_path: String,
+        view: &P,
+        background: bool,
     ) -> R<bool> {
+        let kind = view.s("kind")?;
+        let status = view.s("status")?;
         let Ok(slot) = self
             .acquire_slot(
                 &tab,
@@ -1286,12 +1293,16 @@ impl Ctx {
             let now = pool.clock();
             let entry = &mut pool.entries[at];
             entry.hosted_view = true;
+            entry.background |= background;
             // The device's tab may be mid-turn as this window joins it: its events so far reached nobody here.
-            if let Some(reading) = &reading {
+            if let Some(reading) = view.0.get("reading").filter(|value| !value.is_null()) {
                 entry.tracking.run = super::run::RunState::from_reading(reading, None, now);
             }
             (entry.seq, entry.session_file.is_none())
         });
+        if background {
+            self.push_opener(&tab);
+        }
         self.finish_acquire(
             &tab,
             win,
@@ -1330,6 +1341,9 @@ impl Ctx {
                 && self.with(|pool| {
                     if let Some(active) = pool.active_by_window.get(&win) {
                         return active == tab;
+                    }
+                    if pool.entry(tab).is_some_and(Entry::opens_off_strip) {
+                        return false;
                     }
                     pool.active_by_window.insert(win, tab.to_string());
                     pool.visible_by_window.insert(win, vec![tab.to_string()]);
@@ -1693,22 +1707,18 @@ impl Ctx {
                     return Ok(());
                 }
                 let elected = self.with(|pool| {
-                    let candidates: Vec<String> = pool
-                        .shown_in(win)
-                        .iter()
-                        .map(|entry| entry.tab_id.clone())
-                        .collect();
-                    let visible = pool.visible_by_window.get(&win).cloned();
+                    let candidates = pool.shown_in(win);
+                    let visible = pool.visible_by_window.get(&win);
                     let candidate = candidates
                         .iter()
-                        .find(|id| visible.as_ref().is_some_and(|visible| visible.contains(id)))
-                        .or_else(|| candidates.first())
-                        .cloned();
+                        .find(|entry| visible.is_some_and(|ids| ids.contains(&entry.tab_id)))
+                        .or_else(|| candidates.iter().find(|entry| !entry.opens_off_strip()))
+                        .map(|entry| entry.tab_id.clone());
                     let Some(candidate) = candidate else {
                         pool.visible_by_window.remove(&win);
                         return false;
                     };
-                    if visible.as_ref().is_none_or(Vec::is_empty) {
+                    if visible.is_none_or(Vec::is_empty) {
                         pool.visible_by_window.insert(win, vec![candidate.clone()]);
                     }
                     pool.active_by_window.insert(win, candidate);
@@ -2049,7 +2059,12 @@ fn ended() -> Fault {
     Fault::new("session_not_open", "This session has ended.")
 }
 
-pub(crate) async fn attach_catalog(win: i64, tab: String, owner: String) -> R<Value> {
+pub(crate) async fn attach_catalog(
+    win: i64,
+    tab: String,
+    owner: String,
+    background: bool,
+) -> R<Value> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
             let ctx = ctx.ok_or_else(ended)?;
@@ -2069,6 +2084,9 @@ pub(crate) async fn attach_catalog(win: i64, tab: String, owner: String) -> R<Va
             {
                 return Err(ended());
             }
+            if background {
+                return Ok(json!({"ownerTabId":tab}));
+            }
             let view = ctx.join_tab(win, &tab).await?.ok_or_else(ended)?;
             ctx.use_bot_chat(&tab);
             Ok(view)
@@ -2085,6 +2103,7 @@ pub(crate) async fn attach_hosted(
     path: String,
     kind: Option<String>,
     picked: Option<String>,
+    background: bool,
 ) -> R<Value> {
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
@@ -2098,7 +2117,7 @@ pub(crate) async fn attach_hosted(
                 return Ok(result);
             }
             let tab = ctx.with(|pool| pool.page_tab_id(picked.as_deref()));
-            let view = ctx
+            let mut view = ctx
                 .ask(
                     "spawn",
                     json!({"win":win,"tab":tab,"hosted":true,"ownerRef":owner,"sessionPath":path}),
@@ -2106,17 +2125,13 @@ pub(crate) async fn attach_hosted(
                 .await?;
             let actual = view["kind"].as_str().ok_or_else(ended)?;
             let mismatch = kind.as_deref().is_some_and(|k| k != actual);
+            if !view["status"].is_string() {
+                view["status"] = json!("asleep");
+            }
             if !mismatch
                 && ctx.with(|pool| pool.windows.contains_key(&win))
                 && ctx
-                    .acquire_hosted_view(
-                        win,
-                        tab.clone(),
-                        actual.into(),
-                        view["status"].as_str().unwrap_or("asleep").into(),
-                        view.get("reading").filter(|r| !r.is_null()).cloned(),
-                        path,
-                    )
+                    .acquire_hosted_view(win, tab.clone(), path, &P(view), background)
                     .await?
             {
                 return Ok(json!({"tabId":tab,"attached":true,"joined":true}));
@@ -2380,6 +2395,36 @@ mod switched_bot_tests {
     };
     use crate::pool::{desktop_resume::test_desktop_without_omp, selection::tests::bot_control};
     use crate::server::Events;
+
+    #[tokio::test]
+    async fn background_running_home_can_be_opened_as_the_same_held_chat() {
+        let (dir, ctx) = test_desktop_without_omp();
+        let file = dir.path().join("home.jsonl");
+        ctx.with_window(6, |_| {});
+        ctx.seed(&[
+            json!({"win":6, "tab":"game", "cwd":dir.path(), "sessionFile":file,
+            "status":"running", "background":true}),
+        ]);
+        let launch =
+            json!({"heldTabId":"game","botId":"game-bot","cwd":dir.path(),"sessionPath":file});
+        let opened = open_bot_in(Some(ctx.clone()), 6, launch, true)
+            .await
+            .unwrap();
+        assert_eq!(
+            opened,
+            json!({"tabId":"game","attached":true,"cwd":dir.path()})
+        );
+        ctx.with(|pool| {
+            let home = pool.owner_entry(None, file.to_str().unwrap()).unwrap();
+            assert_eq!(home.tab_id, "game");
+            assert_eq!(home.status, "running");
+            assert!(!home.agent_opened);
+            assert_eq!(
+                pool.tab_status(home, "").get("background"),
+                Some(&json!(true))
+            );
+        });
+    }
 
     #[tokio::test]
     async fn a_bot_home_keeps_its_folder_but_new_and_recovered_windows_use_work() {

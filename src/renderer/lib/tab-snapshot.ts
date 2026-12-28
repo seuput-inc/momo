@@ -8,7 +8,7 @@
  * One entry per window slot (main's `?slot=`, the creation order of the windows: a relaunch restores them in that
  * order), so a second window never paints the first one's tabs. A web page has the one slot `web`.
  */
-import type { IpcTabWorktree, SessionKind } from "../../shared/ipc-types";
+import type { IpcTabInfo, IpcTabWorktree, SessionKind } from "../../shared/ipc-types";
 import { windowSlot } from "./page-tab-memory";
 import { snapshotNs, snapshots } from "./snapshot-cache";
 
@@ -29,6 +29,7 @@ export interface TabSnapshotEntry {
 	openedBySession?: string;
 	openedByDevice?: string;
 	agentOpened?: true;
+	background?: true;
 	stripVisible?: boolean;
 	stripHidden?: true;
 }
@@ -42,6 +43,18 @@ export interface TabSnapshot {
 const MAX_TABS = 60;
 const WRITE_DELAY_MS = 500;
 
+/** Background work also includes saved sessions with no worker or opener. */
+export function opensOffStrip(
+	tab: Pick<IpcTabInfo, "openedBy" | "openedBySession" | "agentOpened" | "background">,
+): boolean {
+	return Boolean(tab.background || tab.openedBy || tab.openedBySession || tab.agentOpened);
+}
+
+/** The person's choice takes precedence over the initial visibility, including on the first frame. */
+export function restoredOnStrip(tab: TabSnapshotEntry): boolean {
+	return !tab.stripHidden && (tab.stripVisible ?? !opensOffStrip(tab));
+}
+
 export function readTabSnapshot(): TabSnapshot | null {
 	const hit = snapshots().read<TabSnapshot>("tabs", snapshotNs(undefined), windowSlot());
 	const value = hit?.value;
@@ -52,7 +65,8 @@ export function readTabSnapshot(): TabSnapshot | null {
 		return [tab];
 	});
 	if (tabs.length === 0) return null;
-	const activeTabId = tabs.some(tab => tab.id === value.activeTabId) ? value.activeTabId : (tabs[0]?.id ?? null);
+	const visible = tabs.filter(restoredOnStrip);
+	const activeTabId = visible.some(tab => tab.id === value.activeTabId) ? value.activeTabId : (visible[0]?.id ?? null);
 	return { tabs, activeTabId };
 }
 
@@ -91,6 +105,7 @@ export function tabSnapshotEntry(tab: TabSnapshotEntry): TabSnapshotEntry {
 		...(tab.openedBySession === undefined ? {} : { openedBySession: tab.openedBySession }),
 		...(tab.openedByDevice === undefined ? {} : { openedByDevice: tab.openedByDevice }),
 		...(tab.agentOpened ? { agentOpened: true as const } : {}),
+		...(tab.background ? { background: true as const } : {}),
 		...(tab.stripVisible === undefined ? {} : { stripVisible: tab.stripVisible }),
 		...(tab.stripHidden ? { stripHidden: true as const } : {}),
 	};

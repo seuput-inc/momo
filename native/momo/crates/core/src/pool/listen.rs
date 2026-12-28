@@ -1152,14 +1152,26 @@ impl Ctx {
         let holder_tab = holder
             .and_then(|holder| holder.get("rtab"))
             .and_then(Value::as_str);
-        if !self.with(|pool| pool.live(seq)) {
+        let Some(background) = self.with(|pool| {
+            let entry = pool.entry(tab).filter(|entry| entry.seq == seq)?;
+            let shown = pool
+                .visible_by_window
+                .get(&win)
+                .is_some_and(|ids| ids.contains(&entry.tab_id));
+            Some(entry.opens_off_strip() && !shown)
+        }) else {
             return Ok(());
-        }
+        };
         self.release(tab).await?;
         self.notify_window_tabs_changed(win).await?;
         // The requesting window or the original holder may have closed during disposal.
         if !self.with(|pool| pool.windows.contains_key(&win)) {
             return Ok(());
+        }
+        // A refused automatic join must never request focus, even in the holder's other window.
+        let closed = [tab.to_string()];
+        if background {
+            return self.send_tab_list(win, Some(&closed), None).await;
         }
         let mut owner = if ours {
             self.with(|pool| {
@@ -1187,7 +1199,6 @@ impl Ctx {
         } else {
             None
         };
-        let closed = [tab.to_string()];
         // The view this made comes to the window in a plain list first: only `joined` still tells it from one it had.
         let mut joined = false;
         if let Some((owner_tab, owner_win)) = &owner

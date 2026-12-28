@@ -75,6 +75,25 @@ describe("tab snapshot", () => {
 		expect(readTabSnapshot()).toEqual({ tabs: [{ id: "x", cwd: "/p", kind: "agent" }], activeTabId: "x" });
 	});
 
+	it.each(["gone", "hidden", "mail", "worker"])(
+		"never paints a hidden Home for a stale selection (%s)",
+		activeTabId => {
+			stubWindow("");
+			const tabs = [
+				{ id: "hidden", cwd: "/p", kind: "agent", stripHidden: true },
+				{ id: "mail", cwd: "/p", kind: "agent", stripVisible: false },
+				{ id: "worker", cwd: "/p", kind: "agent", agentOpened: true },
+			];
+			snapshots().write("tabs", "local", "0", { tabs, activeTabId });
+			expect(readTabSnapshot()?.activeTabId).toBeNull();
+			snapshots().write("tabs", "local", "0", {
+				tabs: [...tabs, { id: "mine", cwd: "/p", kind: "agent", background: true, stripVisible: true }],
+				activeTabId,
+			});
+			expect(readTabSnapshot()?.activeTabId).toBe("mine");
+		},
+	);
+
 	it("keeps the identity of a tab, never its live state", () => {
 		const entry = tabSnapshotEntry({
 			id: "a",

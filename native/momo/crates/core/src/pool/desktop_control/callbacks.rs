@@ -674,8 +674,7 @@ async fn reach(ctx: &Ctx, session: &str, fresh: &Value) -> R<Value> {
             Some((win, desktop.profile.clone(), desktop.inputs["bots"].clone()))
         })
         .ok_or_else(no_desktop)?;
-    let mut payload = json!({"sessionPath":session});
-    if crate::schedules::rules::native_session_id(session) {
+    let handle = if crate::schedules::rules::native_session_id(session) {
         let handle = if fresh.is_object() {
             fresh.clone()
         } else {
@@ -685,12 +684,11 @@ async fn reach(ctx: &Ctx, session: &str, fresh: &Value) -> R<Value> {
             )
             .await?
         };
-        if handle["nativeId"] != session || !handle["backend"].is_object() {
-            return Err(gone());
-        }
-        payload["backend"] = handle["backend"].clone();
-        payload["resumeHandle"] = handle;
-    }
+        Some(handle)
+    } else {
+        None
+    };
+    let payload = crate::ipc::tabs::opening::wake_payload(session, handle).ok_or_else(gone)?;
     let opened = ipc(
         ctx,
         "ipc.call",
@@ -1661,6 +1659,61 @@ async fn a_stop_the_desktop_sends_itself_reaches_another_runtimes_turn() {
         assert!(seen.try_recv().is_err());
     }
     ctx.name_lane("held", None);
+}
+
+/// A room has a chat of its own. Both it and Home must remain addressable while neither has a visible tab.
+#[tokio::test]
+async fn background_home_and_room_receive_each_wake_in_their_own_lane() {
+    let (_profile, ctx) = pool::desktop_resume::test_desktop_without_omp();
+    let backend = json!({"kind":"provider_cli","provider":"codex"});
+    let lane = |name| {
+        crate::sidecar::register_test_command_lane_with_state(
+            name,
+            Some(json!({"backend":backend})),
+        )
+    };
+    let mut home = lane("mail-home-1145");
+    let mut room = lane("mail-room-1145");
+    ctx.seed(&[
+        json!({"tab":"home","win":6,"lane":"mail-home-1145","status":"running",
+            "sessionFile":"home-thread","background":true,"backend":backend}),
+        json!({"tab":"room","win":6,"lane":"mail-room-1145","status":"ready",
+            "sessionFile":"room-thread","background":true,"backend":backend}),
+    ]);
+    crate::sidecar::unregister_test_lane("mail-home-1145");
+    crate::sidecar::unregister_test_lane("mail-room-1145");
+    for (tab, from, kind, id) in [
+        ("home", "bot:peer", "question", "message"),
+        ("home", "schedule", "question", "wake"),
+        ("home", "worker", "done", "report"),
+        ("room", "momo", "question", "post-1"),
+        ("room", "momo", "question", "post-2"),
+    ] {
+        let target = json!({"sessionPath":format!("{tab}-thread")});
+        let reached = dispatch(&ctx, "reach", &target).await.unwrap();
+        assert_eq!(reached, tab);
+        let mail = json!({"tabId":reached,"expected":target,"content":id,
+            "details":{"from":from,"kind":kind,"id":id},"delivery":{"triggerTurn":true}});
+        dispatch(&ctx, "mail", &mail).await.unwrap();
+        let lane = if tab == "home" { &mut home } else { &mut room };
+        let sent = lane.try_recv().unwrap();
+        assert_eq!(sent["type"], "agent_control_mail");
+        assert_eq!(sent["details"], mail["details"]);
+        assert_eq!(sent["triggerTurn"], true);
+        assert!(home.try_recv().is_err() && room.try_recv().is_err());
+    }
+    for tab in ["home", "room"] {
+        ctx.name_lane(tab, None);
+        ctx.with(|p| {
+            let entry = p.entry(tab).unwrap();
+            assert!(!entry.agent_opened);
+            assert_eq!(
+                p.tab_status(entry, "/work").get("background"),
+                Some(&json!(true))
+            );
+            assert!(!p.pane_streams(6, tab));
+        });
+    }
 }
 
 /// #781: a report or a schedule's wake-up that starts an idle chat's turn asks the account rotation first, as a typed

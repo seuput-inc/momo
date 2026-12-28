@@ -24,6 +24,8 @@ struct World {
     answers: bool,
     /// The tab's moves to another session or branch.
     touched: i64,
+    last_run: Option<Value>,
+    finish_during_command: Option<Value>,
     restarts: u32,
     commands: Vec<Value>,
     items: Vec<Value>,
@@ -46,9 +48,9 @@ fn world<T>(look: impl FnOnce(&mut World) -> T) -> T {
 }
 
 fn env() -> Value {
-    let touched = world(|w| w.touched);
+    let (touched, last_run) = world(|w| (w.touched, w.last_run.clone()));
     let fact = json!({"tabId": TAB, "winId": 1, "sessionFile": SESSION, "cwd": "/work", "kind": "agent",
-        "touched": touched});
+        "touched": touched, "lastRun": last_run});
     json!({"enabled": true, "frozen": false, "now": 1000.0, "online": true, "shouldWait": false,
         "facts": [fact], "fact": fact})
 }
@@ -78,7 +80,12 @@ fn ask(_id: u64, q: &str, item: Value) -> LocalFuture<Result<Value, Fault>> {
         })),
         "command" => Ok(world(|w| {
             w.commands.push(item["command"].clone());
-            if w.answers {
+            if item["command"]["type"] == "get_settings" {
+                json!({"response": {"success": true, "data": {"values": {"retry.enabled": true}}}})
+            } else if w.answers {
+                if let Some(outcome) = w.finish_during_command.take() {
+                    w.last_run = Some(outcome);
+                }
                 json!({"response": {"success": true, "data": {"turn": true}}})
             } else {
                 json!({"none": true})
@@ -293,4 +300,51 @@ async fn a_tab_moved_during_the_pause_is_not_started_again() {
     assert!(items("setCutOff").is_empty());
     assert_eq!(armed(), Vec::<u64>::new());
     assert!(world(|w| w.listeners.is_empty()));
+}
+
+#[tokio::test]
+async fn a_restored_turn_ending_before_the_first_busy_snapshot_retires_only_its_marker() {
+    for (id, reason) in [(77, "error"), (78, "stop"), (79, "aborted")] {
+        open(id, "ready");
+        world(|w| w.last_run = Some(json!({"id": 1, "stopReason": "stop"})));
+        call(id, "launch", json!({})).await;
+        call(id, "sync", json!({"env": env()})).await;
+        // The old outcome is not an acknowledgement. Keep the marker until the new turn is seen.
+        assert_eq!(items("setResuming").last().unwrap()["resuming"], true);
+        assert_eq!(
+            items("storeWrite").last().unwrap()["markers"][0]["tab"],
+            TAB
+        );
+        // Codex can reject turn/start without a turn/started, or the pool can batch start and end.
+        world(|w| w.last_run = Some(json!({"id": 2, "stopReason": reason})));
+        for _ in 0..2 {
+            call(id, "sync", json!({"env": env()})).await;
+        }
+        assert_eq!(items("setResuming").last().unwrap()["resuming"], false);
+        assert_eq!(items("storeWrite").last().unwrap()["markers"], json!([]));
+        assert_eq!(world(|w| w.commands.len()), 1);
+        // The ordinary child watcher owns a failed turn. No second failure from the command path.
+        assert!(items("continuationFailed").is_empty());
+        assert!(armed().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_transient_failure_before_the_restore_reply_keeps_one_retry_instead_of_the_old_turn() {
+    open(80, "ready");
+    world(|w| {
+        w.finish_during_command = Some(json!({
+            "id": 1, "stopReason": "error", "errorMessage": "503 Service Unavailable"
+        }));
+    });
+    call(80, "launch", json!({})).await;
+    call(80, "sync", json!({"env": env()})).await;
+    assert_eq!(items("setResuming").last().unwrap()["resuming"], false);
+    let markers = items("storeWrite").pop().unwrap()["markers"].clone();
+    assert_eq!(markers.as_array().unwrap().len(), 1);
+    assert_eq!(markers[0]["reason"], "retry");
+    assert_eq!(armed().len(), 1);
+    assert!(items("continuationFailed").is_empty());
+    let sent: Vec<Value> = world(|w| w.commands.iter().map(|c| c["type"].clone()).collect());
+    assert_eq!(sent, ["restore_interrupted", "get_settings"]);
 }

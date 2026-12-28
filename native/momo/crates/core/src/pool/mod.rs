@@ -713,6 +713,8 @@ async fn on_pool<T: Send + 'static>(
     id: Option<u64>,
     work: impl FnOnce(Option<Ctx>) -> std::pin::Pin<Box<dyn Future<Output = T>>> + Send + 'static,
 ) -> Result<T, Fault> {
+    #[cfg(test)]
+    let id = id.or_else(|| tests::IPC_POOL.try_with(|id| *id).ok());
     on_pool_for(id, false, work).await
 }
 
@@ -2213,6 +2215,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 task: p.os("task"),
                 opener: p.os("opener"),
                 agent_opened: p.b("agentOpened"),
+                background: p.b("background"),
                 remote_parent: false,
                 former_ids: p.has("formerIds").then(|| p.strings("formerIds")),
                 backend_preflight: false,
@@ -2300,10 +2303,9 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
                 .acquire_hosted_view(
                     p.i("win")?,
                     p.s("tab")?,
-                    p.s("kind")?,
-                    p.s("status")?,
-                    p.has("reading").then(|| p.v("reading")),
                     p.s("sessionPath")?,
+                    &p,
+                    p.b("background"),
                 )
                 .await?;
             Ok(Value::from(ok))
