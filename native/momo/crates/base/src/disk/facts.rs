@@ -1493,8 +1493,9 @@ pub(super) mod tests {
     fn pressure_preserves_incremental_compilation_modified_within_two_hours() {
         use std::fs;
         use std::time::{Duration, SystemTime};
-        let tree = tempfile::tempdir().unwrap();
-        let target = tree.path().join("target");
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().canonicalize().unwrap();
+        let target = tree.join("target");
         let incremental = target.join("debug/incremental");
         fs::create_dir_all(&incremental).unwrap();
         fs::write(incremental.join("query-cache.bin"), "compiled").unwrap();
@@ -1513,14 +1514,14 @@ pub(super) mod tests {
         };
         let place = Place {
             entry: "target",
-            worktree: tree.path(),
+            worktree: &tree,
             moved: &[],
             stamped: false,
             cutoff: crate::clock::now_ms().saturating_sub(super::super::care::PRESSURE_IDLE_MS),
         };
         let held = || {
             at::keeps(
-                (tree.path(), "target"),
+                (&tree, "target"),
                 Some(&place),
                 None,
                 None,
