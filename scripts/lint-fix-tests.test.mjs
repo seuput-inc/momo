@@ -49,6 +49,17 @@ describe("fixCommitsWithoutTests", () => {
 		);
 	});
 
+	it("counts Rust test modules with an exact _tests.rs suffix under native", () => {
+		const service = "native/momo/crates/agentctl/src/agentctl/service";
+		const bad = [
+			commit("fix: name", [`${service}/contests.rs`]),
+			commit("fix: directory", [`${service}/messages_tests/mod.rs`]),
+			commit("fix: backup", [`${service}/messages_tests.rs.bak`]),
+			commit("fix: outside", ["docs/messages_tests.rs"]),
+		];
+		expect(fixCommitsWithoutTests([...bad, commit("fix: messages", [`${service}/messages_tests.rs`])])).toEqual(bad);
+	});
+
 	it("counts Rust files at any depth below a tests directory, with exact directory and extension boundaries", () => {
 		const work = "native/momo/crates/agentctl/src/agentctl/service/work";
 		const fixes = [

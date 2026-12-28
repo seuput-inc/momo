@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { afterAll, describe, type ExpectStatic, it } from "vitest";
+import { afterAll, afterEach, describe, type ExpectStatic, it } from "vitest";
 import { wrapAgentMessage } from "../../src/shared/agent-control";
 import {
 	atEnd,
@@ -21,8 +21,9 @@ import { INSTALLED_OMP as omp } from "./test-bridge-probe";
 
 afterAll(runCleanups, CLEANUP_MS);
 
-// Run cases together within a suite. Starting the next suite's stock processes during a timed
-// reply starved both the steer and follow-up cases on Ubuntu, after the provider saw request 4.
+// In 52402111304 five receivers ran together and two earlier ones were still open.
+// One echo took 18 s. Give each timed turn its own run through teardown, keeping
+// the 3 s delivery and agent_end checks. The card cases can still run together.
 const stockSuite = describe.skipIf(!existsSync(omp));
 
 type StepCase = "steer" | "follow-up" | "queued steers" | "queued asides" | "live asides";
@@ -131,7 +132,9 @@ const ended = (frames: readonly Frame[]) => frames.filter(frame => frame.type ==
 const firstWith = (provider: Provider, text: string) => provider.bodies.findIndex(body => body.includes(text));
 
 stockSuite("a message another session sends to a busy receiver on stock omp", () => {
-	it.concurrent("as a steer, is read at the next step of the same turn, and no call of the turn is skipped", async ({
+	afterEach(runCleanups, CLEANUP_MS);
+
+	it("as a steer, is read at the next step of the same turn, and no call of the turn is skipped", async ({
 		expect,
 	}) => {
 		const { provider, session, finishSteps } = await busyOmp(expect);
@@ -149,7 +152,7 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
 		expect(session.frames.some(frame => frame.type === "queue_update" && frame.followUp?.length)).toBe(false);
 	}, 180_000);
 
-	it.concurrent("as a follow-up, waits in the receiver's queue until the turn's last reply", async ({ expect }) => {
+	it("as a follow-up, waits in the receiver's queue until the turn's last reply", async ({ expect }) => {
 		// A follow-up won't interrupt a shell. Queue it while the first model request is held.
 		const { provider, session, finishSteps } = await busyOmp(expect, { hold: QUICK_STEPS });
 		await session.send({
@@ -177,6 +180,8 @@ stockSuite("a message another session sends to a busy receiver on stock omp", ()
  * main sends a busy receiver.
  */
 stockSuite("several messages other sessions send one busy receiver on stock omp", () => {
+	afterEach(runCleanups, CLEANUP_MS);
+
 	const queued = (frames: readonly Frame[]) =>
 		Math.max(0, ...frames.filter(frame => frame.type === "queue_update").map(frame => frame.steering?.length ?? 0));
 	const firsts = (provider: Provider, prefix: string) => [1, 2, 3].map(n => firstWith(provider, `${prefix}-${n}`));
@@ -200,7 +205,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		expect(await session.bridge.request("agent_control.aside", { message })).toEqual({});
 	}
 
-	it.concurrent("as steers during one reply with no tool step, wait in the person's queue and cost one model request each", async ({
+	it("as steers during one reply with no tool step, wait in the person's queue and cost one model request each", async ({
 		expect,
 	}) => {
 		const { provider, session } = await replying(expect);
@@ -213,7 +218,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		expect(provider.turns).toBe(4);
 	}, 180_000);
 
-	it.concurrent("as asides during one reply with no tool step, are read together in one request and never queued", async ({
+	it("as asides during one reply with no tool step, are read together in one request and never queued", async ({
 		expect,
 	}) => {
 		const { provider, session } = await replying(expect);
@@ -226,7 +231,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		expect(session.frames.some(frame => frame.type === "queue_update" && frame.followUp?.length)).toBe(false);
 	}, 180_000);
 
-	it.concurrent("as steers during a turn of tool steps, are read one per step", async ({ expect }) => {
+	it("as steers during a turn of tool steps, are read one per step", async ({ expect }) => {
 		const { provider, session, finishSteps } = await busyOmp(expect, { hold: STEER_STEPS });
 		for (const n of [1, 2, 3]) await steer(expect, session, `step-steer-${n}`);
 		provider.release();
@@ -235,7 +240,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		expect(provider.turns).toBe(5);
 	}, 180_000);
 
-	it.concurrent("as asides during a turn of tool steps, are read together at the next step, and no call is skipped", async ({
+	it("as asides during a turn of tool steps, are read together at the next step, and no call is skipped", async ({
 		expect,
 	}) => {
 		// An urgent aside backgrounds a running shell at the tool batch's next 250 ms peek, so asides sent one by one
@@ -249,7 +254,7 @@ stockSuite("several messages other sessions send one busy receiver on stock omp"
 		expect(queued(session.frames)).toBe(0);
 	}, 180_000);
 
-	it.concurrent("as asides sent one by one during a running shell step, each reaches the model once, in order", async ({
+	it("as asides sent one by one during a running shell step, each reaches the model once, in order", async ({
 		expect,
 	}) => {
 		const { provider, session, finishSteps } = await busyOmp(expect);

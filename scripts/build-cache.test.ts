@@ -27,6 +27,7 @@ const reason = (env = ENV) => rebuildReason(root, inputHash(root, env), env);
 beforeEach(() => {
 	root = fs.mkdtempSync(path.join(os.tmpdir(), "momo-build-cache-"));
 	put("package.json", '{"name":"x","version":"1.0.0"}\n');
+	put("CHANGELOG.md", "## [1.0.0]\n");
 	put("bun.lock", "{}\n");
 	put("electron.vite.config.ts", "export default {};\n");
 	put("tsconfig.json", "{}\n");
@@ -57,6 +58,7 @@ describe("build cache", () => {
 		"src/renderer/App.test.tsx",
 		"resources/gui-bridge/index.ts",
 		"package.json",
+		"CHANGELOG.md",
 		"bun.lock",
 		"electron.vite.config.ts",
 		"tsconfig.json",

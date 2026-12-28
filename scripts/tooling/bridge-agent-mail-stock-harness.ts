@@ -226,9 +226,9 @@ const cleanups: Array<() => Promise<void> | void> = [];
  * omp's daemon to end (`stopOmpDaemon` asks `omp ps`, seconds under load), past vitest's 10 s/20 s hook default.
  */
 export const CLEANUP_MS = 180_000;
-/** Run by the suite's `afterAll` (with `CLEANUP_MS`): closes every omp, provider and folder a test started. */
+/** Drain once after a serial case or after a concurrent suite, in reverse acquisition order. */
 export async function runCleanups(): Promise<void> {
-	for (const cleanup of cleanups.reverse()) await cleanup();
+	while (cleanups.length) await cleanups.pop()?.();
 }
 export function atEnd(fn: () => Promise<void> | void): void {
 	cleanups.push(fn);

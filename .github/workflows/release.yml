@@ -532,6 +532,11 @@ jobs:
           overwrite: true
           compression-level: 1
       - *save-native-cache
+      - if: matrix.kind == 'core' && steps.core.outputs.windows-compiler-key != ''
+        uses: ./.github/actions/save-compiler-state
+        with:
+          key: ${{ steps.core.outputs.windows-compiler-key }}
+          profile: release
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -932,7 +937,8 @@ jobs:
           set -euo pipefail
           browser=$(bun -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')
           if [ ! -x "$browser" ]; then
-            bunx --no-install playwright install chromium
+            # The Preview driver exercises the full browser at executablePath().
+            bunx --no-install playwright install --no-shell chromium
             browser=$(bun -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')
           fi
           mkdir -p "$RUNNER_TEMP/preview-browser-fixture"
@@ -979,12 +985,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # In 52081975914 this runner was free at +135 s. Waiting for all Tauri legs
-  # started the 449 s native test lint at +210 s. Keep one copy of the steps.
+  # In 52402111304 a cold Tauri cache held native test lint until +417 s.
+  # Start that lint immediately and use the core producer's slot for Tauri lint.
   tauri-mac-clippy:
     name: tauri (${{ matrix.name }})
-    needs: prepare
-    if: needs.prepare.outputs.release == 'true'
+    needs: [prepare, bins-mac]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
     permissions:
@@ -998,11 +1004,10 @@ jobs:
             mode: clippy
     steps: *tauri-checks
 
-  # In 52148040859 bins-mac freed a Mac at +248 s and the remaining unit tests
-  # at +341 s. Give the earlier slot to the longer host tests, even on CI reuse.
+  # Memory took 246–279 s in releases 177–180. Its slot fits the host tests.
   tauri-mac-test:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, bins-mac]
+    needs: [prepare, memory]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1033,7 +1038,7 @@ jobs:
   # largest unit, built only after momo-agent's rlib) still linked last beside eight crates' tests, 367-468 s into the
   # build (v0.18.3-v0.18.6); in run 49635843880 that leg took 9m08s and held publish 67 s. Alone it follows the lib
   # chain only, and the remaining crates' leg no longer builds momo-agent's lib, which none of its tests links.
-  # Eight macOS slots cover the three native test legs, both hosts, Tauri lint, memory and bins-mac.
+  # Eight macOS slots cover the three native test legs, both hosts, native test lint, memory and bins-mac.
   native:
     name: native (${{ matrix.name }})
     needs: prepare
@@ -1193,10 +1198,10 @@ jobs:
             unit-crates: "!momo_core,momo_agentctl"
     steps: *native-checks
 
-  # Each job takes one macOS slot its prerequisite freed, even if that prerequisite failed.
+  # Run the slower of the two native lints in the first wave.
   native-mac-clippy:
     name: native (macos arm64 clippy (tests))
-    needs: [prepare, tauri-mac-clippy]
+    needs: prepare
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1508,10 +1513,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Give memory's slot to the shorter update check (130 s in 52258325593).
-  # Even on verified CI or a memory failure, join this run's verified, signed DMG.
+  # Even on verified CI or a lint failure, join this run's verified, signed DMG.
   release-update-mac:
-    needs: [prepare, memory]
+    needs: [prepare, native-mac-clippy]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' &&
       github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'

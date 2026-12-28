@@ -220,16 +220,19 @@ try {
 	Check ($entry -and $entry.DisplayVersion -eq $OldVersion) "the uninstall entry says $OldVersion"
 	if ($PrepareBaseline) {
 		if ($script:failures.Count) { throw "Baseline installation failed: $script:failures" }
-		$bodySucceeded = $true
-		return
+		if ($Mode -eq 'feed') {
+			$bodySucceeded = $true
+			return
+		}
 	}
 	$oldVersionInfo = Get-ExeVersion
 	Evidence "installed exe version $($oldVersionInfo | ConvertTo-Json -Compress)"
 	$fileVersionTracks = [bool]($oldVersionInfo -and ($oldVersionInfo.file -like "$OldVersion*" -or $oldVersionInfo.product -like "$OldVersion*"))
-	Write-Facts 'before' | Out-Null
-
-	New-Item -ItemType Directory -Force -Path $userData | Out-Null
-	Set-Content -LiteralPath $canary -Value 'userData before the update'
+	if (-not $UsePreparedBaseline -or $Mode -eq 'feed') {
+		Write-Facts 'before' | Out-Null
+		New-Item -ItemType Directory -Force -Path $userData | Out-Null
+		Set-Content -LiteralPath $canary -Value 'userData before the update'
+	}
 
 	# A busy computer (a virus scan, a build) slows every thread of the setup, its banner's included; -CpuLoad keeps that many
 	# busy loops per logical processor running from the update to the end of the checks.
@@ -241,15 +244,28 @@ try {
 	}
 	$nsTempBefore = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'ns*.tmp' -ErrorAction SilentlyContinue | ForEach-Object Name)
 
-	if ($Mode -eq 'installer') {
-		# The app writes its userData once (the start mark of v0.131.0 itself), then goes: its updater is not what runs here.
+	# Release 179 spent 51 s launching and stopping the old app after the candidate was
+	# available. Installer mode can prove that startup while packaging is still running.
+	# Feed mode must launch only after its candidate and feed are ready.
+	if ($Mode -eq 'installer' -and -not $UsePreparedBaseline) {
 		$first = Start-Old @()
 		$mark = $null
 		for ($i = 0; $i -lt 45 -and $mark.version -ne $OldVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
 		Check ($mark.version -eq $OldVersion) "v$OldVersion started once and wrote app-started.json"
 		Stop-Installed
 		Start-Sleep -Seconds 3
+	}
+	if ($PrepareBaseline) {
+		if ($script:failures.Count) { throw "Baseline launch failed: $script:failures" }
+		$bodySucceeded = $true
+		return
+	}
 
+	if ($Mode -eq 'installer') {
+		if ($UsePreparedBaseline) {
+			$mark = Read-Json (Join-Path $userData 'app-started.json')
+			Check ($mark.version -eq $OldVersion) "the prepared start mark still says $OldVersion"
+		}
 		$pending = Join-Path $env:LOCALAPPDATA 'momo-updater\pending'
 		New-Item -ItemType Directory -Force -Path $pending | Out-Null
 		$package = Join-Path $pending 'momo-windows-setup.exe'

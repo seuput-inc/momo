@@ -23,6 +23,9 @@ inputs:
     default: "false"
 
 outputs:
+  windows-compiler-key:
+    description: "Save the Windows release compiler state after uploading the checked core."
+    value: ${{ steps.windows-incremental.outputs.key }}
   native-cache-key:
     description: "Cache key to save after a release producer's artifact upload. Empty on a hit."
     value: ${{ inputs.release-producer == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.native-cache.outputs.cache-primary-key || '' }}
@@ -174,19 +177,18 @@ runs:
         path: ${{ runner.temp }}/shell-policy-bin
         key: ${{ steps.policy-cache.outputs.cache-primary-key }}
 
-    # In 52106119083 the Windows dependency cache hit, but the workspace crates still took
-    # 367 s. Keep one rustc snapshot per toolchain and dependency graph on main. Restoring
-    # only incremental state leaves Cargo responsible for compiling and linking this checkout.
-    # Save in post, after release uploads the checked binaries and before rust-cache cleans.
+    # Releases 177-179 hit the same immutable 1075 MiB snapshot yet compiled
+    # for 314/286/348 seconds. Use a recent main build's rustc state only.
+    # Cargo still compiles and links this checkout before we verify its bytes.
     - name: Reuse Windows release compiler work
       id: windows-incremental
       if: >-
         inputs.release-producer == 'true' && runner.os == 'Windows' && github.ref == 'refs/heads/main' &&
         inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: ./.github/actions/restore-compiler-state
       with:
-        path: native/momo/target/release/incremental
-        key: windows-core-incremental-v1-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}
+        profile: release
+        name: windows-core
 
     - name: Build Momo's native binaries
       id: native-build

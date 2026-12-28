@@ -42,16 +42,13 @@ fn substitute(args: &mut [OsString]) {
     }
 }
 
-// The 7 GiB Mac runner reported 6.36M page compressions in 52381772968
-// against 2.75M in 52174193361. Avoid tracking incremental queries for
-// the largest test executables while retaining them for their libraries.
+// Keep core's large test executable out of the integration snapshot.
+// In 52402111304 an exact library hit still spent 401 s compiling the
+// agentctl test executable. Its dedicated job now tracks it too.
 fn configure_test_codegen(args: &mut Vec<OsString>) {
     if env::var_os("NATIVE_MAC_TEST_BUILD").as_deref() != Some("1".as_ref())
         || !args.iter().any(|arg| arg == "--test")
-        || !args.windows(2).any(|pair| {
-            pair[0] == "--crate-name"
-                && matches!(pair[1].to_str(), Some("momo_agentctl" | "momo_core"))
-        })
+        || !args.windows(2).any(|pair| pair[0] == "--crate-name" && pair[1] == "momo_core")
     {
         return;
     }

@@ -271,6 +271,23 @@ describe("resources/installer.nsh and the test seams", () => {
 });
 
 describe("win-update-real.ps1", () => {
+	it("requires the installer baseline launch while packaging and checks its mark again before updating", () => {
+		const script = read("scripts/shell-move/win-update-real.ps1");
+		const prepare = script.indexOf("if ($Mode -eq 'installer' -and -not $UsePreparedBaseline)");
+		const update = script.indexOf("$pending = Join-Path");
+		expect(prepare).toBeGreaterThan(script.indexOf("Set-Content -LiteralPath $canary"));
+		expect(update).toBeGreaterThan(prepare);
+		const launch = script.slice(prepare, update);
+		expect(launch).toMatch(/Start-Old @\(\)[\s\S]*Check \(\$mark.version -eq \$OldVersion\)[\s\S]*Stop-Installed/);
+		expect(launch).toMatch(/if \(\$PrepareBaseline\) \{\s*if \(\$script:failures.Count\) \{ throw [\s\S]*return/);
+		expect(launch).toMatch(
+			/if \(\$UsePreparedBaseline\) \{\s*\$mark = Read-Json [^\n]*\n\s*Check \(\$mark.version -eq \$OldVersion\)/,
+		);
+		expect(script.match(/Set-Content -LiteralPath \$canary/g)).toHaveLength(1);
+		expect(script).toContain("if (-not $UsePreparedBaseline -or $Mode -eq 'feed')");
+		expect(script).toContain("Check (Test-Path -LiteralPath $canary)");
+	});
+
 	it("checks the short-lived duplicate launch and saves both generations in both update gates", () => {
 		const common = read("scripts/shell-move/win-update-common.ps1");
 		expect(common).toContain("foreach ($suffix in '.1', '')");
