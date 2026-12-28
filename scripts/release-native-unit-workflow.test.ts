@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -12,11 +13,15 @@ import {
 	includesCrate,
 	isLibKind,
 	parseCrateFilter,
+	parseTestList,
 	STAND_IN_SOURCE,
 	STAND_IN_TEST,
+	stageAgentctl,
 	standInList,
 	standInPlan,
+	unitBuildCommand,
 	unitTestLegs,
+	windowsAgentctlGroups,
 	workspaceLibManifests,
 	workspaceLibTargets,
 } from "../.github/actions/native-check/unit-shard.mjs";
@@ -55,7 +60,8 @@ interface Job {
 	if?: string;
 	"runs-on"?: string;
 	steps?: Step[];
-	strategy?: { "fail-fast"?: boolean; matrix?: { include?: MatrixEntry[] } };
+	outputs?: Record<string, string>;
+	strategy?: { "fail-fast"?: boolean; matrix?: { include?: MatrixEntry[]; group?: string } };
 }
 
 const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
@@ -64,11 +70,18 @@ const releaseWorkflow = parse(readFileSync(join(ROOT, ".github/workflows/release
 };
 const action = parse(readFileSync(join(ACTION_DIR, "action.yml"), "utf8")) as {
 	inputs: Record<string, { default?: string }>;
+	outputs: Record<string, { value: string }>;
 	runs: { steps: Step[] };
 };
 const nativeJob = releaseWorkflow.jobs.native;
 const restJob = releaseWorkflow.jobs["native-mac-rest"];
-const nativeMatrix = [restJob, nativeJob].flatMap(job => job.strategy?.matrix?.include ?? []);
+const agentctlBuild = releaseWorkflow.jobs["native-win-agentctl-build"];
+const agentctlTests = releaseWorkflow.jobs["native-win-agentctl"];
+const compiler = agentctlBuild.steps?.find(item => item.uses === "./.github/actions/native-check");
+const nativeMatrix: MatrixEntry[] = [
+	...[restJob, nativeJob].flatMap(job => job.strategy?.matrix?.include ?? []),
+	{ os: agentctlBuild["runs-on"], ...compiler?.with },
+];
 const steps = action.runs.steps;
 const step = (name: string) => steps.find(item => item.name === name);
 const stepIndex = (name: string) => steps.findIndex(item => item.name === name);
@@ -159,6 +172,167 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		expect(names(rest.stubTests)).toEqual(["momo_agentctl", "momo_core"]);
 		// Once a remaining crate's tests link momo-agent, that leg builds its 117k-line lib again: rebalance the legs.
 		expect(names(rest.stubLibs)).toEqual(["momo_agent", "momo_agentctl"]);
+	});
+});
+
+describe("Windows agentctl release tests (#1134)", () => {
+	it("requires this build and its full matrix, with the same verified-CI exception as native", () => {
+		const publish = releaseWorkflow.jobs.publish;
+		expect(agentctlBuild).toMatchObject({ needs: "prepare", if: nativeJob.if, "runs-on": "windows-latest" });
+		expect(compiler).toMatchObject({
+			id: "compile",
+			with: { checks: "unit", "unit-crates": "momo_agentctl", "export-agentctl": "true" },
+		});
+		expect(action.inputs["export-agentctl"].default).toBe("false");
+		for (const key of ["sha256", "groups"]) {
+			expect(action.outputs[key].value).toBe(expr(`steps.unit.outputs.${key}`));
+			expect(agentctlBuild.outputs?.[key]).toBe(expr(`steps.compile.outputs.${key}`));
+		}
+		expect(agentctlTests.strategy).toEqual({
+			"fail-fast": false,
+			matrix: { group: expr("fromJSON(needs.native-win-agentctl-build.outputs.groups)") },
+		});
+		for (const job of ["native-win-agentctl-build", "native-win-agentctl"]) expect(publish.needs).toContain(job);
+		for (const result of ["skipped", "success"]) {
+			expect(publish.if).toContain(
+				`needs.native-mac-rest.result == '${result}' && needs.native-win-agentctl-build.result == '${result}' && needs.native-win-agentctl.result == '${result}'`,
+			);
+		}
+	});
+
+	it("hands off one digest-bound binary within the run, including on selective reruns", () => {
+		const upload = agentctlBuild.steps?.find(item => item.uses?.startsWith("actions/upload-artifact@"));
+		const download = agentctlTests.steps?.find(item => item.uses === "./.github/actions/run-artifact");
+		const hash = expr("needs.native-win-agentctl-build.outputs.sha256");
+		expect(upload?.with).toMatchObject({
+			name: `windows-agentctl-tests-${expr("steps.compile.outputs.sha256")}`,
+			path: `${expr("runner.temp")}/momo_agentctl.exe`,
+			"if-no-files-found": "error",
+			"retention-days": 1,
+			overwrite: true,
+		});
+		expect(download?.with).toEqual({ name: `windows-agentctl-tests-${hash}`, path: expr("runner.temp") });
+		const run = agentctlTests.steps?.find(item => item.run?.includes("--run-agentctl"));
+		expect(run?.env).toMatchObject({ AGENTCTL_SHA256: hash, GROUP: expr("matrix.group") });
+		expect(run?.run).toContain('unit-shard.mjs --run-agentctl "$GROUP"');
+		expect(run?.if).toBeUndefined();
+		expect(agentctlTests.steps?.find(item => item.run?.includes("RUSTUP_TOOLCHAIN"))?.if).toBe(
+			"startsWith(matrix.group, 'receipts-')",
+		);
+	});
+
+	it("only snapshots the Windows test crate's incremental state after restoring dependencies", () => {
+		const cache = step("Reuse Windows agentctl test compiler work");
+		expect(cache?.uses).toBe(step("Reuse Mac test compiler work")?.uses);
+		expect(cache?.if).toBe(
+			"github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'Windows' && " +
+				"inputs.checks == 'unit' && inputs.unit-crates == 'momo_agentctl' && " +
+				"inputs.shard == '' && inputs.export-agentctl == 'true'",
+		);
+		expect(cache?.with).toEqual({
+			path: "native/momo/target/debug/incremental/momo_agentctl-*",
+			key: `windows-agentctl-test-incremental-v1-${expr("runner.arch")}-${expr(
+				"hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml')",
+			)}`,
+		});
+		const index = stepIndex("Reuse Windows agentctl test compiler work");
+		expect(index).toBeGreaterThan(steps.findIndex(item => item.id === "toolchain"));
+		expect(index).toBeLessThan(stepIndex("cargo test (unit)"));
+		expect(step("cargo test (unit)")).toMatchObject({
+			id: "unit",
+			env: {
+				NATIVE_EXPORT_AGENTCTL: expr("inputs.export-agentctl"),
+				NATIVE_AGENTCTL_INCREMENTAL: expr(`steps.${cache?.id}.outcome == 'success'`),
+			},
+		});
+		const env = { CARGO_INCREMENTAL: "0", RUSTC_WRAPPER: "stand-in" };
+		const plain = unitBuildCommand(["--lib"], env);
+		const cached = unitBuildCommand(["--lib"], { ...env, NATIVE_AGENTCTL_INCREMENTAL: "true" });
+		expect(plain.env.CARGO_INCREMENTAL).toBe("0");
+		expect(plain.args).not.toContain("--config");
+		expect(cached.env.CARGO_INCREMENTAL).toBeUndefined();
+		expect(cached.env.RUSTC_WRAPPER).toBe(env.RUSTC_WRAPPER);
+		expect(cached.args).toEqual([
+			...plain.args,
+			"--config",
+			"profile.test.incremental=false",
+			"--config",
+			"profile.test.package.momo-agentctl.incremental=true",
+		]);
+	});
+
+	it("partitions every name once, with isolated receipts, Home, sidecar and a catch-all", () => {
+		const cases = (prefix: string, count: number) => Array.from({ length: count }, (_, i) => `${prefix}::case_${i}`);
+		const receipts = [
+			...cases("agentctl::service::work::tests::home_repo", 15),
+			"agentctl::service::ptc::tests::private_home_example",
+			"agentctl::service::ptc::tests::home_skill_reads_example",
+		];
+		const home = cases("agentctl::service::home_repo::documents::tests", 68);
+		const sidecar = cases("sidecar::tests", 606);
+		const other = [...cases("new_module", 1695), "agentctl::service::ptc::tests::other"];
+		const tests = [...receipts, ...home, ...sidecar, ...other].sort();
+		const groups = windowsAgentctlGroups({ tests, complete: true });
+		expect(tests).toHaveLength(2387);
+		expect([...groups.values()].flat().sort()).toEqual(tests);
+		expect(groups.get("sidecar-1")).toEqual(sidecar.sort());
+		for (const [kind, names] of Object.entries({ receipts, home, other })) {
+			const parts = [...groups].filter(([id]) => id.startsWith(`${kind}-`)).map(([, part]) => part);
+			expect(parts).toHaveLength(3);
+			expect(parts.flat().sort()).toEqual(names.sort());
+			expect(Math.max(...parts.map(part => part.length))).toBe(Math.ceil(names.length / parts.length));
+		}
+		expect([...windowsAgentctlGroups({ tests: ["new"], complete: true })]).toEqual([["other-1", ["new"]]]);
+		for (const names of [[], ["name", "name"], [STAND_IN_TEST]]) {
+			expect(() => windowsAgentctlGroups({ tests: names, complete: true })).toThrow();
+		}
+		expect(() => windowsAgentctlGroups({ tests, complete: false })).toThrow();
+	});
+
+	it("stages and runs real libtest cases and refuses a bad digest, missing group or failing test", async () => {
+		const dir = realpathSync(mkdtempSync(join(tmpdir(), "agentctl test group ")));
+		try {
+			const binary = join(dir, "fixture.exe");
+			const output = join(dir, "outputs");
+			const source = join(dir, "fixture.rs");
+			const cargo = cargoPath();
+			mkdirSync(join(dir, "crates/agentctl"), { recursive: true });
+			writeFileSync(
+				source,
+				`
+				#[test] fn passes() {
+					assert_eq!(std::env::current_dir().unwrap(), std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()));
+				}
+				mod sidecar { #[test] fn fails() { panic!("detect this failure"); } }
+			`,
+			);
+			execFileSync(cargo ? rustcPath(cargo) : "rustc", ["--test", source, "-o", binary]);
+			const tests = parseTestList(execFileSync(binary, ["--list", "--format", "terse"], { encoding: "utf8" }));
+			await stageAgentctl(binary, { tests, complete: true }, dir, output);
+			const hash = createHash("sha256").update(readFileSync(binary)).digest("hex");
+			expect(readFileSync(output, "utf8")).toBe(`sha256=${hash}\ngroups=["other-1","sidecar-1"]\n`);
+			const run = (group: string, digest = hash) =>
+				spawnSync(process.execPath, [join(ACTION_DIR, "unit-shard.mjs"), "--run-agentctl", group], {
+					cwd: dir,
+					env: { ...process.env, RUNNER_TEMP: dir, AGENTCTL_SHA256: digest },
+					encoding: "utf8",
+				});
+			const pass = run("other-1");
+			expect(pass.status, pass.stderr).toBe(0);
+			expect(pass.stdout).toContain("1 passed; 0 failed");
+			expect(pass.stdout).not.toContain("sidecar::fails");
+			for (const [group, digest, message] of [
+				["other-1", "wrong", "digest mismatch"],
+				["other-2", hash, "Unknown agentctl group"],
+				["sidecar-1", hash, "agentctl group failed"],
+			]) {
+				const failed = run(group, digest);
+				expect(failed.status).not.toBe(0);
+				expect(failed.stderr).toContain(message);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 

@@ -6,7 +6,11 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { parse } from "yaml";
-import { crateFilterCoverage, unitTestLegs } from "../.github/actions/native-check/unit-shard.mjs";
+import {
+	crateFilterCoverage,
+	unitTestLegs,
+	WINDOWS_AGENTCTL_PARTS,
+} from "../.github/actions/native-check/unit-shard.mjs";
 import {
 	ALLOWED_OPTIONAL_JOB_CONCLUSIONS,
 	CI_WORKFLOW_PATH,
@@ -717,7 +721,7 @@ describe("release-ci-verify", () => {
 		}
 	});
 
-	it("keeps 55 jobs with 53 on the full release path, including the split Mac native checks (#1110, #1124)", () => {
+	it("keeps 65 jobs with 63 on the full release path, including each Windows agentctl group (#1134)", () => {
 		const { jobs } = yaml("workflows/release.yml");
 		// Without prior CI only readers and the parent-CI Linux producer are inactive.
 		const gates = Object.keys(jobs).filter(id => !["publish", "prune", "readers", "bins-linux"].includes(id));
@@ -734,12 +738,18 @@ describe("release-ci-verify", () => {
 				if (id === "tooling")
 					return sum + 1 + tooling.shard.strategy.matrix.shard.length + tooling.stock.strategy.matrix.shard.length;
 				if (id === "windows-app-set") return sum + 1 + JSON.parse(shards?.[1] ?? "[]").length;
+				if (id === "native-win-agentctl") {
+					expect(jobs[id].strategy.matrix.group).toBe(
+						expr("fromJSON(needs.native-win-agentctl-build.outputs.groups)"),
+					);
+					return sum + Object.values(WINDOWS_AGENTCTL_PARTS).reduce((n, parts) => n + parts, 0);
+				}
 				const matrix = jobs[id].strategy?.matrix;
 				return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
 			}, 0);
 		expect(jobs.prune.needs).toContain("publish");
-		expect(count([...gates, "publish", "prune"])).toBe(53);
-		expect(count(Object.keys(jobs))).toBe(55);
+		expect(count([...gates, "publish", "prune"])).toBe(63);
+		expect(count(Object.keys(jobs))).toBe(65);
 	});
 
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {

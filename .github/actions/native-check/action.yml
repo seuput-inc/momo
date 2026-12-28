@@ -15,6 +15,17 @@ inputs:
   unit-crates:
     description: "Optional lib crates (target names, comma-separated) whose unit tests this leg runs, '!a,b' for every other one; '' (default) runs every lib crate's. With 'unit' it narrows that leg; with 'integration' it also builds and runs those crates' unit tests, in the same graph as the bins and integration tests. The same `cargo test --workspace` build compiles the left-out units as empty stand-ins (rustc-stub.rs), so features and units stay the workspace's."
     default: ""
+  export-agentctl:
+    description: "Stage the dedicated Windows agentctl test executable for the release's dependent test matrix."
+    default: "false"
+
+outputs:
+  sha256:
+    description: SHA-256 of the Windows agentctl test executable
+    value: ${{ steps.unit.outputs.sha256 }}
+  groups:
+    description: Nonempty groups covering that executable's full test list
+    value: ${{ steps.unit.outputs.groups }}
 
 runs:
   using: composite
@@ -63,6 +74,19 @@ runs:
       if: steps.mac-incremental.outcome == 'success'
       shell: bash
       run: echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
+
+    # 52245702154 spent 365 s building on a dependency hit. Save only agentctl's
+    # compiler state, not another full workspace snapshot or any test executable.
+    - name: Reuse Windows agentctl test compiler work
+      id: windows-agentctl-incremental
+      if: >-
+        github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'Windows' &&
+        inputs.checks == 'unit' && inputs.unit-crates == 'momo_agentctl' &&
+        inputs.shard == '' && inputs.export-agentctl == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/momo/target/debug/incremental/momo_agentctl-*
+        key: windows-agentctl-test-incremental-v1-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}
 
     - name: cargo fmt
       if: runner.os == 'Linux' && (inputs.checks == 'all' || inputs.checks == 'clippy')
@@ -117,12 +141,15 @@ runs:
       run: cargo test --locked --workspace
 
     - name: cargo test (unit)
+      id: unit
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'unit' && inputs.shard == '' }}
       shell: bash
       working-directory: native/momo
       env:
         UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
         NATIVE_UNIT_CRATES: ${{ inputs.unit-crates }}
+        NATIVE_EXPORT_AGENTCTL: ${{ inputs.export-agentctl }}
+        NATIVE_AGENTCTL_INCREMENTAL: ${{ steps.windows-agentctl-incremental.outcome == 'success' }}
       # Start tests as Cargo finishes linking (all on macOS, heavy crates first on Linux).
       run: node "$UNIT_SHARD_SCRIPT" "1/1"
 
