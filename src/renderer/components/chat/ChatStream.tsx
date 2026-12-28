@@ -67,9 +67,6 @@ import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
 import { installPaneKeys } from "./pane-keys";
 import { ReasoningRow } from "./reasoning/ReasoningRow";
-// Every transcript mounts its selection handler. Ship it with the deferred body so an offline restore can't
-// lose the entire chat to a rejected React.lazy import after the worker's network timeout.
-import SelectionQuotePopover from "./SelectionQuotePopover";
 import { StreamingText } from "./StreamingText";
 import { FoldedReminders } from "./TodoReminderNote";
 import { StreamingReply, showsReplyText, TurnStatusRow, WORK_TURN_CLASS } from "./TranscriptLive";
@@ -1443,7 +1440,6 @@ function SessionTranscript({
 				showRow={showFindRow}
 				tabId={tabId}
 			/>
-			<SelectionQuotePopover rootRef={parentRef} tabId={tabId} />
 			<ConversationNavigator
 				activeIndex={activeConversationIndex}
 				anchors={conversationAnchors}
