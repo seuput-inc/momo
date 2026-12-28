@@ -2271,6 +2271,9 @@ fn acp_prompt_result(
         ));
     }
     if let Some(message) = warning {
+        if is_unknown_model_key(&message) {
+            return Err(model_unavailable());
+        }
         // Keep the warning verbatim. In particular a 400 must not start media recovery.
         return Err(("antigravity_error".into(), message));
     }
@@ -2478,9 +2481,20 @@ impl AcpRpcFailure {
 
     pub(super) fn into_agent_error(self) -> AgentError {
         match self {
-            Self::JsonRpc { code, message, .. } => AgentError::Protocol {
-                message: format!("{message} ({code})"),
-            },
+            Self::JsonRpc {
+                code,
+                message,
+                data,
+            } => {
+                // Setup errors lose their JSON-RPC data before reaching the turn.
+                let detail = error_fields(data.as_ref())
+                    .1
+                    .filter(|s| is_unknown_model_key(s))
+                    .unwrap_or(&message);
+                AgentError::Protocol {
+                    message: format!("{detail} ({code})"),
+                }
+            }
             Self::Agent(err) => err,
         }
     }
@@ -2519,6 +2533,24 @@ fn stream_failure(obj: &Map<String, Value>) -> (String, String) {
             .or_else(|| obj.get("data"))
             .or_else(|| obj.get("error")),
     )
+}
+
+pub const MODEL_NOT_FOUND: &str = "model_not_found";
+pub const MODEL_UNAVAILABLE_MESSAGE: &str =
+    "The model is unavailable. Choose another model or account to continue.";
+
+/// Match the rejection agy reports, including its optional JSON-RPC code, and our saved message.
+pub fn is_unknown_model_key(message: &str) -> bool {
+    static REJECTION: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?:^|: )unknown model key [^\s:]+: model not found(?: \(-?[0-9]+\))?$")
+            .expect("model key rejection pattern")
+    });
+    let message = message.trim();
+    message == MODEL_UNAVAILABLE_MESSAGE || REJECTION.is_match(message)
+}
+
+fn model_unavailable() -> (String, String) {
+    (MODEL_NOT_FOUND.into(), MODEL_UNAVAILABLE_MESSAGE.into())
 }
 
 /// Normalizes Antigravity `RESOURCE_EXHAUSTED` / HTTP 429 / quota errors into the structured
@@ -2581,6 +2613,9 @@ pub fn normalize_antigravity_error(
         .iter()
         .any(|needle| lower_msg.contains(needle));
     if !is_quota {
+        if is_unknown_model_key(raw_message) || detail.is_some_and(is_unknown_model_key) {
+            return model_unavailable();
+        }
         return (default_code.to_owned(), raw_message.to_owned());
     }
     let mut message = raw_message.to_owned();
@@ -3217,6 +3252,23 @@ impl AntigravitySessionRuntime {
             transcript.forget_native_id(&previous.native_id)?;
         }
         Ok(())
+    }
+
+    /// A new account can acquire a real conversation id before it accepts the
+    /// handoff. A restored adapter has only the journal, not initial_history.
+    fn keep_rejected_handoff(&self, turn_gen: Option<u64>) {
+        let mut transcript = self.journal.transcript.relock();
+        if transcript.is_stale(turn_gen) || transcript.turn_has_tools() {
+            return;
+        }
+        // Pending takes precedence over the in-memory copy. Keep that copy
+        // available to the live tab even if the journal write fails.
+        if let Err(error) = transcript.request_handoff("") {
+            eprintln!("[antigravity] could not save pending account handoff: {error}");
+        }
+        self.pending_handoff_history
+            .relock()
+            .clone_from(&self.spec.initial_history);
     }
 
     /// The window of the model this turn runs, for a conversation agy measured: what agy said of the same model, else
@@ -4870,10 +4922,10 @@ impl AgentAdapter for AntigravityCliAdapter {
                 // A conversation that continues the chat but never answered the message with the earlier ones (it
                 // failed, was stopped or refused) does not hold them: a new conversation gets them again.
                 // One too large to resume or to go on in is left before agy has to refuse it ([`rollover`]).
-                let reason = if new_conversation {
-                    None
-                } else if handoff_pending {
+                let reason = if handoff_pending {
                     Some(rollover::Reason::Pending)
+                } else if new_conversation {
+                    None
                 } else if media::over_budget(held_media, turn_media) {
                     Some(rollover::Reason::Media)
                 } else if runtime_bg.needs_room(&input) {
@@ -4958,8 +5010,16 @@ impl AgentAdapter for AntigravityCliAdapter {
                 {
                     Some(Ok(ready)) => ready,
                     Some(Err((msg, err_code, err_msg))) => {
+                        let notice = if err_code == MODEL_NOT_FOUND {
+                            if !handoff.is_empty() {
+                                runtime_bg.keep_rejected_handoff(my_gen);
+                            }
+                            &err_msg
+                        } else {
+                            &msg
+                        };
                         if let Err(rec_err) = runtime_bg.journal.record_not_sent(
-                            &msg,
+                            notice,
                             TurnCheckpointOutcome::Error,
                             my_gen,
                         ) {
@@ -5068,6 +5128,7 @@ impl AgentAdapter for AntigravityCliAdapter {
                     Opening::Current => None,
                     Opening::Continue { reason, .. } => Some(reason),
                 };
+                let carried_handoff = moved_for.is_none() && !handoff.is_empty();
                 let mut prompt_text = if let Some(reason) = moved_for {
                     eprintln!(
                         "[antigravity] continuing with bounded history ({reason:?}, held={held_media:?}, incoming={turn_media:?})"
@@ -5314,7 +5375,10 @@ impl AgentAdapter for AntigravityCliAdapter {
 
                 *runtime_bg.active_turn_child.relock() = None;
                 for event in closing {
-                    if let AgentEvent::Error { message, .. } = &event {
+                    if let AgentEvent::Error { code, message, .. } = &event {
+                        if code == MODEL_NOT_FOUND && carried_handoff {
+                            runtime_bg.keep_rejected_handoff(my_gen);
+                        }
                         runtime_bg
                             .journal
                             .transcript
@@ -10287,6 +10351,153 @@ done"#;
         assert!(message.contains("retry-after-ms=45000"));
     }
 
+    const UNKNOWN_MODEL_KEY: &str = "agent executor error: generating and executing: \
+        unknown model key MODEL_PLACEHOLDER_M535: model not found";
+
+    #[test]
+    fn unknown_model_key_in_error_data_is_distinct_from_other_missing_resources() {
+        for message in [
+            "model not found",
+            "unknown model key: model not found",
+            "unknown model key M535: permission denied",
+            "unknown model key M535: model not found in local files",
+            "file not found",
+        ] {
+            assert_eq!(
+                normalize_antigravity_error("antigravity_error", None, message, None),
+                ("antigravity_error".into(), message.into())
+            );
+        }
+        let failure = AcpRpcFailure::JsonRpc {
+            code: -32603,
+            message: "Internal error".into(),
+            data: Some(json!({"message":"unknown model key ANOTHER_KEY: model not found"})),
+        };
+        let setup = failure.clone().into_agent_error();
+        assert!(is_unknown_model_key(&setup.to_string()));
+        let (code, message) = failure.into_turn_error();
+        assert_eq!(code, "model_not_found");
+        assert_eq!(
+            message,
+            "The model is unavailable. Choose another model or account to continue."
+        );
+        assert!(is_unknown_model_key(&message));
+        assert_eq!(
+            acp_prompt_result(
+                &json!({"stopReason":"end_turn"}),
+                Some(format!("\n⚠ NOT_FOUND (code 404): {UNKNOWN_MODEL_KEY}\n"))
+            ),
+            Err((code, message))
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unknown_model_key_on_the_new_account_keeps_the_report_until_its_first_answer() {
+        for (setup, reopen) in [(false, true), (false, false), (true, true), (true, false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let script = AgyScript {
+                refusal: UNKNOWN_MODEL_KEY,
+                model_fails: if setup { "conv-fresh-1" } else { "-" },
+                model_failure: UNKNOWN_MODEL_KEY,
+                ..FULL
+            };
+            let binary = media_agy(dir.path(), &script);
+            let open = || {
+                AntigravityCliAdapter::with_binary(binary.clone())
+                    .with_journal_store(Arc::new(JournalStore::new(dir.path().join("journals"))))
+            };
+            let mut adapter = open();
+            let mut spec = SessionSpec::new("recovery", dir.path());
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let mut first = spec.clone();
+            first
+                .initial_history
+                .push(crate::agent::types::HistoryMessage {
+                    role: "user".into(),
+                    content: "Blocked report from worker".into(),
+                });
+            let mut session = adapter.start(first).await.unwrap();
+            let mut events = session.take_events().unwrap();
+            let mut turn = media_turn("refuse first handoff", 1, vec![]);
+            turn.model_override = Some("gemini-4-neon".into());
+            adapter.send_turn(&session, turn).await.unwrap();
+            let seen = until_finished(&mut events).await;
+            assert_eq!(error_codes(&seen), [MODEL_NOT_FOUND]);
+            let (reason, handle) = finished_handle(&seen);
+            assert_eq!(reason, TurnFinishReason::Error);
+            let handle = handle.unwrap();
+            assert_eq!(handle.native_id, "conv-fresh-1");
+            if reopen {
+                // The restored tab has the real handle, but no initial history or live cache.
+                adapter.stop(&mut session).await.unwrap();
+                drop(adapter);
+                adapter = open();
+                session = adapter.resume(handle, spec).await.unwrap();
+                events = session.take_events().unwrap();
+            }
+            for (generation, prompt) in [(2, "continue"), (3, "new request")] {
+                adapter
+                    .send_turn(&session, media_turn(prompt, generation, vec![]))
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    finished_handle(&until_finished(&mut events).await).0,
+                    TurnFinishReason::Completed
+                );
+            }
+            adapter.stop(&mut session).await.unwrap();
+            let deliveries: Vec<_> = prompts_sent(dir.path())
+                .iter()
+                .map(|frame| {
+                    frame
+                        .to_string()
+                        .matches("Blocked report from worker")
+                        .count()
+                })
+                .collect();
+            // A setup rejection precedes session/prompt. Only the next turn should carry the report.
+            assert_eq!(
+                deliveries,
+                if setup { vec![1, 0] } else { vec![1, 1, 0] },
+                "setup={setup}, reopen={reopen}"
+            );
+            // Pending opens once even when the live memory copy also exists.
+            assert_eq!(rpc_calls(dir.path(), "session/new"), 2);
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn acp_unknown_model_key_comes_from_the_prompt_reply() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = AgyScript {
+            refusal: UNKNOWN_MODEL_KEY,
+            refuse: "*",
+            ..FULL
+        };
+        let adapter = AntigravityCliAdapter::with_binary(media_agy(dir.path(), &script))
+            .with_journal_store(Arc::new(JournalStore::new(dir.path().join("journals"))));
+        let (mut session, mut events) = media_tab(&adapter, dir.path(), None).await;
+        let mut turn = media_turn("blocked report", 1, vec![]);
+        turn.model_override = Some("gemini-4-neon".into());
+        adapter.send_turn(&session, turn).await.unwrap();
+        let seen = until_finished(&mut events).await;
+        let messages = adapter.session_messages(&session).await;
+        adapter.stop(&mut session).await.unwrap();
+
+        let requests = std::fs::read_to_string(dir.path().join("rpc.log")).unwrap();
+        assert!(requests.contains(r#""modelId":"gemini-4-neon""#));
+        assert!(!requests.contains("MODEL_PLACEHOLDER"));
+        assert_eq!(rpc_calls(dir.path(), "session/prompt"), 1);
+        assert_eq!(finished_handle(&seen).0, TurnFinishReason::Error);
+        assert_eq!(error_codes(&seen), ["model_not_found"]);
+        assert_eq!(
+            messages.last().unwrap()["errorMessage"],
+            MODEL_UNAVAILABLE_MESSAGE
+        );
+    }
+
     const BAD_ARGUMENT: &str =
         "\n⚠ INVALID_ARGUMENT (code 400): Request contains an invalid argument.\n";
 
@@ -10508,6 +10719,7 @@ done"#;
         fail: &'static str,
         hold_once: &'static str,
         model_fails: &'static str,
+        model_failure: &'static str,
         /// `session/resume` never answers, and the process reads nothing after it.
         resume_hangs: &'static str,
         /// `session/new` never answers.
@@ -10524,6 +10736,7 @@ done"#;
         fail: "-",
         hold_once: "-",
         model_fails: "-",
+        model_failure: "model unavailable here",
         resume_hangs: "-",
         new_hangs: false,
         used: 0,
@@ -10567,7 +10780,7 @@ while IFS= read -r line; do
       ;;
     *'"method":"session/set_model"'*)
       case "$sid" in
-        {model_fails}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"model unavailable here\"}}}}" ;;
+        {model_fails}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32000,\"message\":\"{model_failure}\"}}}}" ;;
         *) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{{}}}}" ;;
       esac
       ;;
@@ -10578,9 +10791,9 @@ while IFS= read -r line; do
       fi
       ;;
     *'"method":"session/prompt"'*)
-      case "$line" in
+      case "$sid:$line" in
         *'"text":"fail once"'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"failed\"}}}}" ; continue ;;
-        *'"text":"refuse once"'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ; continue ;;
+        *'"text":"refuse once"'*|conv-fresh-1:*'refuse first handoff'*) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ; continue ;;
       esac
       case "$sid" in
         {refuse}) echo "{{\"jsonrpc\":\"2.0\",\"id\":$id,\"error\":{{\"code\":-32603,\"message\":\"{refusal}\"}}}}" ;;
@@ -10606,6 +10819,7 @@ done"#,
             fail = script.fail,
             hold_once = script.hold_once,
             model_fails = script.model_fails,
+            model_failure = script.model_failure,
             refusal = script.refusal,
         );
         fake_agy(dir, "1.5.23", &body)

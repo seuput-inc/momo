@@ -251,10 +251,23 @@ impl Entry {
             return None;
         }
         let backend = self.backend.unwrap_or(crate::agent::BackendId::Omp);
-        if event["type"] == "agent_start" {
-            self.quota_notice = None;
-        } else if event["type"] == "notice" && rotation::explicit(event, backend) {
-            self.quota_notice = Some(event.clone());
+        match event["type"].as_str() {
+            Some("agent_start") => {
+                self.quota_notice = None;
+                if self.quota_retry.is_none() {
+                    self.turn_ran_tool = false;
+                }
+            }
+            Some("tool_execution_start" | "tool_execution_end") => self.turn_ran_tool = true,
+            Some("message_end") if event["message"]["role"] == "toolResult" => {
+                self.turn_ran_tool = true
+            }
+            Some("notice")
+                if rotation::explicit(event, backend) || rotation::unavailable(event) =>
+            {
+                self.quota_notice = Some(event.clone());
+            }
+            _ => {}
         }
         if !ended || event["isTerminal"] == false {
             return None;
@@ -262,9 +275,25 @@ impl Entry {
         let notice = self.quota_notice.take();
         let outcome = self.tracking.last_outcome()?;
         if self.tracking.stopped || outcome["stopReason"] != "error" {
+            self.pending_report_session = None;
             return None;
         }
         let error = notice.unwrap_or_else(|| json!({"message":outcome["errorMessage"]}));
+        if rotation::unavailable(&error) {
+            if self.turn_ran_tool || event["ranTool"] == true {
+                self.pending_report_session = None;
+                return None;
+            }
+            // A replacement account only has the report in its handoff. A
+            // further refusal there cannot repeat the original receipt.
+            if event["pendingWorkerReport"] == true {
+                self.pending_report_session = Some(self.session_generation);
+            }
+            let mut request = self.rotation_request(None)?;
+            request.phase = Some(RotationPhase::Unavailable);
+            return Some(request);
+        }
+        self.pending_report_session = None;
         if !rotation::explicit(&error, backend) {
             return None;
         }
@@ -1553,6 +1582,14 @@ fn mail_switch_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<Res
         if id == 7614 {
             MAIL_SWITCH_GATE.acquire().await.unwrap().forget();
         }
+        if id == 11420 || id == 11423 {
+            // Recovery must carry the blocked report once. A later wake still
+            // outstanding in the sender's outbox will arrive on its own.
+            assert_eq!(
+                item["initialHistory"],
+                json!([{"role":"user","content":"report"}])
+            );
+        }
         let lane = lane.unwrap();
         super::ctx_of(id)
             .unwrap()
@@ -1602,6 +1639,193 @@ fn mail_switch_pool(
     });
     ctx.name_lane("child", Some(first.to_owned()));
     ctx
+}
+
+#[cfg(test)]
+const UNKNOWN_MODEL_KEY: &str = "agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found";
+
+#[test]
+fn unknown_model_key_keeps_an_unanswered_handoff_until_an_answer() {
+    let mut entry = Entry::new(1, "handoff".into(), 6, "agent".into(), "ready".into());
+    entry.account_id = Some("replacement".into());
+    entry.pending_report_session = Some(entry.session_generation);
+    let mut serial = 0;
+    for refused in [true, false] {
+        let reply = if refused {
+            json!({"role":"assistant","stopReason":"error","errorMessage":UNKNOWN_MODEL_KEY})
+        } else {
+            json!({"role":"assistant","stopReason":"stop","content":"Resolved"})
+        };
+        for event in [
+            json!({"type":"agent_start"}),
+            json!({"type":"agent_end","messages":[reply]}),
+        ] {
+            let ended = entry.tracking.track(&event, 1, &mut serial, false);
+            assert_eq!(
+                entry.terminal_rejection(&event, ended).is_some(),
+                refused && ended
+            );
+        }
+        assert_eq!(entry.pending_report_session.is_some(), refused);
+    }
+}
+
+#[test]
+fn unknown_model_key_does_not_retry_a_terminal_batch_with_a_tool_result() {
+    let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+    entry.account_id = Some("current".into());
+    let events = super::page::project_events(&[
+        json!({"type":"agent_start"}),
+        json!({"type":"agent_end","pendingWorkerReport":true,"messages":[
+            {"role":"toolResult","toolName":"write"},
+            {"role":"assistant","stopReason":"error","errorMessage":UNKNOWN_MODEL_KEY}
+        ]}),
+    ]);
+    let mut serial = 0;
+    for event in events {
+        let ended = entry.tracking.track(&event, 1, &mut serial, false);
+        assert!(entry.terminal_rejection(&event, ended).is_none());
+    }
+    assert_eq!(entry.pending_report_session, None);
+}
+
+#[tokio::test]
+async fn unknown_model_key_recovers_a_blocked_report_once_and_never_cools_the_account() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::sidecar;
+    let agy = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    for (id, case) in [
+        (11420, "sibling"),
+        (11421, "fallback"),
+        (11422, "role"),
+        (11423, "manual"),
+        (11424, "tool"),
+        (11425, "other-trigger"),
+        (11426, "ordinary"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (reg, first, second) = omp_and_antigravity(dir.path(), id);
+        let model = if matches!(case, "sibling" | "tool") {
+            "gemini-4-neon"
+        } else {
+            "another-model"
+        };
+        let mut data: Value =
+            serde_json::from_slice(&std::fs::read(reg.accounts_file()).unwrap()).unwrap();
+        data["accounts"][1]["cachedModels"][0]["id"] = json!(model);
+        std::fs::write(reg.accounts_file(), data.to_string()).unwrap();
+        let choice = json!({"accountId":second, "modelId":model, "subProvider":"google-ai-ultra"});
+        let triggers = if case == "other-trigger" {
+            "rate_limit"
+        } else {
+            "unavailable"
+        };
+        let config = json!({
+            "defaultCoordinator":choice, "worker":choice,
+            "fallback":{"enabled":matches!(case, "fallback" | "other-trigger"),"triggers":[triggers],
+                "defaultChain":[{"accountId":second,"modelId":"retired","subProvider":"google-ai-ultra"}, choice]}
+        });
+        assert!(
+            reg.orchestration_update(serde_json::from_value(config).unwrap())
+                .ok
+        );
+        let mut report = mail_row("blocked-1");
+        report["details"]["kind"] = json!("blocked");
+        let state = Some(
+            json!({"messages":[report, mail_row("only-shown")],"journaledMail":["blocked-1"]}),
+        );
+        let mut old = sidecar::register_test_command_lane_with_state(&first, state.clone());
+        let mut next = sidecar::register_test_command_lane_with_state(&second, state);
+        let ctx = mail_switch_pool(id, reg, agy, &first);
+        if case == "role" {
+            ctx.with(|p| {
+                p.entries[0].worker_pool = super::selection::worker_pool(&json!({"role":"worker"}))
+            });
+        }
+        let mut start = vec![json!({"type":"agent_start"})];
+        if case == "tool" {
+            start.push(json!({"type":"tool_execution_start","toolName":"write"}));
+        }
+        ctx.feed(
+            "child",
+            "events",
+            &Value::Array(super::page::project_events(&start)),
+            false,
+        )
+        .await
+        .unwrap();
+        let message = if case == "sibling" {
+            crate::agent::backends::antigravity::MODEL_UNAVAILABLE_MESSAGE
+        } else {
+            UNKNOWN_MODEL_KEY
+        };
+        let end = json!({"type":"agent_end","pendingWorkerReport":case != "ordinary","messages":[
+            {"role":"assistant","stopReason":"error","errorMessage":message}
+        ]});
+        let events = super::page::project_events(std::slice::from_ref(&end));
+        ctx.feed("child", "events", &Value::Array(events), false)
+            .await
+            .unwrap();
+        if matches!(case, "manual" | "other-trigger" | "ordinary" | "tool") {
+            assert!(
+                next.try_recv().is_err() && old.try_recv().is_err(),
+                "{case}"
+            );
+            assert!(!ctx.with(|p| p.entries[0].busy()));
+            super::selection::apply_selection(
+                &ctx,
+                6,
+                &crate::accounts::SetTabSelectionRequest {
+                    tab_id: "child".into(),
+                    account_id: second.clone(),
+                    model_id: model.into(),
+                    sub_provider: Some("google-ai-ultra".into()),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        if !matches!(case, "tool" | "ordinary") {
+            let command = next
+                .try_recv()
+                .unwrap_or_else(|_| panic!("lost report: {case}"));
+            assert_eq!(command["origin"]["surface"], "continuation");
+            assert_eq!(
+                ctx.with(|p| p.entries[0].model_id.clone()).as_deref(),
+                Some(model)
+            );
+            // An identical refusal on the next account must not bounce back.
+            if case == "sibling" {
+                ctx.feed(
+                    "child",
+                    "events",
+                    &json!([{"type":"agent_start"},end]),
+                    false,
+                )
+                .await
+                .unwrap();
+                assert!(!ctx.with(|p| p.entries[0].busy()));
+            }
+            let mut resent = mail_of("blocked-1", true);
+            resent["details"]["kind"] = json!("blocked");
+            assert_eq!(
+                ctx.mail_turn_start("child", &resent).await,
+                Some(held_mail(&resent))
+            );
+        }
+        assert!(
+            crate::usage::book_for_dir(dir.path())
+                .active_cooldowns(crate::clock::now_ms())
+                .is_empty()
+        );
+        assert!(
+            next.try_recv().is_err() && old.try_recv().is_err(),
+            "{case}"
+        );
+        sidecar::unregister_test_lane(&first);
+        sidecar::unregister_test_lane(&second);
+    }
 }
 
 /// #781 review (2nd): an adapter's journal shows a waking report at once, before its turn took it, and answers for it
@@ -2044,7 +2268,8 @@ impl Ctx {
             .with(|p| p.accounts_override.clone())
             .unwrap_or_else(crate::accounts::shared_registry);
         // Publish before yielding to another worker's Spawn or TurnStart.
-        if let Err(err) = rotation::record_rejection(&registry, &request) {
+        let unavailable = request.phase == Some(RotationPhase::Unavailable);
+        if !unavailable && let Err(err) = rotation::record_rejection(&registry, &request) {
             eprintln!("momo-core: account cooldown failed: {}", err.message);
             return false;
         }
@@ -2065,8 +2290,13 @@ impl Ctx {
             e.quota_tried.push(TriedRoute {
                 account_id: request.account_id.clone(),
                 provider: e.sub_provider.clone(),
+                model: if unavailable {
+                    e.model_id.clone()
+                } else {
+                    None
+                },
             });
-            if let Some(pool) = &mut e.worker_pool {
+            if !unavailable && let Some(pool) = &mut e.worker_pool {
                 let provider = rotation::route_provider(
                     e.backend.unwrap_or(crate::agent::BackendId::Omp),
                     e.sub_provider.as_deref(),
@@ -2159,6 +2389,8 @@ impl Ctx {
                 let route = TriedRoute {
                     account_id: selection.account_id,
                     provider: selection.sub_provider,
+                    model: (request.phase == Some(RotationPhase::Unavailable))
+                        .then_some(selection.model_id),
                 };
                 self.with(|p| {
                     if let Some(e) = p.entry_mut(tab) {
@@ -2168,52 +2400,109 @@ impl Ctx {
                 request.exclude_routes.push(route);
                 continue;
             }
-            super::rotation::say_switched(self, tab, &decision).await;
-            let lane = self
-                .with(|p| p.entry(tab)?.local_lane.clone())
-                .ok_or_else(disconnected)?;
-            let target = tokio::select! {
-                biased;
-                _ = cancelled.changed() => return Ok(false),
-                target = lane.turn_target() => target?,
-            };
-            let id = format!("gui-m-quota-{token}");
-            self.with(|p| {
-                let e = p
-                    .entry(tab)
-                    .filter(|e| {
-                        ticket.owns(e)
-                            && e.account_id.as_deref() == Some(account)
-                            && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
-                    })
-                    .ok_or_else(disconnected)?;
-                if p.selection_busy_except(e, Some(token)) {
-                    return Err(disconnected());
-                }
-                p.entry_mut(tab)
-                    .unwrap()
-                    .tracking
-                    .run
-                    .dispatch_pending_start(token, Some(id.clone()))
-                    .then_some(())
-                    .ok_or_else(disconnected)
-            })?;
-            let command = json!({
-                "type":"prompt","id":id,"origin":{"surface":"continuation"},
-                "message":concat!(
-                    "Continue the interrupted request in the conversation above. ",
-                    "Check existing work and tool effects first. ",
-                    "Do not repeat completed actions. Finish only the remaining work."
-                )
-            });
-            let target = target.while_live(cancelled.clone());
-            let response = tokio::select! {
-                biased;
-                _ = cancelled.changed() => return Ok(false),
-                answer = target.submit(token, command, crate::sidecar::COMMAND_TIMEOUT) => answer?,
-            };
-            return Ok(response["success"] == true && response["data"]["agentInvoked"] != false);
+            if request.phase != Some(RotationPhase::Unavailable) {
+                super::rotation::say_switched(self, tab, &decision).await;
+            }
+            return self.submit_continuation(ticket, account, cancelled).await;
         }
+    }
+
+    /// The report is in this lane's journal or the new lane's handoff already.
+    /// A manual change can wake it only while this conversation still owns it.
+    pub(super) async fn resume_pending_report(&self, tab: &str, win: i64) {
+        let Some((ticket, account, mut cancelled)) = self.with(|p| {
+            let e = p.entry(tab)?;
+            if e.pending_report_session != Some(e.session_generation)
+                || e.tracking.stopped
+                || e.status != "ready"
+                || e.local_lane.is_none()
+                || p.selection_busy(e)
+            {
+                return None;
+            }
+            let account = e.account_id.clone()?;
+            let e = p.entry_mut(tab)?;
+            let ticket = TurnTicket {
+                pool: self.out.id(),
+                win,
+                tab: tab.into(),
+                token: e.begin_quota_retry(),
+                page_input: false,
+                session: e.session_generation,
+            };
+            Some((ticket, account, e.quota_retry.as_ref()?.live.subscribe()))
+        }) else {
+            return;
+        };
+        if !matches!(
+            self.submit_continuation(&ticket, &account, &mut cancelled)
+                .await,
+            Ok(true)
+        ) {
+            self.with(|p| {
+                if let Some(e) = p.entry_mut(tab)
+                    && e.quota_retry
+                        .as_ref()
+                        .is_some_and(|r| r.token == ticket.token)
+                {
+                    e.cancel_quota_retry();
+                }
+            });
+        }
+    }
+
+    async fn submit_continuation(
+        &self,
+        ticket: &TurnTicket,
+        account: &str,
+        cancelled: &mut tokio::sync::watch::Receiver<()>,
+    ) -> Result<bool, Fault> {
+        let tab = &ticket.tab;
+        let token = ticket.token;
+        let lane = self
+            .with(|p| p.entry(tab)?.local_lane.clone())
+            .ok_or_else(disconnected)?;
+        let target = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return Ok(false),
+            target = lane.turn_target() => target?,
+        };
+        let id = format!("gui-m-quota-{token}");
+        self.with(|p| {
+            let e = p
+                .entry(tab)
+                .filter(|e| {
+                    ticket.owns(e)
+                        && e.account_id.as_deref() == Some(account)
+                        && e.local_lane.as_ref().is_some_and(|l| l.same_lane(&lane))
+                })
+                .ok_or_else(disconnected)?;
+            if p.selection_busy_except(e, Some(token)) {
+                return Err(disconnected());
+            }
+            p.entry_mut(tab)
+                .unwrap()
+                .tracking
+                .run
+                .dispatch_pending_start(token, Some(id.clone()))
+                .then_some(())
+                .ok_or_else(disconnected)
+        })?;
+        let command = json!({
+            "type":"prompt","id":id,"origin":{"surface":"continuation"},
+            "message":concat!(
+                "Continue the interrupted request in the conversation above. ",
+                "Check existing work and tool effects first. ",
+                "Do not repeat completed actions. Finish only the remaining work."
+            )
+        });
+        let target = target.while_live(cancelled.clone());
+        let response = tokio::select! {
+            biased;
+            _ = cancelled.changed() => return Ok(false),
+            answer = target.submit(token, command, crate::sidecar::COMMAND_TIMEOUT) => answer?,
+        };
+        Ok(response["success"] == true && response["data"]["agentInvoked"] != false)
     }
 }
 
