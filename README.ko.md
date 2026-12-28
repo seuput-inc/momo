@@ -122,9 +122,7 @@ bun run dev
 
 `bun run dev`는 필요에 따라 네이티브 실행 파일과 Tauri 호스트를 빌드하고, 변경 사항을 바로 반영하는 렌더러를 별도 `momo-dev` 프로필로 실행합니다.
 
-릴리스 워크플로는 Windows `agentctl` 테스트 실행 파일을 한 번만 빌드합니다. 10개 그룹이 각각 실행 파일의 SHA-256을 확인한 뒤 병렬로 테스트합니다. Windows 앱 테스트 여섯 그룹은 빌드 중에 준비하고, 서비스 테스트는 실행 파일이 준비되는 즉시 시작합니다.
-
-macOS에서는 Tauri 검사를 병렬로 실행합니다. 나머지 단위 테스트가 끝나면 Clippy 검사를 시작하고, 메모리 업그레이드 검사가 끝나면 서명된 앱의 업데이트를 확인합니다. Windows `agentctl`과 macOS의 Rust 테스트 세 그룹은 빌드 도구가 정리하기 전에 각자의 증분 컴파일 결과를 저장합니다.
+릴리스 워크플로는 Windows `agentctl` 테스트 실행 파일을 한 번만 빌드하고 10개 그룹이 각각 SHA-256을 확인한 뒤 병렬로 테스트합니다. Windows 앱 테스트 여섯 그룹은 빌드 중에 준비하고 서비스 테스트는 실행 파일이 준비되는 즉시 시작합니다. macOS에서는 Tauri 검사를 병렬로 실행하고, 나머지 단위 테스트가 끝나면 Clippy 검사를, 메모리 업그레이드 검사가 끝나면 서명된 앱의 업데이트 검사를 시작합니다. Windows `agentctl`과 macOS의 Rust 테스트 세 그룹은 정리 전에 증분 컴파일 결과를 따로 저장합니다.
 
 - [Rust 워크스페이스](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
 - [별도 Tauri 빌드](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell`과 의존 크레이트 `momo-shell`, `momo-shell-preview`.
