@@ -395,6 +395,16 @@ export function isVisibleLiveMessage(message: AgentMessage): boolean {
 	return shown !== null && isVisibleTranscriptMessage(shown);
 }
 
+/** A finalized message already draws its call. The local execution clock can be
+ * later than the host's next stream, especially when parallel calls arrive together. */
+export function isStreamingTool(entry: ToolEntry, streamStart: number): boolean {
+	return (
+		entry.declaredAt === undefined &&
+		(entry.status === "pending" || entry.status === "running") &&
+		entry.startTime >= streamStart
+	);
+}
+
 /** Whether the in-flight turn owns a real visible row right now. */
 export function hasStreamingTranscriptContent(
 	message: AgentMessage | null,
@@ -408,7 +418,7 @@ export function hasStreamingTranscriptContent(
 	if (isVisibleLiveMessage(message)) return true;
 	const streamStart = messageTimestampMs(message);
 	for (const entry of liveTools.values()) {
-		if ((entry.status === "pending" || entry.status === "running") && entry.startTime >= streamStart) return true;
+		if (isStreamingTool(entry, streamStart)) return true;
 	}
 	return false;
 }

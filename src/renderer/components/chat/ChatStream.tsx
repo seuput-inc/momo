@@ -47,6 +47,7 @@ import {
 	endsOnSteer,
 	type HistoryRow,
 	indexTranscriptRowKeys,
+	isStreamingTool,
 	isVisibleLiveMessage,
 	liveWorkTail,
 	type MountedTranscriptRow,
@@ -240,7 +241,7 @@ function SessionTranscript({
 		if (!streamingMessage) return false;
 		const streamStart = messageTimestampMs(streamingMessage);
 		for (const entry of s.liveTools.values()) {
-			if (entry.startTime >= streamStart) return true;
+			if (isStreamingTool(entry, streamStart)) return true;
 		}
 		return false;
 	});
@@ -1473,9 +1474,8 @@ const NO_LIVE_TOOLS: ReadonlyMap<string, ToolEntry> = new Map();
  * The streaming message's work so far. `streamingMessage.content` only fills
  * at message_end; mid-stream the live tool calls accumulate in the tools
  * store's live set (toolcall_delta → pending while args stream,
- * tool_execution_start → running), so those entries count too. Entries from
- * before this stream started (hydrated history that never finished) are
- * excluded by start time.
+ * tool_execution_start → running), so those entries count too until the
+ * finalized message takes over the call.
  */
 function liveProcessParts(streamingMessage: AgentMessage, liveTools: ReadonlyMap<string, ToolEntry>) {
 	const content = Array.isArray(streamingMessage.content) ? streamingMessage.content : [];
@@ -1484,8 +1484,7 @@ function liveProcessParts(streamingMessage: AgentMessage, liveTools: ReadonlyMap
 	const contentIds = new Set(toolCalls.map(block => toolEntryKey(block)));
 	const streamTools: Array<{ id: string; entry: ToolEntry }> = [];
 	for (const [id, entry] of liveTools) {
-		if (contentIds.has(id)) continue;
-		if (entry.startTime < streamStart) continue;
+		if (contentIds.has(id) || !isStreamingTool(entry, streamStart)) continue;
 		streamTools.push({ id, entry });
 	}
 	const allCards: LiveCard[] = [
@@ -1578,15 +1577,13 @@ export const ProcessGroup = memo(function ProcessGroup({
 	const savedThoughts = useMemo(() => (hideThinking ? 0 : countThoughts(row.messages)), [hideThinking, row.messages]);
 	const hasText = useMessagesStore(s => live && showsReplyText(s));
 	const liveTools = useToolsStore(s => (live && streamingMessage ? s.liveTools : NO_LIVE_TOOLS));
-	const liveCards = useMemo(
-		() => (streamingMessage ? liveProcessParts(streamingMessage, liveTools).allCards : []),
-		[streamingMessage, liveTools],
-	);
-	const known = new Set(row.toolCallIds);
+	const liveCards = useMemo(() => {
+		if (!streamingMessage) return [];
+		const known = new Set(row.toolCallIds);
+		return liveProcessParts(streamingMessage, liveTools).allCards.filter(card => !known.has(card.id));
+	}, [streamingMessage, liveTools, row.toolCallIds]);
 	const toolCallIds =
-		liveCards.length === 0
-			? row.toolCallIds
-			: [...row.toolCallIds, ...liveCards.map(card => card.id).filter(id => !known.has(id))];
+		liveCards.length === 0 ? row.toolCallIds : [...row.toolCallIds, ...liveCards.map(card => card.id)];
 	const liveThinking = hasThinking && (!hideThinking || !hasText);
 	const hasWork = row.messages.length > 0 || liveCards.length > 0 || liveThinking || !!row.routedSkills?.length;
 	return (

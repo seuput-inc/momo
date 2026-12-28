@@ -204,6 +204,48 @@ describe("tools store behind a snapshot", () => {
 		expect(entryOf(store, "r1")).toBe(settled);
 	});
 
+	it("settles a queued call from its result even when both execution events were missed", () => {
+		const store = createToolsStore();
+		store.getState().applyEvents([
+			{ type: "message_end", message: call("r") },
+			{ type: "message_end", message: result("r") },
+		]);
+		const settled = entryOf(store, "r");
+		expect(settled).toMatchObject({ status: "done", startTime: 1, endTime: 2 });
+		store.getState().applyEvents([start("r"), end("r")]);
+		expect(entryOf(store, "r")).toBe(settled);
+	});
+
+	it("keeps an interrupted result terminal when the execution frames arrive late", () => {
+		const store = createToolsStore();
+		store.getState().applyEvents([
+			{ type: "message_end", message: call("r") },
+			{ type: "message_end", message: { ...result("r"), details: { __interrupted: true } } },
+		]);
+		const settled = entryOf(store, "r");
+		expect(settled?.status).toBe("aborted");
+		store.getState().applyEvents([start("r"), end("r")]);
+		expect(entryOf(store, "r")).toBe(settled);
+	});
+
+	it("ignores a previous occurrence's result while a reused call id is running", () => {
+		const store = createToolsStore();
+		const old = result("read:0");
+		store.getState().hydrateMessages([call("read:0"), old]);
+		store
+			.getState()
+			.applyEvents([
+				{ type: "message_end", message: call("read:0", 5) },
+				start("read:0"),
+				{ type: "message_end", message: old },
+			]);
+		const key = store.getState().entryKeyForCallId("read:0");
+		expect(entryOf(store, key)?.status).toBe("running");
+		store.getState().applyEvents([{ type: "message_end", message: { ...old, timestamp: 6, isError: true } }]);
+		expect(entryOf(store, key)?.status).toBe("error");
+		expect(entryOf(store, "read:0")?.status).toBe("done");
+	});
+
 	it("joins read metadata to a call the snapshot does not hold yet", () => {
 		const store = createToolsStore();
 		store.getState().applyEvents([{ type: "read_group_metadata", toolCallId: "r2", target: { path: "r2.ts" } }]);
