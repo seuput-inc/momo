@@ -1272,6 +1272,10 @@ pub(super) mod tests {
         assert!(sweep(u64::MAX).await.is_none());
         assert!(tree.join("native/momo/crates/tauri-shell/target").exists());
         cargo.unlock().unwrap();
+        // The lock and the open descriptor are separate holds.
+        #[cfg(target_os = "macos")]
+        assert!(sweep(u64::MAX).await.is_none());
+        drop(cargo);
         let aside = sweep(u64::MAX).await.unwrap();
         let (bytes, count) = aside.free(&scope).await.unwrap();
         assert_eq!(count, 2);
@@ -1386,6 +1390,7 @@ pub(super) mod tests {
         let bin = fs::File::open(tree.join("node_modules/.bin")).unwrap();
         bin.set_modified(std::time::SystemTime::now() - hour)
             .unwrap();
+        drop(bin);
         let aside = set_aside(&git, primary, cwd, u64::MAX).await.unwrap();
         let freed = aside.free(&scope).await.unwrap();
         assert_eq!(freed, (0, 0));
@@ -1549,6 +1554,7 @@ pub(super) mod tests {
         let file = fs::File::open(work.tree.join(index)).unwrap();
         file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
             .unwrap();
+        drop(file);
         work.left().await;
         assert!(out.exists(), "same size, different write time");
         stamp();
@@ -1627,9 +1633,13 @@ pub(super) mod tests {
         let file = fs::File::open(&bundle).unwrap();
         let original = file.metadata().unwrap().modified().unwrap();
         file.set_modified(original + hour).unwrap();
+        drop(file);
         work.left().await;
         assert!(bundle.exists(), "changed after optimization");
-        file.set_modified(original).unwrap();
+        fs::File::open(&bundle)
+            .unwrap()
+            .set_modified(original)
+            .unwrap();
         work.left().await;
         assert!(
             !modules.exists(),
