@@ -1707,12 +1707,19 @@ impl AgentControl {
                 ..Default::default()
             });
         }
+        let inherit_veto = !reopened
+            && joined.is_none()
+            && child.as_ref().is_some_and(|tab| tab.device.is_none())
+            && self.private_opener(caller);
         // A CLI such as Antigravity issues its pending conversation address
         // when marked as a worker. Obtain it before parking the first prompt.
         let mut marked = false;
         if let Some(tab) = child.as_mut()
             && tab.session_path.as_deref().is_none_or(str::is_empty)
-            && (tab.setup_pending || matches!(bot_spawn, Some((_, true))) || args.item.is_some())
+            && (inherit_veto
+                || tab.setup_pending
+                || matches!(bot_spawn, Some((_, true)))
+                || args.item.is_some())
         {
             // A paired host asks this owner for its lease on the worker
             // marker. Bind the address here before sending that marker.
@@ -1729,6 +1736,13 @@ impl AgentControl {
                 .and_then(Value::as_str)
                 .filter(|path| !path.is_empty())
                 .map(str::to_owned);
+        }
+        // Persist the local veto before the first prompt can reach the outbox.
+        if inherit_veto
+            && let Some(tab) = &child
+            && self.inherit_home_veto(tab).is_err()
+        {
+            return fail("Momo could not save the new worker's learning preference.");
         }
         // Bind the reservation, item and outbox to the same confirmed address.
         if let Some((id, true)) = bot_spawn

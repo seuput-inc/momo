@@ -166,6 +166,28 @@ fn visibility(caller: &ControlTab) -> Vec<String> {
     ids
 }
 
+impl AgentControl {
+    /// Privacy belongs to the local profile, even before the owner connects a repo.
+    /// Never grant access to the parent's documents or copy its session path.
+    pub(in crate::agentctl::service) fn private_opener(&self, caller: &ControlTab) -> bool {
+        if caller.device.is_some() {
+            return false;
+        }
+        self.home.connection.get().is_some_and(|connection| {
+            visibility(caller)
+                .last()
+                .is_some_and(|key| connection.home.session_private(key, None) != Ok(false))
+        })
+    }
+
+    pub(in crate::agentctl::service) fn inherit_home_veto(&self, child: &ControlTab) -> Result<()> {
+        let home = &self.home.connection.get().ok_or(Error::NotConnected)?.home;
+        let key = visibility(child).pop().ok_or(Error::Forbidden)?;
+        home.session_private(&key, Some(true))?;
+        Ok(())
+    }
+}
+
 impl HomeTurn {
     /// Use the same local identity as queued proofs. Prefer the backend's
     /// journal reference over a provider ID that another backend could reuse.
