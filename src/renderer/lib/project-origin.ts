@@ -6,13 +6,16 @@ import {
 	worktreeFolderSlug,
 } from "../../shared/project-origin";
 import { useProjectOrigins } from "../stores/project-origins";
+import { useBotFolderName } from "./bot-folder-name";
 import { useT } from "./i18n";
 
 /** How a folder presents itself: the name to show, the tooltip with the full path, and what git says it is. */
 export interface ProjectName {
+	/** The registered name of a default bot folder, also used in place of its path in labels. */
+	botName?: string;
 	/** `acme-web` for a main checkout's folder, `acme-web · Parallel work` for a linked worktree. */
 	name: string;
-	/** The full path; for a linked worktree also the project it was cut from. */
+	/** The bot's name or the full path, including a linked worktree's original project. */
 	tooltip: string;
 	/** The origin when `cwd` is a linked worktree, else null. */
 	worktree: ProjectOrigin | null;
@@ -32,8 +35,9 @@ export interface ProjectName {
 export function useProjectNames(
 	cwds: readonly string[],
 	version?: unknown,
-): (cwd: string, title?: string | null) => ProjectName {
+): (cwd: string, title?: string | null, device?: string) => ProjectName {
 	const t = useT();
+	const nameOfBot = useBotFolderName();
 	const agentLabel = t("project.worktree.agent");
 	const origins = useProjectOrigins(state => state.origins);
 	const key = cwds.join("\n");
@@ -44,8 +48,10 @@ export function useProjectNames(
 		useProjectOrigins.getState().recheck(list);
 	}, [key, version]);
 	return useCallback(
-		(cwd, title) => {
-			const origin = origins[cwd];
+		(cwd, title, device) => {
+			const botName = nameOfBot(cwd, device);
+			if (botName) return { botName, name: botName, tooltip: botName, root: cwd, worktree: null, gone: false };
+			const origin = device ? undefined : origins[cwd];
 			const linked = origin?.worktree ? origin : null;
 			const name = projectDisplayName(linked, worktreeFolderSlug(cwd) || cwd, agentLabel, title);
 			return {
@@ -56,6 +62,6 @@ export function useProjectNames(
 				gone: origin === null && isMomoWorktreeFolder(cwd),
 			};
 		},
-		[origins, agentLabel, t],
+		[origins, agentLabel, t, nameOfBot],
 	);
 }

@@ -13,7 +13,7 @@
 import { ExternalLink } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { useT } from "../../lib/i18n";
-import { useProjectNames } from "../../lib/project-origin";
+import { type ProjectName, useProjectNames } from "../../lib/project-origin";
 import { laneState } from "../../lib/session-lane";
 import { sessionDisplayParts, type TitleParts } from "../../lib/session-title";
 import { useSidebarPrefs } from "../../stores/sidebar-prefs";
@@ -101,8 +101,13 @@ export function BoardPage() {
 	const tabs = useTabsStore(state => state.tabs);
 	const archived = useSidebarPrefs(state => state.archivedSessions);
 	const cards = useMemo(() => boardCards(computers, tabs, new Set(archived)), [computers, tabs, archived]);
-	const projectNames = useProjectNames(useMemo(() => [...new Set(cards.map(card => card.cwd))], [cards]));
-	const projectOf = useCallback((cwd: string) => projectNames(cwd).name, [projectNames]);
+	const projectNames = useProjectNames(
+		useMemo(() => [...new Set(cards.filter(card => !card.device).map(card => card.cwd))], [cards]),
+	);
+	const projectOf = useCallback(
+		({ cwd, device }: Pick<BoardCard, "cwd" | "device">) => projectNames(cwd, undefined, device),
+		[projectNames],
+	);
 	const [filter, setFilter] = useState<BoardFilter>(NO_FILTER);
 	const [group, setGroup] = useState<InboxGroup>("none");
 	const [peekKey, setPeekKey] = useState<string | null>(null);
@@ -122,12 +127,15 @@ export function BoardPage() {
 		[t, untitled],
 	);
 	const shown = useMemo(
-		() => cards.filter(card => matchesBoard(card, filter, projectOf, titleOf(card).title)),
+		() => cards.filter(card => matchesBoard(card, filter, projectOf(card).name, titleOf(card).title)),
 		[cards, filter, projectOf, titleOf],
 	);
 	const projects = useMemo(() => {
 		const counts = new Map<string, number>();
-		for (const card of cards) counts.set(projectOf(card.cwd), (counts.get(projectOf(card.cwd)) ?? 0) + 1);
+		for (const card of cards) {
+			const { name } = projectOf(card);
+			counts.set(name, (counts.get(name) ?? 0) + 1);
+		}
 		return [...counts]
 			.sort((a, b) => b[1] - a[1])
 			.slice(0, PROJECT_CHIPS)
@@ -188,7 +196,7 @@ export function BoardPage() {
 							const card = cards.find(
 								entry => entry.device === undefined && entry.sessionPath === use.sessionPath,
 							);
-							return card ? titleOf(card).title : projectOf(use.cwd);
+							return card ? titleOf(card).title : projectOf(use).name;
 						}}
 					/>
 				) : (
@@ -278,7 +286,7 @@ export function BoardPage() {
 
 interface ListProps {
 	cards: readonly BoardCard[];
-	projectOf: (cwd: string) => string;
+	projectOf: (card: BoardCard) => ProjectName;
 	titleOf: (card: BoardCard) => TitleParts;
 	onPeek: (card: BoardCard) => void;
 }
@@ -319,7 +327,7 @@ function BoardLanes({
 											onClose={onClose}
 											onOpen={onOpen}
 											onPeek={onPeek}
-											project={projectOf(card.cwd)}
+											project={projectOf(card)}
 											title={titleOf(card)}
 										/>
 									))}
@@ -349,7 +357,7 @@ function InboxList({ cards, projectOf, titleOf, onPeek, group }: ListProps & { g
 			group === "lane"
 				? [card.lane, t(LANE_KEY[card.lane])]
 				: group === "project"
-					? [projectOf(card.cwd), projectOf(card.cwd)]
+					? [projectOf(card).name, projectOf(card).name]
 					: [card.device ?? "", card.deviceName ?? t("board.thisComputer")];
 		for (const card of rows) {
 			const [key, label] = keyOf(card);
@@ -404,7 +412,7 @@ function InboxList({ cards, projectOf, titleOf, onPeek, group }: ListProps & { g
 								onClick={() => onPeek(card)}
 								secondary={
 									<span className="flex min-w-0 items-center gap-1.5">
-										<span className="min-w-0 truncate">{projectOf(card.cwd)}</span>
+										<span className="min-w-0 truncate">{projectOf(card).name}</span>
 										{card.deviceName && <Badge variant="muted">{card.deviceName}</Badge>}
 										{at && <TimeAgo className="ml-auto shrink-0 tabular-nums" iso={at} />}
 									</span>

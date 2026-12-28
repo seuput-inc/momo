@@ -193,7 +193,7 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 		),
 	);
 	const agentLabel = t("project.worktree.agent");
-	const shown = tab.kind === "chat" || !tab.cwd ? null : projectNameOf(tab.cwd);
+	const shown = tab.kind === "chat" || !tab.cwd ? null : projectNameOf(tab.cwd, undefined, tab.device);
 	// What the session does, as its summary and its sidebar row say (`sessionRun`). The header's own title wears the
 	// working cue: its turn or a compaction, or (fainter) its subagents, background work and opened sessions still
 	// working behind an idle turn; a still warning colour while it waits on the person. A session coming up, restarting
@@ -220,7 +220,9 @@ export function SplitPaneHeader({ tab, parts }: { tab: SessionTab; parts: TitleP
 					title={shown?.tooltip ?? tab.cwd}
 					className="omp-titlebar-project min-w-0 max-w-48 shrink-[4] truncate text-(--sc-text-muted)"
 				>
-					{shown ? (groupAliases[tab.cwd] ?? shown.worktree?.project ?? shown.name) : t("sidebar.chats")}
+					{shown
+						? (shown.botName ?? groupAliases[tab.cwd] ?? shown.worktree?.project ?? shown.name)
+						: t("sidebar.chats")}
 				</span>
 				{shown?.worktree && (
 					<>

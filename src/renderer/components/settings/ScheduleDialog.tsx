@@ -18,6 +18,7 @@ import {
 	WEBHOOK_WHERE_OPS,
 	type WebhookWhereOp,
 } from "../../../shared/schedules";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { errorDetail } from "../../lib/error-detail";
 import { useT } from "../../lib/i18n";
@@ -456,6 +457,7 @@ export function ScheduleDialog({
 	const problem = problemOf(draft);
 	const days = weekdayNames();
 	const botsAvailable = useBotsAvailable();
+	const nameOfBot = useBotFolderName();
 	const bots = useBotsStore(state => state.state.bots).filter(bot => bot.home && bot.device === device);
 	useEffect(() => {
 		if (botsAvailable) ensureBots();
@@ -529,7 +531,7 @@ export function ScheduleDialog({
 				<div className="flex min-w-0 items-center gap-2">
 					<span className="flex min-w-0 flex-1 text-sc-sm" data-schedule-cwd>
 						{form.cwd ? (
-							<PathText path={form.cwd} />
+							<PathText path={nameOfBot(form.cwd, device) ?? form.cwd} />
 						) : (
 							<span className="text-(--sc-text-muted)">{t("schedules.field.noFolder")}</span>
 						)}

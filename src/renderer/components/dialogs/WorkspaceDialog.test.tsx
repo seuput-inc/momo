@@ -10,7 +10,9 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RemoteDirListing, SessionInfo } from "../../../shared/ipc-types";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { useRemotePickerStore, useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
@@ -200,6 +202,38 @@ describe("WorkspaceDialog folder picker", () => {
 });
 
 describe("WorkspaceDialog rows", () => {
+	it("finds the paired bot by name but opens its original folder on the host", async () => {
+		seedTab("studio");
+		const state = useBotsStore.getState().state;
+		const folder = "C:/Users/user/.momo/bots/Old-2";
+		const cwd = folder.toLowerCase().replaceAll("/", "\\");
+		const bot = { ...quietBots("/s/home", true)[0]!, name: "Local", folder };
+		useBotsStore.setState({ state: { ...state, bots: [bot, { ...bot, device: "studio", name: "Courier" }] } });
+		omp.sessions.list.mockResolvedValue([
+			sessionAt(cwd),
+			sessionAt("/work/Old-2"),
+			sessionAt("/work/gui-demo-aabbccd"),
+		]);
+		try {
+			await mount("switch");
+			expect(
+				options()
+					.map(row => row.textContent)
+					.join(" "),
+			).toContain("/work/Old-2");
+			expect(options().some(row => row.textContent?.startsWith("gui-demo-aabbccd"))).toBe(true);
+			await type("Courier");
+			expect(options()).toHaveLength(1);
+			expect(options()[0]?.textContent).toContain("Courier");
+			expect(options()[0]?.textContent).not.toMatch(/local|old-2/i);
+			await press("Enter");
+			expect(omp.sidecar.setProject).toHaveBeenCalledWith(cwd);
+		} finally {
+			act(() => useBotsStore.setState({ state }));
+			omp.sessions.list.mockImplementation(async () => []);
+		}
+	});
+
 	it("keeps the tail of a long project path, where sibling projects differ", async () => {
 		seedTab();
 		const parent = "/private/var/folders/0m/4j2lsbfs0xg1gnc95z_6g_sc0000gn/T/momo-shell-audit-goZQw";

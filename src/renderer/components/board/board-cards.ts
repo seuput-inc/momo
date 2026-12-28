@@ -129,18 +129,13 @@ export interface BoardFilter {
 	computers: readonly string[];
 }
 
-/** Whether a card passes the filter; `projectOf` names its project as its chip does, `title` its shown title. */
-export function matchesBoard(
-	card: BoardCard,
-	filter: BoardFilter,
-	projectOf: (cwd: string) => string,
-	title: string,
-): boolean {
-	if (filter.projects.length > 0 && !filter.projects.includes(projectOf(card.cwd))) return false;
+/** Match the displayed chip and title while keeping the real folder searchable. */
+export function matchesBoard(card: BoardCard, filter: BoardFilter, project: string, title: string): boolean {
+	if (filter.projects.length > 0 && !filter.projects.includes(project)) return false;
 	if (filter.computers.length > 0 && !filter.computers.includes(card.device ?? "")) return false;
 	const query = filter.query.trim().toLowerCase();
 	if (!query) return true;
-	const text = [title, card.info?.firstMessage, card.cwd, card.deviceName, projectOf(card.cwd)]
+	const text = [title, card.info?.firstMessage, card.cwd, card.deviceName, project]
 		.filter(Boolean)
 		.join(" ")
 		.toLowerCase();

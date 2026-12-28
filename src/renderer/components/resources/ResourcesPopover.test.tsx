@@ -6,10 +6,12 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { MachineResources, SpaceState } from "../../../shared/ipc-types";
 import { machineCpuShare, machineResources } from "../../../shared/machine-resources";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { hostResourceUsageFixture, resourceUsageFixture, spaceStateFixture } from "../../dev-harness/fixture-resources";
+import { useBotsStore } from "../../stores/bots";
 import { useRemoteStore } from "../../stores/remote";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -120,6 +122,36 @@ describe("Resources popover › Memory", () => {
 			"4130",
 		]);
 		expect(sessions.act).not.toHaveBeenCalled();
+	});
+
+	it("uses the picked computer's bot name for folder labels and keeps the actual path for sleep", async () => {
+		const { state } = useBotsStore.getState();
+		const readHost = hostUse.getMockImplementation();
+		onTestFinished(() => {
+			if (readHost) hostUse.mockImplementation(readHost);
+			useBotsStore.setState({ state });
+			useRemoteStore.getState().reset();
+		});
+		const folder = "/fixture/.momo/bots/모모-2";
+		const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, name: "모모", folder };
+		const bots = [bot, { ...bot, name: "Peer", device: "pc-b" }];
+		useBotsStore.setState({ state: { ...state, bots } });
+		useRemoteStore.setState({ state: { hosts: [{ deviceId: "pc-b", state: "online" }] } as never });
+		const usage = resourceUsageFixture();
+		usage.groups = [{ ...usage.groups[0], key: folder, name: "모모-2", workspaces: [0] }];
+		Object.assign(usage.workspaces[0], { path: folder, name: "모모-2", repo: folder, repoName: "모모-2" });
+		workspaceUse.mockResolvedValueOnce(usage);
+		hostUse.mockImplementation(async (_device, detail) => machineResources(usage, detail));
+		await mount(<MemoryPane />);
+		const labels = () => all(`[data-resource-group='${folder}'] button[aria-expanded]`).map(row => row.textContent);
+		expect(labels()).toEqual(["모모", "모모"]);
+		expect(all("[data-resource-workspace]")[0].textContent).not.toContain("모모-2");
+		await click(all("[data-resources-machine='pc-b'] button")[0]);
+		expect(labels()).toEqual(["Peer", "Peer"]);
+		await click(all(`[data-resource-sleep='${folder}']`)[0]);
+		expect(document.body.textContent).toContain("Put Peer to sleep?");
+		await click(all("button").find(el => el.textContent === "Sleep"));
+		expect(sessions.act).toHaveBeenCalledWith({ kind: "sleep", path: folder }, "pc-b");
 	});
 
 	it("reorders repositories by live CPU and expands registered bot groups", async () => {

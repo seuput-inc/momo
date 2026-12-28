@@ -29,6 +29,7 @@ import { ipcErrorCode } from "../../../shared/ipc-error-codes";
 import type { FsTreeEntry, IpcFsMoved, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
 import type { RpcGitChanges } from "../../../shared/rpc-types";
 import { useShellMode } from "../../hooks/use-shell-mode";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { errorMessage } from "../../lib/error-detail";
 import { FILE_DRAG_TYPE } from "../../lib/file-drag";
 import { basename, copyText, formatBytes } from "../../lib/format";
@@ -601,6 +602,8 @@ export function FilesPanel() {
 	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === tabId));
 	const cwd = tab?.cwd ?? "";
 	const device = tab?.device;
+	const botFolderName = useBotFolderName();
+	const botName = botFolderName(cwd, device);
 	const remote = Boolean(device);
 
 	const [contentSearch, setContentSearch] = useState(searchSeq > 0);
@@ -1165,8 +1168,8 @@ export function FilesPanel() {
 	return (
 		<div className="omp-explorer flex h-full min-h-0 min-w-0 flex-col">
 			<PanelToolbar className="gap-1 px-2 py-0.5">
-				<span className="min-w-0 flex-1 truncate text-sc-xs leading-4 font-medium" title={cwd}>
-					{basename(cwd)}
+				<span className="min-w-0 flex-1 truncate text-sc-xs leading-4 font-medium" title={botName ?? cwd}>
+					{botName ?? basename(cwd)}
 				</span>
 				{fileCount > 0 && (
 					<span className="sr-only" data-file-count>

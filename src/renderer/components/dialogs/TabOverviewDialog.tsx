@@ -6,6 +6,7 @@
 import { ArrowDown, ArrowUp, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { combinedTitle } from "../../lib/session-title";
@@ -29,6 +30,7 @@ export function TabOverviewDialog() {
 	const pageTitles = usePageTabTitles();
 	const tabs = mergeStrip(sessions, pages.tabs, pages.order);
 	const listedRowOf = useTabListRows();
+	const nameOfBot = useBotFolderName();
 	const activeSession = useTabsStore(s => s.activeTabId);
 	const activeTabId = useUiStore(s => s.pageTab) ?? activeSession;
 	const mru = useTabHistoryStore(s => s.mru);
@@ -44,7 +46,10 @@ export function TabOverviewDialog() {
 	const listed = [...base, ...tabs.filter(tab => !base.includes(tab))];
 	const needle = query.trim().toLowerCase();
 	const rows = needle
-		? listed.filter(tab => `${labelOf(tab)} ${isPageTab(tab) ? "" : tab.cwd}`.toLowerCase().includes(needle))
+		? listed.filter(tab => {
+				const folder = isPageTab(tab) ? "" : `${tab.cwd} ${nameOfBot(tab.cwd, tab.device) ?? ""}`;
+				return `${labelOf(tab)} ${folder}`.toLowerCase().includes(needle);
+			})
 		: listed;
 	const reorderable = sort === "order" && !query.trim();
 
@@ -157,7 +162,9 @@ export function TabOverviewDialog() {
 									titleClassName="font-medium text-(--sc-text)"
 								/>
 								{!isPageTab(tab) && (
-									<span className="block truncate text-sc-xs text-(--sc-text-muted)">{tab.cwd}</span>
+									<span className="block truncate text-sc-xs text-(--sc-text-muted)">
+										{nameOfBot(tab.cwd, tab.device) ?? tab.cwd}
+									</span>
 								)}
 							</span>
 							{tab.id === activeTabId && (

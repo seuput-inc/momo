@@ -4,7 +4,9 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { TabOverviewDialog } from "./TabOverviewDialog";
@@ -84,6 +86,28 @@ afterEach(async () => {
 });
 
 describe("TabOverviewDialog search", () => {
+	it("shows and finds a paired bot by its current name and keeps its actual folder searchable", async () => {
+		const state = useBotsStore.getState().state;
+		const folder = "/fixture/.momo/bots/모모-2";
+		const bot = { ...quietBots("/sessions/home", true)[0]!, folder, name: "Courier", device: "studio" };
+		act(() => {
+			useBotsStore.setState({ state: { ...state, bots: [bot] } });
+			useTabsStore.setState(s => ({
+				tabs: s.tabs.map(tab => (tab.id === "b" ? { ...tab, device: bot.device, cwd: folder } : tab)),
+			}));
+		});
+		try {
+			await type("Courier");
+			expect(highlighted()[0]).toContain("beta");
+			expect(highlighted()[0]).toContain("Courier");
+			await type("모모-2");
+			expect(highlighted()[0]).toContain("Courier");
+			expect(highlighted()[0]).not.toContain("모모-2");
+		} finally {
+			act(() => useBotsStore.setState({ state }));
+		}
+	});
+
 	it("keeps a highlight after ↓ on no results, and starts each query at the top match", async () => {
 		await key("ArrowDown");
 		await key("ArrowDown");

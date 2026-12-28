@@ -126,12 +126,14 @@ function compareAlpha(a: SessionInfo, b: SessionInfo): number {
  * verbatim) rank purely by the active sort; pure fuzzy/acronym matches follow,
  * ranked by score. An empty query returns the full list in sort order. `repo:`
  * and `path:` tokens filter before ranking (`repoOf` names a session's project).
+ * A folder's current display label can change while the session metadata stays cached.
  */
 export function rankSessions(
 	sessions: SessionInfo[],
 	query: string,
 	sort: SessionSortMode = "recent",
 	repoOf?: (session: Pick<SessionInfo, "cwd">) => string,
+	folderLabel?: (session: SessionInfo) => string | undefined,
 ): SessionInfo[] {
 	const tiebreak = sort === "alpha" ? compareAlpha : compareRecency;
 	const split = splitSessionQuery(query);
@@ -145,7 +147,8 @@ export function rankSessions(
 	const literal: { session: SessionInfo; index: number }[] = [];
 	const fuzzy: { session: SessionInfo; score: number; index: number }[] = [];
 	pool.forEach((session, index) => {
-		const text = haystack(session);
+		const label = folderLabel?.(session);
+		const text = label ? `${haystack(session)} ${label.toLowerCase()}` : haystack(session);
 		if (tokens.every(token => text.includes(token))) {
 			literal.push({ session, index });
 			return;

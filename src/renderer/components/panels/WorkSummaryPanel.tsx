@@ -5,10 +5,12 @@
 import { Check, Circle, GitBranch, Globe, Minus, Square, SquareTerminal, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useBackgroundJobs, useJobsRead } from "../../hooks/use-background-jobs";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { cx, formatAgo, formatDuration } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useMinuteTick, useNowTick } from "../../lib/now-tick";
 import { useTabRpc } from "../../lib/tab-rpc";
+import { useFocusedTabDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { toastError } from "../../stores/toast";
 import { useTodoStore } from "../../stores/todo";
@@ -34,11 +36,14 @@ const TODO_ROW_TONE: Record<TodoRow["status"], string> = {
 
 function WorktreeSection({ repository: { changes, compare }, cwd }: { repository: Repository; cwd: string }) {
 	const t = useT();
+	const botFolderName = useBotFolderName();
+	const device = useFocusedTabDevice();
+	const folderLabel = botFolderName(cwd, device) ?? cwd;
 	if (changes && !changes.isRepo)
 		return (
 			<PanelSection label={t("work.summary.worktree")} name="worktree">
 				<p className="text-sc-xs text-(--sc-text-muted)">{t("work.summary.worktree.none")}</p>
-				{cwd && <PathText className="mt-1 text-sc-2xs text-(--sc-text-subtle)" path={cwd} />}
+				{cwd && <PathText className="mt-1 text-sc-2xs text-(--sc-text-subtle)" path={folderLabel} />}
 			</PanelSection>
 		);
 	const facts = [
@@ -60,7 +65,7 @@ function WorktreeSection({ repository: { changes, compare }, cwd }: { repository
 						{facts.join(" · ")}
 					</p>
 				)}
-				{cwd && <PathText className="mt-0.5 text-sc-2xs text-(--sc-text-subtle)" path={cwd} />}
+				{cwd && <PathText className="mt-0.5 text-sc-2xs text-(--sc-text-subtle)" path={folderLabel} />}
 			</div>
 		</PanelSection>
 	);

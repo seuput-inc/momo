@@ -8915,6 +8915,7 @@ export const en: Record<string, string> = {
 	"bots.settings.agent": "Agent",
 	"bots.settings.active": "Active",
 	"bots.settings.thisComputer": "This computer",
+	"bots.settings.folder": "Bot folder",
 	"bots.settings.items": "Items",
 	"bots.settings.staleAfter": "Mark items stale after",
 	"bots.settings.never": "Never",

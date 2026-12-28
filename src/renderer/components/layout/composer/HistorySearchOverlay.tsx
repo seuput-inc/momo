@@ -1,6 +1,7 @@
 import { History } from "lucide-react";
 import type { KeyboardEvent } from "react";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useBotFolderName } from "../../../lib/bot-folder-name";
 import { cx, escapeRegExp, formatTimeAgo, shortenPath } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
@@ -57,6 +58,8 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const device = useTabsStore(state => state.tabs.find(tab => tab.id === (tabId ?? state.activeTabId))?.device);
+	const botFolderName = useBotFolderName();
+	const workspace = botFolderName(cwd, device) ?? shortenPath(cwd);
 	const [results, setResults] = useState<InputHistoryEntry[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [query, setQuery] = useState("");
@@ -93,6 +96,9 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 		};
 	}, [entries, query, allWorkspaces, cwd, rpc, device, t]);
 	const selected = Math.min(index, Math.max(0, results.length - 1));
+	const folders = results.map(entry =>
+		entry.cwd ? (botFolderName(entry.cwd, entry.device) ?? shortenPath(entry.cwd)) : t("input.history.legacy"),
+	);
 
 	useEffect(() => {
 		listRef.current?.querySelector(`[data-index="${selected}"]`)?.scrollIntoView({ block: "nearest" });
@@ -195,9 +201,9 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 			</div>
 			<div
 				className="truncate border-b border-(--sc-line) px-3 py-1.5 text-sc-xs text-(--sc-text-muted)"
-				title={shortenPath(cwd)}
+				title={workspace}
 			>
-				{allWorkspaces ? t("input.history.includesLegacy") : shortenPath(cwd)}
+				{allWorkspaces ? t("input.history.includesLegacy") : workspace}
 			</div>
 
 			<div
@@ -229,7 +235,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 							onMouseDown={event => event.preventDefault()}
 							onMouseEnter={() => setIndex(rowIndex)}
 							size="sm"
-							title={entry.cwd ? shortenPath(entry.cwd) : t("input.history.legacy")}
+							title={folders[rowIndex]}
 						>
 							<span
 								className={cx(
@@ -240,7 +246,7 @@ export function HistorySearchOverlay({ cwd, onSelect, onClose, closing = false }
 								<HighlightedPrompt text={entry.prompt.replace(/\s+/g, " ").trim()} tokens={tokens} />
 								{allWorkspaces && (
 									<span className="block truncate font-mono text-sc-xs text-(--sc-text-muted)">
-										{entry.cwd ? shortenPath(entry.cwd) : t("input.history.legacy")}
+										{folders[rowIndex]}
 									</span>
 								)}
 							</span>

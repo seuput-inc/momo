@@ -19,7 +19,9 @@ import type {
 	ResourceWorkspace,
 } from "../../../shared/ipc-types";
 import { machineCpuShare, machineResources, momoCpu } from "../../../shared/machine-resources";
+import { pathBaseName } from "../../../shared/project-origin";
 import { parseTerminalOwner, SCRATCH_TERMINAL_TAB } from "../../../shared/terminal-types";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { errorDetail } from "../../lib/error-detail";
 import { basename, cx, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -338,6 +340,7 @@ export function MemoryPane({
 }) {
 	const [sort, setSort] = useState<Sort>("memory");
 	const t = useT();
+	const botFolderName = useBotFolderName();
 	const hosts = usePairedHosts();
 	const ownName = useRemoteStore(store => store.state?.host?.name);
 	const focused = useFocusedHost();
@@ -488,6 +491,20 @@ export function MemoryPane({
 				{here && failed && <InlineNotice title={t("resources.memory.unreadable")} tone="warning" />}
 			</div>
 		);
+	// Loose terminals can use the folder name for both rows. Keep names supplied by the host.
+	const folderLabel = (path: string, name: string) => {
+		if (!path || (name && name !== path && name !== pathBaseName(path))) return name;
+		return botFolderName(path, device ?? undefined) ?? name;
+	};
+	const workspaceForDisplay = (index: number) => {
+		const workspace = usage.workspaces[index];
+		const { repo, repoName } = workspace;
+		return {
+			...workspace,
+			name: folderLabel(workspace.path, workspace.name),
+			repoName: repo && repoName ? folderLabel(repo, repoName) : repoName,
+		};
+	};
 	const workspaceRow = (workspace: ResourceWorkspace, parent: string) => {
 		const key = `w:${parent}:${workspace.botId ?? workspace.path}`;
 		return (
@@ -743,7 +760,7 @@ export function MemoryPane({
 					<ul className="flex flex-col">
 						{sorted(
 							[
-								...usage.groups.map(g => ({ ...g, type: "repo" as const })),
+								...usage.groups.map(g => ({ ...g, type: "repo" as const, name: folderLabel(g.key, g.name) })),
 								{ type: "app" as const, name: t("resources.memory.app"), ...usage.app },
 								{ type: "closed" as const, name: t("resources.memory.closed"), ...usage.closed },
 							],
@@ -760,11 +777,9 @@ export function MemoryPane({
 									open={!open.has(`repo:${g.key}${g.bots}`)}
 									onToggle={() => toggle(`repo:${g.key}${g.bots}`)}
 								>
-									{sorted(
-										g.workspaces.map(index => usage.workspaces[index]),
-										sort,
-										w => workspaceName(t, w),
-									).map(w => workspaceRow(w, g.key))}
+									{sorted(g.workspaces.map(workspaceForDisplay), sort, w => workspaceName(t, w)).map(w =>
+										workspaceRow(w, g.key),
+									)}
 								</ResourceRow>
 							) : g.type === "app" ? (
 								usage.app.processCount > 0 && (

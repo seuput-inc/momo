@@ -81,6 +81,7 @@ import { normalizeSessionPathKey, sameSessionPath } from "../../shared/session-p
 import { failureOf } from "../../shared/session-summary";
 import { attachTabSession, hydrateTabSession, resetRetryPending, supersedeTabHydration } from "../hooks/use-rpc-events";
 import { maxSplitPanes } from "../hooks/use-shell-mode";
+import { botFolderNames } from "../lib/bot-folder-name";
 import { basename } from "../lib/format";
 import { translate } from "../lib/i18n";
 import { sameValue } from "../lib/same-value";
@@ -1436,13 +1437,20 @@ function listedName(row: TabRow | undefined): string {
 /**
  * Chip label for the tab strip (F-HYDRATE): session title when known, else
  * the listed row's stored title or first prompt (what the sidebar and the focused tab show for a session with no
- * automatic title yet), else the cwd basename (both empty → the localized "New session"). Identical
+ * automatic title yet), else its bot name or the cwd basename (both empty → the localized "New session"). Identical
  * UNTITLED labels disambiguate with a short index suffix ("gui #2") — the
  * common same-cwd parallel-tabs case. Titled tabs are never suffixed: an
  * explicit title is itself the disambiguator, and the suffix disappears as
  * soon as a title arrives.
  */
 export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[], rowOf?: TabRowOf): string {
+	const row = rowOf?.(tab);
+	if (row?.homeName) return listedName(row);
+	if (tab.title) return shownSessionName(tab.title);
+	if (tab.task) return shownSessionName(tab.task);
+	const listed = listedName(row);
+	if (listed) return listed;
+	const nameOfBot = botFolderNames(useBotsStore.getState().state.bots);
 	// `||` everywhere: empty-string titles (never-generated auto-title slot) fall through like null. A worktree
 	// tab that is a parallel child reads as its project and kind (`acme-web · Parallel work`):
 	// the cwd basename is the hash-suffixed dir (gui-<name>-<hash7>), unreadable, and the worktree name is a date
@@ -1452,16 +1460,12 @@ export function tabChipLabel(tab: SessionTab, tabs: readonly SessionTab[], rowOf
 		if (entry.kind === "chat") return translate("sidebar.newSession");
 		const worktree = entry.worktree;
 		if (worktree && isAgentBranch(worktree.branch))
-			return `${pathBaseName(worktree.baseCwd)} · ${translate("project.worktree.agent")}`;
-		return worktree?.name || basename(entry.cwd) || translate("sidebar.newSession");
+			return `${nameOfBot(worktree.baseCwd, entry.device) ?? pathBaseName(worktree.baseCwd)} · ${translate("project.worktree.agent")}`;
+		return (
+			worktree?.name || nameOfBot(entry.cwd, entry.device) || basename(entry.cwd) || translate("sidebar.newSession")
+		);
 	};
 	const named = (entry: SessionTab) => Boolean(entry.title || entry.task) || listedName(rowOf?.(entry)) !== "";
-	const row = rowOf?.(tab);
-	if (row?.homeName) return listedName(row);
-	if (tab.title) return shownSessionName(tab.title);
-	if (tab.task) return shownSessionName(tab.task);
-	const listed = listedName(row);
-	if (listed) return listed;
 	const base = untitledBase(tab);
 	let occurrence = 0;
 	for (const entry of tabs) {

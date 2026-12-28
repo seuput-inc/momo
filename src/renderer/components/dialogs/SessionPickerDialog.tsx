@@ -194,14 +194,16 @@ function SessionPicker({ open }: { open: boolean }) {
 		return () => clearTimeout(timer);
 	}, [contentQuery, scope, open]);
 
-	const projectNameOf = useProjectNames(useMemo(() => (open ? sessions.map(s => s.cwd) : []), [open, sessions]));
+	const projectNameOf = useProjectNames(
+		useMemo(() => (open ? sessions.filter(s => !s.device).map(s => s.cwd) : []), [open, sessions]),
+	);
 	const tabs = useTabsStore(s => s.tabs);
 	const tabFor = useMemo(() => indexSessionTabs(tabs), [tabs]);
 	const summaries = useSummaryMap(undefined);
 	const projects = useMemo(() => {
 		const counts = new Map<string, number>();
 		for (const s of sessions) {
-			const name = projectNameOf(s.cwd).name;
+			const name = projectNameOf(s.cwd, undefined, s.device).name;
 			counts.set(name, (counts.get(name) ?? 0) + 1);
 		}
 		return [...counts]
@@ -211,11 +213,17 @@ function SessionPicker({ open }: { open: boolean }) {
 	}, [sessions, projectNameOf]);
 
 	const { merged, contentOnly } = useMemo(() => {
-		const repoOf = ({ cwd }: Pick<SessionInfo, "cwd">) => {
-			const p = projectNameOf(cwd);
+		const repoOf = ({ cwd, device }: Pick<SessionInfo, "cwd" | "device">) => {
+			const p = projectNameOf(cwd, undefined, device);
 			return `${p.name} ${p.root}`;
 		};
-		const ranked = rankSessions(sessions, query, sortMode, repoOf);
+		const ranked = rankSessions(
+			sessions,
+			query,
+			sortMode,
+			repoOf,
+			s => projectNameOf(s.cwd, undefined, s.device).botName,
+		);
 		const merged = contentHits.size
 			? mergeContentMatches(
 					ranked,
@@ -231,7 +239,8 @@ function SessionPicker({ open }: { open: boolean }) {
 	const { held, rest } = useMemo(
 		() =>
 			partitionSessions(merged, tabFor, (s, tab) => {
-				if (projectChips.length > 0 && !projectChips.includes(projectNameOf(s.cwd).name)) return false;
+				if (projectChips.length > 0 && !projectChips.includes(projectNameOf(s.cwd, undefined, s.device).name))
+					return false;
 				if (stateChips.length === 0) return true;
 				const run = sessionRun(summaries.get(s.path), tab?.unreadDone === true);
 				return stateChips.some(chip => (chip === "needs" ? run.waiting : chip === "working" ? run.running : !!tab));
@@ -296,7 +305,7 @@ function SessionPicker({ open }: { open: boolean }) {
 		const isCurrent = session.id === sessionId;
 		const tab = tabFor(session.path);
 		const run = sessionRun(summaries.get(session.path), tab?.unreadDone === true);
-		const projectInfo = projectNameOf(session.cwd, session.title);
+		const projectInfo = projectNameOf(session.cwd, session.title, session.device);
 		return (
 			<OptionRow
 				{...nav.rowProps(index)}
@@ -337,8 +346,11 @@ function SessionPicker({ open }: { open: boolean }) {
 					/>
 					<span className="block truncate text-sc-xs text-(--sc-text-muted)">
 						{run.signal && <span className="sr-only">{t(run.signal.labelKey)}, </span>}
-						{effectiveShowPath && session.cwd ? shortenPath(session.cwd) : projectInfo.name} ·{" "}
-						{t("sessionPicker.messageCount", { count: session.messageCount })} · {formatTimeAgo(session.modified)}
+						{effectiveShowPath && session.cwd && (!projectInfo.botName || showPath === true)
+							? shortenPath(session.cwd)
+							: projectInfo.name}{" "}
+						· {t("sessionPicker.messageCount", { count: session.messageCount })} ·{" "}
+						{formatTimeAgo(session.modified)}
 					</span>
 					{snippet && (
 						<span className="mt-0.5 block truncate text-sc-xs text-(--sc-text-secondary)">{snippet}</span>
