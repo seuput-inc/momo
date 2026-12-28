@@ -2166,6 +2166,8 @@ export interface IpcTabInfo {
 	 * link-up. It stays off the top tab strip until the person shows it, like a tab with an opener.
 	 */
 	agentOpened?: boolean;
+	/** Opened for background work. A display hint only, including for ordinary saved chats with no worker role. */
+	background?: boolean;
 	/** How the tab's last finished run ended; absent while a run is in flight or before the first one ends. */
 	lastRun?: IpcTabRunOutcome;
 	/** Paired host deviceId the tab's omp runs on; absent = this device. */
@@ -2287,9 +2289,8 @@ export interface IpcSpawnTabPayload {
 	 */
 	restoreSaved?: true;
 	/**
-	 * An agent or a rule opens the tab, not the person (`IpcTabInfo.agentOpened`): it stays off the top tab strip until
-	 * the person shows it. Main's own opens set it; a renderer's spawn only for the session an OMP account's sign-in runs
-	 * in while the add-account dialog is open (`AddAccountModalOmp.tsx`).
+	 * Keep this session off the desktop strip until the person shows it (`IpcTabInfo.background`).
+	 * Also used for the session that runs an OMP account's sign-in while the add-account dialog is open.
 	 */
 	background?: true;
 }

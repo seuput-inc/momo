@@ -45,7 +45,8 @@ import {
 } from "../../shared/split-layout";
 import { openBotChat, openBotHome } from "../components/bots/bot-launch";
 import { attachTabSession, hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks/use-rpc-events";
-import { translate } from "../lib/i18n";
+import { I18nProvider, translate } from "../lib/i18n";
+import { showSettingsOf } from "../lib/settings-device";
 import { resetSnapshotsForTest } from "../lib/snapshot-cache";
 import { focusStripAt } from "../lib/strip-tabs";
 import { closeTabsInScope, dismissStripTab } from "../lib/tab-close";
@@ -64,7 +65,12 @@ import { useModelStore } from "./model";
 import { type QueueStore, useQueueStore } from "./queue";
 import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
-import { sessionRuntime, sessionRuntimeStore, setFocusedSessionRuntime } from "./session-runtime-context";
+import {
+	SessionRuntimeProvider,
+	sessionRuntime,
+	sessionRuntimeStore,
+	setFocusedSessionRuntime,
+} from "./session-runtime-context";
 import { useSidebarPrefs } from "./sidebar-prefs";
 import { useSubagentsStore } from "./subagents";
 import { READY_WAIT_CAP_MS, tabReady } from "./tab-ready-gate";
@@ -2230,6 +2236,144 @@ describe("desktop tab order", () => {
 		omp.tabs.list.mockResolvedValueOnce(rows);
 		await useTabsStore.getState().reconcileTabs();
 	};
+
+	it.each([
+		["local Home wake", { botChatId: "helper", background: true }],
+		["paired Home join", { device: "studio", background: true }],
+		["account sign-in", { kind: "chat", background: true }],
+		["resumed turn", { agentOpened: true }],
+		["paired reconnect", { device: "studio", agentOpened: true }],
+	] as const)("keeps a %s out of the first list even if the core elected it", async (_, source) => {
+		const home = { ...row("home"), ...source, active: true, visible: true, status: "running" as const };
+		const split: SplitLayout = { axis: "columns", ratio: 0.5, first: { tabId: "home" }, second: { tabId: "A" } };
+		await boot([{ ...home, split }, row("A"), row("B")]);
+		expect(ids()).toEqual(["A", "B"]);
+		expect(useTabsStore.getState()).toMatchObject({ activeTabId: "A", split: null });
+		expect(tabOf("home")?.status).toBe("running");
+		expect(omp.tabs.close).not.toHaveBeenCalled();
+		await useTabsStore.getState().switchTab("home");
+		expect(ids()).toEqual(["A", "B", "home"]);
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+	});
+
+	it.each(["before", "during"])(
+		"keeps an unvisited Home hidden when its status arrives %s the first list",
+		async timing => {
+			const home = { ...row("home"), botChatId: "helper", background: true };
+			const { applyTabStatus, reconcileTabs } = useTabsStore.getState();
+			const answer = Promise.withResolvers<IpcTabInfo[]>();
+			omp.tabs.list.mockReturnValueOnce(answer.promise);
+			if (timing === "before") applyTabStatus(home);
+			const reading = reconcileTabs();
+			if (timing === "during") applyTabStatus({ ...home, status: "running" });
+			answer.resolve([row("A"), home]);
+			await reading;
+			expect(ids()).toEqual(["A"]);
+			expect(tabOf("home")?.status).toBe(timing === "during" ? "running" : "ready");
+			applyTabStatus({ ...row("home"), accountId: "another", status: "restarting" });
+			expect(ids()).toEqual(["A"]);
+		},
+	);
+
+	it("keeps the position of a Home the person showed after it woke", async () => {
+		const home = { ...row("home"), botChatId: "helper", background: true };
+		await boot([row("A"), home, row("B")]);
+		expect(ids()).toEqual(["A", "B"]);
+		const { switchTab, moveTab, reset } = useTabsStore.getState();
+		await switchTab("home");
+		await moveTab("home", 1);
+		await switchTab("A");
+		const tabs = useTabsStore.getState().tabs.map(tab => ({ ...tab, ghost: true as const }));
+		reset();
+		useTabsStore.setState({ tabs, activeTabId: "A" });
+		await boot([row("A"), row("B"), { ...home, tabId: "new" }]);
+		expect(ids()).toEqual(["A", "new", "B"]);
+	});
+
+	it("opens the hidden running Home on its own transcript with Stop available", async () => {
+		const bot = { id: "games", folder: "/bots/games", home: "thread_home" };
+		const home = {
+			...tabInfo("held", bot.folder, "running"),
+			botChatId: bot.id,
+			sessionPath: bot.home,
+			sessionId: bot.home,
+			background: true,
+		};
+		await boot([row("A"), home]);
+		expect(ids()).toEqual(["A"]);
+		const runtime = sessionRuntime("held")!;
+		const history = [msg("earlier question"), msg("current work")];
+		omp.rpc.getState.mockResolvedValue(
+			ok(
+				serverState({
+					sessionId: bot.home,
+					sessionFile: bot.home,
+					cwd: bot.folder,
+					isStreaming: true,
+					messageCount: history.length,
+				}),
+			),
+		);
+		omp.rpc.getTranscriptPage.mockResolvedValue(ok({ messages: history, totalMessages: history.length }));
+		expect(await openBotHome(bot)).toBe("held");
+		expect(omp.tabs.openBotChat).not.toHaveBeenCalled();
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		expect(omp.tabs.setActive).toHaveBeenLastCalledWith("held");
+		expect(sessionRuntime("held")).toBe(runtime);
+		expect(ids()).toEqual(["A", "held"]);
+		expect(tabOf("held")).toMatchObject({ status: "running", sessionPath: bot.home });
+		expect(useMessagesStore.getState().messages).toEqual(history);
+		expect(useSessionStore.getState()).toMatchObject({ sessionId: bot.home, isStreaming: true });
+		Object.assign(omp.events, {
+			onTabCommandsUpdate: () => () => {},
+			onConfigUpdate: () => () => {},
+			onBatch: () => () => {},
+		});
+		const { InputArea } = await import("../components/layout/composer/InputArea");
+		const element = document.createElement("div");
+		const root = createRoot(element as unknown as Element);
+		try {
+			await act(async () =>
+				root.render(
+					<I18nProvider>
+						<SessionRuntimeProvider runtime={runtime}>
+							<InputArea />
+						</SessionRuntimeProvider>
+					</I18nProvider>,
+				),
+			);
+			const stop = element.querySelector('button[data-send-state="stop"]');
+			expect(stop?.getAttribute("aria-label")).toBe(translate("input.abort"));
+			expect(stop?.hasAttribute("disabled")).toBe(false);
+		} finally {
+			await act(async () => root.unmount());
+		}
+	});
+
+	it("does not turn a hidden paired session's redirect into a request to show its holder", async () => {
+		await boot([row("A")]);
+		const { applyTabStatus, applyTabList } = useTabsStore.getState();
+		const owner = { ...row("owner"), device: "studio" };
+		applyTabStatus(owner);
+		applyTabStatus({ ...owner, tabId: "join" });
+		await applyTabList([row("A"), owner], ["join"], { tabId: "owner" });
+		expect(ids()).toEqual(["A"]);
+		expect(tabOf("join")).toBeUndefined();
+		expect(tabOf("owner")).toBeDefined();
+		expect(useTabsStore.getState().activeTabId).toBe("A");
+	});
+
+	it("does not select a dismissed Home when switching the device in Settings", async () => {
+		await boot([
+			row("A"),
+			{ ...row("home"), device: "studio", botChatId: "helper" },
+			{ ...row("B"), device: "studio" },
+		]);
+		await useTabsStore.getState().hideTabFromStrip("home");
+		await showSettingsOf("studio");
+		expect(useTabsStore.getState().activeTabId).toBe("B");
+		expect(ids()).toEqual(["A", "B"]);
+	});
 
 	it("keeps background mail, scheduled runs and remote activity live without adding chips", async () => {
 		await boot();
@@ -4859,26 +5003,30 @@ describe("tabs of the last run (the tab snapshot)", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("a");
 	});
 
-	it.each([true, false])("recovers one tab when every survivor is hidden (core names active: %s)", async active => {
-		useTabsStore.setState({
-			tabs: [
-				ghost("gone", { sessionPath: "/s/gone.jsonl" }),
-				ghost("old-b", { sessionPath: "/s/b.jsonl", stripHidden: true }),
-				ghost("old-c", { sessionPath: "/s/c.jsonl", stripVisible: false }),
-			],
-			activeTabId: "gone",
-		});
-		omp.tabs.list.mockResolvedValueOnce([listed("c"), listed("b", { active })]);
-		await useTabsStore.getState().reconcileTabs();
-		const selected = active ? "b" : "c";
-		expect(strip()).toEqual([selected]);
-		const state = useTabsStore.getState();
-		expect(state.activeTabId).toBe(selected);
-		expect(state.tabs.find(tab => tab.id === selected)?.stripHidden).toBeFalsy();
-		expect(state.tabs.find(tab => tab.id === selected)?.stripVisible).toBe(true);
-		expect(omp.tabs.setActive).toHaveBeenCalledWith(selected);
-		expect(omp.tabs.spawn).not.toHaveBeenCalled();
-	});
+	it.each([true, false])(
+		"keeps every hidden survivor behind a fresh start tab (core names active: %s)",
+		async active => {
+			useTabsStore.setState({
+				tabs: [
+					ghost("gone", { sessionPath: "/s/gone.jsonl" }),
+					ghost("old-b", { sessionPath: "/s/b.jsonl", stripHidden: true }),
+					ghost("old-c", { sessionPath: "/s/c.jsonl", stripVisible: false }),
+				],
+				activeTabId: "gone",
+			});
+			omp.tabs.list.mockResolvedValueOnce([listed("c"), listed("b", { active })]);
+			omp.tabs.spawn.mockResolvedValueOnce({ tabId: "start" });
+			await useTabsStore.getState().reconcileTabs();
+			expect(strip()).toEqual(["start"]);
+			const state = useTabsStore.getState();
+			expect(state.activeTabId).toBe("start");
+			expect(state.tabs.find(tab => tab.id === "b")?.stripHidden).toBe(true);
+			expect(state.tabs.find(tab => tab.id === "c")?.stripVisible).toBe(false);
+			expect(omp.tabs.setActive).toHaveBeenCalledWith("start");
+			expect(omp.tabs.spawn).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ placeholder: true }));
+			expect(omp.tabs.close).not.toHaveBeenCalled();
+		},
+	);
 
 	it.each(["before", "during"])(
 		"carries a selected ghost's draft and image when an id-only status arrives %s the list read",

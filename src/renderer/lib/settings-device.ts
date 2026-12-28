@@ -5,7 +5,7 @@
  * nothing else, through the tab store's own `switchTab` and `openTab`.
  */
 import { focusedTabDevice } from "../stores/remote";
-import { type SessionTab, useTabsStore } from "../stores/tabs";
+import { type SessionTab, stripTabsOf, useTabsStore } from "../stores/tabs";
 import { useUiStore } from "../stores/ui";
 
 /** The id of this computer's pill; a paired host's is its `deviceId`. */
@@ -35,9 +35,10 @@ export const settingsDeviceSwitching = (): boolean => switching;
  */
 export async function showSettingsOf(device: string | undefined): Promise<void> {
 	if (focusedTabDevice() === device) return;
-	const { tabs, activeTabId } = useTabsStore.getState();
+	const state = useTabsStore.getState();
+	const { activeTabId } = state;
 	if (activeTabId) lastFocused.set(keyOf(focusedTabDevice()), activeTabId);
-	const target = tabOn(tabs, device);
+	const target = tabOn(stripTabsOf(state), device);
 	switching = true;
 	try {
 		if (target) await useTabsStore.getState().switchTab(target.id);

@@ -103,7 +103,15 @@ import {
 	settleTabRoute,
 } from "../lib/tab-routing";
 import { isSessionHeld } from "../lib/tab-signal";
-import { flushTabSnapshot, limitTabs, readTabSnapshot, rememberTabs, tabSnapshotEntry } from "../lib/tab-snapshot";
+import {
+	flushTabSnapshot,
+	limitTabs,
+	opensOffStrip,
+	readTabSnapshot,
+	rememberTabs,
+	restoredOnStrip,
+	tabSnapshotEntry,
+} from "../lib/tab-snapshot";
 import { readUnreadMarks, restoredUnread, writeUnreadMarks } from "../lib/unread-marks";
 import { webRuntime } from "../web/runtime";
 import { botOfFolder, useBotsStore } from "./bots";
@@ -184,6 +192,8 @@ export interface SessionTab {
 	 * has no opener, yet it is an agent's background tab all the same.
 	 */
 	agentOpened?: true;
+	/** A saved chat can be opened in the background without being an agent's worker. */
+	background?: true;
 	/** How its last finished turn ended (main's `lastRun`); what tells a finished opened session from a merely open one. */
 	lastRun?: IpcTabRunOutcome;
 	/** Main-owned transcript identity, available even before session_info_update. */
@@ -255,25 +265,19 @@ export interface SessionTab {
 }
 
 /**
- * Whether `tab` was opened by another agent/session or by a rule, not the person: it has an opener (`openedBy` /
- * `openedBySession`), or main says an agent or a rule opened it (`agentOpened`: a join's view, a woken or revived
- * session, a paired host's kept tab adopted on link-up), which no opener says (#162).
- */
-export function isAgentOpenedTab(tab: Pick<IpcTabInfo, "openedBy" | "openedBySession" | "agentOpened">): boolean {
-	return Boolean(tab.openedBy || tab.openedBySession || tab.agentOpened);
-}
-
-/**
  * Membership in the pool alone does not put a tab in this window's strip.
  */
 export function isStripTab(
-	tab: Pick<SessionTab, "id" | "openedBy" | "openedBySession" | "agentOpened" | "stripVisible" | "stripHidden">,
+	tab: Pick<
+		SessionTab,
+		"id" | "openedBy" | "openedBySession" | "agentOpened" | "background" | "stripVisible" | "stripHidden"
+	>,
 	state: Pick<TabsStore, "activeTabId" | "split">,
 ): boolean {
 	if (tab.stripHidden || tab.stripVisible === false) return false;
 	if (tab.id === state.activeTabId) return true;
 	if (state.split && splitTabIds(state.split).includes(tab.id)) return true;
-	return tab.stripVisible ?? !isAgentOpenedTab(tab);
+	return tab.stripVisible ?? !opensOffStrip(tab);
 }
 
 /** `tab` back on the strip: an explicit focus, split or open of it undoes a × that only hid it. */
@@ -425,13 +429,13 @@ function takeGhost(ghosts: SessionTab[], listed: IpcTabInfo, pushed?: SessionTab
 	});
 	// A worker waiting for its first session file must never take a user's blank tab and draft.
 	if (index < 0 && !info.sessionPath && !info.sessionId) {
-		const worker = isAgentOpenedTab(listed) || !!(pushed && isAgentOpenedTab(pushed));
+		const background = opensOffStrip(listed) || !!(pushed && opensOffStrip(pushed));
 		index = ghosts.findIndex(
 			ghost =>
 				!ghost.sessionPath &&
 				!ghost.sessionId &&
 				ghost.device === info.device &&
-				isAgentOpenedTab(ghost) === worker &&
+				opensOffStrip(ghost) === background &&
 				ghost.botChatId === info.botChatId,
 		);
 	}
@@ -492,8 +496,19 @@ interface Opening {
 const openings = new Map<string, Opening>();
 /** Coalesce another pick of the same tab while its route is in flight. A failed route remains retryable. */
 let pendingPick: { id: string } | null = null;
-/** A web window's empty start tab is being opened (see `reconcileTabs`). */
 let openingStartTab = false;
+
+/** A list push may arrive before the spawn has answered. Only open one empty start tab. */
+async function ensureStartTab(get: () => TabsStore): Promise<boolean> {
+	if (openingStartTab) return true;
+	openingStartTab = true;
+	try {
+		return (await unpicked(() => get().openTab(START_TAB))) !== null;
+	} finally {
+		openingStartTab = false;
+	}
+}
+
 let routingChain: Promise<void> = Promise.resolve();
 let ratioFlushTimer: ReturnType<typeof setTimeout> | null = null;
 /**
@@ -889,6 +904,7 @@ function projectSessionTab(
 		openedByDevice: info.openedBySession !== undefined ? info.openedByDevice : previous?.openedByDevice,
 		// Main never takes it back: once an agent's, the tab stays off the strip until the person shows it.
 		...(info.agentOpened === true || previous?.agentOpened ? { agentOpened: true as const } : {}),
+		...(info.background || previous?.background ? { background: true as const } : {}),
 		lastRun: sessionChanged || info.status === "running" ? undefined : (info.lastRun ?? previous?.lastRun),
 		sessionPath: info.sessionPath === undefined ? previous?.sessionPath : (info.sessionPath ?? undefined),
 		sessionId: info.sessionId ?? (sessionChanged ? undefined : previous?.sessionId),
@@ -1875,13 +1891,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		// A paired web window starts with no tab (the host makes none for it, unlike a desktop window): without one the
 		// page would show a header and a spinner forever. It gets the same empty start tab a desktop window opens
 		// (no session until its first message), in the host's default workspace.
-		if (webRuntime() && list.length === 0 && get().tabs.every(tab => tab.ghost && !tab.opening) && !openingStartTab) {
-			openingStartTab = true;
-			try {
-				await unpicked(() => get().openTab(START_TAB));
-			} finally {
-				openingStartTab = false;
-			}
+		if (webRuntime() && list.length === 0 && get().tabs.every(tab => tab.ghost && !tab.opening)) {
+			await ensureStartTab(get);
 			set({ listed: true });
 			return true;
 		}
@@ -1916,7 +1927,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					// snapshot was stale or belonged to a different window in this slot.
 					existing = {
 						...existing,
-						stripVisible: ghost?.stripVisible ?? (isAgentOpenedTab(info) ? false : undefined),
+						stripVisible:
+							ghost?.stripVisible ?? (offStripIds.has(info.tabId) || opensOffStrip(info) ? false : undefined),
 						stripHidden: ghost?.stripHidden,
 					};
 				}
@@ -1968,7 +1980,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const tabs = inTabOrder(state.listed ? state.tabs : savedTabs, current, tab => tab.id, adopted);
 			// A stale active id or split must not undo × or reveal a runtime found by a background refresh.
 			const eligible = new Set(
-				tabs.filter(tab => !tab.stripHidden && tab.stripVisible !== false).map(tab => tab.id),
+				tabs
+					.filter(tab => (desktop ? restoredOnStrip(tab) : !tab.stripHidden && tab.stripVisible !== false))
+					.map(tab => tab.id),
 			);
 			// What the person picked since main wrote this list is not in it: the window's own selection and layout hold.
 			const picked = state.tabs.find(tab => tab.id === state.activeTabId);
@@ -1987,9 +2001,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			let activeTabId =
 				wantedActive && eligible.has(wantedActive)
 					? wantedActive
-					: (mainActiveTabId ??
-						tabs.find(tab => eligible.has(tab.id) && (tab.stripVisible || !isAgentOpenedTab(tab)))?.id ??
-						null);
+					: (mainActiveTabId ?? tabs.find(restoredOnStrip)?.id ?? null);
 			const mainVisible = list.filter(info => info.visible).map(info => info.tabId);
 			// Main's split can still name a tab it is closing; only one whose panes are all known holds.
 			const restoredSplit = ahead
@@ -2009,18 +2021,13 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 					activeTabId = mainActiveTabId && panes.includes(mainActiveTabId) ? mainActiveTabId : (panes[0] ?? null);
 				}
 			}
-			// A start tab may have been pruned while every surviving tab was hidden. Keep one usable
-			// desktop tab, preferring the core's selection even if the snapshot hid that session.
-			if (!activeTabId && desktop && list.length)
-				activeTabId = list.find(info => info.active)?.tabId ?? list[0]!.tabId;
 			// Main's remembered splits win; without any, what this window already
 			// remembers stays (a failed route converges here), minus closed tabs.
 			const claimed = new Set(visibleTabIds({ activeTabId, split }));
 			const tabsWithVisibility = tabs.map(tab => {
-				if (tab.id === activeTabId && !eligible.has(tab.id)) return revealedTab(tab);
 				if (tab.stripHidden || tab.stripVisible !== undefined) return tab;
 				// Pin the restored membership before later pushes can add or omit opener metadata.
-				return { ...tab, stripVisible: claimed.has(tab.id) || !isAgentOpenedTab(tab) };
+				return { ...tab, stripVisible: claimed.has(tab.id) || !opensOffStrip(tab) };
 			});
 			const fromMain = list.flatMap(info => (info.rememberedSplit ? [info.rememberedSplit] : []));
 			const rememberedSplits = readRememberedSplits(
@@ -2059,6 +2066,8 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 		for (const tab of get().tabs) watchTabAwaitingInput(tab.id);
 		const activeTabId = get().activeTabId;
 		setFocusedSessionRuntime(activeTabId);
+		// Restore can prune the empty start tab while every surviving runtime is hidden.
+		if (!activeTabId && !webRuntime() && list.length) return ensureStartTab(get);
 		if (activeTabId && !get().tabs.some(tab => tab.id === activeTabId && tab.opening)) {
 			// A switch that begins while this route is in flight (⌘T during the boot reconcile, or a tab list push that
 			// raced openTab) owns the route state from then on: reconciling it here with this older pick made the
@@ -2864,6 +2873,9 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			else await get().closeTab(tab.id);
 		}
 		if (!shown) return;
+		// An older host can redirect an automatic join. Only replace a tab the person was showing.
+		const replaced = before.tabs.filter(tab => closed?.includes(tab.id));
+		if (replaced.length && !replaced.some(tab => isStripTab(tab, before))) return;
 		if ("tabId" in shown) {
 			const { tabId } = shown;
 			if (!get().tabs.some(tab => tab.id === tabId)) {
@@ -2874,7 +2886,7 @@ export const useTabsStore = create<TabsStore>()((set, get) => ({
 			const { activeTabId, tabs } = get();
 			const holder = tabs.find(tab => tab.id === tabId);
 			const active = tabs.find(tab => tab.id === activeTabId);
-			const inStrip = before.tabs.some(tab => closed?.includes(tab.id));
+			const inStrip = replaced.length > 0;
 			// An older host closed it under an id of its own: this window may show the session as a picture still opening.
 			const picture = tabs.find(
 				tab => tab.opening && holder && openSessionTab([holder], tabSessionPath(tab) ?? "", tab.device),

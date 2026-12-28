@@ -354,7 +354,7 @@ async fn set_view(
 }
 
 pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
-    let mut payload = args.into_iter().next().unwrap_or(Value::Null);
+    let payload = args.into_iter().next().unwrap_or(Value::Null);
     if ctx.caller.window.is_none() {
         return Box::pin(async { Ok(Some(Value::Null)) });
     }
@@ -371,12 +371,6 @@ pub(super) fn ipc_spawn(ctx: IpcContext, args: Vec<Value>) -> Handled {
             payload["sessionPath"].as_str(),
             &payload,
         );
-    }
-    // A page opens its own tab. Agent-only background spawn flags never reach the lane factory.
-    if momo_base::json::truthy(&payload["background"])
-        && let Some(fields) = payload.as_object_mut()
-    {
-        fields.remove("background");
     }
     spawn(ctx, payload, false)
 }

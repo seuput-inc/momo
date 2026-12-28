@@ -11,6 +11,11 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHal
 
 static NEXT_INSTANCE: AtomicU64 = AtomicU64::new(7000);
 
+tokio::task_local! {
+    /// A real page call must target its own scripted main while other tests open pools.
+    pub(super) static IPC_POOL: u64;
+}
+
 thread_local! {
     /// The tabs main started (each test runs on a thread of its own).
     static STARTED: RefCell<HashSet<String>> = RefCell::default();
@@ -2226,6 +2231,120 @@ async fn a_project_picker_holds_one_entry_and_only_local_changes_write_desktop_d
 }
 
 #[tokio::test]
+async fn background_page_spawns_keep_the_display_hint_but_cannot_request_worker_rights() {
+    let mut main = Main::start(opts()).await;
+    let root = tempfile::tempdir().unwrap();
+    let backend = json!({"kind":"provider_cli","provider":"codex"});
+    let session = "0198a1b2-1111-7000-8000-000000001145";
+    let mut backgrounds = Vec::new();
+    let handle = json!({"nativeId":session,"backend":backend,"cwd":root.path()});
+    let wake = crate::ipc::tabs::opening::wake_payload;
+    assert!(wake("wrong-session", Some(handle.clone())).is_none());
+    assert_eq!(wake("/s/home.jsonl", None).unwrap()["background"], true);
+    for (native, request) in [
+        (
+            true,
+            json!({"background":true, "agentOpened":true,"cwd":root.path()}),
+        ),
+        (false, wake(session, Some(handle)).unwrap()),
+    ] {
+        let ctx = crate::ipc::IpcContext {
+            caller: serde_json::from_value(json!({"key":"w1","window":1,"nativeWindow":native}))
+                .unwrap(),
+            user_data: Some(root.path().to_owned()),
+        };
+        let opened = main
+            .serve(IPC_POOL.scope(main.instance, async move {
+                Ok(crate::ipc::test_call(&ctx, "tab:spawn", request).await)
+            }))
+            .await;
+        let id = opened["tabId"].as_str().unwrap();
+        assert!(main.tab_fact(1, id, "agentOpened").await.is_null());
+        backgrounds.push((
+            main.tab_fact(1, id, "background").await,
+            main.tab_fact(1, id, "active").await,
+        ));
+    }
+    assert_eq!(backgrounds, vec![(json!(true), Value::Null); 2]);
+}
+
+#[tokio::test]
+async fn background_hosted_view_keeps_its_run_without_taking_the_window() {
+    let mut main = Main::start(opts()).await;
+    let opened = main
+        .call(
+            "acquireHostedView",
+            json!({"win":1,"tab":"mirror","kind":"agent",
+        "status":"running","sessionPath":"thread-on-host","background":true}),
+        )
+        .await;
+    assert_eq!(opened, true);
+    assert_eq!(main.tab_fact(1, "mirror", "background").await, true);
+    assert!(main.tab_fact(1, "mirror", "active").await.is_null());
+    assert!(main.tab_fact(1, "mirror", "agentOpened").await.is_null());
+}
+
+#[tokio::test]
+async fn background_saved_opens_keep_their_place_off_the_strip_without_worker_rights() {
+    let mut main = Main::start(opts()).await;
+    main.acquire("mine", 1, Some("/s/mine.jsonl"), false).await;
+    let mut backgrounds = Vec::new();
+    for (tab, device) in [("home", None), ("join", Some("studio"))] {
+        let request = super::PageTab {
+            agent_opened: true,
+            session_path: Some(format!("thread-{tab}")),
+            device: device.map(str::to_owned),
+            cwd: Some("/work".into()),
+            ..Default::default()
+        };
+        let opened = main
+            .serve(super::spawn_page_tab(Some(main.instance), 1, request))
+            .await
+            .unwrap();
+        let id = opened["tabId"].as_str().unwrap();
+        assert!(main.tab_fact(1, id, "agentOpened").await.is_null());
+        backgrounds.push(main.tab_fact(1, id, "background").await);
+        assert!(main.tab_fact(1, id, "active").await.is_null());
+    }
+    let saved = main.call("tabLayoutForWindow", json!({"win":1})).await;
+    let mut restored = Main::start(opts()).await;
+    restored
+        .call("restoreLayout", json!({"win":1,"layout":saved}))
+        .await;
+    let rows = restored.call("tabsForWindow", json!({"win":1})).await;
+    assert_eq!(backgrounds, [json!(true), json!(true)]);
+    assert_eq!(rows.as_array().unwrap().len(), 3);
+    assert!(rows[0]["background"].is_null());
+    for row in &rows.as_array().unwrap()[1..] {
+        assert_eq!(row["background"], true);
+        assert!(row["agentOpened"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn background_wakes_start_without_claiming_an_empty_window_even_after_reseed() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "acquire",
+        json!({"cwd":"/work","win":1,"tab":"home",
+        "sessionPath":"thread-a","background":true}),
+    )
+    .await;
+    assert_eq!(main.asks("start"), 1);
+    main.call(
+        "seed",
+        json!({"tabs":[{"tab":"sign-in","win":2,"kind":"chat",
+        "status":"ready","background":true}]}),
+    )
+    .await;
+    for (win, tab) in [(1, "home"), (2, "sign-in")] {
+        assert!(main.tab_fact(win, tab, "active").await.is_null());
+        assert_eq!(main.tab_fact(win, tab, "background").await, true);
+        assert!(main.tab_fact(win, tab, "agentOpened").await.is_null());
+    }
+}
+
+#[tokio::test]
 async fn only_fresh_paired_workers_carry_agent_creation_into_the_control_snapshot() {
     let mut main = Main::start(opts()).await;
     main.acquire("parent", 1, None, true).await;
@@ -2789,6 +2908,33 @@ async fn account_admission_checks_the_callers_tab_and_rechecks_a_question_before
 }
 
 #[tokio::test]
+async fn background_join_refused_by_a_host_never_redirects_either_window() {
+    let mut main = Main::start(opts()).await;
+    main.call(
+        "seed",
+        json!({"tabs":[
+            {"tab":"other","win":2,"device":"host","sessionFile":"thread-b"},
+            {"tab":"mine","win":1,"sessionFile":"thread-a"},
+            {"tab":"join","win":1,"device":"host","sessionFile":"alias","background":true}
+        ]}),
+    )
+    .await;
+    main.feed("join", "shownElsewhere", json!({"rtab":"other"}))
+        .await;
+    let changes = main.sends("TAB_LIST_CHANGED");
+    assert!(
+        changes
+            .iter()
+            .any(|(wins, data)| wins == &[1] && data["closed"] == json!(["join"]))
+    );
+    assert!(
+        changes.iter().all(|(_, data)| data["shown"].is_null()),
+        "{changes:?}"
+    );
+    assert_eq!(main.tab_fact(1, "mine", "active").await, true);
+}
+
+#[tokio::test]
 async fn a_phone_follows_its_computers_remote_tab_without_changing_the_desktops_focus() {
     let mut main = Main::start(opts()).await;
     main.answer = Box::new(|q, item| match q {
@@ -3003,7 +3149,8 @@ async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopen
                 9,
                 "/s/test.jsonl".into(),
                 None,
-                false
+                false,
+                true
             ))
             .await,
             Some(json!({"tabId":null,"ownerTabId":tab,"ownerWinId":9,"refusal":"owned"}))
@@ -3015,6 +3162,7 @@ async fn fresh_tabs_pass_each_requested_backend_to_the_reserved_entry_and_reopen
                 "/s/test.jsonl".into(),
                 Some("peer".into()),
                 false,
+                true,
             ))
             .await,
             None
