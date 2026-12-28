@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::Notify;
 
 use crate::agentctl::journal::system_clock;
 use crate::agentctl::service::host::{Caps, HostState};
@@ -96,6 +97,7 @@ fn rig_files(
 }
 
 /// `rig_files` whose closes wait `close_wait_ms` for the tab to leave its window.
+/// Pause Tokio time in tests that need main to act within these short waits.
 fn rig_tuned(
     id: u64,
     state: Value,
@@ -330,7 +332,7 @@ async fn mine_lists_the_sessions_the_caller_opened_whose_tabs_closed_and_open_on
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_view_joined_only_to_reach_a_session_closes_when_the_call_ends() {
     // The view main makes is already in the window (no session file yet), ready.
     let mut view = tab("view1", "");
@@ -996,6 +998,8 @@ async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_o
     let brief = json!({ "message": "Title: do it\nbody", "folder": "/w" });
 
     // Quit while the first message is on its way: main never answers it, and the core goes with the app.
+    let prompt_seen = Arc::new(Notify::new());
+    let seen = prompt_seen.clone();
     let (before, asked_before) = rig_files(
         7_320,
         state_of(
@@ -1004,22 +1008,27 @@ async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_o
         ),
         caps,
         &files,
-        |method, args, _| match method {
+        move |method, args, _| match method {
             "spawn" => Ok(json!({ "tabId": "c1" })),
             "sentMarks" => Ok(json!({ "instance": "omp-1", "journaled": [] })),
-            "command" if args["command"]["type"] == "prompt" => Err(NO_ANSWER.to_owned()),
+            "command" if args["tabId"] == "c1" && args["command"]["type"] == "prompt" => {
+                seen.notify_one();
+                Err(NO_ANSWER.to_owned())
+            }
             other => main_of(other, args),
         },
     );
-    let open = tokio::time::timeout(
-        std::time::Duration::from_millis(500),
-        before.run("a", "momo_session_open", brief.clone(), None),
-    )
-    .await;
-    assert!(
-        open.is_err(),
-        "the open was cut off while its first message was on its way"
-    );
+    // Drop the open only after main recorded the prompt. Setup and sentMarks can take longer on a busy runner.
+    tokio::select! {
+        biased;
+        outcome = before.run("a", "momo_session_open", brief, None) => {
+            panic!("open finished without an answer to the first prompt: {}", outcome.text);
+        }
+        () = prompt_seen.notified() => {}
+        () = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+            panic!("the first prompt never reached main: {:?}", child_commands(&asked_before, "c1"));
+        }
+    }
     let sent_before: Vec<Value> = child_commands(&asked_before, "c1")
         .into_iter()
         .map(|command| command["type"].clone())
@@ -1027,6 +1036,13 @@ async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_o
     assert_eq!(
         sent_before,
         vec![json!("agent_control_worker"), json!("prompt")]
+    );
+    assert!(
+        names(&asked_before, "command")
+            .iter()
+            .filter(|args| args["tabId"] == "c1")
+            .all(|args| args["noDeadline"] == true),
+        "the worker setup and first prompt must wait for main's answer"
     );
     before.host.port().close();
     drop(before);
@@ -1699,7 +1715,7 @@ async fn a_stop_of_a_session_the_user_looks_at_waits_for_a_turn_the_user_started
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closing_a_resting_session_needs_no_card_and_a_tab_the_window_keeps_is_reported() {
     let mut child = tab("b", "/s/y_2.jsonl");
     child["closeTurn"] = json!({ "pool": 2, "entry": 3, "turn": 0 });
@@ -1733,7 +1749,7 @@ async fn closing_a_resting_session_needs_no_card_and_a_tab_the_window_keeps_is_r
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_direct_window_reply_refuses_or_waits_for_release_without_a_snapshot_change() {
     use crate::agentctl::service::types::{CloseAnswer, CloseOutcome};
     for (id, outcome, reason) in [
@@ -1825,7 +1841,7 @@ async fn only_a_stamped_web_orphan_is_released_and_a_requested_close_carries_no_
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_caller_that_goes_while_its_close_waits_never_makes_the_open_target_read_closed() {
     // The caller's own tab leaves (its window closed) right after it asked; the target stays open and its window
     // never answers. Only the target's own row says whether it closed, not the caller's view of the tabs.
@@ -1900,7 +1916,7 @@ async fn agent_control_turn_proof_is_required_to_close_and_delete_a_user_touched
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_delete_of_an_own_idle_child_removes_it_journals_it_and_remembers_the_fate() {
     let mut child = tab("c1", "/s/c_01a27200-0000-7000-8000-000000000001.jsonl");
     child["title"] = json!("Child");
@@ -2055,7 +2071,7 @@ fn desk_main(
     }
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closing_a_saved_session_a_paired_host_still_runs_for_this_computer_closes_that_tab() {
     // 19 Nov 2026: the Mac mini's window lost two children Desk ran for it; the list said "open in a tab Desk runs
     // for Mac mini" and a close answered "not open in any tab: nothing to stop or close" while Desk's omp ran on.
@@ -2088,7 +2104,7 @@ async fn closing_a_saved_session_a_paired_host_still_runs_for_this_computer_clos
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn an_id_the_list_just_printed_names_a_paired_hosts_session_this_apps_own_copy_has_not_heard_of()
  {
     // Windows e2e, 25 Dec 2026: `momo_sessions` read Desk live and printed the session's saved id; a send 118 ms later
@@ -2123,7 +2139,7 @@ async fn an_id_the_list_just_printed_names_a_paired_hosts_session_this_apps_own_
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn closing_a_view_of_a_tab_another_computer_holds_says_that_tab_stays_open() {
     // 14 Nov 2026: a close answered "Closed" while the session stayed open in a tab on the MacBook: the tab here was
     // a view of the MacBook window's tab, and closing a view only leaves it.
@@ -2250,8 +2266,10 @@ async fn an_asleep_tab_whose_host_finished_answers_from_the_saved_file() {
     control.host.port().close();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_not_after() {
+    let close_requested = Arc::new(Notify::new());
+    let requested = close_requested.clone();
     let (control, asked) = rig_tuned(
         7_322,
         state_of(
@@ -2265,7 +2283,14 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
         &Files::default(),
         300,
         system_clock(),
-        |method, args, _| main_of(method, args),
+        move |method, args, _| match method {
+            "view" if args["event"]["how"] == "close" => {
+                requested.notify_one();
+                Ok(Value::Null)
+            }
+            "state" => Ok(Value::Null),
+            other => main_of(other, args),
+        },
     );
     let stopping = |items: &Value| items[0]["stopping"].clone();
     let told = || {
@@ -2282,9 +2307,12 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
     );
     let watch = async {
         // The window was asked to close the tab and keeps it: the close waits for it to go.
-        while names(&asked, "view").is_empty() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            close_requested.notified(),
+        )
+        .await
+        .expect("the window never received the close");
         (told(), control.review_items("a").await.unwrap())
     };
     let (outcome, (told_during, during)) = tokio::join!(stop, watch);
@@ -2297,13 +2325,8 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
         "{}",
         outcome.text
     );
-    // A stop that ended in a refusal ends Stopping too, and the board is told again (a tell main reads a moment later).
-    for _ in 0..200 {
-        if told() >= 2 {
-            break;
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+    // A state round trip on the same port follows the second reviewChanged notification.
+    control.host.fresh().await.unwrap();
     assert_eq!(told(), 2);
     let after = control.review_items("a").await.unwrap();
     assert_eq!(after[0]["tabId"], "c1");
@@ -3482,7 +3505,7 @@ async fn a_delete_names_its_session_to_main_and_a_refusal_records_nothing() {
 }
 
 /// F21: a close under way keeps its mark while another stop of the same tab comes and goes.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_second_stop_never_clears_the_mark_of_a_close_under_way() {
     for (id, args) in [
         (73_207, json!({ "session": "c1", "close": true })),
