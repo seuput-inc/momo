@@ -169,7 +169,7 @@ Handle(c) ==
     /\ UNCHANGED <<hostPending, dirtyHost, edit, conn, live, greeted, q, deciding, passed, released, edits, bad, late, refused>>
 
 \* An agent's close reads the tab (its `webEdits` from the store) and decides.
-\* @code native/momo/crates/core/src/pool/desktop_control.rs:268-279 snapshot_with reads each paired tab's current edit report
+\* @code native/momo/crates/core/src/pool/desktop_control.rs:270-281 snapshot_with reads each paired tab's current edit report
 \* @code native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs:282-345 close_tab and close_tab_now: snapshot, tab_close_step, keep or start the release
 CloseDecide(t) ==
     /\ t \notin released \cup deciding
