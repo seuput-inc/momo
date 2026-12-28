@@ -12,7 +12,7 @@
 //!   @mentions is asked next, once per caller after one owner post (`rules::rooms::Chain`), so bots never call each
 //!   other forever. One that asks nobody goes to the group's leader, whose own goes to the owner alone.
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
-//! - Stop (`roomStop {id, bot?}`) ends every ask still open, or that bot's.
+//! - Stop (`roomStop {id, bot?}`) stops active queues. Only `{id, bot, seq}` cancels a saved question.
 
 mod membership;
 
@@ -262,7 +262,7 @@ fn previous_question(room: &RoomRecord, seq: u64, bot: &str) -> Option<String> {
     (turn.delivered
         && matches!(turn.state.as_str(), "replied" | "passed")
         && room.seen.get(bot).is_some_and(|seen| *seen >= before))
-    .then(|| RoomAsk::new(&room.id, before, bot).mail_id())
+    .then(|| RoomAsk::new(&room.id, before, turn).mail_id())
 }
 
 /// What a member is told with the question of post `seq`: the post, who is in the group
@@ -566,11 +566,90 @@ impl AgentControl {
                 self.room_seen_changed(&room_id);
                 return Ok(None);
             }
-            "roomStop" => self.room_stop(&id, text("bot").as_deref()).await?,
+            "roomStop" => {
+                let saved = match request.get("seq") {
+                    None => None,
+                    Some(seq) => Some(
+                        seq.as_u64()
+                            .ok_or_else(|| Fail::Tool("Invalid question number.".into()))?,
+                    ),
+                };
+                self.room_stop(&id, text("bot").as_deref(), saved).await?;
+            }
+            "roomRetry" => self.retry_room_start(request, from)?,
             other => return fail(format!("bots: no action {other}")),
         }
         self.bots_changed();
         Ok(None)
+    }
+
+    /// A retry is scoped to one original member and post. A second click or a repeated
+    /// wire request sees the committed turn and cannot create another question.
+    pub(super) fn retry_member(&self, room: &RoomRecord, request: &Value) -> R<Option<Member>> {
+        let Some(seq) = request["seq"].as_u64() else {
+            return fail("Select the failed message.");
+        };
+        let bot = request["bot"].as_str().unwrap_or("");
+        let Some(message) = room.messages.iter().find(|message| message.seq == seq) else {
+            return fail("The group no longer has that message.");
+        };
+        let Some(turn) = message.turns.iter().find(|turn| turn.bot == bot) else {
+            return fail("Select the member whose turn failed.");
+        };
+        if turn.owner_retry {
+            return Ok(None);
+        }
+        if message.review.is_some() || !turn.can_retry_start() {
+            return fail("That message cannot be retried.");
+        }
+        self.room_members_of(room)
+            .into_iter()
+            .find(|member| member.id == bot)
+            .map(Some)
+            .ok_or_else(|| Fail::Tool("That member left the group.".into()))
+    }
+
+    fn retry_room_start(&self, request: &Value, from: Option<(&str, &str)>) -> R<()> {
+        let id = request["id"].as_str().unwrap_or("");
+        let Some(room) = self.rooms().find(id).cloned() else {
+            return refuse(GONE, "That group is gone.");
+        };
+        let Some(member) = self.retry_member(&room, request)? else {
+            return Ok(());
+        };
+        if let Some((device, name)) = from {
+            self.takes_all(std::slice::from_ref(&member), device, name)?;
+        }
+        let at = iso(self.now().max(0.0) as u64);
+        let mut asked = false;
+        self.rooms().change(&room.id, |room| {
+            if !room.members.contains(&member.id) {
+                return;
+            }
+            let post = room
+                .messages
+                .iter_mut()
+                .find(|post| request["seq"] == post.seq);
+            let Some(turn) = post
+                .and_then(|post| post.turns.iter_mut().find(|t| t.bot == member.id))
+                .filter(|turn| turn.can_retry_start())
+            else {
+                return;
+            };
+            turn.owner_retry = true;
+            turn.error = None;
+            turn.at = at;
+            turn.state = "asked".into();
+            turn.delivered = false;
+            turn.retried = false;
+            turn.restored = false;
+            turn.offline = member.offline;
+            asked = true;
+        });
+        if asked {
+            self.room_ask_all(&room.id, &[member]);
+        }
+        Ok(())
     }
 
     /// The members the owner's words `text` ask in `room`: those they mention, else who the reply mode names.
@@ -1145,7 +1224,7 @@ mod tests {
             if seq > 1 {
                 room.seen.insert(bot.id.clone(), seq - 1);
             }
-            let ask = RoomAsk::new(&room.id, seq, &bot.id);
+            let ask = RoomAsk::new(&room.id, seq, &room.messages.last().unwrap().turns[member]);
             let prompt = ask_text(&room, seq, bot, &members, &|_| None).unwrap();
             let mut mail = room_mail(&ask.mail_id(), "the group Team", &prompt.text, 1.);
             mail.instruction = Some("Preserve this instruction.".into());

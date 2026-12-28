@@ -139,7 +139,15 @@ function offlineOwner(state: ListedBotsState, request: BotsRequest): string | nu
 	return host && !host.online ? host.name : null;
 }
 
-const ROOM_ACTIONS = ["roomUpdate", "roomDelete", "roomPost", "roomStop", "roomSeen", "roomModel"] as const;
+const ROOM_ACTIONS = [
+	"roomUpdate",
+	"roomDelete",
+	"roomPost",
+	"roomStop",
+	"roomRetry",
+	"roomSeen",
+	"roomModel",
+] as const;
 /** A change to a group there is: it names the computer that keeps it, and its id is no bot's. */
 const ofRoom = (request: BotsRequest): request is Extract<BotsRequest, { action: (typeof ROOM_ACTIONS)[number] }> =>
 	(ROOM_ACTIONS as readonly string[]).includes(request.action);

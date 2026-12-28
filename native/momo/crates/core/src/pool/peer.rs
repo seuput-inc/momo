@@ -491,6 +491,37 @@ pub(super) fn status(ctx: &Ctx, tab: &str, payload: &Value) {
     send_status(ctx, tab, payload, None);
 }
 
+/// Project only protocol state, a safe code and a reason older peers can read.
+fn start_refusal(detail: &Value) -> Value {
+    let mut safe = remote::devices::tab::start_refusal(detail);
+    if detail["sessionHeld"] == true {
+        safe["sessionHeld"] = json!(true);
+    }
+    let restart = &detail["restart"];
+    if restart["attempt"].is_number() && restart["maxAttempts"].is_number() {
+        safe["restart"] =
+            json!({"attempt": restart["attempt"],"maxAttempts":restart["maxAttempts"]});
+    }
+    safe
+}
+
+#[test]
+fn paired_start_errors_keep_a_safe_reason_for_older_clients() {
+    let detail = json!({"status":"error","failure":{
+        "code":"needs_account","message":"acc_fixture /private/token", "details":{"token":"private"}
+    },"cwd":"/private/work", "accountId":"acc_fixture", "message":"secret", "token":"private"});
+    let safe = start_refusal(&detail);
+    assert_eq!(safe["code"], "needs_account");
+    assert_eq!(safe["needsAccount"], true);
+    assert!(safe["message"].as_str().unwrap().contains("Settings"));
+    // A previous version keeps only these two fields.
+    assert_eq!(safe.as_object().unwrap().len(), 3);
+    assert!(!safe.to_string().contains("private") && !safe.to_string().contains("acc_"));
+    let unknown = start_refusal(&json!({"code":"secret","message":"acc_fixture /private/token"}));
+    assert_eq!(unknown["code"], "start_failed");
+    assert!(!unknown.to_string().contains("secret") && !unknown.to_string().contains("private"));
+}
+
 fn send_status(ctx: &Ctx, tab: &str, payload: &Value, only: Option<u64>) {
     let Some(arg) = ctx.with(|p| {
         let e = p.entry(tab)?;
@@ -499,12 +530,15 @@ fn send_status(ctx: &Ctx, tab: &str, payload: &Value, only: Option<u64>) {
         }
         let mut state = payload["status"].as_str().unwrap_or(&e.status);
         let mut detail = payload.clone();
-        // This host answers review through desktop_control, even for a tab without a bridge.
-        detail["agentControlReview"] = Value::Bool(true);
         if state == "waiting" {
             state = "error";
             detail["needsAccount"] = json!(true);
         }
+        if state == "error" {
+            detail = start_refusal(&detail);
+        }
+        // This host answers review through desktop_control, even for a tab without a bridge.
+        detail["agentControlReview"] = Value::Bool(true);
         for name in ["sessionHeld", "slow", "queued", "needsAccount"] {
             if detail[name] != true
                 && let Some(map) = detail.as_object_mut()
@@ -512,7 +546,13 @@ fn send_status(ctx: &Ctx, tab: &str, payload: &Value, only: Option<u64>) {
                 map.remove(name);
             }
         }
-        let arg = json!({"status":state,"statusPayload":detail,"cwd":e.cwd,"kind":e.kind,
+        // The legacy reader requires a string. An empty cwd keeps the peer's existing folder.
+        let cwd = if state == "error" {
+            ""
+        } else {
+            e.cwd.as_deref().unwrap_or_default()
+        };
+        let arg = json!({"status":state,"statusPayload":detail,"cwd":cwd,"kind":e.kind,
             "processAlive":matches!(state,"ready"|"starting"|"restarting")});
         Some(arg)
     }) else {

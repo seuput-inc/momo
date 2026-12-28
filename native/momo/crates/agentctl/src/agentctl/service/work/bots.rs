@@ -1508,6 +1508,7 @@ impl AgentControl {
                 }
             }
             if any_bot {
+                self.take_home_models().await;
                 self.feed_bots().await;
                 self.nudge_planned().await;
             }
@@ -2332,8 +2333,34 @@ impl AgentControl {
         }
     }
 
-    /// `bot:<name>` on this computer: the tab holding the bot's home chat, reached (an asleep tab started, a closed one
-    /// opened in the background) as a message to a closed session would be.
+    /// A peer must pass the same reach and visibility checks before any wake or account change.
+    /// Repair on the owning host. The caller then joins the verified replacement through tab.open.
+    pub async fn message_bot_home(
+        &self,
+        name: &str,
+        device: &str,
+        device_name: Option<&str>,
+        from_bot: bool,
+    ) -> R<Value> {
+        let home = self.bot_home(name, device, device_name, from_bot)?;
+        let bot = self.bot_named(name)?;
+        let chat = home["path"]
+            .as_str()
+            .ok_or_else(|| Fail::Tool("Bot conversation unavailable".into()))?;
+        if bot.home.as_deref() != Some(chat) {
+            return fail("The bot's home changed. Send the message again.");
+        }
+        if let Some(handle) = self.chat_handle(&bot, chat)
+            && self.needs_selection(&bot, &handle)?
+        {
+            self.bot_tab(name).await?;
+            return self.bot_home(name, device, device_name, from_bot);
+        }
+        Ok(home)
+    }
+
+    /// `bot:<name>` on this computer. Only wake its exact Home and follow a confirmed
+    /// account switch. Never use the Home allocator, which can choose a different chat.
     pub async fn bot_tab(&self, name: &str) -> R<ControlTab> {
         let bot = self.bot_named(name)?;
         let Some(home) = bot.home.clone() else {
@@ -2342,31 +2369,61 @@ impl AgentControl {
                 bot.name, bot.folder
             ));
         };
-        let holder = |state: &super::super::host::HostState| {
+        if self.host.state().deleted_at_path(&home, None).is_some()
+            || crate::sessions::deleted::has(&home, None)
+        {
+            return fail("This bot conversation was deleted.");
+        }
+        let held = self.chat_tab(&home);
+        if let Some(tab) = held
+            .as_ref()
+            .filter(|tab| tab.busy || super::room_runs::goes_on(tab))
+        {
+            return Ok(tab.clone());
+        }
+        let handle = self.room_resume(&bot, &home)?;
+        let reached = if let Some(tab) = held.filter(|tab| tab.status != TabStatus::Asleep) {
+            Some(tab.tab_id)
+        } else {
+            self.reach_bot_chat(&home, handle.as_ref()).await?
+        };
+        let wait = self.tuning.close_wait_ms.max(5_000);
+        let tab = if reached.is_some() {
+            reached
+        } else {
+            self.host
+                .wait_for(Some(wait), |state| {
+                    state
+                        .tabs
+                        .iter()
+                        .find(|tab| {
+                            tab.device.is_none()
+                                && tab.session_path.as_deref() == Some(&home)
+                                && tab.status != TabStatus::Asleep
+                        })
+                        .map(|tab| tab.tab_id.clone())
+                })
+                .await
+        };
+        let chat = self
+            .take_group_model(&bot.id, home.clone(), tab.as_deref())
+            .await?
+            .unwrap_or(home);
+        let belongs = |state: &super::super::host::HostState| {
             state
                 .tabs
                 .iter()
                 .find(|tab| {
-                    tab.session_path.as_deref() == Some(home.as_str()) && tab.device.is_none()
+                    tab.device.is_none()
+                        && tab.session_path.as_deref() == Some(&chat)
+                        && tab.status != TabStatus::Asleep
                 })
                 .cloned()
         };
-        if let Some(tab) = holder(&self.host.state())
-            && tab.status != TabStatus::Asleep
-        {
-            return Ok(tab);
-        }
-        self.host.reach(&home).await?;
-        let wait = self.tuning.close_wait_ms.max(5_000);
-        match self
-            .host
-            .wait_for(Some(wait), |state| {
-                holder(state).filter(|tab| tab.status != TabStatus::Asleep)
-            })
-            .await
-        {
-            Some(tab) => Ok(tab),
-            None => fail(format!(
+        let opened = self.host.wait_for(Some(wait), belongs).await;
+        match opened {
+            Some(tab) if self.bot_named(&bot.id)?.home.as_deref() == Some(&chat) => Ok(tab),
+            _ => fail(format!(
                 "The home chat of the bot {} did not open.",
                 bot.name
             )),
@@ -2783,7 +2840,29 @@ impl AgentControl {
             "homeChat" if request["session"].is_string() => {
                 return self.saved_native_bot_chat(&id, request["session"].as_str().unwrap());
             }
-            "homeChat" => return self.open_home_chat(&id).await,
+            "homeChat" => {
+                let home = self.open_home_chat(&id).await?;
+                // Only the owner's open should join a repaired tab. Reading a saved tail
+                // or asking for a bot's path must never wake it. The Home gate is free here.
+                let bot = self.bot_by_id(&id)?;
+                if let Some(path) = home["path"].as_str()
+                    && !bot.paused
+                    && bot.home.as_deref() == Some(path)
+                    && let Some(handle) = self.chat_handle(&bot, path)
+                    && matches!(self.needs_selection(&bot, &handle), Ok(true))
+                {
+                    // With no eligible account the exact saved Home is still readable.
+                    let _ = self.bot_tab(&id).await;
+                    let current = self.bot_by_id(&id)?;
+                    if let Some(now) = current.home.as_deref()
+                        && now != path
+                        && current.model_chat(path).as_deref() == Some(now)
+                    {
+                        return self.saved_native_bot_chat(&id, now);
+                    }
+                }
+                return Ok(home);
+            }
             "stopWorker" => {
                 let bot = self.bot_named(&id)?;
                 let Some(session) = request

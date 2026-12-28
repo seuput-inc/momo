@@ -23,7 +23,7 @@
 //! A member's post that hands on to nobody goes to the group's leader (`report`): at once, or, posted with `momo_room`
 //! during a turn, when that ends, and then only the turn's last post. So the leader hears a turn once, with its result.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
@@ -32,6 +32,7 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::Deadline;
+use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
 use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
 use super::room_reviews::ReviewState;
@@ -79,14 +80,17 @@ pub struct RoomAsk {
     room: String,
     seq: u64,
     bot: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    retry: bool,
 }
 
 impl RoomAsk {
-    pub(super) fn new(room: &str, seq: u64, bot: &str) -> RoomAsk {
+    pub(super) fn new(room: &str, seq: u64, turn: &RoomTurn) -> RoomAsk {
         RoomAsk {
             room: room.to_owned(),
             seq,
-            bot: bot.to_owned(),
+            bot: turn.bot.clone(),
+            retry: turn.owner_retry,
         }
     }
 
@@ -97,7 +101,8 @@ impl RoomAsk {
 
     /// The mail id of the question: handed over again it is the same mail.
     pub(super) fn mail_id(&self) -> String {
-        format!("room-{}-{}-{}", self.room, self.seq, self.bot)
+        let suffix = if self.retry { "-retry" } else { "" };
+        format!("room-{}-{}-{}{suffix}", self.room, self.seq, self.bot)
     }
 }
 
@@ -211,10 +216,10 @@ fn ask_at(room: &RoomRecord, bot: &str, seq: u64) -> Option<Base> {
 
 /// The post whose question to `bot` went out as the mail `mail`.
 pub(super) fn asked_by(room: &RoomRecord, bot: &str, mail: &str) -> Option<u64> {
-    let mut asks = room
-        .messages
-        .iter()
-        .map(|message| RoomAsk::new(&room.id, message.seq, bot));
+    let mut asks = room.messages.iter().filter_map(|message| {
+        let turn = message.turns.iter().find(|turn| turn.bot == bot)?;
+        Some(RoomAsk::new(&room.id, message.seq, turn))
+    });
     asks.find(|ask| ask.mail_id() == mail).map(|ask| ask.seq)
 }
 
@@ -268,8 +273,13 @@ impl AgentControl {
         let gone = !bot.has_session(&chat)
             || self.host.state().deleted_at_path(&chat, None).is_some()
             || crate::sessions::deleted::has(&chat, None)
-            || (crate::agent::journal::is_pending_native_id(&chat)
-                && self.chat_tab(&chat).is_none());
+            || (crate::schedules::rules::native_session_id(&chat)
+                && self.chat_tab(&chat).is_none()
+                && self
+                    .bots()
+                    .profile()
+                    .and_then(|profile| super::bot_home::stored_native(profile, bot, &chat))
+                    .is_none());
         (!gone).then_some(chat)
     }
 
@@ -337,11 +347,10 @@ impl AgentControl {
     async fn room_next(&self, room_id: &str, bot: &str) {
         let gate = self.room_gate(room_id, bot);
         let _entry = gate.lock().await;
-        while let Some((seq, member)) = self.room_waiting(room_id, bot) {
+        while let Some((ask, member)) = self.room_waiting(room_id, bot) {
             if self.host.port().is_closed() {
                 return;
             }
-            let ask = RoomAsk::new(room_id, seq, bot);
             if self
                 .room_turn(&ask)
                 .is_some_and(|turn| turn.restored && !turn.recent(self.now()))
@@ -354,7 +363,7 @@ impl AgentControl {
                 continue;
             }
             let asked = match (
-                self.asked_admitted(room_id, seq, &member).await,
+                self.asked_admitted(room_id, ask.seq, &member).await,
                 &member.device,
             ) {
                 (Err(refused), _) => Err(refused),
@@ -372,6 +381,24 @@ impl AgentControl {
                     // Its answer came all the same.
                     if self.room_turn(&ask).is_some_and(|turn| turn.posted) {
                         self.room_end(&ask, "replied", None);
+                    } else if member.device.is_none()
+                        && (error.has_code("needs_account")
+                            || account_error(&why)
+                            || error.has_code("tab_closed"))
+                    {
+                        // No hand-off: retain the oldest question in the room. A later activity pass
+                        // checks again. Do not pump the queue from here or wake the Home.
+                        self.room_blocked(
+                            &ask,
+                            if error.has_code("tab_closed") {
+                                "[tab_closed] Waiting to reopen the conversation."
+                            } else if error.has_code("needs_auth") {
+                                SIGN_IN
+                            } else {
+                                NEEDS_ACCOUNT
+                            },
+                        );
+                        return;
                     } else {
                         self.room_end(&ask, "failed", Some(why));
                     }
@@ -403,7 +430,7 @@ impl AgentControl {
 
     /// The question `bot` is asked next: the oldest that did not reach it. None while an earlier one is with the bot, on
     /// whichever computer, or on its way.
-    fn room_waiting(&self, room_id: &str, bot: &str) -> Option<(u64, Member)> {
+    fn room_waiting(&self, room_id: &str, bot: &str) -> Option<(RoomAsk, Member)> {
         let room = self.rooms().find(room_id).cloned()?;
         let member = self
             .room_members_of(&room)
@@ -416,24 +443,29 @@ impl AgentControl {
         {
             return None;
         }
-        let (message, _) = room.open_turns(Some(bot)).next()?;
+        let (message, turn) = room.open_turns(Some(bot)).next()?;
         // Only an open question's: one that ended, or whose post the room keeps no more, holds nothing back.
         let on_its_way = {
             let mem = self.mem();
             let mut open = room.open_turns(Some(bot));
-            open.any(|(message, _)| {
-                let ask = RoomAsk::new(room_id, message.seq, bot);
+            open.any(|(message, turn)| {
+                let ask = RoomAsk::new(room_id, message.seq, turn);
                 mem.room_runs.runs.contains_key(&ask)
             })
         };
-        (!on_its_way).then_some((message.seq, member))
+        (!on_its_way).then(|| (RoomAsk::new(room_id, message.seq, turn), member))
     }
 
     /// The open question of `bot` that is with it or on its way, else the oldest that waits.
     pub(super) fn room_current(&self, room: &RoomRecord, bot: &str) -> Option<(RoomAsk, bool)> {
         let open: Vec<(RoomAsk, bool)> = room
             .open_turns(Some(bot))
-            .map(|(message, turn)| (RoomAsk::new(&room.id, message.seq, bot), turn.with_member()))
+            .map(|(message, turn)| {
+                (
+                    RoomAsk::new(&room.id, message.seq, turn),
+                    turn.with_member(),
+                )
+            })
             .collect();
         let mem = self.mem();
         let on_its_way = |ask: &RoomAsk| mem.room_runs.runs.contains_key(ask);
@@ -444,7 +476,9 @@ impl AgentControl {
 
     /// The asked turn as the room keeps it now.
     pub(super) fn room_turn(&self, ask: &RoomAsk) -> Option<RoomTurn> {
-        ask_at(self.rooms().find(&ask.room)?, &ask.bot, ask.seq).map(|base| base.turn)
+        ask_at(self.rooms().find(&ask.room)?, &ask.bot, ask.seq)
+            .filter(|base| base.turn.owner_retry == ask.retry)
+            .map(|base| base.turn)
     }
 
     /// Record the attempt before crossing a process boundary. Stop or a post that arrived first wins.
@@ -456,12 +490,26 @@ impl AgentControl {
                 .iter_mut()
                 .find(|post| post.seq == ask.seq)
                 .and_then(|post| post.turns.iter_mut().find(|turn| turn.bot == ask.bot));
-            if let Some(turn) = turn.filter(|turn| turn.open() && !turn.posted) {
+            if let Some(turn) =
+                turn.filter(|turn| turn.open() && !turn.posted && turn.owner_retry == ask.retry)
+            {
                 change(turn);
                 changed = true;
             }
         });
         changed
+    }
+
+    fn room_blocked(&self, ask: &RoomAsk, why: &str) {
+        if self.room_turn(ask).is_some_and(|turn| {
+            turn.open()
+                && !turn.delivered
+                && !turn.awaiting_receipt
+                && turn.error.as_deref() != Some(why)
+        }) && self.room_attempt(ask, |turn| turn.error = Some(why.into()))
+        {
+            self.bots_changed();
+        }
     }
 
     /// Its member took the question: the turn is `delivered` and the member has seen the room up to it. False when the
@@ -474,9 +522,12 @@ impl AgentControl {
                 .iter_mut()
                 .filter(|message| message.seq == ask.seq)
                 .flat_map(|message| message.turns.iter_mut())
-                .find(|turn| turn.bot == ask.bot && turn.state != "stopped");
+                .find(|turn| {
+                    turn.bot == ask.bot && turn.owner_retry == ask.retry && turn.state != "stopped"
+                });
             if let Some(turn) = turn {
                 turn.delivered = true;
+                turn.error = None;
                 turn.awaiting_receipt = false;
                 turn.restored = false;
                 wanted = true;
@@ -490,6 +541,15 @@ impl AgentControl {
     /// Ends one asked turn: nothing of its question waits any more, and the member's next one can go. What the turn
     /// posted last goes to the leader now, unless it was stopped.
     fn room_end(&self, ask: &RoomAsk, state: &str, error: Option<String>) {
+        let error = error.map(|why| {
+            if why.contains("[needs_auth]") {
+                SIGN_IN.into()
+            } else if account_error(&why) {
+                NEEDS_ACCOUNT.into()
+            } else {
+                why
+            }
+        });
         let room = self.rooms().find(&ask.room).cloned();
         let members = room.map_or_else(Vec::new, |room| self.room_members_of(&room));
         let at = iso(self.now().max(0.0) as u64);
@@ -501,7 +561,7 @@ impl AgentControl {
                 .iter_mut()
                 .filter(|message| message.seq == ask.seq)
                 .flat_map(|message| message.turns.iter_mut())
-                .filter(|turn| turn.bot == ask.bot && turn.open())
+                .filter(|turn| turn.bot == ask.bot && turn.owner_retry == ask.retry && turn.open())
             {
                 state.clone_into(&mut turn.state);
                 turn.error.clone_from(&error);
@@ -891,6 +951,21 @@ impl AgentControl {
             return Ok(None);
         };
         if !over {
+            let why = answer["error"]
+                .as_str()
+                .filter(|why| account_error(why))
+                .map(|why| {
+                    if why.contains("[needs_auth]") {
+                        SIGN_IN
+                    } else {
+                        NEEDS_ACCOUNT
+                    }
+                });
+            if why != turn.error.as_deref()
+                && self.room_attempt(ask, |turn| turn.error = why.map(str::to_owned))
+            {
+                self.bots_changed();
+            }
             return Ok(Some(!turn.posted));
         }
         // The final replay also covers a card-only turn and later updates to a post already received.
@@ -951,11 +1026,10 @@ impl AgentControl {
     /// person's own), and the question goes in after it (`settle_rooms`).
     async fn ask_chat(&self, ask: &RoomAsk, member: &Member) -> R<bool> {
         let (chat, handle) = self.room_thread(&ask.room, member).await?;
-        let tab = self.reach_chat(&chat, handle.as_ref()).await?;
-        let _ = self.host.fresh().await;
+        let tab = self.reach_bot_chat(&chat, handle.as_ref()).await?;
         let chat = self
             .take_group_model(&member.id, chat.clone(), tab.as_deref())
-            .await
+            .await?
             .unwrap_or(chat);
         if self
             .chat_tab(&chat)
@@ -1148,19 +1222,28 @@ impl AgentControl {
         tab_id: &str,
         mail: &OutboxMail,
     ) -> Option<OutboxMail> {
-        let owes = |bot: &BotRecord| bot.owes_model(&mail.session_path);
-        if !self.bots().find(&ask.bot).is_some_and(owes) {
-            return Some(mail.clone());
-        }
         let run = self.mem().room_runs.runs.remove(ask);
         let on_model = self.mail_on_group_model(&ask.bot, tab_id, mail).await;
+        if let Err(error) = &on_model
+            && (error.has_code("needs_account") || error.has_code("needs_auth"))
+        {
+            self.room_blocked(
+                ask,
+                if error.has_code("needs_auth") {
+                    SIGN_IN
+                } else {
+                    NEEDS_ACCOUNT
+                },
+            );
+            return None;
+        }
         if let Some(run) = run
             && self.room_turn(ask).is_some_and(|turn| turn.open())
         {
             let run = RoomRun { held: false, ..run };
             self.mem().room_runs.runs.insert(ask.clone(), run);
         }
-        on_model
+        on_model.ok().flatten()
     }
 
     /// The turn a kept question is for and its chat's tab, when it may go in there now: the turn is open, the chat is
@@ -1235,7 +1318,8 @@ impl AgentControl {
         };
         let kept = room.threads.get(&bot.id);
         if let Some(chat) = kept.and_then(|chat| self.kept_room_chat(&bot, chat)) {
-            return Ok((chat, None));
+            let resume = self.room_resume(&bot, &chat)?;
+            return Ok((chat, resume));
         }
         let (chat, handle) = self.new_room_chat(&bot).await?;
         self.rooms().change(room_id, |record| {
@@ -1446,7 +1530,7 @@ impl AgentControl {
                         "replied".clone_into(&mut turn.state);
                         turn.delivered = true;
                         turn.clear_pending_ui();
-                        ended.push(RoomAsk::new(&room.id, seq, &bot.id));
+                        ended.push(RoomAsk::new(&room.id, seq, turn));
                     }
                 }
             }
@@ -1568,7 +1652,7 @@ impl AgentControl {
             let members = self.room_members_of(&room);
             let listed = |bot: &str| members.iter().any(|member| member.id == bot);
             for (message, turn) in room.open_turns(None).filter(|(_, turn)| !listed(&turn.bot)) {
-                let ask = RoomAsk::new(&room.id, message.seq, &turn.bot);
+                let ask = RoomAsk::new(&room.id, message.seq, turn);
                 let why = format!("{} is on no computer paired with this one.", turn.name);
                 self.room_end(&ask, "failed", Some(why));
                 self.bots_changed();
@@ -1641,8 +1725,14 @@ impl AgentControl {
                 self.room_end(ask, "failed", Some(why));
                 self.bots_changed();
             } else if let Look::Lost(why) = look {
-                self.room_end(ask, "failed", Some(why));
-                self.bots_changed();
+                if !sent && !turn.awaiting_receipt && (tab_now().is_none() || account_error(&why)) {
+                    if let Ok(_entry) = self.room_gate(&ask.room, &ask.bot).try_lock() {
+                        self.mem().room_runs.runs.remove(ask);
+                    }
+                } else {
+                    self.room_end(ask, "failed", Some(why));
+                    self.bots_changed();
+                }
             } else if !sent
                 && self
                     .host
@@ -1751,7 +1841,10 @@ impl AgentControl {
         let tab = match self.chat_tab(chat) {
             Some(tab) => tab.tab_id,
             None => {
-                let Ok(Some(id)) = self.reach_chat(chat, None).await else {
+                let Ok(handle) = self.room_resume(&bot, chat) else {
+                    return;
+                };
+                let Ok(Some(id)) = self.reach_bot_chat(chat, handle.as_ref()).await else {
                     return;
                 };
                 id
@@ -1879,9 +1972,8 @@ impl AgentControl {
 
     // ---- stop -----------------------------------------------------------------------------------------------------------
 
-    /// Stops the room, or one member of it (`bot`): its open questions end at once, those not handed over yet are never
-    /// asked, and the chats at work stop, all together.
-    pub(super) async fn room_stop(&self, id: &str, bot: Option<&str>) -> R<()> {
+    /// Stop only running members and their queues. A saved question is withdrawn only by its own row.
+    pub(super) async fn room_stop(&self, id: &str, bot: Option<&str>, saved: Option<u64>) -> R<()> {
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
         };
@@ -1890,16 +1982,43 @@ impl AgentControl {
         {
             return fail("That bot is not in the group.");
         }
-        self.stop_turns(&room, bot).await;
+        if let Some(seq) = saved {
+            if bot.is_none() {
+                return fail("Name the member whose saved message to cancel.");
+            }
+            // A stale click must never stop a run that has since started or a later question.
+            self.stop_matching(&room, bot, |message, turn| {
+                message.seq == seq && turn.error.is_some()
+            })
+            .await;
+        } else {
+            let waiting: HashSet<_> = room
+                .open_turns(bot)
+                .filter(|(_, turn)| turn.error.is_some())
+                .map(|(_, turn)| turn.bot.as_str())
+                .collect();
+            self.stop_matching(&room, bot, |_, turn| !waiting.contains(turn.bot.as_str()))
+                .await;
+        }
         Ok(())
     }
 
     /// Stops what `room` (the record before a change) had open, for a member leaving or the whole group.
     pub(super) async fn stop_turns(&self, room: &RoomRecord, bot: Option<&str>) {
+        self.stop_matching(room, bot, |_, _| true).await;
+    }
+
+    async fn stop_matching(
+        &self,
+        room: &RoomRecord,
+        bot: Option<&str>,
+        include: impl Fn(&RoomMessage, &RoomTurn) -> bool,
+    ) {
         let open: Vec<(RoomAsk, bool)> = room
             .open_turns(bot)
+            .filter(|(message, turn)| include(message, turn))
             .map(|(message, turn)| {
-                let ask = RoomAsk::new(&room.id, message.seq, &turn.bot);
+                let ask = RoomAsk::new(&room.id, message.seq, turn);
                 let watching = turn.awaiting_receipt
                     && self
                         .mem()

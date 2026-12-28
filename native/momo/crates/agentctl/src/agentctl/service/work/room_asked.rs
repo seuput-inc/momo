@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{R, fail};
 use super::super::host::for_session;
+use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
 use super::super::types::RunOutcome;
 use super::bots::{WAKING, session_mail_details};
 use super::bots_share::{AskedRoom, AskedTurn, Fate};
@@ -109,19 +110,32 @@ impl AgentControl {
             own,
             request["collectPosts"] == true,
         );
-        let tab = match self.reach_chat(&chat, handle.as_ref()).await {
-            Ok(tab) => tab,
-            // Only the handle opens a chat made just now, and no later pass has it.
-            Err(error) if handle.is_some() => return Err(error),
-            Err(error) => {
-                eprintln!("[bots] could not reach {chat}: {}", error.message());
-                None
-            }
+        // Keep a blocked request on this host under its original quota receipt. A later authenticated
+        // status request can open the same conversation when the account becomes available.
+        let fresh = handle.is_some();
+        let resume = if own && !fresh {
+            self.room_resume(&bot, &chat)
+        } else {
+            Ok(handle)
+        };
+        let tab = match resume {
+            Err(_) => None,
+            Ok(handle) => match self.reach_bot_chat(&chat, handle.as_ref()).await {
+                Ok(tab) => tab,
+                // Only a freshly allocated chat has no saved identity to reach on a later pass.
+                Err(error) if fresh => return Err(error),
+                Err(error) => {
+                    eprintln!("[bots] could not reach {chat}: {}", error.message());
+                    None
+                }
+            },
         };
         let chat = if own {
             let _ = self.host.fresh().await;
             self.take_group_model(&bot.id, chat.clone(), tab.as_deref())
                 .await
+                .ok()
+                .flatten()
                 .unwrap_or(chat)
         } else {
             chat
@@ -300,11 +314,13 @@ impl AgentControl {
             let turn = across.turn(&asked.bot, &asked.room, &mail.id);
             turn.is_some_and(|turn| turn.taken || turn.sent && busy)
         };
-        // One that is with the chat already goes again only to be counted; the home chat takes no group's model.
+        // One that is with the chat already goes again only to be counted.
         let mail = if with_it || !asked.room_chat {
             mail.clone()
         } else {
-            self.mail_on_group_model(&asked.bot, tab_id, mail).await?
+            self.mail_on_group_model(&asked.bot, tab_id, mail)
+                .await
+                .ok()??
         };
         let mail = &mail;
         let chat = &mail.session_path;
@@ -435,7 +451,10 @@ impl AgentControl {
         else {
             return;
         };
-        if let Ok(Some(tab)) = self.reach_chat(&chat, None).await {
+        let Ok(handle) = self.room_resume(bot, &chat) else {
+            return;
+        };
+        if let Ok(Some(tab)) = self.reach_bot_chat(&chat, handle.as_ref()).await {
             self.away_hand(&asked, &tab, &mail, true).await;
         }
     }
@@ -520,7 +539,18 @@ impl AgentControl {
         known: &AskedTurn,
         resume: bool,
     ) -> Value {
-        let ended = |state: &str, error: Option<&str>| json!({ "over": true, "state": state, "error": error });
+        let ended = |state: &str, error: Option<&str>| {
+            let error = error.map(|error| {
+                if error.contains("[needs_auth]") {
+                    SIGN_IN
+                } else if account_error(error) {
+                    NEEDS_ACCOUNT
+                } else {
+                    error
+                }
+            });
+            json!({ "over": true, "state": state, "error": error })
+        };
         let _ = self.host.fresh().await;
         let chat = &known.chat;
         if !known.taken && self.host.holds(chat, None) {
@@ -535,6 +565,30 @@ impl AgentControl {
         let cut_off = tab.as_ref().is_some_and(|tab| tab.cut_off.is_some());
         let last = tab.as_ref().and_then(|tab| tab.last_run.as_ref());
         let now = self.now();
+        if !known.sent
+            && !known.taken
+            && known.room_chat
+            && known.recent(now)
+            && !known.posted
+            && self.still_asked_in(&bot.id, chat, true)
+            && idle
+        {
+            let check = if let Some(tab) = tab.as_ref().filter(|_| resume) {
+                self.take_group_model(&bot.id, chat.clone(), Some(&tab.tab_id))
+                    .await
+                    .map(|_| ())
+            } else {
+                self.room_resume(bot, chat).map(|_| ())
+            };
+            if let Err(error) = check {
+                let why = if error.has_code("needs_auth") {
+                    SIGN_IN
+                } else {
+                    NEEDS_ACCOUNT
+                };
+                return json!({"over":false, "error":why});
+            }
+        }
         let fate = self
             .across()
             .turn(&bot.id, room, &known.mail)

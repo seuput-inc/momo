@@ -1047,6 +1047,7 @@ const awaitsTranscript = (tab: SessionTab): boolean =>
 	tab.ghost === true ||
 	tab.status === "starting" ||
 	tab.status === "asleep" ||
+	(Boolean(tab.botChatId) && (tab.needsAccount || tab.status === "error" || tab.status === "waiting")) ||
 	(tab.status === "ready" && (tab.device !== undefined || webRuntime() !== null));
 
 /**
@@ -1065,7 +1066,8 @@ async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
 	]);
 	const now = useTabsStore.getState().tabs.find(entry => entry.id === tab.id);
 	if (!answer || !now || isTabClosed(tab.id) || sessionRuntime(tab.id) !== runtime) return;
-	if (transcriptKey(snapshotIdentity(now)) !== key) return;
+	if (transcriptKey(snapshotIdentity(now)) !== key || now.device !== tab.device || now.botChatId !== tab.botChatId)
+		return;
 	const { messages, session, tools } = runtimeStores(tab.id);
 	// A reference read again (the tab was away, the answer let go of) may lead elsewhere by now. The rows on screen are
 	// still the first read's: its names stay with them, so a status naming another conversation takes them away.
@@ -1096,7 +1098,7 @@ async function seedFromJournal(tab: SessionTab, key: string): Promise<void> {
 export function installTranscriptSeeding(): () => void {
 	const done = new Map<string, string>();
 	/** The session each tab on screen came with: asked once per showing, and never for a restart under the reader. */
-	const asked = new Map<string, string>();
+	const asked = new Map<string, { key: string; path?: string; bot?: string; device?: string }>();
 	const readJournals = () => {
 		const state = useTabsStore.getState();
 		const shown = new Set(visibleTabIds(state));
@@ -1104,11 +1106,26 @@ export function installTranscriptSeeding(): () => void {
 		for (const tab of state.tabs) {
 			if (!shown.has(tab.id) || isTabClosed(tab.id)) continue;
 			const key = transcriptKey(snapshotIdentity(tab));
-			if (!key || asked.get(tab.id) === key) continue;
-			asked.set(tab.id, key);
+			if (!key) continue;
+			const previous = asked.get(tab.id);
+			const path = tab.pendingSessionPath ?? tab.sessionPath;
+			const bot = tab.botChatId;
+			const same = previous?.key === key && previous.device === tab.device;
+			if (same && (!bot || (previous.bot === bot && previous.path === path))) continue;
+			// An ordinary ready tab has already had its first showing. Do not start a read on restart.
+			// A blocked Home may first acquire its bot identity in a later status push.
+			if (!bot) asked.set(tab.id, { key, device: tab.device });
 			// Rows a snapshot painted do not say where a reference leads: the read does (`SessionRuntime.readAs`).
-			if (awaitsTranscript(tab) && (tab.openedAs || !runtimeStores(tab.id).messages?.getState().messages.length))
+			if (
+				path &&
+				awaitsTranscript(tab) &&
+				(tab.openedAs || !runtimeStores(tab.id).messages?.getState().messages.length)
+			) {
+				// The short-lived prefetch cache knows the path and device but not the bot.
+				if (same && previous.path === path && previous.bot !== bot) forgetStoredTail(path, tab.device);
+				asked.set(tab.id, { key, path, bot, device: tab.device });
 				void seedFromJournal(tab, key);
+			}
 		}
 	};
 	const run = (tabs: readonly SessionTab[]) => {

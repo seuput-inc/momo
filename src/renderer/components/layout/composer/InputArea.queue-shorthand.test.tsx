@@ -2620,6 +2620,21 @@ describe("InputArea run settings and modes", () => {
 		expect(useSettingsStore.getState().approvalMode).toBe("always-ask");
 	});
 
+	it("uses the normal placeholder on a bot awaiting an account without pretending to connect", async () => {
+		await mount();
+		await act(async () => {
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(tab => (tab.id === "t0" ? { ...tab, botChatId: "ada", needsAccount: true } : tab)),
+			}));
+			useSessionStore.setState({ status: "error", isStreaming: false });
+		});
+		expect(findTextarea().getAttribute("placeholder")).toBe(translate("input.placeholder.idle"));
+		await act(async () => {
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, needsAccount: false })) }));
+		});
+		expect(findTextarea().getAttribute("placeholder")).toBe(translate("input.placeholder.connecting"));
+	});
+
 	it("gives a chat tab the same Run button and approval mode as an agent tab", async () => {
 		await mount();
 		await act(async () => {

@@ -494,6 +494,8 @@ impl TurnTicket {
             .filter(|_| has_media);
         ctx.wait_worker_setup(&self.tab).await?;
         if matches!(kind, "prompt" | "abort_and_prompt") {
+            ctx.apply_bot_model(self.win, &self.tab, self.session, self.token)
+                .await?;
             self.quota(ctx).await?;
         }
         let (lane, cwd, backend) = ctx
@@ -2020,7 +2022,8 @@ const SESSION_BOUND_MAIL: [&str; 4] = ["itemSession", "quotaRecipient", "peerBot
 impl Ctx {
     /// A report or a schedule's wake-up that starts an idle chat's turn passes the turn-start rotation a typed prompt
     /// passes (`TurnTicket::preflight`), so a bot's chat moves to a roomier account or runtime before that turn
-    /// instead of failing on a spent one. It never refuses the mail: the caller delivers it afterwards to the lane the
+    /// instead of failing on a spent one. If an explicit bot pick cannot be applied, a null answer leaves this
+    /// report in the outbox with no receipt. Otherwise the caller delivers it afterwards to the lane the
     /// tab holds then, so after a move the new lane takes it once (the handoff copied the history before it arrived);
     /// with no route left, on an error or a lost race it reaches the lane it had. A chat in a turn (the mail queues
     /// there), a start already under way, a mail that wakes nothing and a session-bound mail keep their route.
@@ -2070,6 +2073,14 @@ impl Ctx {
                 page_input: false,
             })
         })?;
+        if self
+            .apply_bot_model(ticket.win, tab, ticket.session, ticket.token)
+            .await
+            .is_err()
+        {
+            ticket.clear(self, true);
+            return Some(Value::Null);
+        }
         match ticket.preflight(self).await {
             Ok(None) => {}
             Ok(Some(_)) => {

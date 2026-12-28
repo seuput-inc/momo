@@ -390,6 +390,24 @@ impl Entry {
                 .get("statusPayload")
                 .filter(|v| v.is_object())
                 .cloned();
+            // A refusal before the lane exists has no later status event. Keep its
+            // code for the account picker and peers, including restored, asleep tabs.
+            if self.status == "error" {
+                if let Some(failure) = self
+                    .local_status
+                    .as_ref()
+                    .map(|status| &status["failure"])
+                    .filter(|failure| {
+                        failure["code"]
+                            .as_str()
+                            .is_some_and(|code| !code.is_empty())
+                    })
+                {
+                    self.failure.get_or_insert_with(|| failure.clone());
+                }
+            } else if matches!(self.status.as_str(), "ready" | "running") {
+                self.failure = None;
+            }
         }
     }
 
