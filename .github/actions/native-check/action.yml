@@ -54,17 +54,18 @@ runs:
       with:
         shared-key: ${{ startsWith(inputs.checks, 'clippy') && 'native-check-clippy-debug0' || 'native-check-test-debug0' }}
 
-    # A dependency hit still left 442 s of build on agentctl and 389 s on integration
-    # in 52174193361. The remaining unit tests built for 295 s before freeing the update
-    # slot. As for the Windows producer, save a rustc snapshot for each test group
-    # before rust-cache cleans up. Never restore Cargo fingerprints or test executables.
+    # A dependency hit still left 442 s of build on agentctl, 389 s on integration
+    # and 295 s on the remaining unit tests in 52174193361.
+    # In 52258325593 the nested rust-cache post ran before the snapshot post.
+    # Save explicitly after compilation, before a dependency miss can clean incremental/.
+    # Never restore Cargo fingerprints or test executables.
     - name: Reuse Mac test compiler work
       id: mac-incremental
       if: >-
         github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'macOS' &&
         inputs.shard == '' && ((inputs.checks == 'unit' && inputs.unit-crates != '') ||
         (inputs.checks == 'integration' && inputs.unit-crates == 'momo_core'))
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: native/momo/target/debug/incremental
         key: mac-test-incremental-v1-${{ runner.arch }}-${{ github.job }}-${{ inputs.checks }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}
@@ -83,7 +84,7 @@ runs:
         github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'Windows' &&
         inputs.checks == 'unit' && inputs.unit-crates == 'momo_agentctl' &&
         inputs.shard == '' && inputs.export-agentctl == 'true'
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: native/momo/target/debug/incremental/momo_agentctl-*
         key: windows-agentctl-test-incremental-v1-${{ runner.arch }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}
@@ -150,8 +151,15 @@ runs:
         NATIVE_UNIT_CRATES: ${{ inputs.unit-crates }}
         NATIVE_EXPORT_AGENTCTL: ${{ inputs.export-agentctl }}
         NATIVE_AGENTCTL_INCREMENTAL: ${{ steps.windows-agentctl-incremental.outcome == 'success' }}
-      # Start tests as Cargo finishes linking (all on macOS, heavy crates first on Linux).
+      # Start tests as Cargo finishes linking (all on macOS, heavy crates on Windows and Linux).
       run: node "$UNIT_SHARD_SCRIPT" "1/1"
+
+    - name: Save Windows agentctl test compiler work
+      if: steps.windows-agentctl-incremental.outputs.cache-primary-key != '' && steps.windows-agentctl-incremental.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/momo/target/debug/incremental/momo_agentctl-*
+        key: ${{ steps.windows-agentctl-incremental.outputs.cache-primary-key }}
 
     - name: cargo test (unit shard ${{ inputs.shard }})
       if: ${{ !cancelled() && steps.toolchain.outcome == 'success' && inputs.checks == 'unit' && inputs.shard != '' }}
@@ -194,3 +202,10 @@ runs:
       shell: bash
       working-directory: native/momo
       run: cargo test --locked --workspace --doc
+
+    - name: Save Mac test compiler work
+      if: steps.mac-incremental.outputs.cache-primary-key != '' && steps.mac-incremental.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: native/momo/target/debug/incremental
+        key: ${{ steps.mac-incremental.outputs.cache-primary-key }}

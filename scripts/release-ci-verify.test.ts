@@ -852,7 +852,7 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			["mac", "release-update-mac", "mac-update-candidate", "native-mac-rest"],
+			["mac", "release-update-mac", "mac-update-candidate", "memory"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);

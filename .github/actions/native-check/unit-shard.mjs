@@ -452,11 +452,17 @@ function cargo(args) {
 
 export function unitBuildCommand(selection, env) {
 	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
-	// Keep the dependency-cache profile and limit the Windows snapshot to the large test crate.
-	// CARGO_INCREMENTAL overrides even package-specific settings in Cargo.
+	// Cargo 1.100 defaults build.incremental to false under CI, overriding package profiles
+	// even without CARGO_INCREMENTAL (52258325593). Keep CI for build scripts and rustc
+	// via Cargo's [env]. Only the --no-run driver needs profile defaults.
 	if (env.NATIVE_AGENTCTL_INCREMENTAL === "true") {
 		env = { ...env };
 		delete env.CARGO_INCREMENTAL;
+		delete env.CARGO_BUILD_INCREMENTAL;
+		if (env.CI !== undefined) {
+			args.push("--config", `env.CI=${JSON.stringify(env.CI)}`);
+			delete env.CI;
+		}
 		args.push("--config", "profile.test.incremental=false", "--config", "profile.test.package.momo-agentctl.incremental=true");
 	}
 	return { args, env };
@@ -488,10 +494,19 @@ async function* buildBinaries(selection, environment, onExit) {
 // 59s on base and 69s on agentctl. Start those two as they link on Windows and
 // Linux. Hold lighter crates for the existing longest-first queue so they cannot
 // occupy both workers when a heavy crate arrives. macOS streams every crate.
-export async function* schedulePlans(plans, platform) {
+function startOnLink(name, platform, releaseUnits) {
+	// Services took 280 s in 52258325593. Its dedicated Windows pair never has
+	// base or agentctl competing for the two workers. Keep other shards' order.
+	return (
+		HEAVY_FIRST_CRATES.includes(name) ||
+		(platform === "win32" && releaseUnits === "momo_agent,momo_services" && name === "momo_services")
+	);
+}
+
+export async function* schedulePlans(plans, platform, releaseUnits) {
 	const deferred = [];
 	for await (const plan of plans) {
-		if (platform === "darwin" || HEAVY_FIRST_CRATES.includes(plan.target.name)) yield plan;
+		if (platform === "darwin" || startOnLink(plan.target.name, platform, releaseUnits)) yield plan;
 		else deferred.push(plan);
 	}
 	yield* orderPlans(deferred);
@@ -709,10 +724,14 @@ async function main() {
 			throw new Error(`${tag}: workspace lib crates without a unit-test binary: ${missing.join(", ") || "(all)"}`);
 		if (discoveredTotal === 0) throw new Error("Zero unit tests discovered across workspace --lib binaries");
 	}
+	const releaseUnits =
+		process.env.GITHUB_WORKFLOW === "release" && !withIntegration && total === 1
+			? process.env.NATIVE_UNIT_CRATES
+			: undefined;
 	let results;
 	try {
-		results = await runPlans(schedulePlans(plans(), process.platform), parallel, plan => {
-			if (HEAVY_FIRST_CRATES.includes(plan.target.name))
+		results = await runPlans(schedulePlans(plans(), process.platform, releaseUnits), parallel, plan => {
+			if (startOnLink(plan.target.name, process.platform, releaseUnits))
 				console.log(`${tag}: starting ${plan.target.name} at ${Math.round((Date.now() - started) / 1000)}s`);
 			return execute(plan, tag);
 		});

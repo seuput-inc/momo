@@ -1,6 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { globSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
@@ -132,13 +132,14 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 
 	it.each([
 		["native-mac-clippy", "tests", "clippy-lib-test", "tauri-mac-clippy"],
-		["native-mac-targets", "targets", "clippy-targets", "memory"],
+		["native-mac-targets", "targets", "clippy-targets", "native-mac-rest"],
 	])("requires %s on its own freed macOS runner before publication", (id, name, checks, donor) => {
 		const late = releaseWorkflow.jobs[id];
 		expect(late?.name).toBe(`native (macos arm64 clippy (${name}))`);
 		expect(late?.["runs-on"]).toBe("macos-latest");
 		expect(late?.needs).toEqual(["prepare", donor]);
 		// The lint waits for a runner, independent of the earlier job's verdict.
+		expect(late?.if).not.toContain(`needs.${donor}.`);
 		for (const condition of [
 			"!cancelled()",
 			"needs.prepare.result == 'success'",
@@ -223,6 +224,7 @@ describe("Windows agentctl release tests (#1134)", () => {
 
 	it("only snapshots the Windows test crate's incremental state after restoring dependencies", () => {
 		const cache = step("Reuse Windows agentctl test compiler work");
+		expect(cache?.id).toBe("windows-agentctl-incremental");
 		expect(cache?.uses).toBe(step("Reuse Mac test compiler work")?.uses);
 		expect(cache?.if).toBe(
 			"github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'Windows' && " +
@@ -245,20 +247,72 @@ describe("Windows agentctl release tests (#1134)", () => {
 				NATIVE_AGENTCTL_INCREMENTAL: expr(`steps.${cache?.id}.outcome == 'success'`),
 			},
 		});
-		const env = { CARGO_INCREMENTAL: "0", RUSTC_WRAPPER: "stand-in" };
+		const env = {
+			CI: "true",
+			GITHUB_ACTIONS: "true",
+			CARGO_INCREMENTAL: "0",
+			CARGO_BUILD_INCREMENTAL: "false",
+			RUSTC_WRAPPER: "stand-in",
+		};
 		const plain = unitBuildCommand(["--lib"], env);
 		const cached = unitBuildCommand(["--lib"], { ...env, NATIVE_AGENTCTL_INCREMENTAL: "true" });
+		expect(plain.env.CI).toBe("true");
 		expect(plain.env.CARGO_INCREMENTAL).toBe("0");
+		expect(plain.env.CARGO_BUILD_INCREMENTAL).toBe("false");
 		expect(plain.args).not.toContain("--config");
+		expect(cached.env.CI).toBeUndefined();
+		expect(cached.env.GITHUB_ACTIONS).toBe("true");
 		expect(cached.env.CARGO_INCREMENTAL).toBeUndefined();
+		expect(cached.env.CARGO_BUILD_INCREMENTAL).toBeUndefined();
 		expect(cached.env.RUSTC_WRAPPER).toBe(env.RUSTC_WRAPPER);
 		expect(cached.args).toEqual([
 			...plain.args,
+			"--config",
+			'env.CI="true"',
 			"--config",
 			"profile.test.incremental=false",
 			"--config",
 			"profile.test.package.momo-agentctl.incremental=true",
 		]);
+	});
+
+	it("produces a nonempty agentctl snapshot under CI while rustc and build scripts still see CI (#1136)", () => {
+		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "agentctl-incremental-")));
+		try {
+			const root = join(cwd, "native/momo");
+			mkdirSync(root, { recursive: true });
+			writeFileSync(join(root, "Cargo.toml"), '[workspace]\nmembers = ["agentctl", "base"]\nresolver = "3"\n');
+			for (const name of ["agentctl", "base"]) {
+				const dir = join(root, name);
+				mkdirSync(join(dir, "src"), { recursive: true });
+				writeFileSync(
+					join(dir, "Cargo.toml"),
+					`[package]\nname = "momo-${name}"\nversion = "0.1.0"\nedition = "2024"\n`,
+				);
+				writeFileSync(join(dir, "src/lib.rs"), 'const _: &str = env!("CI");\n');
+			}
+			writeFileSync(
+				join(root, "agentctl/build.rs"),
+				'fn main() { assert_eq!(std::env::var("CI").unwrap(), "true"); }\n',
+			);
+			const cargo = cargoPath() ?? "cargo";
+			const { args, env } = unitBuildCommand(["--lib"], {
+				...process.env,
+				RUSTC: rustcPath(cargo),
+				CARGO_TARGET_DIR: join(root, "target"),
+				CARGO_NET_OFFLINE: "true",
+				CI: "true",
+				CARGO_INCREMENTAL: "0",
+				NATIVE_AGENTCTL_INCREMENTAL: "true",
+			});
+			execFileSync(cargo, ["generate-lockfile"], { cwd: root, env });
+			execFileSync(cargo, args, { cwd: root, env, stdio: "pipe" });
+			const path = step("Reuse Windows agentctl test compiler work")?.with?.path;
+			expect(globSync(`${path}/s-*/dep-graph.bin`, { cwd })).toHaveLength(1);
+			expect(globSync("native/momo/target/debug/incremental/momo_base-*", { cwd })).toEqual([]);
+		} finally {
+			rmSync(cwd, { recursive: true, force: true });
+		}
 	});
 
 	it("partitions every name once, with isolated receipts, Home, sidecar and a catch-all", () => {
@@ -405,7 +459,7 @@ describe("native-check action: unit-crates (#638)", () => {
 			[0, "integration"],
 			[1, "unit"],
 		]);
-		expect(cache?.uses).toMatch(/^actions\/cache@/);
+		expect(cache?.uses).toMatch(/^actions\/cache\/restore@/);
 		expect(cache?.if).toBe(
 			"github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'macOS' && " +
 				"inputs.shard == '' && ((inputs.checks == 'unit' && inputs.unit-crates != '') || " +
@@ -430,6 +484,23 @@ describe("native-check action: unit-crates (#638)", () => {
 			expect(steps.indexOf(item)).toBeGreaterThan(stepIndex(enable));
 			expect(item.if).not.toMatch(/cache|incremental/);
 		}
+	});
+
+	it.each([
+		["Reuse Windows agentctl test compiler work", "cargo test (unit)"],
+		["Reuse Mac test compiler work", "cargo test (doc)"],
+	])("saves a miss from %s after Cargo and before rust-cache's post cleanup", (name, lastBuild) => {
+		const restore = step(name);
+		const key = expr(`steps.${restore?.id}.outputs.cache-primary-key`);
+		const saves = steps.filter(item => item.with?.key === key);
+		expect(saves).toHaveLength(1);
+		expect(saves[0].uses).toBe(restore?.uses?.replace("/restore@", "/save@"));
+		expect(saves[0].if).toBe(
+			`steps.${restore?.id}.outputs.cache-primary-key != '' && steps.${restore?.id}.outputs.cache-hit != 'true'`,
+		);
+		expect(saves[0].with).toEqual({ key, path: restore?.with?.path });
+		expect(stepIndex(lastBuild)).toBeGreaterThan(stepIndex(name));
+		expect(steps.indexOf(saves[0])).toBeGreaterThan(stepIndex(lastBuild));
 	});
 
 	it("keeps the fast CI profiles and the split clippy/test caches", () => {
