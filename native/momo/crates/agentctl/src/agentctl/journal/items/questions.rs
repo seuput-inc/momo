@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::storage::sql;
-use super::{ItemQuestion, ItemRecord, Items, parse_iso};
+use super::{ItemImage, ItemQuestion, ItemRecord, Items, parse_iso};
 use crate::agent::BackendId;
 
 /// Rows kept of questions and access requests, and of tool approvals.
@@ -190,13 +190,20 @@ impl QuestionEntry {
                 .map(|option| clean(option, LABEL_MAX))
                 .collect()
         };
+        let names = |list: &mut Vec<ItemImage>| {
+            for image in list {
+                image.name = clean(&image.name, LABEL_MAX);
+            }
+        };
         let mut row = self.clone();
+        names(&mut row.question.images);
         row.title = clean(&self.title, LABEL_MAX);
         row.question.text = clean(&self.question.text, TEXT_MAX);
         row.question.options = options(&self.question.options);
         for decision in &mut row.question.decisions {
             decision.question = clean(&decision.question, TEXT_MAX);
             decision.options = options(&decision.options);
+            names(&mut decision.images);
         }
         row.answer = self
             .answer

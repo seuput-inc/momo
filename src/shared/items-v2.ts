@@ -131,6 +131,7 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 ]);
 export type ItemsV2Request = z.infer<typeof ItemsV2RequestSchema>;
 const meta = { protocol, legacy: z.optional(z.literal(true)) };
+const images = z.optional(z.array(z.object({ name: text, url: text })));
 const question = z.object({
 	text,
 	options: texts,
@@ -138,9 +139,16 @@ const question = z.object({
 	recommended: z.optional(nat),
 	decisions: z.optional(
 		z.array(
-			z.object({ question: text, options: texts, recommended: z.optional(nat), multi: z.optional(z.boolean()) }),
+			z.object({
+				question: text,
+				options: texts,
+				recommended: z.optional(nat),
+				multi: z.optional(z.boolean()),
+				images,
+			}),
 		),
 	),
+	images,
 });
 // Keep the numeric total in cached archive pages. Snapshot scrubbing omits keys containing "token".
 const tokenMeter = {

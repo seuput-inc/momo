@@ -78,6 +78,7 @@ fn question_of(held: &Held) -> ItemQuestion {
                         options: labels(&one["options"]),
                         recommended: recommended(one),
                         multi: one["multi"] == true,
+                        images: Vec::new(),
                     })
                     .collect();
             }

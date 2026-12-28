@@ -192,6 +192,8 @@ export const botItemsKo: Record<string, string> = {
 	"bots.items.ask.replaced": "그사이 봇이 새로 질문했어요. 쓰던 글은 입력란에 돌려놨어요.",
 	"bots.items.ask.needsYou": "답이 필요해요",
 	"bots.items.ask.recommended": "추천",
+	"bots.items.ask.images": "이미지",
+	"bots.items.ask.imageMissing": "열 수 없음",
 	"bots.items.ask.send": "답 보내기",
 	"bots.items.ask.sendSome": "{total}개 중 {count}개 보내기",
 	"bots.items.ask.progress": "{total}개 중 {count}개 답함",

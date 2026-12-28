@@ -1810,6 +1810,9 @@ pub struct ItemArgs {
     pub options: Option<Vec<String>>,
     #[serde(default)]
     pub recommended: Option<u32>,
+    /// Pictures shown with `ask` (or with the words around `asks`): local paths.
+    #[serde(default)]
+    pub images: Option<Vec<String>>,
     #[serde(default)]
     pub wait: Option<String>,
     #[serde(default)]
@@ -1846,6 +1849,9 @@ pub struct AskArg {
     pub recommended: Option<u32>,
     #[serde(default)]
     pub multi: bool,
+    /// Pictures shown with this question: local paths.
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 /// `momo_room`'s arguments. Member selectors are resolved to bot ids on the host.

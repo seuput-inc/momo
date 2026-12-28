@@ -811,6 +811,7 @@ function QuestionCard({
 				</p>
 				<ItemAnswerEditor
 					answers={answers}
+					asker={item}
 					commentBox
 					disabled={pending || question.id === undefined}
 					onChange={(next, quickPick) => {

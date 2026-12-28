@@ -22,6 +22,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
+use super::super::a2ui::snapshot_files;
 use super::super::fail::{Fail, R, fail};
 use super::super::host::HostState;
 use super::super::ptc::{self, OpStatus};
@@ -34,8 +35,8 @@ use super::bots::new_id;
 use super::skills::episode;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::{
-    DECISIONS_MAX, ItemDecision, ItemLink, ItemQuestion, ItemRecord, ItemWait, ItemWork, STATUSES,
-    is_open, parse_iso,
+    DECISIONS_MAX, IMAGES_MAX, ItemDecision, ItemImage, ItemLink, ItemQuestion, ItemRecord,
+    ItemWait, ItemWork, STATUSES, is_open, parse_iso,
 };
 use crate::agentctl::journal::items::{EvidenceSource, EvidenceStatus, ItemEvidence};
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
@@ -1112,6 +1113,39 @@ impl AgentControl {
         readings
     }
 
+    /// The pictures `args` shows with its question, copied into this computer's store before the item changes: those of
+    /// `ask`, then each of `asks`'. A path in the words of a question is never read here.
+    async fn question_images(&self, caller: &ControlTab, args: &ItemArgs) -> R<Vec<ItemImage>> {
+        let paths: Vec<String> = args
+            .images
+            .iter()
+            .chain(args.asks.iter().flatten().map(|ask| &ask.images))
+            .flatten()
+            .cloned()
+            .collect();
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let profile = self.bots().profile().map(Path::to_owned);
+        let (Some(profile), None) = (profile, &caller.device) else {
+            return fail("Images can be attached only from a chat on the bot's own computer.");
+        };
+        let cwd = caller.cwd.clone();
+        tokio::task::spawn_blocking(move || {
+            let urls = snapshot_files(&cwd, &profile, &paths).map_err(Fail::Tool)?;
+            Ok(paths
+                .iter()
+                .zip(urls)
+                .map(|(path, url)| ItemImage {
+                    name: path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+                    url,
+                })
+                .collect())
+        })
+        .await
+        .map_err(|error| Fail::other(error.to_string()))?
+    }
+
     /// `momo_item`: only a bot's chat (a session in its folder) has items.
     pub async fn item_tool(&self, caller: &ControlTab, args: ItemArgs) -> R<String> {
         if args.action == "claim" {
@@ -1349,6 +1383,21 @@ impl AgentControl {
                     too_long("wait", wait, TEXT_MAX)?;
                 }
                 let asks = args.asks.as_deref().unwrap_or(&[]);
+                if asks
+                    .iter()
+                    .map(|ask| &ask.images)
+                    .chain(&args.images)
+                    .any(|images| images.len() > IMAGES_MAX)
+                {
+                    return fail(format!("A question takes up to {IMAGES_MAX} images."));
+                }
+                if args.images.is_some()
+                    && asks.is_empty()
+                    && args.ask.as_deref().is_none_or(|ask| ask.trim().is_empty())
+                    && found.question.is_none()
+                {
+                    return fail("images goes with ask or asks.");
+                }
                 if asks.len() > DECISIONS_MAX {
                     return fail(format!("asks takes up to {DECISIONS_MAX} questions."));
                 }
@@ -1442,6 +1491,17 @@ impl AgentControl {
             Vec::new()
         };
         ptc::writing(self)?;
+        let mut images = if action == "set" {
+            self.question_images(caller, &args).await?.into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
+        // In the order `question_images` read them: those of `ask`, then each question's.
+        let own_images: Option<Vec<ItemImage>> = args
+            .images
+            .as_ref()
+            .map(|paths| images.by_ref().take(paths.len()).collect());
+        let attached = own_images.as_ref().map_or(0, Vec::len) + images.len();
         let changed = {
             let mut store = self.items();
             let after = match (action, args.after.as_deref()) {
@@ -1502,6 +1562,7 @@ impl AgentControl {
                                 options: ask.options.clone(),
                                 recommended: ask.recommended,
                                 multi: ask.multi,
+                                images: images.by_ref().take(ask.images.len()).collect(),
                             })
                             .collect();
                         let context = args
@@ -1529,6 +1590,7 @@ impl AgentControl {
                                 recommended: if single { args.recommended } else { None },
                                 id: 0,
                                 decisions,
+                                images: own_images.unwrap_or_default(),
                             });
                             item.status = "needs_you".to_owned();
                         } else if let Some(question) = item.question.as_mut() {
@@ -1537,6 +1599,9 @@ impl AgentControl {
                             }
                             if args.recommended.is_some() {
                                 question.recommended = args.recommended;
+                            }
+                            if let Some(images) = own_images {
+                                question.images = images;
                             }
                         }
                         if let Some(wait) =
@@ -1674,6 +1739,9 @@ impl AgentControl {
         }
         self.items_changed(context_changed(&found, &changed, now));
         let mut result = format!("Item {}", item_line(&changed).trim_start_matches("- "));
+        if attached > 0 {
+            result.push_str(&format!("\nImages shown with the question: {attached}."));
+        }
         if changed.status == "done" && found.status != "done" {
             if let Some(hint) = episode::proposal(&changed, &self.items(), now, false) {
                 result.push('\n');
