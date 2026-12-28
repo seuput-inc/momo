@@ -512,6 +512,12 @@ impl HomeAccess {
     }
 
     pub(crate) async fn metadata(&self, path: &str, blob: Option<&str>) -> Result<Value> {
+        // The owner's table of contents contains titles from every project.
+        // Keep it available for navigation in Home, but never issue a
+        // project agent a snippet, section or backlink into that document.
+        if path.eq_ignore_ascii_case(documents::INDEX) {
+            return Err(Error::Forbidden);
+        }
         let tree = self
             .read(json!({"op":"tree", "prefix":path, "limit":1}))
             .await?;

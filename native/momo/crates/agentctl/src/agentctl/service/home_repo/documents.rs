@@ -24,7 +24,7 @@ use momo_services::{
 };
 use serde_json::{Value, json};
 
-const INDEX: &str = "index.md";
+pub(super) const INDEX: &str = "index.md";
 
 /// Called by CuratorPort on the service's blocking worker. Authority is
 /// pinned to the elected head and binding. Losing it leaves the queue intact.

@@ -161,6 +161,49 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn home_learning_project_titles_never_escape_through_the_shared_index() {
+    let fixture = Fixture::new().await;
+    let origin = fixture.access().await;
+    let decision = super::super::work::skills::Completion::observation(
+        "Problem: QuartzCursor repeats events on reconnect.\nDecision: Persist the cursor before acknowledging delivery.",
+    )
+    .unwrap_or_else(|_| panic!("expected a reusable design decision"));
+    origin.observe_completion(decision).await.unwrap();
+    fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+    let index = fixture
+        .read(json!({"op":"document","path":"index.md"}))
+        .await
+        .unwrap();
+    assert!(index["markdown"].as_str().unwrap().contains("QuartzCursor"));
+    let local = jit::search(&origin, "QuartzCursor", 5, false)
+        .await
+        .unwrap();
+    assert!(local["hits"].as_array().unwrap().iter().any(|hit| {
+        hit["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("decisions/"))
+    }));
+    // Switch the live tab to an unrelated workspace. Neither a manual
+    // search nor a backlink ticket should expose the aggregate document.
+    let other = fixture.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut caller = (*origin.caller).clone();
+    caller.cwd = other.to_string_lossy().into_owned();
+    let state = json!({"enabled":true,"windowOf":{"t":"1"},"tabs":[caller]});
+    crate::ports::apply_state(origin.control.host.port(), 2, &state.to_string()).unwrap();
+    let foreign = origin.control.home_access(&caller).await.unwrap();
+    assert_ne!(foreign.project, origin.project);
+    let results = jit::search(&foreign, "QuartzCursor", 5, false)
+        .await
+        .unwrap();
+    assert!(!results.to_string().contains("QuartzCursor"));
+    assert_eq!(
+        foreign.metadata("index.md", None).await,
+        Err(Error::Forbidden)
+    );
+}
+
+#[tokio::test]
 async fn home_learning_refuses_a_private_tab_even_if_it_was_visible_at_start() {
     let fixture = Fixture::new().await;
     let ctx = fixture.access().await;
