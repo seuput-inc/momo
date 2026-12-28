@@ -280,6 +280,19 @@ impl JournalStore {
         ))
     }
 
+    /// Shared by every journal carrying this receipt, including a CLI conversation
+    /// promoted to a new native id. Older inline mail has no separate body.
+    pub fn mail_report_digest(&self, id: &str, key: &str) -> Result<Option<String>, AgentError> {
+        Ok(self
+            .catalog_state(id)?
+            .snapshot
+            .mail
+            .get(key)
+            .and_then(|mail| mail.content["reportSha256"].as_str())
+            .filter(|digest| images::valid_digest(digest))
+            .map(str::to_owned))
+    }
+
     /// A retry supplies the original bytes. A digest match proves the exact
     /// delivery even if one of its stored blobs has since disappeared.
     pub fn delivery_receipt(
