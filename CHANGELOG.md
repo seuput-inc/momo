@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.54] - 2026-12-28
+
+그룹 대화방에서 멤버 봇의 질문에 바로 답하고, 상단 탭에서 어떤 봇이 작업 중인지 확인할 수 있습니다.
+
+- **그룹 질문** — 입력창 위에서 이 컴퓨터와 페어링한 컴퓨터의 멤버 봇이 보낸 질문을 열어 답하세요. 작업 번호가 같아도 답변은 질문한 봇에게 전달됩니다. 같은 질문이 중복되거나 답한 뒤 다시 나타나지 않으며, 모바일 상단의 질문 수도 함께 바뀝니다.
+- **봇 탭** — 데스크톱의 봇 홈 탭과 봇 페이지 탭에 프로필 사진을 표시합니다. 봇이 작업 중이면 두 탭 모두 같은 회전 아이콘을 보여 줍니다. 작업을 시작하거나 마쳐도 탭 너비와 순서는 그대로이고, 닫은 탭은 다시 열리지 않습니다.
+- **릴리스 검사** — Windows에서 `agentctl` 테스트 실행 파일을 한 번만 빌드하고, 10개 그룹이 각각 SHA-256을 확인한 뒤 병렬로 테스트합니다. 다음 빌드를 위해 이 패키지의 증분 컴파일 결과를 별도로 저장합니다.
+
+<!-- en -->
+
+Answer questions from member bots directly in a group chat and see which bots are working in the top tab bar.
+
+- **Group questions** — Questions from bots on this computer or a paired computer appear above the message box. Replies reach the right bot even when two tasks share a number. Each question appears once. When you answer, it disappears and the count in the mobile header updates.
+- **Bot tabs** — Bot home and page tabs on the desktop now show the bot’s avatar and the same spinner while it works. Starting or finishing work keeps tab widths and order stable and leaves closed tabs closed.
+- **Release checks** — Windows builds the `agentctl` test executable once. Ten groups each verify its SHA-256 digest before running tests in parallel. A separate cache stores incremental compilation results for this package.
+
 ## [0.18.53] - 2026-12-28
 
 홈 레포가 일반 채팅에서도 검증된 해결책을 다시 수집하고, 정리함에서 제안이 어디까지 진행됐는지 보여 줍니다.

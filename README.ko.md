@@ -35,12 +35,12 @@
 
 - **작업상자** — Manus 스타일의 세로 타임라인에서 단계별 상태를 확인하세요. 도구 이름과 작업 내용을 한 줄짜리 칩에 표시합니다. 편집 단계를 펼치면 그 자리에서 변경 내역(diff)을 볼 수 있습니다. 기본 접힘 상태에서는 최근 세 줄이 실시간으로 갱신되고 그 앞 단계는 반 줄만 흐리게 보입니다.
 - **시각 자료** — 에이전트가 `Diagram`(Mermaid·SVG), `Media`, `File`, `Diff`, `Chart`, `Table`, `Stat`, `Model3D`, `ImageCompare`(전/후 비교 슬라이더) 등 [`momo_ui` 컴포넌트 34종](resources/gui-bridge/modes/a2ui-catalog.json)을 조합해 답변에 넣습니다. 전체를 감싸는 테두리 없이 각 자료가 대화 사이에 바로 표시됩니다.
-- **질문과 봇 카드** — 대화에 표시된 질문에서 선택지를 고르거나 답을 입력하세요. 봇의 작업 메모, 다른 봇에 보낸 요청, 자동화 결과도 같은 형식으로 표시합니다. 권한 요청은 별도 카드에서 승인합니다.
+- **질문과 봇 카드** — 대화에 표시된 질문에서 선택지를 고르거나 답을 입력하세요. 그룹 대화방에서는 이 컴퓨터나 페어링한 컴퓨터의 봇이 보낸 질문에 입력창 위에서 바로 답할 수 있습니다. 봇의 작업 메모, 다른 봇에 보낸 요청, 자동화 결과도 같은 형식으로 표시합니다. 권한 요청은 별도 카드에서 승인합니다.
 - **첨부 파일** — 파일을 선택하거나 붙여넣거나 끌어 놓으면 지울 수 있는 파일명 칩이 생깁니다. 직접 입력한 경로만 글에 남습니다. 파일만 보내도 됩니다.
 
 ## 워크스페이스 구성
 
-상단 탭을 끌어 순서를 정하세요. 답변이 와도 탭 위치가 바뀌지 않고 재시작하거나 다시 연결해도 순서가 유지됩니다. 채팅, 파일, 터미널, 미리보기를 가로나 세로로 나누고, Git 워크트리를 분리해 여러 작업을 동시에 진행할 수 있습니다.
+상단 탭을 끌어 순서를 정하세요. 봇 홈 탭과 봇 페이지 탭에는 프로필 사진이 보이고 작업 중에는 회전 아이콘이 함께 표시됩니다. 답변이 와도 탭 위치가 바뀌지 않고 재시작하거나 다시 연결해도 순서가 유지됩니다. 채팅, 파일, 터미널, 미리보기를 가로나 세로로 나누고, Git 워크트리를 분리해 여러 작업을 동시에 진행할 수 있습니다.
 
 <table>
 <tr>
@@ -122,7 +122,7 @@ bun run dev
 
 `bun run dev`는 필요에 따라 네이티브 실행 파일과 Tauri 호스트를 빌드하고, 변경 사항을 바로 반영하는 렌더러를 별도 `momo-dev` 프로필로 실행합니다.
 
-릴리스 워크플로는 macOS Tauri 검사와 Windows `agentctl` 테스트를 병렬로 실행하고 빌드 중에 Windows 앱 테스트 여섯 그룹을 준비합니다. macOS에서는 메모리 검사 직후 Clippy 대상 검사를 시작하고 세 Rust 테스트 그룹에 별도 증분 캐시를 사용합니다.
+릴리스 워크플로는 Windows `agentctl` 테스트 실행 파일을 한 번만 빌드하고 증분 컴파일 결과를 별도로 저장합니다. 10개 그룹이 각각 실행 파일의 SHA-256을 확인한 뒤 병렬로 테스트합니다. 빌드 중에는 Windows 앱 테스트 여섯 그룹을 준비합니다. macOS에서는 Tauri 검사를 병렬로 실행하고 메모리 검사 직후 Clippy 대상 검사를 시작하며 세 Rust 테스트 그룹에 별도 증분 캐시를 사용합니다.
 
 - [Rust 워크스페이스](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
 - [별도 Tauri 빌드](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell`과 의존 크레이트 `momo-shell`, `momo-shell-preview`.
@@ -130,7 +130,7 @@ bun run dev
 ## 문서
 
 - [모바일 웹](docs/mobile-web.ko.md) · [원격 기기](docs/remote-devices.ko.md) · [업데이트](docs/updates.ko.md) · [문제 해결](docs/troubleshooting.ko.md) · [Windows 개발 환경](docs/windows-dev.md)
-- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.53](CHANGELOG.md#01853---2026-12-28)
+- [작업 보드](docs/work-board-design.md) · [작업상자](docs/work-card-design.md) · [시각 자료](docs/design/a2ui.md) · [개발 규칙](AGENTS.md) · [변경 기록](CHANGELOG.md) · [v0.18.54](CHANGELOG.md#01854---2026-12-28)
 
 ## 기여 · 보안 · 라이선스
 
