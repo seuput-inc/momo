@@ -2610,12 +2610,16 @@ async fn call_method(call: Call) -> Result<Reply, Fault> {
             }
         }
         // A paired device asks for a bot's home chat by name (`host.bots.home`): refused unless that device may reach it.
-        "botHome" => reply(control.bot_home(
-            &text_arg(&args, "name", method)?,
-            &text_arg(&args, "device", method)?,
-            args.get("deviceName").and_then(Value::as_str),
-            args.get("fromBot").and_then(Value::as_bool) == Some(true),
-        )),
+        "botHome" => reply(
+            control
+                .message_bot_home(
+                    &text_arg(&args, "name", method)?,
+                    &text_arg(&args, "device", method)?,
+                    args.get("deviceName").and_then(Value::as_str),
+                    args.get("fromBot").and_then(Value::as_bool) == Some(true),
+                )
+                .await,
+        ),
         // A paired device's change to one of this computer's bots (`host.bots.command`): this computer's copy after it.
         "botsFrom" => reply(
             control

@@ -69,6 +69,11 @@ export function InputArea() {
 	/** A chat tab only differs in wording: it has no project to work in. */
 	const isChat = useActiveTabKind() === "chat";
 	const status = useSessionStore(s => s.status);
+	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount);
+	const awaitingAccount = useTabsStore(state => {
+		const tab = state.tabs.find(tab => tab.id === runtimeTabId);
+		return tab?.botChatId && (needsAccount || tab.needsAccount);
+	});
 	// Another omp still holds the session: the tab opens it by itself, so a message waits for it as for a start. A tab
 	// whose computer is out of reach takes a message too: it waits in the outbox until the link is back.
 	const sendsHeld = useSendsHeld(runtimeTabId);
@@ -374,7 +379,7 @@ export function InputArea() {
 	// What the field's placeholder says, first match wins (RA-20): a question, approval or plan waits on the user, a queued
 	// message is being edited, the suggestion the user can take, then that a turn runs (Enter steers the turn), then idle.
 	const placeholder =
-		status !== "ready" && status !== "starting"
+		!awaitingAccount && status !== "ready" && status !== "starting"
 			? t("input.placeholder.connecting")
 			: blockedBy !== null
 				? t(COMPOSER_BLOCKED_PLACEHOLDER[blockedBy])

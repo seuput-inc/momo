@@ -349,9 +349,7 @@ pub(super) async fn set_selection_in(pool: Option<u64>, win: i64, payload: Value
     super::on_pool(pool, move |ctx| {
         Box::pin(async move {
             let ctx = ctx.ok_or_else(missing)?;
-            apply_selection(&ctx, win, &request, None)
-                .await
-                .map_err(Fault::from)
+            ctx.select_from_picker(win, &request).await
         })
     })
     .await
@@ -3650,23 +3648,36 @@ pub(super) mod tests {
             json!({"type":"custom_message","customType":"advisor","content":"note",
             "details":{"id":"not-mail"}}),
         );
+        lines.push(json!({"type":"message","message":{"role":"user","content":"earlier request"}}));
         lines.push(mail("late-1"));
         std::fs::write(
             &file,
             lines.iter().map(|l| format!("{l}\n")).collect::<String>(),
         )
         .unwrap();
-        ctx.with(|pool| {
-            let entry = pool.entry_mut("held").unwrap();
-            entry.status = "waiting".into();
-            entry.session_file = Some(file.to_string_lossy().into_owned());
-        });
-        let target = Choice::new(BackendId::Omp, "target".into(), None, None);
-        let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
-        let (_, held) = change.snapshot().await.unwrap().unwrap();
-        let mut held = held.expect("read from the saved session");
-        held.sort();
-        assert_eq!(held, ["early-1", "late-1"]);
+        for status in ["waiting", "error"] {
+            ctx.with(|pool| {
+                let entry = pool.entry_mut("held").unwrap();
+                entry.status = status.into();
+                entry.sync_local_status(
+                    &json!({"statusPayload":{"status":"error","failure":{"code":"needs_account"}}}),
+                );
+                entry.session_file = Some(file.to_string_lossy().into_owned());
+            });
+            let target = Choice::new(BackendId::Omp, "target".into(), None, None);
+            let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
+            let (history, held) = change.snapshot().await.unwrap().unwrap();
+            assert_eq!(
+                history
+                    .iter()
+                    .filter(|m| m.content == "earlier request")
+                    .count(),
+                1
+            );
+            let mut held = held.expect("read from the saved session");
+            held.sort();
+            assert_eq!(held, ["early-1", "late-1"]);
+        }
     }
 
     #[tokio::test(start_paused = true)]

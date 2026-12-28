@@ -78,7 +78,7 @@ pub struct BotRecord {
     /// that pick. Gone, with that backend, once anything else sets the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub group_model: Option<GroupModel>,
-    /// Its chats for groups that do not run on that pick yet: each takes it before its next question.
+    /// The Home and room chats that still need the pick before their next turn.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub model_due: Vec<String>,
     pub auto_approve: bool,
@@ -279,9 +279,17 @@ impl BotRecord {
         }
     }
 
-    /// Whether its room chat `chat` still has to take the model picked for the group.
+    /// A model pick follows a renamed Home, without ever making it a destination for room mail.
+    pub(crate) fn model_chat(&self, chat: &str) -> Option<String> {
+        let now = self
+            .superseded_sessions
+            .get(chat)
+            .map_or(chat, String::as_str);
+        (self.is_home(now) || self.is_room_chat(now)).then(|| now.to_owned())
+    }
+
     pub fn owes_model(&self, chat: &str) -> bool {
-        let named = |due: &String| self.room_chat(due).as_deref() == Some(chat);
+        let named = |due: &String| self.model_chat(due).as_deref() == Some(chat);
         self.group_model.is_some() && self.model_due.iter().any(named)
     }
 
@@ -880,7 +888,13 @@ impl Bots {
         bot.model = model;
         bot.backend = Some(backend);
         bot.group_model = Some(rest);
-        bot.model_due.clone_from(&bot.room_chats);
+        bot.model_due = bot
+            .room_chats
+            .iter()
+            .chain(&bot.home)
+            .filter(|chat| !bot.superseded_sessions.contains_key(*chat))
+            .cloned()
+            .collect();
         let changed = bot.clone();
         self.save();
         Some(changed)

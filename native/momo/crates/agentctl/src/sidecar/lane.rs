@@ -1942,6 +1942,10 @@ impl Lane {
     }
 
     fn set_session(&mut self, next: Option<Identity>) {
+        if let Some(path) = next.as_ref().and_then(|s| s.session_file.as_deref()) {
+            self.agent.home_privacy.attach(&self.tab);
+            self.agent.home_privacy.stock_named(path);
+        }
         let changed = match (&self.session, &next) {
             (None, None) => false,
             (Some(a), Some(b)) => a.session_id != b.session_id || a.session_file != b.session_file,
@@ -1996,6 +2000,12 @@ impl Lane {
                     .filter(|old| moves_conversation(old, &handle, &continued))
                     .map(|old| old.native_id.clone())
             });
+        if moved_from.is_some()
+            && let Some(old) = &self.agent.resume_handle
+        {
+            self.agent.home_privacy.leave(old);
+        }
+        self.agent.home_privacy.attach(&self.tab);
         // A turn can be the first place the provider names the new conversation. Stamp
         // its owning account before the bot registry and the pool save that identity.
         let generation = started.filter(|_| !switching && continued.is_empty());
@@ -3010,6 +3020,12 @@ impl Lane {
                 return;
             }
         };
+        if switched
+            && was_omp
+            && let Some(path) = self.held_session()
+        {
+            self.agent.home_privacy.leave_stock(&path);
+        }
         if let Some(handle) = self.agent.take_changed_handle() {
             self.emit("sidecar.resumeHandle", json!({ "resumeHandle": handle }));
         }
@@ -6243,6 +6259,20 @@ impl Lane {
         let Some(ty) = frame.ty.as_deref() else {
             return;
         };
+        if ty == "message_end" && frame.value["message"]["role"] == "user" {
+            let session = self
+                .current_stock_session()
+                .and_then(|s| s.session_file.clone());
+            StockTurn::owner_input(
+                &mut self.agent.home_privacy,
+                &self.tab,
+                session.as_deref(),
+                &frame.value["message"],
+            );
+            if self.agent.home_privacy.waiting() {
+                self.omp_home = None;
+            }
+        }
         match ty {
             "agent_start" => {
                 self.omp_home = self
@@ -6670,6 +6700,9 @@ impl Lane {
                 .is_some_and(|cancelled| cancelled == &Value::Bool(true));
             if cancelled {
                 return Ok(false);
+            }
+            if matches!(command.ty.as_str(), "switch_session" | "new_session") {
+                self.agent.home_privacy = Default::default();
             }
             if command.ty == "switch_session"
                 && let Some(path) = &command.session_path
@@ -7553,6 +7586,91 @@ mod conversation_move_tests {
     use super::codex_r10_lane_tests::bare_lane;
     use super::*;
     use crate::agent::{ProviderCliKind, ResumeHandle, TurnFinishReason};
+
+    #[tokio::test]
+    async fn home_learning_privacy_follows_account_and_backend_moves_but_not_a_new_chat() {
+        use crate::agentctl::service::home_repo::tests::Fixture;
+        use crate::sidecar::agent_lane::CommittedAccountSwitch;
+
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let mut missed = Vec::new();
+        for (name, target) in [
+            ("privacy-switch", backend),
+            (
+                "privacy-rotation",
+                BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            ),
+        ] {
+            let fixture = Fixture::new().await;
+            let (control, _) = fixture.owner();
+            let mut old = ResumeHandle::new(backend, format!("{name}-old"));
+            old.set_account_id("first");
+            let tab = Fixture::name_session(&control, &old, 1, 1);
+            let previous = control.home_turn(&tab).unwrap();
+            previous.session_private(Some(true)).unwrap();
+            let _registration = Fixture::register_lane(&control, tab, name);
+            let (inbox, _rx) = mpsc::unbounded_channel();
+            let (events, _tx, _frames) = Events::capture();
+            let mut lane = bare_lane(
+                name,
+                inbox,
+                events,
+                AgentBackend::new(backend, None, None, Some(old)),
+            );
+            lane.agent.account_id = Some("first".into());
+            if target == backend {
+                lane.agent.commit_switch(
+                    CommittedAccountSwitch {
+                        account_id: "second".into(),
+                        backend,
+                        model: "model".into(),
+                        sub_provider: None,
+                        isolated_env: Default::default(),
+                        direct_api: None,
+                    },
+                    None,
+                );
+            } else {
+                lane.agent
+                    .apply_selection(
+                        "second".into(),
+                        target,
+                        "model".into(),
+                        None,
+                        Default::default(),
+                        None,
+                    )
+                    .unwrap();
+                assert!(lane.agent.switched_from.is_none());
+            }
+            lane.adopt_native_handle(
+                crate::agent::journal::new_pending_handle(target).unwrap(),
+                None,
+            );
+            lane.adopt_native_handle(ResumeHandle::new(target, format!("{name}-named")), None);
+            let named =
+                Fixture::name_session(&control, lane.agent.resume_handle.as_ref().unwrap(), 3, 2);
+            let next = control.home_turn(&named).unwrap();
+            if !next.session_private(None).unwrap() {
+                missed.push(name);
+            }
+            next.session_private(Some(false)).unwrap();
+            assert!(previous.session_private(None).unwrap());
+            next.session_private(Some(true)).unwrap();
+            lane.agent.begin_new_session().unwrap();
+            lane.adopt_native_handle(ResumeHandle::new(target, format!("{name}-fresh")), None);
+            let fresh =
+                Fixture::name_session(&control, lane.agent.resume_handle.as_ref().unwrap(), 4, 3);
+            assert!(
+                !control
+                    .home_turn(&fresh)
+                    .unwrap()
+                    .session_private(None)
+                    .unwrap()
+            );
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+    }
 
     #[test]
     fn a_committed_account_switch_moves_the_same_chat_once_without_resuming_the_old_thread() {
@@ -8685,6 +8803,41 @@ mod codex_r10_lane_tests {
             item_bridge_proof: None,
             drained: exited,
         }
+    }
+
+    #[tokio::test]
+    async fn home_learning_privacy_stock_records_owner_input_without_a_learning_turn() {
+        use crate::agentctl::service::home_repo::tests::Fixture;
+        let name = "privacy-stock";
+        let fixture = Fixture::new().await;
+        let (control, tab) = fixture.owner();
+        let origin = control.home_turn(&tab).unwrap();
+        let session = tab.session_path.clone();
+        let _registration = Fixture::register_lane(&control, tab, name);
+        fixture.manage(json!({"op":"disconnect"})).await.unwrap();
+        let (mut lane, _rx, _tx, _frames) = omp_handoff_lane(name);
+        lane.running = Some(retiring_omp(watch::channel(false).1));
+        let identity = |session_file| {
+            Some(Identity {
+                session_id: Some("stock".into()),
+                session_file,
+                session_name: None,
+                guest_project: None,
+            })
+        };
+        let input = value_frame(&json!({"type":"message_end","message":{"role":"user",
+            "content":[{"type":"text","text":"This chat is private."}]}}));
+        let mut saved = Vec::new();
+        for initial in [session.clone(), None] {
+            lane.set_session(identity(initial));
+            lane.observe_stock_turn(&value_frame(&json!({"type":"agent_start"})));
+            assert!(lane.omp_home.is_none());
+            lane.observe_stock_turn(&input);
+            lane.set_session(identity(session.clone()));
+            saved.push(origin.session_private(None).unwrap());
+            origin.session_private(Some(false)).unwrap();
+        }
+        assert_eq!(saved, [true, true]);
     }
 
     #[tokio::test]

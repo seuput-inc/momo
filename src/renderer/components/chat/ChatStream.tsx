@@ -27,7 +27,7 @@ import { summarizeMessagesUsage } from "../../lib/turn-meter";
 import { type MessagesStore, transcriptRows, useMessagesStore } from "../../stores/messages";
 import { type TranscriptView, useSessionStore } from "../../stores/session";
 import { useRuntimeTabId, useSessionRuntime } from "../../stores/session-runtime-context";
-import { useAwaitingConnection, useCutOff, useResuming, useTabsStore } from "../../stores/tabs";
+import { useAwaitingConnection, useCutOff, useResuming, useTabAwaitsAccount, useTabsStore } from "../../stores/tabs";
 import { type TodoSnapshot, useTodoStore } from "../../stores/todo";
 import { type ToolEntry, toolEntryKey, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
@@ -67,9 +67,6 @@ import { drawsMessageActions, MessageBubble } from "./MessageBubble";
 import { type MailWork, MailWorkProvider, mailWorkFolds } from "./mail-work";
 import { installPaneKeys } from "./pane-keys";
 import { ReasoningRow } from "./reasoning/ReasoningRow";
-// Every transcript mounts its selection handler. Ship it with the deferred body so an offline restore can't
-// lose the entire chat to a rejected React.lazy import after the worker's network timeout.
-import SelectionQuotePopover from "./SelectionQuotePopover";
 import { StreamingText } from "./StreamingText";
 import { FoldedReminders } from "./TodoReminderNote";
 import { StreamingReply, showsReplyText, TurnStatusRow, WORK_TURN_CLASS } from "./TranscriptLive";
@@ -241,6 +238,11 @@ function SessionTranscript({
 	const awaitingConnection = useAwaitingConnection();
 	const resuming = useResuming();
 	const status = useSessionStore(s => s.status);
+	// A saved bot conversation can stay on screen indefinitely while sign-in waits for the owner.
+	// Keep restoredAt for reconciliation when the live page can finally be requested.
+	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount);
+	const tabNeedsAccount = useTabAwaitsAccount(tabId);
+	const awaitingAccount = botChat && (needsAccount || tabNeedsAccount);
 	const sessionId = useSessionStore(s => s.sessionId);
 	// Shared agent compaction preference and GUI-local transcript detail.
 	const collapseCompacted = useDisplayPreference("collapseCompacted");
@@ -1301,7 +1303,7 @@ function SessionTranscript({
 					error={pageError}
 					loading={isLoadingPage}
 					onRetry={() => void retryPage()}
-					updating={restoredAt !== null || switchPending !== null}
+					updating={(!awaitingAccount && restoredAt !== null) || switchPending !== null}
 				/>
 				{rows.length === 0 && <TranscriptStart homeName={homeName} />}
 				<div
@@ -1443,7 +1445,6 @@ function SessionTranscript({
 				showRow={showFindRow}
 				tabId={tabId}
 			/>
-			<SelectionQuotePopover rootRef={parentRef} tabId={tabId} />
 			<ConversationNavigator
 				activeIndex={activeConversationIndex}
 				anchors={conversationAnchors}

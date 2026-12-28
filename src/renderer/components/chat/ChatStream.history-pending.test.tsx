@@ -96,6 +96,29 @@ it.each(["starting", "ready", "asleep", "restarting"] as const)(
 	},
 );
 
+it.each(["error", "waiting"] as const)(
+	"shows saved rows without an update in progress on a bot awaiting an account (%s)",
+	async status => {
+		await show({ sessionPath: "saved", botChatId: "ada", needsAccount: true, status }, status);
+		await act(async () =>
+			useMessagesStore.setState({
+				messages: [{ role: "user", content: "Last stored row", timestamp: 1 }],
+				restoredAt: 1,
+			}),
+		);
+		const updating = () => document.querySelector('[data-testid="transcript-history-status"]');
+		expect(updating()).toBeNull();
+		expect(useMessagesStore.getState().restoredAt).toBe(1);
+		await act(async () => {
+			useTabsStore.setState(state => ({
+				tabs: state.tabs.map(tab => ({ ...tab, needsAccount: false, status: "ready" as const })),
+			}));
+			useSessionStore.setState({ status: "ready" });
+		});
+		expect(updating()).not.toBeNull();
+	},
+);
+
 it("draws the start screen once the read says the conversation is empty", async () => {
 	await show({ sessionPath: "/s/a.jsonl" });
 	expect(shown()).toEqual(READING);

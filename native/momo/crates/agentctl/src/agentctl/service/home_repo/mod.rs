@@ -32,6 +32,7 @@ use crate::{
     control::conn::HOME_MCP_PREFIX,
 };
 use curator::Curator;
+pub(crate) use evidence::SessionPrivacy;
 
 type Window = dyn Fn(i64, bool) -> Option<String> + Send + Sync;
 
@@ -113,6 +114,7 @@ fn current(control: &AgentControl, caller: &ControlTab, worker: &Option<(String,
     // No ordinary CLI caller, remote view or restricted turn inherits the
     // host's private repository. A caller needs its own live lane.
     capabilities::current(&state, caller)
+        && !caller.hidden
         && !control.host.port().is_closed()
         && !caller.tab_id.starts_with("outside:")
         && caller.host_bot_call.is_none()
@@ -121,6 +123,7 @@ fn current(control: &AgentControl, caller: &ControlTab, worker: &Option<(String,
         && state.tabs.iter().any(|t| {
             t.tab_id == caller.tab_id
                 && t.status.is_up()
+                && !t.hidden
                 && !t.session_moved
                 && !t.setup_pending
                 && t.session_generation == caller.session_generation
@@ -264,6 +267,12 @@ impl HomeTurn {
         }
     }
 
+    pub(crate) fn outcome(&self, event: momo_services::home_repo::LearningOutcome) {
+        if (self.authorized)() {
+            self.home.record_learning(&self.binding, event);
+        }
+    }
+
     /// After a failed handoff only an anonymous completion count survives.
     /// Drop the caller, its grants and any outstanding lookup or evidence.
     pub(crate) fn into_completion_counter(self) -> impl FnOnce() + Send + Sync + 'static {
@@ -278,6 +287,10 @@ impl HomeTurn {
                 home.record_pipeline(
                     &binding,
                     momo_services::home_repo::PipelineEvent::CompletedTurn,
+                );
+                home.record_learning(
+                    &binding,
+                    momo_services::home_repo::LearningOutcome::NotSubmitted,
                 );
             }
         }
@@ -332,6 +345,8 @@ impl HomeTurn {
             return Some(None);
         };
         if !state.enabled
+            || original.hidden
+            || live.hidden
             || live.backend != original.backend
             || live.session_generation != original.session_generation
             || live.lane_tab != original.lane_tab
@@ -498,6 +513,12 @@ impl HomeAccess {
     }
 
     pub(crate) async fn metadata(&self, path: &str, blob: Option<&str>) -> Result<Value> {
+        // The owner's table of contents contains titles from every project.
+        // Keep it available for navigation in Home, but never issue a
+        // project agent a snippet, section or backlink into that document.
+        if path.eq_ignore_ascii_case(documents::INDEX) {
+            return Err(Error::Forbidden);
+        }
         let tree = self
             .read(json!({"op":"tree", "prefix":path, "limit":1}))
             .await?;
@@ -605,16 +626,7 @@ fn hosted_project(url: &str) -> Option<String> {
     let base = remote_web_base(url.trim_end_matches('/'))?;
     let (host, path) = base.strip_prefix("https://")?.split_once('/')?;
     let id = format!("{}/{path}", host.to_ascii_lowercase());
-    if id.len() > 220
-        || id.split('/').any(|part| {
-            part.is_empty()
-                || part == "."
-                || part == ".."
-                || !part
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        })
-    {
+    if !momo_services::home_repo::curator::valid_project_id(&id) {
         return None;
     }
     Some(if id.starts_with("github.com/") {

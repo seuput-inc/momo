@@ -30,6 +30,7 @@ mod images;
 mod schema;
 
 pub(crate) use images::bridge_images;
+pub(in crate::agentctl::service) use images::snapshot_files;
 pub use images::snapshot_images;
 
 /// Older OMP transcripts used the bridge's original name.

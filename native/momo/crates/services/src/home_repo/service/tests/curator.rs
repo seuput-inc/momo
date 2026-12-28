@@ -1,4 +1,5 @@
 use super::*;
+use crate::home_repo::LearningOutcome;
 use crate::home_repo::curator::{
     Assistance, Candidate, DocumentEdit, Election, Kind, Lease, Phase, Proposal, RefactorAdvice,
     RefactorPair,
@@ -196,6 +197,282 @@ fn promoted(home: &HomeRepo, key: &str) -> bool {
         .get::<bool>(&format!("curator.priority.{key}"))
         .unwrap()
         .unwrap_or(false)
+}
+
+#[tokio::test]
+async fn home_learning_peer_reads_batch_titles_and_documents_from_plain_git() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    port.edits.relock().push(DocumentEdit {
+        path: "decisions/정렬 기준.md".into(),
+        expected_blob: None,
+        markdown: "# 정렬 기준\n\nUse stable keys for tied timestamps.\n".into(),
+    });
+    home.register_curator(port.clone()).unwrap();
+    for (kind, title, project) in [
+        (
+            Kind::Decision,
+            "같은 시각에는 고유 키로 정렬",
+            "example/search",
+        ),
+        (
+            Kind::Reference,
+            "Stable cursors across restarts",
+            "example/stream",
+        ),
+    ] {
+        let mut item = proposal();
+        item.proposal.kind = kind;
+        item.proposal.title = title.into();
+        item.proposal.applies_to = vec![format!("project/{project}")];
+        home.propose(item, Arc::new(|| true)).await.unwrap();
+    }
+    *port.advisor.relock() = Some(Box::new(|| panic!("cross-project adviser")));
+    curate(&home).await.unwrap();
+    let body = remote.server(&["log", "-1", "--format=%B"]);
+    for expected in [
+        "같은 시각에는 고유 키로 정렬",
+        "Stable cursors across restarts",
+        "example/search",
+        "example/stream",
+        "Decision",
+        "Reference",
+    ] {
+        assert!(body.contains(expected), "{body}");
+    }
+    for private in [
+        "test-result",
+        "owner",
+        "Integrate verified knowledge",
+        "Momo",
+    ] {
+        assert!(!body.contains(private), "{body}");
+    }
+    let peer = remote.connected("b").await;
+    assert_eq!(
+        read(&peer, json!({"op":"learning"})).await.unwrap()["receipts"],
+        json!([])
+    );
+    let history = read(&peer, json!({"op":"history","limit":1}))
+        .await
+        .unwrap();
+    assert_eq!(history["nextOffset"], 1);
+    let first = &history["commits"][0];
+    assert_eq!(first["subject"], body.lines().next().unwrap());
+    assert_eq!(
+        first["documents"],
+        json!(["decisions/정렬 기준.md", "lessons/races.md"])
+    );
+    let facts = first["knowledge"].as_array().unwrap();
+    assert_eq!(facts.len(), 2);
+    assert_eq!(facts[0]["title"], first["subject"]);
+    assert!(facts.contains(
+        &json!({"kind":"decision","title":"같은 시각에는 고유 키로 정렬",
+        "sourceProject":"example/search"})
+    ));
+    assert!(facts.contains(
+        &json!({"kind":"reference","title":"Stable cursors across restarts",
+        "sourceProject":"example/stream"})
+    ));
+    let file = read(&peer, json!({"op":"history","path":"lessons/races.md"}))
+        .await
+        .unwrap();
+    assert_eq!(file["commits"][0], *first);
+    let older = read(&peer, json!({"op":"history","offset":1}))
+        .await
+        .unwrap();
+    assert_eq!(older["truncated"], false);
+    assert!(older["commits"][0].get("knowledge").is_none());
+    assert_ne!(older["commits"][0]["oid"], first["oid"]);
+    let all = read(&peer, json!({"op":"history"})).await.unwrap();
+    assert_eq!(all["commits"][0], *first);
+    assert_eq!(all["commits"][1], older["commits"][0]);
+}
+
+#[tokio::test]
+async fn home_learning_pages_past_the_server_limit_without_skips() {
+    let remote = Remote::new();
+    let home = remote.connected("reader").await;
+    let binding = home.binding().unwrap();
+    let head = remote.tip();
+    let server = remote.dir.path().join("server.git");
+    tokio::task::spawn_blocking(move || {
+        // Build an isolated 101-commit history in one Git invocation.
+        let mut stream = String::new();
+        for i in 1..=101 {
+            let change = format!("Change {i}");
+            let subject = if i == 100 { "Customer details" } else { &change };
+            stream.push_str(&format!(
+                "commit refs/heads/main\ncommitter Fixture <fixture@localhost> {} +0000\ndata {}\n{subject}\n",
+                1_700_000_000 + i, subject.len()
+            ));
+            if i == 1 {
+                stream.push_str(&format!("from {head}\n"));
+            }
+            stream.push_str(&format!(
+                "M 100644 inline index.md\ndata {}\n{change}\n\n", change.len()
+            ));
+        }
+        let result = binding.git.raw_at(&server, &["fast-import", "--quiet"], Some(stream.as_bytes())).unwrap();
+        assert_eq!(result.code, 0, "{}", result.stderr);
+        let local = binding.local.relock();
+        for i in 1..=101 {
+            local.inbox.quarantine(&format!("redacted-{i}"), Kind::Lesson, "secret_detected").unwrap();
+        }
+    }).await.unwrap();
+    sync(&home).await.unwrap();
+    for (op, field, left) in [("history", "commits", 2), ("learning", "receipts", 1)] {
+        let first = read(&home, json!({"op":op,"limit":200})).await.unwrap();
+        assert_eq!(first[field].as_array().unwrap().len(), 100);
+        assert_eq!(first["truncated"], true);
+        assert_eq!(first["nextOffset"], 100);
+        let last = read(&home, json!({"op":op,"limit":200,"offset":100}))
+            .await
+            .unwrap();
+        assert_eq!(last[field].as_array().unwrap().len(), left);
+        assert_eq!(last["truncated"], false);
+        assert!(last.get("nextOffset").is_none());
+        if op == "history" {
+            assert_eq!(first[field][0]["subject"], "Change 101");
+            assert_eq!(first[field][1]["subject"], "[redacted]");
+            assert_eq!(
+                remote.server(&["log", "-1", "--format=%s", "HEAD^"]),
+                "Customer details"
+            );
+            assert_eq!(first[field][99]["subject"], "Change 2");
+            assert_eq!(last[field][0]["subject"], "Change 1");
+            assert_eq!(first[field][99]["documents"], json!(["index.md"]));
+        }
+    }
+}
+
+#[tokio::test]
+async fn home_learning_refusal_cannot_preserve_access_when_the_remote_became_public() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    let at_push = remote.clone();
+    *port.advance.relock() = Some(Box::new(move || {
+        // The pre-push check still sees a private destination. The next
+        // identity read must fence off the refused publication.
+        let before = at_push.calls.load(Ordering::Acquire);
+        at_push.switch_on.store(before + 2, Ordering::Release);
+    }));
+    home.register_curator(port).unwrap();
+    let head = remote.tip();
+    remote.server(&["config", "receive.maxInputSize", "1"]);
+    submit(&home).await;
+    assert_eq!(curate(&home).await, Err(Error::Forbidden));
+    assert!(remote.public.load(Ordering::Acquire));
+    assert!(!home.verified());
+    assert_eq!(remote.tip(), head);
+    assert_eq!(
+        home.propose(lesson(2), Arc::new(|| true)).await,
+        Err(Error::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn home_learning_recovers_a_refused_push_with_a_fresh_vote_and_no_false_undo() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let head = remote.tip();
+    // Only the fixture's bare server rejects the first pack. The owner,
+    // visibility and destination stay valid and HEAD remains unchanged.
+    remote.server(&["config", "receive.maxInputSize", "1"]);
+    submit(&home).await;
+    assert_eq!(curate(&home).await.unwrap_err(), Error::RemoteRejected);
+    assert_eq!(remote.tip(), head);
+    assert!(home.verified());
+    let queue = read(&home, json!({"op":"inbox"})).await.unwrap();
+    assert_eq!(queue["receipts"][0]["reason"], "remote_rejected");
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(history["summary"]["failed"], 1);
+    assert_eq!(history["summary"]["pending"], 1);
+    assert_eq!(history["summary"]["published"], 0);
+    remote.server(&["config", "--unset", "receive.maxInputSize"]);
+    curate(&home).await.unwrap();
+    assert_ne!(remote.tip(), head);
+    assert_eq!(port.term.load(Ordering::Acquire), 2);
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(history["summary"]["published"], 1);
+    assert_eq!(history["summary"]["pending"], 0);
+    assert!(history["receipts"][0].get("reason").is_none());
+    let tip = remote.tip();
+    // A different proposal that generates identical Markdown has no commit
+    // of its own. Undo must never be offered against the preceding commit.
+    let mut duplicate = lesson(2);
+    duplicate.proposal.title = "Equivalent advice".into();
+    home.propose(duplicate, Arc::new(|| true)).await.unwrap();
+    let mut same = port.edits.relock()[0].clone();
+    same.expected_blob = Some(firewall::blob(same.markdown.as_bytes()));
+    *port.edits.relock() = vec![same];
+    curate(&home).await.unwrap();
+    assert_eq!(remote.tip(), tip);
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(history["summary"]["duplicates"], 1, "{history}");
+    assert_eq!(history["summary"]["published"], 1);
+    assert!(
+        history["receipts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["reason"] == "duplicate"
+                && row["commit"].is_null()
+                && row.get("documents").is_none())
+    );
+}
+
+#[tokio::test]
+async fn home_learning_summary_counts_receipts_and_records_only_changed_documents() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let mut entry = lesson(1);
+    entry
+        .proposal
+        .applies_to
+        .push("project/example/project".into());
+    entry.proof =
+        json!({"proof":{"checks":{"tag":"test-private-tag","runs":["unit"]}}}).to_string();
+    let now = wall_ms();
+    let submit = || home.propose(entry.clone(), Arc::new(|| true));
+    assert_eq!(submit().await.unwrap(), submit().await.unwrap());
+    let before = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(before["summary"]["pending"], 1, "{before}");
+    assert_eq!(before["summary"]["duplicates"], 1);
+    assert_eq!(before["summary"]["published"], 0);
+    assert!(before["summary"]["since"].as_u64().unwrap() >= now.saturating_sub(12 * 3600 * 1000));
+    curate(&home).await.unwrap();
+    home.record_learning(
+        &home.active_binding().unwrap(),
+        LearningOutcome::NotSubmitted,
+    );
+    drop(home);
+    let home = remote.restarted("a").await;
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    let receipt = &history["receipts"][0];
+    assert_eq!(receipt["documents"], json!(["lessons/races.md"]));
+    assert_eq!(receipt["sourceProject"], "example/project");
+    assert_eq!(receipt["evidenceKind"], "check");
+    assert_eq!(receipt["verifiedCount"], 1);
+    assert_eq!(history["summary"]["published"], 1, "{history}");
+    assert_eq!(history["summary"]["duplicates"], 1);
+    assert_eq!(history["summary"]["notSubmitted"], 1);
+    assert_eq!(history["summary"]["pending"], 0);
+    assert!(!history.to_string().contains("test-private-tag"));
+    assert!(
+        home.binding()
+            .unwrap()
+            .snapshot()
+            .unwrap()
+            .get("summary")
+            .is_none()
+    );
 }
 
 #[tokio::test]

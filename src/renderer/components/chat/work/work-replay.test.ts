@@ -78,10 +78,24 @@ describe("the real advisor recording", () => {
 		expect(outcome.commands.map(command => command.text)).toEqual([undefined, undefined, undefined]);
 	});
 
-	it("keeps calls with no tool_execution_end pending, and the outcome skips them", () => {
+	it("settles calls from tool results even without tool_execution_end or agent_end", () => {
 		const store = createToolsStore();
 		for (const event of recording.events) {
 			if (event.type !== "agent_end") store.getState().applyEvents([event]);
+		}
+		const state = store.getState();
+		expect(state.liveTools.size).toBe(0);
+		const outcome = workOutcomes([...state.finishedTools.values()]);
+		expect(outcome.commands.map(command => command.command)).toEqual(["ls", "wc -l notes.txt", "exit 3"]);
+		expect(summarizeChecks(outcome.commands)).toEqual([]);
+	});
+
+	it("keeps calls without execution ends or tool results pending, and the outcome skips them", () => {
+		const store = createToolsStore();
+		for (const event of recording.events) {
+			if (event.type === "agent_end" || (event.type === "message_end" && event.message.role === "toolResult"))
+				continue;
+			store.getState().applyEvents([event]);
 		}
 		const state = store.getState();
 		const bash = [...state.liveTools.values()].filter(entry => entry.toolName === "bash");

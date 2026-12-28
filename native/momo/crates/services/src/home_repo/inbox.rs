@@ -9,8 +9,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::curator::{Claim, Engine, JitHits, Kind, Proposal, Record, Submission};
-use super::diagnostics::Pipeline;
+use super::curator::{Claim, Engine, EvidenceKind, JitHits, Kind, Proposal, Record, Submission};
+use super::diagnostics::{LearningOutcome, Pipeline};
 use super::{Error, Result, firewall, open_database};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -83,6 +83,12 @@ pub(super) enum Origin {
 
 pub(super) struct Inbox(Connection, pub(super) Pipeline);
 
+impl Drop for Inbox {
+    fn drop(&mut self) {
+        self.flush_outcomes();
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Recheck {
     Retry,
@@ -109,6 +115,7 @@ const TRIGGER_COUNT: i64 = 3;
 const TRIGGER_AGE_MS: u64 = 10 * 60 * 1000;
 const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
 const BATCH: i64 = 10;
+const RECENT: &str = "curator.recent";
 
 fn receipt_engine(raw: &str) -> Result<Engine> {
     let engine: Engine = decoded(raw)?;
@@ -186,7 +193,16 @@ impl Inbox {
         tx.execute("UPDATE proposals SET state='queued' WHERE state IN ('claimed','validated','prepared','committing') AND oid IS NULL",[])?;
         tx.execute("UPDATE leader SET token=NULL", [])?;
         tx.commit()?;
-        Ok(Self(db, Pipeline::default()))
+        let inbox = Self(db, Pipeline::default());
+        // Losing optional diagnostics must never block the durable queue.
+        if let Ok(Some(recent)) = inbox.get(RECENT) {
+            inbox.1.restore(recent);
+        }
+        Ok(inbox)
+    }
+
+    pub fn flush_outcomes(&self) {
+        self.1.flush(|recent| self.put(RECENT, recent));
     }
 
     #[cfg(test)]
@@ -315,7 +331,9 @@ impl Inbox {
             params![key,encoded(&placeholder(kind))?,integer(wall_ms())?,reason],
         )? != 0;
         if changed {
+            clear_priority(&self.0, key)?;
             self.1.rejected(reason);
+            self.flush_outcomes();
         }
         Ok(changed)
     }
@@ -357,6 +375,10 @@ impl Inbox {
     /// Replays and permanent refusals need no attestation lookup. Do not
     /// change claimed rows or a publication awaiting ancestry confirmation.
     pub fn recheck(&self, submission: &Submission) -> Result<Option<(Recheck, Submission)>> {
+        // Sharing a conclusion is never a second independent verification.
+        if submission.proposal.observation() {
+            return Ok(None);
+        }
         let key = submission.key()?;
         let run = execution(&submission.proof);
         let row: Option<(String, String)> = self.0.query_row(
@@ -451,7 +473,10 @@ impl Inbox {
         tx.commit()?;
         if inserted != 0 {
             self.1.queued();
+        } else if !promoted && !reinforced {
+            self.1.outcome(LearningOutcome::Duplicates);
         }
+        self.flush_outcomes();
         Ok((key, inserted != 0 || promoted || reinforced))
     }
 
@@ -528,7 +553,13 @@ impl Inbox {
         Ok(self.remaining(wall_ms())? == Some(Duration::ZERO))
     }
 
-    pub fn list(&self, history: bool, limit: usize, offset: usize) -> Result<Value> {
+    pub fn list(
+        &self,
+        history: bool,
+        limit: usize,
+        offset: usize,
+        private: impl Fn(&Submission) -> bool,
+    ) -> Result<Value> {
         let limit = limit.clamp(1, 100);
         let mut statement = self.0.prepare(
             "SELECT p.submission,p.created,p.state,p.oid,p.reason,engine.value,healed.key IS NOT NULL,
@@ -556,13 +587,23 @@ impl Inbox {
             }
             let submission: Submission = decoded(&data)?;
             // Older receipts may predate a stricter local privacy filter.
-            let proposal = if submission.check().is_ok() {
+            // Withhold a newly private pending turn even before the next
+            // election. A read cannot change the queue or its counters.
+            let safe = submission.check().is_ok() && (history || !private(&submission));
+            let evidence = safe.then(|| submission.evidence_kind()).flatten();
+            let proposal = if safe {
                 submission.proposal
             } else {
                 placeholder(submission.proposal.kind).proposal
             };
             let mut receipt = json!({"proposal": proposal, "created":row.get::<_,i64>(1)?,
                 "state":row.get::<_,String>(2)?,"commit":row.get::<_,Option<String>>(3)?});
+            if let Some(scope) = proposal.source_project() {
+                receipt["sourceProject"] = json!(scope);
+            }
+            if let Some(kind) = evidence {
+                receipt["evidenceKind"] = json!(kind);
+            }
             if let Some(reason) = row.get::<_, Option<String>>(4)? {
                 firewall::validate_text(&reason)?;
                 receipt["reason"] = Value::String(reason);
@@ -573,19 +614,33 @@ impl Inbox {
             if row.get::<_, bool>(6)? {
                 receipt["healed"] = Value::Bool(true);
             }
-            if let Some(count) = row.get::<_, Option<i64>>(7)? {
+            if evidence != Some(EvidenceKind::Observation)
+                && let Some(count) = row.get::<_, Option<i64>>(7)?
+            {
                 receipt["verifiedCount"] = json!(count);
             }
             entries.push(receipt);
         }
+        // The refactor log and the proposal log use the same offset. When
+        // the byte limit cuts the page short, advance both by the actual
+        // number of receipts so neither log skips an entry.
+        let page = if truncated { entries.len() } else { limit };
         let mut result = json!({"op":if history {"learning"} else {"inbox"}, "receipts":entries,"truncated":truncated});
         if history {
+            result["summary"] = self.1.summary(self.count()?);
             let mut query = self.0.prepare(
                 "SELECT oid,engine FROM refactors ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
             )?;
-            let mut rows = query.query(params![integer(limit as u64)?, integer(offset as u64)?])?;
+            let mut rows = query.query(params![
+                integer((page + 1) as u64)?,
+                integer(offset as u64)?
+            ])?;
             let mut receipts = Vec::new();
             while let Some(row) = rows.next()? {
+                if receipts.len() >= page {
+                    truncated = true;
+                    break;
+                }
                 let oid: String = row.get(0)?;
                 let engine = receipt_engine(&row.get::<_, String>(1)?)?;
                 receipts.push(json!({"commit":oid,"curator":engine}));
@@ -593,6 +648,10 @@ impl Inbox {
             if !receipts.is_empty() {
                 result["refactors"] = Value::Array(receipts);
             }
+        }
+        if truncated && page > 0 {
+            result["truncated"] = json!(true);
+            result["nextOffset"] = json!(offset.saturating_add(page));
         }
         Ok(result)
     }
@@ -641,7 +700,6 @@ impl Inbox {
         drop(rows);
         for (key, kind, error) in rejected {
             self.quarantine(&key, kind, error.code())?;
-            clear_priority(&self.0, &key)?;
         }
         Ok((proposals, repaired))
     }
@@ -656,6 +714,7 @@ impl Inbox {
         tx.commit()?;
         if changed != 0 {
             self.1.rejected(reason);
+            self.flush_outcomes();
         }
         Ok(())
     }
@@ -665,13 +724,35 @@ impl Inbox {
         let mut changed = 0;
         for key in keys {
             changed += tx.execute(
-                "UPDATE proposals SET state='published',oid=?2 WHERE key=?1 AND state='queued'",
+                "UPDATE proposals SET state='published',oid=?2,reason=NULL WHERE key=?1 AND state='queued'",
                 params![key, oid],
             )?;
             clear_priority(&tx, key)?;
         }
         tx.commit()?;
         self.1.published(changed);
+        self.flush_outcomes();
+        Ok(())
+    }
+
+    pub fn duplicates(&mut self, keys: &[String]) -> Result<()> {
+        let tx = self.0.transaction()?;
+        for key in keys {
+            if tx.execute(
+                "UPDATE proposals SET state='rejected',reason='duplicate',oid=NULL
+                 WHERE key=?1 AND state='committing' AND oid IS NULL",
+                [key],
+            )? != 1
+            {
+                return Err(Error::CuratorBusy);
+            }
+            clear_priority(&tx, key)?;
+        }
+        tx.commit()?;
+        for _ in keys {
+            self.1.outcome(LearningOutcome::Duplicates);
+        }
+        self.flush_outcomes();
         Ok(())
     }
 
@@ -741,7 +822,7 @@ impl Inbox {
         if publication.origin != Origin::Refactor {
             for key in &publication.keys {
                 if tx.execute(
-                    "UPDATE proposals SET state='pushing',oid=?2 WHERE key=?1 AND state='committing'",
+                    "UPDATE proposals SET state='pushing',oid=?2,reason=NULL WHERE key=?1 AND state='committing'",
                     params![key, publication.oid],
                 )? != 1
                 {
@@ -762,6 +843,29 @@ impl Inbox {
         Ok(())
     }
 
+    /// Only a rejected push whose parent was observed again is a failed
+    /// attempt. An unreadable remote is still an ambiguous publication.
+    pub fn refused_push(&self, oid: &str) -> Result<()> {
+        let n = self.0.execute(
+            "UPDATE proposals SET reason='remote_rejected'
+             WHERE oid=?1 AND state='unknown' AND reason IS NULL",
+            [oid],
+        )?;
+        for _ in 0..n {
+            self.1.outcome(LearningOutcome::Failed);
+        }
+        self.flush_outcomes();
+        Ok(())
+    }
+
+    pub fn retrying(&self, state: &str) -> Result<bool> {
+        Ok(self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM proposals WHERE reason='remote_rejected' AND state=?1)",
+            [state],
+            |row| row.get(0),
+        )?)
+    }
+
     pub fn abandon(&mut self, publication: &Publication) -> Result<()> {
         let tx = self.0.transaction()?;
         tx.execute("UPDATE proposals SET state='queued',oid=NULL WHERE oid=?1 AND state IN ('pushing','unknown')",[&publication.oid])?;
@@ -773,7 +877,7 @@ impl Inbox {
     pub fn installed(&mut self, plan: &Publication) -> Result<()> {
         let oid = plan.oid.as_str();
         let tx = self.0.transaction()?;
-        let changed = tx.execute("UPDATE proposals SET state='published' WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
+        let changed = tx.execute("UPDATE proposals SET state='published',reason=NULL WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
         // Record the actual engine only after ancestry confirmation,
         // including recovery of a push whose response was lost.
         if plan.origin == Origin::Refactor {
@@ -807,6 +911,7 @@ impl Inbox {
         tx.execute("DELETE FROM state WHERE key='publication'", [])?;
         tx.commit()?;
         self.1.published(changed);
+        self.flush_outcomes();
         Ok(())
     }
 
@@ -854,7 +959,7 @@ fn older_unchecked_text_is_isolated_without_blocking_the_next_submission() {
     let (key, _) = inbox.propose(&good, false, false, None).unwrap();
     assert!(
         !inbox
-            .list(false, 10, 0)
+            .list(false, 10, 0, |_| false)
             .unwrap()
             .to_string()
             .contains("old-account")
@@ -864,7 +969,7 @@ fn older_unchecked_text_is_isolated_without_blocking_the_next_submission() {
     assert_eq!(queued.len(), 1);
     assert_eq!(queued[0].key().unwrap(), key);
     assert_eq!(inbox.count().unwrap(), 1);
-    let receipt = inbox.list(true, 10, 0).unwrap();
+    let receipt = inbox.list(true, 10, 0, |_| false).unwrap();
     assert_eq!(receipt["receipts"][0]["state"], "rejected");
     assert!(!receipt.to_string().contains("old-account"));
 }

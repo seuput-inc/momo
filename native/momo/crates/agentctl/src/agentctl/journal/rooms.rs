@@ -84,6 +84,12 @@ pub struct RoomTurn {
     /// One automatic attempt, including across a second relaunch.
     #[serde(skip_serializing_if = "is_false")]
     pub retried: bool,
+    /// A deliberate retry of a failed start has its own stable receipt. Never revive a closed turn on load.
+    #[serde(skip_serializing_if = "is_false")]
+    pub owner_retry: bool,
+    /// Computed only on the public copy. The host verifies its own journal before accepting a retry.
+    #[serde(skip_serializing_if = "is_false")]
+    pub retryable: bool,
     /// Only this launch: the original chat or the paired host may still be coming back.
     #[serde(skip)]
     pub restored: bool,
@@ -100,6 +106,26 @@ pub struct RoomTurn {
 }
 
 impl RoomTurn {
+    /// A former host could record the question as delivered before its adapter rejected
+    /// the session spec. Never replay a provider failure or a turn with evidence of work.
+    pub fn can_retry_start(&self) -> bool {
+        self.state == "failed"
+            && !self.owner_retry
+            && !self.posted
+            && self.handed == 0
+            && !self.awaiting_receipt
+            && self.pending_ui.is_empty()
+            && self.error.as_deref().is_some_and(|error| {
+                error.contains("invalid session spec: account `")
+                    && error.contains("verification failed: account `")
+                    && error.contains("is not registered")
+                    || !self.delivered
+                        && (error.contains("This session's tab is gone.")
+                            || error.starts_with("[needs_account]")
+                            || error.starts_with("[needs_auth]"))
+            })
+    }
+
     pub fn clear_pending_ui(&mut self) {
         self.pending_ui.clear();
         self.pending_layout = RoomLayout::default();
@@ -304,13 +330,18 @@ impl Post {
     }
 
     fn public_message(&self) -> Cow<'_, RoomMessage> {
-        if self
-            .turns
-            .iter()
-            .any(|turn| !turn.pending_ui.is_empty() || !turn.pending_layout.is_empty())
-        {
+        if self.turns.iter().any(|turn| {
+            !turn.pending_ui.is_empty()
+                || !turn.pending_layout.is_empty()
+                || turn.can_retry_start()
+                || turn.error.as_deref().is_some_and(|e| e.contains("acc_"))
+        }) {
             let mut shown = self.0.message.clone();
             for turn in &mut shown.turns {
+                turn.retryable = shown.review.is_none() && turn.can_retry_start();
+                if turn.error.as_deref().is_some_and(|e| e.contains("acc_")) {
+                    turn.error = Some(crate::agentctl::service::text::NEEDS_ACCOUNT.into());
+                }
                 turn.clear_pending_ui();
             }
             Cow::Owned(shown)

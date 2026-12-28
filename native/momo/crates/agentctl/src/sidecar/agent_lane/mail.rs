@@ -445,7 +445,9 @@ impl AgentBackend {
             if let Some(mut report) = saved.remove(&key)
                 && report.wake
                 && report.accepted
-                && report.details["id"].as_str().is_some_and(|id| !id.is_empty())
+                && report.details["id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
                 && report.details["kind"]
                     .as_str()
                     .and_then(MailKind::parse)
@@ -1406,9 +1408,11 @@ mod tests {
 
     #[test]
     fn unavailable_model_does_not_repeat_tools_or_reopen_untagged_or_past_mail() {
-        for (tagged, ran_tool, previous) in
-            [(true, true, false), (false, false, false), (true, false, true)]
-        {
+        for (tagged, ran_tool, previous) in [
+            (true, true, false),
+            (false, false, false),
+            (true, false, true),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let mut receiver = lane(dir.path());
             let mut request = blocked_wake(&mut receiver, "blocked-1", tagged).unwrap();

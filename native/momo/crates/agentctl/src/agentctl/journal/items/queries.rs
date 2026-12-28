@@ -61,7 +61,17 @@ fn summary(item: &ItemRecord, after_number: Option<u32>) -> Value {
             .collect(),
     );
     if let Some(q) = &item.question {
-        row["question"] = json!(q);
+        let mut plain = q.clone();
+        let images: Vec<_> = std::iter::once(&mut plain.images)
+            .chain(plain.decisions.iter_mut().map(|one| &mut one.images))
+            .map(std::mem::take)
+            .collect();
+        row["question"] = json!(plain);
+        // Beside the question: a paired Momo up to 0.18.56 drops one with a field it does not know, and its group's
+        // leader never gets it (`Ask::of_row`). Those of the words, then each decision's (`items-v2.ts`).
+        if images.iter().any(|images| !images.is_empty()) {
+            row["questionImages"] = json!(images);
+        }
         // A paired group tells a new question from one its leader had by these (`work/room_reviews.rs`).
         let (answered, decided) = item.questions_closed();
         row["answeredLast"] = json!(answered);

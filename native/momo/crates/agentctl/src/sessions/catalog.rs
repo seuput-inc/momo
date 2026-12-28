@@ -1172,6 +1172,34 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
     ))
 }
 
+/// Resolve only a registered bot's saved rows. A missing login prevents execution,
+/// never proof that the conversation exists. Return a journal reference, not a launch handle.
+/// The caller still verifies visibility, hidden aliases and deletion against the header it reads.
+fn saved_bot_tail_ref(input: &Lookup, bot: &str) -> Result<String, Fault> {
+    let missing = || unavailable("Saved conversation unavailable");
+    let name = &input.session_ref;
+    if !crate::schedules::rules::native_session_id(name) {
+        return Err(missing());
+    }
+    let bots = input.scope.bots.records().ok_or_else(missing)?;
+    let mut owners = bots.iter().filter(|record| record.has_session(name));
+    let (Some(owner), None) = (owners.next(), owners.next()) else {
+        return Err(missing());
+    };
+    if owner.id != bot {
+        return Err(missing());
+    }
+    let journals = bot_chat_journals(&input.scope.profile, &owner.folder, name);
+    let [saved] = journals.owned.as_slice() else {
+        return Err(missing());
+    };
+    if journals.foreign {
+        return Err(missing());
+    }
+    let id = saved.journal_id().ok_or_else(missing)?;
+    Ok(journal_ref(saved.backend, &id))
+}
+
 /// `history` from the journal's end only, as the lane that reopens it will show it. A tab restored from the last run
 /// names its session by the native id alone. With them the names a tab may hold this conversation by, never another one
 /// that led to it.
@@ -1179,8 +1207,13 @@ pub(super) fn tail(input: Lookup) -> Result<(Vec<String>, Vec<Value>), Fault> {
     let missing = || unavailable("Saved conversation unavailable");
     let input = if input.session_ref.starts_with(JOURNAL) {
         input
+    } else if let Some(bot) = &input.bot {
+        Lookup {
+            session_ref: saved_bot_tail_ref(&input, bot)?,
+            ..input
+        }
     } else {
-        let handle = by_native_id(input.clone(), input.bot.is_some())?.ok_or_else(missing)?;
+        let handle = by_native_id(input.clone(), false)?.ok_or_else(missing)?;
         let id = handle.journal_id().ok_or_else(missing)?;
         Lookup {
             session_ref: journal_ref(handle.backend, &id),
@@ -2036,6 +2069,118 @@ mod tests {
         assert_eq!(answer["sessions"].as_array().unwrap().len(), 1);
         assert_eq!(answer["sessions"][0]["path"], new);
         assert_eq!(answer["sessions"][0]["sessionRef"], old);
+    }
+
+    #[test]
+    fn a_missing_login_only_allows_a_read_of_the_registered_bots_own_saved_chat() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("bots").join("ada");
+        let other = root.join("bots").join("bob");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        let store = JournalStore::new(root.join("agent-journals"));
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let save = |backend, name: &str, cwd: &Path| {
+            let id = cli_journal_id(backend, name);
+            let mut header = JournalHeader::new(&id, backend);
+            header.cwd = Some(cwd.to_owned());
+            header.metadata.insert("accountId".into(), "removed".into());
+            header
+                .metadata
+                .insert("catalogNativeId".into(), name.into());
+            store.create_new(&header).unwrap();
+            message(&store, &id);
+            journal_ref(backend, &id)
+        };
+        let home = "unregistered-home";
+        let reference = save(backend, home, &folder);
+        save(backend, "stray", &folder);
+        save(backend, "wrong-folder", &other);
+        save(backend, "shared", &folder);
+        save(backend, "ambiguous", &folder);
+        save(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            "ambiguous",
+            &folder,
+        );
+        save(backend, "outside", root);
+        std::fs::write(
+            root.join("bots.json"),
+            json!([
+                {"id":"bob","name":"Bob","folder":other,"sessions":["shared"]},
+                {"id":"ada","name":"Ada","folder":folder,"home":home,
+                 "sessions":[home,"ambiguous","shared","wrong-folder"]}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let lookup = |name: &str, bot: Option<&str>, hidden: &[&str]| {
+            let mut input = scope(root);
+            input["sessionRef"] = json!(name);
+            input["bot"] = json!(bot);
+            input["hidden"] = json!(hidden);
+            serde_json::from_value::<Lookup>(input).unwrap()
+        };
+        assert!(
+            by_native_id(lookup(home, None, &[]), true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(tab_resume(lookup(home, None, &[])).unwrap().is_none());
+        assert!(tail(lookup("outside", None, &[])).is_err());
+        assert!(tail(lookup(home, None, &[])).is_err());
+        assert!(tail(lookup(home, Some("bob"), &[])).is_err());
+        for name in ["stray", "wrong-folder", "shared", "ambiguous"] {
+            assert!(tail(lookup(name, Some("ada"), &[])).is_err(), "{name}");
+        }
+        for hidden in [home, &reference] {
+            assert!(tail(lookup(home, Some("ada"), &[hidden])).is_err());
+        }
+        let (paths, rows) = tail(lookup(home, Some("ada"), &[])).unwrap();
+        assert!(paths.contains(&reference) && paths.contains(&home.to_string()));
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].to_string().contains("private fixture detail"));
+    }
+
+    #[tokio::test]
+    async fn a_missing_login_only_allows_a_read_until_the_home_is_deleted() {
+        use super::super::deleted;
+        let _lock = crate::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let folder = root.join("bots").join("ada");
+        std::fs::create_dir_all(&folder).unwrap();
+        let native = "removed-home-test";
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let id = cli_journal_id(backend, native);
+        let mut header = JournalHeader::new(&id, backend);
+        header.cwd = Some(folder.clone());
+        header.metadata.insert("accountId".into(), "removed".into());
+        header
+            .metadata
+            .insert("catalogNativeId".into(), native.into());
+        let store = JournalStore::new(root.join("agent-journals"));
+        store.create_new(&header).unwrap();
+        message(&store, &id);
+        std::fs::write(
+            root.join("bots.json"),
+            json!([
+                {"id":"ada","name":"Ada","folder":folder,"home":native,"sessions":[native]}
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        let mut input = scope(root);
+        input["sessionRef"] = json!(native);
+        input["bot"] = json!("ada");
+        let input: Lookup = serde_json::from_value(input).unwrap();
+        assert!(tail(input.clone()).is_ok());
+        let before = deleted::use_file(Some(root.join("deleted-sessions.json")));
+        deleted::add_of(native, None, Some(backend));
+        let read = tail(input);
+        deleted::use_file(before);
+        assert!(read.is_err());
     }
 
     #[test]

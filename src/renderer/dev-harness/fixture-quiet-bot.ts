@@ -7,9 +7,10 @@ export const quietScenario = typeof location !== "undefined" ? new URLSearchPara
 export const isBotItemsScenario = quietScenario === "bot-items" || quietScenario === "bot-items-remote";
 /**
  * `?quiet=bot-ask`; `?quiet=bot-asks`: the same chat with three questions waiting, long quick replies among them;
- * `?quiet=bot-steps`: with an item that asks three questions at once.
+ * `?quiet=bot-steps`: with an item that asks three questions at once; `?quiet=bot-images`: with questions that show
+ * pictures, attached and only named in the words (`e2e/question-images.e2e.ts` answers their reads).
  */
-const isBotAskScenario = quietScenario === "bot-ask" || quietScenario === "bot-asks" || quietScenario === "bot-steps";
+const isBotAskScenario = ["bot-ask", "bot-asks", "bot-steps", "bot-images"].includes(quietScenario ?? "");
 
 /**
  * `?quiet=bot-items&review`: another session reviews #755's finished branch in that worker's checkout, opened without
@@ -370,6 +371,59 @@ export function quietBotHome(bot: Bot): ItemsV2Reply<{ protocol: 2; action: "bot
 	};
 }
 
+/** `?quiet=bot-images`: one attached picture, an older question whose words name two files, and two questions at once. */
+function pictureItems(bot: string, session: string, at: string, ko: boolean): Item[] {
+	const folder = "C:\\Users\\me\\AppData\\Local\\Studio-Previews\\v2-long-folder-name\\accounts-screen\\round-2\\";
+	const kept = (digit: string, name: string) => ({ name, url: `momo-image:${digit.repeat(64)}` });
+	const ask = (number: number, title: string, question: Omit<NonNullable<Item["question"]>, "id">): Item => ({
+		bot,
+		id: `ask-${number}`,
+		number,
+		session,
+		title,
+		status: "needs_you",
+		question: { id: number * 10 + 1, ...question },
+		links: [],
+		events: [{ id: number * 10 + 1, at, actor: "bot", kind: "asked", text: title }],
+		createdAt: at,
+		updatedAt: at,
+		version: 2,
+	});
+	const choices = ko ? ["이대로 확정", "수정 요청"] : ["Approve as is", "Ask for changes"];
+	return [
+		ask(126, ko ? "계정 화면 시안" : "Accounts screen draft", {
+			text: ko
+				? `계정 화면 시안(계정 탭 신설, 공급자 탭 정리)을 이대로 확정할까요? 비교 이미지: ${folder}01-compare-accounts-ko.png, 02-compare-providers-ko.png`
+				: `Approve the accounts screen draft (a new Accounts tab, a tidier Providers tab)? Comparison: ${folder}01-compare-accounts-ko.png, 02-compare-providers-ko.png`,
+			options: choices,
+			recommended: 0,
+		}),
+		ask(127, ko ? "시작 화면" : "Start screen", {
+			text: ko ? "새 시작 화면으로 바꿀까요?" : "Switch to the new start screen?",
+			options: choices,
+			recommended: 0,
+			images: [kept("1", ko ? "시작 화면.png" : "start screen.png")],
+		}),
+		ask(128, ko ? "아이콘 세트" : "Icon set", {
+			text: ko ? "두 가지만 정해 주세요." : "Two things to settle.",
+			options: [],
+			decisions: [
+				{
+					question: ko ? "어느 아이콘으로 할까요?" : "Which icons?",
+					options: ["A", "B", "C"],
+					images: ["1", "2", "3", "4", "5"].map(digit => kept(digit, `icon-${digit}.png`)),
+				},
+				{
+					question: ko
+						? "이 배너도 같이 바꿀까요? /Users/me/시안 모음/배너 최종.png"
+						: "Change this banner too? /Users/me/final drafts/banner v2.png",
+					options: ko ? ["네", "아니요"] : ["Yes", "No"],
+				},
+			],
+		}),
+	];
+}
+
 /** `?quiet=bot-ask`: the bot asked the owner on item #3 from its home chat (the chip in the transcript, Needs you in the panel). */
 export function quietItems(bot: string, session: string): Item[] {
 	if (isBotItemsScenario) return sortedItems(bot, session);
@@ -377,6 +431,7 @@ export function quietItems(bot: string, session: string): Item[] {
 	const at = "2026-11-27T00:00:00Z";
 	const ko = new URLSearchParams(location.search).get("lang") === "ko";
 	const asked = ko ? "릴리스를 언제 배포할까요?" : "When should the release go out?";
+	if (quietScenario === "bot-images") return pictureItems(bot, session, at, ko);
 	const more: Item[] =
 		quietScenario === "bot-asks"
 			? [

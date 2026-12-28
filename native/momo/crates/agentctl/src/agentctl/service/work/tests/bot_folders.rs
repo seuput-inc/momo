@@ -24,7 +24,9 @@ fn host(root: &Scratch, bots: Value) -> (AgentControl, Asked) {
 }
 
 fn folder(root: &Scratch, name: &str) -> PathBuf {
-    let path = root.0.join("bots").join(name);
+    // hold_integration checks the exact spelling returned by integration_folders.
+    let mut path = root.0.join("bots");
+    path.extend(name.split('/'));
     fs::create_dir_all(&path).unwrap();
     path
 }
@@ -82,7 +84,7 @@ async fn integration_folders_are_only_the_direct_checkout_and_hold_off_bot_moves
         &root,
         json!([{"id":"one","name":"Bot","folder":home,"managedFolder":true}]),
     );
-    assert_eq!(control.integration_folders(), [repo.clone()]);
+    assert_eq!(control.integration_folders(), std::slice::from_ref(&repo));
     for path in [&home, &nested, &other, &repo.join("../integration")] {
         assert!(control.hold_integration(path).is_none());
     }

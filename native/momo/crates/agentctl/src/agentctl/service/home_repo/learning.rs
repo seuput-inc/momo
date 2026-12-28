@@ -13,7 +13,7 @@ use crate::agentctl::service::{
 use check::{Check, Diagnostic};
 use momo_checks::check::SessionCheck;
 use momo_services::home_repo::{
-    PipelineEvent,
+    Error, LearningOutcome, PipelineEvent,
     curator::{Kind, Proposal},
 };
 use serde_json::Value;
@@ -52,6 +52,8 @@ pub(crate) struct Tracker {
     scope: Option<String>,
     summary: Option<Proposal>,
     blocked: Option<PipelineEvent>,
+    check_attempted: bool,
+    unsafe_edit: bool,
     running: HashMap<String, Started>,
     epoch: usize,
     file: Option<String>,
@@ -249,7 +251,10 @@ impl Tracker {
             return;
         }
         if frame["type"] == "tool_execution_start" {
+            self.summary = None;
+            self.blocked = None;
             if let Some(action) = action(backend, name, &frame["args"], cwd, self.epoch) {
+                self.check_attempted |= matches!(action, Action::Run(..));
                 let receipt = self.start_check(&action, cwd);
                 self.running.insert(
                     id.to_owned(),
@@ -261,6 +266,8 @@ impl Tracker {
                 );
             } else if text::shell_tool(Some(backend), name) && !text::external_tool(&frame["args"])
             {
+                self.check_attempted |= text::shell_command(&frame["args"])
+                    .is_some_and(|command| text::is_check_command(&command));
                 self.count(PipelineEvent::UnsupportedCommand);
             }
             return;
@@ -297,8 +304,10 @@ impl Tracker {
                     EditTarget::Requested(file) => file,
                     EditTarget::StockResult => stock_edit_file(&frame["result"]["details"], cwd),
                 };
+                self.unsafe_edit |= self.file.is_none();
                 self.passed.clear();
             }
+            Action::Edit(_) => self.unsafe_edit = true,
             Action::Run(run, epoch)
                 if epoch == self.epoch
                     && !self
@@ -381,11 +390,52 @@ impl Tracker {
         &self.outcomes
     }
 
+    pub(crate) fn observation(&self) -> Option<&Proposal> {
+        self.summary.as_ref().filter(|p| p.observation())
+    }
+
+    pub(crate) fn rejected(&self, error: &Error) {
+        if let Some(origin) = &self.origin {
+            origin.outcome(match error {
+                Error::Forbidden | Error::AuthRequired => LearningOutcome::AccessDenied,
+                Error::NoVerifiedCheck | Error::FailedCheck | Error::EvidenceExpired => {
+                    LearningOutcome::NoEvidence
+                }
+                // Admission already counted this redacted refusal in the
+                // inbox. Recording the tool result would count it twice.
+                Error::SecretDetected
+                | Error::TooLarge
+                | Error::InvalidPath
+                | Error::Firewall(_) => return,
+                _ => LearningOutcome::Failed,
+            });
+        }
+    }
+
+    fn skipped(&self, missing: bool) {
+        if let Some(origin) = &self.origin {
+            origin.outcome(if missing {
+                LearningOutcome::NoEvidence
+            } else {
+                LearningOutcome::NotSubmitted
+            });
+        }
+    }
+
     pub(crate) fn completed(&self) {
         self.count(PipelineEvent::CompletedTurn);
         self.count(PipelineEvent::TrackerPreserved);
+        if self.observation().is_some() {
+            return;
+        }
         if !self.outcomes.contains(&true) {
             self.count(PipelineEvent::NoVerifiedCheck);
+        }
+        if self.outcomes.is_empty() {
+            if let Some(reason) = self.blocked {
+                self.count(reason);
+            }
+            self.skipped(self.check_attempted);
         }
     }
 
@@ -394,7 +444,19 @@ impl Tracker {
     pub(crate) fn complete_text(&mut self, text: &str, correction: bool) {
         self.summary = None;
         self.blocked = None;
-        if self.passed.is_empty() || text.trim().is_empty() {
+        if text.trim().is_empty() {
+            return;
+        }
+        if self.passed.is_empty() {
+            // A failed, unfinished, unsupported or superseded check never
+            // turns into an unverified success merely because the turn ended.
+            if !correction && !self.check_attempted && !self.unsafe_edit && self.running.is_empty()
+            {
+                match Completion::observation(text) {
+                    Ok(proposal) => self.summary = Some(proposal),
+                    Err(reason) => self.blocked = Some(reason),
+                }
+            }
             return;
         }
         let completion = match Completion::parse(text) {
@@ -409,18 +471,26 @@ impl Tracker {
     }
 
     pub(crate) async fn candidates(&self, correction: bool) -> Vec<(String, Proposal)> {
+        if self.outcomes.is_empty() {
+            return Vec::new();
+        }
         if let Some(reason) = self.blocked {
             self.count(reason);
+            self.skipped(false);
             return Vec::new();
         }
         if self.passed.is_empty() || !self.running.is_empty() || !self.failures.is_empty() {
             if self.outcomes.contains(&true) {
                 self.count(PipelineEvent::NoReusableCandidate);
             }
+            self.skipped(
+                self.file.is_some() || !self.failures.is_empty() || !self.running.is_empty(),
+            );
             return Vec::new();
         }
         let (Some(file), Some(scope)) = (&self.file, &self.scope) else {
             self.count(PipelineEvent::NoReusableCandidate);
+            self.skipped(false);
             return Vec::new();
         };
         let mut cases = self.proposals(correction);
@@ -442,25 +512,12 @@ impl Tracker {
                 ));
             }
             cases = vec![(id.clone(), report)];
-        } else if cases.is_empty()
-            && let Some((name, _, id)) = self.passed.values().next()
-        {
-            // Even a terse answer can demonstrate a scoped verification
-            // procedure. Never infer a cause or quote the conversation.
-            let mut title = format!(
-                "Verify {} with {name}",
-                file.rsplit('/').next().unwrap_or(file)
-            );
-            title.truncate(title.floor_char_boundary(80));
-            cases.push((id.clone(), Proposal {
-                kind: Kind::Lesson,
-                title,
-                problem: format!("How to verify a change to {file}."),
-                resolution: format!("After editing {file}, run {name} in the same workspace and confirm it passes."),
-                applies_to: vec![format!("file:{file}")],
-                evidence: vec![format!("Native {name} passed for the edited inputs.")],
-                suggested_links: vec![],
-            }));
+        } else if cases.is_empty() {
+            // A filename plus a passing command alone would create the
+            // same generic advice for every source file in the repository.
+            self.count(PipelineEvent::NoReusableCandidate);
+            self.skipped(false);
+            return Vec::new();
         }
         let mut verified = Vec::new();
         for (run, case) in cases {
@@ -472,6 +529,9 @@ impl Tracker {
                 continue;
             };
             verified.push((id, case));
+        }
+        if verified.is_empty() {
+            self.skipped(true);
         }
         verified
     }

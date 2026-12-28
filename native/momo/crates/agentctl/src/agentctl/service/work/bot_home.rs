@@ -649,22 +649,31 @@ impl AgentControl {
             }
             resolved = newest.map(|(_, path, h)| (path, Some(h)));
         }
-        // A restored Home can outlive its owning account. Keep its transcript in the bot's
-        // history, but never pass a private thread ID to a replacement account's CLI home.
+        // A saved or open Home can outlive its account. Open that exact conversation in the pool:
+        // its waiting tab can still show history and transfer it on a verified model selection.
         let registry = crate::accounts::registry_for_dir(&profile);
         let mut accounts = registry.list().map_err(Fail::Tool)?.accounts;
         accounts.retain(|a| a.enabled);
         let has_ready = accounts.iter().any(|a| a.status == AccountStatus::Ready);
         let mut displaced = None;
-        if let Some((_, handle)) = &resolved {
+        if let Some((path, handle)) = &resolved {
             let backend = handle.as_ref().map_or(BackendId::Omp, |h| h.backend);
-            if !accounts.iter().any(|a| {
-                a.backend == backend
-                    && (!has_ready || a.status != AccountStatus::BinaryMissing)
-                    && handle
-                        .as_ref()
-                        .is_none_or(|h| h.compatible_with_account(Some(&a.id)))
-            }) {
+            let mut owners = accounts
+                .iter()
+                .filter(|a| {
+                    a.backend == backend
+                        && handle
+                            .as_ref()
+                            .is_none_or(|h| h.compatible_with_account(Some(&a.id)))
+                })
+                .peekable();
+            let unavailable = if owners.peek().is_some() {
+                // The existing fallback for a missing executable is independent of a removed login.
+                has_ready && owners.all(|a| a.status == AccountStatus::BinaryMissing)
+            } else {
+                !Path::new(path).is_absolute() && stored_native(&profile, &bot, path).is_none()
+            };
+            if unavailable && self.chat_tab(path).is_none() {
                 displaced = resolved.take().map(|(path, _)| (path, backend));
             }
         }
@@ -694,9 +703,18 @@ impl AgentControl {
                         Some(&orchestration),
                     )
                 });
+            let chosen = if purpose == ChatPurpose::Room || home {
+                self.group_account(&bot)?
+            } else {
+                None
+            };
             let account = accounts
                 .iter()
-                .filter(|a| Some(a.backend) == backend)
+                .filter(|a| {
+                    chosen
+                        .as_ref()
+                        .map_or(Some(a.backend) == backend, |id| id == &a.id)
+                })
                 .min_by_key(|a| {
                     orchestration
                         .default_coordinator
@@ -790,6 +808,12 @@ impl AgentControl {
                         b.sessions.push(old);
                     }
                     b.superseded_sessions.remove(&path);
+                    if b.home.as_ref() != Some(&path)
+                        && b.group_model.is_some()
+                        && !b.owes_model(&path)
+                    {
+                        b.model_due.push(path.clone());
+                    }
                     b.home = Some(path.clone());
                     b.home_handle = handle.clone();
                     if !b.sessions.contains(&path) {

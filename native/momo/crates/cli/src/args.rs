@@ -780,6 +780,7 @@ fn build_item(p: &Parsed) -> Result<Built, String> {
                 "ask",
                 "option",
                 "recommended",
+                "image",
                 "wait",
                 "until",
                 "snooze-until",
@@ -817,6 +818,9 @@ fn build_item(p: &Parsed) -> Result<Built, String> {
     p.args_into(&mut a, &["done-means", "status", "ask"]);
     if let Some(options) = p.list("option") {
         a.insert("options".into(), json!(options));
+    }
+    if let Some(images) = p.list("image") {
+        a.insert("images".into(), json!(images));
     }
     p.args_into(
         &mut a,
@@ -1497,7 +1501,7 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "item",
-        usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|-|--text-file PATH|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] | show ITEM",
+        usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--image PATH]... [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|-|--text-file PATH|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] | show ITEM",
         summary: "A bot's work items (momo_item); ITEM is its number or id, S planned, working, waiting, needs_you, done or canceled.",
         flags: &[
             ("description", S),
@@ -1507,6 +1511,7 @@ pub static SPECS: &[Spec] = &[
             ("ask", S),
             ("option", M),
             ("recommended", N),
+            ("image", M),
             ("question", N),
             ("wait", S),
             ("until", S),
@@ -2279,12 +2284,14 @@ mod tests {
                     "b",
                     "--recommended",
                     "1",
+                    "--image",
+                    "/shots/a b.png",
                     "--snooze-until",
                     "2026-12-01",
                 ],
                 tool(
                     "momo_item",
-                    json!({ "action": "set", "item": "3", "status": "needs_you", "ask": "Which?", "options": ["a", "b"], "recommended": 1, "snooze_until": "2026-12-01" }),
+                    json!({ "action": "set", "item": "3", "status": "needs_you", "ask": "Which?", "options": ["a", "b"], "recommended": 1, "images": ["/shots/a b.png"], "snooze_until": "2026-12-01" }),
                 ),
             ),
             (

@@ -69,6 +69,7 @@ fn published(
     let mut known = BTreeMap::new();
     for receipt in history["receipts"].as_array().into_iter().flatten() {
         if receipt["state"] == "published"
+            && receipt["evidenceKind"] != "observation"
             && let Ok(p) = serde_json::from_value::<Proposal>(receipt["proposal"].clone())
             && let Some(path) = learned_path(&p)
         {
@@ -115,7 +116,7 @@ fn choices(
         }
         let scopes: Vec<String> =
             serde_json::from_value(node["appliesTo"].clone()).map_err(|_| Error::Forbidden)?;
-        if project(&scopes) != Ok(scope) {
+        if node["confidence"] == "low" || project(&scopes) != Ok(scope) {
             continue;
         }
         let page = catalog.page(&node, scope)?;

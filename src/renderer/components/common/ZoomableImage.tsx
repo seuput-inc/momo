@@ -10,6 +10,7 @@
  */
 import { Copy, Download, ExternalLink, Maximize2, Trash2 } from "lucide-react";
 import { type ImgHTMLAttributes, type Ref, useImperativeHandle, useRef, useState } from "react";
+import { isImageSnapshot } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { idleChunk } from "../../lib/chunk-load";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -156,7 +157,7 @@ export function ZoomableImage({
 	};
 	const menuItems = (): ContextMenuItem[] => [
 		{ id: "open", label: t("image.menu.open"), icon: Maximize2, onSelect: openViewer },
-		...(path
+		...(path && !isImageSnapshot(path)
 			? [
 					{
 						id: "default-app",

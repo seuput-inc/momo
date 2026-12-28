@@ -4,12 +4,14 @@
  * bot put around them show with the first. A step only changes what is drawn: the caller holds every answer.
  */
 import { ChevronLeft } from "lucide-react";
-import { type ReactNode, useId, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ITEM_TEXT_MAX, type ItemQuestion } from "../../../../shared/bots";
+import type { ListedItem } from "../../../../shared/items-v2";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
 import { Badge, Button, type ButtonProps, ChoiceList, TextArea } from "../../common";
 import { StepTabs } from "../../dialogs/prompt/StepTabs";
+import { BotFilesScope } from "../rooms/RoomDraftFiles";
 import {
 	answerProgress,
 	answersText,
@@ -22,9 +24,13 @@ import {
 	writeAnswer,
 	writtenOf,
 } from "./item-model";
+import { QuestionImages } from "./QuestionImages";
+import { shownQuestion } from "./question-images";
 
 interface AnswerFieldsProps {
 	question: ItemQuestion;
+	/** Whose question it is: its pictures and files are read on that bot's computer, as in the bot's own chat. */
+	asker: Pick<ListedItem, "bot" | "device">;
 	answers: readonly DecisionAnswer[];
 	onChange: (answers: DecisionAnswer[], quickPick: boolean) => void;
 	disabled?: boolean;
@@ -37,6 +43,7 @@ interface AnswerFieldsProps {
 /** One question of the ask, the one at `step`, with the strip over it when there are several. */
 export function AnswerStep({
 	question,
+	asker,
 	answers,
 	onChange,
 	disabled = false,
@@ -52,6 +59,11 @@ export function AnswerStep({
 	const decisions = decisionsOf(question);
 	const several = decisions.length > 1;
 	const decision = decisions[step];
+	const showPrompt = !!decision?.question && (several || decision.question !== question.text);
+	const shown = useMemo(
+		() => shownQuestion(question, step, showPrompt ? decision : undefined),
+		[question, step, showPrompt, decision],
+	);
 
 	// A new step starts at its top with its first control focused; the strip's arrow keys keep the focus they have.
 	useLayoutEffect(() => {
@@ -74,10 +86,13 @@ export function AnswerStep({
 			decisions.map((_, index) => (index === step ? value : (answers[index] ?? null))),
 			quickPick,
 		);
-	const showPrompt = decision.question && (several || decision.question !== question.text);
+	/** A key pressed in a picture's viewer is not the card's: a digit there would press one of its options. */
+	const keepOverlayKeys = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (!event.currentTarget.contains(event.target as Node)) event.stopPropagation();
+	};
 	const labelledBy = showPrompt ? `${id}-${step}` : id;
 	return (
-		<div className="min-w-0 space-y-2 [overflow-wrap:anywhere]" ref={rootRef}>
+		<div className="min-w-0 space-y-2 [overflow-wrap:anywhere]" onKeyDown={keepOverlayKeys} ref={rootRef}>
 			{several && (
 				<StepTabs
 					onStep={onStep}
@@ -94,14 +109,23 @@ export function AnswerStep({
 					data-question-text
 					id={id}
 				>
-					<MarkdownRenderer content={question.text} />
+					<BotFilesScope bot={asker.bot} device={asker.device}>
+						<MarkdownRenderer content={shown.text} />
+					</BotFilesScope>
 				</div>
 			)}
 			<div className="space-y-1.5" data-answer-step={step} key={step}>
 				{showPrompt && (
 					<div className="text-sc-md font-medium" id={labelledBy}>
-						<MarkdownRenderer content={decision.question} />
+						<BotFilesScope bot={asker.bot} device={asker.device}>
+							<MarkdownRenderer content={shown.prompt} />
+						</BotFilesScope>
 					</div>
+				)}
+				{shown.pictures.length > 0 && (
+					<BotFilesScope bot={asker.bot} device={asker.device}>
+						<QuestionImages pictures={shown.pictures} />
+					</BotFilesScope>
 				)}
 				{decision.options.length > 0 && (
 					<ChoiceList

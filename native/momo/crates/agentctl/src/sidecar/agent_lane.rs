@@ -2393,6 +2393,7 @@ pub(super) struct AgentBackend {
     /// Local address to move once the replacement account issues its own handle.
     /// This id is never supplied to the replacement adapter.
     pub(super) switched_from: Option<String>,
+    pub(super) home_privacy: crate::agentctl::service::home_repo::SessionPrivacy,
     pub active: Option<ActiveAgent>,
     pub registry: Option<Arc<AdapterRegistry>>,
     pub transcript: AgentTranscriptBridge,
@@ -2700,6 +2701,7 @@ impl AgentBackend {
             contract_sent: false,
             resume_handle,
             switched_from: None,
+            home_privacy: Default::default(),
             active: None,
             registry: None,
             transcript: AgentTranscriptBridge::default(),
@@ -2783,6 +2785,10 @@ impl AgentBackend {
             self.handoff_history = history;
         }
         let old = self.resume_handle.take();
+        if let Some(handle) = &old {
+            // Privacy follows the chat even across different backends.
+            self.home_privacy.leave(handle);
+        }
         if next != self.backend {
             self.switched_from = None;
         } else if let Some(handle) = old.filter(|h| h.backend == next) {
@@ -3237,6 +3243,7 @@ impl AgentBackend {
         mut handle: ResumeHandle,
         started: Option<u64>,
     ) -> ResumeHandle {
+        self.home_privacy.named(&handle);
         if handle.account_id().is_none()
             && handle.backend == self.backend
             && matches!(
@@ -4211,8 +4218,7 @@ impl AgentBackend {
                     session_id,
                     now_ms,
                 ));
-                if pending
-                    && let Some(end) = frames.last_mut().filter(|f| f["type"] == "agent_end")
+                if pending && let Some(end) = frames.last_mut().filter(|f| f["type"] == "agent_end")
                 {
                     end["pendingWorkerReport"] = true.into();
                 }
@@ -5036,6 +5042,17 @@ impl AgentBackend {
                 "This worker assignment has been revoked.",
             ));
         }
+        // Record owner intent before queuing or preparing a turn. A replay
+        // from the judge must not revoke a later privacy instruction.
+        if judge
+            && matches!(wire_command, "prompt" | "steer" | "follow_up")
+            && let Some(text) = parsed["message"].as_str()
+        {
+            self.home_privacy.request(tab, home::privacy_change(text));
+            if let Some(handle) = &self.resume_handle {
+                self.home_privacy.named(handle);
+            }
+        }
         if matches!(wire_command, "prompt" | "steer" | "follow_up")
             && let Some(outcome) =
                 self.start_typed_compaction(parsed, &req_id, seq, generation, now_ms, &inbox)
@@ -5820,10 +5837,13 @@ impl AgentBackend {
                     self.backend,
                     self.resume_handle.as_ref().map(|h| h.native_id.as_str()),
                 );
-                let home = self
-                    .memory
-                    .home
-                    .start(skill_owner.as_ref(), self.backend, &input);
+                let home = self.memory.home.start(
+                    skill_owner
+                        .as_ref()
+                        .filter(|_| !self.home_privacy.waiting()),
+                    self.backend,
+                    &input,
+                );
                 self.include_mail_notes(&mut input);
                 let work = self.prepare_bot_note(&input);
                 let recovery = self.recovery(tab);
@@ -6082,6 +6102,7 @@ impl AgentBackend {
                 // A live steer supplies user input only. Do not replace the
                 // pending receipt of the turn that is already running.
                 let (mut input, memory) = if running {
+                    self.memory.home.steer(self.current_turn_gen(), &text);
                     let (sections, stable) = self.instruction_sections(false);
                     (
                         context_compiler::standing(
@@ -7427,6 +7448,7 @@ impl AgentBackend {
         self.judge.cancel();
         self.resume_handle = None;
         self.switched_from = None;
+        self.home_privacy = Default::default();
         self.set_effort(self.thinking_configured.clone());
         self.handoff_history.clear();
         // Nothing of the old conversation goes with the new one: not its history (its first message would name the
@@ -11489,6 +11511,145 @@ the task"
             "active session must stay intact after failed checkpoint"
         );
         assert_eq!(backend.resume_handle, Some(initial_handle));
+    }
+
+    #[tokio::test]
+    async fn home_learning_privacy_records_input_without_a_learning_turn_or_published_path() {
+        use crate::agentctl::service::home_repo::tests::Fixture;
+        let mut missed = Vec::new();
+        for name in [
+            "compact",
+            "approval",
+            "disconnected",
+            "unnamed",
+            "unpublished",
+        ] {
+            let fixture = Fixture::new().await;
+            let (control, _) = fixture.owner();
+            let lane = format!("privacy-{name}");
+            let mut backend =
+                test_backend(Arc::new(DirectProbe::Speed(Default::default())), &lane).await;
+            let handle = backend.resume_handle.clone().unwrap();
+            let mut tab = Fixture::name_session(&control, &handle, 1, 1);
+            let origin = control.home_turn(&tab).unwrap();
+            if matches!(name, "unnamed" | "unpublished") {
+                tab.session_path = None;
+                tab.native_handle = None;
+            }
+            let _registration = Fixture::register_lane(&control, tab.clone(), &lane);
+            let command = match name {
+                "compact" | "approval" => {
+                    let mut input = TurnInput::text("Design reconnect handling.");
+                    input.turn_gen = Some(backend.begin_turn(None).0);
+                    let owner = crate::agentctl::service::native_lane(
+                        &lane,
+                        backend.backend,
+                        Some(&handle.native_id),
+                    )
+                    .unwrap();
+                    backend
+                        .memory
+                        .home
+                        .start(Some(&owner), backend.backend, &input)
+                        .unwrap();
+                    if name == "compact" {
+                        backend.context_compacted(1000);
+                    } else {
+                        backend.approval_mode = ApprovalMode::FullAccess;
+                        backend.sync_shared_approval_policy();
+                    }
+                    "steer"
+                }
+                "disconnected" => {
+                    fixture.manage(json!({"op":"disconnect"})).await.unwrap();
+                    "prompt"
+                }
+                _ => {
+                    if name == "unnamed" {
+                        backend.resume_handle = None;
+                    }
+                    "prompt"
+                }
+            };
+            let (inbox, mut rx) = mpsc::unbounded_channel();
+            backend
+                .dispatch_request(
+                    &json!({"type":command,"message":"앞으로 저장하지 마"}),
+                    &lane,
+                    &tab.cwd,
+                    1,
+                    1,
+                    1001,
+                    inbox,
+                    &mut None,
+                    true,
+                )
+                .unwrap();
+            assert!(
+                matches!(
+                    next_lane_msg(&mut rx).await,
+                    Some(super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. })
+                ),
+                "{name}"
+            );
+            if name == "unnamed" {
+                backend.adopt_handle(handle);
+            }
+            if !origin.session_private(None).unwrap() {
+                missed.push(name);
+            }
+        }
+        assert!(missed.is_empty(), "{missed:?}");
+    }
+
+    #[tokio::test]
+    async fn home_learning_live_steer_can_veto_or_correct_an_observation() {
+        use crate::agentctl::service::home_repo::tests::Fixture;
+
+        let fixture = Fixture::new().await;
+        let owner = fixture.owner();
+        let mut backend = test_backend(Arc::new(DirectProbe::Speed(Default::default())), "t").await;
+        for message in [
+            "Do not save this decision.",
+            "Correction: the design is wrong.",
+        ] {
+            let mut input = TurnInput::text("Design reconnect handling.");
+            input.turn_gen = Some(backend.begin_turn(None).0);
+            backend
+                .memory
+                .home
+                .start(Some(&owner), backend.backend, &input)
+                .unwrap();
+            let (inbox, mut rx) = mpsc::unbounded_channel();
+            backend
+                .dispatch_request(
+                    &json!({"type":"steer","message":message}),
+                    "t",
+                    &owner.1.cwd,
+                    1,
+                    1,
+                    1001,
+                    inbox,
+                    &mut None,
+                    true,
+                )
+                .unwrap();
+            assert!(matches!(
+                next_lane_msg(&mut rx).await,
+                Some(super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
+            backend.memory.home.complete_text(
+                "Problem: Reconnects can deliver events more than once.\nDecision: Persist the cursor before acknowledging delivery.",
+            );
+            if let Some(record) = backend.memory.home.finish(TurnFinishReason::Completed) {
+                record.await.unwrap();
+            }
+            assert_eq!(
+                fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+                json!([]),
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]

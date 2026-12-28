@@ -229,12 +229,19 @@ export const ITEM_STATUSES = ["planned", "working", "waiting", "needs_you", "don
 export type ItemStatus = (typeof ITEM_STATUSES)[number];
 export const ITEM_OPEN_STATUSES: readonly ItemStatus[] = ["planned", "working", "waiting", "needs_you"];
 
+/** A picture shown with a question: its file's name and the copy its bot's computer keeps (`momo-image:<sha256>`). */
+export interface ItemImage {
+	name: string;
+	url: string;
+}
+
 export interface ItemDecision {
 	question: string;
 	options: string[];
 	recommended?: number;
 	/** The owner may pick several of its options. */
 	multi?: boolean;
+	images?: ItemImage[];
 }
 
 export interface ItemQuestion {
@@ -248,6 +255,8 @@ export interface ItemQuestion {
 	id?: number;
 	/** Several questions asked at once (at most `ITEM_DECISIONS_MAX`), answered together. */
 	decisions?: ItemDecision[];
+	/** Pictures shown with `text`. */
+	images?: ItemImage[];
 }
 
 /** Questions one ask holds, at most. */
@@ -451,6 +460,8 @@ export interface RoomTurn {
 	error?: string;
 	/** The question reached its chat. */
 	delivered?: boolean;
+	/** The owning host verified this member's turn failed before it could start. */
+	retryable?: boolean;
 }
 
 /** A file of a post, kept on the group's computer as long as the post. */
@@ -674,7 +685,8 @@ export type BotsRequest =
 			attachments?: { path: string }[];
 	  }
 	/** Ends every ask still open, or `bot`'s; its chat at work is stopped. */
-	| { action: "roomStop"; id: string; device?: string; bot?: string }
+	| { action: "roomStop"; id: string; device?: string; bot?: string; seq?: number }
+	| { action: "roomRetry"; id: string; device?: string; bot: string; seq: number }
 	/** The owner has read the group up to the post `seq`. */
 	| { action: "roomSeen"; id: string; device?: string; seq: number }
 	/** Hand a session to a bot: the bot's home chat becomes its opener and gets `text` as mail. */

@@ -187,6 +187,7 @@ export function BotQuestionCard({ tabId, item, asks, focus, member }: BotQuestio
 			<div className="min-w-0 space-y-3 pt-1 [overflow-wrap:anywhere]">
 				<AnswerStep
 					answers={answers}
+					asker={item}
 					disabled={!answerable}
 					onChange={hold}
 					onPick={gathering ? undefined : answered}

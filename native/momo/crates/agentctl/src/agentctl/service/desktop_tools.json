@@ -1270,7 +1270,7 @@
     {
       "name": "momo_item",
       "label": "Bot item",
-      "description": "Manage bot work by item number or id. Workers may only claim their own assignment.\nClaim requires immutable item id and generation. Add defaults to planned, list to open. For owner-only decisions set ask with options and recommended, or asks for up to five questions. Wait for the owner's answer. Done and cancel close with optional monthly journal note. See skill://momo/references/bots.md.",
+      "description": "Manage bot work by item number or id. Workers may only claim their own assignment.\nClaim requires immutable item id and generation. Add defaults to planned, list to open. For owner-only decisions set ask with options and recommended, or asks for up to five questions. Show pictures via images, never as paths in the question. Wait for the owner's answer. Done and cancel close with optional monthly journal note. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1348,6 +1348,14 @@
             "minimum": 0,
             "description": "Recommended index for ask (0-based)."
           },
+          "images": {
+            "type": "array",
+            "maxItems": 6,
+            "items": {
+              "type": "string"
+            },
+            "description": "Pictures the owner sees with ask: absolute paths of PNG, JPEG, GIF or WebP files."
+          },
           "wait": {
             "type": "string",
             "maxLength": 8000,
@@ -1417,6 +1425,14 @@
                 "multi": {
                   "type": "boolean",
                   "description": "The owner may pick several options."
+                },
+                "images": {
+                  "type": "array",
+                  "maxItems": 6,
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Pictures shown with this question."
                 }
               },
               "required": [
@@ -3521,6 +3537,16 @@
           "minimum": 0,
           "maximum": 9
         },
+        "images": {
+          "maxItems": 6,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096,
+            "x-trim": true
+          }
+        },
         "wait": {
           "type": "string",
           "minLength": 1,
@@ -3614,6 +3640,16 @@
               },
               "multi": {
                 "type": "boolean"
+              },
+              "images": {
+                "maxItems": 6,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 4096,
+                  "x-trim": true
+                }
               }
             },
             "required": [

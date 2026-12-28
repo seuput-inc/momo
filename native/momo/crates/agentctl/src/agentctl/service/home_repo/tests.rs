@@ -44,6 +44,18 @@ impl Fixture {
         result["blob"].as_str().unwrap().to_owned()
     }
 
+    pub(crate) async fn reopen(&mut self) {
+        self.home = HomeRepo::test_with_remote(
+            &self.dir.path().join("a"),
+            "a",
+            &self.dir.path().join("server.git"),
+            self.public.clone(),
+        );
+        self.manage(json!({"op":"connect","repository":"sample/home"}))
+            .await
+            .unwrap();
+    }
+
     pub(crate) async fn manage(&self, req: Value) -> Result<Value> {
         self.home
             .request(Channel::Manage, req, Arc::new(|| true), None)
@@ -116,6 +128,33 @@ impl Fixture {
         control.home_access(&caller).await.unwrap()
     }
 
+    pub(crate) fn register_lane(
+        control: &AgentControl,
+        mut tab: ControlTab,
+        lane: &str,
+    ) -> impl Drop {
+        struct Registration(u64);
+        impl Drop for Registration {
+            fn drop(&mut self) {
+                crate::agentctl::service::test_unregister(self.0);
+            }
+        }
+        tab.lane_tab = Some(lane.into());
+        Self::update_tab(control, &tab);
+        let id = control.host.port().id();
+        crate::agentctl::service::test_register(id, control.clone());
+        Registration(id)
+    }
+
+    fn update_tab(control: &AgentControl, caller: &ControlTab) {
+        // ControlTab omits these host-only fields when serialized. Preserve
+        // the live lane so only the workspace or visibility changes.
+        let mut state = json!({"enabled":true,"windowOf":{"t":"1"},"tabs":[caller]});
+        state["tabs"][0]["laneTab"] = json!(caller.lane_tab);
+        state["tabs"][0]["sessionGeneration"] = json!(caller.session_generation);
+        crate::ports::apply_state(control.host.port(), 2, &state.to_string()).unwrap();
+    }
+
     pub(crate) async fn publish_due(&self) {
         let home = self.home.clone();
         tokio::task::spawn_blocking(move || home.test_background_sync())
@@ -158,6 +197,62 @@ impl Fixture {
             .join("inbox.sqlite")
             .is_file()
     }
+}
+
+#[tokio::test]
+async fn home_learning_project_titles_never_escape_through_the_shared_index() {
+    let fixture = Fixture::new().await;
+    let origin = fixture.access().await;
+    let decision = super::super::work::skills::Completion::observation(
+        "Problem: QuartzCursor repeats events on reconnect.\nDecision: Persist the cursor before acknowledging delivery.",
+    )
+    .unwrap_or_else(|_| panic!("expected a reusable design decision"));
+    origin.observe_completion(decision).await.unwrap();
+    fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+    let index = fixture
+        .read(json!({"op":"document","path":"index.md"}))
+        .await
+        .unwrap();
+    assert!(index["markdown"].as_str().unwrap().contains("QuartzCursor"));
+    let local = jit::search(&origin, "QuartzCursor", 5, false)
+        .await
+        .unwrap();
+    assert!(local["hits"].as_array().unwrap().iter().any(|hit| {
+        hit["path"]
+            .as_str()
+            .is_some_and(|path| path.starts_with("decisions/"))
+    }));
+    // Switch the live tab to an unrelated workspace. Neither a manual
+    // search nor a backlink ticket should expose the aggregate document.
+    let other = fixture.dir.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    let mut caller = (*origin.caller).clone();
+    caller.cwd = other.to_string_lossy().into_owned();
+    Fixture::update_tab(&origin.control, &caller);
+    let foreign = origin.control.home_access(&caller).await.unwrap();
+    assert_ne!(foreign.project, origin.project);
+    let results = jit::search(&foreign, "QuartzCursor", 5, false)
+        .await
+        .unwrap();
+    assert!(!results.to_string().contains("QuartzCursor"));
+    assert_eq!(
+        foreign.metadata("index.md", None).await,
+        Err(Error::Forbidden)
+    );
+}
+
+#[tokio::test]
+async fn home_learning_refuses_a_private_tab_even_if_it_was_visible_at_start() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    assert!((ctx.access)());
+    let mut caller = (*ctx.caller).clone();
+    caller.hidden = true;
+    assert!(ctx.control.home_turn(&caller).is_err());
+    Fixture::update_tab(&ctx.control, &caller);
+    assert!(!(ctx.write)());
+    assert!(!(ctx.access)());
+    assert!(ctx.control.home_turn(&ctx.caller).is_err());
 }
 
 #[tokio::test]

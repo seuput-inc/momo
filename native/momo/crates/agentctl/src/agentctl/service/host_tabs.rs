@@ -26,6 +26,9 @@ struct PoolRow {
     // serde_json/arbitrary_precision, flatten buffers even a timestamp ending in .0 as a map.
     scheduled_retry: Option<ScheduledRetry>,
     message: Option<String>,
+    code: Option<String>,
+    #[serde(default)]
+    needs_account: bool,
     #[serde(default)]
     has_draft: bool,
     #[serde(default)]
@@ -102,8 +105,17 @@ impl Observed {
         tab.busy = row.facts.as_ref().is_some_and(|facts| facts.busy);
         tab.busy_since = row.facts.and_then(|facts| facts.running_since);
         tab.scheduled_retry = row.scheduled_retry;
-        tab.failure = nonempty(row.message)
-            .filter(|_| matches!(tab.status, TabStatus::Error | TabStatus::Exited));
+        // A paired start can carry just a code. A missing message must not lose the cause.
+        tab.failure = if matches!(tab.status, TabStatus::Error | TabStatus::Exited) {
+            match row.code.as_deref() {
+                Some("needs_auth") => Some(super::super::text::SIGN_IN.into()),
+                Some("needs_account") => Some(super::super::text::NEEDS_ACCOUNT.into()),
+                _ if row.needs_account => Some(super::super::text::NEEDS_ACCOUNT.into()),
+                _ => nonempty(row.message).or_else(|| nonempty(row.code)),
+            }
+        } else {
+            None
+        };
         tab.start_wait = match (tab.status, row.queued, row.slow) {
             (TabStatus::Starting, true, _) => Some(StartWait::Queued),
             (TabStatus::Starting, _, true) => Some(StartWait::Slow),
