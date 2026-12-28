@@ -33,6 +33,7 @@ const ERROR_LINES = 15;
 const TRANSIENT_ATTEMPTS = 5;
 /** The owner's target for a whole release, from the push to the published assets (AGENTS.md, Release). */
 export const RELEASE_TARGET_S = 600;
+const RELEASE_BUDGET_S = 570;
 
 export interface WatchedJob {
 	databaseId: number;
@@ -112,6 +113,9 @@ export function releasePace(run: Pick<RunView, "createdAt" | "attempt" | "jobs">
 		.sort((a, b) => end(b) - Date.parse(b.startedAt) - (end(a) - Date.parse(a.startedAt)));
 	return [
 		`${over > 0 ? "SLOW " : ""}${published ? "published" : "rehearsed (no publish job)"} in ${minutes(total)}, ${minutes(Math.abs(over))} ${over > 0 ? "over" : "under"} the ${RELEASE_TARGET_S / 60}-minute target${run.attempt > 1 ? ` (attempt ${run.attempt}: counts the wait before the rerun)` : ""}`,
+		...(total > RELEASE_BUDGET_S && over <= 0
+			? [`  WARNING ${minutes(total - RELEASE_BUDGET_S)} over the ${minutes(RELEASE_BUDGET_S)} release budget`]
+			: []),
 		`  last gate: ${gates[0] ? took(gates[0]) : "none"}; producers: ${producers.map(took).join(", ")}`,
 	];
 }

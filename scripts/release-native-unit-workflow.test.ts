@@ -276,13 +276,16 @@ describe("Windows agentctl release tests (#1134)", () => {
 		]);
 	});
 
-	it("produces a nonempty agentctl snapshot under CI while rustc and build scripts still see CI (#1136)", () => {
+	it.each(["Windows", "Mac"])("writes the selected %s snapshots while rustc and build scripts see CI", platform => {
 		const cwd = realpathSync(mkdtempSync(join(tmpdir(), "agentctl-incremental-")));
 		try {
 			const root = join(cwd, "native/momo");
 			mkdirSync(root, { recursive: true });
-			writeFileSync(join(root, "Cargo.toml"), '[workspace]\nmembers = ["agentctl", "base"]\nresolver = "3"\n');
-			for (const name of ["agentctl", "base"]) {
+			writeFileSync(
+				join(root, "Cargo.toml"),
+				'[workspace]\nmembers = ["agentctl", "base", "core"]\nresolver = "3"\n',
+			);
+			for (const name of ["agentctl", "base", "core"]) {
 				const dir = join(root, name);
 				mkdirSync(join(dir, "src"), { recursive: true });
 				writeFileSync(
@@ -302,14 +305,26 @@ describe("Windows agentctl release tests (#1134)", () => {
 				CARGO_TARGET_DIR: join(root, "target"),
 				CARGO_NET_OFFLINE: "true",
 				CI: "true",
-				CARGO_INCREMENTAL: "0",
-				NATIVE_AGENTCTL_INCREMENTAL: "true",
+				...(platform === "Windows"
+					? { CARGO_INCREMENTAL: "0", NATIVE_AGENTCTL_INCREMENTAL: "true" }
+					: {
+							CARGO_INCREMENTAL: "1",
+							NATIVE_MAC_TEST_BUILD: "1",
+							RUSTC_WRAPPER: buildWrapper(cwd, rustcPath(cargo)),
+						}),
 			});
 			execFileSync(cargo, ["generate-lockfile"], { cwd: root, env });
 			execFileSync(cargo, args, { cwd: root, env, stdio: "pipe" });
-			const path = step("Reuse Windows agentctl test compiler work")?.with?.path;
-			expect(globSync(`${path}/s-*/dep-graph.bin`, { cwd })).toHaveLength(1);
-			expect(globSync("native/momo/target/debug/incremental/momo_base-*", { cwd })).toEqual([]);
+			const snapshots = "native/momo/target/debug/incremental";
+			const agentctl = step("Reuse Windows agentctl test compiler work")?.with?.path;
+			if (platform === "Windows") {
+				expect(globSync(`${agentctl}/s-*/dep-graph.bin`, { cwd })).toHaveLength(1);
+				expect(globSync(`${snapshots}/momo_base-*`, { cwd })).toEqual([]);
+			} else {
+				expect(globSync(`${snapshots}/momo_base-*/s-*/dep-graph.bin`, { cwd })).toHaveLength(1);
+				expect(globSync(`${snapshots}/momo_agentctl-*`, { cwd })).toEqual([]);
+			}
+			expect(globSync(`${snapshots}/momo_core-*`, { cwd })).toEqual([]);
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}
@@ -465,16 +480,18 @@ describe("native-check action: unit-crates (#638)", () => {
 				"inputs.shard == '' && ((inputs.checks == 'unit' && inputs.unit-crates != '') || " +
 				"(inputs.checks == 'integration' && inputs.unit-crates == 'momo_core'))",
 		);
+		const prefix = `mac-test-incremental-v2-${expr("runner.arch")}-${expr("github.job")}-${expr("inputs.checks")}-${expr(
+			"hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml')",
+		)}-`;
 		expect(cache?.with).toEqual({
 			path: "native/momo/target/debug/incremental",
-			key: `mac-test-incremental-v1-${expr("runner.arch")}-${expr("github.job")}-${expr("inputs.checks")}-${expr(
-				"hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml')",
-			)}`,
+			key: prefix + expr("hashFiles('native/momo/crates/base/src/**/*.rs')"),
+			"restore-keys": prefix,
 		});
 		const enable = "Enable incremental Mac test builds";
 		expect(step(enable)).toMatchObject({
 			if: "steps.mac-incremental.outcome == 'success'",
-			run: 'echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"',
+			run: 'echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"\necho "NATIVE_MAC_TEST_BUILD=1" >> "$GITHUB_ENV"\n',
 		});
 		const toolchain = steps.findIndex(item => item.uses === "./.github/actions/native-toolchain");
 		expect(toolchain).toBeGreaterThan(-1);
@@ -760,6 +777,27 @@ describe("native rustc wrapper (#638, #656)", () => {
 		});
 		return { status: result.status, args: result.stdout.split("\n").slice(0, -1), stderr: result.stderr };
 	};
+
+	it("keeps the Mac libraries incremental and compiles both large test harnesses without query tracking", () => {
+		const mac = { NATIVE_MAC_TEST_BUILD: "1" };
+		for (const name of ["momo_agentctl", "momo_core", "momo_base"]) {
+			const flags = [
+				"--crate-name",
+				name,
+				"-C",
+				"codegen-units=16",
+				"-C",
+				"incremental=build cache",
+				"-C",
+				"debuginfo=0",
+			];
+			const test = [...flags, "--test"];
+			expect(stub(test).args).toEqual(test);
+			const lib = [...flags, "--crate-type", "lib"];
+			expect(stub(lib, mac).args).toEqual(lib);
+			expect(stub(test, mac).args).toEqual(name === "momo_base" ? test : [...test.slice(0, 4), ...test.slice(6)]);
+		}
+	});
 
 	it("compiles the stand-in for a listed lib-test unit, by absolute or relative source path", () => {
 		for (const source of [core, "crates/core/src/lib.rs"]) {

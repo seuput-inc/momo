@@ -539,6 +539,16 @@ describe("release-ci-verify", () => {
 		const find = (id: string) => steps.find((step: { id?: string }) => step.id === id);
 		const download = find("ci-download");
 		const stage = find("ci-stage");
+		it("never seeds the native binary dependency cache from a fixture-only build (#1162)", () => {
+			const toolchain = steps.find((step: { uses?: string }) => step.uses === "./.github/actions/native-toolchain");
+			expect(toolchain.with["shared-key"]).toBe(
+				expr(
+					"(steps.native-cache.outputs.cache-hit == 'true' || steps.ci-stage.outcome == 'success') && " +
+						"'shell-policy-only' || (runner.os == 'macOS' && 'native-bin-mac-v2' || 'native-bin')",
+				),
+			);
+		});
+
 		it("reuses only Windows compiler state on main, after both finished-build paths miss (#1110)", () => {
 			const cache = find("windows-incremental");
 			const build = find("native-build");

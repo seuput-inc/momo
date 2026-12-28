@@ -143,7 +143,10 @@ runs:
         (inputs.policy == 'true' && steps.policy-cache.outputs.cache-hit != 'true'))
       uses: ./.github/actions/native-toolchain
       with:
-        shared-key: native-bin
+        # 161807431234 restored momo-bin but built only the shell-policy fixture.
+        # Its 59 MiB cache then made both Mac releases compile 259 crates on a hit.
+        # A fixture-only install must never seed the release dependency cache.
+        shared-key: ${{ (steps.native-cache.outputs.cache-hit == 'true' || steps.ci-stage.outcome == 'success') && 'shell-policy-only' || (runner.os == 'macOS' && 'native-bin-mac-v2' || 'native-bin') }}
 
     - name: Prepare the shell policy fixture for Vitest
       if: inputs.policy == 'true' && inputs.native == 'true'
