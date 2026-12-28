@@ -314,7 +314,8 @@ mod tests {
      {
         let (_profile, ctx) = test_desktop();
         let root = tempfile::tempdir().unwrap();
-        let cwd = root.path().canonicalize().unwrap().join("worker");
+        // Resume::pending looks up the canonical path without the Windows verbatim prefix.
+        let cwd = disk::real(root.path()).await.unwrap().join("worker");
         let dir = cwd.to_str().unwrap();
         let deps = cwd.join("apps/site/node_modules");
         let hook = cwd.join(checkout::SCRIPT);
