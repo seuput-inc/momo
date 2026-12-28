@@ -418,6 +418,17 @@ impl AgentControl {
     /// `momo_app`: the `T.app` arm of `#dispatch`. While an action runs, `rpc_on` may open a background session on
     /// another computer; the caller's last running action closes and deletes them (`#closeUtilityTabs`).
     pub async fn app(&self, caller: &ControlTab, args: AppArgs) -> R<String> {
+        // The default dump names a tab, so the IPC's explicit session-path
+        // check cannot see a hidden caller or one of its journal aliases.
+        if args.action == "sessions.dump_bundle"
+            && args
+                .args
+                .as_ref()
+                .is_none_or(|fields| !fields.contains_key("session"))
+            && caller.hidden
+        {
+            return fail("The user hid this session from agents.");
+        }
         let run = AppRun::begin(self, &caller.tab_id);
         let result = async {
             let app = self.app_control()?;

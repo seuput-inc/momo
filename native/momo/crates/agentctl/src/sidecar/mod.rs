@@ -733,6 +733,12 @@ impl LocalLane {
         result.await.ok().flatten()
     }
 
+    /// A ready adapter has no local stock process. A missing stock process alone
+    /// is not evidence of an adapter (it could be asleep, reserved or in WSL).
+    pub async fn ready_adapter(&self) -> bool {
+        self.turn_target().await.is_ok_and(|target| !target.omp)
+    }
+
     /// The process behind this authenticated managed view, never a caller's
     /// claimed PID. A restart changes the generation even if the PID repeats.
     pub async fn item_process(&self, peer: &str, tab: &str, session: &str) -> Option<(u32, u64)> {

@@ -1495,6 +1495,58 @@ async fn create_models_reads_only_model_roles_on_the_selected_computer() {
 }
 
 #[tokio::test]
+async fn a_bot_home_diagnostic_bundle_defaults_to_its_own_visible_tab() {
+    for hidden in [false, true] {
+        let mut state = family();
+        state["tabs"][0]["botChatId"] = json!("ada");
+        state["tabs"][0]["hidden"] = json!(hidden);
+        let (control, asked) = rig(
+            state,
+            Caps {
+                app_ports: true,
+                ..Default::default()
+            },
+            main_of(|method, args| {
+                (method == "appPorts.invoke").then(|| {
+                    assert_eq!(args["channel"], "sessions:dump-bundle");
+                    assert_eq!(
+                        args["args"],
+                        json!([{
+                            "tabId":"main0001","forAgent":true,"anonymized":true,
+                            "destination":{"kind":"downloads"}
+                        }])
+                    );
+                    json!({"ok":true,"path":"/out.zip","files":["momo-diagnostics.txt"],
+                        "anonymized":true,"diagnosticsOnly":true})
+                })
+            }),
+        );
+        let (text, error) = run(
+            &control,
+            "momo_app",
+            json!({"action":"sessions.dump_bundle"}),
+        )
+        .await;
+        assert_eq!(error, hidden, "{text}");
+        if hidden {
+            assert!(text.contains("hid"), "{text}");
+            assert!(
+                !asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(m, _)| m == "appPorts.invoke")
+            );
+        } else {
+            assert!(
+                text.contains("/out.zip") && text.contains("no transcript"),
+                "{text}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn project_discovery_resolves_a_paired_host_before_reading_its_sidebar() {
     let mut state = family();
     state["devices"] = json!([{"id":"mini1","name":"맥미니","state":"online"},{"id":"away1","name":"맥북","state":"offline"}]);
