@@ -206,7 +206,7 @@ export function graphClusters(model: GraphModel, unnamed: string): GraphClusters
 export interface KnowledgeGaps {
 	/** Pages that links name and nobody wrote, most wanted first, with the documents that ask for them. */
 	missing: { name: string; sources: string[] }[];
-	/** Documents without a link in either direction. */
+	/** Documents in use without a link in either direction, as the service's health check counts them. */
 	orphans: HomeNode[];
 	/** Documents whose YAML block the index could not read. */
 	unreadable: HomeNode[];
@@ -232,7 +232,10 @@ export function knowledgeGaps(documents: readonly HomeNode[], edges: readonly Ho
 		missing: [...missing.values()]
 			.map(({ name, sources }) => ({ name, sources: [...sources] }))
 			.sort((a, b) => b.sources.length - a.sources.length || a.name.localeCompare(b.name)),
-		orphans: documents.filter(({ path }) => !linked.has(path) && path !== "AGENTS.md" && path !== "index.md"),
+		orphans: documents.filter(
+			({ path, status, indexError }) =>
+				!linked.has(path) && status === "active" && !indexError && !/^(?:agents|index|readme)\.md$/i.test(path),
+		),
 		unreadable: documents.filter(({ indexError }) => indexError !== undefined),
 	};
 }

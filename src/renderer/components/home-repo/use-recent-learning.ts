@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import { readHome, useHomeRepoStore } from "../../stores/home-repo";
+import { useHomeRepoStore } from "../../stores/home-repo";
+import { changedPaths } from "./commit-changes";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
 
 /** The newest commits the curator made that are looked into. */
@@ -26,16 +27,10 @@ export function useRecentLearning(on: boolean): ReadonlySet<string> | null {
 	const [paths, setPaths] = useState<ReadonlySet<string> | null>(null);
 	useEffect(() => {
 		if (!commits) return;
-		if (commits.length === 0) return setPaths(NONE);
 		let current = true;
-		void (async () => {
-			// The diff's reader comes with the inbox: neither is needed before this is asked for.
-			const [{ filesOf }, ...diffs] = await Promise.all([
-				import("./InboxView"),
-				...commits.map(oid => readHome({ op: "diff", oid, binding }).catch(() => null)),
-			]);
-			if (current) setPaths(new Set(diffs.flatMap(reply => filesOf(reply?.diff ?? "").map(({ path }) => path))));
-		})().catch(() => current && setPaths(NONE));
+		void Promise.all(commits.map(oid => changedPaths(oid, binding, () => current).catch(() => null))).then(
+			found => current && setPaths(new Set(found.flatMap(item => item ?? []))),
+		);
 		return () => {
 			current = false;
 		};

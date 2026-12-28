@@ -17,7 +17,7 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 
 - **Dense, and no filler.** No introductions, hints or cards inside cards. State is an icon, a count or one short line.
 - **Unconnected, the page is two buttons**: connect an existing private GitHub repo, create a private one. A missing GitHub sign-in shows the app's own sign-in (`GithubSignIn`) in place, and the chosen way goes on after it. A public repo is refused where it was named. A paired page cannot connect, create, organize or disconnect (`mayConnect`): the service takes those from the computer alone.
-- **Nothing waits for approval.** The curator applies proposals by itself. The inbox shows what waits, **Curate now**, every commit with its changes and an **Undo** that makes a reversing commit, conflicts, and gaps (missing pages, unlinked documents, unreadable YAML). Never add an approve step.
+- **Nothing waits for approval.** The curator applies proposals by itself. The inbox shows what waits with **Curate now**, conflicts and gaps. The history shows every commit with its changes and an **Undo** that makes a reversing commit. Never add an approve step.
 
 ## Organizing a blocked repository
 
@@ -33,6 +33,7 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 - Seal checked worker evidence at completion, including earlier proposals whose citations all match that report. Approval, merge and collection of the worker preserve that snapshot. Cancellation, item removal, changed requirements, negative review and revoked authority still prevent publication. Only new valid evidence may reopen an evidence rejection. Never reopen a firewall rejection. Strengthen published receipts locally without rewriting the document.
 - Authorized status and health reads expose binding-local stage and reason counts, the next scheduled queue wake and anonymous quorum totals. Never include input text, commands, participant identities, votes or Git revisions in these diagnostics. Older hosts may omit the pipeline.
 - `PipelineStatus.tsx` draws them on the curator's own line, with no row or box of its own. An empty inbox or a loss shows one folding line (turns, verified, candidates, published) with the top two reasons beside it, one on a phone. Waiting proposals show the next run and the last ballot. `waiting_for_quorum` is a wait that is tried again, never a loss, and a ballot is not shown once nothing waits.
+- The history names a commit by its lesson, not by its Git subject (`CommitRow.tsx`). Title, kind and project come from this computer's receipts of that commit, the documents from the commit's own changed files (`commit-changes.ts`, read only for rows on screen). The service's fixed subjects are drawn in the app's language (`SUBJECTS`), a subject a person wrote stays as it is. A commit another computer's curator made has no receipt here, so its row names only what its files show. Never guess a kind or a project.
 - The bare Git fixtures are in `core/src/pool/desktop_control/home_tests.rs`, `agentctl/src/sidecar/agent_lane/home/tests/success.rs`, `agentctl/service/work/tests/home_repo/shell.rs`, the curator tests and the Home service diagnostics tests.
 
 ## Curator
@@ -46,6 +47,7 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 
 ## Knowledge health and cleanup
 
+- The inbox is one list without tabs (`InboxView.tsx`). A part (`data-home-part`: conflicts, proposals, missing, orphans, stale, duplicates, unreadable, rejected) stands only while it holds something, and so do JIT and skills on the bar. The count on the menu and the header (`use-home-work.ts`) is the sum of the parts that can be settled, so it leaves out rejected ones and is not drawn at zero.
 - The inbox reads `health` from the local SQLite index and proposal journal, even offline. Count active unlinked pages outside the root guides, broken wiki links, stale pages, duplicate pairs, and quarantined or pending proposals. Samples contain at most five display-safe paths or pairs per metric. A broken link names its source. Score is the integer percentage of active pages divided by active pages plus findings, with 100 for an empty repository with no findings.
 - Flag known code drift, a failed verification after the last success, an explicit replacement or 180 days since the later known update or verification. Age alone never retires a page. Evidence from the local code check belongs to that indexed revision only.
 - **Clean up** (`runRefactor`) requires management and write access. Automatic runs share the sync poll and wait for a clean changed head, an empty queue, 15 minutes without local agent work or system input and a 24-hour cooldown. Check again before publication. Keep attempts, engine provenance and the cooldown for an Undo in the local journal.
@@ -55,9 +57,9 @@ The contract is `src/shared/home-repo.ts` (`homeRepo.read/manage/save/onChanged`
 ## Page
 
 - `home` is a destination of its own (`stores/ui.ts`), so sessions and tabs stay as they are. The rail icon sits after Questions and shows by default.
-- Three panes: files (filter with the ⌘K hint, graph, inbox with its count, learning history, favourites, recents, tree, firewall and sync state), document, and info (small graph, outline, backlinks with their sentence, unlinked mentions, related documents, history). Both sides fold and resize by pointer or arrow keys, files 220 to 260 px and info 240 to 300 px (`PANE_LIMITS`). List rows are 28 px, bars 36 to 44 px. A phone shows one area and puts the sides in sheets.
-- The graph and the inbox are reached from the files pane. On a phone, or with that pane folded, the header holds the switch instead. The pane's toggle stands in all three views.
-- Favourites and the five newest recents stand above the tree. A folder shows how many documents are under it at any depth.
+- Three panes: files (filter with the ⌘K hint and the recents menu, graph, inbox with its count, history, favourites, tree, firewall and sync state), document, and info (small graph, outline, backlinks with their sentence, unlinked mentions, related documents, history). Both sides fold and resize by pointer or arrow keys, files 220 to 260 px and info 240 to 300 px (`PANE_LIMITS`). List rows are 24 px with a pointer and keep the touch size on touch (`.omp-home-dense`), history rows take two lines, bars 36 to 44 px. A phone shows one area and puts the sides in sheets.
+- The graph, the inbox and the history are reached from the files pane, and no view has tabs of its own that repeat them. On a phone, or with that pane folded, the header holds the switch instead. The pane's toggle stands in all four views. On a phone the sync button is in the repository's menu.
+- Favourites stand above the tree. The recents are a menu beside the filter. A folder shows how many documents are under it at any depth.
 - The tree starts with `projects`, `decisions`, `lessons`, `playbooks`, `skills`, then other folders by name.
 - Related documents (`related.ts`) are the ones this one links to, then the ones that share its tags or projects, rare marks first. Backlinks are not repeated there, and retired documents show only when linked.
 - `stores/home-repo.ts` outlives the page. Favourites and recents are kept per repository binding, pane sizes per device.
@@ -114,4 +116,4 @@ On this page the palette finds documents: names first, then text matches from th
 
 The page adds **no** bytes to the phone's first screen (`scripts/check-main-bundle.ts`). `AppShell` imports only `home-repo/load.ts`, which holds the page's file list. The page is not in the idle preload. Onboarding, graph, inbox, editor and worker are chunks of their own. Its words live in `locales/home-repo.ts`, not in the app's locale files.
 
-Pinned by `home-text.test.ts`, `home-editor.test.ts`, `graph.test.ts`, `GraphCanvas.test.tsx`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|organized|none|signin|pending`, `homeConflict=1`, `homeOffline=1` (saves are never pushed), `homePipeline=dropped|waiting` and `homeDocs=<n>`.
+Pinned by `home-text.test.ts`, `home-editor.test.ts`, `graph.test.ts`, `GraphCanvas.test.tsx`, `HomeMarkdown.test.tsx`, `home-page.test.tsx`, `stores/home-repo.test.ts`, `CommandPalette.test.tsx` and `e2e/home-repo.e2e.ts` (dev harness, synthetic documents, `MOMO_HOME_REPO_SHOTS=<dir>` captures). The harness takes `home=connected|organized|none|signin|pending`, `homeConflict=1`, `homeOffline=1` (saves are never pushed), `homePipeline=dropped|waiting`, `homeQuiet=1` (nothing waits) and `homeDocs=<n>`.

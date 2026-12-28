@@ -38,9 +38,17 @@
 	fill: currentColor;
 }
 
-/* Leave room for all four tabs. In a narrower pane only the status chip moves to the next line. */
-.omp-home-inbox-top > :first-child {
-	flex: 1 0 min(100%, 23rem);
+/* Lists of this page: 24 px rows for a pointer. A finger keeps its own row height (components.css). */
+html:not([data-input="touch"]) .omp-home-dense {
+	--sc-control-sm: 24px;
+}
+.omp-home-dense .omp-list-row {
+	padding-block: 2px;
+}
+/* The list's bar and the commit's bar are one line, so the list brings its own padding. */
+.omp-home-history > nav {
+	padding: 0;
+	overflow: hidden;
 }
 
 .omp-home-version {

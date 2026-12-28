@@ -1,6 +1,6 @@
 /**
- * Why the inbox holds what it holds, on the curator's own line: how far finished turns got and what stopped them, or
- * when the waiting proposals go next and which votes that needs. The counters are the host's anonymous ones
+ * Why the inbox holds what it holds: how far finished turns got and what stopped them, on the inbox's own bar, and over
+ * the waiting proposals when they go next and which votes that needs. The counters are the host's anonymous ones
  * (`HomePipeline`). An older host sends none, and then nothing is drawn.
  */
 import { useState } from "react";
@@ -38,25 +38,18 @@ function Figures({ label, items }: { label: string; items: readonly Figure[] }) 
 	);
 }
 
-export function PipelineStatus() {
-	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
-	const pipeline = useHomeRepoStore(state => state.snapshot?.automation?.pipeline);
-	if (!pipeline) return null;
-	return (
-		<>
-			{pending > 0 && <NextRun pipeline={pipeline} />}
-			<Flow pending={pending} pipeline={pipeline} />
-		</>
-	);
-}
-
-function NextRun({ pipeline: { nextCuratorAt, quorumStatus: quorum } }: { pipeline: HomePipeline }) {
+/** When the waiting proposals go next, and which votes that needs. */
+export function NextRun() {
 	const words = useHomeWords();
-	const left = useAgeLabels([nextCuratorAt], untilRun)[0];
+	const pipeline = useHomeRepoStore(state => state.snapshot?.automation?.pipeline);
+	const at = pipeline?.nextCuratorAt ?? null;
+	const quorum = pipeline?.quorumStatus;
+	const left = useAgeLabels([at], untilRun)[0];
+	if (at === null && !quorum) return null;
 	return (
-		<>
-			{nextCuratorAt !== null && (
-				<Chip data-home-next-run tooltip={formatClockFull(nextCuratorAt)}>
+		<div className="flex flex-wrap items-center gap-1.5 px-2 pb-1">
+			{at !== null && (
+				<Chip data-home-next-run tooltip={formatClockFull(at)}>
 					{left ? fill(words.nextRun, { time: left }) : words.nextRunDue}
 				</Chip>
 			)}
@@ -66,8 +59,15 @@ function NextRun({ pipeline: { nextCuratorAt, quorumStatus: quorum } }: { pipeli
 					{quorum.reason && ` · ${words.quorum[quorum.reason]}`}
 				</Badge>
 			)}
-		</>
+		</div>
 	);
+}
+
+/** How far finished turns got, folded into one line. */
+export function PipelineFlow() {
+	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
+	const pipeline = useHomeRepoStore(state => state.snapshot?.automation?.pipeline);
+	return pipeline ? <Flow pending={pending} pipeline={pipeline} /> : null;
 }
 
 function Flow({ pipeline, pending }: { pipeline: HomePipeline; pending: number }) {
@@ -116,7 +116,7 @@ function Flow({ pipeline, pending }: { pipeline: HomePipeline; pending: number }
 					))}
 				</span>
 			)}
-			<Collapse className="basis-full" open={open}>
+			<Collapse className="order-last basis-full" open={open}>
 				<dl
 					className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 px-1 text-sc-xs text-(--sc-text-secondary) tabular-nums"
 					data-home-pipeline-detail
