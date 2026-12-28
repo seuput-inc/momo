@@ -7,8 +7,8 @@
 - **그룹 채팅** — 멤버가 실제로 답하는 동안만 대화 중으로 표시합니다. 봇이 질문에 첨부한 사진은 미리보기를 눌러 크게 볼 수 있습니다. 이전 버전의 연결 기기에도 사진과 질문이 함께 전달됩니다.
 - **홈 저장소** — 받은 문서를 한 목록에 한 줄씩 표시하고, 작업에서 배운 내용을 기록으로 남깁니다. 100건이 넘는 기록도 페이지를 넘겨 볼 수 있습니다. 비공개 설정은 대화를 이어 갈 때도 유지됩니다.
 - **작업 대기열** — 급한 검토와 후속 작업을 먼저 시작하고, 같은 입력으로 통과한 검사 결과를 재사용합니다. 끝난 작업이 닫히지 않고 남아 있으면 담당 봇에 알립니다.
-- **디스크 정리** — 새 Cargo 폴더 구조에서도 병합한 워커의 빌드 파일을 자동으로 정리하고, 정리하지 못하면 이유를 기록합니다.
-- **워커 보고와 Git** — 보고를 받은 세션과 열린 작업에서 긴 보고서 전문을 다시 볼 수 있습니다. 워커의 변경 내역은 브랜치가 갈라진 시점부터 비교하고, 병합과 정리는 원래 작업 폴더에서 진행하도록 안내합니다.
+- **디스크 정리** — 새 Cargo 폴더 구조에서도 병합한 워커의 빌드 파일을 자동으로 정리하고, 정리하지 못하면 이유를 기록합니다. 다시 설치할 방법이 확인되지 않은 의존성과 dist·out에 넣어 둔 문서는 병합 직후 정리에서 제외합니다.
+- **워커 보고와 Git** — 보고를 받은 세션과 열린 작업에서 긴 보고서 전문을 다시 볼 수 있습니다. 워커의 변경 내역은 브랜치가 갈라진 시점부터 비교하고, 병합과 정리는 원래 작업 폴더에서 진행하도록 안내합니다. 앱을 다시 시작한 뒤에도 기존 워커에 메시지를 보낼 수 있고, 같은 완료 보고가 두 번 오지 않습니다.
 - **봇과 진단** — 연결된 기기의 봇 목록을 조회하고, 진행 중인 대화의 진단 자료를 익명화해 저장할 수 있습니다.
 - **유지보수** — Mac 릴리스 검사에서 컴파일에 필요한 메모리를 줄이도록 빌드 설정과 캐시를 조정했습니다.
 
@@ -19,8 +19,8 @@ The sidebar now shows two bots per row, and group chats show who’s replying ri
 - **Group chats** — Members appear active only while responding. Open a photo thumbnail in a bot’s question to see it full size. Photos and questions also reach paired devices running older versions.
 - **Home repository** — The inbox lists each document once, and history shows what Momo learned from your work. You can page through more than 100 changes. Privacy settings carry over when you resume a chat.
 - **Work queue** — Urgent reviews and follow-up tasks start sooner. Momo reuses passing checks for unchanged inputs and nudges the assigned bot when finished work stays open.
-- **Disk cleanup** — Automatic cleanup after a merge now recognizes the new Cargo folder layout and logs why any worker build files were kept.
-- **Worker reports and Git** — Reopen long reports in the receiving session or an open work item. Worker comparisons start where the branch split off, and merge and cleanup instructions point to the original working folder.
+- **Disk cleanup** — Automatic cleanup after a merge now recognizes the new Cargo folder layout and logs why any worker build files were kept. Cleanup after a merge preserves documents in `dist` and `out` and removes dependencies only when Momo can verify how to reinstall them.
+- **Worker reports and Git** — Reopen long reports in the receiving session or an open work item. Worker comparisons start where the branch split off, and merge and cleanup instructions point to the original working folder. After restarting Momo, you can still message existing workers, and you won’t receive the same completion report twice.
 - **Bots and diagnostics** — List bots on a paired device and save anonymized diagnostics from an active chat.
 - **Maintenance** — Adjusted build settings and caches to reduce compiler memory use during Mac release checks.
 
