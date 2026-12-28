@@ -4,12 +4,12 @@ import { type ReactNode, useMemo, useState } from "react";
 import type { HomeCommit } from "../../../shared/home-repo";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { useHomeWords } from "../../locales/home-repo";
-import { useHomeRepoStore } from "../../stores/home-repo";
+import { readHome, useHomeRepoStore } from "../../stores/home-repo";
 import { Badge, Button, EmptyState, LinkButton, MasterDetail, Tooltip } from "../common";
 import { DiffLines, parseRepositoryDiff } from "../panels/scm/DiffLines";
 import { CommitRow, commitWords, type LearnedCommit, useLearnedCommits, useNodesByPath } from "./CommitRow";
 import { filesOf } from "./commit-changes";
-import { curatorLabel, mayManage, useHomeAction } from "./home-actions";
+import { curatorLabel, mayManage, reportFailure, useHomeAction } from "./home-actions";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
 import { Waiting } from "./Waiting";
 
@@ -19,12 +19,19 @@ export function HistoryView({ leading }: { leading: ReactNode }) {
 	const words = useHomeWords();
 	const revision = useHomeRevision();
 	const phone = useShellMode() === "phone";
-	const [limit, setLimit] = useState(PAGE);
-	const history = useHomeRead({ op: "history" as const, limit }, revision);
+	const history = useHomeRead({ op: "history" as const, limit: PAGE }, revision);
+	const { busy, run } = useOlder();
+	const [older, setOlder] = useState<{ commits: HomeCommit[]; next?: number } | null>(null);
 	const learned = useLearnedCommits();
 	const nodes = useNodesByPath();
 	const picked = useHomeRepoStore(state => state.commit);
-	const commits = history.data?.commits ?? [];
+	const commits = useMemo(() => {
+		// A newer first page pushes its last rows down, into the older ones that were read before it.
+		const newest = history.data?.commits ?? [];
+		const known = new Set(newest.map(({ oid }) => oid));
+		return [...newest, ...(older?.commits.filter(({ oid }) => !known.has(oid)) ?? [])];
+	}, [history.data, older]);
+	const next = older ? older.next : history.data?.nextOffset;
 	// A document's own history can name a commit older than the rows here.
 	const oid = picked ?? (phone ? null : (commits[0]?.oid ?? null));
 	const show = (commit: string | null) => useHomeRepoStore.getState().show("history", commit);
@@ -62,8 +69,19 @@ export function HistoryView({ leading }: { leading: ReactNode }) {
 								selected={commit.oid === oid}
 							/>
 						))}
-						{commits.length >= limit && (
-							<Button className="w-full" onClick={() => setLimit(limit + PAGE)} size="sm" variant="ghost">
+						{next !== undefined && (
+							<Button
+								className="w-full"
+								loading={busy}
+								onClick={() =>
+									void run(next).then(
+										page =>
+											page && setOlder({ commits: [...commits, ...page.commits], next: page.nextOffset }),
+									)
+								}
+								size="sm"
+								variant="ghost"
+							>
 								{words.more}
 							</Button>
 						)}
@@ -74,6 +92,25 @@ export function HistoryView({ leading }: { leading: ReactNode }) {
 			open={phone && picked !== null}
 		/>
 	);
+}
+
+/** Reads the commits after the first page, one page at a time. */
+function useOlder() {
+	const words = useHomeWords();
+	const binding = useHomeRepoStore(state => state.snapshot?.binding);
+	const [busy, setBusy] = useState(false);
+	const run = async (offset: number) => {
+		setBusy(true);
+		try {
+			return await readHome({ op: "history", binding, limit: PAGE, offset });
+		} catch (error) {
+			reportFailure(words, words.readFailed, error);
+			return null;
+		} finally {
+			setBusy(false);
+		}
+	};
+	return { busy, run };
 }
 
 function CommitChanges({ oid, commit, learned }: { oid: string; commit?: HomeCommit; learned?: LearnedCommit }) {
@@ -89,7 +126,7 @@ function CommitChanges({ oid, commit, learned }: { oid: string; commit?: HomeCom
 	);
 	const said = commitWords(
 		words,
-		commit?.subject ?? oid.slice(0, 10),
+		commit ?? { subject: oid.slice(0, 10) },
 		learned,
 		files.map(file => file.path),
 		nodes,
@@ -98,10 +135,8 @@ function CommitChanges({ oid, commit, learned }: { oid: string; commit?: HomeCom
 	const receipts = learned?.receipts ?? [];
 	return (
 		<div className="flex h-full min-h-0 min-w-0 flex-1 flex-col" data-home-commit={oid}>
-			<div className="flex h-9 shrink-0 items-center gap-2 border-b border-(--sc-line) px-3">
-				<h2 className="min-w-0 flex-1 truncate text-sc-sm font-medium" title={said.title}>
-					{said.title}
-				</h2>
+			<div className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-(--sc-line) px-3 py-1">
+				<h2 className="min-w-0 flex-[1_1_7rem] text-sc-sm font-medium break-words">{said.title}</h2>
 				{said.kind && (
 					<Badge className="shrink-0" data-home-commit-kind variant="muted">
 						{said.kind}
@@ -116,6 +151,7 @@ function CommitChanges({ oid, commit, learned }: { oid: string; commit?: HomeCom
 				)}
 				{mayManage() && head && (
 					<Button
+						className="ml-auto"
 						data-home-revert
 						icon={<Undo2 />}
 						loading={busy === oid}

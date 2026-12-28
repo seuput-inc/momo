@@ -1,6 +1,6 @@
 /**
- * One commit in words: what was learned, of what kind, for which project, in which document and when. A commit of this
- * computer's curator has a receipt that says so. Any other one is told by the documents it changed.
+ * One commit in words: what was learned, of what kind, for which project, in which document and when. The commit itself
+ * says so (`knowledge`, `documents`), else a receipt of this computer's curator. An older one is told by its diff.
  */
 import { BookCheck, FolderGit2, GitCommitHorizontal, type LucideIcon, PencilLine, Sparkles, Undo2 } from "lucide-react";
 import { type RefObject, useMemo, useRef } from "react";
@@ -10,6 +10,7 @@ import { useHomeRepoStore } from "../../stores/home-repo";
 import { ListRow, TimeAgo } from "../common";
 import { useChangedPaths } from "./commit-changes";
 import { documentType, projectName, projectOf } from "./graph-model";
+import { RowText } from "./RowText";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
 
 type CommitKind = keyof HomeWords["commits"];
@@ -77,7 +78,7 @@ export interface CommitWords {
 
 export function commitWords(
 	words: HomeWords,
-	subject: string,
+	commit: Pick<HomeCommit, "subject" | "knowledge">,
 	learned: LearnedCommit | undefined,
 	paths: readonly string[] | null,
 	nodes: ReadonlyMap<string, HomeNode>,
@@ -85,25 +86,33 @@ export function commitWords(
 	const many = (names: readonly string[]) =>
 		names.length > 1 ? fill(words.andMore, { name: names[0] ?? "", n: names.length - 1 }) : (names[0] ?? "");
 	const receipts = learned?.receipts ?? [];
-	const kind = receipts.length > 0 ? "learned" : SUBJECTS[subject];
+	const { subject } = commit;
+	const lessons = commit.knowledge?.length
+		? commit.knowledge
+		: receipts.map(({ proposal, sourceProject }) => ({
+				title: proposal.title,
+				kind: proposal.kind,
+				sourceProject: sourceProject ?? proposal.appliesTo.find(scope => scope.startsWith("project/")),
+			}));
+	const kind = lessons.length > 0 ? "learned" : SUBJECTS[subject];
 	// The service puts "…" in place of a title it no longer passes on.
-	const lessons = receipts.map(({ proposal }) => proposal.title).filter(title => title && title !== "…");
+	const named = lessons.map(({ title }) => title).filter(title => title && title !== "…");
 	const changed = paths ?? [];
 	const files = changed.map(path => path.slice(path.lastIndexOf("/") + 1));
 	const titles = changed.map((path, at) => nodes.get(path)?.title ?? files[at]?.replace(/\.md$/i, "") ?? "");
 	const kinds =
-		receipts.length > 0
-			? receipts.map(({ proposal }) => words.kinds[proposal.kind])
+		lessons.length > 0
+			? lessons.map(lesson => words.kinds[lesson.kind])
 			: kind === "learned"
 				? changed.map(path => words.types[documentType(path)])
 				: [];
-	const scopes = receipts.flatMap(({ proposal }) => proposal.appliesTo.filter(scope => scope.startsWith("project/")));
+	const scopes = lessons.flatMap(({ sourceProject }) => sourceProject ?? []);
 	const projects =
 		scopes.length > 0
 			? scopes.map(projectName)
 			: changed.map(path => projectOf(nodes.get(path) ?? { path, appliesTo: [] }));
 	// A subject somebody else wrote says more than a file name.
-	const title = many(lessons) || (kind ? many(titles) || words.commits[kind] : subject);
+	const title = many(named) || (kind ? many(titles) || words.commits[kind] : subject);
 	const documents = many(titles);
 	return {
 		icon: kind ? ICONS[kind] : GitCommitHorizontal,
@@ -123,11 +132,12 @@ interface CommitRowProps {
 	onClick: () => void;
 }
 
-/** A row of the history. Its documents are read when it comes on screen. */
+/** A row of the history. An older commit's documents are read out of its diff when it comes on screen. */
 export function CommitRow(props: CommitRowProps) {
 	const row = useRef<HTMLDivElement>(null);
-	const paths = useChangedPaths(props.commit.oid, row);
-	return <Row {...props} paths={paths} row={row} />;
+	const said = props.commit.documents ?? props.learned?.receipts.find(({ documents }) => documents)?.documents;
+	const read = useChangedPaths(said ? null : props.commit.oid, row);
+	return <Row {...props} paths={said ?? read} row={row} />;
 }
 
 /** A commit among one document's own: which document it changed is known. */
@@ -146,8 +156,8 @@ function Row({
 	row,
 }: CommitRowProps & { paths: readonly string[] | null; own?: boolean; row?: RefObject<HTMLDivElement | null> }) {
 	const words = useHomeWords();
-	const said = commitWords(words, commit.subject, learned, paths, nodes);
-	const lesson = learned !== undefined && learned.receipts.length > 0;
+	const said = commitWords(words, commit, learned, paths, nodes);
+	const lesson = !!commit.knowledge?.length || !!learned?.receipts.length;
 	// Beside the document itself its name is no news: the kind of change is.
 	const title = own && !lesson && said.kind ? said.kind : said.title;
 	const parts = own ? [title === said.kind ? "" : said.kind] : [said.kind, said.projects, said.documents];
@@ -156,16 +166,13 @@ function Row({
 		<div ref={row}>
 			<ListRow
 				accessibleName="row"
-				description={parts.filter(Boolean).join(" · ")}
-				descriptionLines={2}
 				leading={<Icon aria-hidden className={said.learned ? "text-(--sc-accent)" : undefined} />}
 				meta={<TimeAgo iso={new Date(commit.timestamp).toISOString()} />}
 				onClick={onClick}
 				rowProps={{ "data-home-commit-row": commit.oid }}
 				selected={selected}
 				size="sm"
-				title={title}
-				titleLines={2}
+				title={<RowText detail={parts.filter(Boolean).join(" · ")} title={title} />}
 				titleText={title}
 			/>
 		</div>

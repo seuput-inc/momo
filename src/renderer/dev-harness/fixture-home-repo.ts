@@ -6,7 +6,9 @@
  * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale.
  * `?homeBlocked=1` refuses a connection or sync at the firewall. `?homePipeline=dropped` has an empty inbox and the
  * reasons nothing reached it, `?homePipeline=waiting` holds proposals a missing vote keeps back. Without it the host is
- * one that sends no counters yet. `?homeQuiet=1` has nothing to settle: no proposals and no gaps. Saves, renames, undo and the curator change
+ * one that sends no counters yet. `?homeQuiet=1` has nothing to settle: no proposals and no gaps.
+ * `?homeHistory=<n>` adds that many older commits that name their own documents and lessons, as a newer host sends them.
+ * Saves, renames, undo and the curator change
  * the state here and are announced as the native service announces them.
  */
 import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState } from "../../shared/github-auth";
@@ -56,6 +58,7 @@ const BLOCKED: HomeBlocked | undefined =
 		: undefined;
 const PIPELINE = query.get("homePipeline");
 const QUIET = query.get("homeQuiet") === "1";
+const HISTORY = Number(query.get("homeHistory") ?? 0);
 const PUSH_MS = 300;
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -364,6 +367,17 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			diff: `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,2 @@\n # ${path}\n+${subject}\n`,
 		})),
 	);
+	for (let at = 1; at <= HISTORY; at++) {
+		const title = `지난 교훈 ${at}`;
+		commits.push({
+			oid: hash(title),
+			subject: title,
+			timestamp: NOW - (400 + at * 5) * HOUR,
+			diff: "",
+			documents: ["lessons/search-quality.md"],
+			knowledge: [{ title, kind: "lesson", sourceProject: "project/atlas" }],
+		});
+	}
 	let inbox: HomeReceipt[] = [
 		proposal(
 			"색인은 동기화 뒤에 만든다",
@@ -408,6 +422,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 				: [],
 		),
 	];
+	if (QUIET) learning.splice(1, 1);
 	let conflicts: HomeConflict[] =
 		query.get("homeConflict") === "1"
 			? [
@@ -664,11 +679,11 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			case "history": {
 				const { path } = request;
 				const own = path ? published().filter(({ diff }) => diff.includes(` b/${path}\n`)) : published();
+				const { items, truncated } = slice(own, Math.min(request.limit ?? 50, 100), request.offset);
 				return {
 					op: "history",
-					commits: own
-						.slice(0, request.limit ?? 50)
-						.map(({ oid, subject, timestamp }) => ({ oid, subject, timestamp })),
+					commits: items.map(({ diff: _, undo: __, ...commit }) => commit),
+					...(truncated && { nextOffset: (request.offset ?? 0) + items.length }),
 				};
 			}
 			case "diff":

@@ -158,7 +158,15 @@ export type HomeConflict = {
 	/** For an interrupted save, remote is the competing working-tree text. */
 	workingTree?: true;
 };
-export type HomeCommit = { oid: string; subject: string; timestamp: number };
+export type HomeCommit = {
+	oid: string;
+	subject: string;
+	timestamp: number;
+	/** The Markdown files it changed. Absent on older hosts. */
+	documents?: string[];
+	/** What the curator learned in it, from the commit's own message. */
+	knowledge?: { title: string; kind: HomeProposal["kind"]; sourceProject?: string }[];
+};
 /** A local record of a repair to existing documents, separate from proposals. */
 export type HomeRefactor = { commit: string; curator: HomeCurator };
 export type HomeProposal = {
@@ -190,6 +198,12 @@ export type HomeReceipt = {
 	healed?: true;
 	/** Independent verifications recorded by this host. */
 	verifiedCount?: number;
+	/** The `project/` scope it came from. */
+	sourceProject?: string;
+	/** The Markdown files its commit changed. */
+	documents?: string[];
+	/** An observation was not verified by a check. */
+	evidenceKind?: "check" | "observation" | "skill" | "recovery";
 	reason?: string;
 };
 
@@ -205,7 +219,7 @@ export type HomeRead = HomeTarget &
 		| { op: "section"; path: string; heading: string }
 		| { op: "outline" | "links"; path: string }
 		| { op: "graph"; path?: string; hops?: 1 | 2; project?: string; tag?: string; status?: string; limit?: number }
-		| { op: "history"; path?: string; limit?: number }
+		| { op: "history"; path?: string; limit?: number; offset?: number }
 		| { op: "diff"; oid: string }
 		| { op: "conflicts" }
 		| { op: "inbox" | "learning"; limit?: number; offset?: number }
@@ -227,7 +241,8 @@ export type HomeReadResult =
 	| { op: "outline"; outline: HomeHeading[] }
 	| { op: "links"; links: HomeEdge[]; backlinks: HomeEdge[]; truncated: boolean }
 	| { op: "graph"; nodes: HomeNode[]; edges: HomeEdge[]; truncated: boolean }
-	| { op: "history"; commits: HomeCommit[] }
+	/** At most 100 commits. nextOffset is there when more follow. */
+	| { op: "history"; commits: HomeCommit[]; nextOffset?: number; truncated?: boolean }
 	| { op: "diff"; oid: string; diff: string }
 	| { op: "conflicts"; conflicts: HomeConflict[] }
 	| { op: "inbox" | "learning"; receipts: HomeReceipt[]; truncated: boolean; refactors?: HomeRefactor[] };

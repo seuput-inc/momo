@@ -682,9 +682,11 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await expect(commits.first()).toHaveAccessibleName(/되돌림/);
 
 	await view(page, "inbox");
-	await expect(page.locator('[data-home-part="missing"]')).toContainText("용량 계획");
-	await expect(page.locator('[data-home-part="unreadable"]')).toBeVisible();
-	await page.locator('[data-home-part="orphans"]').getByRole("button", { name: "용어집" }).click();
+	const work = page.locator('[data-home-part="documents"]');
+	await expect(work.getByRole("button", { name: /용량 계획.*끊긴 링크/ })).toBeVisible();
+	await expect(work.getByRole("button", { name: /YAML 오류/ })).toBeVisible();
+	// One document, one row, whatever was found in it.
+	await work.getByRole("button", { name: /용어집.*고립.*오래됨/ }).click();
 	await showsDocument(page, "references/glossary.md");
 });
 
@@ -738,8 +740,8 @@ for (const device of variants(["desktop", "paired", "phone"])) {
 		const page = await openHome({ lang: "en", theme: "light", phone, paired: device === "paired" });
 		await view(page, "inbox");
 		await checkInboxBar(page, phone);
-		const orphans = page.locator('[data-home-part="orphans"]');
-		await expect(orphans).toContainText("references/glossary.md");
+		const orphans = page.locator('[data-home-finding="orphans"]');
+		await expect(orphans).toHaveCount(1);
 		await shoot(page, `${device}-light-health-en`);
 		await page.locator("[data-home-refactor]").click();
 		await expect(page.locator("[data-toast-stack]")).toContainText("Applied 1 change");
@@ -751,7 +753,7 @@ for (const device of variants(["desktop", "paired", "phone"])) {
 		await expect(page.locator("[data-home-commit]")).toContainText("[[references/conflict-order.md]]");
 		await page.locator("[data-home-revert]").click();
 		await view(page, "inbox");
-		await expect(orphans).toContainText("references/glossary.md");
+		await expect(orphans).toHaveCount(1);
 	});
 }
 
@@ -777,7 +779,7 @@ test("a refused save keeps the draft and shows only its safe path and reason in 
 	await expect(list.locator('[data-home-reason="secret"]')).toHaveText("시크릿·인증 정보");
 	await expect(list.locator("[data-home-more]")).toHaveCount(0);
 	expect((await page.content()).includes(marker)).toBe(false);
-	await expect(page.locator("[data-home-device]")).toHaveText("로컬");
+	await expect(page.locator("[data-home-automation]")).toHaveAccessibleName(/사서 실행 기기 로컬/);
 	await page.locator('[data-tree-id="index.md"]').click();
 	await expect(editor).toContainText(marker);
 	expect(leaked).toBe(false);
@@ -859,22 +861,11 @@ for (const look of variants([
 		await view(page, "inbox");
 		const chip = page.locator("[data-home-automation]");
 		await expect(chip).toBeInViewport({ ratio: 1 });
-		await expect(chip.locator("[data-home-sync-at]")).toHaveText(/\d{2}:\d{2}/);
-		await expect(chip.locator("[data-home-device]")).toHaveText("Mac Studio");
-		await expect(chip.locator("[data-home-jit]")).toHaveText("JIT 12");
-		await expect(chip.locator("[data-home-skills]")).toHaveText(lang === "ko" ? "스킬 3" : "Skills 3");
-		const oneLine = await chip.evaluate(el => {
-			const { left, right, top, height } = el.getBoundingClientRect();
-			const middle = top + height / 2;
-			const values = el.querySelectorAll(
-				"[data-home-sync-at], [data-home-device], [data-home-jit], [data-home-skills]",
-			);
-			return [...values].every(value => {
-				const box = value.getBoundingClientRect();
-				return box.width > 0 && box.left >= left && box.right <= right && box.top < middle && box.bottom > middle;
-			});
-		});
-		expect(oneLine, "all four values fit on a single line").toBe(true);
+		await expect(chip).toHaveAccessibleName(
+			lang === "ko"
+				? /\d{2}:\d{2}.*사서 실행 기기 Mac Studio.*\(24시간\) 12.*자동 스킬 3/s
+				: /\d{2}:\d{2}.*Curator runs on Mac Studio.*\(24h\) 12.*Automatic skills 3/s,
+		);
 		await page.mouse.move(0, 0);
 		if (lang === "ko") await shoot(page, `${name}-automation`);
 		await sync(page, phone, "example/notes-home");
@@ -891,7 +882,7 @@ for (const look of variants([
 		await expect(page.locator("[data-home-inbox]")).toHaveCount(0);
 		await view(page, "inbox");
 		await checkBlocked(page);
-		await expect(chip.locator("[data-home-device]")).toHaveText("Mac Studio");
+		await expect(chip).toHaveAccessibleName(/Mac Studio/);
 		await page.mouse.move(0, 0);
 		if (lang === "ko") await shoot(page, `${name}-sync-blocked`);
 	});
@@ -910,10 +901,11 @@ for (const look of variants([
 		};
 		const rules = lang === "ko" ? "규칙 기반" : "Rule-based";
 		const badge = page.locator("[data-home-curator]");
+		const curator = lang === "ko" ? "사서: " : "Curator: ";
 		const role = page.locator("#settings-orchestration-curator");
 		const model = role.locator('[data-role-cell="model"] button');
 		await view(page, "inbox");
-		await expect(badge).toHaveText(rules);
+		await expect(badge).toHaveText(`${curator}${rules}`);
 		await expect(badge).toHaveAccessibleName(
 			lang === "ko" ? "사서 설정 · 규칙 기반" : "Curator settings · Rule-based",
 		);
@@ -941,27 +933,27 @@ for (const look of variants([
 		await capture("settings-ai");
 
 		await returnHome();
-		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4 Mini`);
 		await expect(badge).toBeInViewport({ ratio: 1 });
 		await capture("inbox-ai");
 		// Only status includes the engine. A sync reply and its change event must keep the last selection.
 		await sync(page, phone);
-		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4 Mini`);
 		await page.locator("[data-home-curate]").click();
 		await expect(page.locator('[data-home-part="proposals"]')).toHaveCount(0);
-		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4 Mini`);
 
 		await badge.click();
 		await role.locator("[data-role-model-remove]").click();
 		await expect(model).toHaveText(rules);
 		await returnHome();
-		await expect(badge).toHaveText(rules);
+		await expect(badge).toHaveText(`${curator}${rules}`);
 		// Another window changes the role while the inbox is open. The head and generation are unchanged.
 		await page.evaluate(async () => {
 			const { config } = await window.omp.orchestration.get();
 			await window.omp.orchestration.update({ config: { ...config, curator: config.worker } });
 		});
-		await expect(badge).toHaveText("AI · GPT-5.4");
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4`);
 		await view(page, "history");
 		if (phone) await page.locator("[data-home-commits] button").first().click();
 		await expect(page.locator("[data-home-commit-curator]")).toHaveText("AI · GPT-5.4 Mini");

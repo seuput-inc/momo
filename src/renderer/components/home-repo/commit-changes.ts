@@ -46,12 +46,12 @@ export function changedPaths(
 	return answer;
 }
 
-/** The documents of the commit `row` stands for, asked for once the row is on screen. Null until they are known. */
-export function useChangedPaths(oid: string, row: RefObject<Element | null>): readonly string[] | null {
+/** The documents of the commit `row` stands for, asked for once the row is on screen. Null until then, or without one. */
+export function useChangedPaths(oid: string | null, row: RefObject<Element | null>): readonly string[] | null {
 	const binding = useHomeRepoStore(state => state.snapshot?.binding);
 	const [paths, setPaths] = useState<readonly string[] | null>(() => known.get(`${binding}:${oid}`) ?? null);
 	useEffect(() => {
-		if (paths || !row.current) return;
+		if (oid === null || paths || !row.current) return;
 		let shown = false;
 		let current = true;
 		const observer = new IntersectionObserver(entries => {

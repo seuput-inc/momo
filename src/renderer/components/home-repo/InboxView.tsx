@@ -5,8 +5,8 @@
  */
 import { BookCheck, HeartPulse, Settings2, Sparkles } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import type { HomeConflict, HomeReceipt } from "../../../shared/home-repo";
-import { formatClock, formatClockFull, uiLocale } from "../../lib/format";
+import type { HomeConflict, HomeHealth, HomeReceipt } from "../../../shared/home-repo";
+import { formatClockFull, uiLocale } from "../../lib/format";
 import { openSettingsOf } from "../../lib/settings-device";
 import { hidden, pollWhileVisible } from "../../lib/visible-poll";
 import { fill, type HomeWords, useHomeWords } from "../../locales/home-repo";
@@ -15,23 +15,22 @@ import { toast } from "../../stores/toast";
 import { Badge, Button, Chip, EmptyState, ListRow, SectionLabel, Tooltip } from "../common";
 import { BlockedFiles } from "./BlockedFiles";
 import { useNodesByPath } from "./CommitRow";
-import { knowledgeGaps } from "./graph-model";
 import { curatorLabel, errorText, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
 import { MergeEditor } from "./MergeEditor";
 import { merge3 } from "./merge3";
 import { NextRun, PipelineFlow } from "./PipelineStatus";
+import { RowText } from "./RowText";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
-import type { HomeWork } from "./use-home-work";
+import type { DocumentFinding, HomeWork } from "./use-home-work";
 import { Waiting } from "./Waiting";
 
 const PAGE = 100;
-const GAP_NODES = 10_000;
 const count = (n: number) => n.toLocaleString(uiLocale());
 
 export function InboxView({
 	leading,
 	onMissing,
-	work: { health, conflicts },
+	work: { health, conflicts, graph, documents },
 }: {
 	leading: ReactNode;
 	onMissing: (name: string) => void;
@@ -44,31 +43,18 @@ export function InboxView({
 	const action = useHomeAction(words);
 	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}`);
 	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
-	const graph = useHomeRead({ op: "graph" as const, limit: GAP_NODES }, revision);
-	const gaps = useMemo(() => graph.data && knowledgeGaps(graph.data.nodes, graph.data.edges), [graph.data]);
 	const known = useNodesByPath();
 	const receipts = inbox.data?.receipts ?? [];
 	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
 	const settling = conflicts.data?.conflicts ?? [];
 	const found = health.data;
 	const open = useHomeRepoStore.getState().open;
-	const document = (path: string, title = known.get(path)?.title) => (
-		<ListRow
-			key={path}
-			meta={title && path}
-			onClick={known.has(path) ? () => open(path) : undefined}
-			size="sm"
-			title={title ?? path}
-		/>
-	);
-	const readings = [inbox, conflicts, graph];
+	const titleOf = (path: string) => known.get(path)?.title ?? path;
+	const readings = graph ? [inbox, conflicts, graph] : [inbox, conflicts];
 	const nothing =
 		readings.every(({ data }) => data !== null) &&
-		settling.length + receipts.length + refused.length === 0 &&
-		gaps?.missing.length === 0 &&
-		gaps.orphans.length + gaps.unreadable.length === 0 &&
-		!!found &&
-		found.brokenLinks + found.staleDocs + found.duplicateCandidates === 0;
+		health.data !== null &&
+		settling.length + receipts.length + refused.length + documents.count === 0;
 	return (
 		<div className="flex min-h-0 flex-1 flex-col" data-home-inbox>
 			<div
@@ -76,16 +62,7 @@ export function InboxView({
 				className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-(--sc-line) px-1.5 py-1.5 [--hit-gap-x:10px] [--hit-gap-y:4px]"
 			>
 				{leading}
-				{found && (
-					<Badge
-						data-home-score
-						leading={<HeartPulse aria-hidden />}
-						variant={found.score === 100 ? "success" : "info"}
-					>
-						{fill(words.health, { n: count(found.score) })}
-					</Badge>
-				)}
-				<Automation running={action.busy !== null} />
+				<Health health={found} running={action.busy !== null} />
 				<PipelineFlow />
 				<span className="ml-auto flex items-center gap-1.5">
 					<CuratorChip />
@@ -140,70 +117,40 @@ export function InboxView({
 						<ProposalRow key={`${receipt.created}:${at}`} receipt={receipt} />
 					))}
 				</Part>
-				{gaps && found && (
-					<Part count={found.brokenLinks} label={words.brokenLinks} name="missing">
-						{gaps.missing.slice(0, PAGE).map(({ name, sources }) => (
-							<ListRow
-								description={sources
-									.slice(0, 4)
-									.map(path => known.get(path)?.title ?? path)
-									.join(", ")}
-								key={name}
-								meta={fill(words.wantedBy, { n: sources.length })}
-								onClick={maySave() ? () => onMissing(name) : undefined}
-								size="sm"
-								title={maySave() ? fill(words.createLinked, { name }) : name}
-							/>
-						))}
-						{/* A link to a heading that is gone has a document, so only the health check knows it. */}
-						{found.samples.brokenLinks
-							.filter(path => !gaps.missing.some(({ sources }) => sources.includes(path)))
-							.map(path => document(path))}
-					</Part>
-				)}
-				{gaps && (
-					<Part
-						count={gaps.orphans.length}
-						label={words.orphans}
-						name="orphans"
-						rows={Math.min(gaps.orphans.length, PAGE)}
-					>
-						{gaps.orphans.slice(0, PAGE).map(({ path, title }) => document(path, title))}
-					</Part>
-				)}
-				{found && (
-					<>
-						<Part
-							count={found.staleDocs}
-							label={words.staleDocs}
-							name="stale"
-							rows={found.samples.staleDocs.length}
-						>
-							{found.samples.staleDocs.map(path => document(path))}
-						</Part>
-						<Part
-							count={found.duplicateCandidates}
-							label={words.duplicateCandidates}
-							name="duplicates"
-							rows={found.samples.duplicateCandidates.length}
-						>
-							{found.samples.duplicateCandidates.map(([one, other]) => (
-								<ListRow
-									description={[one, other].join(" ↔ ")}
-									key={`${one}:${other}`}
-									onClick={known.has(one) ? () => open(one) : undefined}
-									size="sm"
-									title={[one, other].map(path => known.get(path)?.title ?? path).join(" ↔ ")}
-								/>
-							))}
-						</Part>
-					</>
-				)}
-				{gaps && (
-					<Part count={gaps.unreadable.length} label={words.unreadable} name="unreadable">
-						{gaps.unreadable.map(({ path, title }) => document(path, title))}
-					</Part>
-				)}
+				<Part
+					count={documents.count}
+					label={words.document}
+					name="documents"
+					rows={documents.count - documents.unnamed}
+				>
+					{documents.missing.map(({ name, sources }) => (
+						<Finding
+							detail={sources.slice(0, 4).map(titleOf).join(", ")}
+							findings={["brokenLinks"]}
+							key={`missing:${name}`}
+							onClick={maySave() ? () => onMissing(name) : undefined}
+							title={maySave() ? fill(words.createLinked, { name }) : name}
+						/>
+					))}
+					{documents.documents.map(({ path, findings }) => (
+						<Finding
+							detail={known.has(path) ? path : undefined}
+							findings={findings}
+							key={path}
+							onClick={known.has(path) ? () => open(path) : undefined}
+							title={titleOf(path)}
+						/>
+					))}
+					{documents.duplicates.map(([one, other]) => (
+						<Finding
+							detail={`${one} ↔ ${other}`}
+							findings={["duplicateCandidates"]}
+							key={`${one}:${other}`}
+							onClick={known.has(one) ? () => open(one) : undefined}
+							title={`${titleOf(one)} ↔ ${titleOf(other)}`}
+						/>
+					))}
+				</Part>
 				<Part count={refused.length} label={words.rejected} name="rejected">
 					{refused.map((receipt, at) => (
 						<ProposalRow key={`${receipt.created}:${at}`} receipt={receipt} />
@@ -248,8 +195,40 @@ function Part({
 	);
 }
 
-/** When the repository was last in step, which computer curates it and what was of use, in one line. */
-function Automation({ running }: { running: boolean }) {
+/** A document or a missing page with what is wrong with it. */
+function Finding({
+	title,
+	detail,
+	findings,
+	onClick,
+}: {
+	title: string;
+	detail?: string;
+	findings: readonly (DocumentFinding | "duplicateCandidates")[];
+	onClick?: () => void;
+}) {
+	const words = useHomeWords();
+	return (
+		<ListRow
+			accessibleName="row"
+			meta={
+				<span className="flex gap-1">
+					{findings.map(finding => (
+						<Badge data-home-finding={finding} key={finding} size="xs" variant="muted">
+							{words[finding]}
+						</Badge>
+					))}
+				</span>
+			}
+			onClick={onClick}
+			size="sm"
+			title={<RowText detail={detail} title={title} />}
+		/>
+	);
+}
+
+/** How sound the repository is. Its last sync, the computer that curates it and what was of use are its tooltip. */
+function Health({ health, running }: { health: HomeHealth | null; running: boolean }) {
 	const words = useHomeWords();
 	const automation = useHomeRepoStore(state => state.snapshot?.automation);
 	// A manual run's lease can start and finish before the next minute tick.
@@ -258,42 +237,25 @@ function Automation({ running }: { running: boolean }) {
 		if (!hidden()) refresh();
 		return pollWhileVisible(refresh, running ? 3_000 : 60_000);
 	}, [running]);
-	if (!automation) return null;
+	if (!health) return null;
+	const score = fill(words.health, { n: count(health.score) });
+	const badge = (
+		<Badge data-home-score leading={<HeartPulse aria-hidden />} variant={health.score === 100 ? "success" : "info"}>
+			{score}
+		</Badge>
+	);
+	if (!automation) return badge;
 	const { lastSyncAt, curatorDevice, jitHits, autoSkills } = automation;
-	const device = curatorDevice === "local" ? words.localDevice : curatorDevice?.name || "—";
 	const summary = fill(words.automation, {
 		time: formatClockFull(lastSyncAt) || "—",
-		device,
+		device: curatorDevice === "local" ? words.localDevice : curatorDevice?.name || "—",
 		hits: count(jitHits),
 		skills: count(autoSkills),
 	});
 	return (
 		<Tooltip content={<span className="whitespace-pre-line">{summary}</span>}>
-			<span
-				aria-label={summary}
-				className="flex min-w-0 items-center gap-1 text-sc-xs whitespace-nowrap text-(--sc-text-muted) tabular-nums"
-				data-home-automation
-				role="group"
-				tabIndex={0}
-			>
-				<span data-home-sync-at>{formatClock(lastSyncAt) || "—"}</span>
-				<span aria-hidden>·</span>
-				<span>{words.curatorDevice}</span>
-				<bdi className="truncate" data-home-device>
-					{device}
-				</bdi>
-				{jitHits > 0 && (
-					<>
-						<span aria-hidden>·</span>
-						<span data-home-jit>{fill(words.jitHits, { n: count(jitHits) })}</span>
-					</>
-				)}
-				{autoSkills > 0 && (
-					<>
-						<span aria-hidden>·</span>
-						<span data-home-skills>{fill(words.autoSkills, { n: count(autoSkills) })}</span>
-					</>
-				)}
+			<span aria-label={`${score}\n${summary}`} className="flex" data-home-automation role="group" tabIndex={0}>
+				{badge}
 			</span>
 		</Tooltip>
 	);
@@ -317,7 +279,7 @@ function CuratorChip() {
 			}
 			tooltip={settings}
 		>
-			{label}
+			{fill(words.curatorIs, { engine: label })}
 		</Chip>
 	);
 }
@@ -359,8 +321,6 @@ function ProposalRow({ receipt }: { receipt: HomeReceipt }) {
 	const { proposal, state, reason } = receipt;
 	return (
 		<ListRow
-			description={reason === undefined ? `${proposal.problem} → ${proposal.resolution}` : reasonText(words, reason)}
-			descriptionLines={2}
 			leading={
 				<span className="flex w-14 shrink-0">
 					<Badge size="xs" variant="muted">
@@ -377,7 +337,14 @@ function ProposalRow({ receipt }: { receipt: HomeReceipt }) {
 				) : undefined
 			}
 			size="sm"
-			title={proposal.title}
+			title={
+				<RowText
+					detail={
+						reason === undefined ? `${proposal.problem} → ${proposal.resolution}` : reasonText(words, reason)
+					}
+					title={proposal.title}
+				/>
+			}
 			tooltip={[...proposal.appliesTo, ...proposal.evidence].join(" · ") || undefined}
 		/>
 	);

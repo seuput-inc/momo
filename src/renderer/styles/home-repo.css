@@ -45,10 +45,28 @@ html:not([data-input="touch"]) .omp-home-dense {
 .omp-home-dense .omp-list-row {
 	padding-block: 2px;
 }
+/* Details follow the title on its line, or take the next one together. */
+.omp-home-row-text {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 8px;
+	line-height: 16px;
+	white-space: normal;
+	overflow-wrap: anywhere;
+}
+.omp-home-row-text > span {
+	min-width: 0;
+	line-height: inherit;
+}
 /* The list's bar and the commit's bar are one line, so the list brings its own padding. */
 .omp-home-history > nav {
 	padding: 0;
 	overflow: hidden;
+}
+/* A row names a document, so in a narrow window the list has as much room as the changes. */
+.omp-home-history[data-master-detail="split"] > nav {
+	width: clamp(11rem, min(50%, 100% - 17rem), 24rem);
 }
 
 .omp-home-version {

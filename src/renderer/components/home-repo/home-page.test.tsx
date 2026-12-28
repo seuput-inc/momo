@@ -183,6 +183,13 @@ const parts = () =>
 		]),
 	);
 
+/** Each document row: its title and what was found in it. */
+const findings = () =>
+	Array.from(container?.querySelectorAll('[data-home-part="documents"] .omp-list-row') ?? [], row => [
+		row.querySelector("[data-home-row-title]")?.textContent,
+		...Array.from(row.querySelectorAll("[data-home-finding]"), badge => badge.textContent),
+	]);
+
 class Quiet {
 	observe() {}
 	unobserve() {}
@@ -248,9 +255,13 @@ it("lists every health finding under its count, runs one repair pass and refresh
 	const button = "[data-home-refactor]";
 	expect(read).toHaveBeenCalledWith({ op: "health", binding: "home" });
 	expect(score()).toBe("Health 62/100");
-	expect(parts()).toEqual({ missing: "Broken links8", stale: "Stale7", duplicates: "Similar pairs1" });
-	expect(container?.querySelector('[data-home-part="stale"]')?.textContent).toContain("c.md6 more");
-	expect(container?.querySelector('[data-home-part="duplicates"]')?.textContent).toContain("d.md ↔ e.md");
+	expect(parts()).toEqual({ documents: "Docs9" });
+	expect(findings()).toEqual([
+		["c.md", "Stale"],
+		["b.md", "Broken links"],
+		["d.md ↔ e.md", "Similar pairs"],
+	]);
+	expect(container?.querySelector('[data-home-part="documents"]')?.textContent).toMatch(/6 more$/);
 	await press(button);
 	expect(container?.querySelector(button)?.getAttribute("aria-busy")).toBe("true");
 	await press(button);
@@ -263,7 +274,7 @@ it("lists every health finding under its count, runs one repair pass and refresh
 	await press(button);
 	expect(feedback()).toMatchObject({ message: "No automatic changes needed" });
 	await press(button);
-	expect(feedback()).toMatchObject({ variant: "warning", title: "Couldn't clean up documents" });
+	expect(feedback()).toMatchObject({ variant: "warning", title: "Couldn't repair documents" });
 	expect(container?.querySelector(button)?.hasAttribute("disabled")).toBe(false);
 });
 
@@ -284,7 +295,7 @@ it("retries a failed health read without blocking the rest of the inbox", async 
 	expect(container?.querySelector("[data-home-curator]")).not.toBeNull();
 	health = HEALTH;
 	await press("[data-inline-notice] button");
-	expect(container?.querySelector("[data-home-refactor]")?.textContent).toBe("Clean up");
+	expect(container?.querySelector("[data-home-refactor]")?.textContent).toBe("Repair documents");
 });
 
 it("shows the engine behind a repair in history without a matching proposal", async () => {
@@ -331,8 +342,8 @@ it("says in each history row what was learned, its kind, project and document, f
 	await mount(<HistoryView leading={null} />);
 	await act(() => flushTimeout());
 	const rows = Array.from(container?.querySelectorAll("[data-home-commit-row]") ?? [], row => [
-		row.querySelector("[data-list-row-title]")?.textContent,
-		row.querySelector("[data-list-row-description]")?.textContent,
+		row.querySelector("[data-home-row-title]")?.textContent,
+		row.querySelector("[data-home-row-detail]")?.textContent,
 	]);
 	expect(rows).toEqual([
 		["First lesson +1", "Lesson · atlas · a +1"],
@@ -351,10 +362,58 @@ it("says in each history row what was learned, its kind, project and document, f
 	expect(read.mock.calls.filter(([request]) => request.op === "diff")).toHaveLength(1);
 });
 
+it("takes a commit's own documents and lessons without a diff, and reads older pages on demand", async () => {
+	const named = (oid: string, title: string): HomeCommit => ({
+		oid,
+		subject: title,
+		timestamp: 0,
+		documents: [PAGE.path],
+		knowledge: [{ title, kind: "decision", sourceProject: "project/orbit" }],
+	});
+	const pages: Record<number, unknown> = {
+		0: { op: "history", commits: [named("own-a", "Newest"), named("own-b", "Second")], nextOffset: 2 },
+		// A commit came in between the two reads, so this page starts with one already listed.
+		2: { op: "history", commits: [named("own-b", "Second"), named("own-c", "Oldest")] },
+	};
+	const answer = read.getMockImplementation();
+	read.mockImplementation(async request =>
+		request.op === "history" ? pages[request.offset ?? 0] : answer?.(request),
+	);
+	useHomeRepoStore.setState({ nodes: [PAGE] });
+	await mount(<HistoryView leading={null} />);
+	const rows = () =>
+		Array.from(container?.querySelectorAll("[data-home-commit-row]") ?? [], row => [
+			row.querySelector("[data-home-row-title]")?.textContent,
+			row.querySelector("[data-home-row-detail]")?.textContent,
+		]);
+	const detail = "Decision · orbit · Ranking";
+	expect(rows()).toEqual([
+		["Newest", detail],
+		["Second", detail],
+	]);
+	await press("[data-home-commits] > button");
+	expect(rows()).toEqual([
+		["Newest", detail],
+		["Second", detail],
+		["Oldest", detail],
+	]);
+	expect(container?.querySelector("[data-home-commits] > button")).toBeNull();
+	// Only the open commit's changes were read.
+	expect(read.mock.calls.flatMap(([request]) => (request.op === "diff" ? [request.oid] : []))).toEqual(["own-a"]);
+	if (answer) read.mockImplementation(answer);
+});
+
 it("counts in the menu what the inbox lists, and shows neither a zero nor an empty part", async () => {
 	pendingProposals = 2;
 	conflicts = [{ path: "a.md", base: "a\n", local: "b\n", remote: "c\n", remoteHead: "theirs" }];
-	health = { ...HEALTH, orphans: 1, brokenLinks: 1, staleDocs: 0, duplicateCandidates: 0 };
+	health = {
+		...HEALTH,
+		orphans: 1,
+		brokenLinks: 1,
+		staleDocs: 1,
+		duplicateCandidates: 0,
+		samples: { orphans: [PAGE.path], brokenLinks: ["b.md"], staleDocs: [PAGE.path], duplicateCandidates: [] },
+	};
 	const wanted = { source: "b.md", target: null, rawTarget: "Plan", kind: "wiki" } as const;
 	const broken = { ...PAGE, path: "c.md", title: "Broken", indexError: "frontmatter" } as const;
 	const old = { ...PAGE, path: "archive/old.md", title: "Old", status: "superseded" };
@@ -367,11 +426,15 @@ it("counts in the menu what the inbox lists, and shows neither a zero nor an emp
 	expect(parts()).toEqual({
 		conflicts: "Conflicts1",
 		proposals: "Proposals2",
-		missing: "Broken links1",
-		orphans: "Unlinked1",
-		unreadable: "Unreadable YAML1",
+		documents: "Docs3",
 		rejected: "Not applied1",
 	});
+	// One row for a document, whatever was found in it.
+	expect(findings()).toEqual([
+		["Create “Plan”", "Broken links"],
+		["Broken", "YAML error"],
+		["Ranking", "Unlinked", "Stale"],
+	]);
 	expect(inbox()).toBe("Inbox6");
 	expect(container?.querySelector('[data-home-part="rejected"]')?.textContent).toContain(
 		"Evidence could not be confirmed.",
@@ -381,7 +444,15 @@ it("counts in the menu what the inbox lists, and shows neither a zero nor an emp
 	conflicts = [];
 	learned = [];
 	graph = { nodes: [], edges: [] };
-	health = { ...HEALTH, score: 100, orphans: 0, brokenLinks: 0, staleDocs: 0, duplicateCandidates: 0 };
+	health = {
+		...HEALTH,
+		score: 100,
+		orphans: 0,
+		brokenLinks: 0,
+		staleDocs: 0,
+		duplicateCandidates: 0,
+		samples: { orphans: [], brokenLinks: [], staleDocs: [], duplicateCandidates: [] },
+	};
 	await act(async () =>
 		useHomeRepoStore.setState({
 			nodes: [],
@@ -398,10 +469,8 @@ it("refreshes the active device and delivered hits while the inbox is visible wi
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 	automation = { lastSyncAt: null, curatorDevice: null, jitHits: 0, autoSkills: 0 };
 	await mount(<Inbox />);
-	const value = (key: string) => container?.querySelector(`[data-home-${key}]`)?.textContent;
-	expect(value("sync-at")).toBe("—");
-	expect(value("device")).toBe("—");
-	expect([value("jit"), value("skills")]).toEqual([undefined, undefined]);
+	const detail = () => container?.querySelector("[data-home-automation]")?.getAttribute("aria-label");
+	expect(detail()).toContain("Last sync —\nCurator runs on —\n");
 	const visible = async (value: DocumentVisibilityState) =>
 		act(async () => {
 			Object.defineProperty(document, "visibilityState", { value, configurable: true });
@@ -413,13 +482,11 @@ it("refreshes the active device and delivered hits while the inbox is visible wi
 	await advance(60_000);
 	expect(read).not.toHaveBeenCalled();
 	await visible("visible");
-	expect(value("device")).toBe("Local");
-	expect(value("sync-at")).toMatch(/\d+:\d+/);
+	expect(detail()).toMatch(/Last sync .*\d+:\d+/);
+	expect(detail()).toContain("Curator runs on Local");
 	automation = { ...automation, curatorDevice: { name: "Studio" }, jitHits: 5 };
 	await advance(60_000);
-	expect(value("device")).toBe("Studio");
-	expect(value("jit")).toBe("JIT 5");
-	expect(value("skills")).toBe("Skills 2");
+	expect(detail()).toContain("Curator runs on Studio\nKnowledge used in chats (24h) 5\nAutomatic skills 2");
 	await act(async () => root?.unmount());
 	read.mockClear();
 	await advance(60_000);
@@ -520,7 +587,7 @@ describe("the pipeline on the curator's line", () => {
 
 	it("draws nothing for a host that sends no counters", async () => {
 		await show(undefined, 2);
-		expect(text("curator")).toEqual(["Rule-based"]);
+		expect(text("curator")).toEqual(["Curator: Rule-based"]);
 		for (const name of ["pipeline", "next-run", "quorum", "drop"]) expect(text(name)).toEqual([]);
 	});
 });
@@ -674,10 +741,10 @@ it("shows the selected model as settings change and links to this computer's cur
 	});
 	useHomeRepoStore.setState({ view: "inbox" });
 	await mount(<HomeRepoPage />);
-	expect(container?.querySelector('[data-home-curator="rules"]')?.textContent).toBe("Rule-based");
+	expect(container?.querySelector('[data-home-curator="rules"]')?.textContent).toBe("Curator: Rule-based");
 	curator = { mode: "ai", model: "Selected model" };
 	await act(async () => changed());
-	expect(container?.querySelector('[data-home-curator="ai"]')?.textContent).toBe("AI · Selected model");
+	expect(container?.querySelector('[data-home-curator="ai"]')?.textContent).toBe("Curator: AI · Selected model");
 	await press("[data-home-curator]");
 	expect(switchTab).toHaveBeenCalledWith("local");
 	expect(useUiStore.getState()).toMatchObject({ destination: "settings", settingsTab: "orchestration:curator" });
