@@ -14,7 +14,7 @@ use super::room_runs::{ASK_FIELD, asked_by};
 use super::rooms::POST_MAX;
 use crate::agentctl::journal::rooms::{RoomLayout, RoomMessage};
 use crate::agentctl::rules::mail::{MAIL_CUSTOM_TYPE, MailKind, delivery_for};
-use crate::schedules::engine::quiet_result;
+use crate::schedules::engine::without_no_reply_tail;
 
 fn is_mail(m: &Value) -> bool {
     m["role"] == "custom" && m["customType"] == MAIL_CUSTOM_TYPE
@@ -254,8 +254,8 @@ impl RoomUi {
                     *units = truncate(&mut layout.text, POST_MAX);
                 }
             };
-            if let Some(text) = message["content"].as_str().filter(|s| !quiet_result(s)) {
-                write(text, &mut units);
+            if let Some(text) = message["content"].as_str() {
+                write(without_no_reply_tail(text), &mut units);
             }
             // A model can split both the marker and a normal mention anywhere. Judge adjacent
             // text together, preserving the original paragraph breaks and call positions.
@@ -271,14 +271,20 @@ impl RoomUi {
                         .iter()
                         .filter_map(|block| block["text"].as_str())
                         .collect();
-                    if parts.len() > 1 && quiet_result(&parts.concat()) {
-                        continue;
+                    if parts.len() > 1 {
+                        // Map the retained UTF-8 prefix back to the original blocks.
+                        let mut kept = without_no_reply_tail(&parts.concat()).len();
+                        for part in &mut parts {
+                            *part = &part[..kept.min(part.len())];
+                            kept -= part.len();
+                        }
                     }
                     // A final marker can also occupy a paragraph of its own after real words.
-                    while parts
-                        .last()
-                        .is_some_and(|text| text.trim().is_empty() || quiet_result(text))
-                    {
+                    while let Some(last) = parts.last_mut() {
+                        *last = without_no_reply_tail(last);
+                        if !last.trim().is_empty() {
+                            break;
+                        }
                         parts.pop();
                     }
                     for text in parts {

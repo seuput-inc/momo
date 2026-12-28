@@ -92,28 +92,40 @@ const THREADS_KEPT: usize = 200;
 /// the bridge read; this copy runs where a run's log is. Both check `quiet_result_cases.json` (after Orca's
 /// `bot-quiet-result.ts`, re-implemented).
 pub fn quiet_result(answer: &str) -> bool {
-    let Some(at) = answer.rfind(NO_REPLY) else {
-        return false;
-    };
+    marker_start(answer).is_some()
+}
+
+/// Like the renderer's `withoutNoReplyTail`, retain real words before any final markers.
+pub(crate) fn without_no_reply_tail(mut text: &str) -> &str {
+    while let Some(start) = marker_start(text) {
+        text = text[..start].trim_end_matches(blank);
+    }
+    text
+}
+
+fn marker_start(answer: &str) -> Option<usize> {
+    let at = answer.rfind(NO_REPLY)?;
     let line = answer[..at].rfind('\n').map_or(0, |end| end + 1);
     if answer[..line]
         .trim_end_matches(blank)
         .ends_with(['"', '\'', '“', '‘'])
         && answer[at..].contains(['"', '\'', '’', '”'])
     {
-        return false;
+        return None;
     }
-    marker_prefix(&answer[line..at]) && leftover(&answer[at + NO_REPLY.len()..])
+    let offset = marker_start_on_line(&answer[line..at])?;
+    leftover(&answer[at + NO_REPLY.len()..]).then_some(line + offset)
 }
 
 /// `markerStartOnLine`: marker-only repetitions, a marker followed by a retry (#1130), or a marker
 /// glued directly to sentence punctuation. Keep quoted examples, property names and ordinary mentions.
-fn marker_prefix(before: &str) -> bool {
+fn marker_start_on_line(before: &str) -> Option<usize> {
     const EMPHASIS: [char; 4] = ['*', '_', '`', '~'];
     const STOP: [char; 6] = ['.', '!', '…', '。', '．', '！'];
     let (first, rest) = before.split_once(NO_REPLY).unwrap_or((before, ""));
     let repeated = rest.split(NO_REPLY).all(dressed);
-    let stem = before.trim_end_matches(EMPHASIS).trim_start_matches(blank);
+    let prefix = before.trim_end_matches(EMPHASIS);
+    let stem = prefix.trim_start_matches(blank);
     let glued = stem.ends_with(STOP);
     if dressed(first)
         && (repeated
@@ -121,10 +133,10 @@ fn marker_prefix(before: &str) -> bool {
             || fused_fragment(rest) && (rest.ends_with(blank) || rest.ends_with('`'))
             || new_sentence(rest) && stem.trim_end_matches(blank).ends_with(STOP))
     {
-        return true;
+        return Some(0);
     }
     if !glued || stem.starts_with('>') {
-        return false;
+        return None;
     }
     if let Some(name) = stem.strip_suffix('.')
         && name.split('.').all(|part| {
@@ -134,9 +146,13 @@ fn marker_prefix(before: &str) -> bool {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
         })
     {
-        return false;
+        return None;
     }
-    !stem.contains('`') || repeated && first.trim_end_matches(EMPHASIS).ends_with(blank)
+    let first = first.trim_end_matches(EMPHASIS);
+    if repeated && first.ends_with(blank) {
+        return Some(first.len());
+    }
+    (!stem.contains('`')).then_some(prefix.len())
 }
 
 /// `fusedFragment`: a stray fragment fused to the marker, as in `NO_REPLY回归 Wait`.
