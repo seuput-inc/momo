@@ -7091,6 +7091,18 @@ impl AgentBackend {
         self.dispatch_request(
             &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, false,
         )?;
+        // The lane admitted this turn. Its custom note replaces a pending user prompt,
+        // so a rejected turn/start would otherwise end a run the pool never saw start.
+        let turn_gen = self.current_turn_gen();
+        let session = self
+            .resume_handle
+            .as_ref()
+            .map_or(tab, |handle| handle.native_id.as_str());
+        self.transcript
+            .settle_superseded(session, turn_gen, &mut self.outbox);
+        self.transcript
+            .start_turn(session, turn_gen, &mut self.outbox);
+        self.transcript.turn_messages.push(entry);
         let data = if is_retry {
             json!({ "retried": true })
         } else {
@@ -15800,7 +15812,7 @@ the task"
                 ),
             );
 
-            let (inbox, _irx) = mpsc::unbounded_channel();
+            let (inbox, mut irx) = mpsc::unbounded_channel();
             let mut no_reply = None;
             let outcome = lane
                 .dispatch_command(
@@ -15810,7 +15822,7 @@ the task"
                     1,
                     1,
                     2_000,
-                    inbox,
+                    inbox.clone(),
                     &mut no_reply,
                 )
                 .unwrap();
@@ -15821,8 +15833,32 @@ the task"
             assert_eq!(resp["data"]["turn"], true);
             assert_eq!(resp["data"]["followUp"], true);
 
-            // Wait briefly for the spawned send_turn task to deliver.
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            // Already admitted even while the provider has not acknowledged turn/start.
+            let outbox = lane.take_outbox();
+            assert_eq!(
+                outbox.iter().filter(|f| f["type"] == "agent_start").count(),
+                1
+            );
+            let DispatchOutcome::Immediate(duplicate) = lane
+                .dispatch_command(
+                    &json!({ "id": "r2", "type": "restore_interrupted" }).to_string(),
+                    "tab-1",
+                    "/repo",
+                    2,
+                    1,
+                    2_001,
+                    inbox,
+                    &mut no_reply,
+                )
+                .unwrap()
+            else {
+                panic!("expected a duplicate restore to be declined");
+            };
+            assert_eq!(duplicate["data"]["turn"], false);
+            assert!(matches!(
+                irx.recv().await,
+                Some(super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
             let sent = turns.lock().unwrap().clone();
             assert_eq!(
                 sent.len(),
@@ -15832,7 +15868,6 @@ the task"
             assert!(sent[0].starts_with(RESTART_TURN_MARKER));
 
             // Outbox emitted a clean muted RestartNote custom message (not a raw user bubble).
-            let outbox = lane.take_outbox();
             assert!(
                 outbox.iter().any(|f| {
                     f["type"] == "message_end"
@@ -15851,6 +15886,46 @@ the task"
                 }),
                 "continuation prompt must not appear as a user bubble"
             );
+
+            let generation = lane.current_turn_gen();
+            let mut translate = |event| {
+                let accepted = lane.accept_event(Some(generation), &event).unwrap();
+                lane.translate_event(&event, accepted, native_id, 2_002)
+                    .unwrap()
+            };
+            if backend_id == BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex) {
+                // A rejected turn/start sends no TurnStarted.
+                let _ = translate(AgentEvent::Error {
+                    code: "app_server_error".into(),
+                    message: "turn/start rejected".into(),
+                    retryable: false,
+                });
+                let frames = translate(AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Error,
+                    resume_handle: None,
+                });
+                let end = frames.iter().find(|f| f["type"] == "agent_end").unwrap();
+                let last = end["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(last["stopReason"], "error");
+                assert_eq!(last["errorMessage"], "turn/start rejected");
+            } else {
+                let frames = translate(AgentEvent::TurnStarted {
+                    turn_id: None,
+                    model: None,
+                    resume_handle: None,
+                });
+                assert!(!frames.iter().any(|f| f["type"] == "agent_start"));
+                let frames = translate(AgentEvent::TurnFinished {
+                    turn_id: None,
+                    reason: TurnFinishReason::Interrupted,
+                    resume_handle: None,
+                });
+                let end = frames.iter().find(|f| f["type"] == "agent_end").unwrap();
+                let last = end["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(last["stopReason"], "aborted");
+            }
+            assert!(!lane.active_turn_in_flight());
 
             // Rehydrating a persisted [momo-restart-turn] user message converts it to the muted RestartNote.
             let mut rehydrated = AgentTranscriptBridge::default();
