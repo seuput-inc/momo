@@ -1,9 +1,11 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { RpcAsyncJobItem, RpcGitChanges, RpcGitCompare, RpcJobRow } from "../../../shared/rpc-types";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { I18nProvider } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { useSessionStore } from "../../stores/session";
 import { useTabsStore } from "../../stores/tabs";
 import { useTodoStore } from "../../stores/todo";
@@ -51,9 +53,9 @@ const { WorkSummaryPanel } = await import("./WorkSummaryPanel");
 let root: Root;
 let container: HTMLElement;
 
-async function mount(): Promise<void> {
+async function mount(cwd = "/w/agent"): Promise<void> {
 	useTabsStore.setState({
-		tabs: [{ id: "t1", cwd: "/w/agent", status: "ready", kind: "agent", unreadDone: false }],
+		tabs: [{ id: "t1", cwd, status: "ready", kind: "agent", unreadDone: false }],
 		activeTabId: "t1",
 	});
 	container = document.createElement("div") as unknown as HTMLElement;
@@ -115,6 +117,21 @@ afterEach(async () => {
 });
 
 describe("the side panel's Work view", () => {
+	it.each([true, false])("shows the bot name in the worktree with isRepo=%s", async isRepo => {
+		const cwd = "/fixture/.momo/bots/모모-2";
+		const state = useBotsStore.getState().state;
+		onTestFinished(() => useBotsStore.setState({ state }));
+		const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, name: "모모", folder: cwd };
+		useBotsStore.setState({ state: { ...state, bots: [bot] } });
+		useSessionStore.setState({ cwd });
+		changes = { ...changes, isRepo };
+
+		await mount(cwd);
+		const label = section("worktree")?.querySelector("[data-path-text]");
+		expect(label?.getAttribute("title")).toBe("모모");
+		expect(label?.textContent).toBe("모모");
+	});
+
 	it("names the worktree: its branch, how far it is from its base, the uncommitted changes and the folder", async () => {
 		changes = {
 			isRepo: true,

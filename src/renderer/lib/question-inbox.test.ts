@@ -58,6 +58,15 @@ const session: SessionSummary = {
 const empty = { schedules: [] };
 
 describe("question inbox", () => {
+	it("groups bot items and live requests by the bot's registered name without changing their paths", () => {
+		const managed = { ...bot, name: "모모", folder: "/fixture/.momo/bots/모모-2" };
+		const live = { ...session, cwd: managed.folder };
+		const rows = questionRows({ bots: [managed], items: [item] }, [{ summaries: [live] }], empty, 5000, t);
+		expect(rows.map(row => row.project)).toEqual(["모모", "모모", "모모"]);
+		expect(groupQuestions(rows)).toHaveLength(1);
+		expect(rows.find(row => "session" in row)?.session.cwd).toBe(managed.folder);
+	});
+
 	it("orders a summary-only question by its asking time, not the latest item update", () => {
 		const { events: _events, links: _links, ...fields } = item;
 		const summary = { ...fields, touched: 30, sessionLinks: [], lastEvent: 30, othersLast: 11, askedAt: 2500 };

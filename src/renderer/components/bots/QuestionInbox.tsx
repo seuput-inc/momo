@@ -84,7 +84,9 @@ function QuestionField({
 				choice.click();
 			}}
 		>
-			<legend className="sr-only">{[row.project, row.asker, row.title].join(" · ")}</legend>
+			<legend className="sr-only">
+				{(row.project === row.asker ? [row.asker, row.title] : [row.project, row.asker, row.title]).join(" · ")}
+			</legend>
 			<div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 max-sm:flex-col max-sm:items-start">
 				<div className="flex min-w-0 max-w-full flex-1 items-center gap-2">
 					<Badge size="xs" variant={kindBadge.variant}>
@@ -310,7 +312,9 @@ export function QuestionInbox() {
 									</div>
 									{group.askers.map(({ key, asker, rows: questions }) => (
 										<div className="space-y-2" key={key}>
-											<h3 className="text-sc-sm font-semibold text-(--sc-text-muted)">{asker}</h3>
+											{(group.askers.length > 1 || asker !== group.project) && (
+												<h3 className="text-sc-sm font-semibold text-(--sc-text-muted)">{asker}</h3>
+											)}
 											{questions.map(row => (
 												<QuestionField
 													drafts={drafts}

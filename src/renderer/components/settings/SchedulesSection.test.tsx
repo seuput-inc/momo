@@ -11,7 +11,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Schedule, SchedulesRequest, SchedulesState } from "../../../shared/schedules";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { I18nProvider, translate } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { useSessionStore } from "../../stores/session";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -150,6 +152,47 @@ async function type(label: string, value: string): Promise<void> {
 }
 
 describe("SchedulesSection", () => {
+	it("names a bot's schedule group and editor while saving the real working folder", async () => {
+		const original = useBotsStore.getState().state;
+		const folder = "/fixture/.momo/bots/모모-2";
+		const bot = { ...quietBots("/sessions/home", true)[0]!, folder, name: "Courier" };
+		useBotsStore.setState({ state: { ...original, bots: [bot] } });
+		useSessionStore.setState({ cwd: folder });
+		state.schedules = [
+			{ ...SCHEDULE, cwd: folder, frequency: { kind: "event", event: { source: "files", path: folder } } },
+			{
+				...SCHEDULE,
+				id: "s2",
+				cwd: folder,
+				frequency: { kind: "event", event: { source: "session", events: ["done"], folder } },
+			},
+		];
+		try {
+			await mount();
+			const heading = document.body.querySelector("[data-schedule-group] h3");
+			expect(heading?.textContent).toContain(bot.name);
+			expect(heading?.textContent).not.toContain("모모-2");
+			expect(document.body.querySelector('[data-schedule="s1"]')?.textContent).toContain(
+				"When files change under Courier",
+			);
+			expect(document.body.querySelector('[data-schedule="s2"]')?.textContent).toContain("in Courier");
+			await click(document.body.querySelector("[data-schedule-new]"));
+			expect(document.body.querySelector("[data-schedule-cwd]")?.textContent).toBe(bot.name);
+			await type("Name", "Review");
+			await type("Prompt", "Review changes");
+			await click(document.body.querySelector('[data-schedule-day="1"]'));
+			await act(async () =>
+				reactProps(document.body.querySelector("[data-schedule-form]") as object).onSubmit({ preventDefault() {} }),
+			);
+			expect(command).toHaveBeenCalledWith(
+				expect.objectContaining({ action: "save", draft: expect.objectContaining({ cwd: folder }) }),
+				undefined,
+			);
+		} finally {
+			act(() => useBotsStore.setState({ state: original }));
+		}
+	});
+
 	it("says when schedules run and creates one from the empty state", async () => {
 		useSessionStore.setState({ cwd: "/work/app" });
 		await mount();

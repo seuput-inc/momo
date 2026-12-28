@@ -10,6 +10,8 @@ import type {
 	AiMemoryProjectRef,
 	AiMemorySession,
 } from "../../../../shared/ai-memory";
+import { pathBaseName } from "../../../../shared/project-origin";
+import { useBotFolderName } from "../../../lib/bot-folder-name";
 import { formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Badge, Button, CopyButton, ListRow, TimeAgo } from "../../common";
@@ -18,8 +20,6 @@ import { projectKey, useMemoryRead } from "./use-memory-read";
 
 const PAGE = 50;
 const LONG = 400;
-
-const folder = (cwd: string) => cwd.split(/[\\/]/).filter(Boolean).pop() ?? cwd;
 
 /** ai-memory's observation kinds with a label of their own; a kind a newer server adds shows as is. */
 const OBSERVATION_KINDS = new Set([
@@ -37,6 +37,7 @@ const OBSERVATION_KINDS = new Set([
 
 export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 	const t = useT();
+	const botFolderName = useBotFolderName();
 	const read = useMemoryRead<AiMemorySession[]>(`sessions/${projectKey(project)}`, () =>
 		window.omp.aiMemory.sessions(project),
 	);
@@ -54,6 +55,8 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 				read={read}
 			/>
 			{(read.data ?? []).map(session => {
+				const botName = botFolderName(session.cwd);
+				const name = botName ?? pathBaseName(session.cwd);
 				const count = t("memory.sessions.total", { count: session.observations });
 				return (
 					<ListRow
@@ -79,10 +82,8 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 						onClick={() => setOpenId(session.id)}
 						rowProps={{ "data-memory-session": session.id }}
 						selected={session.id === openId}
-						title={
-							session.agent === HOME_AGENT ? folder(session.cwd) : `${session.agent} · ${folder(session.cwd)}`
-						}
-						titleText={session.cwd}
+						title={session.agent === HOME_AGENT ? name : `${session.agent} · ${name}`}
+						titleText={botName ?? session.cwd}
 					/>
 				);
 			})}
@@ -92,7 +93,16 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 	return (
 		<MemoryMasterDetail
 			backLabel={t("memory.tab.sessions")}
-			detail={chosen ? <Observations key={chosen.id} project={project} session={chosen} /> : null}
+			detail={
+				chosen ? (
+					<Observations
+						folderLabel={botFolderName(chosen.cwd) ?? chosen.cwd}
+						key={chosen.id}
+						project={project}
+						session={chosen}
+					/>
+				) : null
+			}
 			label={t("memory.tab.sessions")}
 			list={list}
 			onBack={() => setOpenId(null)}
@@ -102,7 +112,15 @@ export function MemorySessions({ project }: { project: AiMemoryProjectRef }) {
 	);
 }
 
-function Observations({ project, session }: { project: AiMemoryProjectRef; session: AiMemorySession }) {
+function Observations({
+	folderLabel,
+	project,
+	session,
+}: {
+	folderLabel: string;
+	project: AiMemoryProjectRef;
+	session: AiMemorySession;
+}) {
 	const t = useT();
 	const [offset, setOffset] = useState(0);
 	const read = useMemoryRead<AiMemoryObservations>(`observations/${projectKey(project)}/${session.id}/${offset}`, () =>
@@ -116,8 +134,8 @@ function Observations({ project, session }: { project: AiMemoryProjectRef; sessi
 				<span className="font-mono">{session.id.slice(0, 8)}</span>
 				<CopyButton label={t("memory.sessions.copyId")} text={session.id} />
 				{session.agent !== HOME_AGENT && <span>{session.agent}</span>}
-				<span className="min-w-0 truncate" title={session.cwd}>
-					{session.cwd}
+				<span className="min-w-0 truncate" title={folderLabel}>
+					{folderLabel}
 				</span>
 			</header>
 			<MemoryReadState read={read} widths={[90, 70, 80]} />

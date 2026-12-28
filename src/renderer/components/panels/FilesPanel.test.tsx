@@ -12,7 +12,9 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { FsTreeEntry, IpcFsChanged, IpcFsMutateResult, IpcFsMutation } from "../../../shared/ipc-types";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { I18nProvider } from "../../lib/i18n";
+import { useBotsStore } from "../../stores/bots";
 import { setFocusedSessionRuntime } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
@@ -84,6 +86,25 @@ async function mount(
 }
 
 const file = (path: string): FsTreeEntry => ({ kind: "file", name: path.split("/").at(-1) ?? path, path });
+
+it("names the bot on this device in the toolbar and leaves file names intact", async () => {
+	const cwd = "/fixture/.momo/bots/모모-2";
+	const state = useBotsStore.getState().state;
+	onTestFinished(() => useBotsStore.setState({ state }));
+	const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, name: "모모", folder: cwd };
+	useBotsStore.setState({ state: { ...state, bots: [{ ...bot, device: "peer", name: "Peer" }, bot] } });
+	onTestFinished(() => {
+		setFocusedSessionRuntime(null);
+		useTabsStore.setState({ tabs: [] });
+	});
+	useTabsStore.setState({ tabs: [{ id: "bot", cwd, status: "ready", kind: "agent", unreadDone: false }] });
+	setFocusedSessionRuntime("bot");
+
+	const container = await mount([file("모모-2.txt")]);
+	expect(container.querySelector('[title="모모"]')?.textContent).toBe("모모");
+	expect(container.querySelector('[data-tree-id="file:모모-2.txt"]')?.textContent).toContain("모모-2.txt");
+	expect(useTabsStore.getState().tabs[0]?.cwd).toBe(cwd);
+});
 
 it("labels the file count and drops it for an empty project", async () => {
 	const empty = await mount([]);

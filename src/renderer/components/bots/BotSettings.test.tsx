@@ -126,9 +126,22 @@ afterEach(async () => {
 	vi.unstubAllGlobals();
 });
 
+it("keeps a managed bot's real path available on demand and copies it unchanged", async () => {
+	const writeText = vi.fn(async (_path: string) => {});
+	vi.stubGlobal("navigator", { clipboard: { writeText } });
+	const folder = "/fixture/.momo/bots/모모-2";
+	await show(<BotSettings bot={{ ...bot("ada", PEER), name: "모모", folder }} />);
+	expect(query("[data-bot-computer]")?.textContent).not.toContain("모모-2");
+	await click(buttonOf("Copy path"));
+	expect(writeText).toHaveBeenCalledExactlyOnceWith(folder);
+	await click(query('[data-bot-computer] [aria-expanded="false"]'));
+	expect(query("[data-bot-computer]")?.textContent).toContain(folder);
+});
+
 it("sets a paired computer's bot like one's own, with that computer's accounts and schedules", async () => {
 	await show(<BotSettings bot={bot("ada", PEER)} />);
 	expect(query("[data-bot-computer]")?.textContent).toContain("Mini");
+	expect(query("[data-bot-computer]")?.textContent).toContain("/bots/ada");
 	expect(document.body.textContent).toContain("Export");
 	const connector = query("[data-bot-connector=slack]");
 	expect(connector?.textContent).toContain("Harbor");

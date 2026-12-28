@@ -14,7 +14,7 @@ import { useT } from "../../lib/i18n";
 import { useFocusedTabDevice } from "../../stores/remote";
 import { Badge, Button, Card, ErrorDetail, SectionLabel, Sheet, Spinner } from "../common";
 import { compactModelLabel, compactModelText } from "../settings/providers/provider-marks";
-import { projectLabel } from "./ProjectsRoute";
+import { useStatsProject } from "./ProjectsRoute";
 import {
 	modelColumn,
 	Panel,
@@ -148,6 +148,7 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 
 	const rows = data?.rows ?? [];
 	const labels = useModelLabels(rows);
+	const project = useStatsProject();
 	const pages = Math.max(1, Math.ceil((data?.total ?? 0) / PAGE_SIZE));
 
 	const columns: StatColumn<RequestRow>[] = useMemo(
@@ -176,14 +177,17 @@ export function RequestsRoute({ range }: { range: StatsRange }) {
 			{
 				key: "folder",
 				label: t("stats.col.project"),
-				render: row => (
-					<span className="text-sc-2xs break-all text-(--sc-text-subtle)" title={row.folder}>
-						{projectLabel(row.folder)}
-					</span>
-				),
+				render: row => {
+					const { label, title } = project(row.folder);
+					return (
+						<span className="text-sc-2xs break-all text-(--sc-text-subtle)" title={title}>
+							{label}
+						</span>
+					);
+				},
 			},
 		],
-		[t, labels],
+		[t, labels, project],
 	);
 
 	return (

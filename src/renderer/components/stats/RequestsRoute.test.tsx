@@ -7,11 +7,13 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, onTestFinished } from "vitest";
 import type { RequestPage, RequestRow } from "../../../shared/stats-types";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { formatUsd } from "../../lib/format";
 import { I18nProvider } from "../../lib/i18n";
-import { projectLabel } from "./ProjectsRoute";
+import { useBotsStore } from "../../stores/bots";
+import { ProjectsRoute, projectLabel } from "./ProjectsRoute";
 import { RequestsRoute } from "./RequestsRoute";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -81,6 +83,51 @@ it("words stop reasons, keeps model ids on one line and groups the total", async
 	expect(text).toContain("somethingNew");
 	const model = [...container.querySelectorAll("span")].find(node => node.textContent === "claude-opus-5-5");
 	expect(model?.className).toContain("whitespace-nowrap");
+});
+
+it("labels registered bot paths in both tables and keeps encoded and unrelated folders as supplied", async () => {
+	const cwd = "/fixture/.momo/bots/모모-2";
+	const state = useBotsStore.getState().state;
+	onTestFinished(() => useBotsStore.setState({ state }));
+	const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, name: "모모", folder: cwd };
+	useBotsStore.setState({ state: { ...state, bots: [bot] } });
+	const encoded = "-fixture-.momo-bots-모모-2";
+	const other = "/fixture/work/모모-2";
+	const rows = [cwd, encoded, other].map((folder, id) => ({ ...row(id, "stop"), folder }));
+	const page: RequestPage = { rows, total: rows.length, nextCursor: null, snapshotAt: Date.UTC(2026, 9, 10) };
+	const folders = rows.map(({ folder }) => ({
+		folder,
+		totalRequests: 1,
+		failedRequests: 0,
+		errorRate: 0,
+		totalInputTokens: 10,
+		totalOutputTokens: 20,
+		totalCacheReadTokens: 0,
+		totalCacheWriteTokens: 0,
+		totalCost: 0.03,
+		avgDuration: 2400,
+		avgTokensPerSecond: null,
+	}));
+	const fetch = async (path: string) => (path === "/api/stats/folders" ? folders : page);
+	Object.assign(window, { omp: { stats: { fetch } } });
+	const container = document.createElement("div");
+	document.body.appendChild(container);
+	root = createRoot(container as unknown as globalThis.Element);
+	await act(async () => {
+		root?.render(
+			<I18nProvider>
+				<ProjectsRoute range="90d" />
+				<RequestsRoute range="90d" />
+			</I18nProvider>,
+		);
+	});
+
+	const labels = (title: string) =>
+		Array.from(container.querySelectorAll(`span[title="${title}"]`), span => span.textContent);
+	expect(labels("모모")).toEqual(["모모", "모모"]);
+	expect(labels(cwd)).toEqual([]);
+	expect(labels(encoded)).toEqual([encoded.slice(1), encoded.slice(1)]);
+	expect(labels(other)).toEqual(["모모-2", "모모-2"]);
 });
 
 it("groups dollar amounts past a thousand", () => {

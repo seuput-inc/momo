@@ -30,6 +30,7 @@ import { useShallow } from "zustand/react/shallow";
 import { type Bot, type BotFile, type BotMemoryRow, type BotWorker, toBot, workerKey } from "../../../shared/bots";
 import { useWorkerItemTitles } from "../../hooks/use-item-links";
 import { useQuestionInbox } from "../../hooks/use-question-inbox";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { formatClock } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
@@ -236,6 +237,7 @@ function AccessAsk({ row }: { row: Extract<QuestionRow, { source: "access" }> })
 /** The sessions its chats opened or were handed (Orca's `bot-work-store.ts` rows): what each does, and its branch. */
 export function Workers({ bot }: { bot: Bot }) {
 	const t = useT();
+	const nameOfBot = useBotFolderName();
 	const workers = useMemo(() => [...(bot.workers ?? [])].reverse(), [bot.workers]);
 	const unresolved = useMemo(() => workers.filter(w => w.itemNumber === undefined), [workers]);
 	const itemTitle = useWorkerItemTitles(bot, unresolved);
@@ -259,7 +261,9 @@ export function Workers({ bot }: { bot: Bot }) {
 						description={
 							<span className="flex min-w-0 items-center gap-1">
 								{worker.branch && <GitBranch aria-hidden className="size-(--sc-icon-sm) shrink-0" />}
-								<span className="truncate">{worker.branch ?? worker.cwd}</span>
+								<span className="truncate">
+									{worker.branch ?? nameOfBot(worker.cwd, worker.device ?? bot.device) ?? worker.cwd}
+								</span>
 								{worker.state === "working" && !worker.startup && worker.live?.model && (
 									<span className="max-w-1/2 min-w-0 shrink-0">
 										<WorkerModel model={worker.live.model} speed={worker.live.speed} />

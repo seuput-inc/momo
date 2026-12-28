@@ -8,9 +8,11 @@
 import { useEffect } from "react";
 import type { TrayState } from "../../shared/ipc-types";
 import type { Attention } from "../lib/attention";
+import { useBotFolderName } from "../lib/bot-folder-name";
 import { basename } from "../lib/format";
 import { useLang } from "../lib/i18n";
 import type { SessionRun } from "../lib/session-run";
+import { useFocusedTabDevice } from "../stores/remote";
 import { useSessionStore } from "../stores/session";
 import { useSessionAttention } from "./use-session-attention";
 import { useFocusedRun } from "./use-tab-run";
@@ -30,6 +32,9 @@ export function trayStatusOf(
 export function useTraySync(): void {
 	const { lang } = useLang();
 	const cwd = useSessionStore(s => s.cwd);
+	const nameOfBot = useBotFolderName();
+	const device = useFocusedTabDevice();
+	const projectName = cwd ? (nameOfBot(cwd, device) ?? (basename(cwd) || cwd)) : "Momo";
 	const { failed, running } = useFocusedRun().run;
 	const attention = useSessionAttention();
 
@@ -37,7 +42,7 @@ export function useTraySync(): void {
 		window.omp.tray.pushState({
 			status: trayStatusOf({ failed, running }, attention),
 			language: lang,
-			projectName: cwd ? basename(cwd) || cwd : "Momo",
+			projectName,
 		});
-	}, [lang, cwd, failed, running, attention]);
+	}, [lang, projectName, failed, running, attention]);
 }

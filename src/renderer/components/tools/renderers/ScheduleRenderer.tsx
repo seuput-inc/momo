@@ -12,9 +12,11 @@ import {
 	type ScheduleFrequency,
 	SESSION_EVENT_KINDS,
 } from "../../../../shared/schedules";
+import { useBotFolderName } from "../../../lib/bot-folder-name";
 import { resultText } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { frequencySummary, webhookUrl } from "../../../lib/schedule-text";
+import { useFocusedTabDevice, usePairedHosts } from "../../../stores/remote";
 import { CopyButton } from "../../common";
 import type { ToolRendererProps } from "../ToolCard";
 import { GenericRenderer } from "./GenericRenderer";
@@ -73,7 +75,11 @@ function eventOf(on: Record<string, unknown>): ScheduleEvent | null {
 }
 
 /** When the call says the schedule starts, in the UI language; "" when its arguments name no start. */
-function whenOf(args: Record<string, unknown>, inMinutes: (count: number) => string): string {
+function whenOf(
+	args: Record<string, unknown>,
+	inMinutes: (count: number) => string,
+	botName: (path: string) => string | undefined,
+): string {
 	const on = asRecord(args.on);
 	const event = on ? eventOf(on) : null;
 	const by = nonBlank(args.by);
@@ -96,14 +102,32 @@ function whenOf(args: Record<string, unknown>, inMinutes: (count: number) => str
 					: at
 						? { kind: "once", at }
 						: null;
-	if (frequency) return frequencySummary(frequency);
+	if (frequency) return frequencySummary(frequency, botName);
 	const minutes = asNumber(args.in_minutes);
 	return minutes !== undefined ? inMinutes(minutes) : "";
+}
+
+/** A saved call uses the caller's device unless it named one. Match schedule.rs and resolve.rs for display only. */
+function useScheduleDevice(args: Record<string, unknown>) {
+	const focused = useFocusedTabDevice();
+	const hosts = usePairedHosts();
+	const target = nonBlank(args.target);
+	if (target === "self" || target?.startsWith("bot:")) return undefined;
+	const device = nonBlank(args.device);
+	if (!device) return focused;
+	const name = device.toLowerCase();
+	if (name === "local" || name === "this computer") return undefined;
+	if (hosts.some(host => host.deviceId === device)) return device;
+	const matches = hosts.filter(host => host.name.toLowerCase().includes(name));
+	const exact = matches.find(host => host.name.toLowerCase() === name);
+	return exact?.deviceId ?? (matches.length === 1 ? matches[0].deviceId : device);
 }
 
 export function ScheduleRenderer(props: ToolRendererProps) {
 	const { args, isError } = props;
 	const t = useT();
+	const nameOfBot = useBotFolderName();
+	const device = useScheduleDevice(args);
 	const action = args.action;
 	if (isError || (action !== "create" && action !== "update" && action !== "run" && action !== "cancel"))
 		return <GenericRenderer {...props} />;
@@ -115,7 +139,11 @@ export function ScheduleRenderer(props: ToolRendererProps) {
 			</ToolHeader>
 		);
 	}
-	const when = whenOf(args, count => t("tools.schedule.inMinutes", { count }));
+	const when = whenOf(
+		args,
+		count => t("tools.schedule.inMinutes", { count }),
+		path => nameOfBot(path, device),
+	);
 	const hook = /POST \/hooks\/([A-Za-z0-9_-]+)/.exec(resultText(effectiveResult(props)))?.[1];
 	return (
 		<div className="flex flex-col gap-1.5" data-tool-schedule={action}>

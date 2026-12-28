@@ -199,11 +199,37 @@ afterEach(async () => {
 	sessions.list.mockResolvedValue([]);
 });
 
+it("names untitled tabs by their host's bot and still numbers repeated untitled tabs", async () => {
+	const state = useBotsStore.getState().state;
+	onTestFinished(() => useBotsStore.setState({ state }));
+	const cwd = "/fixture/.momo/bots/모모-2";
+	const bot = { ...quietBots("/sessions/home", true)[0]!, folder: cwd, name: "모모" };
+	const peer = { ...bot, name: "Peer", device: "studio" };
+	useBotsStore.setState({ state: { ...state, bots: [bot, peer] } });
+	const blank = { cwd, status: "ready" as const, kind: "agent" as const, unreadDone: false };
+	useTabsStore.setState({
+		tabs: [
+			{ ...blank, id: "home", sessionPath: bot.home ?? undefined },
+			{ ...blank, id: "one" },
+			{ ...blank, id: "two" },
+			{ ...blank, id: "peer", device: peer.device },
+		],
+		activeTabId: "home",
+	});
+	await mount(undefined, <DesktopSessionTabs />);
+	const title = (id: string) => document.querySelector(`[data-session-tab="${id}"]`)?.textContent;
+	expect(title("one")).toBe("모모");
+	expect(title("two")).toBe("모모 #2");
+	expect(title("peer")).toBe("Peer");
+	act(() => useBotsStore.setState({ state: { ...state, bots: [{ ...bot, name: "Courier" }, peer] } }));
+	expect(title("two")).toBe("Courier #2");
+});
+
 it.each(["web", "desktop"])("keeps a registered Home title and removes rename from the %s header", async view => {
 	const state = useBotsStore.getState().state;
 	onTestFinished(() => useBotsStore.setState({ state }));
 	const home = "/sessions/home.jsonl";
-	const bots = quietBots(home, true);
+	const bots = [{ ...quietBots(home, true)[0]!, name: "모모", folder: "/fixture/.momo/bots/모모-2" }];
 	useBotsStore.setState({ state: { ...state, bots } });
 	useTabsStore.setState({
 		tabs: [
@@ -219,11 +245,18 @@ it.each(["web", "desktop"])("keeps a registered Home title and removes rename fr
 		],
 		activeTabId: "home",
 	});
-	useSessionStore.setState({ status: "ready", sessionId: "home", sessionName: "첫 인사", autoTitle: "Generated" });
+	useSessionStore.setState({
+		status: "ready",
+		cwd: bots[0]!.folder,
+		sessionId: "home",
+		sessionName: "첫 인사",
+		autoTitle: "Generated",
+	});
 	await mount(undefined, view === "web" ? <WebSessionBar /> : <DesktopSessionTabs />);
 	// A home chat reads `<bot> Home chat` (#251), so two bots' home chats stay told apart.
 	const homeOf = translate("bots.chats.homeOf", { name: bots[0]!.name });
 	expect(container.textContent).toContain(homeOf);
+	expect(container.textContent).not.toContain("모모-2");
 	if (view === "web") {
 		// The web bar says the home chat once (#72): the bot's face and name as its title, at every width, with no
 		// "Home chat" title beside a "Name · Home" pill. The heading keeps the words for a screen reader.

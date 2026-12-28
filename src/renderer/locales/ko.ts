@@ -8885,6 +8885,7 @@ export const ko: Record<string, string> = {
 	"bots.settings.agent": "에이전트",
 	"bots.settings.active": "켜짐",
 	"bots.settings.thisComputer": "이 컴퓨터",
+	"bots.settings.folder": "봇 폴더",
 	"bots.settings.items": "항목",
 	"bots.settings.staleAfter": "항목을 오래됨으로 표시하는 기간",
 	"bots.settings.never": "안 함",

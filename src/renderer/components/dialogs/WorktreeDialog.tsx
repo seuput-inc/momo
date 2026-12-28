@@ -13,6 +13,7 @@ import {
 	worktreeBranchPrefix,
 } from "../../../shared/worktree-branch";
 import { useSessionList } from "../../hooks/use-session-list";
+import { useBotFolderName } from "../../lib/bot-folder-name";
 import { inlineFailure } from "../../lib/error-detail";
 import { basename } from "../../lib/format";
 import { translate, useT } from "../../lib/i18n";
@@ -121,6 +122,7 @@ export function WorktreeDialog() {
 	const hosts = useRemoteStore(s => s.state?.hosts);
 
 	const [device, setDevice] = useState<string | undefined>(undefined);
+	const nameOfBot = useBotFolderName();
 	const [project, setProject] = useState("");
 	const [prompt, setPrompt] = useState("");
 	const [files, setFiles] = useState<File[]>([]);
@@ -320,7 +322,7 @@ export function WorktreeDialog() {
 							onChange={e => setProject(e.target.value)}
 							options={[...(project && !projects.includes(project) ? [project] : []), ...projects].map(cwd => ({
 								value: cwd,
-								label: `${basename(cwd)} — ${cwd}`,
+								label: nameOfBot(cwd, device) ?? `${basename(cwd)} — ${cwd}`,
 							}))}
 							value={project}
 						/>

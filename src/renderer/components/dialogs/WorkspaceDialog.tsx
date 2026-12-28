@@ -23,7 +23,6 @@ import { usePickerNav } from "./picker-shell";
 
 interface WorkspaceRow {
 	cwd: string;
-	name: string;
 	lastModified: number;
 	sessionCount: number;
 }
@@ -58,11 +57,11 @@ export function WorkspaceDialog({
 				row.sessionCount += 1;
 				row.lastModified = Math.max(row.lastModified, modified);
 			} else {
-				byCwd.set(s.cwd, { cwd: s.cwd, name: basename(s.cwd) || s.cwd, lastModified: modified, sessionCount: 1 });
+				byCwd.set(s.cwd, { cwd: s.cwd, lastModified: modified, sessionCount: 1 });
 			}
 		}
 		if (cwd && !byCwd.has(cwd) && !inForeignProject(projectList, cwd))
-			byCwd.set(cwd, { cwd, name: basename(cwd) || cwd, lastModified: 0, sessionCount: 0 });
+			byCwd.set(cwd, { cwd, lastModified: 0, sessionCount: 0 });
 		for (const ws of byCwd.values()) ws.lastModified = Math.max(ws.lastModified, workspaceLastUsed[ws.cwd] ?? 0);
 		return [...byCwd.values()].sort((a, b) => b.lastModified - a.lastModified);
 	}, [sessions, cwd, workspaceLastUsed, projectList]);
@@ -70,22 +69,29 @@ export function WorkspaceDialog({
 	const projectNameOf = useProjectNames(
 		useMemo(() => (device === undefined ? workspaces.map(ws => ws.cwd) : []), [device, workspaces]),
 	);
-	const nameOf = (ws: WorkspaceRow) => (device === undefined ? projectNameOf(ws.cwd).name : ws.name);
+	const labeled = useMemo(
+		() =>
+			workspaces.map(ws => {
+				const { name, botName } = projectNameOf(ws.cwd, undefined, device);
+				// Keep a paired computer's ordinary folders verbatim, including old worktree names.
+				return { ...ws, botName, name: device && !botName ? basename(ws.cwd) || ws.cwd : name };
+			}),
+		[workspaces, projectNameOf, device],
+	);
 	const [query, setQuery] = useState("");
 
 	const shown = useMemo(() => {
 		const text = query.trim().normalize("NFC");
-		if (!text) return workspaces;
+		if (!text) return labeled;
 		const match = pathMatcher(text);
-		return workspaces
+		return labeled
 			.flatMap((ws, order) => {
-				const name = device === undefined ? projectNameOf(ws.cwd).name : ws.name;
-				const score = match(`${ws.cwd}/${name}`.normalize("NFC"), false)?.score;
+				const score = match(`${ws.cwd}/${ws.name}`.normalize("NFC"), false)?.score;
 				return score === undefined ? [] : [{ ws, order, score }];
 			})
 			.sort((a, b) => b.score - a.score || a.order - b.order)
 			.map(r => r.ws);
-	}, [query, workspaces, projectNameOf, device]);
+	}, [query, labeled]);
 
 	const guardBusy = (): boolean => {
 		const { isStreaming, isCompacting } = useSessionStore.getState();
@@ -103,7 +109,12 @@ export function WorkspaceDialog({
 		if (guardBusy()) return;
 		try {
 			if (await window.omp.sidecar.setProject(target)) onClose();
-			else toast({ variant: "error", title: t("workspaces.switchFailed"), message: target });
+			else
+				toast({
+					variant: "error",
+					title: t("workspaces.switchFailed"),
+					message: projectNameOf(target, undefined, device).botName ?? target,
+				});
 		} catch (error) {
 			toastError({ title: t("workspaces.switchFailed"), error });
 		}
@@ -184,15 +195,18 @@ export function WorkspaceDialog({
 									<Folder aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 									<span className="min-w-0 flex-1">
 										<span className="flex min-w-0 items-baseline gap-2">
-											<span className="truncate text-sc-md text-(--sc-text)">{nameOf(ws)}</span>
+											<span className="truncate text-sc-md text-(--sc-text)">{ws.name}</span>
 											{ws.sessionCount > 0 && (
 												<span className="shrink-0 text-sc-xs text-(--sc-text-muted)">
 													{t("workspaces.sessionCount", { count: ws.sessionCount })}
 												</span>
 											)}
 										</span>
-										<span className="block truncate text-sc-sm text-(--sc-text-muted)" title={ws.cwd}>
-											{shortenPath(ws.cwd)}
+										<span
+											className="block truncate text-sc-sm text-(--sc-text-muted)"
+											title={ws.botName ?? ws.cwd}
+										>
+											{ws.botName ? t("category.bots") : shortenPath(ws.cwd)}
 										</span>
 									</span>
 									{isCurrent && (

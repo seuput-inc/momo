@@ -35,6 +35,7 @@ import { type ComponentProps, type ReactNode, startTransition, useEffect, useOpt
 import type { BotAppearance } from "../../../shared/bot-avatar";
 import { BOT_HOST_MCP_MAX, BOT_SKILL_PROJECTS_MAX } from "../../../shared/bot-limits";
 import { type Bot, type BotFile, type BotsRequest, toBot } from "../../../shared/bots";
+import { isDefaultBotFolder } from "../../../shared/momo-paths";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { MarkdownRenderer } from "../../lib/markdown";
@@ -50,6 +51,7 @@ import {
 	Button,
 	Card,
 	Checkbox,
+	DisclosureButton,
 	FieldLabel,
 	IconButton,
 	Input,
@@ -250,6 +252,8 @@ function BotSettingsRoot({
 	const { access, failed, reload } = useBotAccess(bot);
 	const update = useUpdate(bot, reload);
 	const [name, setName] = useState(bot.name);
+	const [showPath, setShowPath] = useState(false);
+	const defaultFolder = isDefaultBotFolder(bot.folder);
 	const [appearance, preview] = useOptimistic(bot, (current, patch: Partial<BotAppearance>) => ({
 		...current,
 		...patch,
@@ -313,12 +317,19 @@ function BotSettingsRoot({
 						<Laptop aria-hidden className="size-(--sc-icon-md) shrink-0 text-(--sc-text-muted)" />
 						{bot.device ? hostName : t("bots.settings.thisComputer")}
 					</span>
-					<span
-						className="col-span-full row-start-2 min-w-0 truncate font-mono text-sc-xs text-(--sc-text-muted) select-text @md:col-span-1 @md:col-start-2 @md:row-start-1"
-						title={bot.folder}
-					>
-						{bot.folder}
-					</span>
+					<div className="col-span-full row-start-2 min-w-0 text-sc-xs text-(--sc-text-muted) @md:col-span-1 @md:col-start-2 @md:row-start-1">
+						{defaultFolder && (
+							<DisclosureButton
+								className="min-h-7 hover:text-(--sc-text)"
+								inline
+								onToggle={() => setShowPath(open => !open)}
+								open={showPath}
+							>
+								{t("bots.settings.folder")}
+							</DisclosureButton>
+						)}
+						{(!defaultFolder || showPath) && <PathText path={bot.folder} />}
+					</div>
 					<Button
 						className="col-start-2 row-start-1 @md:col-start-3"
 						icon={<Copy />}
