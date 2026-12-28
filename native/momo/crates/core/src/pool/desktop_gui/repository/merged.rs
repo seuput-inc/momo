@@ -68,8 +68,26 @@ struct Worker {
 #[derive(Default)]
 struct Pending {
     remaining: HashSet<Worker>,
+    readers: HashMap<Worker, ReaderRetry>,
     finished: HashSet<Worker>,
     watches: HashMap<PathBuf, source::Source>,
+}
+
+struct ReaderRetry {
+    due: std::time::Instant,
+    delay: Duration,
+}
+
+impl ReaderRetry {
+    fn after(now: std::time::Instant, previous: Option<Self>) -> Self {
+        let delay = previous.map_or(Duration::from_secs(10), |r| {
+            (r.delay * 2).min(Duration::from_secs(120))
+        });
+        Self {
+            due: now + delay,
+            delay,
+        }
+    }
 }
 
 fn refs_changed(event: Raw) -> bool {
@@ -189,17 +207,27 @@ impl Pending {
             !self.finished.contains(worker)
                 && !completed(&worker.path, &worker.identity, &worker.tip)
         });
+        self.readers.retain(|worker, _| next.contains(worker));
         self.remaining = next;
         Ok(())
     }
 
     async fn run(&mut self, ctx: &Ctx, git: &Git, scope: &Scope) -> R<()> {
-        if self.remaining.is_empty() {
+        // A ref event can rediscover the same worker while an editor
+        // still has a file open. Delay only that checkout and exact tip.
+        let now = std::time::Instant::now();
+        let due: Vec<_> = self
+            .remaining
+            .iter()
+            .filter(|w| self.readers.get(*w).is_none_or(|r| now >= r.due))
+            .cloned()
+            .collect();
+        if due.is_empty() {
             return Ok(());
         }
         let mut users = BuildSweep::read(ctx).await?;
         let mut total = Sweep::default();
-        for worker in self.remaining.clone() {
+        for worker in due {
             crate::disk::tree::live(scope)?;
             if !ctx.out.open() || ctx.with(|pool| pool.quitting) {
                 break;
@@ -207,7 +235,14 @@ impl Pending {
             if !users.current() {
                 users = BuildSweep::read(ctx).await?;
             }
+            let previous = self.readers.remove(&worker);
             match worker.run(&users, git, scope).await {
+                Ok(Next::Reader) => {
+                    self.readers.insert(
+                        worker,
+                        ReaderRetry::after(std::time::Instant::now(), previous),
+                    );
+                }
                 Ok(Next::Done) => {
                     self.remaining.remove(&worker);
                     self.finished.insert(worker);
@@ -227,6 +262,7 @@ impl Pending {
 }
 
 enum Next {
+    Reader,
     Done,
     Retry,
     Discover,
@@ -279,6 +315,7 @@ impl Worker {
                     Ok(Next::Discover)
                 }
             }
+            Reclaim::Keep("open_file") => Ok(Next::Reader),
             Reclaim::Keep(_) => Ok(Next::Retry),
             Reclaim::Ready(aside) => {
                 let result = aside.free_worker(scope).await?;
@@ -382,6 +419,142 @@ mod tests {
         .unwrap();
     }
 
+    fn install(deps: &Path) {
+        // Git does not report an empty .bin directory as ignored output.
+        fs::create_dir_all(deps.join("vite")).unwrap();
+        fs::write(
+            deps.join("vite/package.json"),
+            r#"{"name":"vite","version":"7.0.0"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(deps.join(".bin")).unwrap();
+    }
+
+    #[derive(Clone, Copy)]
+    enum Scenario {
+        MissingHook,
+        EditedHook,
+        Reinstalled,
+        Documents,
+        DamagedLedger,
+    }
+
+    async fn sweep_example(case: Scenario) {
+        use crate::pool::checkout::SCRIPT;
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
+        let base = home.join("repo");
+        repo_at(&base);
+        sh(&base, &["checkout", "-qb", "dev"]);
+        let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let branch = "momo/agent/worker";
+        sh(
+            &base,
+            &["worktree", "add", "-qb", branch, tree.to_str().unwrap()],
+        );
+        fs::write(
+            tree.join(".gitignore"),
+            "node_modules/\ndist/\nout/\ntarget/\n",
+        )
+        .unwrap();
+        fs::write(tree.join("package.json"),
+            r#"{"devDependencies":{"vite":"7"},"scripts":{"build":"vite build","web":"vite build --outDir out"}}"#).unwrap();
+        fs::write(tree.join("bun.lock"), "{}").unwrap();
+        fs::create_dir_all(tree.join("native/momo")).unwrap();
+        fs::write(tree.join("native/momo/Cargo.toml"), "[workspace]").unwrap();
+        let hook = tree.join(SCRIPT);
+        if !matches!(case, Scenario::MissingHook) {
+            fs::create_dir_all(hook.parent().unwrap()).unwrap();
+            fs::write(&hook, "setup").unwrap();
+        }
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "worker"]);
+        sh(&base, &["merge", "--ff-only", branch]);
+        let deps = tree.join("node_modules");
+        install(&deps);
+        cargo_build(&tree);
+        let (profile, ctx) = test_desktop_without_omp();
+        let _control = build_control(&ctx);
+        let ask = momo_agentctl::reclaim::Ask::begin(|| true);
+        let args = json!({"worktree":{"baseCwd":base,"branch":branch,"path":tree},"ask":ask.id()});
+        let pass = async || {
+            desktop_control::LISTED
+                .scope(Box::new(|| json!([])), reclaim(&ctx, &args))
+                .await
+                .unwrap()
+        };
+        match case {
+            Scenario::MissingHook => (),
+            Scenario::EditedHook => fs::write(&hook, "local").unwrap(),
+            Scenario::DamagedLedger => {
+                fs::create_dir_all(profile.path().join("disk-care")).unwrap();
+                fs::write(profile.path().join("disk-care/worker-builds.json"), "{").unwrap();
+            }
+            Scenario::Reinstalled => {
+                fs::create_dir_all(tree.join("dist")).unwrap();
+                fs::write(tree.join("dist/.env"), "mine").unwrap();
+            }
+            Scenario::Documents => {
+                for name in ["dist/notes.md", "out/tax.PDF"] {
+                    let path = tree.join(name);
+                    fs::create_dir_all(path.parent().unwrap()).unwrap();
+                    fs::write(path, "mine").unwrap();
+                }
+            }
+        }
+        pass().await;
+        match case {
+            Scenario::Documents => {
+                for name in ["dist/notes.md", "out/tax.PDF"] {
+                    assert!(tree.join(name).is_file(), "{name}");
+                }
+            }
+            Scenario::Reinstalled => {
+                assert!(!deps.exists());
+                install(&deps);
+                pass().await;
+                assert!(deps.exists(), "a partial sweep must not repeat the install");
+            }
+            _ => assert!(deps.exists(), "no safe restoration"),
+        }
+        assert!(!tree.join("native/momo/target").exists());
+    }
+
+    #[tokio::test]
+    async fn merge_keeps_dependencies_without_setup() {
+        if isolated("merge_keeps_dependencies_without_setup") {
+            sweep_example(Scenario::MissingHook).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_keeps_dependencies_with_local_setup_edits() {
+        if isolated("merge_keeps_dependencies_with_local_setup_edits") {
+            sweep_example(Scenario::EditedHook).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_keeps_reinstalled_dependencies_after_partial_cleanup() {
+        if isolated("merge_keeps_reinstalled_dependencies_after_partial_cleanup") {
+            sweep_example(Scenario::Reinstalled).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_keeps_documents_without_output_records() {
+        if isolated("merge_keeps_documents_without_output_records") {
+            sweep_example(Scenario::Documents).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn merge_keeps_dependencies_with_unreadable_receipts() {
+        if isolated("merge_keeps_dependencies_with_unreadable_receipts") {
+            sweep_example(Scenario::DamagedLedger).await;
+        }
+    }
+
     #[test]
     fn only_a_successful_merge_in_the_branch_menu_announces_a_merge() {
         let cmd = json!({"type":"git_branch","action":"merge"});
@@ -397,6 +570,17 @@ mod tests {
             &json!({"type":"git_branch","action":"switch"}),
             &clean
         ));
+    }
+
+    #[test]
+    fn repeated_readers_back_off_to_the_periodic_scan_interval() {
+        let now = std::time::Instant::now();
+        let mut previous = None;
+        for delay in [10, 20, 40, 80, 120, 120] {
+            let next = super::ReaderRetry::after(now, previous);
+            assert_eq!(next.due - now, std::time::Duration::from_secs(delay));
+            previous = Some(next);
+        }
     }
 
     #[test]
@@ -465,6 +649,9 @@ mod tests {
         .unwrap();
         fs::write(tree.join("bun.lock"), "{}").unwrap();
         fs::write(tree.join("README.md"), "worker").unwrap();
+        let hook = tree.join(crate::pool::checkout::SCRIPT);
+        fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        fs::write(hook, "setup").unwrap();
         sh(&tree, &["add", "-A"]);
         sh(&tree, &["commit", "-qm", "worker"]);
         fs::write(base.join("README.md"), "parent").unwrap();
@@ -475,17 +662,7 @@ mod tests {
         let out = tree.join("apps/app/out");
         let next = tree.join("apps/app/.next-preview");
         cargo_build(&tree);
-        let install = || {
-            // Git does not report an empty .bin directory as ignored output.
-            fs::create_dir_all(deps.join("vite")).unwrap();
-            fs::write(
-                deps.join("vite/package.json"),
-                r#"{"name":"vite","version":"7.0.0"}"#,
-            )
-            .unwrap();
-            fs::create_dir_all(deps.join(".bin")).unwrap();
-        };
-        install();
+        install(&deps);
         for folder in [&dist, &out] {
             fs::create_dir_all(folder).unwrap();
             fs::write(folder.join("index.html"), "built").unwrap();
@@ -577,7 +754,7 @@ mod tests {
 
                 // A prompt in the same checkout can reinstall. An unrelated
                 // ref notification must not keep deleting that new build.
-                install();
+                install(&deps);
                 let mut restarted = Pending::default();
                 restarted
                     .discover(&ctx, &git, &runner, &scope)

@@ -19,6 +19,10 @@ struct Receipt {
     identity: String,
     #[serde(default)]
     tip: Option<String>,
+    // A protected output can leave the overall sweep incomplete. This
+    // survives successful setup, which consumes only the replay request.
+    #[serde(default)]
+    dependency_tip: Option<String>,
     #[serde(default)]
     setup: Option<Setup>,
 }
@@ -101,6 +105,9 @@ pub(in crate::pool) fn record(
             receipt.tip = Some(tip.to_owned());
         }
         if !confirmed.dependencies().is_empty() {
+            if let Some(tip) = merged {
+                receipt.dependency_tip = Some(tip.to_owned());
+            }
             receipt.setup = digest(primary, path).map(|digest| Setup {
                 digest,
                 dependencies: confirmed.dependencies().to_vec(),
@@ -195,6 +202,45 @@ async fn committed_hook(
     Ok(!saved.truncated
         && saved.code == 0
         && crate::hex(&Sha256::digest(&saved.stdout)) == expected)
+}
+
+/// Only the immediate merge pass needs proof that the next turn can
+/// reinstall. The ordinary idle pass retains its existing grace period.
+pub(in crate::pool) async fn restoration(
+    ctx: &Ctx,
+    git: &Git,
+    primary: &str,
+    path: &str,
+    branch: &str,
+    tip: &str,
+) -> Result<String, &'static str> {
+    let file = ledger(ctx).ok_or("missing_ledger")?;
+    let records = read(&file).map_err(|_| "unreadable_ledger")?;
+    let id = disk::directory_identity(Path::new(path)).map_err(|_| "worker_identity")?;
+    if records
+        .get(path)
+        .is_some_and(|r| r.identity == id && r.dependency_tip.as_deref() == Some(tip))
+    {
+        return Err("already_reclaimed_dependencies");
+    }
+    let observed = digest(primary, path).ok_or("missing_setup_hook")?;
+    if !committed_hook(git, primary, path, branch, &observed)
+        .await
+        .unwrap_or(false)
+    {
+        return Err("unverified_setup_hook");
+    }
+    Ok(observed)
+}
+
+pub(in crate::pool) fn still_restorable(
+    ctx: &Ctx,
+    primary: &str,
+    path: &str,
+    hook: Option<&str>,
+) -> bool {
+    ledger(ctx).is_some_and(|file| read(&file).is_ok())
+        && hook.is_none_or(|expected| digest(primary, path).as_deref() == Some(expected))
 }
 
 pub(super) struct Resume {
@@ -332,6 +378,7 @@ mod tests {
         let receipt = Receipt {
             identity: id.clone(),
             tip: Some("landed".into()),
+            dependency_tip: Some("landed".into()),
             setup: Some(Setup {
                 dependencies: vec!["apps/site/node_modules".into()],
                 digest: digest(dir, dir).unwrap(),

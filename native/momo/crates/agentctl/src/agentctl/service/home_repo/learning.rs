@@ -235,10 +235,17 @@ impl Tracker {
             run.command.clone(),
             self.file.clone(),
         );
-        let capture = receipt.clone();
-        tokio::task::spawn_blocking(move || {
-            capture.capture();
-        });
+        // Test tools can finish and rewrite an input within one filesystem clock tick.
+        // Snapshot before the next synthetic frame, even if the mtime won't advance.
+        #[cfg(test)]
+        receipt.capture();
+        #[cfg(not(test))]
+        {
+            let capture = receipt.clone();
+            tokio::task::spawn_blocking(move || {
+                capture.capture();
+            });
+        }
         Some(receipt)
     }
 
