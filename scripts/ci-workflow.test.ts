@@ -122,7 +122,10 @@ interface NativeLeg {
 }
 
 function windowsReleaseLegs() {
-	const matrix: NativeLeg[] = jobs("release").native.strategy.matrix.include;
+	const release = jobs("release");
+	const build = release["native-win-agentctl-build"];
+	const compile = build.steps.find((step: Step) => step.uses === "./.github/actions/native-check");
+	const matrix: NativeLeg[] = [...release.native.strategy.matrix.include, { os: build["runs-on"], ...compile.with }];
 	return matrix
 		.filter(leg => leg.os === "windows-latest")
 		.map(leg => ({
@@ -218,6 +221,16 @@ it("keeps a single workspace build per runner without manual release concurrency
 	expect(native.strategy["max-parallel"]).toBeUndefined();
 	expect(release.publish.needs).toContain("native");
 	expect(release.publish.if).toContain("needs.native.result == 'success'");
+	const producer = release["native-win-agentctl-build"];
+	const consumers = release["native-win-agentctl"];
+	expect(producer.needs).toBe("prepare");
+	expect(producer.if).toBe(native.if);
+	expect(producer.steps.filter((step: Step) => step.uses === "./.github/actions/native-check")).toHaveLength(1);
+	expect(consumers.needs).toBe("native-win-agentctl-build");
+	expect(consumers.if).toBe("needs.native-win-agentctl-build.result == 'success'");
+	expect(consumers.strategy["fail-fast"]).toBe(false);
+	expect(consumers["runs-on"]).toBe(producer["runs-on"]);
+	expect(JSON.stringify(consumers)).not.toMatch(/cargo test|native-toolchain|actions\/native-check"/);
 	const dir = join(import.meta.dirname, "../.github/actions/native-check");
 	const action = readFileSync(join(dir, "action.yml"), "utf8");
 	const runner = readFileSync(join(dir, "unit-shard.mjs"), "utf8");

@@ -48,6 +48,17 @@ export declare function parseTestList(stdout: string): string[];
 export declare function selectShard<T>(tests: T[], shard: number, total: number): T[];
 export declare function batchNames(names: string[], maxChars?: number): string[][];
 export declare function invocationBatches(names: string[], total: number, maxChars?: number): string[][];
+export declare const WINDOWS_AGENTCTL_PARTS: Readonly<Record<string, number>>;
+interface TestList {
+	tests: string[];
+	complete: boolean;
+}
+export declare function windowsAgentctlGroups(listed: TestList): Map<string, string[]>;
+export declare function stageAgentctl(source: string, listed: TestList, dir: string, output: string): Promise<void>;
+export declare function unitBuildCommand(
+	selection: string[],
+	env: NodeJS.ProcessEnv,
+): { args: string[]; env: NodeJS.ProcessEnv };
 export declare function canSplitAgentctl(
 	platform: NodeJS.Platform,
 	unitCrates: string | undefined,

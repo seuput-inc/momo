@@ -24,9 +24,11 @@
 // NATIVE_UNIT_WITH_INTEGRATION=1 builds `--lib --bins --test '*'` in that one graph, so the integration step after it
 // finds its bins and integration tests built.
 //
-// Usage (in native/momo): node unit-shard.mjs <index>/<total>
+// The Windows release exports its one agentctl binary and test groups to dependent runners.
+// Usage (in native/momo): node unit-shard.mjs <index>/<total> | --run-agentctl <group>
 
 import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -232,6 +234,21 @@ export function parseTestList(stdout) {
 		.sort();
 }
 
+function listTests(target) {
+	const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
+		cwd: path.dirname(target.manifestPath),
+		encoding: "utf8",
+		maxBuffer: 64 << 20,
+	});
+	if (listed.error) throw listed.error;
+	if (listed.status !== 0) {
+		if (listed.stderr) process.stderr.write(listed.stderr);
+		throw new Error(`Listing ${target.name} failed: ${listed.status}`);
+	}
+	const tests = parseTestList(listed.stdout);
+	return { tests, complete: listed.stdout.trimEnd().split(/\r?\n/).length === tests.length };
+}
+
 /** Deterministic round-robin: the sorted tests whose index ≡ shard-1 (mod total). */
 export function selectShard(tests, shard, total) {
 	return tests.filter((_, idx) => idx % total === shard - 1);
@@ -262,11 +279,15 @@ export function batchNames(names, maxChars = MAX_BATCH_CHARS) {
 export function invocationBatches(names, total, maxChars = MAX_BATCH_CHARS) {
 	if (names.length === 0) return [];
 	if (total === 1) return [[]];
+	return exactBatches(names, maxChars);
+}
+
+function exactBatches(names, maxChars) {
 	return batchNames(names, maxChars).map(batch => ["--exact", ...batch]);
 }
 
 // In 52148040859 Windows spent 338 s building one test binary, then 259 s running it.
-// Only the dedicated jobs share one executable across the pool. Another job would repeat the build.
+// Only the dedicated jobs share one executable across the pool.
 export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
 	return (
 		(platform === "darwin" || platform === "win32") &&
@@ -274,6 +295,40 @@ export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
 		!withIntegration &&
 		total === 1
 	);
+}
+
+function homeReceipt(name) {
+	return (
+		name.startsWith("agentctl::service::work::tests::home_repo::") ||
+		/^agentctl::service::ptc::tests::(?:private_home_|home_skill_reads_)/.test(name)
+	);
+}
+
+// 52245702154: 93 s of isolated receipts, then four libtest processes reached the same
+// Git-heavy Home cases at once (11 took over a minute). Give each group its own runner.
+// Keep the sidecar process locks together and distribute future tests by the same rules.
+export const WINDOWS_AGENTCTL_PARTS = { receipts: 3, home: 3, other: 3, sidecar: 1 };
+
+export function windowsAgentctlGroups({ tests, complete }) {
+	if (!complete || !tests.length || tests.includes(STAND_IN_TEST) || new Set(tests).size !== tests.length)
+		throw new Error("Expected a complete, unique agentctl unit test list");
+	const buckets = { receipts: [], home: [], other: [], sidecar: [] };
+	for (const name of tests) {
+		if (homeReceipt(name)) buckets.receipts.push(name);
+		else if (name.startsWith("agentctl::service::home_repo::")) buckets.home.push(name);
+		else if (name.startsWith("sidecar::")) buckets.sidecar.push(name);
+		else buckets.other.push(name);
+	}
+	const groups = new Map();
+	for (const [kind, names] of Object.entries(buckets)) {
+		const count = WINDOWS_AGENTCTL_PARTS[kind];
+		for (let i = 1; i <= count; i++) {
+			const mine = selectShard(names, i, count);
+			if (mine.length) groups.set(`${kind}-${i}`, mine);
+		}
+	}
+	if ([...groups.values()].flat().length !== tests.length) throw new Error("Incomplete agentctl partition");
+	return groups;
 }
 
 export function executionPlans(target, tests, mine, total, lanes, platform = process.platform) {
@@ -287,12 +342,7 @@ export function executionPlans(target, tests, mine, total, lanes, platform = pro
 	const sidecar = [];
 	const other = [];
 	for (const name of mine) {
-		if (
-			platform === "win32" &&
-			(name.startsWith("agentctl::service::work::tests::home_repo::") ||
-				/^agentctl::service::ptc::tests::(?:private_home_|home_skill_reads_)/.test(name))
-		)
-			home.push(name);
+		if (platform === "win32" && homeReceipt(name)) home.push(name);
 		else if (platform === "win32" && name.startsWith("sidecar::")) sidecar.push(name);
 		else other.push(name);
 	}
@@ -400,10 +450,22 @@ function cargo(args) {
 	return result.stdout;
 }
 
+export function unitBuildCommand(selection, env) {
+	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
+	// Keep the dependency-cache profile and limit the Windows snapshot to the large test crate.
+	// CARGO_INCREMENTAL overrides even package-specific settings in Cargo.
+	if (env.NATIVE_AGENTCTL_INCREMENTAL === "true") {
+		env = { ...env };
+		delete env.CARGO_INCREMENTAL;
+		args.push("--config", "profile.test.incremental=false", "--config", "profile.test.package.momo-agentctl.incremental=true");
+	}
+	return { args, env };
+}
+
 // Cargo emits compiler-artifact only once a test executable is ready. Keep the full
 // workspace feature graph and one compile, without making earlier crates wait for momo-core.
-async function* buildBinaries(selection, env, onExit) {
-	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
+async function* buildBinaries(selection, environment, onExit) {
+	const { args, env } = unitBuildCommand(selection, environment);
 	const child = spawn("cargo", args, { env, stdio: ["ignore", "pipe", "inherit"] });
 	child.once("exit", onExit);
 	const finished = new Promise(resolve => {
@@ -461,6 +523,45 @@ async function execute(plan, tag) {
 	const header = `${tag}: ${plan.target.name} ran ${plan.mine.length}/${plan.tests.length} unit tests in ${plan.batches.length} batch(es), ${seconds}s${failed ? " — FAILED" : ""}`;
 	console.log(header);
 	return failed;
+}
+
+function agentctlPath(dir) {
+	return path.join(dir, "momo_agentctl.exe");
+}
+
+async function binaryDigest(executable) {
+	const hash = createHash("sha256");
+	for await (const chunk of fs.createReadStream(executable)) hash.update(chunk);
+	return hash.digest("hex");
+}
+
+export async function stageAgentctl(source, listed, dir, output) {
+	const groups = windowsAgentctlGroups(listed);
+	const executable = agentctlPath(dir);
+	fs.copyFileSync(source, executable);
+	const digest = await binaryDigest(executable);
+	fs.appendFileSync(output, `sha256=${digest}\ngroups=${JSON.stringify([...groups.keys()])}\n`);
+	console.log(`[native-check] exported ${listed.tests.length} agentctl tests in ${groups.size} groups (${digest})`);
+}
+
+async function runAgentctlGroup(executable, digest, group) {
+	if ((await binaryDigest(executable)) !== digest) throw new Error("Windows agentctl test binary digest mismatch");
+	const target = {
+		name: "momo_agentctl",
+		manifestPath: path.resolve("crates/agentctl/Cargo.toml"),
+		executable,
+	};
+	const listed = listTests(target);
+	const mine = windowsAgentctlGroups(listed).get(group);
+	if (!mine) throw new Error(`Unknown agentctl group: ${group}`);
+	// One libtest process at a time for Home and sidecar, each using its normal test
+	// threads. Only the remaining tests benefit from the extra process pool.
+	const lanes = os.availableParallelism();
+	const plans = group.startsWith("other-") && lanes > 1
+		? executionPlans(target, listed.tests, mine, 1, lanes)
+		: [{ target, tests: listed.tests, mine, batches: exactBatches(mine) }];
+	const failed = await runPlans(plans, lanes, plan => execute(plan, `[native-check] ${group}`));
+	if (failed.some(Boolean)) throw new Error(`agentctl group failed: ${group}`);
 }
 
 /** What macOS `vm_stat` says of its memory compressor: the bytes it holds now and its compressions and decompressions
@@ -535,11 +636,18 @@ function splitEnvironment(filter, withIntegration, metadataJson, tag) {
 }
 
 async function main() {
+	if (process.argv[2] === "--run-agentctl") {
+		await runAgentctlGroup(agentctlPath(process.env.RUNNER_TEMP), process.env.AGENTCTL_SHA256, process.argv[3]);
+		return;
+	}
 	const { shard, total } = parseShardSpec(process.argv[2] ?? process.env.SHARD_SPEC);
 	const tag = `[native-check] shard ${shard}/${total}`;
 	const filter = parseCrateFilter(process.env.NATIVE_UNIT_CRATES);
 	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
 	const splitAgentctl = canSplitAgentctl(process.platform, process.env.NATIVE_UNIT_CRATES, withIntegration, total);
+	const exporting = process.env.NATIVE_EXPORT_AGENTCTL === "true";
+	if (exporting && (!splitAgentctl || process.platform !== "win32"))
+		throw new Error(`${tag}: only the dedicated Windows agentctl job can export its test binary`);
 	const parallel =
 		Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || (splitAgentctl ? os.availableParallelism() : DEFAULT_PARALLEL_BINARIES);
 	if (!Number.isSafeInteger(parallel) || parallel < 1) throw new Error(`${tag}: invalid parallelism ${parallel}`);
@@ -556,6 +664,7 @@ async function main() {
 	const { env, dir } = splitEnvironment(filter, withIntegration, metadataJson, tag);
 	const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];
 	const targets = [];
+	let staged;
 	let standIns = 0;
 	let discoveredTotal = 0;
 	let shardTotal = 0;
@@ -570,17 +679,8 @@ async function main() {
 			// The bins' and integration tests' harnesses of a NATIVE_UNIT_WITH_INTEGRATION build: the next step runs them.
 			if (withIntegration && !target.kinds.some(isLibKind)) continue;
 			targets.push(target);
-			const listed = spawnSync(target.executable, ["--list", "--format", "terse"], {
-				cwd: path.dirname(target.manifestPath),
-				encoding: "utf8",
-				maxBuffer: 64 << 20,
-			});
-			if (listed.error) throw listed.error;
-			if (listed.status !== 0) {
-				if (listed.stderr) process.stderr.write(listed.stderr);
-				throw new Error(`Listing ${target.name} failed: ${listed.status}`);
-			}
-			const tests = parseTestList(listed.stdout);
+			const listed = listTests(target);
+			const { tests, complete } = listed;
 			const standIn = tests.includes(STAND_IN_TEST);
 			if (!includesCrate(filter, target.name)) {
 				if (standIn) standIns++;
@@ -589,12 +689,16 @@ async function main() {
 			}
 			// A stand-in stays fresh for cargo while its source exists, so a target dir reused across legs could hand one over.
 			if (standIn) throw new Error(`${tag}: ${target.name}'s unit-test binary is a rustc-stub.rs stand-in`);
-			const mine = selectShard(tests, shard, total);
 			discoveredTotal += tests.length;
+			if (exporting) {
+				if (staged || target.name !== "momo_agentctl") throw new Error("Expected exactly one agentctl unit binary");
+				staged = { target, listed };
+				continue;
+			}
+			const mine = selectShard(tests, shard, total);
 			shardTotal += mine.length;
 			if (mine.length === 0) continue;
 			// Keep the unfiltered invocation if libtest lists anything we cannot pass to --exact.
-			const complete = listed.stdout.trimEnd().split(/\r?\n/).length === tests.length;
 			yield* executionPlans(target, tests, mine, total, splitAgentctl && complete ? parallel : 1);
 		}
 		console.log(
@@ -617,6 +721,10 @@ async function main() {
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
 	}
 
+	if (exporting) {
+		await stageAgentctl(staged.target.executable, staged.listed, process.env.RUNNER_TEMP, process.env.GITHUB_OUTPUT);
+		return;
+	}
 	console.log(
 		`${tag}: completed ${shardTotal}/${discoveredTotal} workspace unit tests in ${Math.round((Date.now() - started) / 1000)}s`,
 	);

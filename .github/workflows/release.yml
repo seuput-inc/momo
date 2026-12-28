@@ -1023,7 +1023,7 @@ jobs:
   # its own OS compiles and runs.
   # Windows: run 49394112227 built all ten lib-test binaries twice (423/431 s even on exact cache hits)
   # to split just their execution. Build each once. Base (106/117 s per half) can start early while its group
-  # links. Keep agentctl off the agent test runner and put core on integration, already building agentctl's lib.
+  # links. Give agentctl its own build below and put core on integration, already building agentctl's lib.
   # The negated group picks up new crates. All groups keep the workspace feature graph and test cache.
   # macOS arm64 runs momo-core's unit tests on the integration leg, momo-agentctl's on a leg of their own and every
   # other lib crate's on a third (`unit-crates`, together each crate once, one workspace build each): on one 3-vCPU,
@@ -1069,10 +1069,6 @@ jobs:
             checks: unit
             unit-crates: momo_agent,momo_services
           - os: windows-latest
-            name: windows unit (agentctl)
-            checks: unit
-            unit-crates: momo_agentctl
-          - os: windows-latest
             name: windows integration
             checks: integration
             unit-crates: momo_core
@@ -1090,6 +1086,87 @@ jobs:
         with:
           checks: ${{ matrix.checks }}
           unit-crates: ${{ matrix.unit-crates }}
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  # 52245702154 spent 365 s building one executable and 370 s running it. Depend
+  # directly on this build so other native checks, and their reruns, stay independent.
+  native-win-agentctl-build:
+    name: native (windows unit (agentctl) build)
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      sha256: ${{ steps.compile.outputs.sha256 }}
+      groups: ${{ steps.compile.outputs.groups }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: compile
+        uses: ./.github/actions/native-check
+        with:
+          checks: unit
+          unit-crates: momo_agentctl
+          export-agentctl: "true"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-agentctl-tests-${{ steps.compile.outputs.sha256 }}
+          path: ${{ runner.temp }}/momo_agentctl.exe
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+          compression-level: 1
+      - if: failure()
+        shell: bash
+        run: bash scripts/ci-failure.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+  native-win-agentctl:
+    name: native (windows unit (agentctl) ${{ matrix.group }})
+    needs: native-win-agentctl-build
+    if: needs.native-win-agentctl-build.result == 'success'
+    runs-on: windows-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.native-win-agentctl-build.outputs.groups) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/run-artifact
+        with:
+          name: windows-agentctl-tests-${{ needs.native-win-agentctl-build.outputs.sha256 }}
+          path: ${{ runner.temp }}
+      # Receipt fixtures invoke Cargo in temp directories outside the pinned workspace.
+      - name: Use the workspace toolchain for receipt checks
+        if: startsWith(matrix.group, 'receipts-')
+        shell: bash
+        working-directory: native/momo
+        run: |
+          set -euo pipefail
+          cargo --version
+          toolchain=$(rustup show active-toolchain | cut -d ' ' -f 1)
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      - name: Run checked Windows agentctl tests
+        shell: bash
+        working-directory: native/momo
+        env:
+          AGENTCTL_SHA256: ${{ needs.native-win-agentctl-build.outputs.sha256 }}
+          GROUP: ${{ matrix.group }}
+          CARGO_INCREMENTAL: "0"
+          CARGO_PROFILE_DEV_DEBUG: "0"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        run: node ../../.github/actions/native-check/unit-shard.mjs --run-agentctl "$GROUP"
       - if: failure()
         shell: bash
         run: bash scripts/ci-failure.sh
@@ -1495,7 +1572,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, bins-mac, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-mac-rest, native-mac-clippy, native-mac-targets, tauri, tauri-mac-clippy, tauri-mac-test, memory, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
+    needs: [prepare, build, bins-mac, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-win-agentctl-build, native-win-agentctl, native-mac-rest, native-mac-clippy, native-mac-targets, tauri, tauri-mac-clippy, tauri-mac-test, memory, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-
       always() &&
       !cancelled() &&
@@ -1514,8 +1591,8 @@ jobs:
       needs.win-smoke.result == 'success' &&
       needs.windows-app-set.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped' && needs.native-mac-targets.result == 'skipped' && needs.native-mac-rest.result == 'skipped') ||
-        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-clippy.result == 'success' && needs.native-mac-targets.result == 'success' && needs.native-mac-rest.result == 'success')
+        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped' && needs.native-mac-targets.result == 'skipped' && needs.native-mac-rest.result == 'skipped' && needs.native-win-agentctl-build.result == 'skipped' && needs.native-win-agentctl.result == 'skipped') ||
+        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-clippy.result == 'success' && needs.native-mac-targets.result == 'success' && needs.native-mac-rest.result == 'success' && needs.native-win-agentctl-build.result == 'success' && needs.native-win-agentctl.result == 'success')
       ) &&
       (
         (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||
