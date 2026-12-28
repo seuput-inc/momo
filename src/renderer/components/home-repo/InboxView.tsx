@@ -34,6 +34,7 @@ import { knowledgeGaps } from "./graph-model";
 import { errorText, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
 import { MergeEditor } from "./MergeEditor";
 import { merge3 } from "./merge3";
+import { PipelineStatus } from "./PipelineStatus";
 import { Rows } from "./Rows";
 import { type HomeReading, useHomeRead, useHomeRevision } from "./use-home-read";
 
@@ -262,7 +263,7 @@ function Proposals({ busy, run }: ReturnType<typeof useHomeAction>) {
 	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
 	return (
 		<div className="min-h-0 flex-1 overflow-y-auto p-2">
-			<div className="mb-1 flex min-h-9 items-center gap-3 px-1 [--hit-gap-x:12px] [--hit-gap-y:12px]">
+			<div className="mb-1 flex flex-wrap items-center gap-x-3 gap-y-1.5 px-1 py-1.5 [--hit-gap-x:12px] [--hit-gap-y:12px] max-sm:gap-y-3">
 				{mayManage() && (
 					<Button
 						data-home-curate
@@ -290,6 +291,7 @@ function Proposals({ busy, run }: ReturnType<typeof useHomeAction>) {
 				>
 					{label}
 				</Chip>
+				<PipelineStatus />
 			</div>
 			<Waiting empty={receipts.length === 0 && refused.length === 0 ? words.noProposals : null} reading={inbox} />
 			{receipts.map((receipt, at) => (

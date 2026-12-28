@@ -1,5 +1,13 @@
 /** The home repo page's words. Its own dictionary, loaded with the page: the app's locale files are on the first visit. */
-import type { HomeBlockReason, HomeErrorCode, HomeProposal, HomeReceipt, HomeSync } from "../../shared/home-repo";
+import type {
+	HomeBlockReason,
+	HomeDropReason,
+	HomeErrorCode,
+	HomeProposal,
+	HomeQuorumStatus,
+	HomeReceipt,
+	HomeSync,
+} from "../../shared/home-repo";
 import type { DocumentType } from "../components/home-repo/graph-model";
 import { useLang } from "../lib/i18n";
 
@@ -179,6 +187,11 @@ const en = {
 	jitHits: "JIT {n}",
 	autoSkills: "Skills {n}",
 	automation: "Last sync {time}\nActive curator {device}\nJIT hits (24h) {hits}\nAutomatic skills {skills}",
+	nextRun: "Next run in {time}",
+	nextRunDue: "Running soon",
+	votes: "Votes {n} · Need {need}",
+	dropped: "Dropped",
+	sinceStart: "Since app start",
 	noProposals: "No proposals waiting",
 	noHistory: "No history",
 	noConflicts: "No conflicts",
@@ -278,6 +291,31 @@ const statesEn: Record<HomeReceipt["state"], string> = {
 	unknown: "Checking GitHub",
 	published: "Applied",
 	rejected: "Not applied",
+};
+
+const stagesEn = {
+	completedTurns: "Turns",
+	trackerPreserved: "Tracked",
+	checksVerified: "Verified",
+	candidatesCreated: "Candidates",
+	queued: "Queued",
+	voteWaits: "Vote waits",
+	published: "Published",
+	rejected: "Rejected",
+};
+const dropsEn: Record<Exclude<HomeDropReason, "waiting_for_quorum">, string> = {
+	missing_session_generation: "Unknown session",
+	no_verified_check: "No check",
+	unsupported_command: "Unsupported command",
+	no_reusable_candidate: "Nothing reusable",
+	evidence_expired: "Evidence expired",
+	firewall_blocked: "Firewall blocked",
+};
+const quorumEn: Record<NonNullable<HomeQuorumStatus["reason"]>, string> = {
+	offline: "Offline",
+	head_mismatch: "HEAD mismatch",
+	membership_changed: "Devices changed",
+	vote_refused: "Vote refused",
 };
 
 const ko: typeof en = {
@@ -454,6 +492,11 @@ const ko: typeof en = {
 	jitHits: "JIT {n}",
 	autoSkills: "스킬 {n}",
 	automation: "마지막 동기화 {time}\n활성 사서 {device}\nJIT 적중(24시간) {hits}\n자동 스킬 {skills}",
+	nextRun: "다음 실행 {time} 뒤",
+	nextRunDue: "곧 실행",
+	votes: "투표 {n} · 필요 {need}",
+	dropped: "탈락",
+	sinceStart: "앱 실행 후",
 	noProposals: "대기 중인 제안 없음",
 	noHistory: "이력 없음",
 	noConflicts: "충돌 없음",
@@ -553,10 +596,56 @@ const statesKo: typeof statesEn = {
 	published: "반영됨",
 	rejected: "반영 안 됨",
 };
+const stagesKo: typeof stagesEn = {
+	completedTurns: "턴",
+	trackerPreserved: "추적",
+	checksVerified: "검증",
+	candidatesCreated: "후보",
+	queued: "등록",
+	voteWaits: "투표 대기",
+	published: "게시",
+	rejected: "거절",
+};
+const dropsKo: typeof dropsEn = {
+	missing_session_generation: "세션 확인 불가",
+	no_verified_check: "검증 없음",
+	unsupported_command: "미지원 명령",
+	no_reusable_candidate: "재사용 내용 없음",
+	evidence_expired: "근거 만료",
+	firewall_blocked: "방화벽 차단",
+};
+const quorumKo: typeof quorumEn = {
+	offline: "오프라인",
+	head_mismatch: "HEAD 불일치",
+	membership_changed: "기기 구성 변경",
+	vote_refused: "투표 거절",
+};
 
 const WORDS = {
-	en: { ...en, sync_: syncEn, errors: errorsEn, reasons: reasonsEn, kinds: kindsEn, types: typesEn, states: statesEn },
-	ko: { ...ko, sync_: syncKo, errors: errorsKo, reasons: reasonsKo, kinds: kindsKo, types: typesKo, states: statesKo },
+	en: {
+		...en,
+		sync_: syncEn,
+		errors: errorsEn,
+		reasons: reasonsEn,
+		kinds: kindsEn,
+		types: typesEn,
+		states: statesEn,
+		stages: stagesEn,
+		drops: dropsEn,
+		quorum: quorumEn,
+	},
+	ko: {
+		...ko,
+		sync_: syncKo,
+		errors: errorsKo,
+		reasons: reasonsKo,
+		kinds: kindsKo,
+		types: typesKo,
+		states: statesKo,
+		stages: stagesKo,
+		drops: dropsKo,
+		quorum: quorumKo,
+	},
 };
 export type HomeWords = (typeof WORDS)["en"];
 
