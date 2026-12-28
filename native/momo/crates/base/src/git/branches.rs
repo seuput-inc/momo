@@ -692,7 +692,7 @@ struct Landing {
     diff_base: String,
 }
 
-/// Where the child's own work starts: the base that already holds its tip when it landed (so only uncommitted work is
+/// The landing target: the base that already holds its tip when it landed (so only uncommitted work is
 /// left), else the upstream when it holds the parent's HEAD (a stale local branch never lends the child the upstream's
 /// newer commits), else the parent's HEAD. A tip in no base's history has still landed when a base holds its changes;
 /// the work is then measured from the tip itself.
@@ -746,12 +746,66 @@ async fn landing(git: &Git, cwd: &str, base: &Base, tip: &str) -> Result<Landing
     })
 }
 
+/// A worktree can fork from a named ref or another checkout's HEAD while its primary
+/// checkout stays on an older branch. Only a real creation entry still in this tip's
+/// history can move the comparison past commits missing from the landing target.
+async fn comparison_fork(
+    git: &Git,
+    tree: &WorktreeRef,
+    tip: &str,
+    target: &str,
+) -> Result<Option<(String, String)>, Fault> {
+    let reference = format!("refs/heads/{}", tree.branch);
+    let entry = git
+        .raw(
+            &tree.base_cwd,
+            &[
+                "reflog",
+                "show",
+                "-1",
+                "--grep-reflog=^branch: Created from ",
+                "--format=%H %gs",
+                &reference,
+            ],
+        )
+        .await?;
+    if entry.code != 0 || entry.truncated {
+        return Ok(None);
+    }
+    let line = trimmed(&entry);
+    let Some((start, source)) = line.split_once(" branch: Created from ") else {
+        return Ok(None);
+    };
+    // Checking out a branch's own remote copy does not make it the PR base.
+    let remote = source.strip_prefix("refs/remotes/").unwrap_or(source);
+    if !same_commit(start, start)
+        || remote
+            .split_once('/')
+            .is_some_and(|(_, name)| name == tree.branch)
+        || (start == tip && source == "HEAD")
+        || contains(git, &tree.path, target, start).await?
+        || !contains(git, &tree.path, tip, start).await?
+    {
+        return Ok(None);
+    }
+    // The named base may have advanced. Never follow a deleted or rewritten ref
+    // away from the recorded fork, nor resolve HEAD in a different checkout.
+    if source != "HEAD"
+        && parse::valid_ref_name(source)
+        && let Some(current) = resolve(git, &tree.base_cwd, source).await?
+        && contains(git, &tree.path, &current, start).await?
+    {
+        return Ok(Some((source.to_owned(), current)));
+    }
+    Ok(Some((start[..12].to_owned(), start.to_owned())))
+}
+
 /// Where a child's work starts, measured the way `facts` and `evidence` both read it.
 struct Measure {
     base: Base,
     tip: String,
     landed: bool,
-    /// The ref the branch lands in (or landed in), as `landing` chose it.
+    comparison_base: Option<String>,
     target: String,
     merge_base: String,
 }
@@ -771,8 +825,17 @@ async fn measure_from(
     tip: String,
 ) -> Result<Measure, Fault> {
     let Landing {
-        landed, diff_base, ..
+        landed,
+        mut diff_base,
+        ..
     } = landing(git, &worktree.path, &base, &tip).await?;
+    let mut comparison_base = None;
+    if !landed
+        && let Some((name, target)) = comparison_fork(git, worktree, &tip, &diff_base).await?
+    {
+        comparison_base = Some(name);
+        diff_base = target;
+    }
     // A tip that is its own diff base (squash-landed, or the base's tip itself) is its own merge base.
     let merge_base = if same_commit(&diff_base, &tip) {
         tip.clone()
@@ -783,6 +846,7 @@ async fn measure_from(
         base,
         tip,
         landed,
+        comparison_base,
         target: diff_base,
         merge_base,
     })
@@ -796,9 +860,12 @@ pub struct BranchFacts {
     /// The parent checkout's current branch; none while its HEAD is detached.
     #[serde(default)]
     pub base_branch: Option<String>,
+    /// Displayed fork when the work was based elsewhere. Merges still target `base_branch`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_base: Option<String>,
     #[serde(default)]
     pub commits_ahead: u64,
-    /// Commits in the landing target that the tip lacks; 0 once the branch's own work landed. An older paired host
+    /// Commits in the comparison target that the tip lacks; 0 once the branch's own work landed. An older paired host
     /// leaves it out.
     #[serde(default)]
     pub commits_behind: u64,
@@ -816,8 +883,15 @@ pub struct BranchFacts {
     pub merged: bool,
 }
 
-/// The review board needs only these counts. In particular, it never shows how far behind
-/// the child started (the reason to read its reflog) or the parent checkout's dirty files.
+impl BranchFacts {
+    pub fn comparison_base(&self) -> Option<&str> {
+        self.comparison_base
+            .as_deref()
+            .or(self.base_branch.as_deref())
+    }
+}
+
+/// The review board needs only these counts, without behind or parent dirtiness.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReviewFacts {
     pub branch: String,
@@ -856,7 +930,7 @@ impl From<BranchFacts> for ReviewFacts {
     fn from(facts: BranchFacts) -> Self {
         Self::new(
             facts.branch,
-            facts.base_branch,
+            facts.comparison_base.or(facts.base_branch),
             facts.merged,
             facts.commits_ahead,
             facts.uncommitted + facts.untracked,
@@ -978,11 +1052,11 @@ impl ReviewPass {
             return facts(git, tree).await.map(Into::into);
         };
         let tip = oid.as_str();
-        let (merged, merge_base) = if snapshot.merged.contains(tip) {
-            (true, tip.to_owned())
+        let (merged, merge_base, comparison_base) = if snapshot.merged.contains(tip) {
+            (true, tip.to_owned(), None)
         } else {
             let measure = measure_from(git, tree, snapshot.base.clone(), tip.to_owned()).await?;
-            (measure.landed, measure.merge_base)
+            (measure.landed, measure.merge_base, measure.comparison_base)
         };
         let (commits_ahead, files) = if merged && uncommitted == 0 {
             (0, Vec::new())
@@ -995,7 +1069,7 @@ impl ReviewPass {
         };
         Ok(ReviewFacts::new(
             tree.branch.clone(),
-            snapshot.base.branch.clone(),
+            comparison_base.or_else(|| snapshot.base.branch.clone()),
             merged,
             commits_ahead,
             uncommitted,
@@ -1009,24 +1083,29 @@ pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fau
         base,
         tip,
         landed,
+        comparison_base,
         target,
         merge_base,
     } = measure(git, worktree).await?;
-    let (ahead, behind, created, (files, files_truncated), own, parent) = tokio::try_join!(
+    let (ahead, behind, (files, files_truncated), own, parent) = tokio::try_join!(
         commits_between(git, &worktree.path, &merge_base, &tip),
         commits_between(git, &worktree.path, &tip, &target),
-        created_at(git, &worktree.base_cwd, &worktree.branch),
         changes(git, &worktree.path, &merge_base),
         dirtiness(git, &worktree.path),
         base_dirtiness(git, &worktree.base_cwd),
     )?;
     // An untouched branch "landed" only by sitting in its base's history: how far behind it starts still counts.
-    let has_work = created.is_some_and(|created| created != tip);
+    let landed_work = landed
+        && behind > 0
+        && created_at(git, &worktree.base_cwd, &worktree.branch)
+            .await?
+            .is_some_and(|created| created != tip);
     Ok(BranchFacts {
         branch: worktree.branch.clone(),
         base_branch: base.branch,
+        comparison_base,
         commits_ahead: ahead,
-        commits_behind: if landed && has_work { 0 } else { behind },
+        commits_behind: if landed_work { 0 } else { behind },
         files,
         files_truncated,
         uncommitted: own.tracked,
@@ -2284,6 +2363,55 @@ pub mod tests {
         std::fs::write(dir.join(file), file).unwrap();
         sh(dir, &["add", file]);
         sh(dir, &["commit", "-qm", file]);
+    }
+
+    #[tokio::test]
+    async fn comparison_excludes_history_before_the_workers_fork_on_a_stale_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("base");
+        crate::git::repo_at(&main);
+        sh(&main, &["branch", "test"]);
+        for n in 0..=MAX_FILES {
+            std::fs::write(main.join(format!("inherited-{n}")), "base").unwrap();
+        }
+        sh(&main, &["add", "."]);
+        sh(&main, &["commit", "-qm", "upstream"]);
+        let tree = WorktreeRef {
+            path: dir.path().join("worker").to_string_lossy().into_owned(),
+            branch: "momo/agent/topic".into(),
+            base_cwd: main.to_string_lossy().into_owned(),
+        };
+        sh(&main, &["branch", "--no-track", &tree.branch, "main"]);
+        sh(&main, &["worktree", "add", "-q", &tree.path, &tree.branch]);
+        let fork = sh(&main, &["rev-parse", "main"]);
+        commit(&main, "later");
+        sh(&main, &["checkout", "-q", "test"]);
+        let git = crate::git::run::test_support::git();
+        let worker = std::path::Path::new(&tree.path);
+        commit(worker, "work");
+        let branch = facts(&git, &tree).await.unwrap();
+        assert_eq!((branch.commits_ahead, branch.files.len()), (1, 1));
+        assert_eq!(branch.commits_behind, 1);
+        assert_eq!(branch.files[0].path, "work");
+        assert!(!branch.merged && !branch.files_truncated);
+        assert_eq!(branch.base_branch.as_deref(), Some("test"));
+        assert_eq!(branch.comparison_base(), Some("main"));
+        let board = ReviewPass::default().read(&git, &tree, None).await.unwrap();
+        assert_eq!(board, ReviewFacts::from(branch));
+        let shown = evidence(&git, &tree, 4096).await.unwrap();
+        assert!(shown.diff.contains("+work") && !shown.diff.contains("inherited-"));
+        assert_eq!(shown.diff_omitted, 0);
+
+        // A reused name cannot take the comparison away from the recorded fork.
+        sh(&main, &["branch", "-f", "main", "test"]);
+        let moved = facts(&git, &tree).await.unwrap();
+        assert_eq!(moved.comparison_base(), Some(&fork[..12]));
+        assert_eq!((moved.commits_ahead, moved.files.len()), (1, 1));
+        // Once rebased off that fork, even the recorded commit is no longer evidence.
+        sh(worker, &["rebase", "--onto", "test", &fork]);
+        let rebased = facts(&git, &tree).await.unwrap();
+        assert_eq!(rebased.comparison_base(), Some("test"));
+        assert_eq!((rebased.commits_ahead, rebased.files.len()), (1, 1));
     }
 
     #[tokio::test]

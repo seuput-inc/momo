@@ -30,7 +30,7 @@ pub fn custody_of(facts: &BranchFacts, reported: &[String]) -> Custody {
         format!(
             "{} commit(s) not in {} yet",
             facts.commits_ahead,
-            facts.base_branch.as_deref().unwrap_or("the base")
+            facts.comparison_base().unwrap_or("the base")
         )
     }];
     if facts.uncommitted != 0 {

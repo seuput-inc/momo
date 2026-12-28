@@ -554,6 +554,10 @@ async fn compare_discovers_a_linked_checkout_without_granting_a_merge_binding() 
     let checkout = root.0.join("worker");
     let cwd = checkout.to_str().unwrap();
     crate::git::repo_at(&repo);
+    crate::git::sh(&repo, &["branch", "test"]);
+    std::fs::write(repo.join("upstream"), "inherited\n").unwrap();
+    crate::git::sh(&repo, &["add", "upstream"]);
+    crate::git::sh(&repo, &["commit", "-qm", "base change"]);
     crate::git::sh(&repo, &["worktree", "add", "-qb", "task", cwd, "main"]);
     std::fs::write(checkout.join("README.md"), "new content\n").unwrap();
     crate::git::sh(&checkout, &["commit", "-qam", "worker change"]);
@@ -582,6 +586,22 @@ async fn compare_discovers_a_linked_checkout_without_granting_a_merge_binding() 
         assert!(!text.contains("beta0002"), "{text}");
         assert!(!text.contains("ready to merge with momo_merge"), "{text}");
     }
+    // The primary checkout can switch branches after a worker forks. Comparison
+    // and the Git line on a done report must still describe only that worker.
+    crate::git::sh(&repo, &["checkout", "-q", "test"]);
+    let (text, error) = run(&control, "momo_compare", json!({})).await;
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("branch task → main: 1 commit(s) ahead, 1 file(s) changed"),
+        "{text}"
+    );
+    assert!(!text.contains("inherited"), "{text}");
+    assert!(text.contains("merge: no conflict with test"), "{text}");
+    let tree = control.host.linked_checkout(cwd, None).await.unwrap();
+    let branch = control.host.branch_facts(&tree, None).await.unwrap();
+    let report = crate::agentctl::rules::custody::custody_of(&branch, &["README.md".into()]);
+    assert_eq!(report.line, "Git (task): 1 commit(s) not in main yet.");
+    assert_eq!(report.gap, None);
     assert!(control.host.state().tabs[1].worktree.is_none());
     assert!(
         control
@@ -602,6 +622,8 @@ async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
         main_of(|method, args| match method {
             "branchFacts" if branch_of(args) == "omp/agent/b" => {
                 let mut facts = facts("omp/agent/b", 3);
+                facts["baseBranch"] = json!("test");
+                facts["comparisonBase"] = json!("main");
                 facts["commitsBehind"] = json!(12);
                 Some(facts)
             }
@@ -633,6 +655,10 @@ async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
         "{text}"
     );
     assert_eq!(text.matches("behind main").count(), 1, "{text}");
+    assert!(
+        text.contains("momo_merge targets the parent checkout (test)"),
+        "{text}"
+    );
     assert!(text.contains("Compare runs no tests"), "{text}");
     // Reading them counts as collecting their answers.
     assert!(control.mem().collected.contains("alpha001"));

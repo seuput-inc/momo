@@ -350,6 +350,7 @@ fn facts_of(value: &Value) -> BranchFacts {
     BranchFacts {
         branch: s(&value["branch"]),
         base_branch: value["baseBranch"].as_str().map(str::to_owned),
+        comparison_base: value["comparisonBase"].as_str().map(str::to_owned),
         commits_ahead: value["commitsAhead"].as_u64().unwrap(),
         commits_behind: value["commitsBehind"].as_u64().unwrap_or(0),
         files: value["files"]
