@@ -154,7 +154,7 @@ impl Judged {
                 break;
             }
             if let Err(error) = aside.take(candidate) {
-                eprintln!("[disk-care] kept {error}");
+                super::report_build_hold(&aside.worktree, &error);
             }
         }
         if free && go() {
@@ -293,7 +293,10 @@ impl SetAside {
                 match why {
                     None => self.moved.push(moved),
                     Some(why) => {
-                        eprintln!("[disk-care] kept {}: {why}", moved.candidate.entry);
+                        super::report_build_hold(
+                            &self.worktree,
+                            &format!("{}: {why}", moved.candidate.entry),
+                        );
                         self.restore(&moved);
                     }
                 }
@@ -369,7 +372,10 @@ impl SetAside {
                     folders.push((name, id));
                 }
                 Err(error) => {
-                    eprintln!("[disk-care] kept {}: {error}", moved.candidate.entry);
+                    super::report_build_hold(
+                        &self.worktree,
+                        &format!("{}: {error}", moved.candidate.entry),
+                    );
                     self.restore(&moved);
                 }
             }
@@ -418,7 +424,7 @@ impl Confirmed {
         if let Ok(super::Care::Desktop(service)) = super::current() {
             sweep.bytes = baseline.finish(&service, sweep.count > 0, false).await;
             service.report("worker-builds", serde_json::json!({
-                "count":sweep.count, "sizeBytes":logical, "freedBytes":sweep.bytes, "kept":sweep.kept, "failed":sweep.failed,
+                "count":sweep.count, "sizeBytes":logical, "freedBytes":sweep.bytes, "kept":sweep.kept.values().sum::<usize>(), "keptReasons":sweep.kept, "failed":sweep.failed,
             }));
         }
         Ok(sweep)
@@ -966,15 +972,15 @@ pub(super) mod at {
         {
             return Ok(Some("unverified Momo build cache".to_owned()));
         }
-        if let Some(place) = place
-            && place.proof == super::Proof::Cargo
-            && !cargo_build(&dir, place)
-        {
+        let cargo =
+            place.is_some_and(|p| Path::new(p.entry).ends_with("target") && cargo_build(&dir, p));
+        if place.is_some_and(|p| p.proof == super::Proof::Cargo) && !cargo {
             return Ok(Some("unverified Cargo build".to_owned()));
         }
         let stamped = place.is_some_and(|p| p.proof == super::Proof::Stamp);
         let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
         let mut look = Look {
+            cargo,
             // Under pressure a cache may otherwise be only 30 minutes old.
             // A compiler's incremental state still gets its normal grace.
             incremental_cutoff: place.filter(|place| !place.merged).and_then(|place| {
@@ -996,7 +1002,7 @@ pub(super) mod at {
         {
             look.kept = Some("changed after its install".to_owned());
         }
-        look.inside(&dir, Path::new(""))?;
+        look.inside(&dir, Path::new(""), None)?;
         if look.stamp.is_some_and(|stamp| !stamp.out.is_empty()) {
             return Ok(Some("incomplete build output".to_owned()));
         }
@@ -1004,6 +1010,7 @@ pub(super) mod at {
     }
 
     struct Look<'a> {
+        cargo: bool,
         incremental_cutoff: Option<Duration>,
         place: Option<&'a super::Place<'a>>,
         installed: Option<SystemTime>,
@@ -1011,6 +1018,33 @@ pub(super) mod at {
         scope: &'a Scope,
         kept: Option<String>,
         stamp: Option<Stamp>,
+    }
+
+    // Cargo now puts the hash in its own directory. Only a build-script
+    // run (not a library fingerprint) can account for generated Rust.
+    // Read the sibling through the held directory even after the move.
+    fn script_run(dir: &OwnedFd, path: &Path) -> Option<SystemTime> {
+        let hash = path.file_name()?.to_str()?;
+        let package = path.parent()?;
+        if !super::super::temp_sweep::hex(hash, 16)
+            || !package.parent()?.ends_with("build")
+            || !matches!(path.components().count(), 4 | 5)
+        {
+            return None;
+        }
+        let fp = openat(dir, "fingerprint", FOLDER, Mode::empty()).ok()?;
+        let name = "run-build-script-build-script-build";
+        let mut file = std::fs::File::from(openat(&fp, name, FILE, Mode::empty()).ok()?);
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() != 16 {
+            return None;
+        }
+        let mut digest = [0; 16];
+        file.read_exact(&mut digest).ok()?;
+        if !super::super::temp_sweep::hex(std::str::from_utf8(&digest).ok()?, 16) {
+            return None;
+        }
+        meta.modified().ok()
     }
 
     impl Look<'_> {
@@ -1052,13 +1086,21 @@ pub(super) mod at {
                         | ".cargo-artifact-lock"
                 );
             }
-            // Cargo build scripts generate bindings in build/<crate>/out.
+            // Earlier Cargo releases wrote build/<crate>-<hash>/out.
             if cache == "target"
                 && path.ancestors().any(|a| {
                     a.ends_with("out")
-                        && a.parent()
-                            .and_then(Path::parent)
-                            .is_some_and(|p| p.ends_with("build"))
+                        && a.parent().is_some_and(|unit| {
+                            unit.parent().is_some_and(|p| p.ends_with("build"))
+                                && unit
+                                    .file_name()
+                                    .and_then(OsStr::to_str)
+                                    .and_then(|name| name.rsplit_once('-'))
+                                    .is_some_and(|(package, hash)| {
+                                        !package.is_empty()
+                                            && super::super::temp_sweep::hex(hash, 16)
+                                    })
+                        })
                 })
             {
                 return false;
@@ -1075,7 +1117,12 @@ pub(super) mod at {
         }
 
         /// Keep checking times after finding personal data. A fresh file in a kept folder protects its siblings too.
-        fn inside(&mut self, dir: &OwnedFd, path: &Path) -> io::Result<()> {
+        fn inside(
+            &mut self,
+            dir: &OwnedFd,
+            path: &Path,
+            script: Option<SystemTime>,
+        ) -> io::Result<()> {
             if self.scope.cancelled() {
                 return Err(other("cancelled"));
             }
@@ -1102,7 +1149,12 @@ pub(super) mod at {
                 }
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
                     let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
-                    self.inside(&inner, &at)?;
+                    let generated = if self.cargo && entry.os() == "out" {
+                        script_run(dir, path)
+                    } else {
+                        None
+                    };
+                    self.inside(&inner, &at, generated)?;
                 }
                 let name = entry.os().to_string_lossy();
                 if let Some(locks) = self.locks.as_mut()
@@ -1124,7 +1176,9 @@ pub(super) mod at {
                 }
                 match FileType::from_raw_mode(stat.st_mode) {
                     FileType::RegularFile => {
-                        if self.unexpected_input(&at, &name) {
+                        let generated = name.ends_with(".rs")
+                            && script.is_some_and(|end| written(&stat).is_some_and(|at| at <= end));
+                        if !generated && self.unexpected_input(&at, &name) {
                             self.kept = holds("an unverified source or local file");
                         } else if accessat(dir, entry.os(), Access::READ_OK, AtFlags::empty())
                             .is_err()

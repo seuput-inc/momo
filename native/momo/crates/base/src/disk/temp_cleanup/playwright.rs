@@ -48,10 +48,11 @@ pub(super) fn discover(
         return;
     };
     let Ok(parent) = entry::directory(temp) else {
-        super::skipped(&mut scan.summary, "unreadable");
+        super::skipped(&mut scan.summary, "playwright", "unreadable");
         return;
     };
     scan.add(
+        "playwright",
         Candidate::discover(&parent, path, cutoff, Origin::Playwright(check)).and_then(|item| {
             check(temp)?;
             Ok(item)
@@ -181,7 +182,7 @@ pub(super) fn retire(
             Layout::Shard(digest),
         ) {
             Ok(tree) => pending.push((tree, inspection.bytes)),
-            Err(reason) => super::skipped(report, reason),
+            Err(reason) => super::skipped(report, "playwright", reason),
         }
     }
     if pending.is_empty() {
@@ -213,18 +214,20 @@ pub(super) fn retire(
         if !go() {
             return Err("state_changed");
         }
-        if tree.remove(&root).is_some() {
-            report.add(bytes, 1);
-        } else {
-            all = false;
-            super::skipped(report, "remove_failed");
+        match tree.remove(&root) {
+            Ok(()) => report.add(bytes, 1),
+            Err(error) => {
+                all = false;
+                super::removal_failed(report, "playwright-shard", error);
+            }
         }
     }
-    if all && entry.still_names(&root).is_ok_and(|same| same) {
-        // A new shard may have appeared. Only rmdir can remove this root.
-        entry
-            .remove_empty_directory()
-            .map_err(|_| "remove_failed")?;
+    // A new shard may have appeared. Only rmdir can remove this root.
+    if all
+        && entry.still_names(&root).is_ok_and(|same| same)
+        && let Err(error) = entry.remove_empty_directory()
+    {
+        super::removal_failed(report, "playwright-root", error);
     }
     Ok(())
 }
