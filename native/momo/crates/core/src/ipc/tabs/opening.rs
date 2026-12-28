@@ -137,6 +137,19 @@ pub(crate) fn settle(opening: Option<Opening>, reply: &Value) {
     }
 }
 
+/// Use the normal catalog and launch checks. A wake never asks a window to show the chat.
+pub(crate) fn wake_payload(session: &str, handle: Option<Value>) -> Option<Value> {
+    let mut payload = json!({"sessionPath":session, "background":true});
+    if let Some(handle) = handle {
+        if handle["nativeId"] != session || !handle["backend"].is_object() {
+            return None;
+        }
+        payload["backend"] = handle["backend"].clone();
+        payload["resumeHandle"] = handle;
+    }
+    Some(payload)
+}
+
 pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     Box::pin(async move {
         let opening = opening(&payload);
@@ -154,6 +167,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
         let device = text(&payload, "device");
         let mut path = text(&payload, "sessionPath");
         let picked = text(&payload, "tabId");
+        let background = payload["background"] == true;
 
         if device.is_none()
             && let Some(file) = path.as_deref()
@@ -166,14 +180,22 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                     .iter()
                     .any(|lane| lane["ownerRef"] == live)
                 {
-                    return pool::attach_hosted(win, live, path.ok_or_else(ended)?, None, picked)
-                        .await
-                        .map(Some);
+                    return pool::attach_hosted(
+                        win,
+                        live,
+                        path.ok_or_else(ended)?,
+                        None,
+                        picked,
+                        background,
+                    )
+                    .await
+                    .map(Some);
                 }
                 return pool::attach_catalog(
                     win,
                     text(&row, "ownerTabId").ok_or_else(ended)?,
                     live,
+                    background,
                 )
                 .await
                 .map(Some);
@@ -192,6 +214,8 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
         let handle = resume(&payload, path.as_deref(), backend)?;
         let mut request = PageTab {
             tab: picked.clone(),
+            // Display only. A page can never set agent_opened or obtain a worker's launch privileges.
+            background,
             session_path: path.clone(),
             device: device.clone(),
             backend,
@@ -209,8 +233,15 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
             ..Default::default()
         };
         if let Some(file) = path.as_deref() {
-            if let Some(reply) =
-                pool::reopen_held_file(None, win, file.into(), device.clone(), home).await?
+            if let Some(reply) = pool::reopen_held_file(
+                None,
+                win,
+                file.into(),
+                device.clone(),
+                home,
+                !request.background,
+            )
+            .await?
             {
                 return Ok(Some(reply));
             }
@@ -227,6 +258,7 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
                     file.into(),
                     text(&payload, "kind"),
                     picked,
+                    background,
                 )
                 .await
                 .map(Some);

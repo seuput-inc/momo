@@ -2674,7 +2674,7 @@ impl Ctx {
             pool.entry(tab).map(|entry| {
                 json!({"k": "opener", "tab": tab, "openedBy": entry.opened_by,
                        "openedBySession": entry.opened_by_session, "openedByDevice": entry.opened_by_device,
-                       "agentOpened": entry.agent_opened})
+                       "agentOpened": entry.agent_opened, "background": entry.background})
             })
         });
         if let Some(item) = item {
@@ -3219,6 +3219,7 @@ impl Ctx {
                                 .and_then(|_| tab["liveOpener"].as_str())
                                 .map(str::to_owned),
                             agent_opened: tab["agentOpened"].as_bool() == Some(true),
+                            background: tab["background"] == true,
                             remote_parent: false,
                             former_ids: None,
                             backend_preflight: false,
@@ -3263,7 +3264,7 @@ impl Ctx {
             };
             restored_count += 1;
             restored_ids[index] = Some(tab_id.clone());
-            if first.is_none() {
+            if first.is_none() && tab["background"] != true && tab["agentOpened"] != true {
                 first = Some(tab_id.clone());
             }
             if active_index == i64::try_from(index).ok() {
@@ -3390,6 +3391,7 @@ impl Ctx {
                 entry.opened_by_session = tab["openedBySession"].as_str().map(str::to_string);
                 entry.opened_by_device = tab["openedByDevice"].as_str().map(str::to_string);
                 entry.agent_opened = tab["agentOpened"].as_bool() == Some(true);
+                entry.background = tab["background"] == true;
                 // The file the tab held: it owns it again (F-OWN), as at its acquire. Tabs come in acquisition order.
                 if let Some(file) = tab["sessionFile"].as_str().filter(|file| !file.is_empty()) {
                     if entry.device.is_none() && tab["hosted"] != true {
@@ -3426,7 +3428,8 @@ impl Ctx {
                 // A pending acquire that never wired the window has not claimed it, especially a deferred tab.
                 if super::peer::shows_tabs(win)
                     && !pool.active_by_window.contains(&win)
-                    && (!entry.recovering_acquire || entry.wired_in(win))
+                    && ((!entry.recovering_acquire && !entry.opens_off_strip())
+                        || entry.wired_in(win))
                 {
                     pool.active_by_window.insert(win, id.to_string());
                     pool.visible_by_window.insert(win, vec![id.to_string()]);

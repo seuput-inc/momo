@@ -537,6 +537,9 @@ async fn sanitize(
         if agent_opened {
             descriptor.insert("agentOpened".into(), Value::Bool(true));
         }
+        if candidate.get("background") == Some(&Value::Bool(true)) {
+            descriptor.insert("background".into(), Value::Bool(true));
+        }
         descriptor.extend(parse_bindings(
             candidate,
             session_path.as_deref(),
@@ -559,12 +562,18 @@ async fn sanitize(
             .iter()
             .position(|(_, index)| *index as f64 == source)
     };
+    // A disposable start tab can precede a background Home. Prefer the next ordinary tab.
+    let selectable = |tab: &Map<String, Value>| {
+        tab.get("background") != Some(&Value::Bool(true))
+            && tab.get("agentOpened") != Some(&Value::Bool(true))
+    };
     let mut active_index = index_of_source(requested_active)
         .or_else(|| {
             effective
                 .iter()
-                .position(|(_, index)| *index as f64 > requested_active)
+                .position(|(tab, index)| *index as f64 > requested_active && selectable(tab))
         })
+        .or_else(|| effective.iter().rposition(|(tab, _)| selectable(tab)))
         .unwrap_or(effective.len() - 1);
 
     let mut split: Option<Value> = None;
@@ -838,6 +847,30 @@ mod tests {
         assert_eq!(js_number(" 2 "), 2.0);
         assert_eq!(js_number(""), 0.0);
         assert!(js_number("x").is_nan());
+    }
+
+    #[tokio::test]
+    async fn background_sessions_survive_layout_cleanup_without_becoming_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let checks = Checks {
+            sends: None,
+            out: None,
+            asked: false,
+            bots: None,
+        };
+        let layout = json!({"version":1,"tabs":[
+            {"cwd":dir.path(),"kind":"agent","placeholder":true},
+            {"cwd":dir.path(),"kind":"agent","background":true},
+            {"cwd":dir.path(),"kind":"agent"}
+        ],"activeIndex":0});
+        let restored = sanitize(&layout, &checks, &mut Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored["tabs"][0]["background"], true);
+        assert!(restored["tabs"][0]["agentOpened"].is_null());
+        assert!(restored["tabs"][1]["background"].is_null());
+        assert_eq!(restored["activeIndex"], 1);
     }
 
     #[tokio::test]
