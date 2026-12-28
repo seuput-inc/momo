@@ -48,7 +48,7 @@ pub(super) fn discover(
         return;
     };
     let Ok(parent) = entry::directory(temp) else {
-        scan.summary.failed += 1;
+        super::skipped(&mut scan.summary, "unreadable");
         return;
     };
     scan.add(
@@ -222,7 +222,7 @@ pub(super) fn retire(
             report.add(bytes, 1);
         } else {
             all = false;
-            report.failed += 1;
+            super::skipped(report, "remove_failed");
         }
     }
     if all && entry.still_names(&root).is_ok_and(|same| same) {

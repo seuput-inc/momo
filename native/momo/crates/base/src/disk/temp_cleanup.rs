@@ -92,10 +92,13 @@ enum Origin {
 }
 
 fn skipped(summary: &mut Sweep, reason: &'static str) {
-    match reason {
-        "remove_failed" | "unreadable" | "process_check_failed" => summary.failed += 1,
-        _ => summary.keep(reason),
-    }
+    let message = match reason {
+        "remove_failed" => "Could not finish removing temporary files",
+        "unreadable" => "Could not read the temporary directory or its contents",
+        "process_check_failed" => "Could not verify the running processes and open files",
+        _ => return summary.keep(reason),
+    };
+    summary.fail("temp-folders", &crate::server::Fault::new(reason, message));
 }
 
 /// The caller must hold desktop folder admission while retiring this candidate.
@@ -300,11 +303,11 @@ impl Scan {
         classify: impl Fn(&Path) -> Result<Origin, &'static str>,
     ) {
         let Ok(parent) = entry::directory(root) else {
-            self.summary.failed += 1;
+            skipped(&mut self.summary, "unreadable");
             return;
         };
         let Some(names) = plan::children(&parent) else {
-            self.summary.failed += 1;
+            skipped(&mut self.summary, "unreadable");
             return;
         };
         for name in names {
@@ -364,7 +367,7 @@ fn scan_in(
         #[cfg(target_os = "macos")]
         playwright::discover(&temp, now, pressure, check, &mut scan);
     } else {
-        scan.summary.failed += 1;
+        skipped(&mut scan.summary, "unreadable");
     }
     if let Some(cutoff) = now.checked_sub(TRANSFER_TTL)
         && let Ok(profile) = fs::canonicalize(profile)

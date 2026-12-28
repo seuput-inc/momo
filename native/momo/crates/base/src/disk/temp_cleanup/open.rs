@@ -4,6 +4,10 @@ use super::RootId;
 use std::{collections::HashSet, os::fd::RawFd, process::Command};
 
 pub(super) fn files(exempt: &[RawFd]) -> Result<HashSet<RootId>, &'static str> {
+    inventory(std::process::id(), exempt, listing)
+}
+
+fn listing() -> Option<Vec<u8>> {
     let output = Command::new("/usr/sbin/lsof")
         .env_clear()
         .env("LC_ALL", "en_US.UTF-8")
@@ -16,11 +20,25 @@ pub(super) fn files(exempt: &[RawFd]) -> Result<HashSet<RootId>, &'static str> {
             "-F0pftiD",
         ])
         .output()
-        .map_err(|_| "process_check_failed")?;
-    if !output.status.success() || !output.stderr.is_empty() {
-        return Err("process_check_failed");
+        .ok()?;
+    (output.status.success() && output.stderr.is_empty()).then_some(output.stdout)
+}
+
+fn inventory(
+    own: u32,
+    exempt: &[RawFd],
+    mut read: impl FnMut() -> Option<Vec<u8>>,
+) -> Result<HashSet<RootId>, &'static str> {
+    // A descriptor can close while lsof is listing it, leaving just its
+    // number. Require one complete snapshot. Never combine partial results
+    // or retry a known reader or a failed command.
+    for _ in 0..3 {
+        let listing = read().ok_or("process_check_failed")?;
+        if let Some(held) = parse(&listing, own, exempt) {
+            return Ok(held);
+        }
     }
-    parse(&output.stdout, std::process::id(), exempt).ok_or("process_check_failed")
+    Err("process_check_failed")
 }
 
 fn parse(output: &[u8], own: u32, exempt: &[RawFd]) -> Option<HashSet<RootId>> {
@@ -59,6 +77,27 @@ fn parse(output: &[u8], own: u32, exempt: &[RawFd]) -> Option<HashSet<RootId>> {
         ]);
     }
     seen.then_some(held)
+}
+
+#[test]
+fn a_disappearing_descriptor_needs_a_fresh_complete_inventory() {
+    let partial = b"p11\0\nfcwd\0tDIR\0D0x10\0i5\0\nf6\0\n".to_vec();
+    let fresh = b"p11\0\nfcwd\0tDIR\0D0x10\0i5\0\np12\0\nf6\0tREG\0D0x10\0i8\0\n".to_vec();
+    let mut snapshots = [partial.clone(), fresh.clone()].into_iter();
+    let held = inventory(11, &[6], || snapshots.next()).unwrap();
+    assert!(held.contains(&[0, 16, 0, 8]));
+
+    let mut reads = 0;
+    assert!(
+        inventory(11, &[], || {
+            reads += 1;
+            assert!(reads <= 3);
+            Some(partial.clone())
+        })
+        .is_err()
+    );
+    let mut broken = [None, Some(fresh)].into_iter();
+    assert!(inventory(11, &[], || broken.next().unwrap()).is_err());
 }
 
 #[test]
