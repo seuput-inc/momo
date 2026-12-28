@@ -167,6 +167,46 @@ describe("protocol 2 across host versions", () => {
 		expect(() => parseItemsV2Reply(request, { ...home, workers: [{ ...worker, origin: "invalid" }] })).toThrow();
 	});
 
+	it("puts a question's pictures, sent beside it for older computers, back into it", () => {
+		const image = (name: string) => ({ name, url: `momo-image:${"a".repeat(64)}` });
+		const { links: _links, events: _events, ...base } = item(1);
+		const row = {
+			...base,
+			status: "needs_you",
+			touched: 1,
+			askedAt: null,
+			sessionLinks: [],
+			lastEvent: 1,
+			othersLast: 0,
+		};
+		const decision = { question: "Which?", options: [] };
+		const question = { text: "Two things", options: [], id: 1, decisions: [decision, decision] };
+		const shown = (extra: object) => {
+			const seed = {
+				protocol: 2,
+				kind: "seed",
+				version: "r.1",
+				bots: [bot],
+				counts: {},
+				open: [{ ...row, ...extra }],
+			};
+			const reply = parseItemsV2Reply(feed, seed);
+			// A saved seed reads the same again.
+			expect(parseItemsV2Reply(feed, reply)).toEqual(reply);
+			return reply.kind === "seed" ? reply.open[0] : undefined;
+		};
+		const questionImages = [[image("a.png")], [], [image("b.png")]];
+		expect(shown({ question, questionImages })).toEqual({
+			...row,
+			question: {
+				...question,
+				images: [image("a.png")],
+				decisions: [decision, { ...decision, images: [image("b.png")] }],
+			},
+		});
+		expect(shown({ question })).toEqual({ ...row, question });
+	});
+
 	it("keeps a bot's replacement IDs in a current seed and accepts one without them (#881)", () => {
 		const seed = projectLegacyItemsV2(feed, old([]));
 		expect(parseItemsV2Reply(feed, seed)).toEqual(seed);
