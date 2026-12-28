@@ -11,6 +11,19 @@ function call(id: string, timestamp = 1): AgentMessage {
 	};
 }
 
+function toolcallDelta(id: string, timestamp: number, name = id): AgentSessionEvent {
+	const partial: AgentMessage = {
+		role: "assistant",
+		content: [{ type: "toolCall", id, name, arguments: {} }],
+		timestamp,
+	};
+	return {
+		type: "message_update",
+		message: partial,
+		assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: "{", partial },
+	};
+}
+
 function result(id: string): AgentMessage {
 	return {
 		role: "toolResult",
@@ -228,6 +241,74 @@ describe("tools store behind a snapshot", () => {
 		expect(entryOf(store, "r")).toBe(settled);
 	});
 
+	it("keeps an early tool result as the transcript catches up with its assistant message", () => {
+		const store = createToolsStore();
+		store
+			.getState()
+			.applyEvents([{ type: "message_start", message: { role: "assistant", content: [], timestamp: 1 } }]);
+		store.getState().hydrateMessages([], { turnIsLive: true, keepChangedSince: 0 });
+		store.getState().applyEvents([start("r"), end("r")]);
+		const options = { turnIsLive: true, keepChangedSince: store.getState().revision };
+		store.getState().hydrateMessages([], options);
+		expect(store.getState().streamingTools.get("r")?.status).toBe("done");
+		store.getState().hydrateMessages([call("r")], options);
+		expect(store.getState().streamingTools.size).toBe(0);
+		expect(entryOf(store, "r")).toMatchObject({ status: "done", declaredAt: 1 });
+	});
+
+	it.each([true, false])(
+		"routes a reused id after an early end and its replay (next start delivered: %s)",
+		receivedStart => {
+			const store = createToolsStore();
+			store
+				.getState()
+				.applyEvents([
+					toolcallDelta("r", 1, "read"),
+					start("r"),
+					end("r"),
+					{ type: "message_end", message: call("r") },
+				]);
+			const settled = entryOf(store, "r");
+			expect(settled?.status).toBe("done");
+			// Both the buffered result and the replayed end take finish's already-settled branch.
+			store
+				.getState()
+				.applyEvents([
+					{ type: "message_end", message: result("r") },
+					end("r"),
+					{ type: "message_end", message: call("r", 5) },
+				]);
+			const next = store.getState().entryKeyForCallId("r");
+			if (receivedStart) store.getState().applyEvents([start("r")]);
+			expect(entryOf(store, next)?.status).toBe(receivedStart ? "running" : "pending");
+			// Without a new start there is nothing to overwrite a stale running key.
+			store.getState().applyEvents([end("r")]);
+			expect(entryOf(store, next)?.status).toBe("done");
+			expect(entryOf(store, "r")).toBe(settled);
+		},
+	);
+
+	it.each([true, false])(
+		"drops the running key when the streamed id was settled under its final id (replay: %s)",
+		replay => {
+			const store = createToolsStore();
+			store
+				.getState()
+				.applyEvents([
+					toolcallDelta("r", 1, "read"),
+					start("r"),
+					{ type: "message_end", message: call("final") },
+					end("final"),
+				]);
+			const first = entryOf(store, "r");
+			expect(first?.status).toBe("done");
+			if (replay) store.getState().applyEvents([end("r")]);
+			store.getState().applyEvents([{ type: "message_end", message: call("r", 5) }, end("r")]);
+			expect(entryOf(store, store.getState().entryKeyForCallId("r"))?.status).toBe("done");
+			expect(entryOf(store, "r")).toBe(first);
+		},
+	);
+
 	it("ignores a previous occurrence's result while a reused call id is running", () => {
 		const store = createToolsStore();
 		const old = result("read:0");
@@ -241,8 +322,12 @@ describe("tools store behind a snapshot", () => {
 			]);
 		const key = store.getState().entryKeyForCallId("read:0");
 		expect(entryOf(store, key)?.status).toBe("running");
+		// Rejecting the stale message must leave the real running route ahead of the next queued call.
+		store.getState().applyEvents([{ type: "message_end", message: call("read:0", 7) }]);
+		const next = store.getState().entryKeyForCallId("read:0");
 		store.getState().applyEvents([{ type: "message_end", message: { ...old, timestamp: 6, isError: true } }]);
 		expect(entryOf(store, key)?.status).toBe("error");
+		expect(entryOf(store, next)?.status).toBe("pending");
 		expect(entryOf(store, "read:0")?.status).toBe("done");
 	});
 
@@ -325,19 +410,6 @@ describe("tools store behind a snapshot", () => {
 });
 
 describe("tools store across a hidden stretch", () => {
-	const toolcallDelta = (id: string, timestamp: number): AgentSessionEvent => {
-		const partial: AgentMessage = {
-			role: "assistant",
-			content: [{ type: "toolCall", id, name: id, arguments: {} }],
-			timestamp,
-		};
-		return {
-			type: "message_update",
-			message: partial,
-			assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta: "{", partial },
-		};
-	};
-
 	it("opens a new card for the next message's call when its message_start was missed", () => {
 		const store = createToolsStore();
 		store
@@ -353,6 +425,7 @@ describe("tools store across a hidden stretch", () => {
 
 		const names = [...store.getState().liveTools.values()].map(entry => entry.toolName);
 		expect(names).toEqual(["first", "second"]);
+		expect([...store.getState().streamingTools.keys()]).toEqual(["second"]);
 	});
 
 	it("rebuilds stale cards from the transcript while keeping calls that changed during the fetch", () => {
@@ -464,6 +537,7 @@ describe("tools store layout", () => {
 
 		store.getState().applyEvents([{ type: "message_end", message: assistant }, start("a"), start("b")]);
 		expect(liveKeys()).toEqual(["a", "b"]);
+		expect(store.getState().streamingTools.size).toBe(0);
 		expect(store.getState().finishedTools.size).toBe(0);
 
 		store.getState().applyEvents([update("a", "partial")]);

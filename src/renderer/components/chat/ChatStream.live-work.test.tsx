@@ -1281,7 +1281,7 @@ describe("an omp turn whose error the auto-retry answered past", () => {
  * frames are the bridge's for Claude Code 2.1.356: each parallel call is a step of its own, and the refusal is one
  * call's error result that ends neither its sibling nor the turn.
  */
-describe("Claude Code calls in separate assistant messages", () => {
+describe("tool calls across assistant message boundaries", () => {
 	beforeEach(useTimeoutClock);
 	afterEach(() => vi.useRealTimers());
 
@@ -1344,6 +1344,36 @@ describe("Claude Code calls in separate assistant messages", () => {
 		];
 	};
 	const card = () => host.querySelector("section.omp-execution-group");
+
+	it.each([
+		["compact", "done"],
+		["full", "done"],
+		["compact", "error"],
+		["full", "aborted"],
+	] as const)("keeps an early tool result visible across message_end (%s, %s)", async (detail, outcome) => {
+		useUiStore.getState().setTranscriptDetail(detail);
+		await open();
+		// OMP's Cursor exec bridge runs the call during the stream, even without a toolcall_delta.
+		const sent = Date.now() + (detail === "full" ? 1_000 : -1_000);
+		const [begin, declare, start] = step("early", SESSION_READ, sent + 1);
+		const [end, ...result] = settle("early", SESSION_READ, outcome, outcome === "error", sent + 2);
+		if (outcome === "aborted" && end.type === "tool_execution_end") end.result = { details: { __interrupted: true } };
+		const states = () =>
+			[...host.querySelectorAll("[data-tool-call-id] [data-step-state]")].map(node =>
+				node.getAttribute("data-step-state"),
+			);
+		await play([{ type: "agent_start" }, ...user("Check", sent), begin, start]);
+		expect(states()).toEqual(["running"]);
+		await play([end]);
+		expect(useToolsStore.getState().liveTools.size).toBe(0);
+		const before = states();
+		await play([declare]);
+		const after = states();
+		await play(result);
+		expect([before, after, states()]).toEqual([[outcome], [outcome], [outcome]]);
+		expect(useToolsStore.getState().finishedTools.size).toBe(1);
+		expect(useToolsStore.getState().liveTools.size).toBe(0);
+	});
 
 	it.each(["compact", "full"] as const)("keeps one row per call while a sibling streams (%s)", async detail => {
 		useUiStore.getState().setTranscriptDetail(detail);

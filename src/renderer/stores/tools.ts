@@ -133,9 +133,11 @@ export interface ToolsStore {
 	hydrationVersion: number;
 	/** Pending/running entries by key: the small live set, replaced when one changes. */
 	liveTools: ReadonlyMap<string, ToolEntry>;
+	/** Calls of the open assistant message. OMP can finish a call before the message ends. */
+	streamingTools: ReadonlyMap<string, ToolEntry>;
 	/**
 	 * Latest `tool_execution_update` payload per key, kept out of the entries so
-	 * streaming output never replaces an entry or either map. Dropped once
+	 * streaming output never replaces an entry or a tool map. Dropped once
 	 * `agent_end` commits the run's results.
 	 */
 	partialResults: ReadonlyMap<string, unknown>;
@@ -249,8 +251,8 @@ function newEntryTracking() {
 		nextOccurrenceByCallId: new Map<string, number>(),
 		latestEntryKeyByCallId: new Map<string, string>(),
 		streamEntryKeysByIndex: new Map<number, string>(),
-		/** Timestamp of the assistant message `streamEntryKeysByIndex` belongs to. */
-		streamMessageTimestamp: undefined as AgentMessage["timestamp"],
+		/** Null outside a stream. An open assistant message can omit its timestamp. */
+		streamMessageTimestamp: null as AgentMessage["timestamp"] | null,
 		queuedExecutionKeysByCallId: new Map<string, string[]>(),
 		runningEntryKeyByCallId: new Map<string, string>(),
 		readTargets: new Map<string, { path: string; selector?: string } | null>(),
@@ -303,8 +305,8 @@ export const createToolsStore = () => {
 	 * with this id that has no result yet — including the `aborted` placeholders a history
 	 * rebuild leaves behind, so a late start promotes that card instead of opening a second one
 	 * for the same invocation. Undefined when that call already reported its result: a start
-	 * behind a snapshot that holds the result, or a replay (a new call always ends its message
-	 * first, and a tab that missed that end rebuilds from the transcript on return).
+	 * behind a snapshot that holds the result, or a replay. Reusing a settled id needs its
+	 * own message or argument delta to identify the new occurrence.
 	 */
 	const takeExecutionKey = (callId: string, lookup: (key: string) => ToolEntry | undefined): string | undefined => {
 		const queued = takeQueuedKey(callId);
@@ -379,6 +381,7 @@ export const createToolsStore = () => {
 		finishedVersion: 0,
 		hydrationVersion: 0,
 		liveTools: new Map(),
+		streamingTools: new Map(),
 		partialResults: new Map(),
 		revision: 0,
 		entryKeyForCallId: id => tracking.latestEntryKeyByCallId.get(id) ?? id,
@@ -429,6 +432,7 @@ export const createToolsStore = () => {
 						tools.set(key, { ...entry, status: "running" });
 				}
 			const partialResults = new Map<string, unknown>();
+			const streamingTools = new Map<string, ToolEntry>();
 			if (since !== undefined) {
 				const kept = new Set<string>();
 				const transcriptKeys = new Set(tools.keys());
@@ -436,8 +440,18 @@ export const createToolsStore = () => {
 					kept.add(key);
 					tools.set(key, entry);
 				};
+				// A snapshot may have caught up with the declaration but not its early result yet.
+				for (const [key, entry] of state.streamingTools) {
+					const declared = tools.get(key);
+					if (!declared) {
+						keep(key, entry);
+						streamingTools.set(key, entry);
+					} else if (!hasResult(declared) && hasResult(entry)) {
+						keep(key, { ...entry, declaredAt: declared.declaredAt });
+					}
+				}
 				for (const [key, revision] of previous.writtenAt) {
-					if (revision <= since) continue;
+					if (revision <= since || kept.has(key)) continue;
 					const entry = selectToolEntry(state, key);
 					// A persisted result settles a call that has none of its own (an end event
 					// was missed). Preserve fresher wire evidence, not an in-flight placeholder.
@@ -480,9 +494,9 @@ export const createToolsStore = () => {
 				for (const timestamp of previous.endedMessages) tracking.endedMessages.add(timestamp);
 				for (const key of kept)
 					if (state.partialResults.has(key)) partialResults.set(key, state.partialResults.get(key));
-				const streaming = [...previous.streamEntryKeysByIndex].filter(([, key]) => kept.has(key));
-				if (streaming.length > 0) {
-					tracking.streamEntryKeysByIndex = new Map(streaming);
+				if (!tracking.endedMessages.has(String(previous.streamMessageTimestamp))) {
+					for (const [index, key] of previous.streamEntryKeysByIndex)
+						if (streamingTools.has(key)) tracking.streamEntryKeysByIndex.set(index, key);
 					tracking.streamMessageTimestamp = previous.streamMessageTimestamp;
 				}
 				// Read metadata no snapshot carries for a call that has not started yet.
@@ -496,6 +510,7 @@ export const createToolsStore = () => {
 			}
 			set({
 				...toolEntriesState(tools),
+				streamingTools,
 				finishedVersion: state.finishedVersion + 1,
 				hydrationVersion: state.hydrationVersion + 1,
 				partialResults,
@@ -534,11 +549,12 @@ export const createToolsStore = () => {
 		},
 		applyEvents: events => {
 			const state = get();
-			// The finished map changes in place; the live set and the partial
-			// slots are copied on first write. Batches without tool events (the
+			// The finished map changes in place. The smaller maps are
+			// copied on first write. Batches without tool events (the
 			// common case — text/thinking deltas) write nothing and publish nothing.
 			const finished = state.finishedTools;
 			let live: Map<string, ToolEntry> | null = null;
+			let streaming: Map<string, ToolEntry> | undefined;
 			let partials: Map<string, unknown> | null = null;
 			let finishedChanged = false;
 			let wrote = false;
@@ -546,9 +562,32 @@ export const createToolsStore = () => {
 			const liveNow = (): ReadonlyMap<string, ToolEntry> => live ?? state.liveTools;
 			const writableLive = () => (live ??= new Map(state.liveTools));
 			const lookup = (key: string): ToolEntry | undefined => liveNow().get(key) ?? finished.get(key);
+			const streamNow = () => streaming ?? state.streamingTools;
+			const clearStream = () => {
+				tracking.streamMessageTimestamp = null;
+				tracking.streamEntryKeysByIndex.clear();
+				if (streamNow().size) streaming = new Map();
+			};
+			// Cursor exec may announce a call by execution alone, without an argument delta.
+			const streamKey = (index: number, id: string) => {
+				const indexed = tracking.streamEntryKeysByIndex.get(index);
+				if (indexed) return indexed;
+				const latest = tracking.latestEntryKeyByCallId.get(id);
+				return latest && streamNow().has(latest) ? latest : allocateEntryKey(id);
+			};
 			const put = (key: string, entry: ToolEntry): void => {
 				wrote = true;
 				tracking.writtenAt.set(key, revision);
+				// Only the open message can acquire a new call. An update to an older call
+				// cannot move it here, regardless of the host and renderer clock offset.
+				if (
+					tracking.streamMessageTimestamp !== null &&
+					entry.declaredAt === undefined &&
+					(streamNow().has(key) || !lookup(key))
+				) {
+					streaming ??= new Map(state.streamingTools);
+					streaming.set(key, entry);
+				}
 				if (entry.status === "pending" || entry.status === "running") {
 					writableLive().set(key, entry);
 					if (finished.delete(key)) finishedChanged = true;
@@ -565,7 +604,13 @@ export const createToolsStore = () => {
 				callId: string,
 				end: AgentMessage | Extract<AgentSessionEvent, { type: "tool_execution_end" }>,
 			) => {
-				const running = tracking.runningEntryKeyByCallId.get(callId);
+				// A streamed id can already have settled under its final id. Drop that
+				// route before it can hide a queued occurrence or a replay returns early.
+				let running = tracking.runningEntryKeyByCallId.get(callId);
+				if (running && !liveNow().has(running)) {
+					tracking.runningEntryKeyByCallId.delete(callId);
+					running = undefined;
+				}
 				const queued = tracking.queuedExecutionKeysByCallId.get(callId)?.[0];
 				const key = running ?? queued ?? tracking.latestEntryKeyByCallId.get(callId);
 				if (!key) return;
@@ -610,7 +655,7 @@ export const createToolsStore = () => {
 							tracking.endedMessages.has(String(timestamp))
 						)
 							break;
-						tracking.streamEntryKeysByIndex.clear();
+						clearStream();
 						tracking.streamMessageTimestamp = timestamp;
 						break;
 					}
@@ -622,7 +667,7 @@ export const createToolsStore = () => {
 						// the index → key map can still hold the last message's calls.
 						// Same new-message test as the messages store: the timestamp.
 						if (tracking.streamMessageTimestamp !== event.message.timestamp) {
-							tracking.streamEntryKeysByIndex.clear();
+							clearStream();
 							tracking.streamMessageTimestamp = event.message.timestamp;
 						}
 						const ame = event.assistantMessageEvent;
@@ -633,11 +678,8 @@ export const createToolsStore = () => {
 							// tool-call id from the very first delta.
 							const block = Array.isArray(ame.partial?.content) ? ame.partial.content[ame.contentIndex] : null;
 							if (block?.type !== "toolCall") break;
-							let key = tracking.streamEntryKeysByIndex.get(ame.contentIndex);
-							if (!key) {
-								key = allocateEntryKey(block.id);
-								tracking.streamEntryKeysByIndex.set(ame.contentIndex, key);
-							}
+							const key = streamKey(ame.contentIndex, block.id);
+							tracking.streamEntryKeysByIndex.set(ame.contentIndex, key);
 							bindCallEntryKey(block, block.id, key);
 							const existing = lookup(key);
 							const previous = existing?.streamingArgs ?? "";
@@ -659,9 +701,7 @@ export const createToolsStore = () => {
 									streamingArgs,
 									result: null,
 									isError: false,
-									// The streaming message's clock, as its message_end's entries: the live work card keeps the
-									// calls that started with this message (`startTime >= its timestamp`), and on a paired
-									// computer that clock is the host's, not this window's.
+									// Stay on the host's clock until a local execution start arrives.
 									startTime: timestampMs(event.message.timestamp, Date.now()),
 									endTime: null,
 								});
@@ -692,11 +732,12 @@ export const createToolsStore = () => {
 						for (const [contentIndex, block] of event.message.content.entries()) {
 							if (block.type !== "toolCall") continue;
 							const identity = callIdentity(event.message, block.id);
-							const key = tracking.streamEntryKeysByIndex.get(contentIndex) ?? allocateEntryKey(block.id);
+							const key = streamKey(contentIndex, block.id);
 							bindCallEntryKey(block, block.id, key);
-							appendToGroup(tracking.queuedExecutionKeysByCallId, block.id, key);
 							if (identity) tracking.endedCallKeys.set(identity, key);
 							const existing = lookup(key);
+							if (!existing || existing.status === "pending")
+								appendToGroup(tracking.queuedExecutionKeysByCallId, block.id, key);
 							// Bridge read metadata travels beside the message and can arrive first.
 							const readGroup = tracking.readTargets.has(block.id)
 								? tracking.readTargets.get(block.id)
@@ -728,7 +769,7 @@ export const createToolsStore = () => {
 								});
 							}
 						}
-						tracking.streamEntryKeysByIndex.clear();
+						clearStream();
 						break;
 					}
 					case "tool_execution_start": {
@@ -775,6 +816,7 @@ export const createToolsStore = () => {
 						finish(event.toolCallId, event);
 						break;
 					case "agent_end": {
+						if (event.isTerminal !== false) clearStream();
 						// The run's results are committed now: point finished entries at
 						// the committed messages (the transcript keeps those) instead of
 						// the end events' own copies, and release their partial slots.
@@ -838,9 +880,10 @@ export const createToolsStore = () => {
 				}
 			}
 
-			if (!wrote && !finishedChanged && !live && !partials) return;
+			if (!wrote && !finishedChanged && !live && !streaming && !partials) return;
 			set({
 				...(live ? { liveTools: live } : {}),
+				...(streaming ? { streamingTools: streaming } : {}),
 				...(partials ? { partialResults: partials } : {}),
 				...(finishedChanged ? { finishedVersion: state.finishedVersion + 1 } : {}),
 				...(wrote ? { revision } : {}),
@@ -854,6 +897,7 @@ export const createToolsStore = () => {
 				finishedVersion: state.finishedVersion + 1,
 				hydrationVersion: 0,
 				liveTools: new Map(),
+				streamingTools: new Map(),
 				partialResults: new Map(),
 				revision: state.revision + 1,
 			});
