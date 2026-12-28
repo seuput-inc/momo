@@ -643,7 +643,16 @@ async fn a_paired_members_chat_that_became_the_home_is_never_stopped() {
     mini.control.set_home_chat(rex, &first).await.unwrap();
     stop().await;
     mini.settles().await;
-    assert_eq!(mac.last().turns[0].state, "stopped");
+    // A status query can observe the move to Home before the stop reaches the group.
+    let turn = &mac.last().turns[0];
+    assert!(!turn.open());
+    assert!(
+        turn.state == "stopped"
+            || (turn.state == "failed" && turn.error.as_deref() == Some("Its chat was closed.")),
+        "unexpected group outcome: {} {:?}",
+        turn.state,
+        turn.error
+    );
     assert!(mini.aborted().is_empty(), "the home chat goes on");
     // Stopped before its turn shows: the stop waits for it, and by then the chat is the home.
     mac.post("Two?").await;
