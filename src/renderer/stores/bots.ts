@@ -530,13 +530,18 @@ export function botOfSession(
 		: undefined;
 }
 
-/** Prefer the host's dedicated lane id. A registered Home can outlive a folder rename. */
-export function botOfTab(tab: SessionTab | undefined, bots: readonly Bot[]): Bot | undefined {
+/** Prefer the host's dedicated lane id. A worker can share the folder without being a bot chat. */
+export function botOfTab(
+	tab: SessionTab | undefined,
+	bots: readonly Bot[],
+	match: "chat" | "chat-or-folder" = "chat-or-folder",
+): Bot | undefined {
 	if (!tab) return;
 	if (tab.botChatId) return bots.find(bot => bot.id === tab.botChatId && bot.device === tab.device);
 	const options = sessionPathOptionsForDevice(tab.device);
 	return (
-		botOfSession(bots, tabSessionPath(tab), tab.device, options) ?? botOfFolder(bots, tab.cwd, tab.device, options)
+		botOfSession(bots, tabSessionPath(tab), tab.device, options) ??
+		(match === "chat" ? undefined : botOfFolder(bots, tab.cwd, tab.device, options))
 	);
 }
 

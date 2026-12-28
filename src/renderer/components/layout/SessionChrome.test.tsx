@@ -1,7 +1,7 @@
 import { parseHTML } from "linkedom";
 import { act, Profiler } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Bot, BotWorker, Room } from "../../../shared/bots";
 import type { RemoteState } from "../../../shared/ipc-types";
 import type { BotUsageDay, RpcResponse } from "../../../shared/rpc-types";
@@ -15,7 +15,7 @@ import { useAccountsStore } from "../../stores/accounts";
 import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { useMessagesStore } from "../../stores/messages";
-import { openPageTab, usePageTabs } from "../../stores/page-tabs";
+import { openPageTab, pageTabId, usePageTabs } from "../../stores/page-tabs";
 import { useRemoteStore } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
 import { sessionListFeed } from "../../stores/session-list";
@@ -25,7 +25,9 @@ import { useTabsStore } from "../../stores/tabs";
 import { useToastStore } from "../../stores/toast";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
+import { botPageKey } from "../bots/bot-page";
 import { DesktopSessionTabs } from "./DesktopSessionTabs";
+import { preloadPanelViews } from "./panel-view-slot";
 import { WebSessionBar } from "./SessionChrome";
 
 /** What the computer running tab `tabId` says of its session (main's `SessionSummaries`), its only session there. */
@@ -163,6 +165,9 @@ const tabsApi = {
 
 let container: TestElement;
 let root: Root;
+
+// The desktop strip starts this import even when a focused run skips the web bar tests.
+beforeAll(() => preloadPanelViews());
 
 async function mount(tabId?: string, bar = <WebSessionBar />): Promise<void> {
 	container = document.createElement("div") as unknown as TestElement;
@@ -887,6 +892,187 @@ describe("DesktopSessionTabs", () => {
 		});
 		await mount(undefined, <DesktopSessionTabs />);
 	};
+
+	const botStrip = async () => {
+		const state = useBotsStore.getState().state;
+		onTestFinished(() => useBotsStore.setState({ state }));
+		const home = "/sessions/home.jsonl";
+		const local: Bot = { ...quietBots(home, true)[0]!, workers: [] };
+		// The same bot id and path on another computer belong to a different bot.
+		const remote: Bot = { ...local, name: "Courier", device: "host", avatarShape: "cat", avatarColor: "mint" };
+		useBotsStore.setState({ state: { ...state, bots: [local, remote], items: [] } });
+		const base = {
+			cwd: local.folder,
+			kind: "chat",
+			status: "ready",
+			unreadDone: false,
+			backend: { kind: "provider_cli", provider: "antigravity" },
+		} as const;
+		useTabsStore.setState({
+			tabs: [
+				{ ...base, id: "local", sessionPath: home },
+				{ ...base, id: "remote", device: remote.device, botChatId: remote.id, sessionPath: home },
+				{ ...base, id: "ordinary", sessionPath: "/sessions/ordinary.jsonl" },
+				{ ...base, id: "worker", kind: "agent", openedBy: "local", stripVisible: true },
+			],
+			activeTabId: "local",
+		});
+		await mount(undefined, <DesktopSessionTabs />);
+		return { local, remote, home };
+	};
+
+	it("shows each host's bot face instead of the backend and keeps ordinary chats and workers unchanged", async () => {
+		const { local, remote } = await botStrip();
+		const mark = '[data-provider-mark="antigravity"]';
+		expect(chip("local").querySelector("[data-bot-face]")?.getAttribute("data-bot-face")).toBe(local.id);
+		expect(chip("remote").querySelector("[data-bot-face]")?.getAttribute("data-face-shape")).toBe(remote.avatarShape);
+		for (const id of ["local", "remote"]) expect(chip(id).querySelector(mark)).toBeNull();
+		for (const id of ["ordinary", "worker"]) {
+			expect(chip(id).querySelector(mark)).not.toBeNull();
+			expect(chip(id).querySelector("[data-bot-avatar]")).toBeNull();
+		}
+	});
+
+	const spinning = (id: string) => chip(id).querySelectorAll('[role="status"] svg').length;
+
+	it("shows one spinner for a bot's own turn, including a paired bot in the background", async () => {
+		const { home, remote } = await botStrip();
+		const order = tabIds();
+		const spin = () => ["local", "remote", "ordinary", "worker"].map(spinning);
+		expect(spin()).toEqual([0, 0, 0, 0]);
+		// A dedicated lane can start a turn before its host has reported a file.
+		await act(async () => {
+			useTabsStore.setState(s => ({
+				tabs: s.tabs.map(tab => (tab.id === "remote" ? { ...tab, sessionPath: undefined } : tab)),
+			}));
+			summarize("remote", { status: "running" }, remote.device);
+		});
+		expect(spin()).toEqual([0, 1, 0, 0]);
+		expect(chip("remote").querySelector("[data-bot-face]")).not.toBeNull();
+		expect(chip("remote").textContent).toContain(translate("titlebar.status.working"));
+		await act(async () => summarize("local", { sessionPath: home, status: "running" }));
+		expect(spin()).toEqual([1, 1, 0, 0]);
+		await act(async () => useTabsStore.setState({ activeTabId: "ordinary" }));
+		expect(spin()).toEqual([1, 1, 0, 0]);
+		await act(async () => summarize("remote", {}, remote.device));
+		expect(spin()).toEqual([1, 0, 0, 0]);
+		await act(async () => summarize("local", { sessionPath: home }));
+		expect(spin()).toEqual([0, 0, 0, 0]);
+		expect(tabIds()).toEqual(order);
+	});
+
+	it("keeps the owning bot busy until the last worker finishes", async () => {
+		const { local, remote, home } = await botStrip();
+		const worker: BotWorker = {
+			session: "/project/build.jsonl",
+			cwd: "/project",
+			title: "Build",
+			branch: null,
+			since: local.createdAt,
+			state: "working",
+		};
+		const show = (bots: Bot[]) => act(async () => useBotsStore.setState(s => ({ state: { ...s.state, bots } })));
+		const active = { ...local, workers: [worker] };
+		await show([active, remote]);
+		expect([spinning("local"), spinning("remote")]).toEqual([1, 0]);
+		expect(chip("local").querySelector(".omp-titlebar-status")?.getAttribute("data-tone")).toBe("busy");
+		await act(async () => summarize("local", { sessionPath: home, status: "running" }));
+		expect(spinning("local")).toBe(1);
+		await act(async () => summarize("local", { sessionPath: home }));
+		expect(spinning("local")).toBe(1);
+		await show([active, { ...remote, workers: [worker] }]);
+		expect([spinning("local"), spinning("remote")]).toEqual([1, 1]);
+		await act(async () => summarize("build", { sessionPath: worker.session, status: "ready" }, remote.device));
+		expect([spinning("local"), spinning("remote")]).toEqual([1, 0]);
+		await show([{ ...local, workers: [{ ...worker, state: "idle" }] }, remote]);
+		expect(spinning("local")).toBe(0);
+		expect(chip("local").querySelector(".omp-titlebar-status")?.getAttribute("data-tone")).toBe("ready");
+		expect(tabIds()).toEqual(["local", "remote", "ordinary", "worker"]);
+	});
+
+	it("follows live item links by device and ignores a disconnected host's last activity", async () => {
+		const { home, remote } = await botStrip();
+		const item = {
+			id: "item",
+			bot: remote.id,
+			device: remote.device,
+			session: home,
+			title: "Build",
+			status: "working",
+			number: 1,
+			version: 1,
+			createdAt: remote.createdAt,
+			updatedAt: remote.createdAt,
+			lastEvent: 1,
+			othersLast: 0,
+			touched: 1,
+			askedAt: null,
+		} as const;
+		const show = (live: true | undefined, online = true) =>
+			act(async () =>
+				useBotsStore.setState(s => ({
+					state: {
+						...s.state,
+						items: [{ ...item, sessionLinks: [], live }],
+						remote: [{ device: "host", name: "Studio", online, bots: [remote], items: [] }],
+					},
+				})),
+			);
+		await show(true);
+		expect([spinning("local"), spinning("remote")]).toEqual([0, 1]);
+		await show(undefined);
+		expect(spinning("remote")).toBe(0);
+		await show(true, false);
+		expect(spinning("remote")).toBe(0);
+		expect(chip("remote").querySelector("[data-bot-avatar]")).not.toBeNull();
+	});
+
+	it("keeps the same work mark on a bot's page after closing Home, including a late worker link", async () => {
+		const { remote, home } = await botStrip();
+		const feed = sessionListFeed("global", remote.device).store;
+		const previous = feed.getState().sessions;
+		onTestFinished(() => {
+			feed.setState({ sessions: previous });
+			usePageTabs.setState({ tabs: [], order: [] });
+			useUiStore.getState().closeDestination();
+		});
+		const key = botPageKey(remote.id, remote.device);
+		await act(async () => openPageTab("bot", key, "items"));
+		const page = pageTabId("bot", key);
+		await act(async () => summarize("remote", { sessionPath: home, status: "running" }, remote.device));
+		expect([spinning("remote"), spinning(page)]).toEqual([1, 1]);
+		await act(async () => {
+			useTabsStore.setState(s => ({ tabs: s.tabs.filter(tab => tab.id !== "remote") }));
+			summarize("remote", { sessionPath: home }, remote.device);
+		});
+		expect(spinning(page)).toBe(0);
+		const path = "/sessions/build.jsonl";
+		await act(async () => summarize("build", { sessionPath: path, status: "running" }, remote.device));
+		expect(spinning(page)).toBe(0);
+		await act(async () =>
+			feed.setState({
+				sessions: [
+					{
+						id: "build",
+						path,
+						cwd: "/project",
+						openedBySession: home,
+						title: "Build",
+						firstMessage: "",
+						messageCount: 1,
+						status: "pending",
+						size: 10,
+						created: remote.createdAt,
+						modified: remote.createdAt,
+					},
+				],
+			}),
+		);
+		expect(spinning(page)).toBe(1);
+		await act(async () => summarize("build", { sessionPath: path }, remote.device));
+		expect(spinning(page)).toBe(0);
+		expect(tabIds()).toEqual(["local", "ordinary", "worker", page]);
+	});
 
 	it("stands a group's room and a bot's page among the sessions, with their own names, menu and ✕", async () => {
 		const state = useBotsStore.getState().state;
