@@ -348,6 +348,11 @@ jobs:
             args: --project=renderer --shard=2/2
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        # 52408962346 spent 424 s inside fetch. Let checkout retry a stalled
+        # HTTP transfer, keeping the full job timeout for transfers making progress.
+        env:
+          GIT_HTTP_LOW_SPEED_LIMIT: "1"
+          GIT_HTTP_LOW_SPEED_TIME: "60"
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: 1.4.5

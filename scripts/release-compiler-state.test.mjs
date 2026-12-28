@@ -104,11 +104,15 @@ describe("release compiler state", () => {
 					env: {
 						...process.env,
 						PROFILE: "debug",
+						GITHUB_ACTION_PATH: join(import.meta.dirname, "../.github/actions/save-compiler-state"),
 						RUNNER_TEMP: temp,
 						GITHUB_OUTPUT: join(root, "outputs"),
 					},
 					stdio: "pipe",
 				});
+			shell(join(root, "producer"), save[0].run, stage);
+			// An already completed pack is reused even after its source is gone.
+			rmSync(source, { recursive: true });
 			shell(join(root, "producer"), save[0].run, stage);
 			const unpack = () => shell(root, restore[3].run, root);
 			unpack();

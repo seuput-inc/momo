@@ -20,8 +20,11 @@ runs:
       run: |
         set -euo pipefail
         git rev-parse HEAD:native/momo > "$RUNNER_TEMP/native-tree"
-        # As in actions/cache, compress large rustc snapshots with the runner's parallel zstd.
-        tar -C "target/$PROFILE/incremental" -cf - . | zstd -T0 -1 -o "$RUNNER_TEMP/incremental.tar.zst"
+        # The dedicated Mac job can finish packing during libtest. Retry a failed
+        # background pack here, with the same path used by all other producers.
+        if [[ ! -s "$RUNNER_TEMP/incremental.tar.zst" ]]; then
+          bash "$GITHUB_ACTION_PATH/pack.sh" "$PROFILE" -T0
+        fi
     - if: ${{ !cancelled() && steps.pack.outcome == 'success' }}
       continue-on-error: true
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

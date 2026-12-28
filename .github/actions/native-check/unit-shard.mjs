@@ -27,13 +27,14 @@
 // The Windows release exports its one agentctl binary and test groups to dependent runners.
 // Usage (in native/momo): node unit-shard.mjs <index>/<total> | --run-agentctl <group>
 
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 /** Stay well under Windows CreateProcessW's 32,767-char command-line limit while keeping batch count small. */
 export const MAX_BATCH_CHARS = 18_000;
@@ -496,9 +497,11 @@ async function* buildBinaries(selection, environment, onExit) {
 // occupy both workers when a heavy crate arrives. macOS streams every crate.
 function startOnLink(name, platform, releaseUnits) {
 	// Services took 280 s in 52258325593. Its dedicated Windows pair never has
-	// base or agentctl competing for the two workers. Keep other shards' order.
+	// base or agentctl competing for the two workers. Integration can also
+	// run core (140 s in 52408962346) while Cargo finishes the remaining targets.
 	return (
 		HEAVY_FIRST_CRATES.includes(name) ||
+		(platform === "win32" && releaseUnits === "momo_core" && name === "momo_core") ||
 		(platform === "win32" && releaseUnits === "momo_agent,momo_services" && name === "momo_services")
 	);
 }
@@ -650,6 +653,22 @@ function splitEnvironment(filter, withIntegration, metadataJson, tag) {
 	return { env, dir };
 }
 
+// Cargo no longer writes incremental state after exit. In 52408962346 the
+// dedicated Mac job then ran tests for another 116 s before a 12 s pack.
+// Use background CPU and disk scheduling, leaving libtest the foreground.
+async function packDuringTests() {
+	const started = Date.now();
+	try {
+		const script = fileURLToPath(new URL("../save-compiler-state/pack.sh", import.meta.url));
+		const args = ["bash", script, "debug", "--single-thread"];
+		if (process.platform === "darwin") args.unshift("/usr/sbin/taskpolicy", "-b");
+		await promisify(execFile)(args[0], args.slice(1));
+		console.log(`[native-check] packed compiler state in ${Date.now() - started}ms`);
+	} catch (error) {
+		console.warn(`[native-check] background packing failed, retrying after tests: ${error.message}`);
+	}
+}
+
 async function main() {
 	if (process.argv[2] === "--run-agentctl") {
 		await runAgentctlGroup(agentctlPath(process.env.RUNNER_TEMP), process.env.AGENTCTL_SHA256, process.argv[3]);
@@ -671,7 +690,8 @@ async function main() {
 	// The same image built all ten crates' unit tests in 192 s (v0.18.0) and 587 s (v0.18.2): name each leg's machine.
 	console.log(`${tag}: runner has ${os.cpus().length} CPUs and ${gib(os.totalmem())} GiB of memory`);
 	// The split needs dependency edges, but fetching other platforms' registry crates on each runner is wasted work.
-	const resolve = filter
+	// Integration keeps all libraries, so it never consults dependency edges.
+	const resolve = filter && !withIntegration
 		? ["--filter-platform", execFileSync("rustc", ["--print", "host-tuple"], { encoding: "utf8" }).trim()]
 		: ["--no-deps"];
 	const metadataJson = cargo(["metadata", "--locked", "--format-version", "1", ...resolve]);
@@ -680,6 +700,7 @@ async function main() {
 	const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];
 	const targets = [];
 	let staged;
+	let packing;
 	let standIns = 0;
 	let discoveredTotal = 0;
 	let shardTotal = 0;
@@ -689,7 +710,8 @@ async function main() {
 		let buildSeconds;
 		const binaries = buildBinaries(selection, env, code => {
 			// Cargo and libtest overlap. A failing test still leaves usable compiler state.
-			if (code === 0 && env.NATIVE_MAC_TEST_BUILD === "1" && env.GITHUB_OUTPUT) {
+			if (code === 0 && env.CARGO_INCREMENTAL === "1" && env.GITHUB_OUTPUT) {
+				if (env.NATIVE_MAC_PREPACK === "true") packing = packDuringTests();
 				try {
 					fs.appendFileSync(env.GITHUB_OUTPUT, "compiled=true\n");
 				} catch (error) {
@@ -732,10 +754,7 @@ async function main() {
 			throw new Error(`${tag}: workspace lib crates without a unit-test binary: ${missing.join(", ") || "(all)"}`);
 		if (discoveredTotal === 0) throw new Error("Zero unit tests discovered across workspace --lib binaries");
 	}
-	const releaseUnits =
-		process.env.GITHUB_WORKFLOW === "release" && !withIntegration && total === 1
-			? process.env.NATIVE_UNIT_CRATES
-			: undefined;
+	const releaseUnits = process.env.GITHUB_WORKFLOW === "release" && total === 1 ? process.env.NATIVE_UNIT_CRATES : undefined;
 	let results;
 	try {
 		results = await runPlans(schedulePlans(plans(), process.platform, releaseUnits), parallel, plan => {
@@ -744,6 +763,11 @@ async function main() {
 			return execute(plan, tag);
 		});
 	} finally {
+		if (packing) {
+			const wait = Date.now();
+			await packing;
+			console.log(`[native-check] waited ${Date.now() - wait}ms for compiler state after libtest`);
+		}
 		// Gone, the stand-in source makes cargo rebuild every stand-in from the crate's own source on its next build.
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
 	}

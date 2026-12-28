@@ -69,13 +69,25 @@ runs:
         profile: debug
         legacy-key: mac-test-incremental-v2-${{ runner.arch }}-${{ github.job }}-${{ inputs.checks }}-${{ hashFiles('native/momo/rust-toolchain.toml', 'native/momo/Cargo.toml', 'native/momo/Cargo.lock', 'native/momo/.cargo/config.toml') }}-${{ hashFiles('native/momo/crates/base/src/**/*.rs') }}
 
+    # 52408962346 hit Windows dependencies but spent 333 s compiling workspace
+    # crates. Keep core and integration together to avoid building that chain twice.
+    - name: Reuse Windows integration compiler work
+      id: windows-integration
+      if: >-
+        github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'Windows' &&
+        inputs.checks == 'integration' && inputs.unit-crates == 'momo_core' && inputs.shard == ''
+      uses: ./.github/actions/restore-compiler-state
+      with:
+        name: windows-integration
+        profile: debug
+
     # Keep one profile through the follow-up bins, integration and doc commands.
-    - name: Enable incremental Mac test builds
-      if: steps.mac-incremental.outcome == 'success'
+    - name: Enable incremental test builds
+      if: steps.mac-incremental.outcome == 'success' || steps.windows-integration.outcome == 'success'
       shell: bash
       run: |
         echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"
-        echo "NATIVE_MAC_TEST_BUILD=1" >> "$GITHUB_ENV"
+        if [[ "$RUNNER_OS" == macOS ]]; then echo "NATIVE_MAC_TEST_BUILD=1" >> "$GITHUB_ENV"; fi
 
     # 52245702154 spent 365 s building on a dependency hit. Save only agentctl's
     # compiler state, not another full workspace snapshot or any test executable.
@@ -152,6 +164,8 @@ runs:
       env:
         UNIT_SHARD_SCRIPT: ${{ github.action_path }}/unit-shard.mjs
         NATIVE_UNIT_CRATES: ${{ inputs.unit-crates }}
+        # Only this dedicated Mac job has no later Cargo invocation and a long test tail.
+        NATIVE_MAC_PREPACK: ${{ steps.mac-incremental.outputs.key != '' && steps.mac-incremental.outputs.same-source != 'true' && inputs.unit-crates == 'momo_agentctl' }}
         NATIVE_EXPORT_AGENTCTL: ${{ inputs.export-agentctl }}
         NATIVE_AGENTCTL_INCREMENTAL: ${{ steps.windows-agentctl-incremental.outcome == 'success' }}
       # Start tests as Cargo finishes linking (all on macOS, heavy crates on Windows and Linux).
@@ -206,6 +220,16 @@ runs:
       shell: bash
       working-directory: native/momo
       run: cargo test --locked --workspace --doc
+
+    - name: Save Windows integration compiler work
+      if: >-
+        !cancelled() && steps.windows-integration.outputs.key != '' &&
+        steps.integration-unit.outputs.compiled == 'true' &&
+        (failure() || steps.windows-integration.outputs.same-source != 'true')
+      uses: ./.github/actions/save-compiler-state
+      with:
+        profile: debug
+        key: ${{ steps.windows-integration.outputs.key }}
 
     - name: Save Mac test compiler work
       if: >-
