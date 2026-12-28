@@ -7,9 +7,8 @@ import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useMinuteTick } from "../../lib/now-tick";
 import { useTabRpc } from "../../lib/tab-rpc";
-import { botOfSession, useBotsStore } from "../../stores/bots";
+import { botOfTab, useBotsStore } from "../../stores/bots";
 import { useMessagesStore } from "../../stores/messages";
-import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { type SessionStore, useSessionStore } from "../../stores/session";
 import { sessionRuntimeStore, useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
@@ -44,16 +43,7 @@ export function useBotUsageChat(): UsageChat | null {
 	const enabled = useBotsAvailable();
 	const tabId = useRuntimeTabId();
 	const tab = useTabsStore(s => s.tabs.find(entry => entry.id === (tabId ?? s.activeTabId)));
-	const bot = useBotsStore(s => {
-		if (!enabled || !tab) return;
-		if (tab.botChatId) return s.state.bots.find(bot => bot.id === tab.botChatId && bot.device === tab.device);
-		return botOfSession(
-			s.state.bots,
-			tab.sessionPath ?? tab.pendingSessionPath,
-			tab.device,
-			sessionPathOptionsForDevice(tab.device),
-		);
-	});
+	const bot = useBotsStore(s => (enabled ? botOfTab(tab, s.state.bots, "chat") : undefined));
 	if (!enabled || !tab || !(tab.botChatId || bot)) return null;
 	const count = bot?.workers?.length ?? bot?.workerLinks?.length ?? 0;
 	const running = bot?.workers?.filter(worker => worker.state === "working").length ?? 0;

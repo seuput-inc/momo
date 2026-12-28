@@ -1,23 +1,32 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
 import { type RefObject, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
+import type { Bot } from "../../../shared/bots";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
+import { useHostSessionLists } from "../../hooks/use-host-session-lists";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
+import { useBotsAvailable } from "../../lib/bots-source";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { roomByKey } from "../../lib/rooms";
+import { sessionRun } from "../../lib/session-run";
 import { combinedTitle } from "../../lib/session-title";
 import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
-import { useBotsStore, useIsBotTab } from "../../stores/bots";
-import { isPageTab, mergeStrip, type PageTab, stripItemsOf, usePageTabs } from "../../stores/page-tabs";
+import { botOfTab, listedBotItems, useBotsStore, useIsBotTab } from "../../stores/bots";
+import { summariesOf, tabSummary, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { isPageTab, mergeStrip, type PageTab, type StripItem, stripItemsOf, usePageTabs } from "../../stores/page-tabs";
+import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
+import { sessionListFeed } from "../../stores/session-list";
 import { stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BotAvatar } from "../bots/BotAvatar";
+import { useOfflineBotHosts } from "../bots/BotOwner";
 import { botPageKey } from "../bots/bot-page";
+import { botWorkRuns } from "../bots/bot-view";
 import { GroupFaces, roomWorking, useGroupWork } from "../bots/rooms/room-faces";
 import {
 	ContextMenu,
@@ -32,7 +41,7 @@ import {
 import { usePageTabTitles } from "./page-tab-name";
 import { SessionBackendMark } from "./SessionBackendMark";
 import { SessionIdentity, SessionRename, sessionCommands } from "./SessionControls";
-import { StatusIcon, useSessionStatus } from "./SessionStatus";
+import { StatusIcon, type StatusTone, useSessionStatus } from "./SessionStatus";
 import { OPENABLE_VIEWS, openViewBeside, PANE_VIEW_LABEL } from "./split-panes";
 import { useStripGestures } from "./use-strip-gestures";
 
@@ -168,11 +177,60 @@ function RoomTabFace({ tab }: { tab: PageTab }) {
 	return room ? <GroupFaces bots={members} size={16} working={answering} /> : null;
 }
 
-/** A bot's page tab wears its face. */
-function PageTabFace({ tab }: { tab: PageTab }) {
-	const bots = useBotsStore(s => s.state.bots);
-	const bot = bots.find(known => botPageKey(known.id, known.device) === tab.key);
-	return bot ? <BotAvatar bot={bot} size={16} /> : null;
+/** A bot can start or finish work in the background. Keep the next tab under the pointer. */
+function botTabStatus(tone?: StatusTone) {
+	return (
+		<span aria-hidden className="inline-flex size-(--sc-icon-sm) items-center justify-center">
+			{tone && <StatusIcon tone={tone} />}
+		</span>
+	);
+}
+
+/** A bot's chat and page share its face and activity. Only decorate tabs already on the strip. */
+function useStripBots(tabs: readonly StripItem[]) {
+	const enabled = useBotsAvailable();
+	const bots = useBotsStore(useShallow(s => s.state.bots));
+	const offline = useOfflineBotHosts();
+	const byTab = useMemo(() => {
+		const profiles = new Map<StripItem, Bot>();
+		if (!enabled) return profiles;
+		for (const tab of tabs) {
+			if (tab.kind === "room") continue;
+			const bot = isPageTab(tab)
+				? bots.find(known => botPageKey(known.id, known.device) === tab.key)
+				: botOfTab(tab, bots, "chat");
+			if (bot) profiles.set(tab, bot);
+		}
+		return profiles;
+	}, [tabs, bots, enabled]);
+	const visible = useMemo(() => [...new Set(byTab.values())], [byTab]);
+	// A page can outlive its host's last session tab. Follow the sidebar's opener lists without requesting a read.
+	const hosts = [...new Set(visible.flatMap(bot => (bot.device ? [bot.device] : [])))];
+	const lists = useHostSessionLists(hosts, []);
+	// ItemFeed can replace a single slot in place without changing the outer list.
+	const items = useBotsStore(
+		useShallow(({ state }) => visible.flatMap(bot => listedBotItems(state, bot.device, bot.id))),
+	);
+	const working = useHostedSessionsStore(
+		useShallow(s => {
+			const busy = new Set<Bot>();
+			for (const [tab, bot] of byTab) {
+				if (busy.has(bot) || (bot.device && offline.has(bot.device))) continue;
+				if (!isPageTab(tab) && sessionRun(tabSummary(s, tab, sessionPathOptionsForDevice(bot.device))).running)
+					busy.add(bot);
+			}
+			for (const bot of visible) {
+				if (busy.has(bot) || (bot.device && offline.has(bot.device))) continue;
+				const options = sessionPathOptionsForDevice(bot.device);
+				const own = items.filter(item => item.bot === bot.id && item.device === bot.device);
+				// useTabListRows always subscribes to the local list.
+				const rows = bot.device ? lists.get(bot.device) : sessionListFeed("global").store.getState().sessions;
+				if (botWorkRuns(bot, summariesOf(s, bot.device), own, options, rows)) busy.add(bot);
+			}
+			return busy;
+		}),
+	);
+	return { byTab, working };
 }
 
 /**
@@ -187,6 +245,7 @@ export function DesktopSessionTabs() {
 	const pages = usePageTabs();
 	const items = useMemo(() => mergeStrip(stripTabs, pages.tabs, pages.order), [stripTabs, pages]);
 	const pageTitles = usePageTabTitles();
+	const { byTab, working: workingBots } = useStripBots(items);
 	const workingRooms = useBotsStore(
 		useShallow(({ state }) =>
 			pages.tabs
@@ -203,6 +262,8 @@ export function DesktopSessionTabs() {
 	const listedRowOf = useTabListRows();
 	const runtimeTitle = useCurrentSessionTitle();
 	const state = useSessionStatus();
+	const workingLabel = t("titlebar.status.working");
+	const busy = { tone: "busy" as const, label: workingLabel, title: workingLabel, lostDevice: undefined };
 	const trigger = useRef<HTMLButtonElement>(null);
 	const { picked, drop, clearSelection, onTabClick, handlers } = useStripGestures(items, activeId);
 	const [selectionMenu, setSelectionMenu] = useState<ContextMenuAnchor | null>(null);
@@ -231,7 +292,8 @@ export function DesktopSessionTabs() {
 		const grouped = picked.has(tab.id) ? closeSelected : null;
 		const parts = pageTitles.get(tab.id) ?? { title: "" };
 		const name = combinedTitle(parts);
-		const working = workingRooms.includes(tab.id) ? t("titlebar.status.working") : undefined;
+		const bot = byTab.get(tab);
+		const working = (bot ? workingBots.has(bot) : workingRooms.includes(tab.id)) ? workingLabel : undefined;
 		return {
 			id: tab.id,
 			onClick: onTabClick,
@@ -240,13 +302,16 @@ export function DesktopSessionTabs() {
 			label: name,
 			labelContent: (
 				<span className="flex min-w-0 items-center gap-1" data-titlebar-session-name={selected ? "" : undefined}>
-					{tab.kind === "room" ? <RoomTabFace tab={tab} /> : <PageTabFace tab={tab} />}
+					{tab.kind === "room" ? (
+						<RoomTabFace tab={tab} />
+					) : (
+						bot && <BotAvatar bot={bot} size={16} working={!!working} />
+					)}
 					<SessionTitle parts={parts} noTooltip />
 				</span>
 			),
 			tooltip: working ? `${name} · ${working}` : name,
-			// A group at work wears a session tab's spinner; at rest it has no mark.
-			leading: working ? <StatusIcon tone="busy" /> : undefined,
+			leading: botTabStatus(working ? "busy" : undefined),
 			trailing: (
 				<>
 					{grouped && <span className="sr-only">{grouped}</span>}
@@ -308,7 +373,11 @@ export function DesktopSessionTabs() {
 				}}
 				tabs={items.map((tab): TabItem => {
 					if (isPageTab(tab)) return pageItem(tab);
+					const bot = byTab.get(tab);
 					const selected = tab.id === activeId;
+					const working = !!bot && workingBots.has(bot);
+					// Keep the focused session's attention, failure and connection cues.
+					const status = working && (!selected || state.tone === "ready") ? busy : state;
 					const grouped = picked.has(tab.id) ? closeSelected : null;
 					const parts = selected ? focusedTitle : tabChipParts(tab, stripTabs, listedRowOf);
 					const name = combinedTitle(parts);
@@ -324,27 +393,33 @@ export function DesktopSessionTabs() {
 								className="flex min-w-0 items-center gap-1"
 								data-titlebar-session-name={selected ? "" : undefined}
 							>
-								<SessionBackendMark tab={tab} />
+								{bot ? <BotAvatar bot={bot} size={16} working={working} /> : <SessionBackendMark tab={tab} />}
 								<SessionTitle parts={parts} noTooltip />
 							</span>
 						),
-						tooltip: selected ? `${name} · ${state.title}` : name,
-						leading: selected ? <StatusIcon tone={state.tone} /> : undefined,
+						tooltip: selected || working ? `${name} · ${status.title}` : name,
+						leading: bot ? (
+							botTabStatus(selected || working ? status.tone : undefined)
+						) : selected ? (
+							<StatusIcon tone={state.tone} />
+						) : undefined,
 						trailing: (
 							<>
 								{grouped && <span className="sr-only">{grouped}</span>}
 								{selected ? (
 									<span
-										aria-label={state.label}
+										aria-label={status.label}
 										className="omp-titlebar-status sr-only"
-										data-remote-reconnecting={state.lostDevice}
-										data-tone={state.tone}
+										data-remote-reconnecting={status.lostDevice}
+										data-tone={status.tone}
 										role="status"
-										title={state.title}
+										title={status.title}
 									>
-										{state.label}
+										{status.label}
 									</span>
-								) : undefined}
+								) : (
+									working && <span className="sr-only">{workingLabel}</span>
+								)}
 							</>
 						),
 						keyshortcuts: selected && !tab.ghost ? "Shift+F10" : undefined,
