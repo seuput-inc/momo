@@ -57,6 +57,15 @@ fn is_zero(value: &u64) -> bool {
     *value == 0
 }
 
+/// A picture shown with a question: its file's name, and the copy this computer keeps of it
+/// (`workspace::IMAGE_REFERENCE`), so the question still shows it once the file is gone.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ItemImage {
+    pub name: String,
+    pub url: String,
+}
+
 /// One question of several asked at once (Orca's `BotItemDecision`): its quick replies, the one recommended, and
 /// whether several may be picked.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -69,6 +78,8 @@ pub struct ItemDecision {
     pub recommended: Option<u32>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub multi: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ItemImage>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -85,10 +96,14 @@ pub struct ItemQuestion {
     /// Several questions asked at once (at most `DECISIONS_MAX`); `text` is then the words around them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decisions: Vec<ItemDecision>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ItemImage>,
 }
 
 /// Questions one ask may hold (Orca's `BOT_ITEM_ASK_LIMITS.questions`).
 pub const DECISIONS_MAX: usize = 5;
+/// Pictures one question may show.
+pub const IMAGES_MAX: usize = 6;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

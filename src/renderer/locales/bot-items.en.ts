@@ -192,6 +192,8 @@ export const botItemsEn: Record<string, string> = {
 	"bots.items.ask.replaced": "The bot asked something new meanwhile. Your words are back in the box.",
 	"bots.items.ask.needsYou": "Needs your answer",
 	"bots.items.ask.recommended": "Recommended",
+	"bots.items.ask.images": "Images",
+	"bots.items.ask.imageMissing": "Unavailable",
 	"bots.items.ask.send": "Send answers",
 	"bots.items.ask.sendSome": "Send {count} of {total}",
 	"bots.items.ask.progress": "{count} of {total} answered",

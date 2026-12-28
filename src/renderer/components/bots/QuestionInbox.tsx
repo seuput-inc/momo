@@ -114,6 +114,7 @@ function QuestionField({
 					{row.item.question.id === undefined && <p className="text-sc-sm">{t("inbox.missingId")}</p>}
 					<ItemAnswerEditor
 						answers={draft?.answers ?? []}
+						asker={row.item}
 						disabled={sending || row.item.question.id === undefined}
 						key={row.item.question.id}
 						onChange={next => onEdit(row, next)}

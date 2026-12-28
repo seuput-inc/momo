@@ -104,7 +104,7 @@ impl Ask {
                 question: asked.text.clone(),
                 options: asked.options.clone(),
                 recommended: asked.recommended,
-                multi: false,
+                ..Default::default()
             };
             ask_words("", &[one])
         } else {
