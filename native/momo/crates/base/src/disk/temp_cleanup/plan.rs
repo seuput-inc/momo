@@ -288,7 +288,7 @@ impl Inspection {
                     worktree: &self.work,
                     entry: "",
                     cutoff: 0,
-                    stamped: false,
+                    proof: aside::Proof::Basic,
                     moved: &[],
                 };
                 let relative = path.strip_prefix(&self.work).map_err(|_| "unsafe_link")?;

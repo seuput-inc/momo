@@ -22,7 +22,9 @@ const LIST_MAX_BYTES: usize = 64 * 1024 * 1024;
 /// Bound the ordinary ignored-data walk. A truncated result cannot authorize checkout removal.
 const ACTIVITY_WALK_LIMIT: usize = 20_000;
 /// Markers git leaves while a rebase, merge, cherry-pick, revert or bisect waits to be finished.
-const IN_PROGRESS: [&str; 6] = [
+const IN_PROGRESS: [&str; 8] = [
+    "index.lock",
+    "HEAD.lock",
     "rebase-merge",
     "rebase-apply",
     "MERGE_HEAD",
@@ -256,9 +258,10 @@ fn gitdir_line(text: &str) -> Option<&str> {
 pub async fn in_progress(git: &Git, worktree: &str) -> Result<Option<&'static str>, Fault> {
     let dir = git_dir(git, worktree).await?;
     blocking(move || {
-        IN_PROGRESS
-            .into_iter()
-            .find(|marker| std::fs::metadata(Path::new(&dir).join(marker)).is_ok())
+        IN_PROGRESS.into_iter().find(|marker| {
+            !std::fs::symlink_metadata(Path::new(&dir).join(marker))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
     })
     .await
 }
@@ -524,6 +527,26 @@ pub async fn inspect_artifacts(
     judge(git, primary, worktree, cutoff, scope, Inspection::Builds).await
 }
 
+/// Only the bot registry can offer an integration checkout. It may be
+/// a main checkout. Never expose that exception to worktree removal.
+pub async fn inspect_integration(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        scope,
+        Inspection::Integration,
+    )
+    .await
+}
+
 /// The caller proves the original worker's pointer, branch and ownership
 /// under the checkout lock, and supplies a Git runner with a separate index.
 /// Never authorize removal of the checkout through this entry point.
@@ -550,6 +573,7 @@ pub async fn judge_orphan_artifacts(
 enum Inspection<'a> {
     Worker,
     Builds,
+    Integration,
     OrphanBuilds(&'a str),
 }
 
@@ -611,7 +635,26 @@ async fn judge(
 ) -> Result<Reclaim<Judged>, Fault> {
     use crate::git::worktree::registered_linked;
     let whole = matches!(inspection, Inspection::Worker);
+    let integration = matches!(inspection, Inspection::Integration);
     let (repo, real, revision) = match inspection {
+        Inspection::Integration if primary == worktree => {
+            use crate::git::read;
+            let path = Path::new(worktree);
+            if path.file_name().is_none_or(|part| part != "integration")
+                || !path
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_dir())
+                || read::repo_root(git, worktree).await?.as_deref() != Some(worktree)
+            {
+                return Ok(Reclaim::Keep("integration_identity"));
+            }
+            (
+                read::primary_root(git, worktree).await?,
+                worktree.to_owned(),
+                "HEAD",
+            )
+        }
         // The scratch index shares objects with the primary. Its HEAD is
         // unrelated to the folder being inspected.
         Inspection::OrphanBuilds(tip) => (primary.to_owned(), worktree.to_owned(), tip),
@@ -625,9 +668,26 @@ async fn judge(
     }
     if !whole {
         let (cut_off, held) = (real.clone(), scope.clone());
-        blocking(move || drop_confirmed(Path::new(&cut_off), &held)).await?;
+        blocking(move || drop_confirmed(Path::new(&cut_off), &held, !integration)).await?;
     }
     let mut files = read_files(git, worktree, true).await?;
+    if integration {
+        // A bot home can also contain personal software. Restrict this
+        // exception to Cargo's build in the native Momo workspace.
+        if !files
+            .tracked
+            .iter()
+            .any(|path| path == "native/momo/Cargo.toml")
+        {
+            return Ok(Reclaim::Keep("integration_manifest"));
+        }
+        files
+            .ignored
+            .retain(|entry| entry.path == "native/momo/target/");
+        files
+            .untracked
+            .retain(|entry| entry.path == "native/momo/target/");
+    }
     if whole {
         if files.dirty_count() != 0
             || !files.untracked.is_empty()
@@ -645,8 +705,15 @@ async fn judge(
     let mut ignored = Vec::new();
     for entry in files.ignored {
         match entry.regenerable {
-            Some(rule) if entry.path.ends_with('/') => {
-                entries.push((entry.path.trim_end_matches('/').to_owned(), rule.reason));
+            Some(rule)
+                if entry.path.ends_with('/') && (!integration || rule.reason == "cachedir-tag") =>
+            {
+                let reason = if integration {
+                    "cargo-build".to_owned()
+                } else {
+                    rule.reason
+                };
+                entries.push((entry.path.trim_end_matches('/').to_owned(), reason));
             }
             _ => ignored.push(entry.path),
         }
@@ -817,16 +884,20 @@ fn reclaimable(
         entry: &entry,
         moved: &[],
         cutoff,
-        stamped: reason == "momo-build",
+        proof: match reason.as_str() {
+            "momo-build" => super::aside::Proof::Stamp,
+            "cargo-build" => super::aside::Proof::Cargo,
+            _ => super::aside::Proof::Basic,
+        },
     };
     let mut locks = Vec::new();
-    let cargo = (reason == "cachedir-tag").then_some(&mut locks);
+    let cargo = matches!(reason.as_str(), "cachedir-tag" | "cargo-build").then_some(&mut locks);
     if let Some(why) = kept.or(at::keeps(at, Some(&place), installed, cargo, scope)?) {
         eprintln!("[disk-care] kept {}: {why}", target.display());
         return Ok(None);
     }
     Ok(Some(Candidate {
-        stamped: place.stamped,
+        proof: place.proof,
         entry,
         id,
         installed,
@@ -884,7 +955,7 @@ pub(super) fn processes_in(folders: &[&Path]) -> bool {
 /// goes (`aside::confirmed`), by descriptors and following no link. Everything else beside a checkout stays: a folder
 /// that was only moved out and could not go back, one somebody put under such a name, and the `.momo-cargo-…` folders of
 /// an older Momo, whose names do not say what they were.
-fn drop_confirmed(worktree: &Path, scope: &Scope) {
+fn drop_confirmed(worktree: &Path, scope: &Scope, include_gone: bool) {
     let (Some(parent), Some(own)) = (worktree.parent(), worktree.file_name()) else {
         return;
     };
@@ -904,7 +975,7 @@ fn drop_confirmed(worktree: &Path, scope: &Scope) {
         let Some(found) = at::id(at).ok().filter(|found| found.text() == id) else {
             continue;
         };
-        if own != checkout && !gone()
+        if own != checkout && !(include_gone && gone())
             || processes_in(&[&entry.path()])
             || super::aside::readers(&[&entry.path()], std::iter::empty())
         {
@@ -1654,7 +1725,7 @@ pub(super) mod tests {
             entry: "target",
             worktree: &tree,
             moved: &[],
-            stamped: false,
+            proof: super::super::aside::Proof::Basic,
             cutoff: crate::clock::now_ms().saturating_sub(super::super::care::PRESSURE_IDLE_MS),
         };
         let held = || {

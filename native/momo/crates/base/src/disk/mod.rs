@@ -26,7 +26,9 @@ mod facts;
 mod fence;
 pub use aside::{Confirmed, Judged, SetAside};
 pub(crate) use facts::in_progress;
-pub use facts::{Reclaim, inspect_artifacts, judge_artifacts, judge_orphan_artifacts};
+pub use facts::{
+    Reclaim, inspect_artifacts, inspect_integration, judge_artifacts, judge_orphan_artifacts,
+};
 pub use fence::{Removing, arrived, arriving, restoring, restoring_any};
 pub mod history_usage;
 pub mod local_files;

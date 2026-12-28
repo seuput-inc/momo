@@ -19,6 +19,14 @@ use super::tree::{live, under};
 use crate::git::read::blocking;
 use crate::server::{Fault, Scope};
 
+/// Extra content checks that must hold before and after a move.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proof {
+    Basic,
+    Stamp,
+    Cargo,
+}
+
 /// A folder of the checkout that the project makes again, as it was judged.
 pub(super) struct Candidate {
     /// Relative, `/`-separated, without a slash at its end.
@@ -26,7 +34,7 @@ pub(super) struct Candidate {
     pub id: at::Id,
     /// When its install ended (`node_modules` alone): a package's own key file is no newer.
     pub installed: Option<SystemTime>,
-    pub stamped: bool,
+    pub proof: Proof,
     /// An external Cargo invocation can use this checkout's target directory from a different cwd.
     pub _locks: Vec<crate::git::build_cache::Held>,
 }
@@ -92,7 +100,7 @@ impl Judged {
                     entry: &candidate.entry,
                     moved: &[],
                     cutoff: self.cutoff,
-                    stamped: candidate.stamped,
+                    proof: candidate.proof,
                 };
                 let folder = (place.worktree, place.entry);
                 if at::id(folder).ok()? != candidate.id
@@ -268,7 +276,7 @@ impl SetAside {
                         entry: &moved.candidate.entry,
                         moved: &out,
                         cutoff: self.cutoff,
-                        stamped: moved.candidate.stamped,
+                        proof: moved.candidate.proof,
                     };
                     let folder = (self.beside(), moved.name.as_str());
                     at::keeps(
@@ -462,7 +470,7 @@ pub(super) struct Place<'a> {
     pub entry: &'a str,
     /// A write to any output keeps the incremental build of the whole checkout.
     pub cutoff: u64,
-    pub stamped: bool,
+    pub proof: Proof,
     /// The folders that are out of the checkout now, and where each one is.
     pub moved: &'a [(&'a str, PathBuf)],
 }
@@ -728,6 +736,20 @@ pub(super) mod at {
         String::from_utf8(contents(&parent, name)?).ok()
     }
 
+    fn cargo_build(dir: &OwnedFd, place: &super::Place<'_>) -> bool {
+        let Some(parent) = place.entry.strip_suffix("target") else {
+            return false;
+        };
+        let manifest = format!("{parent}Cargo.toml");
+        // Use the held descriptor for the tag. After a rename the old
+        // name can refer to a completely different build.
+        let Some(tag) = contents(dir, "CACHEDIR.TAG") else {
+            return false;
+        };
+        tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n")
+            && build_input(place.worktree, &manifest).is_some()
+    }
+
     /// Vite gives its optimized dependencies a package.json, and Electron's installer can rewrite path.txt
     /// without relinking node_modules/.bin. Neither event dates an install or excuses a patched package.
     fn generated(root: &Path, dir: &Path, later: &[OsString]) -> bool {
@@ -889,7 +911,13 @@ pub(super) mod at {
         {
             return Ok(Some("unverified Momo build cache".to_owned()));
         }
-        let stamped = place.is_some_and(|p| p.stamped);
+        if let Some(place) = place
+            && place.proof == super::Proof::Cargo
+            && !cargo_build(&dir, place)
+        {
+            return Ok(Some("unverified Cargo build".to_owned()));
+        }
+        let stamped = place.is_some_and(|p| p.proof == super::Proof::Stamp);
         let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
         let mut look = Look {
             // Under pressure a cache may otherwise be only 30 minutes old.

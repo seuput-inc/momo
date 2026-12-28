@@ -1,4 +1,5 @@
 //! Keep command names, checkout roots, process arguments and credentials on the host.
+mod integration;
 mod orphans;
 pub(in crate::pool) mod retired;
 pub(in crate::pool) mod rules;
@@ -1006,7 +1007,7 @@ async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value>
             rests && ask.is_some_and(momo_agentctl::reclaim::still)
         };
         let Reclaim::Ready(confirmed) = users
-            .idle_artifacts(&git, &repo, &path, cutoff, &scope, &free)
+            .idle_artifacts(&git, &repo, &path, BuildKind::Idle(cutoff), &scope, &free)
             .await?
         else {
             return Ok(Value::Null);
@@ -1023,6 +1024,11 @@ async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value>
     Ok(json!({"bytes":bytes, "count":count}))
 }
 
+enum BuildKind {
+    Idle(u64),
+    Integration(u64),
+}
+
 impl BuildSweep<'_> {
     /// Caller holds the repository lock. Give way to a new open until the last check, then record the removal
     /// of the subfolders so an open already on its way rechecks that its folder still exists.
@@ -1031,7 +1037,7 @@ impl BuildSweep<'_> {
         git: &Git,
         repo: &str,
         checkout: &str,
-        cutoff: u64,
+        kind: BuildKind,
         scope: &Scope,
         allowed: &dyn Fn(&[AutoCloseTurn]) -> bool,
     ) -> R<Reclaim<crate::disk::Confirmed>> {
@@ -1064,11 +1070,18 @@ impl BuildSweep<'_> {
         if !go() {
             return Ok(Reclaim::Keep("state_changed"));
         }
-        let judged =
-            match crate::disk::inspect_artifacts(git, repo, checkout, cutoff, scope).await? {
-                Reclaim::Keep(reason) => return Ok(Reclaim::Keep(reason)),
-                Reclaim::Ready(judged) => judged,
-            };
+        let inspection = match kind {
+            BuildKind::Idle(cutoff) => {
+                crate::disk::inspect_artifacts(git, repo, checkout, cutoff, scope).await?
+            }
+            BuildKind::Integration(cutoff) => {
+                crate::disk::inspect_integration(git, repo, checkout, cutoff, scope).await?
+            }
+        };
+        let judged = match inspection {
+            Reclaim::Keep(reason) => return Ok(Reclaim::Keep(reason)),
+            Reclaim::Ready(judged) => judged,
+        };
         #[cfg(test)]
         tests::judged(checkout).await;
         let Some(aside) = judged.set_aside(&go) else {
@@ -1111,6 +1124,11 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
     };
     let runner = worktree::local_runner(runner);
     let git = Git::new(runner.clone(), scope.clone());
+    let mut users = BuildSweep::read(&ctx).await?;
+    let mut total = Sweep::default();
+    // A bot integration build can be the only private copy of a large
+    // Cargo target. These live outside both workspace roots.
+    integration::sweep(&mut users, &git, &scope, cutoff, &mut total).await?;
     let home = momo_base::paths::momo_home();
     let roots = workspace_roots(&home).await;
     let repos = call_in(
@@ -1119,9 +1137,15 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
         json!({"git":runner,"roots":roots}),
         &scope,
     )
-    .await?;
-    let mut total = Sweep::default();
-    let mut users = BuildSweep::read(&ctx).await?;
+    .await;
+    let repos = match repos {
+        Ok(repos) => repos,
+        Err(error) => {
+            crate::disk::tree::live(&scope)?;
+            total.fail("build-repositories", &error);
+            return Ok(total);
+        }
+    };
     for repo in repos
         .as_array()
         .into_iter()
@@ -1163,7 +1187,7 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
             let aside = {
                 let _lock = checkout::lock(repo).await;
                 users
-                    .idle_artifacts(&git, repo, wt, cutoff, &scope, &|_| true)
+                    .idle_artifacts(&git, repo, wt, BuildKind::Idle(cutoff), &scope, &|_| true)
                     .await
             };
             let freed = match aside {
