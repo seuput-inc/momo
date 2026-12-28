@@ -403,6 +403,27 @@ describe("a bot chat on this computer or a paired host", () => {
 		return tabId;
 	}
 
+	it.each([undefined, "paired-host"])(
+		"drops a stale model wait when the home turn settles (device %s)",
+		async device => {
+			await open(botTab(device));
+			await play([
+				{ type: "agent_start" },
+				{ type: "message_end", message: { role: "user", content: "Check release", timestamp: 1 } },
+			]);
+			await act(async () => useSessionStore.setState({ status: "ready", awaitingModelSince: Date.now() }));
+			const pending = () => host.querySelector("[data-awaiting-card]");
+			expect(pending()).not.toBeNull();
+			// The host's summary can arrive before the last streaming event.
+			await act(async () =>
+				useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, settling: true as const })) })),
+			);
+			expect(useSessionStore.getState().isStreaming).toBe(true);
+			expect(pending()).toBeNull();
+			expect(host.textContent).toContain("Check release");
+		},
+	);
+
 	it.each([undefined, "paired-host"])("previews a reply image on its own tab (device %s)", async device => {
 		const tabId = botTab(device);
 		const panel = useUiStore.getState();

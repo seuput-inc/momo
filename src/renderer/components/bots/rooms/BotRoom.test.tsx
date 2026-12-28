@@ -803,7 +803,8 @@ describe("a room's live answers", () => {
 		);
 		expect(watchRoom.mock.calls).toEqual([["r1", undefined]]);
 		expect($$("[data-bot-room-live]").map(row => row.getAttribute("data-bot-room-live"))).toEqual(["ada", "rex"]);
-		expect($("[data-bot-room-activity]")?.textContent).toBe("Ada, Rex answering");
+		expect($("[data-bot-room-activity]")?.textContent).toBe("");
+		expect($("[data-bot-room-live] [data-working-arc]")).toBeNull();
 		await live({
 			room: "r1",
 			reset: true,
@@ -813,6 +814,8 @@ describe("a room's live answers", () => {
 			],
 		});
 		await live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at: 5, text: " words" }] });
+		expect($("[data-bot-room-activity]")?.textContent).toBe("Ada, Rex answering");
+		expect($$("[data-bot-room-live] [data-working-arc]").length).toBe(2);
 		await live({ room: "elsewhere", reset: true, live: [] });
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
 		expect($('[data-bot-room-live="rex"] [data-bot-room-doing]')?.textContent).toContain("Using bash");
@@ -824,6 +827,50 @@ describe("a room's live answers", () => {
 		]);
 		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("First words");
 	});
+
+	it.each(["replied", "stopped", "failed"] as const)(
+		"removes a hidden member's live row when it is %s",
+		async state => {
+			const active = () => $('[data-bot-room-live="ada"] [data-working-arc="turn"]');
+			const question = post(1, "owner", "go", [turn("ada", "asked", { delivered: true })]);
+			const group = room({ messages: [question] });
+			await draw(<BotRoom room={group} />);
+			const path = group.threads.ada;
+			const update = (patch: Partial<SessionSummary>) =>
+				act(async () =>
+					useHostedSessionsStore.setState({
+						summaries: { "": { version: "v", sessions: [{ ...summary(path), ...patch }] } },
+					}),
+				);
+			expect(active()).toBeNull();
+			await update({});
+			expect(active()).not.toBeNull();
+			expect(useTabsStore.getState().tabs).toHaveLength(0);
+			// A buffered phase from this same tab must not outrank its latest status.
+			await live({ room: "r1", live: [{ bot: "ada", tabId: path, phase: "thinking", at: 0, text: "" }] });
+			for (const held of [
+				{ awaitingConnection: true },
+				{ settling: true },
+				{ status: "starting", queued: true },
+				{ status: "waiting" },
+				{ status: "error" },
+				{ status: "exited" },
+				{ status: "ready" },
+			] as const) {
+				await update(held);
+				expect(active()).toBeNull();
+				expect($("[data-bot-room-activity]")?.textContent).toBe("");
+			}
+			await update({});
+			expect(active()).not.toBeNull();
+			const done = post(1, "owner", "go", [turn("ada", state)]);
+			const messages = state === "replied" ? [done, post(2, "ada", "Here is the answer")] : [done];
+			await draw(<BotRoom room={room({ messages })} />);
+			expect($("[data-bot-room-live]")).toBeNull();
+			expect(button("Stop all")).toBeUndefined();
+			if (state === "replied") expect($('[data-bot-room-post="2"]')?.textContent).toContain("Here is the answer");
+		},
+	);
 
 	it("preserves whitespace only for unfinished display math in a streaming reply", async () => {
 		const ask = post(1, "owner", "go", [turn("ada", "asked")]);
@@ -2075,9 +2122,16 @@ describe("a room's members", () => {
 	});
 
 	it("say what they do while they answer, beside who answers and Edit group", async () => {
-		await showMembers(room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] }));
-		expect($('[data-room-member="rex"]')?.textContent).toContain("Starting");
-		expect($('[data-room-member="ada"]')?.textContent).not.toContain("Starting");
+		const group = room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] });
+		await showMembers(group);
+		expect($('[data-room-member="rex"] [data-working-arc]')).toBeNull();
+		await act(async () =>
+			useHostedSessionsStore.setState({
+				summaries: { "": { version: "1", sessions: [summary(group.threads.rex)] } },
+			}),
+		);
+		expect($('[data-room-member="rex"]')?.textContent).toContain("Thinking");
+		expect($('[data-room-member="ada"]')?.textContent).not.toContain("Thinking");
 		await act(async () => handlers($("[data-room-mode]")).onChange({ target: { value: "all" } }));
 		expect(command.mock.calls).toEqual([[{ action: "roomUpdate", id: "r1", replyMode: "all" }]]);
 		await click(button("Edit group…"));
@@ -2107,7 +2161,8 @@ describe("a room's members", () => {
 		await live({ room: "r1", live: [{ ...row, phase: "tool", tool: "bash", at: 11, text: "" }] });
 		expect(activity()).toContain("Using bash");
 		await live({ room: "r1", ended: ["rex"] });
-		expect(activity()).toContain("Starting");
+		expect(activity()).toBeUndefined();
+		expect($('[data-bot-room-live="rex"] [data-working-arc]')).toBeNull();
 	});
 
 	it("leave the room itself nothing but the chat: no header, no tabs of its own", async () => {
@@ -2574,6 +2629,27 @@ describe("a paired computer's group", () => {
 		useBotsStore.setState({ state: answer as never });
 	};
 	const requests = () => command.mock.calls.map(([request]) => request);
+
+	it("tracks the paired member's own summary with no open tab and clears its work on disconnect", async () => {
+		const group = room({
+			members: ["far"],
+			roster: [far],
+			threads: { far: "same-path" },
+			messages: [post(1, "owner", "hi", [turn("far", "asked", { delivered: true })])],
+		});
+		list(true, [group]);
+		useHostedSessionsStore.setState({ summaries: { "": { version: "1", sessions: [summary("same-path")] } } });
+		const active = () => $('[data-bot-room-live="far"] [data-working-arc="turn"]');
+		await draw(<BotRoom room={group} />);
+		expect(active()).toBeNull();
+		await act(async () =>
+			useHostedSessionsStore.setState({ summaries: { mini: { version: "1", sessions: [summary("same-path")] } } }),
+		);
+		expect(active()).not.toBeNull();
+		await act(async () => list(false, [group]));
+		expect(active()).toBeNull();
+		expect(useTabsStore.getState().tabs).toHaveLength(0);
+	});
 
 	it("is watched, written to and stopped on that computer, never the group here of the same id", async () => {
 		const asked = theirs({ messages: [post(1, "owner", "go", [turn("far", "asked")])], lastSeq: 1, ownerSeen: 1 });

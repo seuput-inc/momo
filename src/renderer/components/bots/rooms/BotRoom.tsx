@@ -61,7 +61,7 @@ import { FileCard } from "../../tools/media/FileCard";
 import { BotAvatar } from "../BotAvatar";
 import { toastFailure } from "../bot-kit";
 import { openBotChat } from "../bot-launch";
-import { type MemberRun, memberDoing, useMemberRuns } from "./member-state";
+import { type MemberRun, memberDoing, memberRunning, useMemberRuns } from "./member-state";
 import { RoomAsks } from "./RoomAsks";
 import { RoomBox } from "./RoomBox";
 import { BotFilesScope, RoomDraftFiles, RoomFilesScope } from "./RoomDraftFiles";
@@ -124,7 +124,6 @@ function authorDevice(room: RoomRef, members: readonly Member[], bots: readonly 
 }
 
 export function BotRoom({ room }: { room: Room }) {
-	const t = useT();
 	const bots = useBotsStore(useShallow(s => s.state.bots));
 	const everyone = useMemo(
 		() => roomMembers({ members: room.members, roster: room.roster }, bots),
@@ -133,7 +132,6 @@ export function BotRoom({ room }: { room: Room }) {
 	const members = useMemo(() => everyone.flatMap(member => member.bot ?? []), [everyone]);
 	useWatchedRoom(room);
 	const answering = useMemo(() => roomAnswering(room), [room]);
-	const working = members.filter(bot => answering.has(bot.id));
 	return (
 		<div
 			className="omp-transcript-editorial flex h-full min-h-0 min-w-0 flex-col"
@@ -141,9 +139,6 @@ export function BotRoom({ room }: { room: Room }) {
 			data-room-device={room.device}
 		>
 			<h2 className="sr-only">{room.name}</h2>
-			<p aria-live="polite" className="sr-only" data-bot-room-activity>
-				{working.length > 0 && t("bots.groups.answering", { names: working.map(bot => bot.name).join(", ") })}
-			</p>
 			<ChatFilePreview>
 				<RoomChat answering={answering} bots={bots} everyone={everyone} members={members} room={room} />
 			</ChatFilePreview>
@@ -151,7 +146,22 @@ export function BotRoom({ room }: { room: Room }) {
 	);
 }
 
-/** Stops every answer still open, or one member's. */
+/** Announce only members with a live turn. Text deltas leave the room and its history alone. */
+function RoomActivity({ room, runs, answering }: { room: Room; runs: MemberRun[]; answering: ReadonlySet<string> }) {
+	const t = useT();
+	const names = useLiveRoom(room, live =>
+		runs
+			.filter(({ bot, run }) => answering.has(bot.id) && memberRunning(live[bot.id], run))
+			.map(({ bot }) => bot.name)
+			.join(", "),
+	);
+	return (
+		<p aria-live="polite" className="sr-only" data-bot-room-activity>
+			{names && t("bots.groups.answering", { names })}
+		</p>
+	);
+}
+
 function stopRoom(room: Room, t: Translate, bot?: string, seq?: number) {
 	void useBotsStore
 		.getState()
@@ -405,6 +415,7 @@ function RoomChat({
 	const pending = posting && !room.messages.some(message => message.id === posting.messageId) ? posting : null;
 	return (
 		<RoomMention.Provider value={mention}>
+			<RoomActivity room={room} runs={runs} answering={answering} />
 			<div className="flex min-h-0 flex-1 flex-col">
 				<div className="relative flex min-h-0 flex-1 flex-col">
 					<div
@@ -865,8 +876,10 @@ function RoomWorking({
 	onStop?: () => void;
 }) {
 	const t = useT();
-	const live = useLiveRoom(room, rows => rows[turn.bot]);
+	const row = useLiveRoom(room, rows => rows[turn.bot]);
 	const blocked = turnError(t, turn, device);
+	const working = !blocked && memberRunning(row, run);
+	const live = working ? row : undefined;
 	// Mounting, thinking and replacing text can all change the row without adding a character.
 	useLayoutEffect(() => {
 		onGrow?.();
@@ -885,20 +898,14 @@ function RoomWorking({
 	return (
 		<article className="flex gap-2.5" data-bot-room-live={turn.bot} data-phase={live?.phase}>
 			{bot && (
-				<BotAvatar
-					bot={bot}
-					className="mt-0.5"
-					mark={run?.ask ? "needsYou" : null}
-					size={24}
-					working={!run?.ask && !blocked}
-				/>
+				<BotAvatar bot={bot} className="mt-0.5" mark={run?.ask ? "needsYou" : null} size={24} working={working} />
 			)}
 			<div className="min-w-0 flex-1">
 				<div className="flex items-center gap-1.5 text-sc-sm">
 					<span className={`${HEAD_NAME} truncate font-semibold`}>{name}</span>
 					{words && <RoomTo to={to} />}
-					{!blocked && !run?.ask && <WorkingArc state="turn" />}
-					{!blocked && (
+					{working && <WorkingArc state="turn" />}
+					{!blocked && (working || run?.ask || !turn.delivered) && (
 						<span
 							className="min-w-0 max-w-max flex-1 truncate text-sc-xs text-(--sc-text-muted)"
 							data-bot-room-doing

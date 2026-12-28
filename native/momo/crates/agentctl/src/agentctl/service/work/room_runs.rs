@@ -1176,7 +1176,7 @@ impl AgentControl {
         }
         self.room_sending(ask, tab.as_ref());
         let before = tab.and_then(|tab| tab.last_run);
-        room_feeds::bind(tab_id, &ask.room, &ask.bot);
+        room_feeds::bind(tab_id, &ask.room, &ask.bot, false);
         let pin = self.host.pin_at(tab_id, chat, None);
         let (content, details) = (&mail.content, &mail.details);
         let sent = self
@@ -1788,7 +1788,15 @@ impl AgentControl {
             return;
         }
         if let Some(tab) = &tab {
-            room_feeds::bind(&tab.tab_id, &room.id, &member.id);
+            if tab.status == TabStatus::Running
+                && !tab.settling
+                && !goes_on(tab)
+                && look == Look::Wait
+            {
+                room_feeds::bind(&tab.tab_id, &room.id, &member.id, true);
+            } else if tab.settling || goes_on(tab) {
+                room_feeds::release(Some(&room.id), Some(&member.id));
+            }
         }
         if found
             && turn.restored
