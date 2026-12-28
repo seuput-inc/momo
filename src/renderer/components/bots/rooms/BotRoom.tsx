@@ -12,7 +12,8 @@
  *   under a rule: one line while it writes, then folded when it is long (`RoomFold`). Work among bots stays apart from
  *   what the owner is told, which is always whole, also a member's answer to the owner that its leader gets too. The `@names` in any post are chips (`room-marks.tsx`); a click on
  *   one, or on a name behind the arrow, puts it in the box.
- * - A member's approval or question is answered above the box (`RoomAsks`); a paired host's member opens its chat.
+ * - The members' item questions are answered above the box (`RoomAsks`). A blocking session prompt takes precedence,
+ *   opening the chat on its host if it cannot be answered here.
  * - The box (`RoomBox`) has a bot chat's work rail and its one Send button, Stop for all of them while anyone answers.
  * - A post's files are the cards a prompt's are (`FileCard`): pictures, playing videos, turning 3D models, the rest.
  *   A bot's words and its inline cards read files on the computer that bot is on (`BotFilesScope`).
@@ -37,7 +38,7 @@ import type { Bot, Room, RoomFile, RoomMessage, RoomTurn } from "../../../../sha
 import { formatClock, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { type MarkdownMarks, MarkdownRenderer } from "../../../lib/markdown";
-import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
+import { type RoomRef, roomKey, roomMembers, roomUnread, toRoom } from "../../../lib/rooms";
 import { renderableTail, segmentStreamingMarkdown } from "../../../lib/streaming-markdown";
 import { useBotsStore } from "../../../stores/bots";
 import { type PageTab, usePageTabs } from "../../../stores/page-tabs";
@@ -79,13 +80,20 @@ type Translate = ReturnType<typeof useT>;
 /** What a member's face is drawn from: its bot, else its id and name when this window lists no such bot. */
 const faceOf = (member: Member | undefined) => member?.bot ?? member;
 
+/** A post uses its author's computer, even after they leave the room. Only the room transcript needs this lookup. */
+function authorDevice(room: RoomRef, members: readonly Member[], bots: readonly Bot[], id: string): string | undefined {
+	const author = members.find(member => member.id === id) ?? bots.find(bot => bot.id === id);
+	return author ? author.device : room.device;
+}
+
 export function BotRoom({ room }: { room: Room }) {
 	const t = useT();
 	const bots = useBotsStore(useShallow(s => s.state.bots));
-	const members = useMemo(
-		() => roomBots({ members: room.members, roster: room.roster }, bots),
+	const everyone = useMemo(
+		() => roomMembers({ members: room.members, roster: room.roster }, bots),
 		[room.members, room.roster, bots],
 	);
+	const members = useMemo(() => everyone.flatMap(member => member.bot ?? []), [everyone]);
 	useWatchedRoom(room);
 	const answering = useMemo(() => roomAnswering(room), [room]);
 	const working = members.filter(bot => answering.has(bot.id));
@@ -100,7 +108,7 @@ export function BotRoom({ room }: { room: Room }) {
 				{working.length > 0 && t("bots.groups.answering", { names: working.map(bot => bot.name).join(", ") })}
 			</p>
 			<ChatFilePreview>
-				<RoomChat answering={answering} bots={bots} members={members} room={room} />
+				<RoomChat answering={answering} bots={bots} everyone={everyone} members={members} room={room} />
 			</ChatFilePreview>
 		</div>
 	);
@@ -327,21 +335,19 @@ function useRoomScroll(key: string, empty: boolean) {
 function RoomChat({
 	room,
 	bots,
+	everyone,
 	members,
 	answering,
 }: {
 	room: Room;
 	bots: readonly Bot[];
+	everyone: readonly Member[];
 	members: readonly Bot[];
 	answering: ReadonlySet<string>;
 }) {
 	const t = useT();
 	const key = roomKey(room);
 	const posting = useRoomDrafts(drafts => drafts[key]?.posting ?? null);
-	const everyone = useMemo(
-		() => roomMembers({ members: room.members, roster: room.roster }, bots),
-		[room.members, room.roster, bots],
-	);
 	const marks = useMentionMarks(everyone.map(member => member.name));
 	const { id, device } = room;
 	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
@@ -422,7 +428,7 @@ function RoomChat({
 				</div>
 				<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
 					<div className="omp-composer-shell relative w-full">
-						<RoomAsks asks={here} roomId={key} />
+						<RoomAsks asks={here} members={members} roomId={key} />
 						{elsewhere.map(({ bot, path, run }) => (
 							<div className="flex items-center gap-2 py-2 text-sc-sm" key={bot.id}>
 								<StatusDot decorative tone="attention" />

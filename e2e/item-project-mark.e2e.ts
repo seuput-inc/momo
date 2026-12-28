@@ -91,7 +91,10 @@ function state(): BotsState {
 async function expectCompact(mark: Locator): Promise<void> {
 	const at = await mark.evaluate(node => {
 		const box = (node.firstElementChild ?? node).getBoundingClientRect();
-		const name = node.nextElementSibling?.getBoundingClientRect();
+		const label = node.nextElementSibling;
+		// A narrow group row with a running model and rate keeps just the picture and its title.
+		const hidden = label?.matches("[data-inspector-item-project]") && !label.getClientRects().length;
+		const name = (hidden ? node.parentElement : label)?.getBoundingClientRect();
 		const row = node.closest<HTMLElement>("li, [role=listitem]");
 		const height = row?.getBoundingClientRect().height;
 		(node as HTMLElement).style.display = "none";
@@ -99,12 +102,23 @@ async function expectCompact(mark: Locator): Promise<void> {
 		(node as HTMLElement).style.display = "";
 		return {
 			width: box.width,
-			gap: (name?.left ?? 0) - box.right,
+			gap: hidden
+				? Number.parseFloat(getComputedStyle(node.parentElement!).columnGap)
+				: (name?.left ?? 0) - box.right,
+			hidden: hidden && {
+				title: node.parentElement?.title,
+				text: label?.textContent,
+				rate: !!row?.querySelector("[data-inspector-item-rate]"),
+			},
 			off: Math.abs((name ? name.top + name.height / 2 : 0) - (box.top + box.height / 2)),
 			grown: (height ?? 0) - (without ?? 0),
 		};
 	});
 	expect(at.width).toBe(14);
+	if (at.hidden) {
+		expect(at.hidden.title).toBe(at.hidden.text);
+		expect(at.hidden.rate).toBe(true);
+	}
 	expect(at.gap).toBeCloseTo(4, 0);
 	expect(at.off).toBeLessThanOrEqual(1);
 	expect(at.grown).toBe(0);

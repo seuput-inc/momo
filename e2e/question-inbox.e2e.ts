@@ -6,7 +6,7 @@ import { IPC_EVENTS } from "../src/shared/ipc-types";
 import type { EndedQuestion } from "../src/shared/items-v2";
 import { openBotTab } from "./bot-tab";
 import { freePort } from "./fixture/test-ports";
-import { captureTo } from "./harness";
+import { captureTo, variants } from "./harness";
 import { type Look, openLook } from "./responsive-audit";
 import { SURFACES } from "./responsive-surfaces";
 import { openWorkBoardZone } from "./work-rail";
@@ -117,8 +117,53 @@ function questions(ko: boolean): BotsState {
 	};
 }
 
+/** Give every viewer the same item changes, with the host of each item relative to that viewer. */
+function questionHost() {
+	const pages: Page[] = [];
+	const refresh: (() => Promise<void>)[] = [];
+	const sent: Extract<BotsRequest, { action: "item" }>[] = [];
+	const push = () => Promise.all(refresh.map(notify => notify()));
+	async function attach(page: Page, state: BotsState) {
+		pages.push(page);
+		refresh.push(() =>
+			page.evaluate(
+				([channel, sources]) => {
+					for (const device of sources) window.__harness?.emit(channel, { device, reseed: true });
+				},
+				[ITEMS_V2_CHANGED, [null, ...(state.remote ?? []).map(h => h.device)]] as const,
+			),
+		);
+		await page.exposeFunction("questionHost", async (request: BotsRequest): Promise<BotsState> => {
+			if (request.action !== "item" || !request.answer) return state;
+			const host = request.device ? state.remote?.find(h => h.device === request.device) : state;
+			const item = host?.items.find(entry => entry.id === request.id);
+			if (!item?.question || item.question.id !== request.answer.question)
+				return { ...state, refused: "question_changed" };
+			item.events.push({
+				id: 100 + sent.length,
+				at: new Date().toISOString(),
+				actor: "owner",
+				kind: "answered",
+				text: request.answer.text,
+				question: item.question.id,
+				request: request.requestId,
+			});
+			item.status = "working";
+			delete item.question;
+			sent.push(request);
+			await push();
+			return state;
+		});
+		await page.evaluate(() => {
+			if (!window.__harness) throw new Error("No harness");
+			window.__harness.bots = window.questionHost;
+		});
+	}
+	return { pages, sent, push, attach };
+}
+
 for (const lang of ["en", "ko"] as const) {
-	test(`${lang}: a failed inbox import keeps the badge; Retry opens without answering, and the chat's board and Open in chat open the item in the side panel`, async ({
+	test(`${lang}: a failed inbox import keeps the badge; the bot's question card, Retry and Open in chat never answer on open`, async ({
 		browser,
 	}) => {
 		const ko = lang === "ko";
@@ -149,22 +194,21 @@ for (const lang of ["en", "ko"] as const) {
 				},
 				[ITEMS_V2_CHANGED, state] as const,
 			);
-			// The chat's composer stays clear: a bot item's question is never a card above it (the owner's decision A).
+			// Item questions have their own bar. They never become session prompts.
 			const panelItem = page.locator(`[data-inspector-item="${item.id}"] [data-bot-item-page="${item.id}"]`);
 			await expect(page.locator(".omp-ask-dock [data-session-question]")).toHaveCount(0);
-			// Closed, the side panel's toggle carries the count; the board's row opens the panel on the item's question.
 			await page.evaluate(() => window.__stores!.ui.setState({ panelVisible: false }));
 			await expect(page.locator("[data-panel-needs-you]:visible")).toContainText("2");
-			const chip = page.locator("[data-work-chip]:visible");
-			if (await chip.isVisible()) {
-				await chip.click();
-			}
-			await page.locator(`[data-board-waiting="${item.id}"]:visible`).click();
-			await expect(panelItem).toBeVisible();
-			await expect(panelItem).toContainText(item.question!.text);
+			const card = page.locator(`[data-bot-question-card="${item.id}"]`);
+			await page.locator("[data-bot-questions-bar]:visible").click();
+			await expect(card).toContainText(item.question!.text);
+			await page.locator("[data-bot-question-close]").click();
+			await page.locator("[data-panel-toggle]:visible button").click();
+			const row = page.locator(`[data-inspector-needs-you="${item.id}"]`);
+			await row.locator("button").click();
+			await expect(card).toContainText(item.question!.text);
 			await expect(page.locator(".omp-ask-dock [data-session-question]")).toHaveCount(0);
-			await page.locator("[data-bot-item-back]:visible").click();
-			await expect(page.locator(`[data-inspector-needs-you="${item.id}"]`)).toBeVisible();
+			await page.locator("[data-bot-question-close]").click();
 
 			let offline = true;
 			let failures = 0;
@@ -203,6 +247,9 @@ for (const lang of ["en", "ko"] as const) {
 			await page.locator(`[data-item-id="${item.id}"] [data-inbox-open-chat]`).click();
 			await expect(page.locator("[data-question-inbox]")).toHaveCount(0);
 			await expect(panelItem).toBeVisible();
+			await expect(panelItem).toContainText(item.question!.text);
+			await page.locator("[data-bot-item-back]:visible").click();
+			await expect(row).toBeVisible();
 			expect(
 				await page.evaluate(() =>
 					window.__harness!.calls.filter(
@@ -229,56 +276,18 @@ for (const lang of ["en", "ko"] as const) {
 			];
 			const surface = SURFACES.find(entry => entry.id === "question-inbox")!;
 			const shots = process.env.MOMO_QUESTION_INBOX_SHOTS;
-			const pages: Page[] = [];
-			let state: BotsState = { bots: [], items: [] };
-			const push = () =>
-				Promise.all(
-					pages.map(page =>
-						page.evaluate(
-							([channel, sources]) => {
-								for (const device of sources) window.__harness?.emit(channel, { device, reseed: true });
-							},
-							[ITEMS_V2_CHANGED, [null, ...(state.remote ?? []).map(h => h.device)]] as const,
-						),
-					),
-				);
-			const items = () => [...state.items, ...(state.remote?.[0]?.items ?? [])];
-			const sent: string[] = [];
-			const command = async (request: BotsRequest): Promise<BotsState> => {
-				if (request.action !== "item" || !request.answer) return state;
-				const item = items().find(entry => entry.id === request.id);
-				if (!item?.question || item.question.id !== request.answer.question)
-					return { ...state, refused: "question_changed" };
-				item.events.push({
-					id: 100 + sent.length,
-					at: new Date().toISOString(),
-					actor: "owner",
-					kind: "answered",
-					text: request.answer.text,
-					question: item.question.id,
-					request: request.requestId,
-				});
-				item.status = "working";
-				delete item.question;
-				sent.push(item.id);
-				await push();
-				return state;
-			};
+			const state: BotsState = { bots: [], items: [] };
+			const { pages, sent, push, attach } = questionHost();
 			try {
 				for (const look of views) {
 					const page = await openLook(browser, look, { origin });
-					pages.push(page);
-					await page.exposeFunction("questionHost", command);
-					await page.evaluate(() => {
-						if (!window.__harness) throw new Error("No harness");
-						window.__harness.bots = window.questionHost;
-					});
+					await attach(page, state);
 					await surface.open(page, look);
 					await expect(page.locator(surface.ready!)).toBeVisible();
 					await expect(page.locator("[data-question-row]")).toHaveCount(0);
 					if (look.width === width) await captureTo(shots, page, `${lang}-${width}-empty`);
 				}
-				state = questions(ko);
+				Object.assign(state, questions(ko));
 				await push();
 				for (const [i, page] of pages.entries()) {
 					await page.evaluate(ko => {
@@ -342,13 +351,15 @@ for (const lang of ["en", "ko"] as const) {
 				await sender.locator("[data-inbox-recommend]").click();
 				await expect(sender.locator("[data-inbox-send]")).toContainText("4");
 				expect(sent).toEqual([]);
-				const changed = items()[1]!;
+				const changed = state.items[1]!;
 				const newText = ko ? "새 문구도 번역할까요?" : "Translate the new message too?";
 				changed.question = { id: 50, text: newText, options: [] };
 				changed.events.push({ id: 50, kind: "asked", actor: "bot", at: new Date().toISOString(), text: newText });
 				await push();
 				await sender.locator("[data-inbox-send]").click();
-				await expect.poll(() => sent.slice().sort()).toEqual(["question-0", "question-2", "question-3"]);
+				await expect
+					.poll(() => sent.map(request => request.id).sort())
+					.toEqual(["question-0", "question-2", "question-3"]);
 				for (const page of pages) {
 					await expect(page.locator("[data-question-row]")).toHaveCount(4);
 					await expect(page.getByText(newText, { exact: true }).first()).toBeVisible();
@@ -366,7 +377,7 @@ for (const lang of ["en", "ko"] as const) {
 				await sender.getByRole("button", { name: ko ? "결과 닫기" : "Dismiss results" }).click();
 				await expect(sender.locator("[data-inbox-outcome]")).toHaveCount(0);
 				await expect(sender.getByText(newText, { exact: true }).first()).toBeVisible();
-				const withdrawn = items()[4]!;
+				const withdrawn = state.remote![0]!.items[1]!;
 				withdrawn.events.push({
 					id: 120,
 					at: new Date().toISOString(),
@@ -383,6 +394,155 @@ for (const lang of ["en", "ko"] as const) {
 				await Promise.all(pages.map(page => page.context().close()));
 			}
 		});
+}
+
+// BotRoom.test.tsx covers membership, competing prompts and feed updates. Here the room and Questions
+// share a host across three viewers, including a member whose item belongs to another computer.
+for (const [lang, theme] of variants([
+	["en", "light"],
+	["ko", "light"],
+	["ko", "dark"],
+] as const)) {
+	test(`room questions, ${lang} ${theme}: answer a paired member here and the leader in Questions`, async ({
+		browser,
+	}) => {
+		const ko = lang === "ko";
+		const state = questions(ko);
+		const peer = state.remote![0]!;
+		const local = state.items[0]!;
+		const remote = peer.items[0]!;
+		state.items = [local];
+		peer.items = [remote];
+		state.rooms = [
+			{
+				id: "release",
+				name: ko ? "릴리스 팀" : "Release crew",
+				members: [local.bot, remote.bot],
+				roster: [
+					{ id: local.bot, name: local.bot },
+					{ id: remote.bot, name: remote.bot, device: peer.device },
+				],
+				replyMode: "bot:Maple",
+				createdAt: local.createdAt,
+				lastSeq: 1,
+				ownerSeen: 1,
+				seen: {},
+				threads: {},
+				messages: [
+					{
+						id: "ready",
+						seq: 1,
+						at: local.createdAt,
+						author: local.bot,
+						name: local.bot,
+						text: ko ? "릴리스 노트 초안을 정리했어요." : "The release notes are ready.",
+						turns: [],
+						hops: 0,
+					},
+				],
+			},
+		];
+		// Studio sees its own member locally, and the group and leader on Desk.
+		const studio: BotsState = {
+			bots: peer.bots,
+			items: peer.items,
+			remote: [{ device: "desk", name: "Desk", online: true, bots: state.bots, items: state.items }],
+			rooms: [
+				{
+					...state.rooms[0]!,
+					device: "desk",
+					roster: [
+						{ id: local.bot, name: local.bot, device: "desk" },
+						{ id: remote.bot, name: remote.bot },
+					],
+				},
+			],
+		};
+		const { pages, sent, attach } = questionHost();
+		const shots = process.env.MOMO_ROOM_QUESTION_SHOTS;
+		const wide: Look = {
+			width: 1280,
+			height: 860,
+			device: "electron",
+			orientation: "landscape",
+			theme,
+			dpr: 1,
+			lang,
+		};
+		const narrow: Look = { width: 390, height: 844, orientation: "portrait", theme, dpr: 1, lang };
+		const views = [
+			[wide, state],
+			[narrow, state],
+			[wide, studio],
+		] as const;
+		try {
+			for (const [look, source] of views) {
+				const page = await openLook(browser, look, { origin });
+				await attach(page, source);
+				await page.evaluate(channel => {
+					window.__harness!.emit(channel, { device: null, reseed: true });
+					window.__stores?.ui.setState({ sidebarVisible: true });
+				}, ITEMS_V2_CHANGED);
+				const group = page.locator('[data-bot-group="release"]');
+				await expect(questionsCount(page)).toContainText("2");
+				await expect(group.locator('[data-bot-count="needs_you"]')).toHaveText("2");
+				await expect(group.locator('[data-bot-mark="needsYou"]')).toBeVisible();
+				await group.locator("[data-bot-group-row]").click();
+				await expect(page.locator("[data-bot-room-box]")).toBeVisible();
+				await captureTo(shots, page, `${lang}-${look.width}-${theme}${source === studio ? "-paired" : ""}`);
+			}
+			const [desktop, phone, paired] = pages as [Page, Page, Page];
+			const phoneStatus = phone.locator("[data-page-tab-bar] .omp-titlebar-status");
+			await expect(phoneStatus).toHaveAttribute("data-tone", "attention");
+			const bar = (page: Page) => page.locator("[data-bot-room] [data-bot-questions-bar]");
+			for (const page of pages) {
+				await expect(bar(page)).toContainText(local.question!.text);
+				await expect(bar(page)).toBeInViewport({ ratio: 1 });
+				await bar(page).click();
+				await page.locator("[data-bot-question-next]").click();
+				const card = page.locator("[data-bot-question-card]");
+				await expect(card).toContainText(remote.question!.text);
+				await expect(card).toBeInViewport({ ratio: 1 });
+				expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+				await captureTo(
+					shots,
+					page,
+					`${lang}-${page.viewportSize()?.width}-${theme}${page === paired ? "-paired" : ""}-open`,
+				);
+			}
+			expect(sent).toEqual([]);
+			await phone.locator("[data-bot-question-card] [data-choice]").first().click();
+			for (const other of [desktop, paired]) {
+				await expect(other.locator("[data-bot-question-card]")).toHaveCount(0);
+				await expect(bar(other)).toContainText(local.question!.text);
+			}
+			await expect(questionsCount(desktop)).toContainText("1");
+			await desktop.locator('[data-sidebar-nav-row="questions"]:visible').first().click();
+			await expect(desktop.locator('[data-question-row="item"]')).toHaveCount(1);
+			await desktop.locator('[data-question-row="item"] [role="radio"]').first().click();
+			await desktop.locator("[data-inbox-send]").click();
+			for (const other of [phone, paired]) await expect(other.locator("[data-bot-questions]")).toHaveCount(0);
+			await expect(phoneStatus).not.toHaveAttribute("data-tone", "attention");
+			await desktop.locator('[data-app-rail-item="sessions"]').click();
+			await expect(desktop.locator('[data-bot-group-row="release"]')).toBeVisible();
+			await expect(desktop.locator('[data-bot-group="release"] [data-bot-mark="needsYou"]')).toHaveCount(0);
+			await expect(desktop.locator('[data-bot-group="release"] [data-bot-count="needs_you"]')).toHaveCount(0);
+			expect(sent).toEqual([
+				expect.objectContaining({
+					device: peer.device,
+					id: remote.id,
+					answer: { question: 20, text: ko ? "이번 변경에 포함" : "Include now" },
+				}),
+				expect.objectContaining({
+					device: null,
+					id: local.id,
+					answer: { question: 17, text: ko ? "오전" : "Morning" },
+				}),
+			]);
+		} finally {
+			await Promise.all(pages.map(page => page.context().close()));
+		}
+	});
 }
 
 /** Questions that ended here (`""`) and on the paired Studio Mac, each its own way. */

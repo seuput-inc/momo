@@ -7,7 +7,7 @@ import { act, Profiler, type ReactNode } from "react";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { a2uiMarkerForm } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
-import type { Bot, BotsRequest, BotsState, Room, RoomLive, RoomMessage, RoomTurn } from "../../../../shared/bots";
+import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage, RoomTurn } from "../../../../shared/bots";
 import type { ExtensionUIResponse } from "../../../../shared/rpc-types";
 import type { SessionSummary } from "../../../../shared/session-summary";
 import type { ExtensionUiStore } from "../../../stores/extension-ui";
@@ -44,6 +44,7 @@ const { createRoot } = await import("react-dom/client");
 const { I18nProvider, translate } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { resetBotsForTest, useBotsStore } = await import("../../../stores/bots");
+const { useBotQuestionsUi } = await import("../../../stores/bot-questions");
 const { useTabsStore } = await import("../../../stores/tabs");
 const { useAccountsStore } = await import("../../../stores/accounts");
 const { useToastStore } = await import("../../../stores/toast");
@@ -64,7 +65,11 @@ const { roomPreview } = await import("./room-faces");
 await import("../../../lib/a2ui/A2uiSurfaceBody");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
-await Promise.all([import("../../dialogs/prompt/PromptSurface"), import("../../dialogs/prompt/QuestionCard")]);
+await Promise.all([
+	import("../../dialogs/prompt/PromptSurface"),
+	import("../../dialogs/prompt/QuestionCard"),
+	import("../BotQuestionCard"),
+]);
 await import("./GroupDialog");
 await preloadMarkdownPipeline();
 
@@ -126,12 +131,14 @@ let answer: BotsState;
 /** The tabs files were read by. */
 const statted: string[] = [];
 const command = vi.fn(async (_request: BotsRequest): Promise<BotsState> => answer);
+const itemChange = vi.fn(async () => ({}));
 const watchRoom = vi.fn(async (_id: string | null, _device?: string) => {});
 const listeners = new Set<(change: RoomLive) => void>();
 const respondExtensionUi = vi.fn((_response: ExtensionUIResponse, _tabId?: string) => {});
 Reflect.set(window, "omp", {
 	bots: {
 		command,
+		itemChange,
 		watchRoom,
 		onRoomLive: (listener: (change: RoomLive) => void) => {
 			listeners.add(listener);
@@ -211,12 +218,13 @@ afterEach(async () => {
 	resetBotsForTest();
 	useBotDialogs.getState().close();
 	usePageTabs.setState({ tabs: [], order: [] });
-	useItemsUi.setState({ open: {}, only: {} });
+	useItemsUi.setState({ open: {}, only: {}, pending: {} });
+	useBotQuestionsUi.setState({ openByTab: {}, focusByTab: {} });
 	useUiStore.getState().closeDestination();
 	useTabsStore.setState({ tabs: [], activeTabId: null });
 	useHostedSessionsStore.setState({ summaries: {} });
 	useRemoteStore.setState({ state: null });
-	for (const spy of [command, watchRoom, respondExtensionUi]) spy.mockClear();
+	for (const spy of [command, itemChange, watchRoom, respondExtensionUi]) spy.mockClear();
 });
 
 describe("a room's reading position", () => {
@@ -1149,22 +1157,112 @@ describe("a room's one action button (#1049)", () => {
 	});
 });
 
-describe("a room's work rail (#1049)", () => {
-	const item = (n: number, of: string, status: string) => ({
-		id: `i${n}`,
-		bot: of,
-		number: n,
-		session: `/s/${of}-home.jsonl`,
-		title: `Task ${n}`,
-		status,
-		links: [],
-		events: [],
-		createdAt: AT,
-		updatedAt: AT,
-		version: 1,
+const item = (n: number, of: string, status: Item["status"]): Item => ({
+	id: `i${n}`,
+	bot: of,
+	number: n,
+	session: `/s/${of}-home.jsonl`,
+	title: `Task ${n}`,
+	status,
+	links: [],
+	events: [],
+	createdAt: AT,
+	updatedAt: AT,
+	version: 1,
+});
+
+describe("a room's item questions", () => {
+	const ask = (n: number, bot: string, text: string): Item => ({
+		...item(n, bot, "needs_you"),
+		question: { id: 11, text, options: ["Yes", "No"] },
 	});
-	const show = async (items: object[]) => {
-		useBotsStore.setState({ state: { ...answer, items } as never });
+	it("shows the leader's inbox question without a room post and drops it when answered elsewhere", async () => {
+		const owner = ask(1, "ada", "Publish today?");
+		const others = [
+			ask(2, "zoe", "Not a member"),
+			item(3, "rex", "needs_you"),
+			{ ...ask(4, "mina", "Snoozed"), snoozedUntil: "2999-01-01T00:00:00Z" },
+		];
+		const state = { ...answer, items: [owner, ...others] };
+		const update = (row: Item) =>
+			act(async () => {
+				// A feed delta replaces a single slot in the existing list.
+				state.items[0] = row;
+				useBotsStore.setState({ state });
+			});
+		await draw(<BotRoom room={room()} />);
+		await update(owner);
+		expect($("[data-bot-questions]")?.getAttribute("data-bot-questions")).toBe("1");
+		expect($("[data-bot-questions-bar]")?.textContent).toContain("Publish today?");
+		await click($("[data-bot-questions-bar]"));
+		await flush();
+		expect($("[data-bot-question-card]")?.textContent).toContain("Ada");
+		expect($("[data-question-text]")?.textContent).toBe("Publish today?");
+		await update(item(1, "ada", "working"));
+		expect($("[data-bot-questions]")).toBeNull();
+		// An answer in another view closes this card. A later question starts folded.
+		await update({ ...owner, question: { id: 12, text: "What time?", options: [] } });
+		expect($("[data-bot-questions-bar]")?.textContent).toContain("What time?");
+		expect($("[data-bot-question-card]")).toBeNull();
+		expect(command).not.toHaveBeenCalled();
+	});
+
+	it("keeps equal item and question ids on different computers separate in a paired group", async () => {
+		const peer = { ...bot("rex", "Remote Rex"), device: "mini" };
+		const group = room({
+			device: "mini",
+			replyMode: "all",
+			members: ["ada", "rex"],
+			roster: [
+				{ id: "ada", name: "Ada" },
+				{ id: "rex", name: peer.name, device: peer.device },
+			],
+		});
+		const here = ask(1, "ada", "Here?");
+		const there = { ...ask(1, "rex", "There?"), device: peer.device };
+		const update = (row: Item) =>
+			act(async () =>
+				useBotsStore.setState({
+					state: {
+						bots: [...BOTS, peer],
+						rooms: [group],
+						remote: [{ device: peer.device, name: "Mini", online: true, bots: [], items: [] }],
+						items: [here, ask(2, "rex", "Wrong computer"), row],
+					},
+				}),
+			);
+		await update(there);
+		await draw(<BotRoom room={group} />);
+		await click($("[data-bot-questions-bar]"));
+		await flush();
+		expect($("[data-bot-question-pager]")?.textContent).toBe("1 / 2");
+		await click($("[data-bot-question-next]"));
+		expect($("[data-bot-question-item]")?.textContent).toContain("Remote Rex");
+		expect($("[data-question-text]")?.textContent).toBe("There?");
+		expect($("[data-bot-question-pager]")?.textContent).toBe("2 / 2");
+		await click($("[data-bot-question-reply]"));
+		await update({ ...there, question: { id: 12, text: "Changed?", options: ["Yes", "No"] } });
+		expect($("[data-bot-question-write]")).toBeNull();
+		await click($("[data-bot-question-card] [data-choice]"));
+		expect(itemChange).toHaveBeenCalledWith(
+			"mini",
+			expect.objectContaining({
+				id: "i1",
+				answer: { question: 12, text: "Yes" },
+			}),
+		);
+		expect($("[data-question-text]")?.textContent).toBe("Here?");
+		// The acknowledgement may beat the host's feed.
+		expect($("[data-bot-question-pager]")).toBeNull();
+		await update({ ...there, status: "working", question: undefined });
+		expect(Object.values(useItemsUi.getState().pending).flat()).toEqual([]);
+		expect($("[data-question-text]")?.textContent).toBe("Here?");
+	});
+});
+
+describe("a room's work rail (#1049)", () => {
+	const show = async (items: Item[]) => {
+		await act(async () => useBotsStore.setState({ state: { ...answer, items } }));
 		await draw(<BotRoom room={room()} />);
 	};
 	const rail = () => $("[data-bot-room-box] [data-work-rail-line]");
@@ -1179,6 +1277,20 @@ describe("a room's work rail (#1049)", () => {
 	];
 
 	beforeEach(() => useUiStore.setState({ panelVisible: false }));
+
+	it("leaves questions to their own bar and counts only the other requests for a reply", async () => {
+		const question = { ...item(1, "ada", "needs_you"), question: { id: 1, text: "When?", options: [] } };
+		await show([question]);
+		expect($("[data-bot-questions-bar]")).not.toBeNull();
+		expect(rail()).toBeNull();
+		await show([{ ...question, status: "working" }]);
+		expect(facts()).toEqual([["running", "1"]]);
+		await show([question, item(2, "rex", "needs_you")]);
+		expect(facts()).toEqual([
+			["needs", "1"],
+			["reply", "Reply"],
+		]);
+	});
 
 	it("adds its members' work up over the field, and is not there while none has any", async () => {
 		await show([item(4, "mina", "planned"), item(6, "ada", "done")]);
@@ -1676,7 +1788,10 @@ describe("a member's card", () => {
 		useTabsStore.setState({ tabs: [{ id: "rex-tab", sessionPath: path, cwd: "/b/rex", title: "" }] } as never);
 		const asked = room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] });
 		ensureTabRuntime("rex-tab");
+		const question = { id: 5, text: "Item question", options: [] };
+		useBotsStore.setState({ state: { ...answer, items: [{ ...item(1, "ada", "needs_you"), question }] } });
 		await draw(<BotRoom room={asked} />);
+		expect($("[data-bot-questions-bar]")?.textContent).toContain(question.text);
 		await act(async () => {
 			useHostedSessionsStore.setState({
 				summaries: { "": { sessions: [{ sessionPath: path, status: "running", ask: "question" }] } },
@@ -1692,6 +1807,7 @@ describe("a member's card", () => {
 			});
 		});
 		const card = $('[data-bot-room-ask="rex"]');
+		expect($("[data-bot-questions]")).toBeNull();
 		expect(card?.textContent).toContain("Rex needs you");
 		expect(card?.textContent).toContain("Ship it?");
 		expect($('[data-bot-room-live="rex"] [data-bot-room-doing]')?.textContent).toContain("Waiting for you");
@@ -1704,6 +1820,8 @@ describe("a member's card", () => {
 		});
 		await flush();
 		expect(respondExtensionUi.mock.calls).toEqual([[expect.objectContaining({ id: "ask-1" }), "rex-tab"]]);
+		expect($("[data-bot-questions-bar]")?.textContent).toContain(question.text);
+		expect(itemChange).not.toHaveBeenCalled();
 	});
 
 	it("opens the member's own chat to answer a pending button, leaving saved room cards inert", async () => {

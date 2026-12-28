@@ -74,12 +74,13 @@ for (const phone of [false, true])
 
 for (const phone of [false, true])
 	test(`a busy group's counts stand on one line and its tab has only the spinner, faces and name (${phone ? "phone" : "desktop"})`, async () => {
-		// With the fixture's own two in progress, one waiting and two planned: 1, 9, 3 and 4 (the owner's report).
+		// The sidebar lists working, needs you, waiting and planned, including the fixture's own work.
 		const page = await open(phone, "&work=1,7,2,2");
 		const row = page.locator("[data-bot-group-row]");
 		const counts = page.locator("[data-bot-groups] [data-bot-count]");
 		const oneLine = async () => {
-			await expect(counts).toHaveText(["1", "9", "3", "4"]);
+			await expect(counts).toHaveText(["9", "1", "3", "4"]);
+			await expect(counts.nth(1)).toHaveAttribute("data-bot-count", "needs_you");
 			const boxes = await counts.evaluateAll(all => all.map(count => Math.round(count.getBoundingClientRect().top)));
 			expect(new Set(boxes).size).toBe(1);
 		};

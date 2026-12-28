@@ -70,7 +70,11 @@ function Rail({ room, bots }: { room: Room; bots: readonly Bot[] }) {
 	const model = useMemo(() => {
 		const rails = bots.map(bot =>
 			botRail(
-				items.filter(item => item.bot === bot.id && item.device === bot.device),
+				// A question already has its own count and reply card over the group's composer.
+				items.filter(
+					item =>
+						item.bot === bot.id && item.device === bot.device && (item.status !== "needs_you" || !item.question),
+				),
 				bot,
 			),
 		);
@@ -85,7 +89,7 @@ function Rail({ room, bots }: { room: Room; bots: readonly Bot[] }) {
 	if (model.empty) return null;
 	const owner = roomKey(room);
 	const home = () => useUiStore.getState().setPanelTab("room-items");
-	const first = model.needs.find(item => !item.question);
+	const first = model.needs[0];
 	const reply = () => {
 		if (first) openItem(owner, rowPlace(first));
 		home();

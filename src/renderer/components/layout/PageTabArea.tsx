@@ -26,10 +26,11 @@ import { useTabsStore } from "../../stores/tabs";
 import { useUiStore } from "../../stores/ui";
 import { useWebLinkLost } from "../../web/link-status";
 import { BotOwner } from "../bots/BotOwner";
+import { useItemQuestions } from "../bots/BotQuestionsDock";
 import { PageTabView } from "../bots/PageTabView";
 import { DeleteGroup } from "../bots/rooms/DeleteGroup";
 import { groupCommands } from "../bots/rooms/group-commands";
-import { GroupFaces, memberChat, roomWorking, useGroupWork, useRoomAway } from "../bots/rooms/room-faces";
+import { GroupFaces, memberChat, useGroupWork, useRoomAway } from "../bots/rooms/room-faces";
 import { ConfirmDialog, IconButton, MenuButton } from "../common";
 import { DeviceChip } from "../remote/DeviceChip";
 import { PanelToggle } from "./PanelToggle";
@@ -38,11 +39,15 @@ import { WebLinkStatus } from "./SessionChrome";
 import { BarStatus, type StatusTone } from "./SessionStatus";
 
 /** How the group does, in the words and marks a session's bar has (`useSessionStatus`). */
-function useRoomStatus(room: Room | undefined, members: readonly Bot[]): { tone: StatusTone; label: string } {
+function useRoomStatus(
+	room: Room | undefined,
+	members: readonly Bot[],
+	working: boolean,
+): { tone: StatusTone; label: string } {
 	const t = useT();
 	const lost = useWebLinkLost();
 	const away = useRoomAway(room);
-	const working = useBotsStore(s => roomWorking(s.state, room));
+	const questions = useItemQuestions(members);
 	const tabs = useTabsStore(s => s.tabs);
 	const summaries = useHostedSessionsStore(s => s.summaries);
 	const ask = room
@@ -54,7 +59,7 @@ function useRoomStatus(room: Room | undefined, members: readonly Bot[]): { tone:
 			label: t(lost === "connecting" ? "web.connection.connecting" : "web.connection.lost"),
 		};
 	if (away !== undefined) return { tone: "offline", label: t("bots.remote.ownerOffline", { device: away }) };
-	if (ask) return { tone: "attention", label: t(ATTENTION_LABEL_KEY[ask]) };
+	if (ask || questions.length) return { tone: "attention", label: t(ATTENTION_LABEL_KEY[ask ?? "question"]) };
 	return working
 		? { tone: "busy", label: t("titlebar.status.working") }
 		: { tone: "ready", label: t("titlebar.status.ready") };
@@ -65,8 +70,8 @@ function RoomBar({ name, room }: { name: string; room: Room | undefined }) {
 	const t = useT();
 	const panelVisible = useUiStore(s => s.panelVisible);
 	const host = useHostView(room?.device);
-	const { members, answering } = useGroupWork(room);
-	const status = useRoomStatus(room, members);
+	const { members, answering, work } = useGroupWork(room);
+	const status = useRoomStatus(room, members, answering.size > 0 || work.live);
 	const away = useRoomAway(room);
 	const [deleting, setDeleting] = useState(false);
 	const commands = room && groupCommands(room, away, t, () => setDeleting(true));
