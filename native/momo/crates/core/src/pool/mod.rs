@@ -35,6 +35,7 @@ static LABELS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     serde_json::from_str(include_str!("../../../tauri-shell/src/native_labels.json"))
         .expect("native labels")
 });
+mod bot_model;
 mod desktop_checkout;
 mod desktop_control;
 #[cfg(test)]

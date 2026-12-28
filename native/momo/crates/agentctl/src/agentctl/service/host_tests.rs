@@ -283,6 +283,39 @@ fn pool_rows_and_live_observations_match_the_control_tabs_main_used_to_assemble(
 }
 
 #[test]
+fn a_paired_start_failure_keeps_the_reason_even_when_only_a_code_arrives() {
+    let describe = |extra: Value| {
+        let mut row = json!({"tabId":"peer","device":"d","status":"error"});
+        row.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let seen = state(json!({"observed":[{"row":row,"window":"1"}]}));
+        super::super::text::start_failure(&seen.tabs[0])
+    };
+    for detail in [
+        json!({"code":"needs_account"}),
+        json!({"needsAccount":true}),
+        json!({"message":"account `acc_fixture_gone` verification failed: account is not registered"}),
+    ] {
+        let msg = describe(detail);
+        assert!(
+            msg.contains("Settings") && !msg.contains("acc_") && !msg.contains("omp"),
+            "{msg}"
+        );
+    }
+    let refused = describe(json!({"code":"folder_not_found"}));
+    assert!(
+        refused.contains("folder_not_found") && !refused.contains("omp"),
+        "{refused}"
+    );
+    let failed = describe(json!({"message":"omp exited: folder not found"}));
+    assert!(
+        failed.contains("folder not found") && !failed.contains("omp"),
+        "{failed}"
+    );
+}
+
+#[test]
 fn only_an_agent_worker_with_a_live_parent_is_auto_closable() {
     let observed = state(json!({
         "observed": [

@@ -451,6 +451,8 @@ export interface RoomTurn {
 	error?: string;
 	/** The question reached its chat. */
 	delivered?: boolean;
+	/** The owning host verified this member's turn failed before it could start. */
+	retryable?: boolean;
 }
 
 /** A file of a post, kept on the group's computer as long as the post. */
@@ -674,7 +676,8 @@ export type BotsRequest =
 			attachments?: { path: string }[];
 	  }
 	/** Ends every ask still open, or `bot`'s; its chat at work is stopped. */
-	| { action: "roomStop"; id: string; device?: string; bot?: string }
+	| { action: "roomStop"; id: string; device?: string; bot?: string; seq?: number }
+	| { action: "roomRetry"; id: string; device?: string; bot: string; seq: number }
 	/** The owner has read the group up to the post `seq`. */
 	| { action: "roomSeen"; id: string; device?: string; seq: number }
 	/** Hand a session to a bot: the bot's home chat becomes its opener and gets `text` as mail. */

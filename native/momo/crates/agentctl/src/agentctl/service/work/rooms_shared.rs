@@ -27,11 +27,12 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::rooms::{Post, RoomRecord, Rooms};
 
 /// The owner's changes to a group (`BotsRequest`), on this computer or on the one that owns it.
-const ACTIONS: [&str; 7] = [
+const ACTIONS: [&str; 8] = [
     "roomCreate",
     "roomUpdate",
     "roomDelete",
     "roomPost",
+    "roomRetry",
     "roomStop",
     "roomSeen",
     ROOM_MODEL,
@@ -480,11 +481,18 @@ impl AgentControl {
     /// How many bots of this computer the post `request` of the paired device `device` asks, each a request on this
     /// computer's models; none for a post the room has already. Refused as the post itself would be.
     pub fn room_asks_here(&self, request: &Value, device: &str, device_name: &str) -> R<u64> {
-        let text = owner_post(request)?;
         let id = request["id"].as_str().unwrap_or("");
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
         };
+        if request["action"] == "roomRetry" {
+            let Some(member) = self.retry_member(&room, request)? else {
+                return Ok(0);
+            };
+            self.takes_all(std::slice::from_ref(&member), device, device_name)?;
+            return Ok(u64::from(member.device.is_none()));
+        }
+        let text = owner_post(request)?;
         if request["messageId"]
             .as_str()
             .map(str::trim)

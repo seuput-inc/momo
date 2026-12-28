@@ -61,7 +61,7 @@ const { useUiStore } = await import("../../../stores/ui");
 const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
-const { roomPreview } = await import("./room-faces");
+const { roomAnswering, roomPreview, roomWorking } = await import("./room-faces");
 await import("../../../lib/a2ui/A2uiSurfaceBody");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
@@ -1041,6 +1041,69 @@ describe("a room's live answers", () => {
 		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", passed)] })} />);
 		expect($('[data-bot-room-post="1"]')?.textContent).toContain("go");
 		expect($("[data-bot-room-turns]")).toBeNull();
+	});
+
+	it("keeps a saved ask out of Stop all, accepts new messages and hides account ids from older hosts", async () => {
+		const old =
+			"invalid session spec: account `acc_fixture` verification failed: account `acc_fixture` is not registered";
+		const turns = [
+			turn("ada", "asked", { delivered: true, error: "[needs_account] Connect an account for this model." }),
+			turn("rex", "failed", { error: old, retryable: true }),
+		];
+		const saved = room({
+			messages: [post(1, "owner", "go", turns), post(2, "owner", "still queued", [turn("ada", "asked")])],
+		});
+		await draw(<BotRoom room={saved} />);
+		const waiting = $('[data-bot-room-live="ada"]');
+		expect(waiting?.textContent).toContain("Settings");
+		expect(waiting?.textContent).toContain("model");
+		expect($("[data-bot-room-turns]")?.textContent).toContain("Settings");
+		expect($("[data-bot-room]")?.textContent).not.toMatch(/acc_fixture|needs_account/);
+		expect(roomWorking(useBotsStore.getState().state, saved)).toBe(false);
+		expect(
+			roomAnswering({ ...saved, messages: [...saved.messages, post(3, "owner", "next", [turn("mina", "asked")])] }),
+		).toEqual(new Set(["mina"]));
+		expect(button("Stop all")).toBeUndefined();
+		expect(button("Stop Ada")).toBeUndefined();
+		expect(button("Send")).toBeDefined();
+		await type("another message");
+		await click(button("Send"));
+		expect(command).toHaveBeenCalledWith(expect.objectContaining({ action: "roomPost", text: "another message" }));
+		await click(button("Retry for Rex"));
+		expect(command).toHaveBeenCalledWith({ action: "roomRetry", id: "r1", seq: 1, bot: "rex" });
+		await click(button("Cancel saved message for Ada"));
+		expect(command).toHaveBeenCalledWith({ action: "roomStop", id: "r1", bot: "ada", seq: 1 });
+	});
+
+	it("links to the member's account settings and says a conversation is unavailable only once", async () => {
+		const open = vi.spyOn(await import("../../../lib/settings-device"), "openSettingsOf").mockResolvedValue();
+		try {
+			const turns = [
+				turn("ada", "asked", { error: "[needs_account] Connect an account." }),
+				turn("rex", "failed", { error: "This session's tab is gone.", retryable: true }),
+			];
+			const crew = room({ messages: [post(1, "owner", "go", turns)] });
+			await draw(<BotRoom room={crew} />);
+			await click(button("Settings › Accounts"));
+			await vi.waitFor(() => expect(open).toHaveBeenCalledWith(undefined, "accounts"));
+			expect($("[data-bot-room-turns]")?.textContent).toBe("Rex The conversation is unavailable.Retry");
+		} finally {
+			open.mockRestore();
+		}
+	});
+
+	it("keeps sign-in and closed-tab waits distinct and never retries an ambiguous outcome", async () => {
+		const turns = [
+			turn("ada", "asked", { error: "[needs_auth] Sign in again." }),
+			turn("rex", "asked", { error: "[tab_closed] Waiting to reopen the conversation." }),
+		];
+		const unknown = turn("rex", "failed", { delivered: true, error: "Its turn was interrupted." });
+		await draw(
+			<BotRoom room={room({ messages: [post(1, "owner", "go", [unknown]), post(2, "owner", "again", turns)] })} />,
+		);
+		expect($('[data-bot-room-live="ada"]')?.textContent).toContain("Sign in");
+		expect($('[data-bot-room-live="rex"]')?.textContent).toContain("Message saved");
+		expect($("[data-bot-room]")?.textContent).not.toMatch(/needs_auth|tab_closed|Retry/);
 	});
 
 	it("leaves nothing listening after many rooms were opened and closed", async () => {

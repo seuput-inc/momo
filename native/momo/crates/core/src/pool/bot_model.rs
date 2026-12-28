@@ -1,0 +1,255 @@
+//! Apply a bot's pending model inside the turn reservation. This closes the gap between
+//! a busy Home becoming idle and the next pass over open bot chats.
+use super::state::Ctx;
+use crate::agentctl::service::{self, AgentControl};
+use crate::server::Fault;
+
+impl Ctx {
+    /// Only the local picker and its authenticated peer equivalent go through set_selection_in.
+    /// Rotation, group picks and recovery use apply_selection directly.
+    pub(super) async fn select_from_picker(
+        &self,
+        win: i64,
+        request: &crate::accounts::SetTabSelectionRequest,
+    ) -> Result<(), Fault> {
+        let control = (self.out.id() == super::DESKTOP)
+            .then(|| service::instance(super::desktop_control::PORT).ok())
+            .flatten();
+        self.pick_home_model(control.as_ref(), win, request).await
+    }
+
+    async fn pick_home_model(
+        &self,
+        control: Option<&AgentControl>,
+        win: i64,
+        request: &crate::accounts::SetTabSelectionRequest,
+    ) -> Result<(), Fault> {
+        let home = self.with(|pool| {
+            let e = pool.entry(&request.tab_id)?;
+            Some((e.cwd.clone()?, e.session_file.clone()?))
+        });
+        let done = match (control, home) {
+            (Some(control), Some((cwd, chat))) => control.manual_home_pick(&cwd, &chat).await,
+            _ => None,
+        };
+        super::selection::apply_selection(self, win, request, None).await?;
+        if let Some(done) = done {
+            done();
+        }
+        Ok(())
+    }
+
+    pub(super) async fn apply_bot_model(
+        &self,
+        win: i64,
+        tab: &str,
+        session: u64,
+        token: u64,
+    ) -> Result<(), Fault> {
+        if self.out.id() != super::DESKTOP {
+            return Ok(());
+        }
+        let Ok(control) = service::instance(super::desktop_control::PORT) else {
+            return Ok(());
+        };
+        self.apply_bot_pick(&control, win, tab, session, token)
+            .await
+    }
+
+    async fn apply_bot_pick(
+        &self,
+        control: &AgentControl,
+        win: i64,
+        tab: &str,
+        session: u64,
+        token: u64,
+    ) -> Result<(), Fault> {
+        let Some((cwd, chat, handle, model, version)) = self.with(|pool| {
+            let e = pool.entry(tab)?;
+            if e.device.is_some()
+                || e.hosted_view
+                || !e.shown_in(win)
+                || e.busy()
+                || e.session_generation != session
+                || e.status != "ready"
+            {
+                return None;
+            }
+            Some((
+                e.cwd.clone()?,
+                e.session_file.clone()?,
+                e.resume_handle.clone(),
+                e.model_id.clone(),
+                e.switch_gen,
+            ))
+        }) else {
+            return Ok(());
+        };
+        let Some(change) = control
+            .bot_model_for_turn(&cwd, &chat, tab, handle.as_ref(), model.as_deref())
+            .map_err(|message| Fault::new("needs_account", message))?
+        else {
+            return Ok(());
+        };
+        // The account switch can rename this conversation. A different conversation, generation
+        // or a concurrent selection cannot inherit its pick.
+        if !self.with(|pool| {
+            pool.entry(tab).is_some_and(|e| {
+                e.session_generation == session
+                    && e.session_file.as_deref() == Some(&chat)
+                    && e.switch_gen == version
+                    && !pool.selection_busy_except(e, Some(token))
+            })
+        }) {
+            return Err(super::routes::session_changed());
+        }
+        super::selection::apply_selection(self, win, &change.selection, Some(token)).await?;
+        control.bot_model_applied(change).await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::state::Entry;
+    use crate::agentctl::service;
+    use crate::pool::{self, desktop_control::PORT};
+    use crate::sidecar;
+    use serde_json::{Value, json};
+
+    #[tokio::test]
+    async fn only_a_successful_home_pick_overrides_the_group_and_mail_waits_for_the_next_pick() {
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap();
+        let home = "saved-home";
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let control = pool::selection::tests::bot_control(&events, 98_247, dir.path(), home);
+        service::test_register(PORT, control.clone());
+        let registry = crate::accounts::registry_for_dir(dir.path());
+        let accounts = pool::turn::quota_accounts(&registry);
+        let backend = accounts[0].backend;
+        let picked = &accounts[0].cached_models[0].id;
+        let manual = &String::from("manual-model");
+        let group = |model: &str| {
+            control
+                .bots()
+                .pick_group_model("ada", backend, Some(model.into()), Default::default())
+                .unwrap();
+        };
+        let pending = || control.bots().find("ada").unwrap().owes_model(home);
+        group(picked);
+        let change = control
+            .bot_model_for_turn(folder, home, "held", None, None)
+            .unwrap()
+            .unwrap();
+        let [group_account, other] = if change.selection.account_id == accounts[0].id {
+            [&accounts[0], &accounts[1]]
+        } else {
+            [&accounts[1], &accounts[0]]
+        };
+        let owner = crate::hub::Local {
+            ask: |id, method, item| {
+                let answer = if method == "switchBackend" {
+                    let lane = item["accountId"].as_str().unwrap();
+                    pool::ctx_of(id)
+                        .unwrap()
+                        .name_lane("held", Some(lane.into()));
+                    json!({"switched":true,"lane":lane})
+                } else {
+                    Value::Null
+                };
+                Box::pin(async move { Ok(answer) })
+            },
+            push: |_, _| {},
+        };
+        crate::hub::open_local(&pool::KIND, pool::DESKTOP, &json!({}), owner).unwrap();
+        let ctx = pool::ctx_of(pool::DESKTOP).unwrap();
+        let state = Some(json!({"backend":backend,"messages":[]}));
+        let mut before = sidecar::register_test_command_lane_with_state(&other.id, state.clone());
+        let mut after = sidecar::register_test_command_lane_with_state(&group_account.id, state);
+        let mut entry = Entry::new(1, "held".into(), 6, "agent".into(), "ready".into());
+        entry.cwd = Some(folder.into());
+        entry.session_file = Some(home.into());
+        entry.backend = Some(backend);
+        entry.account_id = Some(other.id.clone());
+        entry.model_id = Some(manual.clone());
+        ctx.with(|p| {
+            p.accounts_override = Some(registry);
+            p.entries.push(entry)
+        });
+        ctx.name_lane("held", Some(other.id.clone()));
+        let confirm = || ctx.with(|p| p.entries[0].session_file = Some(home.into()));
+        // Automatic rotation uses apply_selection even when the chosen model happens to match.
+        pool::selection::apply_selection(&ctx, 6, &change.selection, None)
+            .await
+            .unwrap();
+        confirm();
+        assert!(pending());
+        let mut request = change.selection;
+        request.model_id = manual.clone();
+        request.account_id = "missing".into();
+        assert!(ctx.select_from_picker(6, &request).await.is_err());
+        assert!(pending());
+        request.account_id = other.id.clone();
+        ctx.select_from_picker(6, &request).await.unwrap();
+        confirm();
+        assert!(!pending());
+        assert_eq!(
+            ctx.with(|p| p.entries[0].model_id.clone()).as_ref(),
+            Some(manual)
+        );
+
+        // A new group choice, even of the same model as the first, wins on the next report.
+        let mail = json!({"type":"agent_control_mail","content":"report","triggerTurn":true,
+            "details":{"id":"report-1","from":"worker","kind":"done"}});
+        group("unavailable");
+        assert_eq!(ctx.mail_turn_start("held", &mail).await, Some(Value::Null));
+        assert!(pending());
+        ctx.with(|p| {
+            let entry = &p.entries[0];
+            assert!(entry.tracking.run.pending_starts.is_empty());
+            assert!(!entry.mail.was_delivered("report-1"));
+            assert_eq!(entry.model_id.as_ref(), Some(manual));
+        });
+        assert!(before.try_recv().is_err() && after.try_recv().is_err());
+        group(picked);
+        assert_eq!(ctx.mail_turn_start("held", &mail).await, None);
+        assert!(!pending());
+        let lane = ctx.with(|p| {
+            let entry = &p.entries[0];
+            assert_eq!(entry.model_id.as_ref(), Some(picked));
+            assert_eq!(entry.account_id.as_ref(), Some(&group_account.id));
+            entry.local_lane.clone().unwrap()
+        });
+        lane.command(
+            sidecar::LocalCommand::internal(mail),
+            sidecar::COMMAND_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        assert_eq!(after.try_recv().unwrap()["details"]["id"], "report-1");
+        assert!(before.try_recv().is_err() && after.try_recv().is_err());
+        sidecar::unregister_test_lane(&group_account.id);
+        sidecar::unregister_test_lane(&other.id);
+        service::test_unregister(PORT);
+    }
+
+    #[test]
+    fn a_saved_sessions_first_account_error_reaches_the_picker_until_it_starts() {
+        let mut tab = Entry::new(1, "home".into(), 1, "agent".into(), "error".into());
+        let payload = json!({"status":"error","statusPayload":{"status":"error","failure":{"code":"needs_account"}}});
+        tab.sync_local_status(&payload);
+        assert!(tab.needs_account());
+        let detail = json!({"code":"needs_account","message":"Sign in again."});
+        tab.failure = Some(detail.clone());
+        tab.sync_local_status(&payload);
+        assert_eq!(tab.failure, Some(detail));
+        tab.status = "ready".into();
+        tab.sync_local_status(&json!({"status":"ready","statusPayload":{"status":"ready","failure":{"code":"needs_account"}}}));
+        assert!(tab.failure.is_none() && !tab.needs_account());
+        tab.status = "error".into();
+        tab.sync_local_status(&json!({"status":"error","statusPayload":{"status":"error","failure":{"message":"a stale detail"}}}));
+        assert!(tab.failure.is_none());
+    }
+}

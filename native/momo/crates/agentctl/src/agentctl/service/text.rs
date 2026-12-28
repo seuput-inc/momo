@@ -130,23 +130,53 @@ pub fn journal_marks(messages: &[AgentMessage]) -> JournalMarks {
     marks
 }
 
-/// Why a tab that is `exited` or `error` cannot work, with the reason its omp gave.
+pub(crate) const NEEDS_ACCOUNT: &str =
+    "[needs_account] Connect an account for this model in Settings.";
+pub(super) const SIGN_IN: &str = "[needs_auth] Sign in to this account again in Settings.";
+
+/// Older peers can return an adapter error with the private owner instead of a code.
+pub(super) fn account_error(text: &str) -> bool {
+    text.contains("[needs_account]")
+        || text.contains("[needs_auth]")
+        || text.contains("account `")
+            && (text.contains("verification failed")
+                || text.contains("is not registered")
+                || text.contains("is disabled"))
+}
+
+/// Preserve the diagnostic a person can act on without quoting private account or launcher names.
 pub fn start_failure(tab: &ControlTab) -> String {
     let what = if tab.status == TabStatus::Exited {
-        "its omp process exited"
+        "The session ended before it was ready"
     } else {
-        "its omp failed to start"
+        "The session could not start"
     };
-    let reason = match tab
+    let Some(reason) = tab
         .failure
         .as_deref()
         .map(trim)
-        .filter(|text| !text.is_empty())
-    {
-        Some(_) => format!(" ({})", one_line(tab.failure.as_deref().unwrap_or(""), 600)),
-        None => ", and it gave no reason".to_owned(),
+        .filter(|reason| !reason.is_empty())
+    else {
+        return format!("{what}. Open the conversation on its computer to check its status.");
     };
-    format!("The session could not start: {what}{reason}.")
+    if reason.contains("[needs_auth]") {
+        return SIGN_IN.into();
+    }
+    if account_error(reason) || reason.contains("acc_") {
+        return NEEDS_ACCOUNT.into();
+    }
+    let reason = crate::agent::service::redact_secrets(reason);
+    let mut message = String::new();
+    for part in reason.split_inclusive(|c: char| !c.is_ascii_alphanumeric()) {
+        let word = part.trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
+        if word.eq_ignore_ascii_case("omp") {
+            message.push_str("agent");
+            message.push_str(&part[word.len()..]);
+        } else {
+            message.push_str(part);
+        }
+    }
+    format!("{what} ({}).", one_line(&message, 600))
 }
 
 /// `<script> failed (exit 3)` or `<script> failed (timed out after 120s)`, for a hook's failure text.
