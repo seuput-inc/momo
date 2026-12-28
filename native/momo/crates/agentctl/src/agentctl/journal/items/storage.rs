@@ -593,6 +593,28 @@ impl Items {
         Ok(session)
     }
 
+    /// A delivered report may have left the in-memory event tail. A review
+    /// can also appear only in the item's evidence.
+    pub(crate) fn open_report_keys(&self) -> io::Result<HashSet<String>> {
+        use crate::agentctl::journal::attachments::report_key;
+        let mut keys = HashSet::new();
+        let mut query = self
+            .db
+            .prepare(
+                "SELECT json_extract(event_json,'$.report') FROM item_event WHERE item=?1
+             AND json_extract(event_json,'$.report') IS NOT NULL",
+            )
+            .map_err(sql)?;
+        for item in self.all_open() {
+            keys.extend(item.evidence.iter().map(|e| report_key(&e.report)));
+            let mut rows = query.query([&item.id]).map_err(sql)?;
+            while let Some(row) = rows.next().map_err(sql)? {
+                keys.insert(report_key(&row.get::<_, String>(0).map_err(sql)?));
+            }
+        }
+        Ok(keys)
+    }
+
     /// The in-memory activity tail can have scrolled past a worker's delivery.
     pub fn last_worker_report(&self, id: &str, work: &ItemWork) -> io::Result<Option<String>> {
         self.db

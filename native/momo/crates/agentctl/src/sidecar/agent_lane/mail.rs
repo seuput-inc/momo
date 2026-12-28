@@ -193,11 +193,32 @@ impl AgentBackend {
 
     /// Only for a single decision or list of paths larger than the entire batch.
     /// Keep both ends (including the verdict) and a readable copy of the complete report.
-    fn oversized_report(&self, text: &str, wake: Option<(&Value, usize)>) -> Result<String, Fault> {
-        let path = self.keep_mail_file(text.as_bytes().to_vec())?;
+    fn oversized_report(
+        &self,
+        text: &str,
+        mail: &SessionMail,
+        budget: Option<usize>,
+    ) -> Result<String, Fault> {
+        let (store, journal) = self.mail_store()?;
+        let digest = if store.exists(&journal).map_err(fault)? {
+            store
+                .mail_report_digest(&journal, &mail.key)
+                .map_err(fault)?
+        } else {
+            None
+        };
+        let dir = self.accounts().user_data().join("agent-attachments");
+        let path = AttachmentStore::new(Some(dir))
+            .put_report(
+                text,
+                mail.details["id"].as_str().unwrap_or(&mail.key),
+                &journal,
+                digest.as_deref(),
+            )
+            .map_err(fault)?;
         let link = format!("\n[Full report: {}]\n", path.display());
-        if let Some((details, budget)) = wake
-            && let Some(range) = roster_range(text, details)
+        if let Some(budget) = budget
+            && let Some(range) = roster_range(text, &mail.details)
         {
             let head = &text[..room_head(text, &range)];
             let roster = &text[range.clone()];
@@ -278,7 +299,7 @@ impl AgentBackend {
             prefix(&note.key, &paths, &refs)
         };
         if minimum.len() > MAIL_BYTES {
-            let summary = self.oversized_report(&format!("{body}{refs}"), None)?;
+            let summary = self.oversized_report(&format!("{body}{refs}"), note, None)?;
             text = prefix(&note.key, &summary, "");
             minimum.clone_from(&text);
         }
@@ -945,7 +966,7 @@ impl AgentBackend {
                 text.push_str(&refs);
                 let budget = MAIL_BYTES - key.len() - 3;
                 if text.starts_with("<momo-mail ") && text.len() > budget {
-                    text = self.oversized_report(&text, Some((details, budget)))?;
+                    text = self.oversized_report(&text, mail, Some(budget))?;
                 }
                 let images: Vec<_> = inline.iter().map(attachments::image_block).collect();
                 let prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
@@ -1103,12 +1124,6 @@ mod tests {
             details["roomRoster"]["end"] = json!(original.end + question.len());
             let key = format!("momo-mail:{seq}");
             let budget = MAIL_BYTES - key.len() - 3;
-            let short = lane
-                .oversized_report(&content, Some((&details, budget)))
-                .unwrap();
-            assert!(short.len() <= budget);
-            assert!(short.contains("Preserve this instruction."));
-            assert!(short.contains(&body));
             let mail = SessionMail {
                 key: key.clone(),
                 details,
@@ -1118,6 +1133,12 @@ mod tests {
                 accepted: false,
                 folded: false,
             };
+            let short = lane
+                .oversized_report(&content, &mail, Some(budget))
+                .unwrap();
+            assert!(short.len() <= budget);
+            assert!(short.contains("Preserve this instruction."));
+            assert!(short.contains(&body));
             lane.show_mail(&mail, &mail);
             lane.begin_turn(Some(key.clone()));
             let (input, _) = lane.prepare_input("test", format!("[{key}]\n{short}"), false);
@@ -2471,28 +2492,66 @@ mod tests {
         let (journals, id) = receiver.mail_store().unwrap();
         receiver.turn_state.relock().active_turn_in_flight = true;
         let note = report(0, "done", &"완료".repeat(MAIL_BYTES), &[]);
-        receiver.receive_mail(
-            &json!({"type":"agent_control_mail","details":{"id":"done-1","kind":"done"},
+        receiver
+            .receive_mail(
+                &json!({"type":"agent_control_mail","details":{"id":"done-1","kind":"done"},
                 "content":note.content,"triggerTurn":true}),
-            "bot1", "/ada", 1, 1, 1, mpsc::unbounded_channel().0,
-        ).unwrap();
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+            )
+            .unwrap();
         let prompt = receiver.judge.queue[0].request["message"].as_str().unwrap();
-        let path = PathBuf::from(prompt.split_once("[Full report: ").unwrap().1.split_once(']').unwrap().0);
+        let path = PathBuf::from(
+            prompt
+                .split_once("[Full report: ")
+                .unwrap()
+                .1
+                .split_once(']')
+                .unwrap()
+                .0,
+        );
         drop(receiver);
         let body = note.content.as_str().unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
-        let written = path.metadata().unwrap().modified().unwrap()
-            .duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as f64;
+        let written = path
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as f64;
         let sweep = |elapsed: f64| {
-            let store = AttachmentStore::with_clock(Some(dir.path().join("agent-attachments")),
-                Arc::new(move || written + elapsed));
+            let store = AttachmentStore::with_clock(
+                Some(dir.path().join("agent-attachments")),
+                Arc::new(move || written + elapsed),
+            );
             store.sweep(&HashSet::new())
         };
         assert_eq!(sweep(ATTACHMENT_SWEEP_GRACE_MS), 0);
         let later = 87.0 * 60_000.0;
         sweep(later);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        // A CLI continuation takes the receipts with it before retiring the old journal.
+        let continued = "continued";
+        let received = journals.catalog_mail(&id).unwrap();
+        let backend = journals.header(&id).unwrap().unwrap().backend;
+        journals
+            .create_new(&crate::agent::journal::JournalHeader::new(
+                continued, backend,
+            ))
+            .unwrap();
+        journals
+            .append_mail(continued, received.mail.values().next().unwrap())
+            .unwrap();
         assert!(journals.delete(&id, None).unwrap());
+        assert_eq!(sweep(later), 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), body);
+        assert!(journals.delete(continued, None).unwrap());
         assert_eq!(sweep(later), 1);
         assert!(!path.exists());
     }

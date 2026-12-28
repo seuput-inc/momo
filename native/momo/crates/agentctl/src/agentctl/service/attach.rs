@@ -696,7 +696,7 @@ impl AgentControl {
         }))
     }
 
-    /// The attachments no owed message names go (an entry being made is safe: the store keeps what is young).
+    /// Keep pending deliveries and the full reports still referenced after delivery.
     pub fn sweep_attachments(&self) -> usize {
         let mut keep = self
             .send_outbox
@@ -706,7 +706,11 @@ impl AgentControl {
         if let Some(outbox) = self.host.outbox() {
             keep.extend(outbox.attachment_shas());
         }
-        self.host.attachments.sweep(&keep)
+        let Ok(reports) = self.items().open_report_keys() else {
+            // Retry on the next pass if we cannot establish ownership.
+            return 0;
+        };
+        self.host.attachments.sweep_with_reports(&keep, &reports)
     }
 }
 

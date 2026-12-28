@@ -608,6 +608,52 @@ fn the_store_keeps_what_an_entry_names_and_sweeps_the_rest_once_it_is_old() {
     assert!(store.get_now(&kept).is_some());
 }
 
+#[tokio::test]
+async fn full_report_survives_an_open_item_beyond_the_recent_event_tail() {
+    use crate::agentctl::journal::items::{EVENTS_KEPT, ItemRecord};
+    let dir = tempfile::tempdir().unwrap();
+    let files = files_in(dir.path());
+    let (control, _) = rig(9_452, state(vec![]), Caps::default(), &files, omp);
+    // Two deliveries share the same bytes. The receiving journals are both gone.
+    let store = &control.host.attachments;
+    let path = store.put_report("body", "first", "one", None).unwrap();
+    assert_eq!(
+        store.put_report("body", "second", "two", None).unwrap(),
+        path
+    );
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(std::time::UNIX_EPOCH)
+        .unwrap();
+    let mut item = ItemRecord {
+        id: "item".into(),
+        bot: "bot".into(),
+        status: "working".into(),
+        ..ItemRecord::default()
+    };
+    item.event("now", "bot", "worker", None).report = Some("second".into());
+    for _ in 0..EVENTS_KEPT {
+        item.event("now", "bot", "commented", Some("later"));
+    }
+    control.items().add(item).unwrap();
+    assert_eq!(control.sweep_attachments(), 0);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "body");
+    control
+        .items()
+        .change("item", |item| item.status = "done".into())
+        .unwrap();
+    assert_eq!(control.sweep_attachments(), 1);
+    assert_eq!(
+        std::fs::read_dir(files.attachments.unwrap())
+            .unwrap()
+            .count(),
+        0
+    );
+    control.host.port().close();
+}
+
 /// The link refuses a message past 16 MiB, so what crosses it to a paired device's tab is bounded: at most 8 MiB of
 /// pictures inline (about 10.7 MiB as base64), every other picture lands as a file there and is named by its path.
 #[tokio::test]

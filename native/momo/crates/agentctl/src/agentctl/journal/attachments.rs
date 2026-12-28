@@ -9,7 +9,8 @@
 //!
 //! The outboxes re-deliver a message after a relaunch, so what it carried is kept by content address
 //! (`AttachmentStore`, `<userData>/agent-attachments/<sha256>`, 0600) and the entries keep only references. The store
-//! is swept of what no entry names. A record of attachments that cannot be read is `Attached::Corrupt`, never "none":
+//! also keeps readable full reports while a receiving journal or open item refers to them.
+//! A record of attachments that cannot be read is `Attached::Corrupt`, never "none":
 //! the message would go without what it carries.
 
 use crate::agent::attachments::InlineMedia;
@@ -333,6 +334,36 @@ pub struct Problem(pub String);
 /// The bytes held in memory by their SHA-256, and when each was kept.
 type Held = HashMap<String, (Arc<Vec<u8>>, f64)>;
 
+// The receiving lane and the sweeper have separate store instances. Don't let
+// a sweep that saw an old copy unlink a freshly published copy of the same bytes.
+static REPORTS: Mutex<()> = Mutex::new(());
+
+// A bounded file-name component even for legacy ids. The journal stem can be 128 bytes.
+const REPORT_KEY_LEN: usize = 32;
+
+pub(crate) fn report_key(id: &str) -> String {
+    sha256_hex(id.as_bytes())[..REPORT_KEY_LEN].to_owned()
+}
+
+fn report_reference<'a>(
+    dir: &std::path::Path,
+    name: &'a str,
+) -> Option<(&'a str, &'a str, PathBuf)> {
+    let (sha, tail) = name.strip_prefix("report.")?.split_once('.')?;
+    let (key, owner) = tail.split_once('.')?;
+    if !is_sha(sha) || key.len() != REPORT_KEY_LEN || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let root = dir.parent()?.join("agent-journals");
+    let reference = if is_sha(owner) {
+        root.join("reports").join(owner)
+    } else {
+        crate::agent::journal::validate_journal_id(owner.strip_suffix(".jsonl")?).ok()?;
+        root.join(owner)
+    };
+    Some((sha, key, reference))
+}
+
 /// Content-addressed bytes of what stored messages carry: in a folder (0600), or in memory without one.
 pub struct AttachmentStore {
     dir: Option<PathBuf>,
@@ -386,6 +417,42 @@ impl AttachmentStore {
         Ok(sha)
     }
 
+    /// Publish a separate zero-byte reference per owner. The journal's shared
+    /// report survives a CLI id change and goes away with its last journal.
+    pub(crate) fn put_report(
+        &self,
+        text: &str,
+        id: &str,
+        journal: &str,
+        digest: Option<&str>,
+    ) -> Result<PathBuf, String> {
+        let dir = self.dir.as_ref().ok_or("No attachment directory")?;
+        let owner = match digest {
+            Some(sha) if is_sha(sha) => sha.to_owned(),
+            Some(_) => return Err("Invalid report digest".into()),
+            None => format!(
+                "{}.jsonl",
+                crate::agent::journal::validate_journal_id(journal).map_err(|e| e.to_string())?
+            ),
+        };
+        let _guard = REPORTS.relock();
+        let sha = self.put_now(&Arc::new(text.as_bytes().to_vec()))?;
+        let marker = dir.join(format!("report.{sha}.{}.{owner}", report_key(id)));
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        if let Err(err) = options.open(&marker)
+            && !(err.kind() == std::io::ErrorKind::AlreadyExists
+                && marker
+                    .symlink_metadata()
+                    .is_ok_and(|m| m.is_file() && m.len() == 0))
+        {
+            return Err(err.to_string());
+        }
+        Ok(dir.join(sha))
+    }
+
     /// The bytes named by `sha256`; None when gone or when what is stored does not hash to its name.
     pub async fn get(self: &Arc<Self>, sha256: &str) -> Option<Arc<Vec<u8>>> {
         let store = self.clone();
@@ -409,6 +476,14 @@ impl AttachmentStore {
 
     /// Delete what `keep` does not name and is older than the grace; returns how many went.
     pub fn sweep(&self, keep: &HashSet<String>) -> usize {
+        self.sweep_with_reports(keep, &HashSet::new())
+    }
+
+    pub(crate) fn sweep_with_reports(
+        &self,
+        keep: &HashSet<String>,
+        reports: &HashSet<String>,
+    ) -> usize {
         let oldest = (self.now)() - ATTACHMENT_SWEEP_GRACE_MS;
         let mut removed = 0;
         let Some(dir) = &self.dir else {
@@ -419,12 +494,30 @@ impl AttachmentStore {
             });
             return removed;
         };
+        let _guard = REPORTS.relock();
         let Ok(names) = std::fs::read_dir(dir) else {
             return 0;
         };
-        for entry in names.flatten() {
+        let mut retained = HashSet::new();
+        let mut candidates = vec![];
+        for entry in names {
+            let Ok(entry) = entry else { return 0 };
             let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some((sha, key, reference)) = report_reference(dir, &name) {
+                if reports.contains(key) || reference.try_exists().unwrap_or(true) {
+                    retained.insert(sha.to_owned());
+                } else if entry.metadata().is_ok_and(|m| m.is_file() && m.len() == 0) {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+                continue;
+            }
             if !is_sha(&name) || keep.contains(&name) {
+                continue;
+            }
+            candidates.push((name, entry));
+        }
+        for (name, entry) in candidates {
+            if retained.contains(&name) {
                 continue;
             }
             let young = entry
