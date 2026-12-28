@@ -332,6 +332,95 @@ fn retries_a_refused_attach_after_short_pauses_and_then_stages_the_same_way() {
 }
 
 #[test]
+fn temporary_unavailability_after_four_tries_allows_only_one_more_read_only_attach() {
+    const UNAVAILABLE: &str =
+        "hdiutil: attach failed - Resource temporarily unavailable (exit status: 1)";
+    for busy in [4, 5] {
+        let f = Fixture::new();
+        f.busy.set(busy);
+        let old = f.sentinel();
+        let reply = stage_with(
+            f.home.path(),
+            &f.temp,
+            &f.dmg,
+            VERSION,
+            &f.own,
+            &|tool, args| {
+                f.tool(tool, args).map_err(|why| {
+                    assert_eq!(why, BUSY);
+                    UNAVAILABLE.to_owned()
+                })
+            },
+            &|wait| f.pause(wait),
+        );
+        assert_eq!(
+            &f.calls.borrow()[..10],
+            [
+                "system", "attach", "pause 1s", "attach", "pause 2s", "attach", "pause 4s",
+                "attach", "pause 8s", "attach"
+            ]
+        );
+        if busy == 4 {
+            assert_eq!(reply.unwrap(), f.folder().join("Momo.app"));
+            assert_eq!(
+                f.calls.borrow().last().unwrap(),
+                "CFBundleShortVersionString"
+            );
+        } else {
+            let error = reply.unwrap_err();
+            assert_eq!(error.reason, Some("mount"));
+            assert!(error.message.ends_with(&format!("try 5: {UNAVAILABLE}")));
+            assert_eq!(f.calls.borrow().len(), 10);
+            assert_eq!(fs::read(old).unwrap(), b"old");
+        }
+        assert_eq!(fs::read_dir(&f.temp).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn detects_an_exclusive_image_lock_even_if_hdiutil_localizes_the_error() {
+    let f = Fixture::new();
+    let image = fs::File::open(&f.dmg).unwrap();
+    image.lock().unwrap();
+    assert!(temporarily_unavailable(&f.dmg, "localized"));
+    drop(image);
+    assert!(!temporarily_unavailable(&f.dmg, "localized"));
+}
+
+#[test]
+fn never_retries_if_the_image_or_mount_changes_during_a_pause() {
+    for change in ["mount", "image", "link"] {
+        let f = Fixture::new();
+        let mount = tempdir().unwrap();
+        let attempts = Cell::new(0);
+        let error = attach(
+            &f.dmg,
+            mount.path(),
+            &|_, _| {
+                attempts.set(attempts.get() + 1);
+                Err(BUSY.to_owned())
+            },
+            &|_| {
+                let saved = f.home.path().join("old.dmg");
+                if change == "mount" {
+                    fs::write(mount.path().join("occupied"), []).unwrap();
+                } else {
+                    fs::rename(&f.dmg, &saved).unwrap();
+                    if change == "link" {
+                        std::os::unix::fs::symlink(saved, &f.dmg).unwrap();
+                    } else {
+                        fs::copy(saved, &f.dmg).unwrap();
+                    }
+                }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.reason, Some("mount"));
+        assert_eq!(attempts.get(), 1);
+    }
+}
+
+#[test]
 fn an_attach_refused_on_every_try_names_each_reason_and_touches_nothing() {
     let f = Fixture::new();
     f.busy.set(usize::MAX);
