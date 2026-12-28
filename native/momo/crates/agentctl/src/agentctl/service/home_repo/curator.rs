@@ -478,10 +478,9 @@ impl CuratorPort for Curator {
             .is_some_and(|inner| evidence::valid(&AgentControl(inner), proposal))
     }
 
-    fn private_submission(&self, proposal: &Submission) -> bool {
-        self.control
-            .upgrade()
-            .is_some_and(|inner| evidence::private_submission(&AgentControl(inner), proposal))
+    fn private_submission(&self, proposal: &Submission) -> Result<bool> {
+        let inner = self.control.upgrade().ok_or(Error::CuratorBusy)?;
+        evidence::private_submission(&AgentControl(inner), proposal)
     }
 
     fn verified_target(
@@ -500,12 +499,12 @@ impl CuratorPort for Curator {
 
     fn assist(&self, lease: &Lease, proposals: &[Submission]) -> Result<Assistance> {
         let (home, access) = self.binding(&lease.binding)?;
-        let (control, profile) = self.adviser()?;
+        let (_control, profile) = self.adviser()?;
         documents::advise(&home, access, proposals, |prompt| {
             // Catalog reads may take time. Recheck provenance before sending
             // any text, without keeping a service or account lock across I/O.
             if lease.expires_at <= wall_ms()
-                || !proposals.iter().all(|p| evidence::valid(&control, p))
+                || !proposals.iter().all(|p| self.eligible(p) == Ok(true))
             {
                 return None;
             }

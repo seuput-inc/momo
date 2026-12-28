@@ -353,3 +353,31 @@ async fn external_home_reads_are_bound_to_one_local_connection_and_private_bindi
     assert!(fixture.manage(json!({"op":"sync"})).await.is_err());
     assert!(search(id).await.is_error);
 }
+
+#[tokio::test]
+async fn home_learning_before_first_connection_survives_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let public = Arc::new(AtomicBool::new(false));
+    let remote = HomeRepo::test_server(dir.path());
+    let home = HomeRepo::test_with_remote(&dir.path().join("a"), "a", &remote, public.clone());
+    let mut fixture = Fixture { dir, home, public };
+    assert!(fixture.home.active_binding().is_none());
+    {
+        let (control, tab) = fixture.owner();
+        let lane = "pre-connection";
+        let _registration = Fixture::register_lane(&control, tab.clone(), lane);
+        let mut privacy = SessionPrivacy::default();
+        privacy.request(lane, Some(true));
+        privacy.stock_named(tab.session_path.as_deref().unwrap());
+        assert!(!privacy.waiting());
+    }
+    fixture.reopen().await;
+    let (control, tab) = fixture.owner();
+    assert!(
+        control
+            .home_turn(&tab)
+            .unwrap()
+            .session_private(None)
+            .unwrap()
+    );
+}

@@ -257,3 +257,66 @@ async fn a_model_cannot_self_certify_an_unverified_failure_or_choose_the_proof()
         );
     }
 }
+
+async fn unreadable_visibility(flag: bool, hide: bool) {
+    let fixture = Fixture::new().await;
+    let origin = fixture.access().await;
+    let prefs = fixture.dir.path().join("prefs.json");
+    let mut state =
+        json!({"enabled":true, "windowOf":{"t":"1"}, "prefsFile":prefs, "tabs":[&*origin.caller]});
+    state["tabs"][0]["laneTab"] = json!(origin.caller.lane_tab);
+    state["tabs"][0]["sessionGeneration"] = json!(origin.caller.session_generation);
+    crate::ports::apply_state(origin.control.host.port(), 2, &state.to_string()).unwrap();
+    let decision = crate::agentctl::service::work::skills::Completion::observation(
+        "Problem: QuartzCursor repeats events on reconnect.\nDecision: Persist the cursor before acknowledging delivery.",
+    ).unwrap_or_else(|_| panic!("expected a decision"));
+    origin.observe_completion(decision).await.unwrap();
+    let before = fixture.server(&["rev-parse", "HEAD"]);
+    let path = if flag {
+        let key = sha256_hex(visibility(&origin.caller).last().unwrap().as_bytes());
+        fixture
+            .dir
+            .path()
+            .join(format!("a/home-repo/private-{key}.json"))
+    } else {
+        prefs
+    };
+    std::fs::create_dir(&path).unwrap();
+    let inbox = || fixture.read(json!({"op":"inbox"}));
+    assert!(!inbox().await.unwrap().to_string().contains("QuartzCursor"));
+    let _ = fixture.manage(json!({"op":"runCurator"})).await;
+    assert_eq!(fixture.server(&["rev-parse", "HEAD"]), before);
+    let pending = inbox().await.unwrap();
+    assert_eq!(
+        pending["receipts"].as_array().unwrap().len(),
+        1,
+        "{pending}"
+    );
+    assert!(!pending.to_string().contains("QuartzCursor"));
+    std::fs::remove_dir(&path).unwrap();
+    if hide {
+        std::fs::write(path, r#"{"sidebar":{"agentHidden":["s.jsonl"]}}"#).unwrap();
+        let _ = fixture.manage(json!({"op":"runCurator"})).await;
+        assert_eq!(fixture.server(&["rev-parse", "HEAD"]), before);
+        let history = fixture.read(json!({"op":"learning"})).await.unwrap();
+        assert_eq!(history["receipts"][0]["reason"], "forbidden");
+        assert!(!history.to_string().contains("QuartzCursor"));
+    } else {
+        fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+        assert_ne!(fixture.server(&["rev-parse", "HEAD"]), before);
+        assert_eq!(
+            fixture.read(json!({"op":"learning"})).await.unwrap()["receipts"][0]["state"],
+            "published"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unreadable_visibility_prefs_wait_for_a_confirmed_hidden_session() {
+    unreadable_visibility(false, true).await;
+}
+
+#[tokio::test]
+async fn unreadable_visibility_flag_retries_the_original_proposal() {
+    unreadable_visibility(true, false).await;
+}

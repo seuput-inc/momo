@@ -132,9 +132,10 @@ impl HomeRepo {
             unsaved.insert(key.clone());
         }
         let saved = storage::load::<bool>(&file)?.unwrap_or(false);
-        let Some(private) = change else {
-            return Ok(saved || unsaved.contains(&key));
-        };
+        // write_kept owns ENOSPC retries and load sees its pending bytes.
+        // A failure before reaching the writer has no such retry. Repair it
+        // on the next lookup, unless the owner has since lifted the veto.
+        let private = change.unwrap_or_else(|| saved || unsaved.contains(&key));
         if saved != private {
             storage::save(&file, &private)?;
         }
@@ -627,10 +628,10 @@ impl HomeRepo {
                         .port()
                         .verified_target(&binding.id, &submission.proposal);
                 }
-                if !home.port().evidence_valid(submission) {
+                if !home.port().eligible(submission)? {
                     return Err(Error::Forbidden);
                 }
-                if check == super::inbox::Recheck::Queued && !home.port().evidence_valid(&prior) {
+                if check == super::inbox::Recheck::Queued && !home.port().eligible(&prior)? {
                     check = super::inbox::Recheck::ReplaceExpired;
                 }
                 verified = Some((check, prior.proof));

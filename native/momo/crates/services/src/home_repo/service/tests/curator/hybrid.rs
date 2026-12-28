@@ -16,6 +16,77 @@ async fn engine(home: &Arc<HomeRepo>) -> Value {
 }
 
 #[tokio::test]
+async fn refused_pushes_back_off_across_restart_then_publish_without_repeating_inference() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    *port.advisor.relock() = Some(Box::new(|| Some(advice())));
+    remote.server(&["config", "receive.maxInputSize", "1"]);
+    submit(&home).await;
+    assert_eq!(curate(&home).await, Err(Error::RemoteRejected));
+    assert!(port.advisor.relock().is_none());
+    *port.advisor.relock() = Some(Box::new(|| panic!("retry billed a second model call")));
+
+    // A restart reconciles the original attempt. It must not retry an
+    // urgent correction until the next deadline.
+    drop(home);
+    let home = remote.restarted("a").await;
+    home.register_curator(port.clone()).unwrap();
+    let run = home.clone();
+    tokio::task::spawn_blocking(move || run.sync_background())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(port.term.load(Ordering::Acquire), 1);
+    let binding = home.binding().unwrap();
+    for minutes in [2, 4, 60] {
+        {
+            let local = binding.local.relock();
+            let (at, wait): (u64, u64) = local.inbox.get("curator.pushRetry").unwrap().unwrap();
+            assert_eq!(wait, minutes * 60_000);
+            assert_eq!(
+                local.inbox.remaining(at + wait - 1).unwrap(),
+                Some(Duration::from_millis(1))
+            );
+            assert_eq!(
+                local.inbox.remaining(at + wait).unwrap(),
+                Some(Duration::ZERO)
+            );
+            // Advance to the deadline and skip intermediate doublings.
+            let prior = if minutes == 4 { 32 * 60_000 } else { wait };
+            local.inbox.put("curator.pushRetry", &(0, prior)).unwrap();
+        }
+        if minutes == 60 {
+            break;
+        }
+        let run = home.clone();
+        assert_eq!(
+            tokio::task::spawn_blocking(move || run.sync_background())
+                .await
+                .unwrap(),
+            Err(Error::RemoteRejected)
+        );
+    }
+    remote.server(&["config", "--unset", "receive.maxInputSize"]);
+    tokio::task::spawn_blocking(move || home.sync_background())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(remote.count(), "2");
+    assert_eq!(port.term.load(Ordering::Acquire), 4);
+    let local = binding.local.relock();
+    assert_eq!(local.inbox.count().unwrap(), 0);
+    assert!(
+        local
+            .inbox
+            .get::<Value>("curator.pushRetry")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn only_the_local_receipt_records_the_model_that_actually_published() {
     let remote = Remote::new();
     let home = remote.connected("a").await;

@@ -4030,3 +4030,45 @@ async fn an_app_command_right_after_a_cancelled_one_opens_its_own_background_ses
     assert!(control.mem().app_runs.is_empty());
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn home_learning_new_worker_inherits_a_private_openers_veto() {
+    use crate::agentctl::service::home_repo::tests::Fixture;
+    let fixture = Fixture::new().await;
+    let mut parent = tab("a", "provider-thread");
+    parent["backend"] = json!({"kind":"provider_cli","provider":"codex"});
+    parent["laneTab"] = json!("parent-lane");
+    let mut worker = tab("c1", "/s/child.jsonl");
+    worker["laneTab"] = json!("child-lane");
+    let (control, _) = rig(
+        87_417,
+        vec![parent, worker],
+        json!({"windowOf":{"a":"1","c1":"1"}}),
+        |method, args| match method {
+            "spawn" => Ok(json!({"tabId":"c1"})),
+            other => main_of(other, args),
+        },
+    );
+    control
+        .connect_home_repo(fixture.home.clone(), None)
+        .unwrap();
+    control.set_home_window(|win, _| Some(win.to_string()));
+    let state = control.host.state();
+    let parent = control.home_turn(&state.tabs[0]).unwrap();
+    let child = control.home_turn(&state.tabs[1]).unwrap();
+    parent.session_private(Some(true)).unwrap();
+    let result = control
+        .run(
+            "a",
+            "momo_session_open",
+            json!({"message":"Investigate","folder":"/w"}),
+            None,
+        )
+        .await;
+    assert!(!result.is_error, "{}", result.text);
+    parent.session_private(Some(false)).unwrap();
+    assert!(child.session_private(None).unwrap());
+    child.session_private(Some(false)).unwrap();
+    assert!(!child.session_private(None).unwrap());
+    control.host.port().close();
+}

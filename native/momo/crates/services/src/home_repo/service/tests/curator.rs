@@ -302,7 +302,11 @@ async fn home_learning_pages_past_the_server_limit_without_skips() {
         let mut stream = String::new();
         for i in 1..=101 {
             let change = format!("Change {i}");
-            let subject = if i == 100 { "Customer details" } else { &change };
+            let subject = match i {
+                100 => "Customer details",
+                99 => "Example api_key=fixture-token",
+                _ => &change,
+            };
             stream.push_str(&format!(
                 "commit refs/heads/main\ncommitter Fixture <fixture@localhost> {} +0000\ndata {}\n{subject}\n",
                 1_700_000_000 + i, subject.len()
@@ -336,6 +340,10 @@ async fn home_learning_pages_past_the_server_limit_without_skips() {
         if op == "history" {
             assert_eq!(first[field][0]["subject"], "Change 101");
             assert_eq!(first[field][1]["subject"], "[redacted]");
+            assert_eq!(first[field][2]["subject"], "[redacted]");
+            assert_eq!(first[field][2]["documents"], json!(["index.md"]));
+            assert!(!first.to_string().contains("fixture-token"));
+            assert_eq!(first[field][3]["subject"], "Change 98");
             assert_eq!(
                 remote.server(&["log", "-1", "--format=%s", "HEAD^"]),
                 "Customer details"

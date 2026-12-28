@@ -1224,3 +1224,26 @@ async fn manually_driven_home_never_starts_a_watcher() {
         .unwrap();
     assert!(home.binding().unwrap().watcher.relock().is_none());
 }
+
+#[test]
+fn home_learning_retries_a_veto_that_failed_before_the_atomic_write() {
+    let profile = tempfile::tempdir().unwrap();
+    let open = || {
+        HomeRepo::new(
+            profile.path(),
+            "a".into(),
+            Scope::detached(),
+            Arc::new(|_| {}),
+        )
+    };
+    let home = open();
+    let key = momo_base::sha256_hex(b"fixture");
+    let path = home.root.join(format!("private-{key}.json"));
+    std::fs::create_dir_all(&path).unwrap();
+    assert!(home.session_private("fixture", Some(true)).is_err());
+    std::fs::remove_dir(&path).unwrap();
+    assert!(home.session_private("fixture", None).unwrap());
+    assert!(open().session_private("fixture", None).unwrap());
+    home.session_private("fixture", Some(false)).unwrap();
+    assert!(!open().session_private("fixture", None).unwrap());
+}

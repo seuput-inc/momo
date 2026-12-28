@@ -19,14 +19,14 @@ pub fn session_privacy_request(words: &str) -> Option<bool> {
     use regex::Regex;
     use std::sync::LazyLock;
 
-    static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
+    static CHAT: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
-            r"(?ix)
-            (?:이|이번|현재)\s*(?:대화|채팅|세션) | 앞으로 | (?:지금|이제|다음)부터
-          | \b (?:this\s+(?:chat|session|conversation)|from\s+now\s+on) \b
-        ",
+            r"(?i)(?:이|이번|현재)\s*(?:대화|채팅|세션)|\bthis\s+(?:chat|session|conversation)\b",
         )
         .expect("session scope")
+    });
+    static FUTURE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)앞으로|(?:지금|이제|다음)부터|\bfrom\s+now\s+on\b").expect("future turns")
     });
     static STOP: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -37,6 +37,20 @@ pub fn session_privacy_request(words: &str) -> Option<bool> {
         ",
         )
         .expect("session privacy request")
+    });
+    // A time qualifier alone does not turn an instruction about a repository,
+    // log or file into a ban on learning. Remove only the matched instruction
+    // so that a separate veto in the same sentence still wins.
+    static DEVELOPMENT: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            (?:\bprivate\b|비공개)\s*(?:저장소|레포|리포지토리|repo(?:s|sitories|sitory)?\b)
+          | (?:로그|파일|캐시|토큰|비밀번호)(?:는|은|을|를|도)?\s*(?:저장|기록)\s*(?:하지\s*(?:마|말|않)|금지)
+          | \b(?:do\s+not|don['’]t|never)\s+(?:save|record|store)\s+
+            (?:(?:the|any)\s+)?(?:logs?|files?|tokens?|passwords?)\b
+        ",
+        )
+        .expect("development instructions")
     });
     static RESUME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
@@ -55,12 +69,17 @@ pub fn session_privacy_request(words: &str) -> Option<bool> {
     // other qualifiers in between. Never join unrelated sentences.
     if words
         .split(['.', '!', '?', '。', '！', '？', '\n'])
-        .any(|sentence| SCOPE.is_match(sentence) && STOP.is_match(sentence))
+        .any(|sentence| {
+            (CHAT.is_match(sentence) && STOP.is_match(sentence))
+                || (FUTURE.is_match(sentence)
+                    && STOP.is_match(&DEVELOPMENT.replace_all(sentence, " ")))
+        })
     {
         Some(true)
     } else {
-        (RESUME.is_match(words) && (SCOPE.is_match(words) || RESTART.is_match(words)))
-            .then_some(false)
+        (RESUME.is_match(words)
+            && (CHAT.is_match(words) || FUTURE.is_match(words) || RESTART.is_match(words)))
+        .then_some(false)
     }
 }
 
@@ -462,8 +481,12 @@ pub trait CuratorPort: Send + Sync {
     fn evidence_valid(&self, submission: &Submission) -> bool;
     /// A privacy withdrawal must discard the proposal text as well as
     /// stopping publication. This is distinct from a stale test receipt.
-    fn private_submission(&self, _submission: &Submission) -> bool {
-        false
+    /// An unreadable flag defers the decision. Never discard the text on a read error.
+    fn private_submission(&self, _submission: &Submission) -> Result<bool> {
+        Ok(false)
+    }
+    fn eligible(&self, submission: &Submission) -> Result<bool> {
+        Ok(!self.private_submission(submission)? && self.evidence_valid(submission))
     }
     /// Return a local revision only if the active page still contains the
     /// verified solution in exactly the submitted scope. Never run inference.
@@ -527,7 +550,7 @@ pub(super) struct Claim<'a> {
     pub proposals: Vec<Submission>,
     /// Evidence can be revoked at any fence. Preserve the exact failed row
     /// through cleanup without conflating it with a repository access error.
-    pub invalid_evidence: std::cell::Cell<Option<usize>>,
+    pub invalid_evidence: std::cell::Cell<Option<(usize, bool)>>,
 }
 
 impl Claim<'_> {
@@ -549,8 +572,9 @@ impl Claim<'_> {
         }
         for (index, proposal) in self.proposals.iter().enumerate() {
             proposal.check()?;
-            if !self.port.evidence_valid(proposal) {
-                self.invalid_evidence.set(Some(index));
+            let private = self.port.private_submission(proposal)?;
+            if private || !self.port.evidence_valid(proposal) {
+                self.invalid_evidence.set(Some((index, private)));
                 return Err(Error::Forbidden);
             }
         }
@@ -574,15 +598,24 @@ mod tests {
             "이 대화는 홈 레포에 저장하지 마",
             "이 대화는 GitHub에 저장하지 마",
             "이 대화는 전부 저장하지 마",
+            "앞으로 이 대화 로그는 저장하지 마",
             "이 대화에서 나온 내용은 저장하지 마",
             "앞으로 나오는 내용은 저장하지 마",
             "Do not save any of this chat",
+            "앞으로 로그는 저장하지 마, 이 대화도 학습하지 마",
+            "지금부터 private 저장소로 바꾸고 이 대화는 비공개로 해",
+            "From now on do not save logs or remember this chat, keep it private",
         ]
         .into_iter()
         .filter(|words| session_privacy_request(words) != Some(true))
         .collect::<Vec<_>>();
         assert!(missed.is_empty(), "{missed:?}");
         for words in [
+            "지금부터 private 저장소로 바꿔",
+            "앞으로 로그는 저장하지 마",
+            "이제부터 비공개 레포를 사용해",
+            "From now on, do not save logs.",
+            "Use a private repository from now on.",
             "이 대화에서 고객 요청을 확인해 줘.",
             "이 대화를 요약해. 이 결정은 저장하지 마.",
             "Do not save this. Summarize this chat.",

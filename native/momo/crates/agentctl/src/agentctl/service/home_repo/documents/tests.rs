@@ -211,7 +211,7 @@ impl CuratorPort for Writer {
     fn evidence_valid(&self, submission: &Submission) -> bool {
         matches!(
             submission.proof.as_str(),
-            "checked" | "second pass" | "third pass"
+            "checked" | "second pass" | "third pass" | r#"{"proof":{"observation":{}}}"#
         )
     }
     fn verified_target(&self, binding: &str, proposal: &Proposal) -> Option<(String, String)> {
@@ -443,6 +443,99 @@ async fn later_evidence_merges_into_the_existing_lesson_once() {
     let text = read(&f, tree["documents"][0]["path"].as_str().unwrap()).await;
     for proof in &lesson.proposal.evidence {
         assert_eq!(text.matches(proof).count(), 1);
+    }
+}
+
+fn observation() -> Submission {
+    use momo_services::home_repo::curator::OBSERVATION_EVIDENCE;
+
+    let mut first = proposal(Kind::Reference, "Stale assets");
+    first.proof = r#"{"proof":{"observation":{}}}"#.into();
+    first.proposal.evidence = vec![OBSERVATION_EVIDENCE.into()];
+    first.proposal.applies_to.truncate(1);
+    first
+}
+
+#[test]
+fn similar_observations_share_a_page_in_one_batch() {
+    let first = observation();
+    let mut second = first.clone();
+    second.proposal.resolution.push_str(" locally");
+    let edits = plan(|_| Ok(json!({})), &[first.clone(), second.clone()]).unwrap();
+    assert_eq!(edits.len(), 2);
+    let page = edits.iter().find(|doc| doc.path != INDEX).unwrap();
+    assert!(markdown::same_solution(page, &first.proposal));
+    assert!(markdown::same_solution(page, &second.proposal));
+}
+
+#[tokio::test]
+async fn similar_observations_share_a_page_and_index_entry_across_batches() {
+    let f = fixture().await;
+    let first = observation();
+    let mut second = first.clone();
+    second.proposal.resolution.push_str(" locally");
+    let mut third = first.clone();
+    third.proposal.problem.push('.');
+    third.proposal.resolution.push_str(" again");
+    integrate(&f, std::slice::from_ref(&first)).await;
+    integrate(&f, &[second.clone(), third.clone()]).await;
+    assert_eq!(read(&f, INDEX).await.matches("(references/").count(), 1);
+    let path = learned_path(&first.proposal).unwrap();
+    let text = read(&f, &path).await;
+    assert!(text.contains("confidence: low"));
+    assert_eq!(text.matches(&first.proposal.evidence[0]).count(), 1);
+    for item in [&first, &second, &third] {
+        assert!(contains_solution(&text, &item.proposal));
+    }
+
+    let mut elsewhere = third.clone();
+    elsewhere.proposal.applies_to = vec!["project/another".into()];
+    let mut unrelated = first.clone();
+    unrelated.proposal.resolution = "Disable caching for generated images".into();
+    let mut verified = first.clone();
+    verified.proof = "checked".into();
+    verified.proposal.evidence = vec!["Packaging check passed".into()];
+    integrate(&f, &[elsewhere, unrelated, verified]).await;
+    assert_eq!(read(&f, INDEX).await.matches("(references/").count(), 4);
+    assert_eq!(read(&f, &path).await, text);
+}
+
+#[test]
+fn similar_observations_leave_protected_or_rewritten_pages_alone() {
+    let prior = observation().proposal;
+    let path = learned_path(&prior).unwrap();
+    let mut next = observation();
+    next.proposal.problem.push('.');
+    let body = markdown::new_document(&path, &prior, None, "").unwrap();
+    for (field, value, markdown) in [
+        ("pinned", json!(true), body.clone()),
+        ("confidence", json!("high"), body.clone()),
+        ("status", json!("superseded"), body.clone()),
+        ("appliesTo", json!(["project/another"]), body.clone()),
+        (
+            "title",
+            json!("Rewritten"),
+            body.replace("stale assets", "other assets"),
+        ),
+    ] {
+        let mut node = json!({"path":path,"title":prior.title,"appliesTo":prior.applies_to,
+            "status":"active","confidence":"low","pinned":false,"blob":"old"});
+        node[field] = value;
+        let edits = plan(
+            |request| {
+                Ok(match request["op"].as_str() {
+                    Some("learning") => json!({"receipts":[{
+                        "state":"published","proposal":prior,"evidenceKind":"observation"
+                    }]}),
+                    Some("tree") => json!({"documents":[node]}),
+                    Some("document") => json!({"markdown":markdown,"blob":"old"}),
+                    _ => unreachable!(),
+                })
+            },
+            std::slice::from_ref(&next),
+        )
+        .unwrap();
+        assert!(edits.iter().all(|doc| doc.path != path), "{field}");
     }
 }
 

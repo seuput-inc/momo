@@ -116,6 +116,9 @@ const TRIGGER_AGE_MS: u64 = 10 * 60 * 1000;
 const MAX_AGE_MS: u64 = 6 * 60 * 60 * 1000;
 const BATCH: i64 = 10;
 const RECENT: &str = "curator.recent";
+const PUSH_RETRY: &str = "curator.pushRetry";
+const FIRST_RETRY_MS: u64 = 2 * 60_000;
+const MAX_RETRY_MS: u64 = 60 * 60_000;
 
 fn receipt_engine(raw: &str) -> Result<Engine> {
     let engine: Engine = decoded(raw)?;
@@ -531,6 +534,19 @@ impl Inbox {
     }
 
     pub fn remaining(&self, now: u64) -> Result<Option<Duration>> {
+        // A confirmed refusal delays only automatic curation. Owner sync
+        // still reconciles the unknown publication before the next vote.
+        if let Some((at, delay)) = self.get::<(u64, u64)>(PUSH_RETRY)?
+            && (self.retrying("unknown")? || self.retrying("queued")?)
+        {
+            let remaining = at.saturating_add(delay).saturating_sub(now);
+            // A wall clock correction must not stall the queue indefinitely.
+            return Ok(Some(Duration::from_millis(if now < at {
+                0
+            } else {
+                remaining
+            })));
+        }
         let (oldest, ready): (Option<i64>, bool) = self.0.query_row(
             &format!("SELECT min(created),count(*)>=?1 OR coalesce(max(urgent),0) FROM ({QUEUE} LIMIT ?1)"),
             [TRIGGER_COUNT],
@@ -845,12 +861,22 @@ impl Inbox {
 
     /// Only a rejected push whose parent was observed again is a failed
     /// attempt. An unreadable remote is still an ambiguous publication.
-    pub fn refused_push(&self, oid: &str) -> Result<()> {
-        let n = self.0.execute(
+    pub fn refused_push(&mut self, oid: &str) -> Result<()> {
+        let delay = self
+            .get::<(u64, u64)>(PUSH_RETRY)?
+            .map_or(FIRST_RETRY_MS, |(_, previous)| {
+                previous.saturating_mul(2).min(MAX_RETRY_MS)
+            });
+        let tx = self.0.transaction()?;
+        let n = tx.execute(
             "UPDATE proposals SET reason='remote_rejected'
              WHERE oid=?1 AND state='unknown' AND reason IS NULL",
             [oid],
         )?;
+        if n != 0 {
+            set(&tx, PUSH_RETRY, &(wall_ms(), delay))?;
+        }
+        tx.commit()?;
         for _ in 0..n {
             self.1.outcome(LearningOutcome::Failed);
         }
@@ -878,6 +904,9 @@ impl Inbox {
         let oid = plan.oid.as_str();
         let tx = self.0.transaction()?;
         let changed = tx.execute("UPDATE proposals SET state='published',reason=NULL WHERE oid=?1 AND state IN ('pushing','unknown')",[oid])?;
+        if changed != 0 {
+            tx.execute("DELETE FROM state WHERE key=?1", [PUSH_RETRY])?;
+        }
         // Record the actual engine only after ancestry confirmation,
         // including recovery of a push whose response was lost.
         if plan.origin == Origin::Refactor {
