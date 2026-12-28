@@ -6656,9 +6656,6 @@ d75eb51c0c1a4f66ce5be4c6287d2d9cc27b878f (paths below are Orca's at that commit)
 - src/renderer/components/chat/InlineVisualCard.tsx, from
   src/renderer/src/components/native-chat/media/visuals/NativeChatInlineVisual.tsx, NativeChatVisualFrame.tsx
   and use-native-chat-visual-theme.ts, and markdown/code/NativeChatHtmlPreview.tsx (the inert HTML preview)
-- src/renderer/components/chat/SelectionQuotePopover.tsx, from
-  src/renderer/src/components/native-chat/selection-quotes/NativeChatSelectionQuote.tsx,
-  SelectionAddToChatPopover.tsx and native-chat-transcript-selection.ts
 - src/renderer/components/chat/work/SubagentRunCard.tsx, from
   src/renderer/src/components/native-chat/subagents/NativeChatSubagentRun.tsx
 - src/renderer/components/chat/viewport/ConversationNavigatorRail.tsx, from

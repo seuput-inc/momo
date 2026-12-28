@@ -76,7 +76,7 @@ export const CHAT_WAVE_VISUAL_HTML = `<!doctype html>
     <div class="kpi">
       <div class="kpi-label">First-Screen JS Delta</div>
       <div class="kpi-val ok">~0 KB</div>
-      <div class="kpi-note">Visual + quote lazy-chunked</div>
+      <div class="kpi-note">Visuals lazy-chunked</div>
     </div>
     <div class="kpi">
       <div class="kpi-label">Iframe Sandbox</div>
@@ -108,8 +108,7 @@ export const CHAT_WAVE_VISUAL_HTML = `<!doctype html>
       items: [
         { name: "Inline Sandboxed Visuals", before: 6, after: 100, cls: "g" },
         { name: "Tool & Diff Row Rhythm", before: 46, after: 96, cls: "" },
-        { name: "Code Header & File Chips", before: 52, after: 95, cls: "" },
-        { name: "One-Click Selection Quote", before: 58, after: 98, cls: "g" }
+        { name: "Code Header & File Chips", before: 52, after: 95, cls: "" }
       ]
     },
     budget: {
@@ -117,7 +116,6 @@ export const CHAT_WAVE_VISUAL_HTML = `<!doctype html>
       items: [
         { name: "InlineVisualCard + Shell", before: 0, after: 92, cls: "g" },
         { name: "Inert HTML Code Preview", before: 0, after: 100, cls: "g" },
-        { name: "SelectionQuotePopover", before: 100, after: 100, cls: "" },
         { name: "Eager Directive Fast-Path", before: 10, after: 8, cls: "" }
       ]
     }
@@ -398,7 +396,7 @@ export function chatWaveCRailMessages(base: number): Record<string, unknown>[] {
 		],
 		[
 			"Confirm the first-screen JS bundle stays strictly under WEB_FIRST_SCREEN_JS_BYTES.",
-			"Measured eager delta stays lean because `LinkPeekCard`, `PromptListPanel`, and `SelectionQuotePopover` remain lazy chunks.",
+			"Measured eager delta stays lean because `LinkPeekCard` and `PromptListPanel` remain lazy chunks.",
 		],
 	];
 	const messages: Record<string, unknown>[] = [];
