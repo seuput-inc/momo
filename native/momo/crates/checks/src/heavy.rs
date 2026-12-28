@@ -29,6 +29,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DIR_ENV: &str = "MOMO_HEAVY_DIR";
 pub const SLOTS_ENV: &str = "MOMO_HEAVY_SLOTS";
+/// A scheduling hint only. Release verdicts still require an explicit --release.
+pub const BLOCKING_ENV: &str = "MOMO_CHECK_BLOCKING";
 pub const HELD_ENV: &str = "MOMO_HEAVY_HELD";
 pub const MIN_FREE_ENV: &str = "MOMO_HEAVY_MIN_FREE_GB";
 pub const WRITES_ENV: &str = "MOMO_WRITE_BYTES";
@@ -1245,7 +1247,7 @@ impl Pool {
                         drop(ticket);
                         return Ok(lease);
                     }
-                } else if !release && ticket.number > protected {
+                } else if !low_disk.is_empty() && !release && ticket.number > protected {
                     // A normal already waiting for disk space keeps the line.
                     self.protect(ticket.number)?;
                 }

@@ -332,6 +332,20 @@ pub(super) fn link_tab<'a>(state: &'a HostState, target: &str) -> Option<&'a Con
 }
 
 impl AgentControl {
+    pub(in crate::agentctl::service) fn worker_blocks_work(&self, tab: &ControlTab) -> bool {
+        if self.skills.relock().review_pin(&tab.tab_id).is_some() {
+            return true;
+        }
+        let store = self.items();
+        store.all_open().any(|row| {
+            row.work.as_ref().is_some_and(|work| {
+                work.authorized()
+                    && matches_work(tab, work)
+                    && (work.review || store.blocks_work(&row.bot, &row.id))
+            })
+        })
+    }
+
     pub(super) fn worker_item_finished(&self, tab: &ControlTab) -> Option<bool> {
         self.worker_item_released(tab, |_| false)
     }
@@ -802,6 +816,59 @@ pub(super) fn needs_check(state: &HostState, item: &ItemRecord, bot: &BotRecord,
         return false;
     }
     !has_active_session(state, item)
+}
+
+const FINISH_REMINDER: &str =
+    "검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요.";
+
+impl ItemRecord {
+    /// Review evidence may contain several checks for one report. Only
+    /// distinct reports on this assignment count as rounds.
+    pub(in crate::agentctl::service) fn finish_notice(
+        &self,
+        state: &HostState,
+        now: f64,
+    ) -> Option<String> {
+        const GRACE_MS: f64 = 5.0 * 60_000.0;
+        let work = self.work.as_ref().filter(|work| work.authorized())?;
+        if !matches!(self.status.as_str(), "working" | "waiting")
+            || self.question.is_some()
+            || self.snoozed(now)
+            || self
+                .wait
+                .as_ref()
+                .and_then(|w| w.until.as_deref())
+                .and_then(parse_iso)
+                .is_some_and(|at| at > now)
+            || work.session.is_none()
+            || work.device.as_deref().is_some_and(|id| {
+                state
+                    .device(id)
+                    .is_none_or(|d| d.state != DeviceState::Online)
+            })
+        {
+            return None;
+        }
+        let reviews = self
+            .evidence
+            .iter()
+            .filter(|e| e.source == EvidenceSource::Review && e.generation == work.generation)
+            .map(|e| &e.report)
+            .collect::<HashSet<_>>()
+            .len();
+        if reviews <= 2 {
+            let latest = self.events.iter().rev().find(|e| {
+                e.kind == "worker" && e.link.as_deref().is_some_and(|link| work.names(link))
+            })?;
+            if latest.state.as_deref() != Some("done") || now - self.touched < GRACE_MS {
+                return None;
+            }
+        }
+        if has_active_session(state, self) {
+            return None;
+        }
+        Some(format!("{}\n{FINISH_REMINDER}", item_line(self)))
+    }
 }
 
 fn has_active_session(state: &HostState, item: &ItemRecord) -> bool {
@@ -2101,7 +2168,7 @@ impl AgentControl {
             .collect::<Vec<_>>()
             .join(", ");
         Some(format!(
-            "보고 당시 연결된 아이템 {refs}은 working 상태였습니다. `momo_item list`로 현재 상태를 확인하고 이미 처리된 항목은 건너뛰세요. 검토·병합이 끝나면 반드시 `momo_item done`으로 아이템을 닫아 보드를 최신화하세요."
+            "보고 당시 연결된 아이템 {refs}은 working 상태였습니다. 이미 처리된 항목은 건너뛰세요. {FINISH_REMINDER}"
         ))
     }
 

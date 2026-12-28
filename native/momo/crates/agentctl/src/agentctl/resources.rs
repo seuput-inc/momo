@@ -400,6 +400,13 @@ pub fn limit_build_jobs(env: &mut BTreeMap<String, String>) {
 pub fn limit_build_jobs_with_cli(env: &mut BTreeMap<String, String>, control_cli: Option<&str>) {
     let snap = momo_checks::heavy::budget_snapshot();
     let active_workers = crate::agentctl::service::active_host_workers();
+    if get_env(env, crate::procs::SESSION_TAG_ENV)
+        .is_some_and(crate::agentctl::service::blocking_checks)
+    {
+        env.insert(momo_checks::heavy::BLOCKING_ENV.into(), "1".into());
+    } else {
+        env.remove(momo_checks::heavy::BLOCKING_ENV);
+    }
     let fallbacks = default_sccache_fallbacks(env);
     let has_cli = get_env(env, MOMO_CLI_ENV).is_some_and(|v| !v.trim().is_empty())
         || control_cli.is_some_and(|v| !v.trim().is_empty());
