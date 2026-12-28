@@ -240,6 +240,78 @@ async fn a_review_assignment_is_identified_even_when_it_owns_the_branch() {
 }
 
 #[tokio::test]
+async fn only_a_worker_with_a_waiting_successor_or_review_gets_check_priority() {
+    let root = Scratch::new();
+    let (control, _, _, bot, id) = assigned(&root).await;
+    let worker = control.host.state().tabs[3].clone();
+    assert!(!control.worker_blocks_work(&worker));
+    let next = added(&control, &bot, "#2", "Dependent").await;
+    control
+        .items()
+        .change(&next, |row| row.after = Some(id))
+        .unwrap();
+    assert!(control.worker_blocks_work(&worker));
+    control
+        .items()
+        .change(&next, |row| row.status = "done".into())
+        .unwrap();
+    assert!(!control.worker_blocks_work(&worker));
+    done(&control, "work1", "Built.").await;
+    let result = open(&control, json!({"item":"#1", "model":"review"}), None).await;
+    assert!(!result.is_error, "{}", result.text);
+    let state = control.host.state();
+    assert!(control.worker_blocks_work(state.tabs.iter().find(|t| t.tab_id == "look1").unwrap()));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn finished_work_wakes_its_bot_once_after_a_stall_or_three_distinct_reviews() {
+    for stall in [true, false] {
+        let root = Scratch::new();
+        let (control, asked, _, _, id) = assigned(&root).await;
+        done(&control, "work1", "Built.").await;
+        let worker = control.host.state().tabs[3].clone();
+        let before = mails_to(&asked, "bot1").len();
+        let review = async |report: &str| {
+            control
+                .item_worker_report(&worker, "review", "APPROVE", report, None)
+                .await
+                .unwrap();
+        };
+        review("first").await;
+        review("second").await;
+        review("second").await;
+        control.bots_tick().await;
+        while control.mem().bot_ticking {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(mails_to(&asked, "bot1").len(), before);
+        if stall {
+            control
+                .items()
+                .change(&id, |row| row.touched -= 600_000.0)
+                .unwrap();
+        } else {
+            review("third").await;
+        }
+        control.bots_tick().await;
+        while control.mem().bot_ticking {
+            tokio::task::yield_now().await;
+        }
+        control.bots_tick().await;
+        while control.mem().bot_ticking {
+            tokio::task::yield_now().await;
+        }
+        let mails = mails_to(&asked, "bot1");
+        assert_eq!(mails.len(), before + 1);
+        assert_eq!(mails[before]["delivery"]["triggerTurn"], true);
+        assert!(mails[before]["content"].as_str().unwrap().contains("#1"));
+        assert_eq!(control.items().get(&id).unwrap().status, "working");
+        control.host.port().close();
+    }
+}
+
+#[tokio::test]
 async fn a_review_joins_the_item_beside_the_finished_worker_that_holds_it() {
     let root = Scratch::new();
     let (control, asked, folder, bot, item) = assigned(&root).await;

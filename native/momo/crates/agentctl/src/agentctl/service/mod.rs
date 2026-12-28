@@ -3032,6 +3032,20 @@ pub fn active_host_workers() -> usize {
         .max(1)
 }
 
+/// Use the local worker binding, never words from a brief or a checkout name.
+pub(crate) fn blocking_checks(tag: &str) -> bool {
+    let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
+    controls.iter().any(|ctl| {
+        let state = ctl.host.state();
+        state.tabs.iter().any(|tab| {
+            !tab.viewing
+                && tab.device.is_none()
+                && tab.process_tag.as_deref() == Some(tag)
+                && ctl.worker_blocks_work(tab)
+        })
+    })
+}
+
 /// Workers running on this computer, for the host worker budget (`sessions::queue`): tabs another session's agent
 /// opened that are starting, working or still owe their opener a report, plus opens admitted and not a tab yet. A
 /// worker that reported and idles holds no slot (#146 puts it to sleep).

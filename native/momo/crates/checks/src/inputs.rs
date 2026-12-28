@@ -801,6 +801,7 @@ pub fn volatile_env(name: &str) -> bool {
         "MOMO_BOT_RESTART",
         "MOMO_HEAVY_HELD",
         "MOMO_CHECK_RUN",
+        crate::heavy::BLOCKING_ENV,
         "MOMO_BUILD_LOCK_HELD",
         "MOMO_SOCKET",
         "MOMO_CONTROL_DIR",

@@ -31,6 +31,7 @@ impl Case {
             .env("MOMO_HEAVY_DIR", self.dir.join("heavy"))
             .env("MOMO_CHECKS_DIR", self.dir.join("store"))
             .env("MOMO_HEAVY_SLOTS", "1")
+            .env_remove("MOMO_CHECK_BLOCKING")
             .env_remove("MOMO_WRITE_BYTES")
             .env_remove("MOMO_HEAVY_HELD")
             .env_remove("MOMO_CHECK_RUN");
@@ -200,6 +201,79 @@ fn a_running_check_is_followed_only_on_the_same_inputs_and_mode() {
         let _ = case.run(&["check", "cancel", &id], &[]);
     }
     let _ = follower.wait();
+}
+
+#[test]
+fn blocking_check_passes_a_normal_once_without_changing_the_release_verdict() {
+    let case = Case::new("blocking");
+    let mut holder = case.hold_only_slot();
+    let mut children = Vec::new();
+    for name in ["normal", "first", "second"] {
+        let mut cmd = case.command(
+            &[
+                "check",
+                "--",
+                "sh",
+                "-c",
+                &format!("echo {name} >> ../order"),
+            ],
+            &[],
+        );
+        if name != "normal" {
+            cmd.env("MOMO_CHECK_BLOCKING", "1");
+        }
+        children.push(
+            cmd.stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        case.wait_for("every check to be waiting", |c| {
+            let (out, text) = c.run(&["checks", "status"], &[]);
+            assert!(out.status.success(), "{text}");
+            let data: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            data["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|r| r["state"] == "waiting" && r["lane"] == "local")
+                .count()
+                == children.len()
+        });
+    }
+    assert!(!case.dir.join("order").exists());
+    drop(holder.stdin.take());
+    assert!(holder.wait().unwrap().success());
+    for child in children {
+        let result = child.wait_with_output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(case.dir.join("order")).unwrap(),
+        "first\nnormal\nsecond\n"
+    );
+}
+
+#[test]
+fn queued_check_reuses_a_pass_that_arrived_while_it_waited() {
+    let case = Case::new("waiting-pass");
+    let mut hold = case.hold_only_slot();
+    let script = "echo run >> ../attempts";
+    let waiting = case.spawn(&["check", "--", "sh", "-c", script]);
+    case.wait_for("the queued check", |c| state(&c.latest()) == "waiting");
+    let (out, log) = case.run(
+        &["check", "--full", "--light", "--", "sh", "-c", script],
+        &[],
+    );
+    drop(hold.stdin.take());
+    assert!(hold.wait().unwrap().success());
+    let result = waiting.wait_with_output().unwrap();
+    assert!(out.status.success(), "{log}");
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(
+        std::fs::read_to_string(case.dir.join("attempts")).unwrap(),
+        "run\n"
+    );
 }
 
 #[test]

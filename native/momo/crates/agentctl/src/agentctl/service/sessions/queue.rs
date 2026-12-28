@@ -249,6 +249,7 @@ struct Queued {
     request: Option<(OpenRequest, bool)>,
     open: OpenOne,
     light: bool,
+    priority: bool,
 }
 
 /// Successors ready to start, held for their bot's chat until the host has room.
@@ -260,11 +261,15 @@ struct HeldWake {
 
 /// What waits in a lane: whether it is a light worker, and the item it works on.
 trait Waiting {
+    fn priority(&self) -> bool;
     fn light(&self) -> bool;
     fn item(&self) -> Option<&str>;
 }
 
 impl Waiting for Queued {
+    fn priority(&self) -> bool {
+        self.priority
+    }
     fn light(&self) -> bool {
         self.light
     }
@@ -277,6 +282,8 @@ struct HostQueue<Q> {
     lanes: BTreeMap<String, VecDeque<Q>>,
     /// Lanes in their turn order: the next open comes from the front one, which then goes to the back.
     turn: VecDeque<String>,
+    priority_turn: VecDeque<String>,
+    ordinary_due: bool,
     wakes: BTreeMap<String, HeldWake>,
     wake_turn: VecDeque<String>,
     draining: bool,
@@ -287,6 +294,8 @@ impl<Q> Default for HostQueue<Q> {
         Self {
             lanes: BTreeMap::new(),
             turn: VecDeque::new(),
+            priority_turn: VecDeque::new(),
+            ordinary_due: false,
             wakes: BTreeMap::new(),
             wake_turn: VecDeque::new(),
             draining: false,
@@ -300,8 +309,13 @@ impl<Q: Waiting> HostQueue<Q> {
     }
 
     fn push(&mut self, lane: &str, queued: Q) -> usize {
-        if !self.turn.iter().any(|held| held == lane) {
-            self.turn.push_back(lane.to_owned());
+        let turn = if queued.priority() {
+            &mut self.priority_turn
+        } else {
+            &mut self.turn
+        };
+        if !turn.iter().any(|held| held == lane) {
+            turn.push_back(lane.to_owned());
         }
         self.lanes
             .entry(lane.to_owned())
@@ -310,32 +324,42 @@ impl<Q: Waiting> HostQueue<Q> {
         self.waiting()
     }
 
-    /// The next open the budget admits, fairly: lanes in turn, each lane's oldest first; a lane whose oldest does not
-    /// fit (a coding worker while only light room is left) lets the next lane's go.
     #[cfg(test)]
     fn pop(&mut self, budget: &HostWorkerBudget) -> Option<Q> {
         self.pop_with(|_| *budget)
     }
 
+    // Alternate when both classes fit. Each keeps its own round robin so
+    // a steady stream of reviews cannot consume another bot's ordinary turn.
     fn pop_with(&mut self, mut budget_of: impl FnMut(&Q) -> HostWorkerBudget) -> Option<Q> {
-        for _ in 0..self.turn.len() {
-            let lane = self.turn.pop_front()?;
-            let Some(queue) = self.lanes.get_mut(&lane) else {
-                continue;
+        for priority in [!self.ordinary_due, self.ordinary_due] {
+            let turn = if priority {
+                &mut self.priority_turn
+            } else {
+                &mut self.turn
             };
-            if queue
-                .front()
-                .is_some_and(|next| budget_of(next).admits(next.light()))
-            {
-                let next = queue.pop_front();
+            for _ in 0..turn.len() {
+                let lane = turn.pop_front()?;
+                let Some(queue) = self.lanes.get_mut(&lane) else {
+                    continue;
+                };
+                let matches = |q: &Q| q.priority() == priority;
+                let Some(at) = queue.iter().position(matches) else {
+                    continue;
+                };
+                if !budget_of(&queue[at]).admits(queue[at].light()) {
+                    turn.push_back(lane);
+                    continue;
+                }
+                let next = queue.remove(at);
                 if queue.is_empty() {
                     self.lanes.remove(&lane);
-                } else {
-                    self.turn.push_back(lane);
+                } else if queue.iter().any(matches) {
+                    turn.push_back(lane);
                 }
+                self.ordinary_due = priority && !self.turn.is_empty();
                 return next;
             }
-            self.turn.push_back(lane);
         }
         None
     }
@@ -397,7 +421,19 @@ pub fn clear_for(control: &AgentControl) {
         items.retain(|queued| !std::sync::Arc::ptr_eq(&queued.control.0, &control.0));
     }
     queue.lanes.retain(|_, items| !items.is_empty());
-    queue.turn.retain(|lane| queue.lanes.contains_key(lane));
+    queue.turn.retain(|lane| {
+        queue
+            .lanes
+            .get(lane)
+            .is_some_and(|q| q.iter().any(|o| !o.priority))
+    });
+    queue.priority_turn.retain(|lane| {
+        queue
+            .lanes
+            .get(lane)
+            .is_some_and(|q| q.iter().any(|o| o.priority))
+    });
+    queue.ordinary_due &= !queue.turn.is_empty();
     queue
         .wakes
         .retain(|_, wake| !std::sync::Arc::ptr_eq(&wake.control.0, &control.0));
@@ -513,66 +549,94 @@ impl AgentControl {
             .items()
             .bound_worker(Some(&caller.tab_id), caller.session_path.as_deref())
             .map(|(id, generation)| (id.to_owned(), generation));
+        let priority: Vec<_> = {
+            let store = self.items();
+            opens
+                .iter()
+                .map(|open| {
+                    open.model
+                        .as_deref()
+                        .is_some_and(|m| m.eq_ignore_ascii_case("review"))
+                        || open
+                            .item
+                            .as_deref()
+                            .zip(bot.as_deref())
+                            .is_some_and(|(id, bot)| {
+                                store.blocks_work(bot, id)
+                                    || (super::open::follows_up(open)
+                                        && store
+                                            .get(id)
+                                            .and_then(|row| row.work.as_ref())
+                                            .is_some_and(|work| work.authorized()))
+                            })
+                })
+                .collect()
+        };
         let ledger = journal(self);
         let mut receipts = Vec::new();
         let mut queue = QUEUE.relock();
-        let admissions = opens
-            .iter()
-            .zip(labels)
-            .map(|(open, label)| {
-                if open.device.is_some() {
-                    return Admission::Now { _slot: None };
-                }
-                if let Some(item) = open.item.as_deref()
-                    && let Some(at) = queue.position(&lane, item)
-                {
-                    return Admission::Queued(format!(
-                        "{label} is already queued ({at} in its bot's line): Momo starts it when a worker slot frees."
-                    ));
-                }
-                let budget = self.host_budget();
-                let light = light(open);
-                if queue.waiting() == 0 && budget.admits(light) {
-                    return Admission::Now {
-                        _slot: Some(take_slot()),
-                    };
-                }
-                let receipt = Receipt {
-                    bot: bot.clone(),
-                    session: caller.session_path.clone(),
-                    item: open.item.clone(),
-                    follow_up: super::open::follows_up(open),
-                    at: self.now(),
-                    live: true,
+        // A batch may have only one immediate slot. Keep responses in caller order.
+        let mut order: Vec<_> = (0..opens.len()).collect();
+        order.sort_by_key(|&at| !priority[at]);
+        let mut admit = |at: usize| {
+            let open = &opens[at];
+            let label = &labels[at];
+            let priority = priority[at];
+            if open.device.is_some() {
+                return Admission::Now { _slot: None };
+            }
+            if let Some(item) = open.item.as_deref()
+                && let Some(at) = queue.position(&lane, item)
+            {
+                return Admission::Queued(format!(
+                    "{label} is already queued ({at} in its bot's line): Momo starts it when a worker slot frees."
+                ));
+            }
+            let budget = self.host_budget();
+            let light = light(open);
+            if queue.waiting() == 0 && budget.admits(light) {
+                return Admission::Now {
+                    _slot: Some(take_slot()),
                 };
-                let ticket = Self::queue_notice_id("queued-open");
-                receipts.push((ticket.clone(), receipt.clone()));
-                let waiting = queue.push(
-                    &lane,
-                    Queued {
-                        control: self.clone(),
-                        caller_tab: caller.tab_id.clone(),
-                        caller_device: caller.device.clone(),
-                        caller_lane: caller.lane_tab.clone(),
-                        assignment: assignment.clone(),
-                        could_manage,
-                        ticket,
-                        receipt,
-                        plan: ptc::queued_caller(),
-                        request: ITEM_OPEN_REQUEST.try_with(Clone::clone).ok(),
-                        open: open.clone(),
-                        light,
-                    },
-                );
-                Admission::Queued(format!(
-                    "Queued {label}: {}{}; {waiting} open{} wait{} in the host queue (round robin across bots). Momo starts it by itself when a slot frees and mails you how it opened; do not open it again.",
-                    slots_text(&budget),
-                    pressure_note(budget.pressure),
-                    if waiting == 1 { "" } else { "s" },
-                    if waiting == 1 { "s" } else { "" },
-                ))
-            })
-            .collect();
+            }
+            let receipt = Receipt {
+                bot: bot.clone(),
+                session: caller.session_path.clone(),
+                item: open.item.clone(),
+                follow_up: super::open::follows_up(open),
+                at: self.now(),
+                live: true,
+            };
+            let ticket = Self::queue_notice_id("queued-open");
+            receipts.push((ticket.clone(), receipt.clone()));
+            let waiting = queue.push(
+                &lane,
+                Queued {
+                    control: self.clone(),
+                    caller_tab: caller.tab_id.clone(),
+                    caller_device: caller.device.clone(),
+                    caller_lane: caller.lane_tab.clone(),
+                    assignment: assignment.clone(),
+                    could_manage,
+                    ticket,
+                    plan: ptc::queued_caller(),
+                    request: ITEM_OPEN_REQUEST.try_with(Clone::clone).ok(),
+                    open: open.clone(),
+                    priority,
+                    light,
+                    receipt,
+                },
+            );
+            Admission::Queued(format!(
+                "Queued {label}: {}{}; {waiting} open{} wait{} in the host queue (round robin across bots). Momo starts it by itself when a slot frees and mails you how it opened; do not open it again.",
+                slots_text(&budget),
+                pressure_note(budget.pressure),
+                if waiting == 1 { "" } else { "s" },
+                if waiting == 1 { "s" } else { "" },
+            ))
+        };
+        let mut admissions: Vec<_> = order.into_iter().map(|at| (at, admit(at))).collect();
+        admissions.sort_by_key(|(at, _)| *at);
         if !receipts.is_empty() {
             let has_items = receipts.iter().any(|(_, receipt)| receipt.item.is_some());
             // Take this lock only after the budget has consulted the host.
@@ -591,6 +655,9 @@ impl AgentControl {
             }
         }
         admissions
+            .into_iter()
+            .map(|(_, admission)| admission)
+            .collect()
     }
 
     /// Read the open index, not archived history. The journal includes opens
@@ -655,6 +722,21 @@ impl AgentControl {
             .collect();
         let mut budget = None;
         for (bot, home) in homes {
+            let held = state.tabs.iter().any(|tab| {
+                tab.device.is_none()
+                    && tab.session_path.as_deref() == Some(&home)
+                    && (tab.busy
+                        || tab.recovering()
+                        || !tab.asks.is_empty()
+                        || tab.drafting
+                        || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
+                        || tab.last_run.as_ref().is_some_and(|run| {
+                            matches!(run.stop_reason.as_str(), "aborted" | "error")
+                        }))
+            });
+            if !held {
+                self.nudge_finished(&bot, &home).await;
+            }
             let ready = self.ready_plan(&bot);
             if ready.ids.is_empty() {
                 let mut book = ledger.relock();
@@ -663,19 +745,7 @@ impl AgentControl {
                 }
                 continue;
             }
-            if ledger.relock().announced.get(&bot) == Some(&ready.ids)
-                || state.tabs.iter().any(|tab| {
-                    tab.device.is_none()
-                        && tab.session_path.as_deref() == Some(&home)
-                        && (tab.recovering()
-                            || !tab.asks.is_empty()
-                            || tab.drafting
-                            || !matches!(tab.status, TabStatus::Ready | TabStatus::Asleep)
-                            || tab.last_run.as_ref().is_some_and(|run| {
-                                matches!(run.stop_reason.as_str(), "aborted" | "error")
-                            }))
-                })
-            {
+            if held || ledger.relock().announced.get(&bot) == Some(&ready.ids) {
                 continue;
             }
             let budget = budget.get_or_insert_with(|| self.host_budget());
@@ -683,9 +753,52 @@ impl AgentControl {
                 || budget.pressure != MemoryPressure::Normal
                 || QUEUE.relock().waiting() != 0
             {
-                return;
+                continue;
             }
             self.mail_ready(&home, &ready.ids, budget).await;
+        }
+    }
+
+    // No free worker slot is needed to collect an existing result. Reuse
+    // the ready-set journal, keeping receipts only for open assignments.
+    async fn nudge_finished(&self, bot: &str, home: &str) {
+        let state = self.host.state();
+        let now = self.now();
+        let ledger = journal(self);
+        let mut notices = Vec::new();
+        {
+            let store = self.items();
+            let mut book = ledger.relock();
+            let key = format!("finish/{bot}");
+            let mut announced = book.announced.get(&key).cloned().unwrap_or_default();
+            let mut live = HashSet::new();
+            for row in store.bot_open(bot) {
+                let id = format!("finish-{}-{}", row.id, row.evidence_generation());
+                live.insert(id.clone());
+                if !announced.contains(&id)
+                    && let Some(text) = row.finish_notice(&state, now)
+                {
+                    announced.push(id.clone());
+                    notices.push(Mail::new(
+                        &id,
+                        "momo",
+                        "Momo",
+                        "",
+                        MailKind::Note,
+                        &text,
+                        now,
+                    ));
+                }
+            }
+            let old = announced.len();
+            announced.retain(|id| live.contains(id));
+            if !notices.is_empty() || announced.len() != old {
+                book.announced.insert(key, announced);
+                book.save();
+            }
+        }
+        for mail in notices {
+            self.mail_session(home, mail, true).await;
         }
     }
 
@@ -1009,6 +1122,10 @@ impl AgentControl {
             None => open.await,
         };
         drop(slot);
+        let wake = queued.receipt.bot.is_some()
+            && !results
+                .as_ref()
+                .is_ok_and(|rows| rows.iter().all(|r| r.error.is_none()));
         let text = match results {
             Ok(mut results) => {
                 if let Some(result) = results.first_mut()
@@ -1053,7 +1170,7 @@ impl AgentControl {
         mail.instruction = Some(
             "Nothing to do unless it failed: the worker reports back with momo_report.".to_owned(),
         );
-        self.mail_session(session, mail, false).await;
+        self.mail_session(session, mail, wake).await;
     }
 }
 
@@ -1224,6 +1341,9 @@ mod tests {
     struct Open(&'static str, bool);
 
     impl Waiting for Open {
+        fn priority(&self) -> bool {
+            self.0.starts_with("review")
+        }
         fn light(&self) -> bool {
             self.1
         }
@@ -1258,6 +1378,27 @@ mod tests {
         assert_eq!(queue.pop(&full).map(|open| open.0), Some("light"));
         assert!(queue.pop(&full).is_none());
         assert_eq!(queue.pop(&budget(3, 4, 6)).map(|open| open.0), Some("code"));
+    }
+
+    #[test]
+    fn reviews_go_first_but_keep_ordinary_workers_and_other_bots_moving() {
+        let mut queue = HostQueue::default();
+        let room = budget(0, 2, 3);
+        for (lane, name) in [
+            ("a", "a1"),
+            ("b", "b1"),
+            ("b", "review1"),
+            ("b", "review2"),
+            ("c", "review3"),
+            ("b", "review4"),
+        ] {
+            queue.push(lane, Open(name, false));
+        }
+        let order: Vec<_> = std::iter::from_fn(|| queue.pop(&room).map(|q| q.0)).collect();
+        assert_eq!(
+            order,
+            ["review1", "a1", "review3", "b1", "review2", "review4"]
+        );
     }
 
     #[test]
