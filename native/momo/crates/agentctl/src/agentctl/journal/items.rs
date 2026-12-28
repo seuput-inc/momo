@@ -639,6 +639,11 @@ impl Items {
         self.file.as_deref() == Some(file)
     }
 
+    pub(crate) fn blocks_work(&self, bot: &str, id: &str) -> bool {
+        self.bot_open(bot)
+            .any(|next| next.after.as_deref() == Some(id))
+    }
+
     pub fn bound_worker(&self, tab: Option<&str>, session: Option<&str>) -> Option<(&str, u64)> {
         self.items.iter().find_map(|item| {
             let work = item.work.as_ref()?;

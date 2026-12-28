@@ -164,6 +164,7 @@ impl LaunchInputs {
 /// The variables a session owns (`SESSION_OWNED_ENV` of `src/main/omp-launch.ts`): one another Momo session left in the
 /// environment is never this tab's.
 pub const SESSION_OWNED_ENV: &[&str] = &[
+    "MOMO_CHECK_BLOCKING",
     "MOMO_BRIDGE",
     "MOMO_REPLY_LANGUAGE",
     "MOMO_BROWSER",

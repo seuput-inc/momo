@@ -824,6 +824,7 @@ impl Runtime<'_> {
     fn end_before_command(&mut self, state: State, summary: String) -> i32 {
         let end = now_ms();
         self.run.state = state;
+        self.run.inputs = None;
         self.run.ended = Some(end);
         self.say(&format!("{summary}; {}", self.run.timing(end).report()));
         self.run.summary = Some(summary);
@@ -1379,8 +1380,9 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
         .get(heavy::HELD_ENV)
         .and_then(|p| p.parse::<u32>().ok())
         .is_some_and(crate::sys::alive);
-    // Decide, take a slot, and decide again when the inputs changed while it waited.
-    for _ in 0..3 {
+    // A matching run can finish while we wait, even with identical inputs.
+    // Re-read the verdict as well as the inputs once admitted.
+    for _ in 0..2 {
         let hashing = Instant::now();
         let set = match input_set(&root, &cwd, &argv, &env, detected.kind, rt.store) {
             Ok(set) => set,
@@ -1400,12 +1402,6 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
             store::duration(hashing.elapsed().as_millis() as u64),
             &digest[..12]
         ));
-        if decided
-            .as_ref()
-            .is_some_and(|d| d.2 == digest && d.1.files.outputs == set.files.outputs)
-        {
-            break;
-        }
         let decision = decide(rt.store, &rt.run, &detected, &set, &digest, forced_full);
         let nothing_to_run = decision.plan.mode == "reused";
         decided = Some((decision, set, digest));
@@ -1433,10 +1429,11 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
             pool.acquire_unless(
                 1,
                 owner,
-                rt.run.release,
+                rt.run.release || lookup(heavy::BLOCKING_ENV).as_deref() == Some("1"),
                 |w| {
                     if rt.run.state != State::Waiting {
                         rt.run.state = State::Waiting;
+                        rt.run.inputs = decided.as_ref().map(|d| d.2.clone());
                         rt.run.milestones.get_or_insert_default().queued_at = Some(queued_at);
                         rt.save();
                     }
@@ -1496,12 +1493,16 @@ fn execute(rt: &mut Runtime, forced_full: bool) -> i32 {
                     .end_before_command(State::Error, format!("not started: no heavy slot ({e})"));
             }
         }
+        rt.run.inputs = None;
         rt.run.state = State::Running;
         rt.save();
     }
     let Some((decision, start_set, digest)) = decided else {
         return 1;
     };
+    if decision.plan.mode == "reused" {
+        drop(lease.take());
+    }
     rt.run.plan = decision.plan.clone();
     rt.run.inputs = Some(digest.clone());
     let _ = fs::write(rt.store.file(&rt.run.id, "inputs.tsv"), start_set.to_tsv());
