@@ -349,6 +349,11 @@ pub(crate) struct Held(File);
 
 #[cfg(unix)]
 impl Held {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn raw_fd(&self) -> std::os::fd::RawFd {
+        std::os::fd::AsRawFd::as_raw_fd(&self.0)
+    }
+
     pub(crate) fn exclusive(file: File) -> io::Result<Self> {
         file.try_lock()?;
         Ok(Self(file))

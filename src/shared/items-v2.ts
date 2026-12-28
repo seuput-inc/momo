@@ -131,6 +131,8 @@ export const ItemsV2RequestSchema = z.discriminatedUnion("action", [
 ]);
 export type ItemsV2Request = z.infer<typeof ItemsV2RequestSchema>;
 const meta = { protocol, legacy: z.optional(z.literal(true)) };
+const image = z.object({ name: text, url: text });
+const images = z.optional(z.array(image));
 const question = z.object({
 	text,
 	options: texts,
@@ -138,9 +140,16 @@ const question = z.object({
 	recommended: z.optional(nat),
 	decisions: z.optional(
 		z.array(
-			z.object({ question: text, options: texts, recommended: z.optional(nat), multi: z.optional(z.boolean()) }),
+			z.object({
+				question: text,
+				options: texts,
+				recommended: z.optional(nat),
+				multi: z.optional(z.boolean()),
+				images,
+			}),
 		),
 	),
+	images,
 });
 // Keep the numeric total in cached archive pages. Snapshot scrubbing omits keys containing "token".
 const tokenMeter = {
@@ -222,7 +231,7 @@ const event = z.object({
 	link: optionalText,
 	state: optionalText,
 });
-const summary = z.object({
+const summaryRow = z.object({
 	...fields,
 	touched: z.number(),
 	askedAt: z.nullable(z.int()),
@@ -231,7 +240,27 @@ const summary = z.object({
 	workerDone: z.optional(z.literal(true)),
 	lastEvent: nat,
 	othersLast: nat,
+	/** A question's pictures travel beside it (`summary` in `queries.rs`): its words' own, then each decision's. */
+	questionImages: z.optional(z.array(z.array(image))),
 });
+const summary = z.pipe(
+	summaryRow,
+	z.transform(({ questionImages, ...row }) => {
+		if (!row.question || !questionImages) return row;
+		const [own = [], ...each] = questionImages;
+		const { decisions } = row.question;
+		return {
+			...row,
+			question: {
+				...row.question,
+				...(own.length > 0 && { images: own }),
+				...(decisions && {
+					decisions: decisions.map((one, at) => (each[at]?.length ? { ...one, images: each[at] } : one)),
+				}),
+			},
+		};
+	}),
+);
 export type ItemSummary = z.infer<typeof summary>;
 export type ListedItem = (ItemSummary | Item) & { device?: string };
 export type ListedBotsState = Omit<BotsState, "items" | "remote"> & {

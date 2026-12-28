@@ -79,11 +79,15 @@ impl Memory {
             return None;
         }
         let origin = control.home_turn(caller).ok()?;
+        let generation = input.turn_gen?;
+        if private_turn(&origin, &input.prompt) {
+            return None;
+        }
         let (query, correction) = task(&input.prompt)?;
         let receipt = Arc::default();
         let weak = Arc::downgrade(&receipt);
         self.pending = Some(Pending {
-            generation: input.turn_gen?,
+            generation,
             backend,
             origin: origin.clone(),
             query: query.clone(),
@@ -102,6 +106,20 @@ impl Memory {
             held: self.held.clone(),
             receipt: weak,
         })
+    }
+
+    pub(super) fn steer(&mut self, generation: u64, text: &str) {
+        if !bot_rules::owner_typed(bot_rules::owner_words(text)) {
+            return;
+        }
+        let Some(turn) = self.pending.as_mut().filter(|p| p.generation == generation) else {
+            return;
+        };
+        if private_turn(&turn.origin, text) {
+            self.pending = None;
+        } else if let Some((_, correction)) = task(text) {
+            turn.correction |= correction;
+        }
     }
 
     /// Only an accepted start of this turn can bind its provisional ID.
@@ -182,8 +200,8 @@ impl Memory {
             self.held.extend_from_slice(&versions);
             self.held.drain(..self.held.len().saturating_sub(32));
         }
-        let learn =
-            reason == TurnFinishReason::Completed && (correction || !checks.outcomes().is_empty());
+        let learn = reason == TurnFinishReason::Completed
+            && (correction || !checks.outcomes().is_empty() || checks.observation().is_some());
         if reason == TurnFinishReason::Completed {
             checks.completed();
         }
@@ -192,7 +210,14 @@ impl Memory {
         }
         // The same live identity that read the index must authorize learning.
         Some(async move {
-            let ctx = origin.finish(turn.map(|r| r.ctx)).await?;
+            let ctx = origin
+                .finish(turn.map(|r| r.ctx))
+                .await
+                .inspect_err(|error| {
+                    if learn {
+                        checks.rejected(error);
+                    }
+                })?;
             if injected {
                 ctx.note_jit(versions.len()).await;
             }
@@ -206,7 +231,14 @@ impl Memory {
 }
 
 async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool) -> Result<()> {
-    if checks.outcomes().is_empty() {
+    if let Some(proposal) = checks.observation() {
+        return ctx
+            .observe_completion(proposal.clone())
+            .await
+            .map(|_| ())
+            .inspect_err(|error| checks.rejected(error));
+    }
+    if correction && checks.outcomes().is_empty() {
         ctx.note_correction(query).await;
     }
     for (index, passed) in checks.outcomes().iter().enumerate() {
@@ -216,6 +248,7 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
     let mut result = Ok(());
     for (run, proposal) in checks.candidates(correction).await {
         if !(ctx.access)() {
+            checks.rejected(&Error::Forbidden);
             return Err(Error::Forbidden);
         }
         let topic = if query.is_empty() {
@@ -224,10 +257,25 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
             query.to_owned()
         };
         if let Err(error) = ctx.verified_recovery(&topic, proposal, &run).await {
+            checks.rejected(&error);
             result = Err(error);
         }
     }
     result
+}
+
+pub(super) fn privacy_change(text: &str) -> Option<bool> {
+    let words = bot_rules::owner_words(text).trim();
+    if !bot_rules::owner_typed(words) || words.starts_with(['/', '!', '$']) {
+        return None;
+    }
+    momo_services::home_repo::curator::session_privacy_request(&bot_rules::typed_words(words))
+}
+
+/// Discard this turn on an unreadable flag or a one-off content veto.
+fn private_turn(origin: &HomeTurn, text: &str) -> bool {
+    origin.session_private(None) != Ok(false)
+        || momo_services::home_repo::curator::private_report(bot_rules::owner_words(text))
 }
 
 fn task(text: &str) -> Option<(String, bool)> {

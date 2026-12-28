@@ -20,7 +20,7 @@ use crate::agentctl::service::messages::sent_answer;
 use crate::agentctl::service::ptc::{self, OpStatus};
 use crate::agentctl::service::resolve::{DeviceScope, Wanted};
 use crate::agentctl::service::text::{
-    folder_key, label, open_in_text, response_data, start_failure, unreached_text, with_dispatch,
+    folder_key, label, open_in_text, response_data, start_failure, with_dispatch,
 };
 use crate::agentctl::service::types::{
     ControlDevice, ControlTab, DeviceState, ItemOpen, ModelInfo, OpenArgs, OpenOne, RpcResponse,
@@ -773,17 +773,9 @@ impl AgentControl {
         // A reopen of a session open in a tab elsewhere: where, as the lists say it. It joins that tab (`join`).
         let mut joined: Option<String> = None;
         if let Some(reopen) = args.reopen.as_deref().filter(|reopen| !reopen.is_empty()) {
-            let (found, unreached) = self.stored_session(reopen, target.as_ref()).await?;
+            let (found, gaps) = self.stored_session(reopen, target.as_ref()).await?;
             let Some(row) = found else {
-                return fail(format!(
-                    "No saved session \"{reopen}\" {}{}. List them with momo_sessions {{\"scope\":\"stored\"}} (with device for a paired device's).",
-                    match &target {
-                        Some(Some(target)) => format!("on {}", target.name),
-                        Some(None) => "on this computer".to_owned(),
-                        None => "on this computer or a paired device".to_owned(),
-                    },
-                    unreached_text(&unreached)
-                ));
+                return Err(self.missing_reopen(caller, reopen, &target, gaps));
             };
             if row.hidden {
                 return fail("The user hid that session from other agents.");
@@ -801,6 +793,9 @@ impl AgentControl {
                     "That session is already open as {}: use it directly (momo_session_send, momo_session_read).",
                     open.tab_id
                 ));
+            }
+            if now.history_only && now.elsewhere.is_none() {
+                return fail(super::super::text::HISTORY_ONLY);
             }
             if let Some(asked) = &device
                 && *asked != row.device
@@ -1327,6 +1322,11 @@ impl AgentControl {
             }
         };
         let tab_id = spawned.tab_id.clone();
+        // Another tab can take the session between current_row and spawn. An
+        // attachment is a view, even when the earlier list showed no holder.
+        if session_path.is_some() && spawned.attached && joined.is_none() {
+            joined = Some("already open".into());
+        }
         if let Some(open) = &opening_item
             && !self
                 .items()
@@ -1418,6 +1418,16 @@ impl AgentControl {
             Ok(result) => return Ok(result),
             Err(error) => error,
         };
+        // A failed message must leave an existing holder and its opener untouched.
+        if spawned.kept_holder(
+            self.host
+                .state()
+                .tabs
+                .iter()
+                .find(|tab| tab.tab_id == tab_id),
+        ) {
+            return Err(error);
+        }
         // A missing first delivery receipt is not proof of rejection. Leave
         // the tab, reservation and outbox together for the reconnect sweep.
         if paired_item && uncertain_delivery(&error) {
@@ -2089,6 +2099,13 @@ impl AgentControl {
             return fail("Give each worker its own item in sessions[].");
         }
         let mut items = sessions.unwrap_or_else(|| vec![single]);
+        // Validate the whole batch before looking up items, reserving slots or spawning any sibling.
+        if items
+            .iter()
+            .any(|one| one.item.is_some() && one.reopen.is_some())
+        {
+            return fail(super::super::desktop::args::ITEM_REOPEN);
+        }
         // What the caller wrote itself, before a bot's own model stands in below: a `provider/id` that skips a set
         // Settings › Orchestration pool gets a note back, so a bot that slipped into writing model names corrects itself.
         let bypass_note = self.bots().profile().and_then(|profile| {

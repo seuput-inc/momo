@@ -14,7 +14,7 @@ import { homeError, useHomeRepoStore } from "../../stores/home-repo";
 import { toast } from "../../stores/toast";
 import { Badge, Button, Chip, EmptyState, ListRow, SectionLabel, Tooltip } from "../common";
 import { BlockedFiles } from "./BlockedFiles";
-import { useNodesByPath } from "./CommitRow";
+import { ObservationBadge, useNodesByPath } from "./CommitRow";
 import { curatorLabel, errorText, mayManage, maySave, reportFailure, useHomeAction } from "./home-actions";
 import { MergeEditor } from "./MergeEditor";
 import { merge3 } from "./merge3";
@@ -42,7 +42,12 @@ export function InboxView({
 	const pending = useHomeRepoStore(state => state.snapshot?.pendingProposals ?? 0);
 	const action = useHomeAction(words);
 	const inbox = useHomeRead({ op: "inbox" as const, limit: PAGE }, `${revision}:${pending}`);
-	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}`);
+	// A turn that saved nothing changes no document, only the counters.
+	const turns = useHomeRepoStore(({ snapshot }) => {
+		const pipeline = snapshot?.automation?.pipeline;
+		return pipeline && `${pipeline.completedTurns}:${pipeline.rejected}:${pipeline.published}`;
+	});
+	const learning = useHomeRead({ op: "learning" as const, limit: PAGE }, `${revision}:${pending}:${turns}`);
 	const known = useNodesByPath();
 	const receipts = inbox.data?.receipts ?? [];
 	const refused = (learning.data?.receipts ?? []).filter(({ state }) => state === "rejected");
@@ -63,7 +68,7 @@ export function InboxView({
 			>
 				{leading}
 				<Health health={found} running={action.busy !== null} />
-				<PipelineFlow />
+				<PipelineFlow summary={learning.data?.summary} />
 				<span className="ml-auto flex items-center gap-1.5">
 					<CuratorChip />
 					{mayManage() && found && health.error === null && <Refactor {...action} />}
@@ -309,16 +314,21 @@ function Refactor({ busy, run }: ReturnType<typeof useHomeAction>) {
 	);
 }
 
+const EVIDENCE = new Set(["invalid_evidence", "no_verified_check", "failed_check", "evidence_expired"]);
+
 /** The service keeps a code for its own refusals, and a sentence where the curator gave one. */
 function reasonText(words: HomeWords, reason: string): string {
-	if (reason === "invalid_evidence") return words.invalidEvidence;
+	if (EVIDENCE.has(reason)) return words.invalidEvidence;
+	// Here it is the chat that may not be saved, not the repository.
+	if (reason === "forbidden") return words.outcomes.accessDenied;
 	const code = homeError(reason);
 	return code === reason ? errorText(words, reason) : reason;
 }
 
 function ProposalRow({ receipt }: { receipt: HomeReceipt }) {
 	const words = useHomeWords();
-	const { proposal, state, reason } = receipt;
+	const { proposal, state, reason, evidenceKind } = receipt;
+	const moving = state !== "queued" && state !== "rejected";
 	return (
 		<ListRow
 			leading={
@@ -330,10 +340,15 @@ function ProposalRow({ receipt }: { receipt: HomeReceipt }) {
 			}
 			// The part's own name says that a row waits or was refused.
 			meta={
-				state !== "queued" && state !== "rejected" ? (
-					<Badge size="xs" variant="info">
-						{words.states[state]}
-					</Badge>
+				moving || evidenceKind === "observation" ? (
+					<span className="flex gap-1">
+						{evidenceKind === "observation" && <ObservationBadge />}
+						{moving && (
+							<Badge size="xs" variant="info">
+								{words.states[state]}
+							</Badge>
+						)}
+					</span>
 				) : undefined
 			}
 			size="sm"

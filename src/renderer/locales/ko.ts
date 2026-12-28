@@ -5834,7 +5834,6 @@ export const ko: Record<string, string> = {
 	"composerTarget.failed": "세션을 열지 못했어요",
 	"addToChat.label": "채팅에 넣기",
 	"addToChat.selection": "고른 글을 채팅에 넣기",
-	"selectionActions.quote": "인용",
 	"selectionActions.label": "고른 글 작업",
 	"panel.preview.visual.version": "시각화 버전",
 	"panel.preview.visual.versionOf": "버전 {version} / {count}",
@@ -6793,7 +6792,7 @@ export const ko: Record<string, string> = {
 	"diskCare.freed": "{size} 확보 ({ago})",
 	"diskCare.neverRun": "아직 정리한 적 없어요",
 	"diskCare.info":
-		"{artifactDays}일 쓰지 않은 워크트리는 빌드 결과물과 의존성을 지워요. 워크스페이스 전체는 아래 자동 정리 규칙으로만 지워요.",
+		"{hours}시간 동안 쓰지 않은 빌드 결과물과 의존성을 정리해요. 여유 공간이 부족하면 {minutes}분 후에 정리해요.",
 	"autoCleanup.failed": "정리 설정을 바꾸지 못했어요",
 	"autoCleanup.title": "자동 정리",
 	"autoCleanup.on": "켬",
@@ -6864,6 +6863,7 @@ export const ko: Record<string, string> = {
 	"diskCare.action.check-inputs": "쓰지 않는 검사 입력 캐시 정리 ({size})",
 	"diskCare.action.scratch": "닫힌 세션의 임시 파일 삭제: {count}개 ({size})",
 	"diskCare.action.terminal-history": "삭제된 세션의 터미널 기록 삭제: {count}개 ({size})",
+	"diskCare.action.temp-folders": "임시 폴더 삭제: {count}개 ({size})",
 	"diskCare.action.app-temp": "Momo가 남긴 임시 파일 삭제: {count}개 ({size})",
 	"diskCare.kept": "그대로 둔 항목: {count}개",
 	"diskCare.failed": "실패: {count}건",
@@ -7199,8 +7199,7 @@ export const ko: Record<string, string> = {
 	"turnError.creditsOff.guidance":
 		"이 계정의 요금제 한도를 다 썼고 크레딧 사용이 꺼져 있어서, 크레딧이나 추가 사용량을 쓰지 않고 멈췄어요. 한도 초기화를 기다리거나, 모델을 바꾸거나, 모델 및 계정에서 크레딧 사용을 켜세요.",
 	"turnError.modelUnavailable.title": "모델을 쓸 수 없음",
-	"turnError.modelUnavailable.guidance":
-		"프로바이더가 이 계정에 이 모델을 제공하지 않아요. 다른 모델로 바꾸거나 프로바이더에서 확인하세요.",
+	"turnError.modelUnavailable.guidance": "계속하려면 다른 모델이나 계정을 선택하세요.",
 	"turnError.rateLimit.title": "사용 한도 도달",
 	"turnError.rateLimit.guidance":
 		"프로바이더의 요청 한도나 할당량에 도달했어요. 잠시 후 다시 시도하거나 다른 모델을 쓰세요.",

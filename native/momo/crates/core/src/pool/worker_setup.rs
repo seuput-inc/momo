@@ -2,6 +2,8 @@
 //! tab closes. The hook and the sidecar can start together. The first turn
 //! waits, including a prompt entered directly in the worker's tab.
 
+pub(super) mod builds;
+
 use super::state::{Ctx, R};
 use super::{desktop_control, desktop_gui, spawn};
 use crate::agentctl::service;
@@ -30,11 +32,15 @@ fn setup_failure(report: Value) -> Option<String> {
 
 impl Ctx {
     pub(super) fn begin_worker_setup(&self, tab: &str, cwd: &str) {
+        self.start_worker_setup(tab, cwd, None);
+    }
+
+    fn start_worker_setup(&self, tab: &str, cwd: &str, restore: Option<builds::Resume>) {
         let Some((seq, tree, mut closed)) = self.with(|pool| {
             let entry = pool.entry_mut(tab)?;
             let tree = entry.worktree.as_ref()?;
             if entry.worker_setup.is_some()
-                || tree["setupPending"] != true
+                || (restore.is_none() && tree["setupPending"] != true)
                 || tree["path"].as_str() != Some(cwd)
             {
                 return None;
@@ -56,7 +62,22 @@ impl Ctx {
                 _ = closed.changed() => return,
                 result = async {
                     let primary = desktop_gui::repository::checkout_primary(&cwd, &tree).await?;
-                    checkout::worker_setup(&primary, &cwd).await
+                    if let Some(restore) = restore {
+                        // Two tabs can take up the same checkout at once.
+                        let _lock = checkout::lock(&primary).await;
+                        let branch = tree["branch"].as_str().unwrap_or_default();
+                        if !restore.authorized(&primary, &cwd, branch).await {
+                            return Ok(None);
+                        }
+                        let status = checkout::worker_setup(&primary, &cwd).await?;
+                        if status.as_ref().is_some_and(|report| report["ok"] == true)
+                            && let Err(error) = restore.done() {
+                            crate::disk::report_degraded("worker-builds.json", &error.message);
+                        }
+                        Ok(status)
+                    } else {
+                        checkout::worker_setup(&primary, &cwd).await
+                    }
                 } => result,
             };
             let Some((win, path)) = ctx.with(|pool| {
@@ -97,6 +118,9 @@ impl Ctx {
     }
 
     pub(super) async fn wait_worker_setup(&self, tab: &str) -> R<()> {
+        if let Some((cwd, restore)) = builds::Resume::pending(self, tab) {
+            self.start_worker_setup(tab, &cwd, Some(restore));
+        }
         let gate = self.with(|pool| {
             let entry = pool.entry(tab)?;
             Some((entry.seq, entry.worker_setup.as_ref()?.subscribe()))

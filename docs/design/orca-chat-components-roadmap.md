@@ -13,7 +13,7 @@ predate the [#69 inventory](orca-chat-port-plan.md). This page maps those featur
 | Structured output | The [34-component catalog](../../resources/gui-bridge/modes/a2ui-catalog.json) includes Diagram, Media, File, Diff and ImageCompare. [A2uiRenderer](../../src/renderer/components/tools/renderers/A2uiRenderer.tsx) displays the tool's surface. See [`momo_ui`](a2ui.md) for validation and answers. |
 | Work and reasoning | [StepGroups](../../src/renderer/components/chat/work/StepGroups.tsx) renders the Manus-style timeline. Status stays on the timeline and tool actions occupy a single line. A folded preview shows up to four recent rows, fading the oldest when full for roughly 3.5 visible rows. Focus or expansion can reveal that row. See [work cards](../work-card-design.md). |
 | Subagent runs | [SubagentRunCard](../../src/renderer/components/chat/work/SubagentRunCard.tsx) presents a run. The [transcript cache](../../src/renderer/stores/subagent-transcripts.ts) resumes from byte offsets when reading more. |
-| Reading aids | [Selection quote](../../src/renderer/components/chat/SelectionQuotePopover.tsx), [link preview](../../src/renderer/components/chat/LinkPeek.tsx) and the [turn navigator](../../src/renderer/components/chat/viewport/ConversationNavigator.tsx) now have renderer implementations. |
+| Reading aids | [Message quote](../../src/renderer/components/chat/MessageBubble.tsx), [link preview](../../src/renderer/components/chat/LinkPeek.tsx) and the [turn navigator](../../src/renderer/components/chat/viewport/ConversationNavigator.tsx) now have renderer implementations. |
 
 ## Compared with Orca's inline components
 

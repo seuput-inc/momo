@@ -5845,7 +5845,6 @@ export const en: Record<string, string> = {
 	"composerTarget.failed": "Couldn't open the session",
 	"addToChat.label": "Add to chat",
 	"addToChat.selection": "Add the selection to a chat",
-	"selectionActions.quote": "Quote",
 	"selectionActions.label": "Selection actions",
 	"panel.preview.visual.version": "Visual version",
 	"panel.preview.visual.versionOf": "Version {version} of {count}",
@@ -6808,7 +6807,7 @@ export const en: Record<string, string> = {
 	"diskCare.freed": "Freed {size} ({ago})",
 	"diskCare.neverRun": "Nothing cleaned yet",
 	"diskCare.info":
-		"Momo clears build output and dependencies from worktrees idle {artifactDays} days. Whole workspaces go only by the automatic cleanup rules below.",
+		"Momo clears idle build output and dependencies after {hours} hours, or {minutes} minutes when space is low.",
 	"autoCleanup.failed": "Cleanup change failed",
 	"autoCleanup.title": "Automatic cleanup",
 	"autoCleanup.on": "On",
@@ -6880,6 +6879,7 @@ export const en: Record<string, string> = {
 	"diskCare.action.check-inputs": "Unused check input cache cleared ({size})",
 	"diskCare.action.scratch": "Closed sessions' scratch files removed: {count} ({size})",
 	"diskCare.action.terminal-history": "Terminal history of deleted sessions removed: {count} ({size})",
+	"diskCare.action.temp-folders": "Temporary folders removed: {count} ({size})",
 	"diskCare.action.app-temp": "Momo's leftover temp files removed: {count} ({size})",
 	"diskCare.kept": "Left in place: {count}",
 	"diskCare.failed": "Failed: {count}",
@@ -7217,8 +7217,7 @@ export const en: Record<string, string> = {
 	"turnError.creditsOff.guidance":
 		"This account's plan limit is used up and Credit use is off, so Momo stopped instead of spending credits or extra usage. Wait for the reset, switch models, or turn Credit use on in Models & accounts.",
 	"turnError.modelUnavailable.title": "Model unavailable",
-	"turnError.modelUnavailable.guidance":
-		"The provider doesn't offer this model to your account. Switch to another model or check the provider in Providers.",
+	"turnError.modelUnavailable.guidance": "Choose another model or account to continue.",
 	"turnError.rateLimit.title": "Usage limit reached",
 	"turnError.rateLimit.guidance":
 		"You've hit the provider's rate limit or quota. Try again in a moment or switch to another model.",

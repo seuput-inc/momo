@@ -10,14 +10,9 @@
  * process keeps the build. Idle tabs, past input and missing session records do not decide cache eligibility.
  * Removing the checkout itself has separate protections.
  */
-export const DISK_CARE_ARTIFACT_IDLE_DAYS = 3;
-/**
- * Below this much free space Momo runs disk care immediately with the shorter idle period.
- * Twice the heavy commands' 6 GiB start floor (`crates/checks/src/heavy.rs` `min_free`).
- */
-export const DISK_CARE_PRESSURE_FREE_BYTES = 12 * 1024 ** 3;
-/** Minimum idle period under disk pressure and for finished workers (`MIN_ARTIFACT_IDLE_MS` in Rust). */
-export const DISK_CARE_PRESSURE_IDLE_MS = 2 * 60 * 60_000;
+export const DISK_CARE_ARTIFACT_IDLE_HOURS = 2;
+/** A recent incremental compiler cache still has the full two-hour grace. */
+export const DISK_CARE_PRESSURE_IDLE_MINUTES = 30;
 
 /** Where Momo's disk goes, measured in allocated blocks (a copy-on-write clone counts in full). */
 export type DiskPartId =
@@ -58,6 +53,7 @@ export interface DiskUsage {
  * - `check-inputs`: generated input lists and hash caches removed from idle checks;
  * - `scratch`: a closed session's scratch folder removed, or its files no reply shows;
  * - `terminal-history`: saved terminal scrollback of a session that no longer exists, or not saved for 30 days;
+ * - `temp-folders`: abandoned worker scratch, Playwright transforms and completed transfer folders;
  * - `app-temp`: what Momo left in the system's temp folder (an old session dump folder, an old setup log).
  */
 export type DiskCareActionKind =
@@ -71,10 +67,11 @@ export type DiskCareActionKind =
 	| "check-inputs"
 	| "scratch"
 	| "terminal-history"
+	| "temp-folders"
 	| "app-temp";
 
-/** `pressure`: free space on Momo's volume fell under `DISK_CARE_PRESSURE_FREE_BYTES`. */
-export type DiskCareTrigger = "launch" | "daily" | "user" | "agent" | "pressure";
+/** Daily is retained for persisted summaries from older versions. */
+export type DiskCareTrigger = "launch" | "hourly" | "daily" | "user" | "agent" | "pressure";
 
 export interface DiskCareActionTotal {
 	kind: DiskCareActionKind;
@@ -87,7 +84,7 @@ export interface DiskCareRunSummary {
 	trigger: DiskCareTrigger;
 	startedAt: number;
 	endedAt: number;
-	/** Sum of `actions[].bytes`. */
+	/** Net increase in usable space on the measured volumes. Actions can share blocks. */
 	freedBytes: number;
 	actions: DiskCareActionTotal[];
 	/**
@@ -95,6 +92,7 @@ export interface DiskCareRunSummary {
 	 * the runtime log.
 	 */
 	kept: number;
+	keptReasons?: Record<string, number>;
 	failed: number;
 }
 

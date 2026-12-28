@@ -1,7 +1,7 @@
 //! Extract only a fixed diagnostic and check name. Command arguments,
 //! model text and raw output never become proposal fields.
 use crate::agentctl::service::text::{
-    check_directory, check_invocation, shell_command, verifies_work,
+    check_alias, check_directory, check_invocation, plain_check_step, shell_command, verifies_work,
 };
 use momo_base::sha256_hex;
 use momo_checks::check::SessionCommand;
@@ -59,16 +59,20 @@ fn check_kind(words: &[&str]) -> Option<(&'static str, bool)> {
 }
 
 pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
-    let command = shell_command(args)?;
+    let raw = shell_command(args)?;
     // Antigravity's WaitMsBeforeAsync is a threshold. Only the terminal
     // result can tell whether a command finished within that window.
-    if command.len() > 1024
-        || momo_services::home_repo::curator::check_prose(&command).is_err()
+    if raw.len() > 1024
         || (!args["WaitMsBeforeAsync"].is_null()
             && args["WaitMsBeforeAsync"].as_f64().is_none_or(|ms| ms < 0.0))
     {
         return None;
     }
+    // Keep the exact invocation for reruns. Only the known CLI prefix
+    // may be removed before inspecting the remaining command for secrets.
+    let canonical = check_alias(&raw).map(|(prefix, _)| raw.replacen(prefix, "momo check ", 1));
+    let command = canonical.as_deref().unwrap_or(&raw);
+    momo_services::home_repo::curator::check_prose(command).ok()?;
     let mut dirs = ["cwd", "Cwd", "workdir"]
         .into_iter()
         .filter_map(|key| args.get(key));
@@ -91,17 +95,14 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
     let mut tests = false;
     let mut working = project.join(path);
     let mut wrapped = None;
-    let suite = if let Some((dir, suite)) = check_directory(&command) {
+    let suite = if let Some((dir, suite)) = check_directory(command) {
         working.push(dir);
         suite
     } else {
-        &command
+        command
     };
     for step in suite.split("&&") {
-        if !step
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b" ./_:-=@".contains(&b))
-        {
+        if !plain_check_step(step) {
             return None;
         }
         let invocation = check_invocation(step)?;
@@ -129,14 +130,14 @@ pub(super) fn parse(args: &Value, project: &Path) -> Option<Check> {
         tests |= is_test;
     }
     Some(Check {
-        key: sha256_hex(format!("{cwd}\0{command}").as_bytes()),
+        key: sha256_hex(format!("{cwd}\0{raw}").as_bytes()),
         name: name?,
         cwd: working,
         // A wrapped check keeps its stronger CLI receipt. A chain is
         // admissible for native recovery only as one indivisible check.
         command: (!suite.contains("&&")).then(|| match wrapped {
             Some(inner) => SessionCommand::Wrapped(inner),
-            None => SessionCommand::Shell(command.into_owned()),
+            None => SessionCommand::Shell(raw.into_owned()),
         }),
         tests,
     })

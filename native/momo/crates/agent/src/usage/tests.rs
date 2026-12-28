@@ -2832,6 +2832,7 @@ fn a_tried_provider_leaves_the_rest_of_its_omp_profile_open() {
     let route = |provider: Option<&str>| TriedRoute {
         account_id: "profile".into(),
         provider: provider.map(str::to_owned),
+        model: None,
     };
     let next = |tried: Vec<TriedRoute>| {
         decide(

@@ -13,6 +13,7 @@ use super::super::tests::{
 use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files, JournalFile};
 use crate::agentctl::journal::system_clock;
+use crate::disk::temp_cleanup::worker;
 
 fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
@@ -117,11 +118,45 @@ fn files_in(dir: &std::path::Path) -> Files {
     }
 }
 
-fn temp(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("attach-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+fn temp(name: &str) -> tempfile::TempDir {
+    // Keep the PID and nonce recognizable by disk care if the runner is killed.
+    tempfile::Builder::new()
+        .prefix(&format!("attach-{name}-{}-", std::process::id()))
+        .rand_bytes(worker::RANDOM)
+        .tempdir()
+        .unwrap()
+}
+
+#[test]
+fn attachment_fixtures_release_only_their_own_files() {
+    let first = temp("device-0");
+    let path = first.path().to_owned();
+    let store = path.join("agent-attachments");
+    std::fs::create_dir(&store).unwrap();
+    let picture = store.join("picture");
+    std::fs::write(&picture, PNG).unwrap();
+    let other = temp("device-0").path().to_owned();
+    assert_ne!(path, other);
+    assert!(!other.try_exists().unwrap(), "leaked fixture {other:?}");
+    assert_eq!(std::fs::read(&picture).unwrap(), PNG);
+    drop(first);
+    assert!(!path.try_exists().unwrap());
+}
+
+#[test]
+fn device_fixtures_identify_the_runner_and_are_released_on_unwind() {
+    let dir = temp("device-1");
+    let path = dir.path().to_owned();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let suffix = name.strip_prefix("attach-device-1-").unwrap();
+    assert_eq!(worker::owner(suffix.as_ref()), Some(std::process::id()));
+    std::fs::write(path.join("send-outbox.json"), b"[]").unwrap();
+    let result = std::panic::catch_unwind(move || {
+        let _owner = dir;
+        std::panic::resume_unwind(Box::new(()))
+    });
+    assert!(result.is_err());
+    assert!(!path.try_exists().unwrap());
 }
 
 #[tokio::test]
@@ -131,7 +166,7 @@ async fn a_send_carries_a_picture_inline_and_a_file_by_path_and_the_same_bytes_o
         9_401,
         state(vec![tab("a"), tab("b")]),
         Caps::default(),
-        &files_in(&dir),
+        &files_in(dir.path()),
         omp,
     );
     let args = json!({ "session": "b", "message": "look", "attachments": [
@@ -165,9 +200,10 @@ async fn a_send_carries_a_picture_inline_and_a_file_by_path_and_the_same_bytes_o
     assert!(reads.iter().all(|args| args["tabId"] == "a"));
     assert_eq!(landed[0]["name"], "doc.pdf");
     // The outbox keeps references, and the bytes are in the content-addressed store.
-    let kept: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("send-outbox.json")).unwrap())
-            .unwrap();
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("send-outbox.json")).unwrap(),
+    )
+    .unwrap();
     let entry = &kept[0];
     assert_eq!(entry["attachments"]["images"].as_array().unwrap().len(), 1);
     assert_eq!(entry["attachments"]["files"][0]["path"], "/up/doc.pdf");
@@ -175,7 +211,7 @@ async fn a_send_carries_a_picture_inline_and_a_file_by_path_and_the_same_bytes_o
         .as_str()
         .unwrap();
     assert_eq!(
-        std::fs::read(dir.join("agent-attachments").join(sha)).unwrap(),
+        std::fs::read(dir.path().join("agent-attachments").join(sha)).unwrap(),
         PNG
     );
     control.host.port().close();
@@ -188,7 +224,7 @@ async fn an_attachment_that_cannot_be_read_or_is_too_big_refuses_the_whole_send(
         9_402,
         state(vec![tab("a"), tab("b")]),
         Caps::default(),
-        &files_in(&dir),
+        &files_in(dir.path()),
         omp,
     );
     let missing = control
@@ -251,7 +287,7 @@ async fn a_report_carries_its_pictures_as_content_blocks_and_keeps_references() 
         9_404,
         state(vec![tab("a"), tab("b")]),
         Caps::default(),
-        &files_in(&dir),
+        &files_in(dir.path()),
         omp,
     );
     let done = control
@@ -281,9 +317,10 @@ async fn a_report_carries_its_pictures_as_content_blocks_and_keeps_references() 
     );
     assert_eq!(content[1]["type"], "image");
     assert_eq!(mails[0]["details"]["attachments"][1]["path"], "/up/doc.pdf");
-    let kept: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("mail-outbox.json")).unwrap())
-            .unwrap();
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("mail-outbox.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(kept[0]["attachments"]["files"][0]["path"], "/up/doc.pdf");
     assert_eq!(kept[0]["from"], "/s/b_1.jsonl");
     control.host.port().close();
@@ -302,7 +339,7 @@ async fn a_replay_that_cannot_keep_its_promise_delivers_nothing_and_tells_the_se
     // A damaged record, and a picture whose bytes the store never held.
     let gone = json!({ "images": [{ "sha256": "a".repeat(64), "name": "x.png", "mimeType": "image/png", "size": 3 }], "files": [] });
     std::fs::write(
-        dir.join("send-outbox.json"),
+        dir.path().join("send-outbox.json"),
         Value::Array(vec![
             entry("[momo dispatch d1:", json!("garbage")),
             entry("[momo dispatch d2:", gone),
@@ -318,7 +355,7 @@ async fn a_replay_that_cannot_keep_its_promise_delivers_nothing_and_tells_the_se
         9_405,
         state(vec![tab("a"), tab("b")]),
         caps,
-        &files_in(&dir),
+        &files_in(dir.path()),
         omp,
     );
     control.redeliver_sends().await.unwrap();
@@ -339,9 +376,10 @@ async fn a_replay_that_cannot_keep_its_promise_delivers_nothing_and_tells_the_se
         notes[0]["content"]
     );
     // Both stay queued, with the damaged record still marked.
-    let kept: Value =
-        serde_json::from_str(&std::fs::read_to_string(dir.join("send-outbox.json")).unwrap())
-            .unwrap();
+    let kept: Value = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("send-outbox.json")).unwrap(),
+    )
+    .unwrap();
     assert_eq!(kept.as_array().unwrap().len(), 2);
     control.host.port().close();
 }
@@ -478,7 +516,7 @@ fn owed_with_old_file(dir: &std::path::Path, held: bool) -> String {
 #[tokio::test]
 async fn an_expired_upload_lands_again_from_the_store_and_the_text_names_the_new_path() {
     let dir = temp("reland");
-    owed_with_old_file(&dir, true);
+    owed_with_old_file(dir.path(), true);
     let caps = Caps {
         sent_marks: true,
         ..Caps::default()
@@ -487,7 +525,7 @@ async fn an_expired_upload_lands_again_from_the_store_and_the_text_names_the_new
         9_409,
         state(vec![tab("a"), tab("b")]),
         caps,
-        &files_in(&dir),
+        &files_in(dir.path()),
         omp,
     );
     control.redeliver_sends().await.unwrap();
@@ -501,7 +539,7 @@ async fn an_expired_upload_lands_again_from_the_store_and_the_text_names_the_new
         "{}",
         prompts[0]["message"]
     );
-    let kept = std::fs::read_to_string(dir.join("send-outbox.json")).unwrap();
+    let kept = std::fs::read_to_string(dir.path().join("send-outbox.json")).unwrap();
     assert!(
         kept.contains("/up/doc.pdf") && !kept.contains("/old/doc.pdf"),
         "{kept}"
@@ -513,7 +551,7 @@ async fn an_expired_upload_lands_again_from_the_store_and_the_text_names_the_new
 async fn an_expired_upload_that_cannot_land_again_keeps_the_message_queued_and_tells_the_sender() {
     for held in [false, true] {
         let dir = temp(if held { "refused" } else { "bytes-gone" });
-        owed_with_old_file(&dir, held);
+        owed_with_old_file(dir.path(), held);
         let caps = Caps {
             sent_marks: true,
             ..Caps::default()
@@ -528,7 +566,7 @@ async fn an_expired_upload_that_cannot_land_again_keeps_the_message_queued_and_t
             9_410 + u64::from(held),
             state(vec![tab("a"), tab("b")]),
             caps,
-            &files_in(&dir),
+            &files_in(dir.path()),
             reply,
         );
         control.redeliver_sends().await.unwrap();
@@ -555,12 +593,12 @@ fn the_store_keeps_what_an_entry_names_and_sweeps_the_rest_once_it_is_old() {
         let now = now.clone();
         Arc::new(move || *now.lock().unwrap()) as crate::agentctl::journal::Clock
     };
-    let store = AttachmentStore::with_clock(Some(dir.clone()), clock);
+    let store = AttachmentStore::with_clock(Some(dir.path().to_owned()), clock);
     let kept = store.put_now(&Arc::new(b"kept".to_vec())).unwrap();
     let dropped = store.put_now(&Arc::new(b"dropped".to_vec())).unwrap();
     assert_eq!(store.get_now(&kept).unwrap().as_slice(), b"kept");
     // A file that no longer hashes to its name reads as gone.
-    std::fs::write(dir.join(&dropped), b"tampered").unwrap();
+    std::fs::write(dir.path().join(&dropped), b"tampered").unwrap();
     assert!(store.get_now(&dropped).is_none());
     // Young files stay whatever names them; the file's own age is real time, so compare against the clock's now.
     let keep: std::collections::HashSet<String> = [kept.clone()].into();
@@ -583,7 +621,7 @@ async fn pictures_for_a_paired_device_stay_under_the_links_frame_cap() {
             9_420 + inline as u64,
             state(vec![tab("a"), device]),
             Caps::default(),
-            &files_in(&dir),
+            &files_in(dir.path()),
             omp,
         );
         let sent = control

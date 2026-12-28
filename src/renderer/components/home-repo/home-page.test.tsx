@@ -10,6 +10,7 @@ import type {
 	HomeCurator,
 	HomeEdge,
 	HomeHealth,
+	HomeLearningSummary,
 	HomeNode,
 	HomePipeline,
 	HomeRead,
@@ -88,6 +89,7 @@ const HEALTH: HomeHealth = {
 let health: HomeHealth | Error;
 let refactors: HomeRefactor[];
 let learned: HomeReceipt[];
+let summary: HomeLearningSummary | undefined;
 let commits: HomeCommit[];
 let diffs: Record<string, string>;
 let graph: { nodes: HomeNode[]; edges: HomeEdge[] };
@@ -139,6 +141,7 @@ const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 			op: "learning",
 			receipts: refactors.length ? [] : [receipt({ curator: applied }), ...learned],
 			refactors,
+			summary,
 			truncated: false,
 		};
 	if (request.op === "diff") return { op: "diff", oid: request.oid, diff: diffs[request.oid] ?? "" };
@@ -217,6 +220,7 @@ beforeEach(() => {
 	health = HEALTH;
 	refactors = [];
 	learned = [];
+	summary = undefined;
 	commits = [{ oid: "1", subject: "one", timestamp: 0 }];
 	diffs = {};
 	graph = { nodes: [], edges: [] };
@@ -368,7 +372,7 @@ it("takes a commit's own documents and lessons without a diff, and reads older p
 		subject: title,
 		timestamp: 0,
 		documents: [PAGE.path],
-		knowledge: [{ title, kind: "decision", sourceProject: "project/orbit" }],
+		knowledge: [{ title, kind: "decision", sourceProject: "example/orbit" }],
 	});
 	const pages: Record<number, unknown> = {
 		0: { op: "history", commits: [named("own-a", "Newest"), named("own-b", "Second")], nextOffset: 2 },
@@ -386,7 +390,7 @@ it("takes a commit's own documents and lessons without a diff, and reads older p
 			row.querySelector("[data-home-row-title]")?.textContent,
 			row.querySelector("[data-home-row-detail]")?.textContent,
 		]);
-	const detail = "Decision · orbit · Ranking";
+	const detail = "Decision · example/orbit · Ranking";
 	expect(rows()).toEqual([
 		["Newest", detail],
 		["Second", detail],
@@ -401,6 +405,31 @@ it("takes a commit's own documents and lessons without a diff, and reads older p
 	// Only the open commit's changes were read.
 	expect(read.mock.calls.flatMap(([request]) => (request.op === "diff" ? [request.oid] : []))).toEqual(["own-a"]);
 	if (answer) read.mockImplementation(answer);
+});
+
+it("says why a proposal was refused in words and marks what no check confirmed", async () => {
+	const refused = (reason: string, fields: Partial<HomeReceipt> = {}) =>
+		receipt({ state: "rejected", commit: null, reason, ...fields }, reason);
+	learned = [
+		refused("evidence_expired"),
+		refused("failed_check", { evidenceKind: "check" }),
+		refused("forbidden", { evidenceKind: "observation" }),
+		receipt({ evidenceKind: "observation" }, "Seen once"),
+	];
+	await mount(<Inbox />);
+	const rows = Array.from(container?.querySelectorAll('[data-home-part="rejected"] .omp-list-row') ?? [], row => [
+		row.querySelector("[data-home-row-detail]")?.textContent,
+		row.querySelector("[data-home-observation]")?.textContent,
+	]);
+	expect(rows).toEqual([
+		["Evidence could not be confirmed.", undefined],
+		["Evidence could not be confirmed.", undefined],
+		["Not allowed", "Observation"],
+	]);
+	await act(async () => root?.unmount());
+	await mount(<HistoryView leading={null} />);
+	const lessons = Array.from(container?.querySelectorAll("[data-home-lesson]") ?? [], line => line.textContent);
+	expect(lessons).toEqual(["Lesson learned It broke → Fix it", "Seen once It broke → Fix it Observation"]);
 });
 
 it("counts in the menu what the inbox lists, and shows neither a zero nor an empty part", async () => {
@@ -583,6 +612,39 @@ describe("the pipeline on the curator's line", () => {
 		expect(text("next-run")).toEqual([]);
 		expect(text("quorum")).toEqual([]);
 		expect(text("pipeline")).toHaveLength(1);
+	});
+
+	it("puts the last hours and what kept turns from being saved first, and reads them again after a turn", async () => {
+		const HOUR = 3_600_000;
+		summary = {
+			since: Date.now() - 20 * HOUR,
+			notSubmitted: 21,
+			accessDenied: 1,
+			noEvidence: 32,
+			pending: 0,
+			duplicates: 4,
+			failed: 0,
+			published: 3,
+		};
+		await show({ droppedByReason: { no_verified_check: 5 } });
+		expect(text("pipeline")).toEqual(["Last 12h · Published 3"]);
+		expect(text("drop")).toEqual(["No evidence 32", "Not submitted 21"]);
+		await press("[data-home-pipeline]");
+		expect(text("figure").slice(0, 6)).toEqual([
+			"Published 3",
+			"No evidence 32",
+			"Not submitted 21",
+			"Duplicate 4",
+			"Not allowed 1",
+			"Turns 1,234",
+		]);
+		expect(text("figure").at(-1)).toBe("No check 5");
+		summary = { ...summary, since: Date.now() - 1.5 * HOUR, notSubmitted: 40 };
+		await show({ completedTurns: 1235 });
+		await act(() => flushTimeout());
+		await press("[data-home-pipeline]");
+		expect(text("pipeline")).toEqual(["Last 2h · Published 3"]);
+		expect(text("drop")).toEqual(["Not submitted 40", "No evidence 32"]);
 	});
 
 	it("draws nothing for a host that sends no counters", async () => {

@@ -18,6 +18,10 @@ use crate::agentctl::journal::attachments::ATTACHMENT_MAX_BYTES;
 const RESULT_MARKER: &str = "\nMomo image snapshots: ";
 const BATCH_BYTES: usize = 64 * 1024 * 1024;
 type Images = BTreeMap<String, String>;
+/// Pictures' bytes by their digest.
+type Originals = HashMap<String, Vec<u8>>;
+
+const IMAGE_RULE: &str = "Use a readable local PNG, JPEG, GIF or WebP image (up to 10 MiB each and 64 MiB per call). Symlinks and path traversal are not allowed.";
 
 fn error(pointer: &str, message: &str) -> A2uiError {
     A2uiError {
@@ -166,23 +170,34 @@ pub fn snapshot_images(
     snapshot_with(cwd, profile, messages, write_image)
 }
 
-fn snapshot_with(
+/// Blocking. Keeps a copy of each picture a bot's question names, under the rules of a `momo_ui` picture: all of them
+/// or none. Gives their references in the order of `paths`.
+pub(in crate::agentctl::service) fn snapshot_files(
     cwd: &str,
     profile: &Path,
-    messages: &mut Value,
-    write: fn(&Path, &[u8]) -> Result<(), Fault>,
-) -> Result<Images, A2uiError> {
+    paths: &[String],
+) -> Result<Vec<String>, String> {
+    let found = paths.iter().map(|path| (path.clone(), path.as_str()));
+    let (images, originals) = read_images(cwd, profile, found)
+        .map_err(|path| format!("Could not attach {path}. {IMAGE_RULE}"))?;
+    save_images(profile, originals, write_image)
+        .map_err(|_| "Momo could not save the question's images.".to_owned())?;
+    Ok(paths.iter().map(|path| images[path].clone()).collect())
+}
+
+/// The reference of each picture of `found` (a name and its path) by that name. The error is the name of one that may
+/// not be read or is no picture.
+fn read_images<'a>(
+    cwd: &str,
+    profile: &Path,
+    found: impl IntoIterator<Item = (String, &'a str)>,
+) -> Result<(Images, Originals), String> {
     let mut paths = HashMap::new();
-    let mut originals = HashMap::new();
+    let mut originals = Originals::new();
     let mut images = Images::new();
     let mut budget = BATCH_BYTES;
-    for (pointer, url) in local_images(messages) {
-        let invalid = || {
-            error(
-                &pointer,
-                "Use a readable local PNG, JPEG, GIF or WebP image (up to 10 MiB each and 64 MiB per call). Symlinks and path traversal are not allowed.",
-            )
-        };
+    for (pointer, url) in found {
+        let invalid = || pointer.clone();
         // Match classifyImageSrc: only an image filename may have a cache suffix.
         let url = js_trim(url);
         let bare = url.split(['?', '#']).next().unwrap_or(url);
@@ -214,6 +229,29 @@ fn snapshot_with(
         };
         images.insert(pointer, reference.clone());
     }
+    Ok((images, originals))
+}
+
+fn save_images(
+    profile: &Path,
+    originals: Originals,
+    write: fn(&Path, &[u8]) -> Result<(), Fault>,
+) -> Result<(), Fault> {
+    let store = profile.join(workspace::IMAGE_SNAPSHOTS);
+    for (digest, bytes) in originals {
+        saves::write_kept_with(&store.join(digest), &bytes, write)?;
+    }
+    Ok(())
+}
+
+fn snapshot_with(
+    cwd: &str,
+    profile: &Path,
+    messages: &mut Value,
+    write: fn(&Path, &[u8]) -> Result<(), Fault>,
+) -> Result<Images, A2uiError> {
+    let (images, originals) = read_images(cwd, profile, local_images(messages))
+        .map_err(|pointer| error(&pointer, IMAGE_RULE))?;
     if !images.is_empty() {
         let mut prepared = messages.clone();
         apply(&mut prepared, &images);
@@ -225,11 +263,7 @@ fn snapshot_with(
                 "The saved image references exceed the message size limit.",
             ));
         }
-        let store = profile.join(workspace::IMAGE_SNAPSHOTS);
-        for (digest, bytes) in originals {
-            saves::write_kept_with(&store.join(digest), &bytes, write)
-                .map_err(|_| unavailable())?;
-        }
+        save_images(profile, originals, write).map_err(|_| unavailable())?;
         *messages = prepared;
     }
     Ok(images)

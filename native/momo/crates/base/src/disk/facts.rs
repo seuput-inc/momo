@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::aside::{Candidate, Judged, Place, at, confirmed};
 use super::regenerable::{self, Disk, Evidence, Regenerable};
 use super::tree::under;
-use crate::fs::disk::{self, mtime_ms};
+use crate::fs::disk::mtime_ms;
 use crate::fs::order::js_trim;
 use crate::git::read::{blocking, resolve};
 use crate::git::run::Git;
@@ -19,10 +19,12 @@ use crate::server::{Fault, Scope};
 
 /// git's output kept for a worktree's status and file lists.
 const LIST_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// Entries an activity walk reads before it gives up and calls the worktree active (fail closed).
+/// Bound the ordinary ignored-data walk. A truncated result cannot authorize checkout removal.
 const ACTIVITY_WALK_LIMIT: usize = 20_000;
 /// Markers git leaves while a rebase, merge, cherry-pick, revert or bisect waits to be finished.
-const IN_PROGRESS: [&str; 6] = [
+const IN_PROGRESS: [&str; 8] = [
+    "index.lock",
+    "HEAD.lock",
     "rebase-merge",
     "rebase-apply",
     "MERGE_HEAD",
@@ -181,6 +183,11 @@ async fn read_files(git: &Git, worktree: &str, strict: bool) -> Result<Files, Fa
     let root = worktree.to_owned();
     let tracked_set: HashSet<String> = tracked.iter().cloned().collect();
     let (ignored, untracked) = blocking(move || {
+        let ignored = if strict {
+            super::aside::build_entries(Path::new(&root), ignored)
+        } else {
+            ignored
+        };
         let evidence = Evidence {
             tracked: tracked_set,
             ignored_by,
@@ -251,9 +258,10 @@ fn gitdir_line(text: &str) -> Option<&str> {
 pub async fn in_progress(git: &Git, worktree: &str) -> Result<Option<&'static str>, Fault> {
     let dir = git_dir(git, worktree).await?;
     blocking(move || {
-        IN_PROGRESS
-            .into_iter()
-            .find(|marker| std::fs::metadata(Path::new(&dir).join(marker)).is_ok())
+        IN_PROGRESS.into_iter().find(|marker| {
+            !std::fs::symlink_metadata(Path::new(&dir).join(marker))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
     })
     .await
 }
@@ -265,6 +273,9 @@ pub struct Activity {
     tracked: Vec<String>,
     untracked_files: Vec<String>,
     ignored: Vec<String>,
+    /// Never skip an ordinary file when deciding whether its checkout can go.
+    #[serde(skip)]
+    builds_only: bool,
     sessions_root: std::path::PathBuf,
     temp: std::path::PathBuf,
     home: std::path::PathBuf,
@@ -358,9 +369,10 @@ impl Activity {
         for entry in &self.ignored {
             super::tree::live(scope)?;
             let path = under(worktree, entry.trim_end_matches('/'));
-            match newest_under(&path, &mut left) {
-                Some(time) => newest = newest.max(time),
-                None => return Ok(None),
+            let (time, complete) = newest_under(&path, &mut left);
+            newest = newest.max(time);
+            if !complete && !self.builds_only {
+                return Ok(None);
             }
         }
         let name = session_name(worktree, &self.temp, &self.home);
@@ -385,14 +397,28 @@ pub async fn last_activity(
     activity: Arc<Activity>,
     scope: &Scope,
 ) -> Result<Option<f64>, Fault> {
+    activity_at(git, worktree, activity, scope, "HEAD").await
+}
+
+async fn activity_at(
+    git: &Git,
+    worktree: &str,
+    activity: Arc<Activity>,
+    scope: &Scope,
+    revision: &str,
+) -> Result<Option<f64>, Fault> {
     let paths = activity.stamps().chain(&activity.ignored);
     super::tree::relative_entries(paths.map(String::as_str))?;
-    let (committed, dir) = tokio::join!(
-        git.text(worktree, &["log", "-1", "--format=%ct", "HEAD"]),
-        git_dir(git, worktree)
-    );
+    let log = ["log", "-1", "--format=%ct", revision, "--"];
+    let (committed, dir) = tokio::join!(git.text(worktree, &log), git_dir(git, worktree));
     let dir = dir?;
-    let committed = committed.map_or(0.0, |text| js_number(js_trim(&text)));
+    let committed = match committed {
+        Ok(text) => js_number(js_trim(&text)),
+        // An unborn checkout can still have build output. An orphan, on
+        // the other hand, must have a readable commit at its verified tip.
+        Err(_) if revision == "HEAD" => 0.0,
+        Err(error) => return Err(error),
+    };
     let worktree = worktree.to_owned();
     let scope = scope.clone();
     blocking(move || {
@@ -422,11 +448,13 @@ fn js_number(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The newest mtime under `target` (itself included), not following links; none once more than `left` names were
-/// read in all. Every name counts, whatever it is.
-fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
+/// Read at most the budget's worth of names. Keep the timestamps already
+/// seen, including each ignored root even when a sibling uses up the budget.
+/// Only the independent build sweep can proceed after a truncated walk.
+fn newest_under(target: &Path, left: &mut usize) -> (f64, bool) {
     let mut newest = 0.0f64;
     let mut pending = vec![target.to_owned()];
+    let mut complete = true;
     while let Some(path) = pending.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
@@ -435,18 +463,19 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
         if !meta.is_dir() {
             continue;
         }
-        let Ok(entries) = disk::entries(&path) else {
+        let Ok(entries) = std::fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries {
+        for entry in entries.flatten() {
             if *left == 0 {
-                return None;
+                complete = false;
+                break;
             }
             *left -= 1;
-            pending.push(path.join(&entry.raw));
+            pending.push(entry.path());
         }
     }
-    Some(newest)
+    (newest, complete)
 }
 
 /// What the project of one linked checkout makes again, for a pass nobody asked for: `Judged::set_aside` moves it out
@@ -467,7 +496,108 @@ pub async fn judge_artifacts(
     cutoff: u64,
     scope: &Scope,
 ) -> Result<Option<Judged>, Fault> {
-    judge(git, primary, worktree, cutoff, scope, false).await
+    Ok(inspect_artifacts(git, primary, worktree, cutoff, scope)
+        .await?
+        .ready())
+}
+
+/// The reason travels with the checkout through the claim, inspection and
+/// confirmation. A hold is not a failed Git or filesystem operation.
+pub enum Reclaim<T> {
+    Ready(T),
+    Keep(&'static str),
+}
+
+impl<T> Reclaim<T> {
+    pub fn ready(self) -> Option<T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Keep(_) => None,
+        }
+    }
+}
+
+pub async fn inspect_artifacts(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    judge(git, primary, worktree, cutoff, scope, Inspection::Builds).await
+}
+
+/// Only an integrated worker is exempt from the usual idle window.
+/// Establish the proof independently of callers' clocks and recheck it
+/// after moving builds out of the way, before confirming deletion.
+pub async fn inspect_merged(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    branch: &str,
+    tip: &str,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    if crate::git::branches::integrated_worker_tip(git, primary, worktree, branch)
+        .await?
+        .as_deref()
+        != Some(tip)
+    {
+        return Ok(Reclaim::Keep("merge_changed"));
+    }
+    let cutoff = crate::clock::now_ms().saturating_add(1);
+    judge(git, primary, worktree, cutoff, scope, Inspection::Merged).await
+}
+
+/// Only the bot registry can offer an integration checkout. It may be
+/// a main checkout. Never expose that exception to worktree removal.
+pub async fn inspect_integration(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        scope,
+        Inspection::Integration,
+    )
+    .await
+}
+
+/// The caller proves the original worker's pointer, branch and ownership
+/// under the checkout lock, and supplies a Git runner with a separate index.
+/// Never authorize removal of the checkout through this entry point.
+pub async fn judge_orphan_artifacts(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    tip: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Option<Judged>, Fault> {
+    Ok(judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        scope,
+        Inspection::OrphanBuilds(tip),
+    )
+    .await?
+    .ready())
+}
+
+enum Inspection<'a> {
+    Worker,
+    Builds,
+    Integration,
+    Merged,
+    OrphanBuilds(&'a str),
 }
 
 /// A worker removal has to account for *every* ignored entry. Hold the
@@ -479,10 +609,22 @@ pub(super) async fn judge_worker(
     worktree: &str,
     cutoff: u64,
 ) -> Result<Option<Judged>, Fault> {
-    judge(git, primary, worktree, cutoff, git.scope(), true).await
+    Ok(judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        git.scope(),
+        Inspection::Worker,
+    )
+    .await?
+    .ready())
 }
 
 fn worker_output(entry: &str) -> bool {
+    if regenerable::momo_cache_entry(entry.trim_end_matches('/')) {
+        return true;
+    }
     entry
         .trim_end_matches('/')
         .rsplit('/')
@@ -494,7 +636,7 @@ fn worker_output(entry: &str) -> bool {
 
 /// Keep local environment files and databases even when someone added
 /// them to git. Tracked configuration templates remain project inputs.
-fn tracked_data(path: &str) -> bool {
+pub(super) fn tracked_data(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     if matches!(
         name.as_str(),
@@ -512,18 +654,64 @@ async fn judge(
     worktree: &str,
     cutoff: u64,
     scope: &Scope,
-    whole: bool,
-) -> Result<Option<Judged>, Fault> {
+    inspection: Inspection<'_>,
+) -> Result<Reclaim<Judged>, Fault> {
     use crate::git::worktree::registered_linked;
-    let (repo, real) = registered_linked(git, worktree).await?;
+    let whole = matches!(inspection, Inspection::Worker);
+    let integration = matches!(inspection, Inspection::Integration);
+    let merged = matches!(inspection, Inspection::Merged);
+    let (repo, real, revision) = match inspection {
+        Inspection::Integration if primary == worktree => {
+            use crate::git::read;
+            let path = Path::new(worktree);
+            if path.file_name().is_none_or(|part| part != "integration")
+                || !path
+                    .join(".git")
+                    .symlink_metadata()
+                    .is_ok_and(|meta| meta.is_dir())
+                || read::repo_root(git, worktree).await?.as_deref() != Some(worktree)
+            {
+                return Ok(Reclaim::Keep("integration_identity"));
+            }
+            (
+                read::primary_root(git, worktree).await?,
+                worktree.to_owned(),
+                "HEAD",
+            )
+        }
+        // The scratch index shares objects with the primary. Its HEAD is
+        // unrelated to the folder being inspected.
+        Inspection::OrphanBuilds(tip) => (primary.to_owned(), worktree.to_owned(), tip),
+        _ => {
+            let (repo, real) = registered_linked(git, worktree).await?;
+            (repo, real, "HEAD")
+        }
+    };
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
-        return Ok(None);
+        return Ok(Reclaim::Keep("git_or_identity"));
     }
     if !whole {
         let (cut_off, held) = (real.clone(), scope.clone());
-        blocking(move || drop_confirmed(Path::new(&cut_off), &held)).await?;
+        blocking(move || drop_confirmed(Path::new(&cut_off), &held, !integration)).await?;
     }
     let mut files = read_files(git, worktree, true).await?;
+    if integration {
+        // A bot home can also contain personal software. Restrict this
+        // exception to Cargo's build in the native Momo workspace.
+        if !files
+            .tracked
+            .iter()
+            .any(|path| path == "native/momo/Cargo.toml")
+        {
+            return Ok(Reclaim::Keep("integration_manifest"));
+        }
+        files
+            .ignored
+            .retain(|entry| entry.path == "native/momo/target/");
+        files
+            .untracked
+            .retain(|entry| entry.path == "native/momo/target/");
+    }
     if whole {
         if files.dirty_count() != 0
             || !files.untracked.is_empty()
@@ -533,34 +721,70 @@ async fn judge(
                 .any(|entry| !worker_output(&entry.path))
             || files.tracked.iter().any(|path| tracked_data(path))
         {
-            return Ok(None);
+            return Ok(Reclaim::Keep("local_changes"));
         }
         files.tracked.push(".git".to_owned());
     }
     let mut entries = Vec::new();
     let mut ignored = Vec::new();
     for entry in files.ignored {
+        if merged && !worker_output(&entry.path) {
+            ignored.push(entry.path);
+            continue;
+        }
+        // A generic cache tag can describe a folder unrelated to a
+        // build. Only a tracked Rust workspace proves a tagged target.
+        if merged
+            && let Some(rule) = &entry.regenerable
+            && rule.reason == "cachedir-tag"
+            && !entry.path.strip_suffix("target/").is_some_and(|parent| {
+                (parent.is_empty() || parent.ends_with('/'))
+                    && files
+                        .tracked
+                        .iter()
+                        .any(|f| f == &format!("{parent}Cargo.toml"))
+            })
+        {
+            ignored.push(entry.path);
+            continue;
+        }
         match entry.regenerable {
-            Some(rule) if entry.path.ends_with('/') => {
-                entries.push((entry.path.trim_end_matches('/').to_owned(), rule.reason));
+            Some(rule)
+                if entry.path.ends_with('/') && (!integration || rule.reason == "cachedir-tag") =>
+            {
+                let reason = if integration || (merged && rule.reason == "cachedir-tag") {
+                    "cargo-build".to_owned()
+                } else {
+                    rule.reason
+                };
+                entries.push((entry.path.trim_end_matches('/').to_owned(), reason));
             }
             _ => ignored.push(entry.path),
         }
     }
     if whole && !ignored.is_empty() {
-        return Ok(None);
+        return Ok(Reclaim::Keep("local_files"));
     }
-    let required = entries.len();
+    // A folder with no evidence of being disposable must still appear in
+    // the report. Its name alone is never enough to move or delete it.
+    let unproven = ignored
+        .iter()
+        .chain(files.untracked.iter().map(|v| &v.path))
+        .filter(|path| path.ends_with('/') && worker_output(path))
+        .count();
+    let required = entries.len() + unproven;
     let activity = Arc::new(Activity {
         tracked: files.tracked,
         untracked_files: files.untracked_files,
         ignored,
+        builds_only: !whole,
         sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
         home: crate::paths::momo_home(),
         temp: std::env::temp_dir(),
     });
     let judged = |candidates| {
-        Ok(Some(Judged {
+        Ok(Reclaim::Ready(Judged {
+            expected: required,
             worktree: real.clone().into(),
             activity: activity.clone(),
             candidates,
@@ -570,11 +794,11 @@ async fn judge(
     if !whole && entries.is_empty() {
         return judged(Vec::new());
     }
-    if last_activity(git, worktree, activity.clone(), scope)
+    if activity_at(git, worktree, activity.clone(), scope, revision)
         .await?
         .is_none_or(|time| time >= cutoff as f64)
     {
-        return Ok(None);
+        return Ok(Reclaim::Keep("recent_activity"));
     }
     // Windows checks held directory handles after verifying the whole tree.
     // A build-only pass still requires a process cwd inventory.
@@ -584,7 +808,7 @@ async fn judge(
         worker_idle(worktree, scope).await?
     };
     if !idle {
-        return Ok(None);
+        return Ok(Reclaim::Keep("process"));
     }
     let list = git
         .text(primary, &["worktree", "list", "--porcelain", "-z"])
@@ -593,7 +817,7 @@ async fn judge(
         .iter()
         .any(|p| super::cleanup::holds(p, worktree))
     {
-        return Ok(None);
+        return Ok(Reclaim::Keep("locked"));
     }
     let (root, held) = (real.clone(), scope.clone());
     // Check the times inside builds in the same no-follow walk as their contents. A large dependency tree can
@@ -601,22 +825,27 @@ async fn judge(
     let candidates = blocking(move || {
         let mut candidates = Vec::new();
         for (entry, reason) in entries {
-            if let Some(candidate) = reclaimable(&root, entry, reason, cutoff, &held)? {
+            if let Some(candidate) = reclaimable(&root, entry, reason, cutoff, merged, &held)? {
                 candidates.push(candidate);
             }
         }
-        Ok::<_, std::io::Error>(candidates)
+        let busy =
+            !candidates.is_empty() && super::aside::readers(&[Path::new(&root)], candidates.iter());
+        Ok::<_, std::io::Error>((candidates, busy))
     })
     .await?;
     super::tree::live(scope)?;
-    let Ok(mut candidates) = candidates else {
-        return Ok(None);
+    let Ok((mut candidates, busy)) = candidates else {
+        return Ok(Reclaim::Keep("busy_build"));
     };
+    if busy {
+        return Ok(Reclaim::Keep("open_file"));
+    }
     let names: Vec<&str> = candidates.iter().map(|c| c.entry.as_str()).collect();
     let still = ignored_only(git, worktree, &names).await?;
     candidates.retain(|candidate| still.contains(&candidate.entry));
     if (whole && candidates.len() != required) || in_progress(git, worktree).await?.is_some() {
-        return Ok(None);
+        return Ok(Reclaim::Keep("git_changed"));
     }
     judged(candidates)
 }
@@ -673,6 +902,7 @@ fn reclaimable(
     entry: String,
     reason: String,
     cutoff: u64,
+    merged: bool,
     scope: &Scope,
 ) -> std::io::Result<Option<Candidate>> {
     use regenerable::Source;
@@ -699,16 +929,22 @@ fn reclaimable(
         entry: &entry,
         moved: &[],
         cutoff,
-        stamped: reason == "momo-build",
+        merged,
+        proof: match reason.as_str() {
+            "momo-build" => super::aside::Proof::Stamp,
+            "cargo-build" => super::aside::Proof::Cargo,
+            _ => super::aside::Proof::Basic,
+        },
     };
     let mut locks = Vec::new();
-    let cargo = (reason == "cachedir-tag").then_some(&mut locks);
+    let cargo = matches!(reason.as_str(), "cachedir-tag" | "cargo-build").then_some(&mut locks);
     if let Some(why) = kept.or(at::keeps(at, Some(&place), installed, cargo, scope)?) {
         eprintln!("[disk-care] kept {}: {why}", target.display());
         return Ok(None);
     }
     Ok(Some(Candidate {
-        stamped: place.stamped,
+        merged,
+        proof: place.proof,
         entry,
         id,
         installed,
@@ -766,7 +1002,7 @@ pub(super) fn processes_in(folders: &[&Path]) -> bool {
 /// goes (`aside::confirmed`), by descriptors and following no link. Everything else beside a checkout stays: a folder
 /// that was only moved out and could not go back, one somebody put under such a name, and the `.momo-cargo-…` folders of
 /// an older Momo, whose names do not say what they were.
-fn drop_confirmed(worktree: &Path, scope: &Scope) {
+fn drop_confirmed(worktree: &Path, scope: &Scope, include_gone: bool) {
     let (Some(parent), Some(own)) = (worktree.parent(), worktree.file_name()) else {
         return;
     };
@@ -786,7 +1022,10 @@ fn drop_confirmed(worktree: &Path, scope: &Scope) {
         let Some(found) = at::id(at).ok().filter(|found| found.text() == id) else {
             continue;
         };
-        if own != checkout && !gone() || processes_in(&[&entry.path()]) {
+        if own != checkout && !(include_gone && gone())
+            || processes_in(&[&entry.path()])
+            || super::aside::readers(&[&entry.path()], std::iter::empty())
+        {
             continue;
         }
         // Nothing dates its install any more, so any key in it keeps it, a package's own too.
@@ -1033,6 +1272,10 @@ pub(super) mod tests {
         assert!(sweep(u64::MAX).await.is_none());
         assert!(tree.join("native/momo/crates/tauri-shell/target").exists());
         cargo.unlock().unwrap();
+        // The lock and the open descriptor are separate holds.
+        #[cfg(target_os = "macos")]
+        assert!(sweep(u64::MAX).await.is_none());
+        drop(cargo);
         let aside = sweep(u64::MAX).await.unwrap();
         let (bytes, count) = aside.free(&scope).await.unwrap();
         assert_eq!(count, 2);
@@ -1147,10 +1390,133 @@ pub(super) mod tests {
         let bin = fs::File::open(tree.join("node_modules/.bin")).unwrap();
         bin.set_modified(std::time::SystemTime::now() - hour)
             .unwrap();
+        drop(bin);
         let aside = set_aside(&git, primary, cwd, u64::MAX).await.unwrap();
         let freed = aside.free(&scope).await.unwrap();
         assert_eq!(freed, (0, 0));
         assert!(tree.join("node_modules/next/patched.js").exists());
+    }
+
+    #[cfg(unix)]
+    fn momo_cache_producers(tree: &Path) {
+        use std::fs;
+        fs::create_dir_all(tree.join("scripts")).unwrap();
+        fs::write(tree.join(".gitignore"), "target/\n/.cache/\n").unwrap();
+        fs::write(
+            tree.join("package.json"),
+            r#"{"name":"momo","scripts":{"build":"bun scripts/build-cache.ts","build:native":"bun scripts/build-native.ts"}}"#,
+        ).unwrap();
+        for script in [
+            "scripts/build-cache.ts",
+            "scripts/out-snapshot.ts",
+            "scripts/build-native.ts",
+            "electron.vite.config.ts",
+        ] {
+            fs::write(tree.join(script), "// producer").unwrap();
+        }
+        crate::git::sh(tree, &["add", "-A"]);
+        crate::git::sh(tree, &["commit", "-qm", "tracked Momo producers"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn momo_cache_reclaims_only_verified_children_of_an_ignored_parent() {
+        use super::super::aside::at::generated::tests::{snapshot, staged};
+        use std::fs;
+        let work = Tagged::new();
+        let cache = work.tree.join(".cache");
+        let snapshots = cache.join("out-snapshots");
+        let binaries = cache.join("momo-bin");
+        let out = snapshot(&snapshots);
+        let bin = staged(&binaries);
+        fs::write(work.tree.join(".gitignore"), "target/\n/.cache/\n").unwrap();
+        fs::write(cache.join("notes"), "mine").unwrap();
+        work.left().await;
+        assert!(out.exists() && bin.exists(), "missing tracked producers");
+        momo_cache_producers(&work.tree);
+        fs::write(bin.join("mine"), "mine").unwrap();
+        work.left().await;
+        assert!(
+            !snapshots.exists(),
+            "the verified sibling should be reclaimed"
+        );
+        assert!(bin.join("mine").exists());
+        fs::remove_file(bin.join("mine")).unwrap();
+        work.left().await;
+        assert!(!binaries.exists());
+        assert_eq!(fs::read_to_string(cache.join("notes")).unwrap(), "mine");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn momo_cache_retirement_rechecks_the_ignored_parent_and_producer_output() {
+        use super::super::aside::at::generated::tests::{snapshot, staged};
+        use super::super::removal::tests::{repo_with, run};
+        use crate::git::branches::{WorktreeRef, retire_worker};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/finished";
+        let (primary, tree) = repo_with(&dir.path().canonicalize().unwrap(), "finished", branch);
+        momo_cache_producers(&tree);
+        run(&primary, &["merge", "--ff-only", branch]);
+        let worker = WorktreeRef {
+            path: tree.to_str().unwrap().to_owned(),
+            branch: branch.to_owned(),
+            base_cwd: primary.to_str().unwrap().to_owned(),
+        };
+        let git = crate::git::run::test_support::git();
+        let cache = tree.join(".cache");
+        let out = snapshot(&cache.join("out-snapshots"));
+        staged(&cache.join("momo-bin"));
+        let judged = judge_worker(&git, &worker.base_cwd, &worker.path, u64::MAX)
+            .await
+            .unwrap()
+            .expect("both outputs verified");
+        fs::write(cache.join("late"), "mine").unwrap();
+        let ignored = super::super::local_files::ignored_entries(&git, &worker.path)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!judged.matches(ignored));
+        drop(judged);
+        fs::remove_file(cache.join("late")).unwrap();
+        fs::write(out.join(".env"), "mine").unwrap();
+        assert!(
+            retire_worker(&git, &worker, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read_to_string(out.join(".env")).unwrap(), "mine");
+        fs::remove_file(out.join(".env")).unwrap();
+        assert!(
+            retire_worker(&git, &worker, None, &|| true)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(!tree.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn momo_cache_reclaim_waits_for_a_reader_outside_the_checkout() {
+        let work = Tagged::new();
+        let reader = std::fs::File::open(work.tree.join("a/target/debug/app")).unwrap();
+        assert_eq!(
+            work.left().await,
+            ["a", "[b]", "c"],
+            "file is open, cwd is elsewhere"
+        );
+        drop(reader);
+        let reader = std::fs::File::open(work.tree.join("c/Cargo.toml")).unwrap();
+        assert_eq!(
+            work.left().await,
+            ["a", "[b]", "c"],
+            "a review is reading the project"
+        );
+        drop(reader);
+        assert!(work.left().await.is_empty());
     }
 
     /// The desktop builds through a wrapper. Only the unchanged contents of its stamped bundle can go.
@@ -1188,6 +1554,7 @@ pub(super) mod tests {
         let file = fs::File::open(work.tree.join(index)).unwrap();
         file.set_modified(std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
             .unwrap();
+        drop(file);
         work.left().await;
         assert!(out.exists(), "same size, different write time");
         stamp();
@@ -1266,9 +1633,13 @@ pub(super) mod tests {
         let file = fs::File::open(&bundle).unwrap();
         let original = file.metadata().unwrap().modified().unwrap();
         file.set_modified(original + hour).unwrap();
+        drop(file);
         work.left().await;
         assert!(bundle.exists(), "changed after optimization");
-        file.set_modified(original).unwrap();
+        fs::File::open(&bundle)
+            .unwrap()
+            .set_modified(original)
+            .unwrap();
         work.left().await;
         assert!(
             !modules.exists(),
@@ -1362,6 +1733,104 @@ pub(super) mod tests {
         fn beside(&self) -> usize {
             std::fs::read_dir(&self.root).unwrap().count()
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cache_without_build_evidence_is_counted_but_never_deleted() {
+        let work = Tagged::new();
+        std::fs::remove_file(work.tree.join("a/target/CACHEDIR.TAG")).unwrap();
+        std::fs::write(work.tree.join("c/target/.env"), "private").unwrap();
+        let report = work
+            .set_aside()
+            .await
+            .unwrap()
+            .free_report(&Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(report.count, 1, "{report:?}");
+        assert!(work.tree.join("c/target/.env").exists());
+        assert!(work.tree.join("a/target/debug/app").exists());
+        assert_eq!(report.kept.values().sum::<usize>(), 2, "{report:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pressure_preserves_incremental_compilation_modified_within_two_hours() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+        let dir = tempfile::tempdir().unwrap();
+        let tree = dir.path().canonicalize().unwrap();
+        let target = tree.join("target");
+        let incremental = target.join("debug/incremental");
+        fs::create_dir_all(&incremental).unwrap();
+        fs::write(incremental.join("query-cache.bin"), "compiled").unwrap();
+        let set_age = |minutes| {
+            for path in [
+                incremental.join("query-cache.bin"),
+                incremental.clone(),
+                target.join("debug"),
+                target.clone(),
+            ] {
+                fs::File::open(path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(minutes * 60))
+                    .unwrap();
+            }
+        };
+        let place = Place {
+            entry: "target",
+            worktree: &tree,
+            moved: &[],
+            merged: false,
+            proof: super::super::aside::Proof::Basic,
+            cutoff: crate::clock::now_ms().saturating_sub(super::super::care::PRESSURE_IDLE_MS),
+        };
+        let held = || {
+            at::keeps(
+                (&tree, "target"),
+                Some(&place),
+                None,
+                None,
+                &Scope::detached(),
+            )
+            .unwrap()
+        };
+        set_age(65u64);
+        assert!(held().is_some());
+        set_age(125u64);
+        assert!(held().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_unrelated_ignored_data_does_not_pin_verified_builds() {
+        use std::fs;
+        let work = Tagged::new();
+        let dir = work.tree.join("private");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            work.tree.join(".gitignore"),
+            "target/\nprivate/\nnode_modules/\n",
+        )
+        .unwrap();
+        fs::write(
+            work.tree.join("package.json"),
+            r#"{"dependencies":{"next":"16"}}"#,
+        )
+        .unwrap();
+        fs::write(work.tree.join("bun.lock"), "{}").unwrap();
+        crate::git::sh(&work.tree, &["add", "package.json", "bun.lock"]);
+        fs::create_dir_all(work.tree.join("node_modules/next")).unwrap();
+        fs::write(work.tree.join("node_modules/next/package.json"), "{}").unwrap();
+        fs::create_dir(work.tree.join("node_modules/.bin")).unwrap();
+        for index in 0..=ACTIVITY_WALK_LIMIT {
+            fs::File::create(dir.join(index.to_string())).unwrap();
+        }
+        assert_eq!(work.left().await, Vec::<&str>::new());
+        assert!(!work.tree.join("node_modules").exists());
+        assert!(work.tree.join("a/Cargo.toml").is_file());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), ACTIVITY_WALK_LIMIT + 1);
     }
 
     /// Overwriting a build product leaves its parent directories' timestamps unchanged. Even an open file
@@ -1975,11 +2444,11 @@ pub(super) mod tests {
             std::fs::write(dir.join(name), "x").unwrap();
         }
         let mut left = 5;
-        assert!(newest_under(&dir, &mut left).is_some(), "five names fit");
+        assert!(newest_under(&dir, &mut left).1, "five names fit");
         let mut left = 4;
-        assert_eq!(newest_under(&dir, &mut left), None);
+        assert!(!newest_under(&dir, &mut left).1);
         let mut left = 10;
-        assert_eq!(newest_under(&dir.join("missing"), &mut left), Some(0.0));
+        assert_eq!(newest_under(&dir.join("missing"), &mut left), (0.0, true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

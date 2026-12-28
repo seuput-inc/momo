@@ -13,6 +13,30 @@ fn run(id: &str, passed: Option<bool>, stale: bool) -> Receipt {
 }
 
 #[test]
+fn official_cli_wrappers_cannot_borrow_an_unwrapped_foreground_check() {
+    let mut runs = vec![run("shell-1", Some(true), false)];
+    let claims = vec![r#""${MOMO_CLI_COMMAND:-momo}" check -- cargo test"#.into()];
+    assert_eq!(
+        matching_runs(&runs, &claims, false, |_| true),
+        Err(Error::NoVerifiedCheck)
+    );
+    assert_eq!(
+        matching_runs(&runs, &["cargo test".into()], false, |_| true).unwrap(),
+        ["shell-1"]
+    );
+    runs.push(run("cli-1", Some(true), false));
+    assert_eq!(
+        matching_runs(&runs, &claims, false, |_| true).unwrap(),
+        ["cli-1"]
+    );
+    runs.push(run("shell-2", Some(false), false));
+    assert_eq!(
+        matching_runs(&runs, &claims, false, |_| true),
+        Err(Error::FailedCheck)
+    );
+}
+
+#[test]
 fn every_citation_needs_a_live_passing_check_even_after_submission() {
     let mut runs = vec![run("r1", Some(true), false)];
     let claims = vec!["momo check -- cargo test".into()];

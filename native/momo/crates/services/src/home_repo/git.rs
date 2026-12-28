@@ -1,5 +1,7 @@
 //! Only run Git on a home binding or its private staging clone. The user's
 //! index is never used to assemble a commit. Pin both ends of a push.
+mod history;
+pub(super) use history::learning_message;
 mod stage;
 mod tree;
 pub(super) use stage::{Prepared, Stage};
@@ -401,13 +403,24 @@ impl Git {
         Ok(())
     }
 
-    pub fn history(&self, head: &str, path: Option<&str>, limit: usize) -> Result<Value> {
-        let count = format!("-{}", limit.clamp(1, 100));
+    pub fn history(
+        &self,
+        head: &str,
+        path: Option<&str>,
+        limit: usize,
+        offset: u64,
+    ) -> Result<Value> {
+        checked_oid(head)?;
+        let limit = limit.clamp(1, 100);
+        let count = format!("-{}", limit + 1);
+        let skip = format!("--skip={}", offset.min(i64::MAX as u64));
         let mut args = vec![
             "log",
             "--no-show-signature",
-            "--format=%H%x00%ct%x00%s",
+            "-z",
+            "--format=%H%x00%ct%x00%s%x00%b",
             &count,
+            &skip,
             head,
             "--",
         ];
@@ -415,16 +428,62 @@ impl Git {
             firewall::validate_path(path)?;
             args.push(path);
         }
-        let log = self.cmd(&args)?;
-        let commits = log.lines().map(|row| {
-            let mut row = row.splitn(3,'\0');
-            let oid = checked_oid(row.next().unwrap_or_default())?;
-            let timestamp = row.next().and_then(|n| n.parse::<u64>().ok()).ok_or(Error::RemoteRejected)?;
-            let subject = row.next().unwrap_or_default();
+        // The body is optional. Old repositories may include large imported
+        // messages. A page of subjects remains usable without those bodies.
+        let log = match self.cmd(&args) {
+            Err(Error::TooLarge) => {
+                args[3] = "--format=%H%x00%ct%x00%s%x00";
+                self.cmd(&args)?
+            }
+            output => output?,
+        };
+        let mut fields = log.split_terminator('\0');
+        let mut commits = Vec::new();
+        let mut size = 0;
+        let mut more = false;
+        while let Some(oid) = fields.next() {
+            if commits.len() == limit {
+                more = true;
+                break;
+            }
+            let oid = checked_oid(oid)?;
+            let timestamp = fields
+                .next()
+                .and_then(|n| n.parse::<u64>().ok())
+                .ok_or(Error::RemoteRejected)?;
+            let subject = fields.next().ok_or(Error::RemoteRejected)?;
+            let body = fields.next().ok_or(Error::RemoteRejected)?;
             firewall::validate_text(subject)?;
-            Ok(json!({"oid":oid, "subject":subject, "timestamp":timestamp.saturating_mul(1000)}))
-        }).collect::<Result<Vec<_>>>()?;
-        Ok(json!({"op":"history","commits": commits}))
+            // Imported subjects can predate the contribution privacy
+            // filter. Withhold private text without rewriting Git history.
+            let subject = if firewall::private_report(subject) {
+                "[redacted]"
+            } else {
+                subject
+            };
+            let mut row =
+                json!({"oid":oid, "subject":subject, "timestamp":timestamp.saturating_mul(1000)});
+            if let Some(knowledge) = history::knowledge(subject, body) {
+                row["knowledge"] = json!(knowledge);
+            }
+            size += row.to_string().len() + 1;
+            if firewall::validate_batch(size).is_err() {
+                if commits.is_empty() {
+                    return Err(Error::TooLarge);
+                }
+                more = true;
+                break;
+            }
+            commits.push(row);
+        }
+        let mut result = json!({"op":"history","commits":commits,"truncated":more});
+        if more {
+            result["nextOffset"] = json!(offset.saturating_add(commits.len() as u64));
+        }
+        // Include the entire change even for path-limited history. Resolve
+        // all names together. A missing optional list never hides a commit.
+        let _ = self.changed_documents(&mut result, "commits", "oid");
+        Ok(result)
     }
 
     pub fn diff(&self, head: &str, oid: &str) -> Result<Value> {
@@ -456,5 +515,67 @@ impl Git {
         ])?;
         firewall::validate_patch(&diff)?;
         Ok(json!({"op":"diff","oid":oid,"diff":diff}))
+    }
+
+    /// The journal holds confirmed commit IDs, including historical receipts
+    /// and publications made by another device. Read all names in one local
+    /// Git operation. Never accept a revision or a path from the request.
+    pub fn changed_documents(&self, history: &mut Value, entries: &str, key: &str) -> Result<()> {
+        let commits: std::collections::BTreeSet<_> = history[entries]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| key == "oid" || row["state"] == "published")
+            .filter_map(|row| row[key].as_str().filter(|id| valid_oid(id)))
+            .collect();
+        if commits.is_empty() {
+            return Ok(());
+        }
+        let mut args = vec![
+            "log",
+            "--no-walk=unsorted",
+            "--no-show-signature",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-renames",
+            "--name-only",
+            "-z",
+            "--format=%x00%H",
+        ];
+        args.extend(commits.iter().copied());
+        args.push("--");
+        let log = self.cmd(&args)?;
+        let mut changed = std::collections::BTreeMap::new();
+        for record in log.trim_start_matches('\0').split("\0\0") {
+            let Some((oid, paths)) = record.split_once('\0') else {
+                continue;
+            };
+            if !commits.contains(oid) {
+                continue;
+            }
+            let paths = paths.strip_prefix('\n').unwrap_or(paths);
+            let files: Vec<_> = paths
+                .split_terminator('\0')
+                .filter(|path| {
+                    *path != ".gitignore"
+                        && firewall::validate_path(path).is_ok()
+                        && !firewall::private_report(path)
+                })
+                .collect();
+            if !files.is_empty() {
+                changed.insert(oid, json!(files));
+            }
+        }
+        let mut size = history.to_string().len();
+        for row in history[entries].as_array_mut().into_iter().flatten() {
+            if (key == "oid" || row["state"] == "published")
+                && let Some(files) = row[key].as_str().and_then(|id| changed.get(id))
+            {
+                size = size.saturating_add(files.to_string().len() + 16);
+                firewall::validate_batch(size)?;
+                row["documents"] = files.clone();
+            }
+        }
+        Ok(())
     }
 }

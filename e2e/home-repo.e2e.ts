@@ -727,6 +727,17 @@ for (const phone of [false, true]) {
 		expect(await fits(dropped)).toBe(true);
 		expect((await flow.boundingBox())?.y, "opening leaves the line in place").toBe(line.y);
 
+		// A newer host counts the last hours, and why a turn saved nothing.
+		const recent = await openHome({ phone, home: "connected&homePipeline=dropped&homeSummary=1", options });
+		await view(recent, "inbox");
+		await expect(recent.locator("[data-home-pipeline]")).toHaveText("최근 12시간 · 게시 3");
+		await expect(recent.locator("[data-home-drop]:visible")).toHaveText(
+			phone ? ["근거 없음 32"] : ["근거 없음 32", "제출 안 함 21"],
+		);
+		await recent.locator("[data-home-pipeline]").click();
+		await expect(recent.locator('[data-home-figure="duplicates"]')).toHaveText("중복 4");
+		expect(await fits(recent)).toBe(true);
+
 		const waiting = await openHome({ phone, home: "connected&homePipeline=waiting", options });
 		await view(waiting, "inbox");
 		await expect(waiting.locator("[data-home-next-run]")).toHaveText(/^다음 실행 \d+분 뒤$/);

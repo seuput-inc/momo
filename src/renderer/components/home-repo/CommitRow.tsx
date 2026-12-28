@@ -7,7 +7,7 @@ import { type RefObject, useMemo, useRef } from "react";
 import type { HomeCommit, HomeCurator, HomeNode, HomeReceipt } from "../../../shared/home-repo";
 import { fill, type HomeWords, useHomeWords } from "../../locales/home-repo";
 import { useHomeRepoStore } from "../../stores/home-repo";
-import { ListRow, TimeAgo } from "../common";
+import { Badge, ListRow, TimeAgo } from "../common";
 import { useChangedPaths } from "./commit-changes";
 import { documentType, projectName, projectOf } from "./graph-model";
 import { RowText } from "./RowText";
@@ -42,7 +42,7 @@ export interface LearnedCommit {
 
 export function useLearnedCommits(): ReadonlyMap<string, LearnedCommit> {
 	const revision = useHomeRevision();
-	const learning = useHomeRead({ op: "learning" as const, limit: 200 }, revision);
+	const learning = useHomeRead({ op: "learning" as const, limit: 100 }, revision);
 	return useMemo(() => {
 		const commits = new Map<string, LearnedCommit>();
 		for (const receipt of learning.data?.receipts ?? []) {
@@ -61,6 +61,16 @@ export function useLearnedCommits(): ReadonlyMap<string, LearnedCommit> {
 export function useNodesByPath(): ReadonlyMap<string, HomeNode> {
 	const nodes = useHomeRepoStore(state => state.nodes);
 	return useMemo(() => new Map(nodes.map(node => [node.path, node])), [nodes]);
+}
+
+/** What was learned without a check behind it. */
+export function ObservationBadge() {
+	const words = useHomeWords();
+	return (
+		<Badge data-home-observation size="xs" variant="muted">
+			{words.observation}
+		</Badge>
+	);
 }
 
 const unique = (items: readonly string[]) => [...new Set(items.filter(Boolean))];

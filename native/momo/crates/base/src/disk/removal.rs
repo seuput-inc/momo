@@ -28,6 +28,9 @@
 //!   in the default branch at that tip, and never a base branch, the main checkout's own, the default branch or a saved
 //!   one.
 
+#[cfg(unix)]
+pub mod orphan;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 
@@ -324,6 +327,11 @@ fn status_paths(listed: &str) -> Vec<String> {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Protect {
     All,
+    /// The same strict output inspection as a worker, without requiring
+    /// an agent branch. A directory name alone never proves it disposable.
+    Automatic {
+        cutoff: u64,
+    },
     /// Worktree retirement permits only verified build output. An explicit
     /// worker exit has its own activity receipt, the retry has an idle cutoff.
     Worker {
@@ -367,7 +375,7 @@ async fn inspect(
     let local = match protect {
         Protect::All => super::local_files::unsaved(git, path, &identity.primary).await?,
         // judge_worker verifies every ignored entry under the removal claim.
-        Protect::Worker { .. } => super::local_files::LocalFiles {
+        Protect::Worker { .. } | Protect::Automatic { .. } => super::local_files::LocalFiles {
             paths: Vec::new(),
             complete: true,
         },
@@ -526,7 +534,7 @@ fn sorted<T: Ord + Clone>(items: &[T]) -> Vec<T> {
 }
 
 /// Whether a saved record of an earlier Momo names `path` (`<dir>/saved.json`). A file that cannot be read keeps it.
-fn saved_record(dir: &str, path: &str) -> Result<bool, Fault> {
+pub fn saved_record(dir: &str, path: &str) -> Result<bool, Fault> {
     let file = Path::new(dir).join("saved.json");
     let records = super::saved_records::records(&file).map_err(|error| {
         keep(format!(
@@ -611,7 +619,7 @@ pub async fn remove_workspace(git: &Git, request: &Request) -> Result<Removed, F
     remove(git, request, Protect::All, &|| true).await
 }
 
-async fn remove(
+pub(super) async fn remove(
     git: &Git,
     request: &Request,
     protect: Protect,
@@ -725,11 +733,11 @@ async fn remove(
             true
         }
     };
-    let outputs = if let Protect::Worker { cutoff } = protect {
+    let outputs = if let Protect::Worker { cutoff } | Protect::Automatic { cutoff } = protect {
         let Some(outputs) =
             super::facts::judge_worker(git, &now.primary, &now.path, cutoff).await?
         else {
-            return Err(keep("Worker checkout still in use or holding local files"));
+            return Err(keep("Checkout still in use or holding local files"));
         };
         Some(outputs)
     } else {
@@ -737,7 +745,7 @@ async fn remove(
     };
     #[cfg(test)]
     apply_writes(&AFTER_JUDGING, &now.path);
-    if outputs.is_some() {
+    if matches!(protect, Protect::Worker { .. }) {
         let Some(branch) = now.branch.as_deref() else {
             return Err(keep("Detached worker"));
         };
@@ -764,13 +772,13 @@ async fn remove(
         #[cfg(test)]
         apply_writes(&AFTER_SEAL, &now.path);
         let Some(outputs) = outputs.recheck(git.scope()).await? else {
-            return Err(keep("Worker build output changed during inspection"));
+            return Err(keep("Build output changed during inspection"));
         };
         let Some(ignored) = super::local_files::ignored_entries(git, &now.path).await? else {
             return Err(keep("Unable to verify ignored files"));
         };
-        if !outputs.matches(&ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
-            return Err(keep("Worker files or processes changed"));
+        if !outputs.matches(ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
+            return Err(keep("Files or processes changed"));
         }
         Some(outputs)
     } else {

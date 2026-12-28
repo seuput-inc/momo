@@ -4,11 +4,8 @@
 //! - A pick names a backend, a model and a level, never an account: each member's own computer finds an account of its
 //!   own that has the model (`botModel`, what the group's computer sends a paired host). The answer lists the members
 //!   that could not take it (`roomModelNotSet`); every other one has it.
-//! - A member keeps it as its model for new chats (`BotRecord.model`, `backend`, `group_model`) and for its chats for
-//!   groups. Its home chat goes on as it is: a group never changes one.
-//! - An open group chat that is idle takes it at once. One at work or closed owes it (`BotRecord.model_due`) and takes
-//!   it before its next question, which waits until the chat is up and idle, also in the outbox (`mail_on_group_model`).
-//!   One that cannot take it then answers on the model it has, and owes it still.
+//! - New chats, Home and each room chat take the pick independently. An idle chat takes it now, a closed or busy
+//!   one owes it until its next turn. A blocked question stays in the room or outbox until the model is available.
 
 use std::path::Path;
 use std::sync::Arc;
@@ -19,10 +16,16 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::Deadline;
+use super::super::host::{Deadline, for_session};
+use super::super::text::{NEEDS_ACCOUNT, SIGN_IN};
+use super::super::types::TabStatus;
+use super::bot_home::stored_native;
+use super::room_runs::goes_on;
 use super::rooms::{GONE, Member, refuse};
-use crate::accounts::{AccountModelDescriptor, AccountStatus, RegisteredAccount};
-use crate::agent::BackendId;
+use crate::accounts::{
+    AccountModelDescriptor, AccountStatus, RegisteredAccount, SetTabSelectionRequest,
+};
+use crate::agent::{BackendId, ResumeHandle};
 use crate::agentctl::journal::bots::{BotRecord, GroupModel};
 use crate::agentctl::journal::mail_outbox::OutboxMail;
 use crate::sidecar::omp_model_selector;
@@ -41,6 +44,21 @@ const FAILED: &str = "failed";
 const NAMED_MS: u64 = 10_000;
 const FIELD_MAX: usize = 300;
 
+pub(super) fn needs_account() -> Fail {
+    Fail::Other {
+        code: Some("needs_account".into()),
+        message: NEEDS_ACCOUNT.into(),
+    }
+}
+
+pub struct ChatModelChange {
+    pub selection: SetTabSelectionRequest,
+    effort: Option<String>,
+    bot: String,
+    chat: String,
+    due: Option<Pick>,
+}
+
 /// What a bot runs on, in words every computer understands.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,6 +70,18 @@ struct Pick {
     sub_provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effort: Option<String>,
+}
+
+impl Pick {
+    fn of(bot: &BotRecord) -> Option<Self> {
+        let rest = bot.group_model.clone().unwrap_or_default();
+        Some(Self {
+            backend: bot.backend,
+            model_id: bot.model.clone()?,
+            sub_provider: rest.sub_provider,
+            effort: rest.effort,
+        })
+    }
 }
 
 fn picked(model: &Value) -> R<(BackendId, Pick)> {
@@ -92,21 +122,14 @@ pub(super) fn own_coordinator(profile: &Path) -> Option<Value> {
 
 /// What new chats of `bot` run on (`Bot.runs`), as every computer's views show it.
 pub(super) fn runs_on(bot: &BotRecord, coordinator: Option<&Value>) -> Option<Value> {
-    let Some(model) = &bot.model else {
+    let Some(pick) = Pick::of(bot) else {
         let default = coordinator?;
         let own = bot.backend.map(|backend| json!(backend));
         return own
             .is_none_or(|own| own == default["backend"])
             .then(|| default.clone());
     };
-    let rest = bot.group_model.clone().unwrap_or_default();
-    serde_json::to_value(Pick {
-        backend: bot.backend,
-        model_id: model.clone(),
-        sub_provider: rest.sub_provider,
-        effort: rest.effort,
-    })
-    .ok()
+    serde_json::to_value(pick).ok()
 }
 
 /// The row of `account` that `pick` names.
@@ -136,11 +159,21 @@ fn account_for<'a>(
     backend: BackendId,
     pick: &Pick,
     coordinator: Option<&str>,
+    verified: Option<&crate::accounts::AccountRegistry>,
 ) -> Option<&'a RegisteredAccount> {
     accounts
         .iter()
         .filter(|account| account.enabled && account.backend == backend)
         .filter(|account| account.cached_models.is_empty() || offered(account, pick).is_some())
+        .filter(|account| {
+            verified.is_none_or(|registry| {
+                account.status == AccountStatus::Ready
+                    && !account.cached_models.is_empty()
+                    && registry
+                        .resolve_session(&account.id)
+                        .is_ok_and(|binding| binding.backend == backend)
+            })
+        })
         .min_by_key(|account| {
             (
                 account.cached_models.is_empty(),
@@ -161,17 +194,23 @@ impl AgentControl {
         &self,
         backend: BackendId,
         pick: &Pick,
+        recovery: bool,
     ) -> R<Option<(String, Option<String>)>> {
         let Some(registry) = self.accounts() else {
             return Ok(None);
         };
-        let accounts = registry.list().map_err(Fail::Tool)?.accounts;
-        let orchestration = registry.orchestration_get().map_err(Fail::Tool)?.config;
+        let (accounts, orchestration) = registry.launch_snapshot().map_err(Fail::Tool)?;
         let coordinator = orchestration.default_coordinator;
         let coordinator = coordinator
             .as_ref()
             .map(|chosen| chosen.account_id.as_str());
-        let account = account_for(&accounts, backend, pick, coordinator);
+        let account = account_for(
+            &accounts,
+            backend,
+            pick,
+            coordinator,
+            recovery.then_some(&registry),
+        );
         Ok(account.map(|account| {
             let level = pick.effort.clone().filter(|level| {
                 offered(account, pick).is_none_or(|row| {
@@ -241,7 +280,7 @@ impl AgentControl {
     async fn set_group_model(&self, request: &Value) -> R<Option<&'static str>> {
         let (backend, pick) = picked(&request["model"])?;
         let id = self.bot_named(request["id"].as_str().unwrap_or(""))?.id;
-        let Some((_, effort)) = self.model_account(backend, &pick)? else {
+        let Some((_, effort)) = self.model_account(backend, &pick, false)? else {
             return Ok(Some(MISSING));
         };
         let model = match backend {
@@ -258,122 +297,397 @@ impl AgentControl {
         };
         self.bots_changed();
         // The open ones take it now, unseen by the answer: a switch to another account takes a while.
-        for chat in &bot.room_chats {
+        for chat in &bot.model_due {
             let tab = self.chat_tab(chat).filter(|tab| tab.status.is_up());
             if let Some(tab) = tab.filter(|tab| !tab.busy) {
                 let (control, id, chat) = (self.clone(), id.clone(), chat.clone());
                 tokio::spawn(async move {
-                    control.take_group_model(&id, chat, Some(&tab.tab_id)).await;
+                    let _ = control.take_group_model(&id, chat, Some(&tab.tab_id)).await;
                 });
             }
         }
         Ok(None)
     }
 
-    /// Puts the room chat `chat` of `bot`, open in `tab`, on the model the owner picked for the group, when it owes it.
-    /// The chat as it is named afterwards: another account may go on with it under a new name. None while it owes the
-    /// model and cannot take it yet: it is still starting, or runs a turn.
+    /// The group model also determines the account of a newly created chat, before it has a lane.
+    pub(super) fn group_account(&self, bot: &BotRecord) -> R<Option<String>> {
+        let (Some(_), Some(backend), Some(pick)) = (&bot.group_model, bot.backend, Pick::of(bot))
+        else {
+            return Ok(None);
+        };
+        self.model_account(backend, &pick, false)?
+            .map(|(id, _)| Some(id))
+            .ok_or_else(needs_account)
+    }
+
+    fn registered_owner(&self, id: &str) -> R<Option<RegisteredAccount>> {
+        let registry = self.accounts().ok_or_else(needs_account)?;
+        let (accounts, _) = registry.launch_snapshot().map_err(|_| needs_account())?;
+        Ok(accounts.into_iter().find(|account| account.id == id))
+    }
+
+    /// An explicit pick can move away from a login that can no longer start a session.
+    /// Without a pick, only a removed login can be replaced when reopening the chat.
+    pub(super) fn needs_selection(&self, bot: &BotRecord, handle: &ResumeHandle) -> R<bool> {
+        if bot.owes_model(&handle.native_id) {
+            return Ok(true);
+        }
+        let Some(id) = handle.account_id() else {
+            return Ok(false);
+        };
+        let Some(account) = self.registered_owner(id)? else {
+            return Ok(true);
+        };
+        if account.status == AccountStatus::NeedsAuth {
+            return Err(Fail::Other {
+                code: Some("needs_auth".into()),
+                message: SIGN_IN.into(),
+            });
+        }
+        if !account.enabled || account.backend != handle.backend {
+            return Err(needs_account());
+        }
+        Ok(false)
+    }
+
+    /// Prefer a verified live owner to old metadata. Never use another conversation in the folder.
+    pub(super) fn chat_handle(&self, bot: &BotRecord, chat: &str) -> Option<ResumeHandle> {
+        if !crate::schedules::rules::native_session_id(chat) || !bot.has_session(chat) {
+            return None;
+        }
+        let mut handle = self
+            .chat_tab(chat)
+            .and_then(|tab| tab.native_handle)
+            .filter(|h| h.native_id == chat && h.account_id().is_some())
+            .or_else(|| {
+                bot.home_handle
+                    .clone()
+                    .filter(|h| h.native_id == chat && bot.home.as_deref() == Some(chat))
+            })
+            .or_else(|| {
+                self.bots()
+                    .profile()
+                    .and_then(|profile| stored_native(profile, bot, chat))
+            })?;
+        if handle.is_worker()
+            || handle.native_id != chat
+            || handle.cwd.as_deref().is_some_and(|cwd| {
+                cwd.to_str()
+                    .is_none_or(|cwd| !crate::agentctl::runtime::same_bot_cwd(cwd, &bot.folder))
+            })
+        {
+            return None;
+        }
+        handle.cwd = Some(bot.folder.clone().into());
+        Some(handle)
+    }
+
+    /// The ordinary catalog will not issue a resume handle for an unregistered account. A bot's
+    /// verified conversation can still be opened as a waiting tab. The selection uses its saved
+    /// transcript, never the removed owner's private session id on the replacement account.
+    pub(super) fn room_resume(&self, bot: &BotRecord, chat: &str) -> R<Option<Value>> {
+        let Some(handle) = self.chat_handle(bot, chat) else {
+            return Ok(None);
+        };
+        if self.needs_selection(bot, &handle)? {
+            self.chat_model_change(bot, chat, "", Some(&handle), None)?;
+        } else if bot.home.as_deref() != Some(chat) {
+            return Ok(None);
+        }
+        Ok(Some(json!(handle)))
+    }
+
+    /// A first open returns no id until ready, and waking an asleep tab can return
+    /// tab_closed for a missing account. A waiting holder of this exact session can still switch.
+    pub(super) async fn reach_bot_chat(
+        &self,
+        chat: &str,
+        handle: Option<&Value>,
+    ) -> R<Option<String>> {
+        let reached = self.reach_chat(chat, handle).await;
+        let _ = self.host.fresh().await;
+        if (reached.as_ref().is_ok_and(Option::is_none)
+            || reached
+                .as_ref()
+                .is_err_and(|error| error.has_code("tab_closed")))
+            && let Some(tab) = self
+                .chat_tab(chat)
+                .filter(|held| matches!(held.status, TabStatus::Waiting | TabStatus::Error))
+        {
+            return Ok(Some(tab.tab_id));
+        }
+        reached
+    }
+
+    /// Work out a switch from the latest pick or, for a removed account, only the exact model the
+    /// conversation used. A default account or an unpopulated catalog is no evidence it offers that model.
+    fn chat_model_change(
+        &self,
+        bot: &BotRecord,
+        chat: &str,
+        tab: &str,
+        handle: Option<&ResumeHandle>,
+        live_model: Option<&str>,
+    ) -> R<Option<ChatModelChange>> {
+        let due = bot.owes_model(chat).then(|| Pick::of(bot)).flatten();
+        let pick = if let Some(pick) = due.clone() {
+            pick
+        } else if let Some(handle) = handle
+            && let Some(id) = handle.account_id()
+            && self.registered_owner(id)?.is_none()
+        {
+            let model_id = live_model
+                .and_then(crate::agent::concrete_model)
+                .map(str::to_owned)
+                .or_else(|| {
+                    let profile = self.bots().profile()?.to_path_buf();
+                    crate::agent::JournalStore::new(profile.join("agent-journals"))
+                        .resume_model(handle, handle.account_id())
+                })
+                .or_else(|| {
+                    bot.model
+                        .clone()
+                        .filter(|_| bot.backend.is_none_or(|backend| backend == handle.backend))
+                })
+                .ok_or_else(needs_account)?;
+            let rest = bot
+                .group_model
+                .as_ref()
+                .filter(|_| bot.model.as_ref() == Some(&model_id));
+            Pick {
+                backend: Some(handle.backend),
+                model_id,
+                sub_provider: rest.and_then(|rest| rest.sub_provider.clone()),
+                effort: rest.and_then(|rest| rest.effort.clone()),
+            }
+        } else {
+            // Registered accounts on open chats still go through the pool's normal turn-start rotation.
+            return Ok(None);
+        };
+        let backend = pick.backend.ok_or_else(needs_account)?;
+        let (account_id, effort) = self
+            .model_account(backend, &pick, due.is_none())?
+            .ok_or_else(needs_account)?;
+        Ok(Some(ChatModelChange {
+            selection: SetTabSelectionRequest {
+                tab_id: tab.to_owned(),
+                account_id,
+                model_id: pick.model_id,
+                sub_provider: pick.sub_provider,
+            },
+            bot: bot.id.clone(),
+            chat: chat.to_owned(),
+            effort,
+            due,
+        }))
+    }
+
+    /// A typed prompt already reserves its tab. The pool applies this selection with that reservation
+    /// before it checks quota, so both checks refer to the model the owner picked.
+    pub fn bot_model_for_turn(
+        &self,
+        cwd: &str,
+        chat: &str,
+        tab: &str,
+        handle: Option<&ResumeHandle>,
+        model: Option<&str>,
+    ) -> Result<Option<ChatModelChange>, String> {
+        let bot = self
+            .bots()
+            .of_folder(cwd)
+            .filter(|bot| bot.model_chat(chat).as_deref() == Some(chat) && bot.has_session(chat))
+            .cloned();
+        let Some(bot) = bot else { return Ok(None) };
+        self.chat_model_change(&bot, chat, tab, handle, model)
+            .map_err(|error| error.message().to_string())
+    }
+
+    /// A successful switch may rename a chat. A newer pick, even for another backend with the same id, still waits.
+    pub async fn bot_model_applied(&self, change: ChatModelChange) -> String {
+        let ChatModelChange {
+            selection,
+            effort,
+            bot,
+            chat,
+            due,
+        } = change;
+        let tab = &selection.tab_id;
+        if let Some(level) = effort {
+            let set = json!({ "type": "set_thinking_level", "level": level });
+            let _ = self
+                .host
+                .command(tab, &set, Deadline::Ms(self.tuning.state_timeout_ms))
+                .await;
+        }
+        let current = || self.bots().find(&bot)?.model_chat(&chat);
+        self.host
+            .wait_for(Some(NAMED_MS), |state| {
+                let held = state.tabs.iter().find(|held| held.tab_id == *tab);
+                let now = current();
+                held.is_none_or(|held| held.session_path == now)
+                    .then_some(())
+            })
+            .await;
+        let now = current().unwrap_or(chat);
+        if let Some(due) = due {
+            self.finish_model_pick(&bot, &now, &due);
+        }
+        now
+    }
+
+    fn finish_model_pick(&self, bot: &str, chat: &str, due: &Pick) {
+        self.bots().change(bot, |bot| {
+            if bot.group_model.is_some()
+                && Pick::of(bot).as_ref() == Some(due)
+                && let Some(now) = bot.model_chat(chat)
+            {
+                bot.model_due = bot
+                    .model_due
+                    .iter()
+                    .filter(|chat| bot.model_chat(chat).is_some_and(|path| path != now))
+                    .cloned()
+                    .collect();
+            }
+        });
+    }
+
+    /// A direct Home selection wins there only on success. Serialize with idle switches.
+    /// A group picked during the switch is the newer explicit choice.
+    pub async fn manual_home_pick(&self, cwd: &str, chat: &str) -> Option<impl FnOnce() + use<>> {
+        let (id, pick, gate) = {
+            let mut bots = self.bots();
+            let bot = bots
+                .of_folder(cwd)
+                .filter(|bot| bot.home.as_deref() == Some(chat) && bot.owes_model(chat))?;
+            let id = bot.id.clone();
+            let pick = Pick::of(bot)?;
+            let gate = bots.home_gate(&id)?;
+            (id, pick, gate)
+        };
+        let guard = gate.lock_owned().await;
+        let (control, chat) = (self.clone(), chat.to_owned());
+        Some(move || {
+            let _guard = guard;
+            control.finish_model_pick(&id, &chat, &pick);
+        })
+    }
+
+    /// A closed Home waits for its owner to open it. An open one can become idle, or gain a usable account.
+    pub(super) async fn take_home_models(&self) {
+        let homes: Vec<_> = self
+            .bots()
+            .all()
+            .iter()
+            .filter_map(|bot| {
+                let home = bot.home.as_ref()?;
+                let tab = self.chat_tab(home)?;
+                (!tab.busy
+                    && !goes_on(&tab)
+                    && (bot.owes_model(home)
+                        || matches!(tab.status, TabStatus::Waiting | TabStatus::Error)))
+                .then(|| (bot.id.clone(), home.clone(), tab.tab_id))
+            })
+            .collect();
+        join_all(homes.into_iter().map(|(id, home, tab)| async move {
+            let _ = self.take_group_model(&id, home, Some(&tab)).await;
+        }))
+        .await;
+    }
+
+    /// None while the chat is still starting or busy. The same check runs for a kept question,
+    /// since its owner or its chosen model can change while the question waits.
     pub(super) async fn take_group_model(
         &self,
         bot: &str,
         chat: String,
         tab: Option<&str>,
-    ) -> Option<String> {
-        let record = self.bots().find(bot).cloned();
-        let Some(record) = record.filter(|bot| bot.owes_model(&chat)) else {
-            return Some(chat);
+    ) -> R<Option<String>> {
+        let gate = self
+            .bots()
+            .home_gate(bot)
+            .ok_or_else(|| Fail::Tool("Bot unavailable".into()))?;
+        let _guard = gate.lock().await;
+        let record = self.bot_named(bot)?;
+        let Some(now) = record.model_chat(&chat) else {
+            return Ok(None);
         };
-        // A tab opened just now may not be listed yet.
-        let ready = || {
-            self.chat_tab(&chat)
-                .is_none_or(|tab| tab.status.is_up() && !tab.busy)
-        };
-        let tab = tab.filter(|_| ready())?;
-        if let Err(error) = self.select_group_model(&record, tab).await {
-            eprintln!("[rooms] {chat} keeps its model: {}", error.message());
-            // Unless a turn began meanwhile, or it went down: then it is asked for again.
-            let _ = self.host.fresh().await;
-            return ready().then_some(chat);
+        let held = self.chat_tab(&now);
+        if held.as_ref().is_some_and(|tab| tab.busy || goes_on(tab)) {
+            return Ok(None);
         }
-        // Another account goes on with the chat under a name its tab says a moment later.
-        let current = || {
-            let bots = self.bots();
-            bots.find(bot)?.room_chat(&chat)
+        let handle = self.chat_handle(&record, &now);
+        let due = record.owes_model(&now);
+        let needs_selection = match &handle {
+            Some(handle) => self.needs_selection(&record, handle)?,
+            None => due,
         };
-        let named = self.host.wait_for(Some(NAMED_MS), |state| {
-            let held = state.tabs.iter().find(|held| held.tab_id == tab);
-            let now = current();
-            held.is_none_or(|held| held.session_path == now)
-                .then_some(())
-        });
-        named.await;
-        let now = current().unwrap_or(chat);
-        self.bots().change(bot, |bot| {
-            // Another pick meanwhile is owed still.
-            if bot.model == record.model && bot.group_model == record.group_model {
-                let kept = |due: &String| bot.room_chat(due).is_some_and(|due| due != now);
-                let due: Vec<String> = bot
-                    .model_due
-                    .iter()
-                    .filter(|due| kept(due))
-                    .cloned()
-                    .collect();
-                bot.model_due = due;
+        if !needs_selection {
+            return Ok((!held.as_ref().is_some_and(|held| {
+                matches!(held.status, TabStatus::Starting | TabStatus::Restarting)
+            }))
+            .then_some(now));
+        }
+        let Some(tab) = held.as_ref().map(|held| held.tab_id.as_str()).or(tab) else {
+            return Ok(None);
+        };
+        if held.as_ref().is_some_and(|held| {
+            !held.status.is_up() && !matches!(held.status, TabStatus::Error | TabStatus::Waiting)
+        }) {
+            return Ok(None);
+        }
+        let live = if let Some(held) = held.as_ref().filter(|held| !due && held.status.is_up()) {
+            for_session(
+                held.pin(),
+                self.state_data(held, json!({"type":"get_state", "brief":true})),
+            )
+            .await
+        } else {
+            None
+        };
+        let model = live
+            .as_ref()
+            .and_then(|state| state["model"]["id"].as_str());
+        let Some(change) = self.chat_model_change(&record, &now, tab, handle.as_ref(), model)?
+        else {
+            return Ok(Some(now));
+        };
+        let request = json!(&change.selection);
+        if let Err(error) = self.host.ask::<Value>("selectModel", request).await {
+            let _ = self.host.fresh().await;
+            if self
+                .chat_tab(&now)
+                .is_some_and(|tab| tab.busy || goes_on(&tab))
+            {
+                return Ok(None);
             }
-        });
-        Some(now)
+            eprintln!("[rooms] selection failed: {}", error.message());
+            return Err(needs_account());
+        }
+        let now = self.bot_model_applied(change).await;
+        let due = self
+            .bots()
+            .find(bot)
+            .is_some_and(|bot| bot.owes_model(&now));
+        Ok((!due).then_some(now))
     }
 
-    /// The kept question `mail` to the room chat of `bot` that the tab `tab_id` holds, once that chat is on the model it
-    /// owes: under the name the chat has then. None: it cannot take the model yet, and the question waits on.
     pub(super) async fn mail_on_group_model(
         &self,
         bot: &str,
         tab_id: &str,
         mail: &OutboxMail,
-    ) -> Option<OutboxMail> {
-        let chat = mail.session_path.clone();
-        let chat = self.take_group_model(bot, chat, Some(tab_id)).await?;
+    ) -> R<Option<OutboxMail>> {
+        let Some(chat) = self
+            .take_group_model(bot, mail.session_path.clone(), Some(tab_id))
+            .await?
+        else {
+            return Ok(None);
+        };
         let mut mail = mail.clone();
         if chat != mail.session_path {
             mail.details["itemSession"] = json!(chat);
             mail.session_path = chat;
         }
-        Some(mail)
-    }
-
-    async fn select_group_model(&self, bot: &BotRecord, tab: &str) -> R<()> {
-        let (Some(backend), Some(model)) = (bot.backend, &bot.model) else {
-            return Ok(());
-        };
-        let rest = bot.group_model.clone().unwrap_or_default();
-        let pick = Pick {
-            backend: Some(backend),
-            model_id: model.clone(),
-            sub_provider: rest.sub_provider,
-            effort: rest.effort,
-        };
-        let Some((account, effort)) = self.model_account(backend, &pick)? else {
-            return fail("No account of this computer has the model any more.");
-        };
-        let mut asked = json!({ "tabId": tab, "accountId": account, "modelId": pick.model_id });
-        if let Some(provider) = &pick.sub_provider {
-            asked["subProvider"] = json!(provider);
-        }
-        self.host.ask::<Value>("selectModel", asked).await?;
-        let Some(level) = effort else {
-            return Ok(());
-        };
-        let set = json!({ "type": "set_thinking_level", "level": level });
-        let wait = Deadline::Ms(self.tuning.state_timeout_ms);
-        let set = self.host.command(tab, &set, wait).await?;
-        if !set.success {
-            // The chat is on the model: its level is the lane's to say.
-            eprintln!(
-                "[rooms] {tab} keeps its level: {}",
-                set.error.unwrap_or_default()
-            );
-        }
-        Ok(())
+        Ok(Some(mail))
     }
 }

@@ -434,6 +434,53 @@ fn background_and_incomplete_results_cannot_verify_an_edit() {
 }
 
 #[test]
+fn official_cli_wrappers_always_require_a_native_runner_receipt() {
+    use momo_checks::check::SessionCommand;
+
+    let root = Path::new("/private/workspace");
+    for command in [
+        r#""${MOMO_CLI_COMMAND:-momo}" check -- cargo test"#,
+        r#""$MOMO_CLI_COMMAND" check --full -- cargo test"#,
+        r#""%MOMO_CLI_COMMAND%" check -- cargo test"#,
+        "& $env:MOMO_CLI_COMMAND check -- cargo test",
+        "pwsh -Command '& $env:MOMO_CLI_COMMAND check -- cargo test'",
+        r#"cd app && "${MOMO_CLI_COMMAND:-momo}" check -- cargo test"#,
+    ] {
+        let check =
+            check::parse(&json!({"command":command}), root).unwrap_or_else(|| panic!("{command}"));
+        assert!(
+            matches!(check.command, Some(SessionCommand::Wrapped(inner)) if inner == "cargo test")
+        );
+        assert_eq!(
+            check.cwd,
+            if command.starts_with("cd ") {
+                root.join("app")
+            } else {
+                root.to_owned()
+            }
+        );
+    }
+    for command in [
+        r#""$OTHER" check -- cargo test"#,
+        r#""${MOMO_CLI_COMMAND:-other}" check -- cargo test"#,
+        "& $env:OTHER check -- cargo test",
+        r#""%OTHER%" check -- cargo test"#,
+        r#""$MOMO_CLI_COMMAND" check -- cargo test $FLAGS"#,
+        r#""$MOMO_CLI_COMMAND" check -- cargo test && cargo check"#,
+        "cargo check && & $env:MOMO_CLI_COMMAND check -- cargo test",
+        "& $env:MOMO_CLI_COMMAND check -- cargo test; exit 0",
+        r#""${MOMO_CLI_COMMAND:-momo}" check -- cargo test --no-run"#,
+        r#""${MOMO_CLI_COMMAND:-momo}" check -- cargo test --token fixture-secret"#,
+        r#""${MOMO_CLI_COMMAND:-momo}" check status"#,
+    ] {
+        assert!(
+            check::parse(&json!({"command":command}), root).is_none(),
+            "{command}"
+        );
+    }
+}
+
+#[test]
 fn shell_wrappers_do_not_make_unsafe_steps_or_private_paths_verifiable() {
     let root = Path::new("/private/workspace");
     assert_eq!(

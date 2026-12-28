@@ -5,10 +5,13 @@ use crate::server::Closing;
 use std::path::PathBuf;
 
 pub(super) fn bind() {
+    crate::disk::rules::bind_desktop(crate::pool::run_cleanup_rules);
     crate::disk::bind_desktop(
         sessions,
         crate::pool::sweep_artifacts,
         crate::pool::sweep_worktrees,
+        crate::pool::sweep_temps,
+        crate::pool::watch_merged,
         |channel, view| {
             crate::pages::send(&crate::web::router::paired_windows(), channel, view);
         },
@@ -36,9 +39,7 @@ fn sessions(profile: PathBuf) -> Closing<'static, Option<Vec<String>>> {
         let stock = crate::sessions::ipc::session_folders(ctx.clone())
             .await
             .ok()?;
-        let catalog = crate::sessions::ipc::ipc_sessions_list(ctx, vec![])
-            .await
-            .ok()??;
+        let catalog = crate::pool::cleanup_catalog(ctx).await.ok()?;
         let held = crate::pool::ipc_held_sessions(Some(crate::pool::DESKTOP))
             .await
             .ok()?;

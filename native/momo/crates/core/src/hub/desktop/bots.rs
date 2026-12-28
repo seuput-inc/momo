@@ -64,7 +64,8 @@ pub(super) async fn request(
                 return Err(invalid());
             }
             control
-                .bot_home(bot, &peer, Some(&name), params["fromBot"] == true)
+                .message_bot_home(bot, &peer, Some(&name), params["fromBot"] == true)
+                .await
                 .map_err(|e| service::fault_of(&e))
         }
         "host.bots.list" | "host.bots.unlist" => {
@@ -203,6 +204,7 @@ fn reservation(request: &Value, wire: &str, asks: u64) -> Option<(String, bool)>
             let post = request["messageId"].as_str().filter(|id| !id.is_empty());
             post.map(|post| json!([post, request["text"], asks]).to_string())
         }
+        "roomRetry" if asks > 0 => Some(json!([request["seq"], request["bot"]]).to_string()),
         "item" if request.get("answer").is_some() => item_request_key(request),
         "roomAsk" => request["mailId"]
             .as_str()
@@ -230,7 +232,10 @@ fn reservation(request: &Value, wire: &str, asks: u64) -> Option<(String, bool)>
             key.push(json!("whole"));
         }
         let hash = momo_base::sha256_hex(key.to_string().as_bytes());
-        let again = matches!(request["action"].as_str(), Some("item" | "roomPost"));
+        let again = matches!(
+            request["action"].as_str(),
+            Some("item" | "roomPost" | "roomRetry")
+        );
         (format!("bot:{hash}"), again)
     } else {
         (wire.to_owned(), false)
@@ -259,7 +264,7 @@ async fn command(
     // to any key the client put in the bot command.
     let create_key = (!compact && request["action"] == "create")
         .then(|| momo_base::sha256_hex(json!([peer, wire]).to_string().as_bytes()));
-    let asks = if !compact && request["action"] == "roomPost" {
+    let asks = if !compact && matches!(request["action"].as_str(), Some("roomPost" | "roomRetry")) {
         // Refused before it is charged.
         control
             .room_asks_here(&request, peer, name)

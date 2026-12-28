@@ -381,6 +381,48 @@ struct StatusArg {
     host_turn: Option<Value>,
 }
 
+/// Only these start reasons cross a device boundary. Both ends rebuild them so
+/// an older host's stderr and a newer host's unknown codes stay out of the UI.
+pub fn start_refusal(detail: &Value) -> Value {
+    let code = detail["code"]
+        .as_str()
+        .or_else(|| detail["failure"]["code"].as_str());
+    let (code, message) = match code {
+        Some("needs_auth") => ("needs_auth", "Sign in to this account again in Settings."),
+        Some("needs_account") => (
+            "needs_account",
+            "Connect an account for this model in Settings.",
+        ),
+        Some("account_disabled") => ("account_disabled", "Enable this account in Settings."),
+        Some("folder_missing" | "folder_not_found" | "ENOENT") => (
+            "folder_missing",
+            "The session folder or application was not found.",
+        ),
+        Some("permission_denied" | "EACCES") => (
+            "permission_denied",
+            "Permission was denied when starting this session.",
+        ),
+        Some("timeout") => ("timeout", "The session did not respond while starting."),
+        Some("session_held") => ("session_held", "This conversation is open elsewhere."),
+        None if detail["needsAccount"] == true => (
+            "needs_account",
+            "Connect an account for this model in Settings.",
+        ),
+        None if detail["sessionHeld"] == true => {
+            ("session_held", "This conversation is open elsewhere.")
+        }
+        _ => (
+            "start_failed",
+            "Open the conversation on its computer to check why it did not start.",
+        ),
+    };
+    let mut safe = json!({"code":code,"message":message});
+    if code == "needs_account" {
+        safe["needsAccount"] = json!(true);
+    }
+    safe
+}
+
 fn status_arg(arg: &Value) -> Option<StatusArg> {
     let map = arg.as_object()?;
     let status = map.get("status")?.as_str()?;
@@ -424,6 +466,18 @@ fn status_arg(arg: &Value) -> Option<StatusArg> {
         Ok(())
     };
     parse(&mut payload).ok()?;
+    if status == "error" {
+        let detail = &arg["statusPayload"];
+        // Older hosts have no code. Retain their bare waiting flag and the
+        // standard workspace refusal, never arbitrary text from an adapter.
+        let legacy = !raw.contains_key("code") && !raw.contains_key("failure");
+        payload.remove("modelFallback");
+        if !legacy || raw.contains_key("message") && detail["message"] != "No workspace" {
+            payload.remove("needsAccount");
+            let safe = start_refusal(detail);
+            payload.extend(safe.as_object()?.clone());
+        }
+    }
     let process_alive = map.get("processAlive")?.as_bool()?;
     let cwd = map.get("cwd")?.as_str()?.to_owned();
     let kind = map.get("kind")?.as_str()?;
@@ -2542,6 +2596,41 @@ async fn wait_opened(mut opened: Opened) -> Result<OpenResult, LinkError> {
         if opened.changed().await.is_err() {
             return Err(LinkError::offline());
         }
+    }
+}
+
+#[test]
+fn paired_start_refusals_accept_legacy_shapes_and_only_show_known_reasons() {
+    let read = |detail: Value| {
+        status_arg(
+            &json!({"status":"error","cwd":"","kind":"agent","processAlive":false,
+            "statusPayload":detail}),
+        )
+        .unwrap()
+        .payload
+    };
+    let secret = "acc_example /private/workspace token";
+    for detail in [
+        json!({"code":"needs_account","message": secret}),
+        json!({"failure":{"code":"needs_account","message": secret}}),
+        json!({"needsAccount":true,"message": secret}),
+    ] {
+        let shown = read(detail);
+        assert_eq!(shown["needsAccount"], true);
+        assert!(shown["message"].as_str().unwrap().contains("Settings"));
+        assert!(!json!(shown).to_string().contains("acc_"));
+    }
+    let login = read(json!({"code":"needs_auth","message":secret}));
+    assert_eq!(login["code"], "needs_auth");
+    assert!(login["message"].as_str().unwrap().contains("Sign in"));
+    for detail in [
+        json!({"code":"other","message":secret}),
+        json!({"message":secret}),
+        json!({"failure":{"code":secret,"message":secret}}),
+    ] {
+        let shown = read(detail);
+        assert_eq!(shown["code"], "start_failed");
+        assert!(!json!(shown).to_string().contains("private"));
     }
 }
 

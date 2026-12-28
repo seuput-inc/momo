@@ -4773,6 +4773,87 @@ async fn show_keeps_a_grouped_questions_context_after_its_event_scrolls_out() {
 }
 
 #[tokio::test]
+async fn a_questions_pictures_are_kept_with_it_and_only_real_ones_are_taken() {
+    let root = Scratch::new();
+    let files = Files {
+        bots: Some(root.0.join("profile").join("bots.json")),
+        ..bot_files(&root)
+    };
+    let (control, _, bot_id) = ada_in(&root, &files, Mails::default(), |_, _| None).await;
+    let tool = |args: Value| control.run("bot1", "momo_item", args, None);
+    assert!(!tool(json!({"action":"add", "title":"Look"})).await.is_error);
+    let question = || {
+        let item = control.items().find(&bot_id, "1").unwrap().cloned();
+        item.unwrap().question
+    };
+    let shots = root.0.join("새 폴더");
+    std::fs::create_dir(&shots).unwrap();
+    let png = momo_base::fs::picture::pixel_png();
+    let shot = shots.join("비교 1.png").to_string_lossy().into_owned();
+    std::fs::write(&shot, &png).unwrap();
+    std::fs::write(root.0.join("Ada").join("near.png"), &png).unwrap();
+    let text = shots.join("notes.png").to_string_lossy().into_owned();
+    std::fs::write(&text, "no picture").unwrap();
+
+    // One that may not be shown refuses the whole ask, and the item stays as it was.
+    let gone = shots.join("gone.png").to_string_lossy().into_owned();
+    let web = "https://example.com/a.png".to_owned();
+    for bad in [&gone, &text, &web, &"../out.png".to_owned()] {
+        let ask = json!({"action":"set", "item":"1", "ask":"Which?", "images":[shot, bad]});
+        let out = tool(ask).await;
+        assert!(out.is_error && out.text.contains(bad), "{}", out.text);
+    }
+    let many = vec![shot.clone(); 7];
+    for bad in [
+        json!({"action":"set", "item":"1", "ask":"Which?", "images":many}),
+        json!({"action":"set", "item":"1", "asks":[{"question":"Which?", "images":many}]}),
+        json!({"action":"set", "item":"1", "images":[shot]}),
+    ] {
+        assert!(tool(bad).await.is_error);
+    }
+    assert_eq!(question(), None);
+    let store = root.0.join("profile").join("chat-images");
+    assert!(!store.exists());
+
+    // A path in the words alone is never read here.
+    let words = format!("Which? {shot}");
+    let out = tool(json!({"action":"set", "item":"1", "ask":words, "options":["A"]})).await;
+    assert!(!out.is_error, "{}", out.text);
+    let plain = question().unwrap();
+    assert!(plain.images.is_empty() && !store.exists());
+    assert_eq!(json!(plain).get("images"), None);
+
+    // Pictures can join a question that waits: it stays the same question.
+    let out = tool(json!({"action":"set", "item":"1", "images":[shot]})).await;
+    assert!(!out.is_error, "{}", out.text);
+    let joined = question().unwrap();
+    assert_eq!((joined.id, joined.images.len()), (plain.id, 1));
+
+    let ask = json!({"action":"set", "item":"1", "ask":"Two things", "images":[shot], "asks":[
+        {"question":"First?"},
+        {"question":"Second?", "images":["near.png", shot]}
+    ]});
+    let out = tool(ask).await;
+    assert!(
+        out.text.contains("Images shown with the question: 3."),
+        "{}",
+        out.text
+    );
+    let digest = momo_base::sha256_hex(&png);
+    let image = |name: &str| json!({"name":name, "url":format!("momo-image:{digest}")});
+    let kept = json!(question().unwrap());
+    assert_eq!(kept["images"], json!([image("비교 1.png")]));
+    assert_eq!(kept["decisions"][0].get("images"), None);
+    assert_eq!(
+        kept["decisions"][1]["images"],
+        json!([image("near.png"), image("비교 1.png")])
+    );
+    // The files go; the copy the question names stays.
+    std::fs::remove_dir_all(&shots).unwrap();
+    assert_eq!(std::fs::read(store.join(digest)).unwrap(), png);
+}
+
+#[tokio::test]
 async fn an_answer_names_its_question_and_a_resent_comment_posts_once() {
     let root = Scratch::new();
     let mails = Mails::default();

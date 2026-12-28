@@ -424,6 +424,64 @@ describe("SessionQuestionsCard: connector access requests and a bot chat's quest
 		return host;
 	};
 
+	it("shows a question's pictures small, opens them in the viewer and keeps the viewer's keys from its answers", async () => {
+		const shots = "C:\\Users\\me\\새 폴더\\";
+		const kept = `momo-image:${"a".repeat(64)}`;
+		const asked = makeItem("q1", 1, {
+			question: {
+				id: 21,
+				text: `Ship this look? ${shots}one.png, two.png, three.png and ${shots}gone.png`,
+				options: ["Ship", "Wait"],
+				images: [{ name: "before.png", url: kept }],
+			},
+		});
+		const there: Record<string, string> = { [kept]: "0", [`${shots}one.png`]: "1", [`${shots}two.png`]: "2" };
+		const reads: string[][] = [];
+		const host = setupHost({ bots: [bot], items: [asked] });
+		(window as unknown as { omp: Record<string, unknown> }).omp.fs = {
+			readImage: async (path: string, tab: string) => {
+				reads.push([path, tab]);
+				const found = there[path];
+				return found ? { ok: true, dataUrl: `data:image/png;base64,${found}` } : { ok: false };
+			},
+		};
+		useTabsStore.setState({ activeTabId: TAB_ID, tabs: [chatTab()] });
+		await mountTree(
+			<TabRuntimeProvider tabId={TAB_ID}>
+				<AskDockSlot />
+				<SessionQuestionsCard tabId={TAB_ID} />
+			</TabRuntimeProvider>,
+		);
+		await click(document.querySelector("[data-bot-questions-bar]"));
+		await act(() => vi.dynamicImportSettled());
+
+		// Each file is read as the asking bot's own, on its computer; the words keep names, never the long paths.
+		expect(new Set(reads.map(([, tab]) => tab))).toEqual(new Set([`~bots::${bot.id}`]));
+		expect(card()?.querySelector("[data-question-text]")?.textContent).toBe(
+			"Ship this look? one.png, two.png, three.png and gone.png",
+		);
+		const thumbs = () => [...(card()?.querySelectorAll("[data-question-images] [data-zoomable-image] img") ?? [])];
+		expect(thumbs().map(thumb => thumb.getAttribute("alt"))).toEqual(["before.png", "one.png", "two.png"]);
+		// A path that is gone says so; a bare name with no such file stays a word. Answers wait for neither.
+		expect(card()?.querySelector("[data-question-image-missing]")?.textContent).toBe("gone.pngUnavailable");
+		expect(card()?.querySelectorAll("[data-question-image-missing]")).toHaveLength(1);
+
+		await click(thumbs()[0]?.closest("button") ?? null);
+		await act(() => vi.dynamicImportSettled());
+		const dialog = () => document.querySelector('[role="dialog"]');
+		// The kept copy goes by its file's name, and no other app is offered its address.
+		expect(dialog()?.querySelector("[data-image-viewer-head]")?.textContent).toContain("before.png1 / 3");
+		expect(dialog()?.querySelector('[aria-label="Open in default app"]')).toBeNull();
+		await press(dialog()?.querySelector("[data-image-viewer]") ?? null, "ArrowRight");
+		expect(dialog()?.querySelector("[data-image-viewer-head]")?.textContent).toContain("one.png2 / 3");
+		await press(dialog()?.querySelector("[data-image-viewer]") ?? null, "1");
+		expect(host.answered).toEqual([]);
+		await press(dialog()?.querySelector("[data-image-viewer]") ?? null, "Escape");
+		expect(card()).not.toBeNull();
+		await click(card()?.querySelector('[data-choice="Ship"]') ?? null);
+		expect(host.answered).toEqual([expect.objectContaining({ id: "q1", text: "Ship" })]);
+	});
+
 	it("steps through an item's several questions, each with its own box, and sends every answer together", async () => {
 		const host = await mountDock(makeItem("q1", 1, { question: SEVERAL }));
 

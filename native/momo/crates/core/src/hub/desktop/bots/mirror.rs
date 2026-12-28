@@ -56,6 +56,7 @@ pub(crate) fn notify(method: &str, args: &Value) -> Value {
         }
         "botsChanged" => item_feeds::legacy_state(&args["state"]),
         "itemsV2Changed" => {
+            crate::pool::retry_merged_builds();
             item_feeds::changed(None, false);
             if args["localOnly"] != true
                 && let Some(links) = svc.links()

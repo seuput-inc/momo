@@ -188,6 +188,9 @@ const en = {
 	votes: "Votes {n} · Need {need}",
 	dropped: "Dropped",
 	sinceStart: "Since app start",
+	recentHours: "Last {n}h",
+	notSaved: "Not saved",
+	observation: "Observation",
 	nothingWaits: "Nothing to settle",
 	noHistory: "No history",
 	noGaps: "No gaps",
@@ -311,6 +314,13 @@ const dropsEn: Record<Exclude<HomeDropReason, "waiting_for_quorum">, string> = {
 	no_reusable_candidate: "Nothing reusable",
 	evidence_expired: "Evidence expired",
 	firewall_blocked: "Firewall blocked",
+};
+const outcomesEn = {
+	notSubmitted: "Not submitted",
+	accessDenied: "Not allowed",
+	noEvidence: "No evidence",
+	duplicates: "Duplicate",
+	failed: "Failed",
 };
 const quorumEn: Record<NonNullable<HomeQuorumStatus["reason"]>, string> = {
 	offline: "Offline",
@@ -493,6 +503,9 @@ const ko: typeof en = {
 	votes: "투표 {n} · 필요 {need}",
 	dropped: "탈락",
 	sinceStart: "앱 실행 후",
+	recentHours: "최근 {n}시간",
+	notSaved: "저장 안 됨",
+	observation: "관찰",
 	nothingWaits: "정리할 항목 없음",
 	noHistory: "이력 없음",
 	noGaps: "공백 없음",
@@ -615,6 +628,13 @@ const dropsKo: typeof dropsEn = {
 	evidence_expired: "근거 만료",
 	firewall_blocked: "방화벽 차단",
 };
+const outcomesKo: typeof outcomesEn = {
+	notSubmitted: "제출 안 함",
+	accessDenied: "허용 안 됨",
+	noEvidence: "근거 없음",
+	duplicates: "중복",
+	failed: "실패",
+};
 const quorumKo: typeof quorumEn = {
 	offline: "오프라인",
 	head_mismatch: "HEAD 불일치",
@@ -634,6 +654,7 @@ const WORDS = {
 		commits: commitsEn,
 		stages: stagesEn,
 		drops: dropsEn,
+		outcomes: outcomesEn,
 		quorum: quorumEn,
 	},
 	ko: {
@@ -647,6 +668,7 @@ const WORDS = {
 		commits: commitsKo,
 		stages: stagesKo,
 		drops: dropsKo,
+		outcomes: outcomesKo,
 		quorum: quorumKo,
 	},
 };

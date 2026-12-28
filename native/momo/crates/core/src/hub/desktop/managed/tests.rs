@@ -313,16 +313,28 @@ pub(in crate::hub::desktop) async fn check(
         let closed = wire.request("tab.close", json!({"rtab":tab})).await;
         crate::sidecar::unregister_test_lane(&hosted);
         assert_eq!(closed["ok"], true, "{closed}");
-        // Supply an empty, current index for this isolated desktop. Use the
-        // real discard checks and Git removal for the recorded checkout.
-        let events = svc.events.clone();
-        crate::hub::post(move || {
-            use crate::hub::session_list;
-            session_list::attach("owner".into(), events);
-            let mut copy = session_list::publication("owner", None).unwrap();
-            copy["catalog"] = json!({"sessions":[]});
-            session_list::publication("owner", Some(copy)).unwrap();
-        });
+        // A partial owner publication can also be empty. Keep the recorded
+        // checkout until a complete edition confirms that nobody uses it.
+        let publish = |ready: bool| {
+            let events = svc.events.clone();
+            crate::hub::post(move || {
+                use crate::hub::session_list;
+                session_list::attach("owner".into(), events);
+                let mut copy = session_list::publication("owner", None).unwrap();
+                copy["catalog"] = json!({
+                    "sessions":[],
+                    "sources":{"stock":true, "native":ready, "live":true}
+                });
+                session_list::publication("owner", Some(copy)).unwrap();
+            });
+        };
+        publish(false);
+        let held = wire
+            .request("host.item.worktree", json!({"itemTab":tab,"discard":true}))
+            .await;
+        assert_eq!(held["error"]["code"], "sessions_incomplete", "{held}");
+        assert!(worktree.exists());
+        publish(true);
         let discarded = wire
             .request("host.item.worktree", json!({"itemTab":tab,"discard":true}))
             .await;

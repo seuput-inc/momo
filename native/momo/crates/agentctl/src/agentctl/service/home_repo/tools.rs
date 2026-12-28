@@ -7,7 +7,7 @@ use super::super::{
 };
 use super::{AgentControl, ControlTab, HomeAccess, jit};
 use momo_base::relock::Relock;
-use momo_services::home_repo::{Error, Result, curator::Proposal};
+use momo_services::home_repo::{Error, LearningOutcome, Result, curator::Proposal};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -17,7 +17,13 @@ pub(super) struct Ticket {
 }
 
 fn failure(error: Error) -> Fail {
-    Fail::Tool(format!("Private Home unavailable ({})", error.code()))
+    let hint = match error {
+        Error::NoVerifiedCheck => " Cite a successful check from this session.",
+        Error::FailedCheck => " Resolve the failed check and run it again.",
+        Error::EvidenceExpired => " Rerun the check against the current inputs.",
+        _ => "",
+    };
+    Fail::Tool(format!("Private Home unavailable ({}){hint}", error.code()))
 }
 
 impl AgentControl {
@@ -45,13 +51,54 @@ impl AgentControl {
         } else {
             self.home_access(caller).await
         }
-        .map_err(failure)?;
-        let version = ctx.version().await.map_err(failure)?;
-        let result = ctx.execute(tool, args).await.map_err(failure)?.to_string();
-        if ctx.version().await.map_err(failure)? != version
-            || !(ctx.access)()
-            || tool == Tool::HomePropose && !(ctx.write)()
-        {
+        .map_err(|error| {
+            if tool == Tool::HomePropose
+                && error == Error::Forbidden
+                && !caller.hidden
+                && let Some(conn) = self.home.connection.get()
+                && let Some(id) = conn.home.active_binding()
+            {
+                conn.home
+                    .record_learning(&id, LearningOutcome::AccessDenied);
+            }
+            failure(error)
+        })?;
+        let version = if tool == Tool::HomePropose {
+            None
+        } else {
+            Some(ctx.version().await.map_err(failure)?)
+        };
+        let result = ctx
+            .execute(tool, args)
+            .await
+            .map_err(|error| {
+                if tool == Tool::HomePropose {
+                    let outcome = match error {
+                        Error::NoVerifiedCheck | Error::FailedCheck | Error::EvidenceExpired => {
+                            Some(LearningOutcome::NoEvidence)
+                        }
+                        Error::Forbidden => Some(LearningOutcome::AccessDenied),
+                        _ => None,
+                    };
+                    if let Some(outcome) = outcome {
+                        ctx.home.record_learning(&ctx.binding, outcome);
+                    }
+                }
+                failure(error)
+            })?
+            .to_string();
+        // The curator can publish a queued proposal before this call returns.
+        // The durable receipt is independent of the index revision. Reads
+        // still require the exact revision and all calls need live grants.
+        let stale = match version {
+            Some(version) => ctx.version().await.map_err(failure)? != version,
+            None => false,
+        };
+        if stale || !(ctx.access)() || tool == Tool::HomePropose && !(ctx.write)() {
+            if tool == Tool::HomePropose {
+                ctx.home
+                    .record_learning(&ctx.binding, LearningOutcome::AccessDenied);
+            }
             return Err(failure(Error::Forbidden));
         }
         Ok(result)

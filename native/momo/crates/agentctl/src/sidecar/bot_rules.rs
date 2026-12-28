@@ -1072,7 +1072,7 @@ pub(super) fn instructions(bot: &BotRules, backend: BackendId) -> (String, Strin
 
 /// A message the owner typed, as opposed to another session's message, a mail or a wake-up (the bridge's
 /// `ownerPrompt`; the markers are the core's own, `service/wrap.rs`).
-fn owner_typed(text: &str) -> bool {
+pub(super) fn owner_typed(text: &str) -> bool {
     let text = without_note(text);
     let start = text.trim_start();
     !text.trim().is_empty()

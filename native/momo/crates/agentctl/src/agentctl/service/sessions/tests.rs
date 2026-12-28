@@ -246,6 +246,248 @@ async fn a_resuming_worker_is_neither_an_idle_tab_nor_a_finished_result() {
 }
 
 #[tokio::test]
+async fn reopen_reports_partial_catalogs_only_for_missing_ids_and_on_the_right_device() {
+    let (control, asked) = rig(
+        75842,
+        vec![tab("a", "/s/x_1.jsonl")],
+        json!({"devices":[{"id":"d1","name":"Desk","state":"online"}]}),
+        |method, args| {
+            if method != "stored" || args["device"] != "d1" {
+                return main_of(method, args);
+            }
+            let rows = json!([{"id":"visible123","path":"/s/visible.jsonl","cwd":"/w"}]);
+            Ok(if args["includeSources"] == true {
+                json!({"sessions":rows,"sources":{"stock":true,"native":false,"live":true}})
+            } else {
+                rows
+            })
+        },
+    );
+    for (device, incomplete) in [(None, true), (Some("Desk"), true), (Some("local"), false)] {
+        let mut args = json!({"reopen":"0123456789abcdef"});
+        if let Some(device) = device {
+            args["device"] = json!(device);
+        }
+        let result = control.run("a", "momo_session_open", args, None).await;
+        assert!(
+            result.is_error && !result.text.contains("tab id"),
+            "{}",
+            result.text
+        );
+        assert_eq!(
+            result.text.contains("incomplete"),
+            incomplete,
+            "{}",
+            result.text
+        );
+        assert_eq!(result.text.contains("Desk"), incomplete, "{}", result.text);
+    }
+    let (row, _) = control.stored_session("visible123", None).await.unwrap();
+    assert_eq!(row.unwrap().device.as_deref(), Some("d1"));
+    assert!(names(&asked, "spawn").is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn reopen_keeps_a_late_holders_ownership() {
+    let (control, _) = rig_with(
+        75844,
+        state_of(vec![tab("caller", "/s/boss.jsonl")], json!({})),
+        |method, args, port| match method {
+            "stored" => {
+                Ok(json!([{"id":"saved123","path":"momo-journal:codex:saved123","cwd":"/w"}]))
+            }
+            "spawn" => {
+                let state = state_of(
+                    vec![
+                        tab("caller", "/s/boss.jsonl"),
+                        tab("holder", "native-thread"),
+                    ],
+                    json!({}),
+                );
+                crate::ports::apply_state(port, 1, &state.to_string()).unwrap();
+                Ok(json!({"tabId":"holder","attached":true}))
+            }
+            _ => main_of(method, args),
+        },
+    );
+    let result = control
+        .run(
+            "caller",
+            "momo_session_open",
+            json!({"reopen":"saved123"}),
+            None,
+        )
+        .await;
+    assert!(
+        !result.is_error && result.text.contains("joined"),
+        "{}",
+        result.text
+    );
+    let state = control.host.state();
+    let tabs = state.tabs("caller").unwrap();
+    assert!(control.opened_by(&state, "caller", &tabs).is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn reopen_reports_closed_tab_ids_and_continues_an_owned_child_by_journal() {
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let id = crate::agent::journal::cli_journal_id(backend, "owned-thread");
+    let journal = crate::sessions::journal_ref(backend, &id);
+    let listed = journal.clone();
+    let (control, asked) = rig(
+        75843,
+        vec![
+            tab("caller", "/s/boss.jsonl"),
+            tab("returned", "/s/live.jsonl"),
+        ],
+        json!({}),
+        move |method, args| match method {
+            "stored" => Ok(json!([{"id":listed,"path":listed,"cwd":"/w"}])),
+            "spawn" => Ok(json!({"tabId":"returned"})),
+            _ => main_of(method, args),
+        },
+    );
+    let tabs = control.host.state().tabs("caller").unwrap();
+    let caller = &tabs[0];
+    let mut old = tabs[1].clone();
+    old.tab_id = "closed123".into();
+    old.backend = Some(backend);
+    old.session_path = Some("owned-thread".into());
+    control.remember_closed(&old, Some(caller), "test");
+    let reply = control
+        .run(
+            "caller",
+            "momo_session_open",
+            json!({"reopen":"closed123"}),
+            None,
+        )
+        .await;
+    assert!(
+        reply.is_error && reply.text.contains("was a tab id"),
+        "{}",
+        reply.text
+    );
+    // A different caller can read the old id, but the suggested reopen must
+    // use the saved id the owner actually lists, never that former tab id.
+    let reply = control
+        .run(
+            "returned",
+            "momo_session_send",
+            json!({"session":"closed123","message":"Hello"}),
+            None,
+        )
+        .await;
+    assert!(
+        reply.is_error && reply.text.contains(&journal),
+        "{}",
+        reply.text
+    );
+    assert!(control.mem().stored.get("closed123").is_none());
+    assert!(names(&asked, "spawn").is_empty());
+    let reopened = control
+        .send_target(caller, &tabs, "closed123")
+        .await
+        .unwrap();
+    assert_eq!(reopened.tab_id, "returned");
+    let requests = names(&asked, "spawn");
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["request"]["sessionPath"], journal);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn stored_actions_match_the_owner_and_availability_of_each_session() {
+    let (control, asked) = rig(
+        75841,
+        vec![tab("a", "/s/x_1.jsonl")],
+        json!({"devices":[{"id":"d1","name":"Desk","state":"online"}]}),
+        |method, args| {
+            if method != "stored" || args["device"] != "d1" {
+                return main_of(method, args);
+            }
+            let mut rows = vec![
+                json!({"id":"regular","path":"momo-journal:codex:work","cwd":"/regular","title":"Ada home chat"}),
+                json!({"id":"archive","path":"momo-journal:codex:old","cwd":"/archive","historyOnly":true}),
+                json!({"id":"active","path":"momo-journal:codex:live","cwd":"/active","heldOnHost":true}),
+                json!({"id":"hidden","path":"momo-journal:codex:secret","cwd":"/hidden","hidden":true}),
+            ];
+            if args["forAgents"] == true {
+                rows.push(
+                    json!({"id":"momo-journal:codex:home","path":"momo-journal:codex:home",
+                    "title":"Ada home chat","cwd":"/home","botChatId":"ada"}),
+                );
+            }
+            Ok(json!(rows))
+        },
+    );
+    for (folder, action) in [
+        ("home", "bot:Ada@Desk"),
+        ("regular", "reopen"),
+        ("archive", "momo_session_read"),
+        ("active", "momo_session_send"),
+        ("hidden", "hidden from agents"),
+    ] {
+        let result = control
+            .run(
+                "a",
+                "momo_sessions",
+                json!({
+                    "scope":"stored","device":"Desk","folder":folder
+                }),
+                None,
+            )
+            .await;
+        assert!(
+            !result.is_error && result.text.contains(action),
+            "{}",
+            result.text
+        );
+        assert_eq!(
+            result.text.contains("reopen"),
+            folder == "regular",
+            "{}",
+            result.text
+        );
+        assert_eq!(
+            result.text.contains("bot:Ada@Desk"),
+            folder == "home",
+            "{}",
+            result.text
+        );
+    }
+    assert!(
+        control
+            .mem()
+            .stored
+            .get("momo-journal:codex:home")
+            .is_none()
+    );
+    for (session, hint) in [
+        ("momo-journal:codex:home", "bot:<name>@<device>"),
+        ("archive", "momo_session_read"),
+    ] {
+        let reply = control
+            .run(
+                "a",
+                "momo_session_send",
+                json!({"session":session,"message":"Hello"}),
+                None,
+            )
+            .await;
+        assert!(
+            reply.is_error && reply.text.contains(hint),
+            "{}",
+            reply.text
+        );
+        assert!(!reply.text.contains("reopen"), "{}", reply.text);
+    }
+    assert!(names(&asked, "spawn").is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn stored_on_windows_matches_antigravity_home_and_regular_journals_across_path_spellings() {
     let (control, _) = rig(
         7584,
@@ -367,15 +609,20 @@ async fn a_view_joined_only_to_reach_a_session_closes_when_the_call_ends() {
     // The view main makes is already in the window (no session file yet), ready.
     let mut view = tab("view1", "");
     view.as_object_mut().unwrap().remove("sessionPath");
+    let attached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let existing = attached.clone();
     let (control, asked) = rig(
         7_391,
         vec![tab("boss", "/s/x_boss1111.jsonl"), view],
         // Open here in a tab this computer runs for a paired device: the row says so from this computer's summaries.
         json!({ "summaries": { "": [{ "sessionPath": "/s/far_far55555.jsonl", "status": "ready", "openFor": "d9" }] } }),
-        |method, args| match method {
+        move |method, args| match method {
             "stored" => Ok(
                 json!([{ "id": "far55555", "path": "/s/far_far55555.jsonl", "title": "Far", "cwd": "/w" }]),
             ),
+            "spawn" if existing.load(std::sync::atomic::Ordering::SeqCst) => {
+                Ok(json!({"tabId":"view1","attached":true,"joined":true}))
+            }
             "spawn" => Ok(json!({ "tabId": "view1" })),
             other => main_of(other, args),
         },
@@ -407,6 +654,19 @@ async fn a_view_joined_only_to_reach_a_session_closes_when_the_call_ends() {
         )
         .await;
     assert_eq!(names(&asked, "spawn").len(), 2);
+    assert_eq!(closes(&asked).len(), 1);
+    // A late local holder can add this window as a viewer without creating
+    // another tab. Finishing the call must leave that holder alone.
+    attached.store(true, std::sync::atomic::Ordering::SeqCst);
+    control
+        .run(
+            "boss",
+            "momo_session_answer",
+            json!({"session":"far55555","choice":"yes"}),
+            None,
+        )
+        .await;
+    assert_eq!(names(&asked, "spawn").len(), 3);
     assert_eq!(closes(&asked).len(), 1);
     control.host.port().close();
 }

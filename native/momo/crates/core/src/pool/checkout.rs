@@ -279,6 +279,9 @@ async fn add(events: &Events, checkout: Checkout<'_>) -> Result<Value, Fault> {
     }
     let tree = input(&made["path"])?;
     if preparation == Preparation::Worker {
+        // This may be the first worker in a repository since startup.
+        // Subscribe to direct Git merges before the first turn finishes.
+        super::desktop_gui::repository::merged::changed();
         if git::seed::find_hook(primary, tree, SCRIPT).is_some() {
             made["setupPending"] = true.into();
         }
@@ -313,7 +316,7 @@ pub async fn prepare(events: &Events, args: &Value) -> Result<Value, Fault> {
     Ok(prepared)
 }
 
-const SCRIPT: &str = if cfg!(windows) {
+pub(super) const SCRIPT: &str = if cfg!(windows) {
     ".momo/worktree-setup.cmd"
 } else {
     ".momo/worktree-setup"

@@ -5,7 +5,8 @@
  * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
  * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale.
  * `?homeBlocked=1` refuses a connection or sync at the firewall. `?homePipeline=dropped` has an empty inbox and the
- * reasons nothing reached it, `?homePipeline=waiting` holds proposals a missing vote keeps back. Without it the host is
+ * reasons nothing reached it, `?homePipeline=waiting` holds proposals a missing vote keeps back. `?homeSummary=1` adds
+ * the counts of the last twelve hours and an observation, as a newer host sends them. Without them the host is
  * one that sends no counters yet. `?homeQuiet=1` has nothing to settle: no proposals and no gaps.
  * `?homeHistory=<n>` adds that many older commits that name their own documents and lessons, as a newer host sends them.
  * Saves, renames, undo and the curator change
@@ -19,6 +20,7 @@ import type {
 	HomeCurator,
 	HomeEdge,
 	HomeErrorCode,
+	HomeLearningSummary,
 	HomeManage,
 	HomeManageResult,
 	HomeNode,
@@ -102,6 +104,19 @@ const PIPELINES: Record<string, HomePipeline> = {
 		quorumStatus: { requiredVotes: 2, receivedVotes: 1, reason: "offline" },
 	},
 };
+
+const SUMMARY: Omit<HomeLearningSummary, "pending"> | undefined =
+	query.get("homeSummary") === "1"
+		? {
+				since: NOW - 12 * HOUR,
+				notSubmitted: 21,
+				accessDenied: 1,
+				noEvidence: 32,
+				duplicates: 4,
+				failed: 2,
+				published: 3,
+			}
+		: undefined;
 
 const DOCUMENTS: Record<string, string> = {
 	"AGENTS.md": "# 에이전트 안내\n\n작업을 시작하기 전에 [[index]]와 관련 [[프로젝트 지도]]를 읽는다.\n",
@@ -375,7 +390,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			timestamp: NOW - (400 + at * 5) * HOUR,
 			diff: "",
 			documents: ["lessons/search-quality.md"],
-			knowledge: [{ title, kind: "lesson", sourceProject: "project/atlas" }],
+			knowledge: [{ title, kind: "lesson", sourceProject: "atlas" }],
 		});
 	}
 	let inbox: HomeReceipt[] = [
@@ -403,12 +418,23 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			state: "published",
 			commit: commits[0]?.oid ?? null,
 			curator: { mode: "rules" },
+			...(SUMMARY && { evidenceKind: "observation" }),
 		},
 		{
 			...proposal("모든 저장을 즉시 올리기", "decision", "저장이 늦게 보임", "저장마다 푸시", 30 * HOUR),
 			state: "rejected",
 			reason: "오프라인 동기화 결정과 어긋남",
 		},
+		...(SUMMARY
+			? [
+					{
+						...proposal("재연결 커서 저장", "decision", "이벤트가 두 번 전달됨", "전달 전에 커서 저장", 6 * HOUR),
+						state: "rejected",
+						reason: "evidence_expired",
+						evidenceKind: "observation",
+					} satisfies HomeReceipt,
+				]
+			: []),
 		...EARLIER.flatMap(([, path, hours, learned]): HomeReceipt[] =>
 			learned
 				? [
@@ -705,7 +731,10 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 					op: request.op,
 					receipts: items,
 					truncated,
-					...(request.op === "learning" && { refactors: refactors.slice(0, 100) }),
+					...(request.op === "learning" && {
+						refactors: refactors.slice(0, 100),
+						...(SUMMARY && { summary: { ...SUMMARY, pending: inbox.length } }),
+					}),
 				};
 			}
 		}

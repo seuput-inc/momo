@@ -4,12 +4,65 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::firewall::private_report;
 use super::{Error, Result, firewall};
 use momo_base::{clock::wall_ms, sha256_hex};
 
 mod admission;
 pub use admission::Admission;
 pub mod markdown;
+
+/// Only apply to typed owner text. A topic like "customer" or a request
+/// about one decision never changes the privacy of later turns. Restoring
+/// saving requires a direct affirmative statement, not a quoted suggestion.
+pub fn session_privacy_request(words: &str) -> Option<bool> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            (?:이|이번|현재)\s*(?:대화|채팅|세션) | 앞으로 | (?:지금|이제|다음)부터
+          | \b (?:this\s+(?:chat|session|conversation)|from\s+now\s+on) \b
+        ",
+        )
+        .expect("session scope")
+    });
+    static STOP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            비공개 | 기밀 | (?:저장|기억|기록|학습)\s*(?:하지\s*(?:마|말|않)|금지)
+          | \b (?:private | confidential | off\s+the\s+record
+              | (?:do\s+not|don['’]t|never)\s+(?:save|record|remember|store)) \b
+        ",
+        )
+        .expect("session privacy request")
+    });
+    static RESUME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)^
+            (?: (?:이제(?:부터)?|앞으로|지금부터|다시|이\s*(?:대화|채팅|세션)(?:은|는|을|를)?)\s*)+
+            (?:저장|기록|기억|학습)\s*해도\s*(?:돼요?|됩니다|좋아(?:요)?|괜찮아(?:요)?)[.!]*$
+          | ^(?:from\s+now\s+on[,\s]+)?(?:you\s+(?:can|may)\s+save|(?:please\s+)?resume\s+saving)
+            (?:\s+this\s+(?:chat|session|conversation))?(?:\s+again|\s+from\s+now\s+on)?[.!]*$
+        ",
+        )
+        .expect("explicit permission to resume saving")
+    });
+    static RESTART: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)다시|\b(?:resume|again)\b").expect("resume saving"));
+    // Scope and refusal can come in either order, with a destination or
+    // other qualifiers in between. Never join unrelated sentences.
+    if words
+        .split(['.', '!', '?', '。', '！', '？', '\n'])
+        .any(|sentence| SCOPE.is_match(sentence) && STOP.is_match(sentence))
+    {
+        Some(true)
+    } else {
+        (RESUME.is_match(words) && (SCOPE.is_match(words) || RESTART.is_match(words)))
+            .then_some(false)
+    }
+}
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -20,6 +73,20 @@ pub enum Kind {
     Skill,
     Reference,
     Correction,
+}
+
+/// This sentence is readable evidence in an ordinary Markdown document.
+/// Only a native attestation can establish its provenance.
+pub const OBSERVATION_EVIDENCE: &str =
+    "Reported in a completed session without an independent check.";
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceKind {
+    Check,
+    Observation,
+    Recovery,
+    Skill,
 }
 
 /// The complete model input. No filesystem destination, shell command,
@@ -38,6 +105,38 @@ pub struct Proposal {
     pub suggested_links: Vec<String>,
 }
 
+impl Proposal {
+    pub fn observation(&self) -> bool {
+        self.evidence == [OBSERVATION_EVIDENCE]
+    }
+
+    pub fn source_project(&self) -> Option<&str> {
+        project_scope(&self.applies_to)
+    }
+}
+
+/// A single canonical project scope is required even when a second
+/// scope attempts to disguise its prefix with different capitalization.
+pub fn project_scope(tags: &[String]) -> Option<&str> {
+    let mut projects = tags.iter().filter(|tag| {
+        tag.get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("project/"))
+    });
+    let project = projects.next()?.strip_prefix("project/")?;
+    (!project.is_empty() && project.trim() == project && projects.next().is_none())
+        .then_some(project)
+}
+
+pub fn valid_project_id(id: &str) -> bool {
+    id.len() <= 220
+        && id.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+}
+
 /// Issued by the authorized native tool host. Kept only in the local inbox.
 /// The proof is a reference to current evidence, never raw logs or credentials.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +148,23 @@ pub struct Submission {
 }
 
 impl Submission {
+    /// Legacy or third-party native receipts can lack a recognizable proof.
+    /// Keep their provenance absent instead of guessing from the title.
+    pub fn evidence_kind(&self) -> Option<EvidenceKind> {
+        let envelope: serde_json::Value = serde_json::from_str(&self.proof).ok()?;
+        let proof = envelope["proof"].as_object()?;
+        if proof.len() != 1 {
+            return None;
+        }
+        match proof.keys().next()?.as_str() {
+            "checks" | "report" => Some(EvidenceKind::Check),
+            "observation" if self.proposal.observation() => Some(EvidenceKind::Observation),
+            "recovery" if self.proposal.kind == Kind::Skill => Some(EvidenceKind::Skill),
+            "recovery" => Some(EvidenceKind::Recovery),
+            _ => None,
+        }
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         let p = &self.proposal;
         if p.title.len() > 512 {
@@ -56,7 +172,9 @@ impl Submission {
         }
         if p.evidence.is_empty()
             || self.source.len() > 512
-            || self.proof.len() > 512
+            // The local envelope may contain up to eight check IDs plus
+            // the lane, visibility, worker and web grant pins. No raw logs.
+            || self.proof.len() > 1024
             || [
                 &p.title,
                 &p.problem,
@@ -73,19 +191,16 @@ impl Submission {
         }
         for link in &p.suggested_links {
             firewall::validate_path(link)?;
+            firewall::validate_learning(link)?;
         }
-        for text in [
-            &p.title,
-            &p.problem,
-            &p.resolution,
-            &self.source,
-            &self.proof,
-        ]
-        .into_iter()
-        .chain(&p.evidence)
-        .chain(&p.applies_to)
+        firewall::validate_text(&self.source)?;
+        firewall::validate_text(&self.proof)?;
+        for text in [&p.title, &p.problem, &p.resolution]
+            .into_iter()
+            .chain(&p.evidence)
+            .chain(&p.applies_to)
         {
-            firewall::validate_text(text)?;
+            firewall::validate_learning(text)?;
         }
         let bytes = serde_json::to_vec(self).map_err(|_| Error::Forbidden)?;
         if bytes.len() > firewall::FILE_LIMIT {
@@ -345,6 +460,11 @@ pub trait CuratorPort: Send + Sync {
     fn reserve(&self, lease: &Lease, election: &Election, oid: &str) -> Result<()>;
     fn current(&self, lease: &Lease, election: &Election, phase: Phase) -> bool;
     fn evidence_valid(&self, submission: &Submission) -> bool;
+    /// A privacy withdrawal must discard the proposal text as well as
+    /// stopping publication. This is distinct from a stale test receipt.
+    fn private_submission(&self, _submission: &Submission) -> bool {
+        false
+    }
     /// Return a local revision only if the active page still contains the
     /// verified solution in exactly the submitted scope. Never run inference.
     fn verified_target(&self, _binding: &str, _proposal: &Proposal) -> Option<(String, String)> {
@@ -447,6 +567,46 @@ impl Drop for Claim<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_learning_privacy_detects_session_scope_across_intervening_words() {
+        let missed = [
+            "이 대화는 홈 레포에 저장하지 마",
+            "이 대화는 GitHub에 저장하지 마",
+            "이 대화는 전부 저장하지 마",
+            "이 대화에서 나온 내용은 저장하지 마",
+            "앞으로 나오는 내용은 저장하지 마",
+            "Do not save any of this chat",
+        ]
+        .into_iter()
+        .filter(|words| session_privacy_request(words) != Some(true))
+        .collect::<Vec<_>>();
+        assert!(missed.is_empty(), "{missed:?}");
+        for words in [
+            "이 대화에서 고객 요청을 확인해 줘.",
+            "이 대화를 요약해. 이 결정은 저장하지 마.",
+            "Do not save this. Summarize this chat.",
+        ] {
+            assert_eq!(session_privacy_request(words), None, "{words}");
+        }
+    }
+
+    #[test]
+    fn home_learning_privacy_requires_scope_or_resumption_to_lift_a_ban() {
+        for words in ["저장해도 돼", "기억해도 돼", "You can save"] {
+            assert_eq!(session_privacy_request(words), None, "{words}");
+        }
+        for words in [
+            "이 대화는 저장해도 돼",
+            "이제 다시 기억해도 돼",
+            "앞으로 저장해도 돼",
+            "You can save this conversation.",
+            "You can save again.",
+            "Please resume saving.",
+        ] {
+            assert_eq!(session_privacy_request(words), Some(false), "{words}");
+        }
+    }
 
     #[test]
     fn jit_counts_expire_without_a_new_delivery_and_stay_bounded() {

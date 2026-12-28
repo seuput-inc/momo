@@ -657,6 +657,7 @@ async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() 
     });
     let reply = main_of(move |method, args| match method {
         "reclaimWorktree" if args["tab"] == "used" => Some(Value::Null),
+        "reclaimWorktree" if args["tab"] == "typed" => Some(json!({"bytes":0,"count":0})),
         "reclaimWorktree" => Some(json!({ "bytes": 9, "count": 2 })),
         _ => None,
     });
@@ -706,6 +707,17 @@ async fn a_done_items_unmerged_worktree_stays_and_gives_back_its_build_output() 
         ("used".to_owned(), json!("used")),
     ];
     assert_eq!(sorted(), first);
+    // Finding no output or only a subset this time must not permanently
+    // suppress another attempt for the same finished turn.
+    for index in [2, 0, 4] {
+        let path = trees[index].to_str().unwrap();
+        let after = control.mem().reclaim_after[path].1;
+        assert!(
+            after.is_finite() && after > control.now(),
+            "{}",
+            names[index]
+        );
+    }
     assert!(closes_of(&asked).is_empty() && removals_of(&asked).is_empty());
 
     // The worker is handed more work and builds again.

@@ -95,27 +95,83 @@ async fn a_pick_reaches_every_members_settings_and_its_idle_chat_for_the_group()
         assert_eq!(team.runs(name)["effort"], "high");
         assert_eq!(team.runs(name)["backend"], json!({ "kind": "omp" }));
     }
-    team.until("Ada's chat is on it", |team| !team.owes("Ada"))
-        .await;
-    // Ada's chat was idle. Bo's is at work: it takes the pick before its next question, and only once.
-    assert_eq!(
-        team.put(),
-        [format!("{ada} anthropic/opus"), format!("{ada} at high")]
-    );
+    team.until("Ada's chats are on it", |team| {
+        !team.owes("Ada") && !team.control.bot_named("Ada").unwrap().owes_model(&home)
+    })
+    .await;
+    // The Home and the room chat are independent. Both idle chats take the pick.
+    for tab in [&ada, &tab_id(&home)] {
+        let put: Vec<_> = team
+            .put()
+            .into_iter()
+            .filter(|put| put.starts_with(tab))
+            .collect();
+        assert_eq!(
+            put,
+            [format!("{tab} anthropic/opus"), format!("{tab} at high")]
+        );
+    }
+    // Bo is at work: it takes the pick before its next question, and only once.
     assert!(team.owes("Bo"));
     team.says("Bo", "Mine too.").await;
     team.post("@Bo And now?").await;
     team.working(&["Bo"], 2).await;
     assert_eq!(
-        team.put()[2..],
+        team.put()[4..],
         [format!("{bo} anthropic/opus"), format!("{bo} at high")]
     );
     team.says("Bo", "Done.").await;
     team.post("@Bo Again?").await;
     team.working(&["Bo"], 3).await;
-    assert_eq!(team.put().len(), 4);
-    // The home chat went on as it was.
-    assert!(!team.put().iter().any(|put| put.contains(&tab_id(&home))));
+    assert_eq!(team.put().len(), 6);
+    assert!(team.mailed(&tab_id(&home)).is_empty());
+}
+
+#[tokio::test]
+async fn home_keeps_its_running_model_and_the_last_explicit_pick_wins_afterwards() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    let home = team.home("Ada").await;
+    let bot = || team.control.bot_named("Ada").unwrap();
+    let busy = |value| {
+        team.chats.lock().unwrap().get_mut(&home).unwrap().busy = value;
+        team.show();
+    };
+    busy(true);
+    assert!(team.picks(opus()).await.is_empty());
+    team.control.take_home_models().await;
+    assert!(bot().owes_model(&home) && team.put().is_empty());
+    // A refused picker or a system-initiated change never acknowledges the pick.
+    let direct = team
+        .control
+        .manual_home_pick(&bot().folder, &home)
+        .await
+        .unwrap();
+    drop(direct);
+    assert!(bot().owes_model(&home));
+    busy(false);
+    team.control.take_home_models().await;
+    assert_eq!(team.got(&tab_id(&home)), ["anthropic/opus"]);
+    assert!(!bot().owes_model(&home));
+    busy(true);
+    team.picks(sonnet()).await;
+    busy(false);
+    let success = team
+        .control
+        .manual_home_pick(&bot().folder, &home)
+        .await
+        .unwrap();
+    success();
+    team.control.take_home_models().await;
+    assert_eq!(team.got(&tab_id(&home)), ["anthropic/opus"]);
+    assert!(!bot().owes_model(&home));
+    team.picks(sonnet()).await;
+    team.until("latest group pick", |_| !bot().owes_model(&home))
+        .await;
+    assert_eq!(
+        team.got(&tab_id(&home)),
+        ["anthropic/opus", "anthropic/sonnet"]
+    );
 }
 
 #[tokio::test]

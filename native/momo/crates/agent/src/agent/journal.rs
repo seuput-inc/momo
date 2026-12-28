@@ -358,6 +358,15 @@ pub fn review_verdict(text: &str) -> bool {
 }
 
 impl SessionMail {
+    /// A model rejected the turn before it could act. Keep the sender's receipt, but
+    /// deliver the report with a later input instead of starting another wake.
+    pub const UNANSWERED: &str = "momo-unanswered-mail";
+
+    pub fn defer(&mut self) {
+        self.folded = true;
+        self.accepted = false;
+    }
+
     pub fn wakes_turn(&self) -> bool {
         self.wake && !self.folded
     }
@@ -2489,11 +2498,16 @@ fn apply_entry(
             if key == ContextReading::JOURNAL_KEY {
                 snapshot.metadata.remove(CODEX_DELIVERY);
             }
-            if key == "momo-folded-mail" {
+            let unanswered = key == SessionMail::UNANSWERED;
+            if unanswered || key == "momo-folded-mail" {
                 if let Ok(keys) = serde_json::from_str::<Vec<String>>(&value) {
                     for key in keys {
                         if let Some(mail) = snapshot.mail.get_mut(&key) {
-                            mail.folded = true;
+                            if unanswered {
+                                mail.defer();
+                            } else {
+                                mail.folded = true;
+                            }
                         }
                     }
                 }
@@ -3814,6 +3828,15 @@ impl CliTranscriptJournal {
         self.turn_open && !self.pending.is_empty()
     }
 
+    /// A partial reply alone does not confirm any tool effects.
+    pub(super) fn turn_has_tools(&self) -> bool {
+        self.turn_open
+            && self.pending.iter().any(|item| match item {
+                PendingCliItem::Assistant { calls, .. } => !calls.is_empty(),
+                PendingCliItem::Message(message) => message.tool_call_id.is_some(),
+            })
+    }
+
     pub fn with_account(mut self, account: Option<String>) -> Self {
         self.account_id = account;
         self
@@ -4810,6 +4833,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        assert!(!writer.turn_has_tools());
         writer
             .observe_event(
                 &AgentEvent::ToolCallStarted {
@@ -4820,6 +4844,7 @@ mod tests {
                 None,
             )
             .unwrap();
+        assert!(writer.turn_has_tools());
         writer
             .observe_event(
                 &AgentEvent::ToolCallFinished {

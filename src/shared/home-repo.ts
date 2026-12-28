@@ -162,9 +162,9 @@ export type HomeCommit = {
 	oid: string;
 	subject: string;
 	timestamp: number;
-	/** The Markdown files it changed. Absent on older hosts. */
+	/** Validated relative Markdown paths for the complete commit, even in a document's history. */
 	documents?: string[];
-	/** What the curator learned in it, from the commit's own message. */
+	/** Descriptive Git metadata from the publishing device. Never proof of a local check. */
 	knowledge?: { title: string; kind: HomeProposal["kind"]; sourceProject?: string }[];
 };
 /** A local record of a repair to existing documents, separate from proposals. */
@@ -177,6 +177,18 @@ export type HomeProposal = {
 	appliesTo: string[];
 	evidence: string[];
 	suggestedLinks: string[];
+};
+/** Anonymous events on this computer for the last twelve hours. Pending is the current queue size.
+ * A turn, a rejected claim, and a failed publication are separate events. Counts need not sum to turns. */
+export type HomeLearningSummary = {
+	since: number;
+	notSubmitted: number;
+	accessDenied: number;
+	noEvidence: number;
+	pending: number;
+	duplicates: number;
+	failed: number;
+	published: number;
 };
 export type HomeReceipt = {
 	proposal: HomeProposal;
@@ -192,18 +204,18 @@ export type HomeReceipt = {
 		| "rejected";
 	created: number;
 	commit: string | null;
+	/** Project scope without the project/ prefix. Absent on global or redacted proposals. */
+	sourceProject?: string;
+	/** Validated relative Markdown paths changed together in this commit. */
+	documents?: string[];
+	/** An observation reports a conclusion from a completed turn without an independent check. */
+	evidenceKind?: "check" | "observation" | "skill" | "recovery";
 	/** The engine that applied the proposal, including a fallback to local rules. */
 	curator?: HomeCurator;
 	/** Local-only marker for admitted sanitized proposals. */
 	healed?: true;
 	/** Independent verifications recorded by this host. */
 	verifiedCount?: number;
-	/** The `project/` scope it came from. */
-	sourceProject?: string;
-	/** The Markdown files its commit changed. */
-	documents?: string[];
-	/** An observation was not verified by a check. */
-	evidenceKind?: "check" | "observation" | "skill" | "recovery";
 	reason?: string;
 };
 
@@ -241,11 +253,18 @@ export type HomeReadResult =
 	| { op: "outline"; outline: HomeHeading[] }
 	| { op: "links"; links: HomeEdge[]; backlinks: HomeEdge[]; truncated: boolean }
 	| { op: "graph"; nodes: HomeNode[]; edges: HomeEdge[]; truncated: boolean }
-	/** At most 100 commits. nextOffset is there when more follow. */
-	| { op: "history"; commits: HomeCommit[]; nextOffset?: number; truncated?: boolean }
+	| { op: "history"; commits: HomeCommit[]; truncated?: boolean; nextOffset?: number }
 	| { op: "diff"; oid: string; diff: string }
 	| { op: "conflicts"; conflicts: HomeConflict[] }
-	| { op: "inbox" | "learning"; receipts: HomeReceipt[]; truncated: boolean; refactors?: HomeRefactor[] };
+	| {
+			op: "inbox" | "learning";
+			receipts: HomeReceipt[];
+			truncated: boolean;
+			nextOffset?: number;
+			refactors?: HomeRefactor[];
+			/** Only returned by learning on hosts that record anonymous outcomes. */
+			summary?: HomeLearningSummary;
+	  };
 
 /** The desktop chooses the binding. For organize, repository names the refused source. */
 export type HomeOpening = { op: "connect" | "create" | "organize"; repository: string };

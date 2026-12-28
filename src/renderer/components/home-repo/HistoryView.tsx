@@ -7,7 +7,14 @@ import { useHomeWords } from "../../locales/home-repo";
 import { readHome, useHomeRepoStore } from "../../stores/home-repo";
 import { Badge, Button, EmptyState, LinkButton, MasterDetail, Tooltip } from "../common";
 import { DiffLines, parseRepositoryDiff } from "../panels/scm/DiffLines";
-import { CommitRow, commitWords, type LearnedCommit, useLearnedCommits, useNodesByPath } from "./CommitRow";
+import {
+	CommitRow,
+	commitWords,
+	type LearnedCommit,
+	ObservationBadge,
+	useLearnedCommits,
+	useNodesByPath,
+} from "./CommitRow";
 import { filesOf } from "./commit-changes";
 import { curatorLabel, mayManage, reportFailure, useHomeAction } from "./home-actions";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
@@ -169,7 +176,7 @@ function CommitChanges({ oid, commit, learned }: { oid: string; commit?: HomeCom
 			</div>
 			<div className="min-h-0 flex-1 overflow-y-auto" ref={setScroller}>
 				<div>
-					{receipts.map(({ proposal: { title, problem, resolution }, created }) => (
+					{receipts.map(({ proposal: { title, problem, resolution }, created, evidenceKind }) => (
 						<p
 							className="px-3 pt-1.5 text-sc-sm break-words text-(--sc-text-secondary)"
 							data-home-lesson
@@ -177,6 +184,12 @@ function CommitChanges({ oid, commit, learned }: { oid: string; commit?: HomeCom
 						>
 							{receipts.length > 1 && <strong className="font-medium text-(--sc-text)">{title} </strong>}
 							{problem} → {resolution}
+							{evidenceKind === "observation" && (
+								<>
+									{" "}
+									<ObservationBadge />
+								</>
+							)}
 						</p>
 					))}
 					<Waiting empty={diff.data && files.length === 0 ? words.noTextChange : null} reading={diff} />

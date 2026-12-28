@@ -31,12 +31,15 @@ pub fn private_root(path: &Path) -> bool {
 
 pub fn owner(slot: &Path) -> Option<u32> {
     let (id, nonce) = slot.file_name()?.to_str()?.split_once('-')?;
+    if nonce.len() != RANDOM || !nonce.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    pid(id)
+}
+
+pub(super) fn pid(id: &str) -> Option<u32> {
     let pid = id.parse::<u32>().ok()?;
-    (pid != 0
-        && id == pid.to_string()
-        && nonce.len() == RANDOM
-        && nonce.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then_some(pid)
+    (pid != 0 && id == pid.to_string()).then_some(pid)
 }
 
 pub(super) fn abandoned(slot: &Path) -> bool {
@@ -46,10 +49,60 @@ pub(super) fn abandoned(slot: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        crate::sys::group_empty(pid).is_ok_and(|empty| empty) && !crate::sys::alive(pid)
+        if !matches!(crate::sys::group_empty(pid), Ok(true)) {
+            return false;
+        }
+        if !crate::sys::alive(pid) {
+            return true;
+        }
+        // A reused PID is common after an app restart. A missing timestamp
+        // or ambiguous ordering still keeps the slot. Never use its mtime,
+        // which copying old build output can backdate.
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let Ok(meta) = slot.symlink_metadata() else {
+                return false;
+            };
+            meta.is_dir()
+                && meta.uid() == crate::sys::own_uid()
+                && reused(
+                    meta.created().ok(),
+                    meta.ctime(),
+                    crate::sys::started_ms(pid),
+                )
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
     }
     #[cfg(windows)]
     {
         matches!(crate::sys::process_started_ms(pid), Ok(None))
     }
+}
+
+#[cfg(target_os = "macos")]
+fn reused(birth: Option<std::time::SystemTime>, changed: i64, started: Option<u64>) -> bool {
+    let Some(birth) = birth.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()) else {
+        return false;
+    };
+    let Ok(changed) = u64::try_from(changed) else {
+        return false;
+    };
+    started.is_some_and(|start| start / 1_000 > birth.as_secs().max(changed))
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn pid_reuse_requires_both_timestamps_before_the_new_process() {
+    use std::time::{Duration, UNIX_EPOCH};
+    let birth = Some(UNIX_EPOCH + Duration::from_secs(10));
+    assert!(!reused(None, 10, Some(20_000)));
+    assert!(!reused(birth, 10, None));
+    assert!(!reused(birth, 10, Some(9_999)));
+    assert!(!reused(birth, 10, Some(10_999)));
+    assert!(!reused(birth, 20, Some(15_000)));
+    assert!(reused(birth, 11, Some(12_000)));
 }

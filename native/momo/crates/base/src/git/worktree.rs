@@ -7,6 +7,8 @@
 //! omp is asked where; an older Momo's `~/.omp/wt/gui-<name>-<hash7>` ones are still removed like them. A refusal
 //! carries the code the TypeScript caller exposes.
 
+pub mod unregistered;
+
 use crate::relock::Relock;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hasher};
@@ -398,7 +400,10 @@ fn directory(path: &Path) -> bool {
 
 /// The actual workspaces folder, never a link to another root.
 pub fn workspace_root(home: &Path) -> Option<PathBuf> {
-    let root = crate::paths::workspaces_root(home);
+    real_workspace_root(crate::paths::workspaces_root(home))
+}
+
+pub(super) fn real_workspace_root(root: PathBuf) -> Option<PathBuf> {
     (directory(root.parent()?) && directory(&root)).then_some(root)
 }
 
@@ -426,6 +431,55 @@ pub fn workspace_owner(project: &Path) -> std::io::Result<String> {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     Ok(repo.to_owned())
+}
+
+/// Git's replacement switch alone leaves info/grafts active. An empty path
+/// disables the graft file, including a path inherited from the login shell.
+pub(super) const IGNORE_GRAFTS: (&str, &str) = ("GIT_GRAFT_FILE", "");
+
+/// Even a missing object in a partial clone must never cause unattended
+/// disk care to contact a remote. Older Git also needs the protocol fence.
+pub fn local_runner(mut runner: Runner) -> Runner {
+    runner.env = crate::run::without_selectors(runner.env);
+    for (key, value) in [
+        IGNORE_GRAFTS,
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
+        ("GIT_NO_LAZY_FETCH", "1"),
+        ("GIT_ALLOW_PROTOCOL", ""),
+        ("GIT_OPTIONAL_LOCKS", "0"),
+    ] {
+        runner.env.retain(|name, _| !name.eq_ignore_ascii_case(key));
+        runner.env.insert(key.to_owned(), value.to_owned());
+    }
+    runner
+}
+
+/// Losing Git's registration does not mean the worker's files have gone.
+/// Its exact ref may be the only remaining index of tracked files.
+pub fn worker_folder_remains(home: &Path, repo: &str, branch: &str) -> bool {
+    let Some(slug) = branch
+        .strip_prefix("momo/agent/")
+        .filter(|name| !name.contains('/') && parse::valid_ref_name(name))
+    else {
+        return true;
+    };
+    let Some(root) = workspace_root(home) else {
+        return true;
+    };
+    crate::paths::repo_workspace_names(repo).iter().any(|name| {
+        let project = root.join(name);
+        if unregistered::missing(&project) {
+            return false;
+        }
+        if !directory(&project) {
+            return true;
+        }
+        // A lost marker weakens the evidence for deleting the branch.
+        match workspace_owner(&project) {
+            Ok(owner) if !crate::paths::same_folder(Path::new(&owner), Path::new(repo)) => false,
+            _ => !unregistered::missing(&project.join(slug)),
+        }
+    })
 }
 
 /// Check the spelling before resolving anything. A symlink at the root,
@@ -2252,6 +2306,49 @@ mod add_tests {
     use super::*;
     use crate::git::run::test_support::runner;
     use crate::git::scm::test_support::{repo_at, sh};
+
+    #[test]
+    fn worker_retirement_runner_disables_network_and_inherited_selectors() {
+        let mut original = Runner::default();
+        original.env.insert("GIT_DIR".into(), "elsewhere".into());
+        original.env.insert("GIT_INDEX_FILE".into(), "index".into());
+        original
+            .env
+            .insert("GIT_ALLOW_PROTOCOL".into(), "https".into());
+        original
+            .env
+            .insert("GIT_GRAFT_FILE".into(), "elsewhere".into());
+        let local = local_runner(original.clone());
+        assert_eq!(
+            local.env.get("GIT_GRAFT_FILE").map(String::as_str),
+            Some("")
+        );
+        assert!(!local.env.contains_key("GIT_DIR"));
+        assert!(!local.env.contains_key("GIT_INDEX_FILE"));
+        assert_eq!(local.env["GIT_ALLOW_PROTOCOL"], "");
+        assert_eq!(local.env["GIT_NO_LAZY_FETCH"], "1");
+        assert_eq!(local.env["GIT_OPTIONAL_LOCKS"], "0");
+        assert_eq!(original.env["GIT_ALLOW_PROTOCOL"], "https");
+    }
+
+    #[test]
+    fn worker_folder_outlives_registration_and_keeps_its_branch() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        let project = crate::paths::workspaces_root(home.path()).join("repo");
+        let folder = project.join("agent-a");
+        std::fs::create_dir_all(&folder).unwrap();
+        let repo = repo.to_str().unwrap();
+        std::fs::write(project.join(crate::paths::REPO_MARK), repo).unwrap();
+        let remains = |branch| worker_folder_remains(home.path(), repo, branch);
+        assert!(remains("momo/agent/agent-a"));
+        assert!(remains("momo/agent/../other"));
+        assert!(!remains("momo/agent/agent-b"));
+        std::fs::remove_file(project.join(crate::paths::REPO_MARK)).unwrap();
+        assert!(remains("momo/agent/agent-a"));
+        std::fs::remove_dir(&folder).unwrap();
+        assert!(!remains("momo/agent/agent-a"));
+    }
 
     #[test]
     fn managed_workers_reject_dot_steps_in_the_original_path() {

@@ -310,6 +310,15 @@ impl AgentBackend {
     /// A passive report enters context on the next turn. The marker travels with that input
     /// into the adapter journal, so a restored lane can distinguish notes that model already saw.
     pub(super) fn include_mail_notes(&mut self, input: &mut TurnInput) {
+        // Only this input's wake and the notes that fit its budget may be retried.
+        self.turn_mail = (input.turn_gen, Vec::new());
+        if let Some(id) = input
+            .turn_id
+            .as_ref()
+            .filter(|id| id.starts_with("momo-mail:"))
+        {
+            self.turn_mail.1.push(id.clone());
+        }
         if self.mail_notes.is_empty() {
             return;
         }
@@ -340,7 +349,16 @@ impl AgentBackend {
 
         let mut batch = Vec::new();
         let mut seen = HashSet::new();
+        let restoring = input.turn_id.as_deref().is_some_and(|id| {
+            id.starts_with("momo-restart-turn:") || id.starts_with("momo-retry-turn:")
+        });
         for (position, important, note) in order {
+            // Before the CLI assigns an id, restore_interrupted includes the
+            // original prompt and its pictures. Track the wake only once.
+            if restoring && note.wake && input.prompt.contains(&format!("\n[{}]\n", note.key)) {
+                self.turn_mail.1.push(note.key);
+                continue;
+            }
             let mut budget = used.clone();
             let mut prepared = match self.batch_note(&note, position, important, &mut budget) {
                 Ok(prepared) => prepared,
@@ -363,6 +381,9 @@ impl AgentBackend {
                     .is_some_and(|from| !seen.insert(from.to_owned()));
             room -= prepared.minimum.len();
             used = budget;
+            if note.wake {
+                self.turn_mail.1.push(note.key);
+            }
             batch.push(prepared);
         }
 
@@ -383,6 +404,75 @@ impl AgentBackend {
             input.attachments.extend(note.images);
         }
         input.prepend_mail(&prefix);
+    }
+
+    pub(super) fn defer_rejected_mail(
+        &mut self,
+        reason: TurnFinishReason,
+        turn_gen: u64,
+        now_ms: u64,
+        frames: &mut Vec<Value>,
+    ) -> bool {
+        use crate::agent::backends::antigravity::is_unknown_model_key;
+        let (generation, keys) = std::mem::take(&mut self.turn_mail);
+        if generation != Some(turn_gen)
+            || keys.is_empty()
+            || self.backend != BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+            || reason != TurnFinishReason::Error
+            || !self.transcript.running_tools.is_empty()
+            || !self.transcript.ended_tools.is_empty()
+            || !self.transcript.tool_calls.is_empty()
+            || !self.transcript.declared_tools.is_empty()
+            || !is_unknown_model_key(self.transcript.failure_message())
+        {
+            return false;
+        }
+        self.defer_worker_reports(keys, now_ms)
+            .unwrap_or_else(|error| {
+                frames.push(json!({
+                    "type":"notice","level":"error","code":error.code,"message":error.message
+                }));
+                false
+            })
+    }
+
+    fn defer_worker_reports(&mut self, keys: Vec<String>, now_ms: u64) -> Result<bool, Fault> {
+        use crate::agentctl::rules::mail::{MailKind, delivery_for};
+        let (store, journal) = self.mail_store()?;
+        let mut saved = store.catalog_mail(&journal).map_err(fault)?.mail;
+        let mut pending = Vec::new();
+        for key in keys {
+            if let Some(mut report) = saved.remove(&key)
+                && report.wake
+                && report.accepted
+                && report.details["id"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && report.details["kind"]
+                    .as_str()
+                    .and_then(MailKind::parse)
+                    .is_some_and(|kind| delivery_for(kind).trigger_turn)
+            {
+                report.defer();
+                pending.push(report);
+            }
+        }
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let keys: Vec<_> = pending.iter().map(|m| &m.key).collect();
+        let result = store.append_entry(
+            &journal,
+            &JournalEntry::Metadata {
+                seq: 0,
+                timestamp_ms: now_ms,
+                key: SessionMail::UNANSWERED.into(),
+                value: serde_json::to_string(&keys).map_err(fault)?,
+            },
+        );
+        self.mail_notes.extend(pending);
+        result.map_err(fault)?;
+        Ok(true)
     }
 
     pub(in crate::sidecar) fn restore_mail(
@@ -905,11 +995,16 @@ pub(super) fn has_marker(history: &[Value], marker: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::backends::antigravity::MODEL_UNAVAILABLE_MESSAGE as UNAVAILABLE;
     use base64::Engine;
 
     fn lane(dir: &std::path::Path) -> AgentBackend {
+        lane_with_id(dir, "ag-mail-batch")
+    }
+
+    fn lane_with_id(dir: &std::path::Path, native_id: &str) -> AgentBackend {
         let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity);
-        let handle = ResumeHandle::new(backend, "ag-mail-batch");
+        let handle = ResumeHandle::new(backend, native_id);
         let mut lane = AgentBackend::new(backend, None, None, Some(handle));
         lane.registry = Some(Arc::new(AdapterRegistry::with_local_tools_in(dir)));
         lane.accounts_override = Some(crate::accounts::registry_for_dir(dir));
@@ -1128,6 +1223,209 @@ mod tests {
         held.sort();
         // The waking report whose turn was never accepted stays the sender's to deliver again.
         assert_eq!(held, ["note", "taken"]);
+    }
+
+    fn blocked_wake(lane: &mut AgentBackend, id: &str, tagged: bool) -> Option<Value> {
+        let mut request = json!({
+            "type":"agent_control_mail", "triggerTurn":true,
+            "details":{"id":id,"from":"kid","kind":"blocked"},
+            "content":format!("Waiting for {id}")
+        });
+        if !tagged {
+            request["details"].as_object_mut().unwrap().remove("kind");
+        }
+        lane.turn_state.relock().active_turn_in_flight = true;
+        let DispatchOutcome::Immediate(reply) = lane
+            .receive_mail(
+                &request,
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate reply")
+        };
+        lane.turn_state.relock().active_turn_in_flight = false;
+        let wake = lane.judge.queue.pop_front().map(|item| item.request);
+        if wake.is_none() {
+            assert_eq!(reply["data"], json!({"duplicate":true,"journaled":true}));
+        }
+        wake
+    }
+
+    fn report_turn(
+        lane: &mut AgentBackend,
+        request: &Value,
+        error: Option<&str>,
+        ran_tool: bool,
+    ) -> (String, bool) {
+        use crate::agent::journal::CliTranscriptJournal;
+        let (generation, turn_id) = lane.begin_turn(request["turnId"].as_str().map(str::to_owned));
+        let mut input = TurnInput::text(request["message"].as_str().unwrap());
+        input.turn_gen = Some(generation);
+        input.turn_id = Some(turn_id.clone());
+        lane.include_mail_notes(&mut input);
+        let (store, _) = lane.mail_store().unwrap();
+        let native_id = lane.resume_handle.as_ref().unwrap().native_id.clone();
+        let mut journal = CliTranscriptJournal::new(
+            lane.backend,
+            "/ada".into(),
+            None,
+            Some(Arc::new(store)),
+            Some(&native_id),
+        );
+        journal
+            .record_user(&input.prompt, &[], Some(&turn_id), Some(generation))
+            .unwrap();
+        let mut emit = |event| {
+            journal.observe_event(&event, Some(generation)).unwrap();
+            assert!(lane.accepts(Some(generation), &event));
+            lane.settle_turn(&event);
+            lane.translate_current(&event, &native_id, 2)
+        };
+        emit(AgentEvent::TurnStarted {
+            turn_id: Some(turn_id.clone()),
+            model: None,
+            resume_handle: None,
+        });
+        if ran_tool {
+            emit(AgentEvent::ToolCallFinished {
+                call_id: "action".into(),
+                name: Some("momo_item".into()),
+                output: Some("Added item".into()),
+                is_error: false,
+            });
+        }
+        if let Some(message) = error {
+            emit(AgentEvent::Error {
+                code: "model_not_found".into(),
+                message: message.into(),
+                retryable: false,
+            });
+        }
+        let frames = emit(AgentEvent::TurnFinished {
+            turn_id: Some(turn_id),
+            reason: if error.is_some() {
+                TurnFinishReason::Error
+            } else {
+                TurnFinishReason::Completed
+            },
+            resume_handle: None,
+        });
+        let end = frames.iter().find(|f| f["type"] == "agent_end").unwrap();
+        (input.prompt, end["pendingWorkerReport"] == true)
+    }
+
+    #[test]
+    fn unavailable_model_keeps_the_report_until_one_successful_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        let wake = blocked_wake(&mut receiver, "blocked-1", true).unwrap();
+        // A later report is already visible, but its turn hasn't been accepted.
+        assert!(blocked_wake(&mut receiver, "later", true).is_some());
+        let (_, pending) = report_turn(&mut receiver, &wake, Some(UNAVAILABLE), false);
+        assert!(pending);
+        assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+        assert!(receiver.judge.queue.is_empty());
+        let next = json!({"message":"Continue"});
+        let (retry, pending) = report_turn(&mut receiver, &next, Some(UNAVAILABLE), false);
+        assert_eq!(retry.matches("Waiting for blocked-1").count(), 1);
+        assert!(!retry.contains("Waiting for later"));
+        assert!(pending);
+        let mut receiver = lane(dir.path());
+        receiver.restore_mail(true).unwrap();
+        assert!(blocked_wake(&mut receiver, "blocked-1", true).is_none());
+        let (success, pending) = report_turn(&mut receiver, &next, None, false);
+        assert_eq!(success.matches("Waiting for blocked-1").count(), 1);
+        assert!(!pending);
+        receiver.restore_mail(false).unwrap();
+        assert!(receiver.mail_notes.is_empty());
+        assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+    }
+
+    #[tokio::test]
+    async fn unavailable_model_restart_delivers_the_pending_report_once() {
+        use crate::sidecar::lane::Msg;
+        for native_id in ["ag-mail-batch", "momo-pending-mail"] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut before = lane_with_id(dir.path(), native_id);
+            let wake = blocked_wake(&mut before, "blocked-1", true).unwrap();
+            assert!(report_turn(&mut before, &wake, Some(UNAVAILABLE), false).1);
+            drop(before);
+
+            let mut restored = lane_with_id(dir.path(), native_id);
+            restored.restore_mail(true).unwrap();
+            assert_eq!(restored.mail_notes.len(), 1);
+            assert!(blocked_wake(&mut restored, "blocked-1", true).is_none());
+            let turns = super::super::tests::capture_turns(&mut restored);
+            let (inbox, mut replies) = mpsc::unbounded_channel();
+            // A second restore reaches the lane before the provider acknowledges the first.
+            for seq in [1, 2] {
+                let DispatchOutcome::Immediate(reply) = restored
+                    .dispatch_command(
+                        &json!({"id":format!("r{seq}"),"type":"restore_interrupted"}).to_string(),
+                        "bot1",
+                        "/ada",
+                        seq,
+                        1,
+                        2_000,
+                        inbox.clone(),
+                        &mut None,
+                    )
+                    .unwrap()
+                else {
+                    panic!("expected restore result");
+                };
+                assert_eq!(reply["data"]["turn"], seq == 1);
+            }
+            assert!(matches!(
+                replies.recv().await,
+                Some(Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
+            let sent = turns.lock().unwrap();
+            assert_eq!(sent.len(), 1);
+            assert!(sent[0].contains(RESTART_TURN_MARKER));
+            assert_eq!(
+                sent[0].matches("Waiting for blocked-1").count(),
+                1,
+                "{native_id}"
+            );
+            assert!(restored.mail_notes.is_empty() && restored.judge.queue.is_empty());
+            assert_eq!(
+                restored
+                    .take_outbox()
+                    .iter()
+                    .filter(|f| f["type"] == "agent_start")
+                    .count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn unavailable_model_does_not_repeat_tools_or_reopen_untagged_or_past_mail() {
+        for (tagged, ran_tool, previous) in [
+            (true, true, false),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut receiver = lane(dir.path());
+            let mut request = blocked_wake(&mut receiver, "blocked-1", tagged).unwrap();
+            if previous {
+                report_turn(&mut receiver, &request, None, false);
+                request = json!({"message":"New turn"});
+            }
+            let (_, pending) = report_turn(&mut receiver, &request, Some(UNAVAILABLE), ran_tool);
+            assert!(!pending);
+            receiver.restore_mail(false).unwrap();
+            assert!(receiver.mail_notes.is_empty());
+            assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+        }
     }
 
     /// #877: the outbox asks whether a message reached this conversation by its marker, which is text.

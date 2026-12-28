@@ -440,6 +440,8 @@ pub struct StoredSession {
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bot_chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub history_only: bool,
     #[serde(default)]
     pub modified: String,
     #[serde(default)]
@@ -458,6 +460,14 @@ pub struct StoredSession {
     pub elsewhere: Option<OpenElsewhere>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+}
+
+impl StoredSession {
+    /// The agent catalog includes a native bot journal only for its registered Home.
+    /// A stock bot chat can also be a side conversation.
+    pub(super) fn native_home(&self) -> bool {
+        self.bot_chat_id.is_some() && self.path.starts_with("momo-journal:")
+    }
 }
 
 /// `ControlTab | StoredSession`: what a name resolves to (`"busy" in target` is `Tab`).
@@ -559,12 +569,26 @@ pub struct SpawnWorktree {
 #[serde(rename_all = "camelCase")]
 pub struct Spawned {
     pub tab_id: String,
+    /// The owner was already open when the host resolved the saved session.
+    #[serde(default)]
+    pub attached: bool,
+    /// This open added a viewer to an existing tab.
+    #[serde(default)]
+    pub joined: bool,
     /// Present only when the host already bound the requested model at launch.
     pub selected_model: Option<String>,
     #[serde(default)]
     pub worktree: Option<TabWorktree>,
     #[serde(default)]
     pub prepared: Option<String>,
+}
+
+impl Spawned {
+    /// A new viewer of an existing local tab shares its tab id. Only a new
+    /// mirror has a tab of its own that this call can close.
+    pub(super) fn kept_holder(&self, tab: Option<&ControlTab>) -> bool {
+        self.attached && !(self.joined && tab.is_some_and(|tab| tab.viewing))
+    }
 }
 
 /// The saved session a released tab held (`TabActivity` `released`), with what only the host knows of it.
@@ -1786,6 +1810,9 @@ pub struct ItemArgs {
     pub options: Option<Vec<String>>,
     #[serde(default)]
     pub recommended: Option<u32>,
+    /// Pictures shown with `ask` (or with the words around `asks`): local paths.
+    #[serde(default)]
+    pub images: Option<Vec<String>>,
     #[serde(default)]
     pub wait: Option<String>,
     #[serde(default)]
@@ -1822,6 +1849,9 @@ pub struct AskArg {
     pub recommended: Option<u32>,
     #[serde(default)]
     pub multi: bool,
+    /// Pictures shown with this question: local paths.
+    #[serde(default)]
+    pub images: Vec<String>,
 }
 
 /// `momo_room`'s arguments. Member selectors are resolved to bot ids on the host.

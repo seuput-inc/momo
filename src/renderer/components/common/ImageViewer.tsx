@@ -24,6 +24,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
+import { isImageSnapshot } from "../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { MAX_PINCH_SCALE } from "../../lib/pinch-view";
@@ -92,7 +93,10 @@ export function ImageViewer({
 		shown.tabId ?? tabId ?? undefined,
 	);
 	// The bar names the file when there is one, else the picture's own description.
-	const viewerName = shown.path ? (shown.path.split(/[\\/]/).pop() ?? shown.path) : shown.alt;
+	// A kept copy's address (`momo-image:…`) is neither a name nor a file another app could open.
+	const kept: boolean = isImageSnapshot(shown.path);
+	const file = kept ? undefined : shown.path;
+	const viewerName = file ? (file.split(/[\\/]/).pop() ?? file) : shown.alt;
 	// Keeps the picture shown when others leave the gallery, and closes the viewer when it is the one that left.
 	const shownItem = useRef<GalleryImage | null>(null);
 	const lastLive = useRef(live);
@@ -251,7 +255,7 @@ export function ImageViewer({
 							/>
 						</>
 					)}
-					{workspace && shown.path && (
+					{workspace && file && (
 						<IconButton
 							icon={<ExternalLink />}
 							label={t("image.openDefault")}

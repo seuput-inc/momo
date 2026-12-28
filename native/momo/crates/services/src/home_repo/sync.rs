@@ -42,6 +42,7 @@ struct Flight<'a> {
     binding: &'a Binding,
     held: Option<MutexGuard<'a, u64>>,
     asked: bool,
+    refused_push: bool,
 }
 
 enum Advice {
@@ -60,11 +61,24 @@ impl<'a> Flight<'a> {
             binding,
             held: Some(held),
             asked: false,
+            refused_push: false,
         })
     }
 
     fn assist(&mut self, job: &Sync<'_>, claim: &Claim<'_>, healed: bool) -> Result<Advice> {
-        if self.asked || Engine::selected(job.port.model()) == Engine::Rules {
+        // Never present observations to the verified-work adviser. Mixed
+        // projects share a Git batch, never a model context.
+        let project = claim
+            .proposals
+            .first()
+            .and_then(|p| p.proposal.source_project());
+        if self.asked
+            || claim
+                .proposals
+                .iter()
+                .any(|p| p.proposal.observation() || p.proposal.source_project() != project)
+            || Engine::selected(job.port.model()) == Engine::Rules
+        {
             return Ok(Advice::Rules);
         }
         let advice = self.unlocked(job, claim, || {
@@ -266,6 +280,17 @@ impl Binding {
             self.local.relock().inbox.abandon(plan)?;
             return Err(Error::RevisionConflict);
         }
+        if push == Err(Error::RemoteRejected)
+            && plan.origin == Origin::Normal
+            && !plan.keys.is_empty()
+        {
+            // The server may have rejected the write because its identity
+            // or visibility changed during transport. Never extend a
+            // pre-push verification across a refusal.
+            self.git.check_destination()?;
+            self.verify(job)?;
+            self.local.relock().inbox.refused_push(&plan.oid)?;
+        }
         push.and(Err(Error::RemoteRejected))
     }
 
@@ -352,6 +377,7 @@ impl Binding {
         let mut keys = Vec::new();
         let mut curator = None;
         let mut origin = Origin::Normal;
+        let message;
         let (edits, subject) = match task {
             Task::Owner if saved.is_empty() && target.is_none() => {
                 (templates::seed(), "Initialize knowledge repository")
@@ -385,7 +411,8 @@ impl Binding {
                     origin = Origin::Refactor;
                     (edits.clone(), "Organize existing knowledge")
                 } else {
-                    (edits.clone(), "Integrate verified knowledge")
+                    message = super::git::learning_message(&claim.proposals)?;
+                    (edits.clone(), message.as_str())
                 }
             }
         };
@@ -409,6 +436,11 @@ impl Binding {
                 local.sync = SyncState::Clean;
                 self.refresh(&mut local, false)?;
                 Ok(())
+            }
+            Prepared::Unchanged if !keys.is_empty() && origin == Origin::Normal => {
+                // No diff means no new revision to undo. Never assign the
+                // owner's unrelated HEAD to a duplicate proposal.
+                local.inbox.duplicates(&keys)
             }
             Prepared::Unchanged => {
                 let oid = latest.ok_or(Error::RevisionConflict)?;
@@ -596,6 +628,9 @@ impl Binding {
             if local.inbox.dirty()? || local.sync != SyncState::Clean {
                 return Err(Error::RevisionConflict);
             }
+            // Re-elect and revalidate the work, without billing a second
+            // model call for a batch rejected by the transport.
+            flight.asked |= local.inbox.retrying("queued")?;
             (
                 local
                     .inbox
@@ -652,14 +687,28 @@ impl Binding {
             self.apply_claim(job, &claim, edits, engine)?;
             Ok(None)
         })();
+        let withheld = claim
+            .invalid_evidence
+            .get()
+            .is_some_and(|i| job.port.private_submission(&claim.proposals[i]));
         let mut local = self.local.relock();
         local.inbox.release(&claim)?;
+        // Only this flight's refused curator push may keep the binding
+        // usable. An old receipt cannot mask a later verification failure.
+        if matches!(outcome, Err(Error::RemoteRejected)) {
+            flight.refused_push = local.inbox.retrying("unknown")?;
+        }
         if matches!(outcome, Err(Error::Forbidden))
             && let Some(index) = claim.invalid_evidence.get()
         {
-            local
-                .inbox
-                .reject(&claim.election.keys[index], "invalid_evidence")?;
+            let key = &claim.election.keys[index];
+            if withheld {
+                local
+                    .inbox
+                    .quarantine(key, claim.proposals[index].proposal.kind, "forbidden")?;
+            } else {
+                local.inbox.reject(key, "invalid_evidence")?;
+            }
             return Ok(Some(Error::Forbidden));
         }
         if let Some((index, error)) = outcome? {
@@ -755,6 +804,13 @@ impl Binding {
                     Error::Offline => SyncState::Offline,
                     Error::RevisionConflict => SyncState::Conflict,
                     Error::DiskFull => SyncState::Pending,
+                    Error::RemoteRejected
+                        if flight.refused_push
+                            && state.blocked.is_none()
+                            && self.verified.load(Ordering::Acquire) =>
+                    {
+                        SyncState::Pending
+                    }
                     _ => {
                         if self.verified.swap(false, Ordering::AcqRel) {
                             self.epoch.fetch_add(1, Ordering::SeqCst);
@@ -764,6 +820,7 @@ impl Binding {
                 };
             }
         }
+        state.inbox.flush_outcomes();
         self.bump();
         outcome.and(rejection.map_or(Ok(refactored), Err))
     }

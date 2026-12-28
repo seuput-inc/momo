@@ -849,6 +849,61 @@ fn summary_and_delta_preserve_question_time_tail_and_insertion_order() {
     assert!(reseed.get("set").is_none());
 }
 
+/// A paired computer up to 0.18.56 that keeps a group reads its members' questions with these strict shapes and drops
+/// the ones it cannot read, so the leader never gets them (`Ask::of_row` in `service/work/room_reviews.rs`).
+#[test]
+fn a_question_with_pictures_still_reads_on_an_older_paired_computer() {
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[expect(dead_code, reason = "only what it accepts counts")]
+    struct OldDecision {
+        question: String,
+        options: Vec<String>,
+        recommended: Option<u32>,
+        multi: Option<bool>,
+    }
+    #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    #[expect(dead_code, reason = "only what it accepts counts")]
+    struct OldQuestion {
+        text: String,
+        options: Vec<String>,
+        recommended: Option<u32>,
+        id: u64,
+        decisions: Vec<OldDecision>,
+    }
+    let image = |name: &str| crate::agentctl::journal::items::ItemImage {
+        name: name.into(),
+        url: "momo-image:0".into(),
+    };
+    let decision = |images| crate::agentctl::journal::items::ItemDecision {
+        question: "Which?".into(),
+        images,
+        ..Default::default()
+    };
+    let mut store = Items::new(None).unwrap();
+    let mut row = item("z", "b", 1);
+    row.status = "needs_you".into();
+    row.question = Some(ItemQuestion {
+        text: "Two things".into(),
+        images: vec![image("a.png")],
+        decisions: vec![decision(vec![]), decision(vec![image("b.png")])],
+        ..Default::default()
+    });
+    row.event("1970-01-02", "bot", "asked", Some("Two things"));
+    store.add(row).unwrap();
+    let sent = &store.feed_rows(None)["open"][0];
+    let read = serde_json::from_value::<OldQuestion>(sent["question"].clone());
+    assert_eq!(read.map(|question| question.id).unwrap(), 1);
+    assert_eq!(
+        sent["questionImages"],
+        json!([[image("a.png")], [], [image("b.png")]])
+    );
+    // The item itself keeps them where they were asked.
+    let kept = store.get("z").unwrap().question.as_ref().unwrap();
+    assert_eq!((kept.images.len(), kept.decisions[1].images.len()), (1, 1));
+}
+
 #[test]
 fn a_legacy_archive_wake_changes_order_and_revision_in_both_clock_directions() {
     let mut db = Connection::open_in_memory().unwrap();

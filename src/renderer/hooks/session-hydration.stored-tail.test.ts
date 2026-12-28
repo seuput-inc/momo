@@ -9,6 +9,7 @@ import { resetSnapshotsForTest } from "../lib/snapshot-cache";
 import { resetStoredTailsForTest } from "../lib/stored-tail";
 import { dehydrateTab } from "../lib/tab-dehydration";
 import { type MessagesStore, showsUnreadRows } from "../stores/messages";
+import type { SessionStore } from "../stores/session";
 import {
 	deleteSessionRuntime,
 	sessionRuntime,
@@ -85,7 +86,7 @@ beforeEach(() => {
 	names = undefined;
 	state = { sessionId: "sid" };
 	answered = { messages: live, version: "v" };
-	readTail.mockClear();
+	readTail.mockReset();
 	resetSnapshotsForTest();
 	resetStoredTailsForTest();
 	const commandForTab = vi.fn(async (_tabId: string, cmd: RpcCommand) => {
@@ -145,6 +146,87 @@ describe("a saved session's stored rows while its agent starts", () => {
 		await settle();
 		expect(messages().messages).toHaveLength(3);
 		expect(messages().historyRead).toBe(false);
+	});
+
+	it.each([
+		{ status: "error" as const },
+		{ status: "waiting" as const, device: "host" },
+		{ status: "ready" as const, needsAccount: true },
+	])("reads a blocked Home without waking it or changing its account action ($status)", async patch => {
+		const home = { ...patch, sessionPath: "saved_home", pendingSessionPath: undefined, botChatId: "b1" };
+		show(home);
+		show(home);
+		expect(readTail).toHaveBeenCalledExactlyOnceWith(
+			"saved_home",
+			"device" in patch ? patch.device : undefined,
+			"b1",
+		);
+		tail.resolve(stored("home"));
+		await settle();
+		expect(messages().messages).toHaveLength(3);
+		expect(useTabsStore.getState().tabs).toMatchObject([home]);
+		expect(window.omp.rpc.commandForTab).not.toHaveBeenCalled();
+		expect(window.omp.rpc.command).not.toHaveBeenCalled();
+	});
+
+	it("leaves an ordinary account error alone and asks once when its bot id arrives", async () => {
+		const waiting = {
+			status: "error" as const,
+			needsAccount: true,
+			sessionPath: "home",
+			pendingSessionPath: undefined,
+		};
+		show(waiting);
+		expect(readTail).not.toHaveBeenCalled();
+		const home = { ...waiting, botChatId: "b1" };
+		readTail.mockRejectedValueOnce(new Error("unavailable"));
+		show(home);
+		await settle();
+		show(home);
+		show({ ...home, status: "waiting" });
+		expect(readTail).toHaveBeenCalledExactlyOnceWith("home", undefined, "b1");
+		expect(messages().messages).toEqual([]);
+	});
+
+	it("retries an unscoped read once under its bot id and ignores another bot's late answer", async () => {
+		const scoped = Promise.withResolvers<AgentMessage[]>();
+		readTail
+			.mockImplementationOnce(async path => ({ sessionPaths: [path], messages: await tail.promise }))
+			.mockImplementationOnce(async path => ({ sessionPaths: [path], messages: await scoped.promise }));
+		show();
+		show({ status: "error", needsAccount: true, botChatId: "b1" });
+		show({ status: "error", needsAccount: true, botChatId: "b1" });
+		expect(readTail.mock.calls).toEqual([
+			[PATH, undefined, undefined],
+			[PATH, undefined, "b1"],
+		]);
+		tail.resolve(stored("unscoped"));
+		await settle();
+		expect(messages().messages).toEqual([]);
+		readTail.mockResolvedValueOnce({ sessionPaths: [PATH], messages: stored("second") });
+		show({ status: "error", needsAccount: true, botChatId: "b2" });
+		scoped.resolve(stored("first"));
+		await settle();
+		expect(readTail).toHaveBeenLastCalledWith(PATH, undefined, "b2");
+		expect(texts()[0]).toBe("second prompt");
+		expect(messages().messages).toHaveLength(3);
+	});
+
+	it("drops the delayed stored rows once the same Home has a running turn and reads its live page once", async () => {
+		const home = { status: "error" as const, needsAccount: true, botChatId: "b1" };
+		show(home);
+		expect(readTail).toHaveBeenCalledTimes(1);
+		sessionRuntimeStore<SessionStore>("t", "session")!.setState({ isStreaming: true });
+		show({ status: "running", botChatId: "b1" });
+		tail.resolve(stored("late"));
+		await settle();
+		expect(messages().messages).toEqual([]);
+		expect(sessionRuntimeStore<SessionStore>("t", "session")!.getState().isStreaming).toBe(true);
+		show({ status: "ready", botChatId: "b1" });
+		page.resolve();
+		await hydrateTabSession("t");
+		expect(texts()).toEqual(["e-0", "e-1", "e-2"]);
+		expect(readTail).toHaveBeenCalledTimes(1);
 	});
 
 	it("give way to a page asked before they came", async () => {

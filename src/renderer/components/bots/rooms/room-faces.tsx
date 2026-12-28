@@ -15,6 +15,7 @@ import { BotAvatar, type BotMark, BotMarkDot } from "../BotAvatar";
 import { useBotWork } from "../BotWorkCounts";
 import { botPageKey } from "../bot-page";
 import { botsLive } from "../bot-view";
+import type { OpenAsk } from "./room-opened";
 
 /** Where each face stands, by how many are drawn, and how much of the square it takes. */
 const GRID = [
@@ -104,11 +105,19 @@ export function roomAway(room: RoomRef | undefined, hosts: ListedBotsState["remo
 	return host && !host.online ? host.name : undefined;
 }
 
-/** The members with a question still open. */
+/** One row per member: its current question, else the oldest one in its queue. */
+export function openRoomTurns(room: Room) {
+	const open = new Map<string, OpenAsk>();
+	for (const message of room.messages)
+		for (const turn of message.turns)
+			if (turn.state === "asked" && (turn.delivered || !open.has(turn.bot))) open.set(turn.bot, { message, turn });
+	return open;
+}
+
+/** Neither a saved question nor those behind it are running. */
 export function roomAnswering(room: Room): Set<string> {
 	const answering = new Set<string>();
-	for (const message of room.messages)
-		for (const turn of message.turns) if (turn.state === "asked") answering.add(turn.bot);
+	for (const [bot, { turn }] of openRoomTurns(room)) if (!turn.error) answering.add(bot);
 	return answering;
 }
 

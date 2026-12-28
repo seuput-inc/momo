@@ -72,6 +72,63 @@ tokio::task_local! {
     pub(in crate::pool) static LISTED: Box<dyn Fn() -> Value>;
 }
 
+pub(super) async fn for_cleanup(ctx: &Ctx) -> R<Value> {
+    #[cfg(test)]
+    if let Ok(publication) = LISTED.try_with(|rows| rows()) {
+        return if publication.is_array() {
+            Ok(publication)
+        } else {
+            cleanup_rows(publication)
+        };
+    }
+    let mut sessions = cleanup_catalog(profile(ctx)?).await?;
+    for row in sessions.as_array_mut().ok_or_else(no_desktop)? {
+        let path = row["path"].as_str().ok_or_else(no_desktop)?;
+        row["tabId"] = ctx.session_owner(path, None)["tabId"].clone();
+    }
+    Ok(sessions)
+}
+
+/// A display list can fall back to a partial or older copy. Both terminal
+/// history and workspace cleanup need positive confirmation from every
+/// source before concluding that a session no longer exists.
+pub(crate) async fn cleanup_catalog(profile: IpcContext) -> R<Value> {
+    let payload = json!({"scope":"global","versioned":true});
+    let publication = ipc::ipc_sessions_list(profile, vec![payload])
+        .await?
+        .ok_or_else(no_desktop)?;
+    cleanup_rows(publication)
+}
+
+fn cleanup_rows(mut publication: Value) -> R<Value> {
+    let incomplete = || {
+        Fault::new(
+            "sessions_incomplete",
+            "Cannot verify all stored session folders",
+        )
+    };
+    if !["native", "stock", "live"]
+        .iter()
+        .all(|key| publication["sources"][*key] == true)
+    {
+        return Err(incomplete());
+    }
+    let mut sessions = publication["sessions"].take();
+    let rows = sessions.as_array_mut().ok_or_else(incomplete)?;
+    if rows.iter().any(|row| {
+        row["path"].as_str().is_none_or(str::is_empty)
+            || row["cwd"].as_str().is_none_or(str::is_empty)
+    }) {
+        return Err(incomplete());
+    }
+    // The versioned IPC preserves its edition even if a tombstone arrived
+    // while the read was pending. Recheck visibility.
+    rows.retain(|row| {
+        !crate::sessions::deleted::has(row["path"].as_str().unwrap_or_default(), None)
+    });
+    Ok(sessions)
+}
+
 pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
     #[cfg(test)]
     if let Ok(rows) = LISTED.try_with(|rows| rows()) {
@@ -80,13 +137,28 @@ pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
     let profile = profile(ctx)?;
     let device = req["device"].as_str();
     let for_agents = req["forAgents"] == true;
+    let mut sources = None;
     let mut list = if for_agents {
         ipc::peer::agent_sessions(profile.clone(), device, None).await?
     } else {
-        let payload = json!({"scope":"global","device":device});
-        ipc::ipc_sessions_list(profile.clone(), vec![payload])
+        let lookup = req["includeSources"] == true;
+        let payload = json!({"scope":"global","device":device,"versioned":lookup});
+        let mut answer = ipc::ipc_sessions_list(profile.clone(), vec![payload])
             .await?
-            .ok_or_else(no_desktop)?
+            .ok_or_else(no_desktop)?;
+        if lookup {
+            // A numbered publication retains the readiness of each source. Like the
+            // unversioned list, recheck local deletions made while the read was pending.
+            sources = answer.get("sources").cloned();
+            answer = answer["sessions"].take();
+            if device.is_none() {
+                crate::sessions::deleted::retain_visible(
+                    answer.as_array_mut().ok_or_else(no_desktop)?,
+                    |row| row["path"].as_str(),
+                );
+            }
+        }
+        answer
     };
     let snippets = if let Some(query) = req["query"].as_str() {
         let hits = ipc::peer::agent_sessions(profile, device, Some(query)).await?;
@@ -118,15 +190,24 @@ pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
             row["snippet"] = hit;
         }
     }
-    Ok(list)
+    if let Some(sources) = sources {
+        Ok(json!({"sessions": list, "sources": sources}))
+    } else {
+        Ok(list)
+    }
 }
 
 pub(super) async fn visible(ctx: &Ctx, path: &str) -> R<Value> {
-    let rows = list(ctx, &Value::Null).await?;
+    // The owner's agent list checks hidden provider ids and provisional journal aliases, too.
+    // A registered bot Home appears there for discovery only.
+    let native = path.starts_with("momo-journal:");
+    let rows = list(ctx, &json!({"forAgents":native})).await?;
     rows.as_array()
         .into_iter()
         .flatten()
-        .find(|r| r["path"] == path && r["hidden"] == false)
+        .find(|r| {
+            r["path"] == path && r["hidden"] == false && !(native && r["botChatId"].is_string())
+        })
         .cloned()
         .ok_or_else(|| Fault::new("session_not_found", "No visible session for this caller."))
 }

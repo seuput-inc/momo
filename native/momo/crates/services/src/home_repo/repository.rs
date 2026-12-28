@@ -316,7 +316,7 @@ impl Binding {
         Ok(())
     }
 
-    pub fn read(&self, request: &Value) -> Result<Value> {
+    pub fn read(&self, request: &Value, port: &dyn super::curator::CuratorPort) -> Result<Value> {
         let op = request["op"].as_str().ok_or(Error::Forbidden)?;
         let state = if request["automatic"] == true {
             // Automatic retrieval has a short local budget. Never wait behind
@@ -330,11 +330,22 @@ impl Binding {
         }
         let limit = request["limit"].as_u64().unwrap_or(50) as usize;
         match op {
-            "inbox" | "learning" => state.inbox.list(
-                op == "learning",
-                limit,
-                request["offset"].as_u64().unwrap_or(0) as usize,
-            ),
+            "inbox" | "learning" => {
+                let mut result = state.inbox.list(
+                    op == "learning",
+                    limit,
+                    request["offset"].as_u64().unwrap_or(0) as usize,
+                    |submission| port.private_submission(submission),
+                )?;
+                if op == "learning" {
+                    drop(state);
+                    // Missing local Git objects must not hide the durable receipts.
+                    let _ = self
+                        .git
+                        .changed_documents(&mut result, "receipts", "commit");
+                }
+                Ok(result)
+            }
             "conflicts" => {
                 let conflicts = state.inbox.conflicts()?;
                 for c in &conflicts {
@@ -348,7 +359,12 @@ impl Binding {
                 let head: String = state.inbox.get("head")?.ok_or(Error::NotConnected)?;
                 drop(state);
                 if op == "history" {
-                    self.git.history(&head, request["path"].as_str(), limit)
+                    self.git.history(
+                        &head,
+                        request["path"].as_str(),
+                        limit,
+                        request["offset"].as_u64().unwrap_or(0),
+                    )
                 } else {
                     self.git
                         .diff(&head, request["oid"].as_str().ok_or(Error::InvalidPath)?)

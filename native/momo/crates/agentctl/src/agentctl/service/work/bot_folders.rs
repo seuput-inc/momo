@@ -326,6 +326,65 @@ impl Receipts {
 }
 
 impl AgentControl {
+    fn integration(root: &Path, bot: &BotRecord, bots: &Bots) -> Option<PathBuf> {
+        if bot.moving.is_some()
+            || bot.id.trim().is_empty()
+            || bot.id != bot.id.trim()
+            || bots.all().iter().filter(|other| other.id == bot.id).count() != 1
+        {
+            return None;
+        }
+        let folder = Folder::owned(root, bot, bots)?;
+        let home = Path::new(&folder.path);
+        let path = home.join("integration");
+        let checkout = Folder::read(home, &path)?;
+        // A second registration can still own either directory under its previous name.
+        if bots.all().iter().any(|other| {
+            other.folder_identity.as_ref().is_some_and(|id| {
+                *id == checkout.identity || (other.id != bot.id && *id == folder.identity)
+            })
+        }) {
+            return None;
+        }
+        let receipts = Receipts::load(bots).ok()?;
+        if receipts.protected.contains(&checkout.identity)
+            || receipts.pending.contains_key(&checkout.identity)
+            || receipts.pending.contains_key(&folder.identity)
+        {
+            return None;
+        }
+        (folder.unchanged(root) && checkout.unchanged(home)).then_some(path)
+    }
+
+    /// Only a managed bot's direct integration checkout can host reclaimable build output.
+    /// The bot folder itself is never a candidate. A move defers the scan.
+    pub fn integration_folders(&self) -> Vec<PathBuf> {
+        let (Some(root), Ok(_guard)) = (self.bots_root.as_deref(), self.bot_moves.try_read())
+        else {
+            return Vec::new();
+        };
+        let bots = self.bots();
+        bots.all()
+            .iter()
+            .filter_map(|bot| Self::integration(root, bot, &bots))
+            .collect()
+    }
+
+    /// Recheck registration and block bot moves through the caller's final checkout and
+    /// artifact checks. The caller still has to verify the checkout's directory identity.
+    pub fn hold_integration(&self, path: &Path) -> Option<tokio::sync::RwLockReadGuard<'_, ()>> {
+        let guard = self.bot_moves.try_read().ok()?;
+        let root = self.bots_root.as_deref()?;
+        let parent = path.parent()?;
+        let bots = self.bots();
+        let bot = bots
+            .all()
+            .iter()
+            .find(|bot| Path::new(&bot.folder) == parent)?;
+        let checkout = Self::integration(root, bot, &bots)?;
+        (checkout.as_os_str() == path.as_os_str()).then_some(guard)
+    }
+
     pub(super) async fn sweep_once(&self) -> bool {
         if std::mem::replace(&mut self.bots().folders_checked, true) {
             return false;

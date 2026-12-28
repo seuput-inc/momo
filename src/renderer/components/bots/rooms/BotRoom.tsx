@@ -50,6 +50,7 @@ import {
 	EmptyState,
 	IconButton,
 	JumpToLatest,
+	LinkButton,
 	LiveText,
 	PanelErrorBoundary,
 	StatusDot,
@@ -68,14 +69,50 @@ import { RoomFold, RoomWriting } from "./RoomFold";
 import { HEAD_NAME, RoomTo } from "./RoomTo";
 import { shownReplyMode } from "./reply-modes";
 import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useRoomDrafts } from "./room-drafts";
-import { roomAnswering, useRoomAway } from "./room-faces";
+import { openRoomTurns, roomAnswering, useRoomAway } from "./room-faces";
 import { useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
-import { type OpenAsk, useOpened } from "./room-opened";
+import { useOpened } from "./room-opened";
 import { roomParts } from "./room-parts";
 import { amongBots, askedBy, type Member, type Recipients, writingTo } from "./room-recipients";
 
 type Translate = ReturnType<typeof useT>;
+
+/** Older room histories and paired hosts may still send adapter diagnostics with private account ids. */
+function turnError(t: Translate, turn: RoomTurn, device?: string) {
+	const error = turn.error;
+	if (!error) return;
+	const signIn = error.includes("[needs_auth]");
+	if (error.includes("[tab_closed]") && turn.state === "asked") return t("bots.groups.turn.reopening");
+	if (
+		signIn ||
+		/\[needs_account\]|\bacc_[\w-]+|account `[^\x60]+` (?:verification failed|is not registered|is disabled)/i.test(
+			error,
+		)
+	) {
+		return (
+			<>
+				{t(
+					signIn
+						? "bots.groups.turn.signIn"
+						: turn.state === "asked"
+							? "bots.groups.turn.waiting"
+							: "bots.groups.turn.account",
+				)}{" "}
+				<LinkButton
+					onClick={() =>
+						void import("../../../lib/settings-device")
+							.then(({ openSettingsOf }) => openSettingsOf(device, "accounts"))
+							.catch(toastFailure(t("tabs.switchFailed")))
+					}
+				>
+					{t("bots.groups.turn.settings")}
+				</LinkButton>
+			</>
+		);
+	}
+	return error.includes("This session's tab is gone.") ? t("bots.groups.turn.gone") : error;
+}
 
 /** What a member's face is drawn from: its bot, else its id and name when this window lists no such bot. */
 const faceOf = (member: Member | undefined) => member?.bot ?? member;
@@ -115,10 +152,10 @@ export function BotRoom({ room }: { room: Room }) {
 }
 
 /** Stops every answer still open, or one member's. */
-function stopRoom(room: Room, t: Translate, bot?: string) {
+function stopRoom(room: Room, t: Translate, bot?: string, seq?: number) {
 	void useBotsStore
 		.getState()
-		.command({ action: "roomStop", ...toRoom(room), bot })
+		.command({ action: "roomStop", ...toRoom(room), bot, ...(seq === undefined ? {} : { seq }) })
 		.catch(toastFailure(t("bots.groups.stopFailed")));
 }
 
@@ -358,11 +395,7 @@ function RoomChat({
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
 	const elsewhere = asking.filter(({ bot, tabId }) => tabId === undefined || bot.device);
-	// One row for a member, however many posts asked it: the question that is with it, else the oldest.
-	const open = new Map<string, OpenAsk>();
-	for (const message of room.messages)
-		for (const turn of message.turns)
-			if (turn.state === "asked" && (turn.delivered || !open.has(turn.bot))) open.set(turn.bot, { message, turn });
+	const open = openRoomTurns(room);
 	const mode = shownReplyMode(room.replyMode, everyone);
 	const lead = mode.startsWith("bot:") ? mode.slice(4) : undefined;
 	const opened = useOpened(room.messages, open);
@@ -413,7 +446,11 @@ function RoomChat({
 										marks={marks}
 										onGrow={view === "following" ? grow : undefined}
 										onOpen={next => opened.setOpen(turn.bot, next)}
-										onStop={away === undefined ? () => stopRoom(room, t, turn.bot) : undefined}
+										onStop={
+											away === undefined
+												? () => stopRoom(room, t, turn.bot, turn.error ? message.seq : undefined)
+												: undefined
+										}
 										open={opened.isOpen(turn.bot)}
 										recipients={writingTo(turn.bot, message, room.messages, everyone, lead)}
 										room={room}
@@ -575,6 +612,7 @@ function RoomHistory({
 			{messages.slice(start, end).map((message, i) => (
 				<div key={message.id} data-index={start + i} ref={virtual ? list.measureElement : undefined}>
 					<RoomPost
+						roomId={room.id}
 						folds={folds}
 						authorOn={authorDevice(room, everyone, bots, message.author)}
 						device={room.device}
@@ -643,6 +681,7 @@ const TURN_KEY = { stopped: "stopped", failed: "failed" } as const;
 /** One of up to 200 posts. A room update draws only the posts that changed. */
 const RoomPost = memo(
 	function RoomPost({
+		roomId,
 		folds,
 		message,
 		members,
@@ -651,6 +690,7 @@ const RoomPost = memo(
 		authorOn,
 		startOpen,
 	}: {
+		roomId: string;
 		folds: Map<string, Map<number, boolean>>;
 		message: RoomMessage;
 		members: readonly Member[];
@@ -750,8 +790,33 @@ const RoomPost = memo(
 							<li data-bot-room-turn={turn.state} key={turn.bot}>
 								<span className="font-medium">{name(turn)}</span>{" "}
 								<span className={turn.state === "failed" ? "text-(--sc-danger)" : undefined}>
-									{turn.error ?? t(`bots.groups.turn.${TURN_KEY[turn.state as keyof typeof TURN_KEY]}`)}
+									{turnError(t, turn, authorDevice({ id: roomId, device }, members, [], turn.bot)) ??
+										t(`bots.groups.turn.${TURN_KEY[turn.state as keyof typeof TURN_KEY]}`)}
 								</span>
+								{turn.state === "failed" &&
+									turn.retryable &&
+									members.some(member => member.id === turn.bot) && (
+										<Button
+											className="ml-1"
+											size="sm"
+											variant="secondary"
+											aria-label={t("bots.groups.turn.retryFor", { name: name(turn) })}
+											onClick={() =>
+												void useBotsStore
+													.getState()
+													.command({
+														action: "roomRetry",
+														id: roomId,
+														device,
+														seq: message.seq,
+														bot: turn.bot,
+													})
+													.catch(toastFailure(t("bots.groups.postFailed")))
+											}
+										>
+											{t("bots.groups.turn.retry")}
+										</Button>
+									)}
 							</li>
 						))}
 					</ul>
@@ -760,6 +825,7 @@ const RoomPost = memo(
 		);
 	},
 	(before, after) =>
+		before.roomId === after.roomId &&
 		before.device === after.device &&
 		before.authorOn === after.authorOn &&
 		before.members === after.members &&
@@ -800,6 +866,7 @@ function RoomWorking({
 }) {
 	const t = useT();
 	const live = useLiveRoom(room, rows => rows[turn.bot]);
+	const blocked = turnError(t, turn, device);
 	// Mounting, thinking and replacing text can all change the row without adding a character.
 	useLayoutEffect(() => {
 		onGrow?.();
@@ -818,29 +885,53 @@ function RoomWorking({
 	return (
 		<article className="flex gap-2.5" data-bot-room-live={turn.bot} data-phase={live?.phase}>
 			{bot && (
-				<BotAvatar bot={bot} className="mt-0.5" mark={run?.ask ? "needsYou" : null} size={24} working={!run?.ask} />
+				<BotAvatar
+					bot={bot}
+					className="mt-0.5"
+					mark={run?.ask ? "needsYou" : null}
+					size={24}
+					working={!run?.ask && !blocked}
+				/>
 			)}
 			<div className="min-w-0 flex-1">
 				<div className="flex items-center gap-1.5 text-sc-sm">
 					<span className={`${HEAD_NAME} truncate font-semibold`}>{name}</span>
 					{words && <RoomTo to={to} />}
-					{!run?.ask && <WorkingArc state="turn" />}
-					<span
-						className="min-w-0 max-w-max flex-1 truncate text-sc-xs text-(--sc-text-muted)"
-						data-bot-room-doing
-					>
-						<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run)} />
-					</span>
-					{onStop && (
-						<IconButton
-							className="ml-auto"
-							icon={<Square />}
-							label={t("bots.groups.stopOne", { name })}
-							onClick={onStop}
-							size="sm"
-						/>
+					{!blocked && !run?.ask && <WorkingArc state="turn" />}
+					{!blocked && (
+						<span
+							className="min-w-0 max-w-max flex-1 truncate text-sc-xs text-(--sc-text-muted)"
+							data-bot-room-doing
+						>
+							<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run)} />
+						</span>
 					)}
+					{onStop &&
+						(blocked ? (
+							<Button
+								className="ml-auto"
+								size="sm"
+								variant="ghost"
+								aria-label={t("bots.groups.turn.cancelFor", { name })}
+								onClick={onStop}
+							>
+								{t("bots.groups.turn.cancel")}
+							</Button>
+						) : (
+							<IconButton
+								className="ml-auto"
+								icon={<Square />}
+								label={t("bots.groups.stopOne", { name })}
+								onClick={onStop}
+								size="sm"
+							/>
+						))}
 				</div>
+				{blocked && (
+					<p className="text-sc-sm text-(--sc-text-muted)" role="status">
+						{blocked}
+					</p>
+				)}
 				{text && to.bots.length > 0 ? (
 					<RoomWriting onToggle={() => onOpen(!open)} open={open} text={text}>
 						{words}

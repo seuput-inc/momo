@@ -109,6 +109,7 @@ export interface AutoCleanupRun {
 	/** The first run after the upgrade: it showed what it would remove and removed nothing. */
 	preview: boolean;
 	counts: Partial<Record<AutoCleanupOutcome, number>>;
+	/** Net increase in usable space. Row sizes can include shared blocks. */
 	freedBytes: number;
 	/** Removed, would-remove and failed rows, then kept ones. */
 	rows: AutoCleanupRunRow[];

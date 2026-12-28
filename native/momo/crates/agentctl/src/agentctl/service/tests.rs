@@ -177,7 +177,27 @@ fn cleanups_and_refusals() {
     replay("inUseRefusal", |a| {
         text(in_use_refusal(&tab(&a[0]), flags(&a[1])))
     });
-    replay("startFailure", |a| text(start_failure(&tab(&a[0]))));
+    // Retain the captured diagnostics and truncation. The old launcher's name and
+    // the empty diagnostic have been replaced by session-level instructions.
+    for case in cases("startFailure") {
+        let old = case.out.unwrap();
+        let expected = old
+            .as_str()
+            .unwrap()
+            .replace(
+                "The session could not start: its omp process exited",
+                "The session ended before it was ready",
+            )
+            .replace(
+                "The session could not start: its omp failed to start",
+                "The session could not start",
+            )
+            .replace(
+                ", and it gave no reason.",
+                ". Open the conversation on its computer to check its status.",
+            );
+        assert_eq!(start_failure(&tab(&case.args[0])), expected);
+    }
     replay("hookFailure", |a| text(hook_failure(&from(&a[0]))));
     replay("unanswered", |a| {
         let error = match &a[0] {

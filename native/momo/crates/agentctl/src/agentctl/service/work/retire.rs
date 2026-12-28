@@ -202,6 +202,8 @@ pub struct BuildUsers {
     pub sessions: HashSet<String>,
     pub(in crate::agentctl::service) worktrees: HashSet<String>,
     pub(in crate::agentctl::service) branches: HashSet<String>,
+    pub(in crate::agentctl::service) local_only: Option<HashSet<(String, String)>>,
+    pub damaged_receipts: bool,
 }
 
 impl BuildUsers {
@@ -218,6 +220,16 @@ impl BuildUsers {
     /// A local worker's branch can outlive its checkout and its catalog entry.
     pub fn uses_branch(&self, name: &str) -> bool {
         self.branches.contains(name)
+            || self
+                .local_only
+                .as_ref()
+                .is_some_and(|owned| !owned.iter().any(|(_, branch)| branch == name))
+    }
+
+    pub fn unverified_checkout(&self, path: &str) -> bool {
+        self.local_only
+            .as_ref()
+            .is_some_and(|owned| !owned.iter().any(|(cwd, _)| cwd == path))
     }
 }
 
@@ -269,8 +281,17 @@ impl AgentControl {
                 }
             }
         }
-        if !users.sessions.is_empty() {
+        if !users.sessions.is_empty() || users.local_only.is_some() {
             for worker in self.bots().all().iter().flat_map(|bot| &bot.workers) {
+                if let Some(owned) = &mut users.local_only
+                    && worker.device.is_none()
+                    && worker.origin == Some(WorkerOrigin::Opened)
+                    && !worker.cwd.is_empty()
+                    && let Some(branch) = &worker.branch
+                    && branch.starts_with("momo/agent/")
+                {
+                    owned.insert((worker.cwd.clone(), branch.clone()));
+                }
                 if worker.device.is_none() && users.uses_session(&worker.session) {
                     users.worktrees.insert(worker.cwd.clone());
                     users.branches.extend(worker.branch.iter().cloned());
@@ -1034,11 +1055,9 @@ impl AgentControl {
                 .reclaim_worktree(&worktree, tab.as_ref(), &ask)
                 .await
             {
-                Ok(true) => {
-                    let mut mem = control.mem();
-                    mem.reclaim_after
-                        .insert(worktree.path, (turn, f64::INFINITY));
-                }
+                // A successful move can leave other outputs behind. Keep the
+                // finite recheck installed above even on a partial success.
+                Ok(true) => crate::disk::invalidate_usage(),
                 Ok(false) => {}
                 Err(error) => eprintln!(
                     "[auto-close] kept the build output of {}: {}",
