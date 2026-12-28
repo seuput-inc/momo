@@ -8,7 +8,7 @@
  * long post says instead. `&groups=idle`: nobody answers and nothing is in progress. `&workers=1`: the bots carry their
  * workers, as a host lists them: Ada's and Rex's at work, and Mina's finished one with a branch to merge.
  * `&groups=asks`: posts to one, two, four and all of six bots, two of them with long names, for the line that says whom a
- * post is for (`e2e/bot-group-recipients.e2e.ts`).
+ * post is for (`e2e/bot-group-recipients.e2e.ts`). `&names=long` gives those two their long names in any other view.
  */
 import type { Bot, BotsRequest, BotsState, Item, Room, RoomLive, RoomMessage, RoomTurn } from "../../shared/bots";
 import type { ItemsV2Reply } from "../../shared/items-v2";
@@ -24,6 +24,8 @@ const talk = () => new URLSearchParams(location.search).get("groups") === "talk"
 const idle = () => new URLSearchParams(location.search).get("groups") === "idle";
 /** Posts to one bot and to many, some with long names. */
 const asks = () => new URLSearchParams(location.search).get("groups") === "asks";
+/** Two of the bots have names no narrow row holds whole. */
+const longNames = () => asks() || new URLSearchParams(location.search).get("names") === "long";
 const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 const bot = (id: string, name: string, specialty: string, over: Partial<Bot> = {}): Bot => ({
@@ -81,9 +83,15 @@ export function groupBots(): Bot[] {
 		bot("ada", ko() ? "에이다" : "Ada", text[0], { avatarColor: "iris", avatarShape: "orb", ...team }),
 		bot("rex", ko() ? "렉스" : "Rex", text[1], { avatarColor: "mint", avatarShape: "cat", ...team }),
 		bot("mina", ko() ? "미나" : "Mina", text[2], { avatarColor: "apricot", avatarShape: "cloud", ...team }),
-		bot("doc", asks() ? long[0] : ko() ? "도도" : "Dodo", text[3], { avatarColor: "sky", avatarShape: "pebble" }),
+		bot("doc", longNames() ? long[0] : ko() ? "도도" : "Dodo", text[3], {
+			avatarColor: "sky",
+			avatarShape: "pebble",
+		}),
 		bot("sora", ko() ? "소라" : "Sora", text[4], { avatarColor: "mint", avatarShape: "orb" }),
-		bot("haru", asks() ? long[1] : ko() ? "하루" : "Haru", text[5], { avatarColor: "iris", avatarShape: "cloud" }),
+		bot("haru", longNames() ? long[1] : ko() ? "하루" : "Haru", text[5], {
+			avatarColor: "iris",
+			avatarShape: "cloud",
+		}),
 		// In no group, so Bots still lists one beside the groups.
 		...(many() ? [bot("noa", ko() ? "노아" : "Noa", "", { avatarColor: "sky", avatarShape: "orb" })] : []),
 	];

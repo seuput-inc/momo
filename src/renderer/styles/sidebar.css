@@ -112,6 +112,44 @@ html:not([data-input="touch"]) .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) [
 	margin-inline-end: 1px;
 }
 
+/* A group's members stand two on a line, in one column only where half a line is under 104 px (a list dragged close to
+   its 220 px minimum). A lone member has the whole line. */
+.omp-sidebar-bot-members {
+	--bot-member-min: 6.5rem;
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(max(var(--bot-member-min), calc(50% - 2px)), 1fr));
+	gap: 1px var(--sc-space-1);
+	padding-inline-start: var(--sc-space-1-5);
+}
+
+.omp-sidebar-bot-members > * {
+	min-width: 0;
+}
+
+.omp-session-sidebar .omp-sidebar-bot-members .omp-sidebar-bot-row {
+	--sc-bot-face: 20px;
+	gap: var(--sc-space-1);
+	padding: 0 var(--sc-space-1);
+}
+
+/* The name keeps three characters. The counts take the rest, those with no room whole wrapping out of sight, the least
+   urgent first (the row's tooltip and description say them all). */
+.omp-sidebar-bot-members [data-list-row-body] {
+	flex: 1 1 0;
+	min-width: calc(var(--sc-font-sm) * 3.25);
+}
+
+.omp-sidebar-bot-members .omp-sidebar-bot-counts {
+	--bot-count-icon: var(--sc-icon-glyph-fill);
+	flex: 0 1 auto;
+	justify-content: flex-end;
+	gap: 1em var(--sc-space-1);
+	height: max(var(--sc-icon-md), 1.2em);
+	overflow: hidden;
+	color: var(--sc-text-muted);
+	font-size: var(--sc-font-2xs);
+}
+
 /* A finger gets the full end of the row, not a hit box extending into its neighbour. */
 html[data-input="touch"] .omp-sidebar-bot-row:has(.omp-sidebar-bot-fold) {
 	padding-inline-end: var(--sc-row-action);
