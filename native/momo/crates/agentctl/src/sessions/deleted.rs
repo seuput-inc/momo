@@ -760,7 +760,7 @@ pub fn has(path: &str, device: Option<&str>) -> bool {
 
 /// Filter a local publication against one snapshot of the profile's tombstones.
 /// Do not reopen the store or reacquire its lock for every row in a long history.
-pub(super) fn retain_visible<T>(rows: &mut Vec<T>, path: impl Fn(&T) -> Option<&str>) {
+pub fn retain_visible<T>(rows: &mut Vec<T>, path: impl Fn(&T) -> Option<&str>) {
     let current = stores().current.clone();
     with(current.as_deref(), |store| {
         rows.retain(|row| path(row).is_some_and(|path| store.get(path, None).is_none()));

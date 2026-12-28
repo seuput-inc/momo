@@ -636,7 +636,7 @@ impl AgentControl {
             for row in &rows {
                 // A native Home is addressable through bot:<name> only. Do not
                 // let its listing become an alternate send/reopen/delete path.
-                if row.bot_chat_id.is_some() && row.path.starts_with("momo-journal:") {
+                if row.native_home() {
                     if mem
                         .stored
                         .get(&row.id)
@@ -670,6 +670,7 @@ impl AgentControl {
                 .iter()
                 .zip(&paces)
                 .map(|(row, pace)| {
+                    let own_closed = !row.hidden && self.own_closed(&state, caller, row);
                     join::boxed(async move {
                         if row.hidden {
                             return ListLine {
@@ -678,9 +679,16 @@ impl AgentControl {
                             };
                         }
                         let title = stored_title(row);
+                        let live = self.live_tab(tabs, row);
+                        let tab = live
+                            .as_ref()
+                            .map(|t| t.tab_id.as_str())
+                            .or(row.tab_id.as_deref());
+                        let action =
+                            super::text::stored_action(row, tab, &caller.tab_id, own_closed);
                         let elsewhere =
                             open_elsewhere_text(row, self.stored_step(row).await.as_deref());
-                        let open = match (&row.tab_id, elsewhere.is_empty()) {
+                        let open = match (tab, elsewhere.is_empty()) {
                             (_, false) => format!("; {elsewhere}"),
                             (Some(tab_id), true) => format!("; open in tab {tab_id}"),
                             (None, true) => String::new(),
@@ -709,6 +717,7 @@ impl AgentControl {
                             head: format!("- {} \"{}\"", row.id, one_line(&title, 80)),
                             details: vec![
                                 Shared(format!("folder {}", row.cwd)),
+                                Shared(action),
                                 Session(format!(
                                     "{} message(s); {}{facts}{pace}; changed {}{open}{hit}",
                                     row.messages, row.status, row.modified,
@@ -741,7 +750,7 @@ impl AgentControl {
         };
         let (common, shown) = list_text(lines.iter());
         Ok(format!(
-            "{} session{} {where_}{}{common}:\n{shown}{more}\nRead one with momo_session_read; open it again with momo_session_open {{\"reopen\":\"<id>\"}}.\n{}",
+            "{} session{} {where_}{}{common}:\n{shown}{more}\n{}",
             rows.len(),
             if rows.len() == 1 { "" } else { "s" },
             args.query

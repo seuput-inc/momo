@@ -80,13 +80,28 @@ pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
     let profile = profile(ctx)?;
     let device = req["device"].as_str();
     let for_agents = req["forAgents"] == true;
+    let mut sources = None;
     let mut list = if for_agents {
         ipc::peer::agent_sessions(profile.clone(), device, None).await?
     } else {
-        let payload = json!({"scope":"global","device":device});
-        ipc::ipc_sessions_list(profile.clone(), vec![payload])
+        let lookup = req["includeSources"] == true;
+        let payload = json!({"scope":"global","device":device,"versioned":lookup});
+        let mut answer = ipc::ipc_sessions_list(profile.clone(), vec![payload])
             .await?
-            .ok_or_else(no_desktop)?
+            .ok_or_else(no_desktop)?;
+        if lookup {
+            // A numbered publication retains the readiness of each source. Like the
+            // unversioned list, recheck local deletions made while the read was pending.
+            sources = answer.get("sources").cloned();
+            answer = answer["sessions"].take();
+            if device.is_none() {
+                crate::sessions::deleted::retain_visible(
+                    answer.as_array_mut().ok_or_else(no_desktop)?,
+                    |row| row["path"].as_str(),
+                );
+            }
+        }
+        answer
     };
     let snippets = if let Some(query) = req["query"].as_str() {
         let hits = ipc::peer::agent_sessions(profile, device, Some(query)).await?;
@@ -118,15 +133,24 @@ pub(super) async fn list(ctx: &Ctx, req: &Value) -> R<Value> {
             row["snippet"] = hit;
         }
     }
-    Ok(list)
+    if let Some(sources) = sources {
+        Ok(json!({"sessions": list, "sources": sources}))
+    } else {
+        Ok(list)
+    }
 }
 
 pub(super) async fn visible(ctx: &Ctx, path: &str) -> R<Value> {
-    let rows = list(ctx, &Value::Null).await?;
+    // The owner's agent list checks hidden provider ids and provisional journal aliases, too.
+    // A registered bot Home appears there for discovery only.
+    let native = path.starts_with("momo-journal:");
+    let rows = list(ctx, &json!({"forAgents":native})).await?;
     rows.as_array()
         .into_iter()
         .flatten()
-        .find(|r| r["path"] == path && r["hidden"] == false)
+        .find(|r| {
+            r["path"] == path && r["hidden"] == false && !(native && r["botChatId"].is_string())
+        })
         .cloned()
         .ok_or_else(|| Fault::new("session_not_found", "No visible session for this caller."))
 }

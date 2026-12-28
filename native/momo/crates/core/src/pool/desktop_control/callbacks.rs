@@ -773,7 +773,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         Some(_) => crate::agent::BackendId::Omp,
         None => backend(ctx, caller)?,
     };
-    let start = if device.is_some() {
+    let start = if device.is_some() || opening.is_some() {
         let backend = paired
             .map(|_| {
                 serde_json::from_value(request["backend"].clone()).map_err(Fault::invalid_params)
@@ -864,23 +864,53 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         if let Some(path) = path
             && device.is_none()
         {
-            let row = stored::visible(ctx, path).await?;
+            let mut row = stored::visible(ctx, path).await?;
             if let Some(tab) = row["tabId"].as_str() {
-                let held = json!({"tabId":tab});
+                let held = json!({"tabId":tab,"attached":true});
                 settle(opening, &held);
                 return Ok(held);
             }
-            if !path.ends_with(".jsonl") {
+            let profile = stored::profile(ctx)?;
+            let native = path.starts_with("momo-journal:");
+            if native {
+                let saved = crate::sessions::ipc::opening_row(profile.clone(), path).await?;
+                // A stable reference can lead to a different lane after a model switch.
+                // The original journal's visibility does not grant access to that lane.
+                let file = saved["path"].as_str().ok_or_else(gone)?;
+                if file != path {
+                    row = stored::visible(ctx, file).await?;
+                }
+                if let Some(held) =
+                    crate::ipc::tabs::opening::attach_live(win, &saved, None, true).await?
+                {
+                    settle(opening, &held);
+                    // A background lookup returns the holder without showing another view.
+                    if let Some(tab) = held["ownerTabId"].as_str() {
+                        return Ok(json!({"tabId":tab,"attached":true}));
+                    }
+                    return Ok(held);
+                }
+                let handle = crate::ipc::tabs::opening::owner_resume(&profile, file, None)
+                    .await?
+                    .ok_or_else(gone)?;
+                descriptor.session_path = Some(handle.native_id.clone());
+                descriptor.backend = Some(handle.backend);
+                descriptor.resume_handle = Some(handle);
+            } else if !path.ends_with(".jsonl") {
                 return Err(unsupported("reopening this backend"));
             }
-            let cwd = row["cwd"].as_str().ok_or_else(gone)?;
+            let cwd = match &descriptor.resume_handle {
+                Some(handle) => handle.cwd.as_deref().and_then(std::path::Path::to_str),
+                None => row["cwd"].as_str(),
+            }
+            .ok_or_else(gone)?;
             if !tokio::fs::metadata(cwd).await.is_ok_and(|m| m.is_dir()) {
                 // Only the visible catalog row can name the folder. The disk-care
                 // lookup offers its saved record even when restoration was not requested.
                 let mut info = json!({"folder":cwd,"missing":true});
                 crate::sessions::ipc::restore_folder(
-                    &stored::profile(ctx)?,
-                    path,
+                    &profile,
+                    row["path"].as_str().ok_or_else(gone)?,
                     &mut info,
                     descriptor.restore_saved && row["kind"] != "chat",
                 )
@@ -891,6 +921,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
             }
             descriptor.cwd = Some(cwd.into());
             descriptor.chat = row["kind"] == "chat";
+            if native && descriptor.chat {
+                descriptor.chat_home.clone_from(&descriptor.cwd);
+            }
         }
         let opened = pool::spawn_page_tab(Some(DESKTOP), win, descriptor)
             .await
@@ -922,7 +955,7 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         let id = reply["tabId"].as_str().ok_or_else(|| {
             Fault::new("spawn_failed", "The desktop could not open this session.")
         })?;
-        if let Some(parent) = opener {
+        if let Some(parent) = opener.filter(|_| reply["attached"] != true) {
             ctx.set_tab_opener(id, Some(&parent)).await?;
         }
         return Ok(reply);
@@ -1987,6 +2020,140 @@ async fn a_goals_first_message_names_the_session_its_run_serves() {
         assert_eq!(claimed(), !busy, "{answer}");
     }
     ctx.name_lane("held", None);
+}
+
+#[tokio::test]
+async fn desktop_control_reopens_codex_with_its_original_account_and_folder() {
+    // The desktop, catalog and account registry live for the lifetime of the process.
+    const CHILD: &str = "MOMO_TEST_CONTROL_CODEX_REOPEN";
+    if std::env::var_os(CHILD).is_none() {
+        let home = tempfile::tempdir().unwrap();
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("MOMO_TEST_MOMO_HOME", home.path())
+            .env("PI_CODING_AGENT_DIR", home.path().join("agent"))
+            .current_dir(home.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        assert!(
+            child.status.success() && out.contains("1 passed"),
+            "{out}\n{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return;
+    }
+    crate::server::registry();
+    on_pool(Some(DESKTOP), |_| {
+        Box::pin(async {
+            use crate::agent::{
+                BackendId, ConversationMessage, JournalEntry, JournalHeader, JournalStore,
+                ProviderCliKind, ResumeHandle,
+            };
+            use crate::sessions::{deleted, ipc, journal_ref};
+            let (dir, ctx) = pool::desktop_resume::test_desktop_without_omp();
+            let profile = dir.path();
+            let project = profile.join("project");
+            std::fs::create_dir(&project).unwrap();
+            let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+            let accounts = ["first", "owner"].map(|id| json!({
+                "id":id,"kind":"provider_cli","backend":backend,"label":id,"enabled":true,
+                "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+                "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":format!("codex/{id}"),
+                    "env_var":"CODEX_HOME","secret_ref":id}
+            }));
+            std::fs::write(
+                profile.join("accounts.json"),
+                json!({"version":2,"revision":1,"accounts":accounts}).to_string(),
+            ).unwrap();
+            crate::accounts::configure_profile_dir(profile);
+            let journals = JournalStore::new(profile.join("agent-journals"));
+            let save = |native: &str, cwd: &std::path::Path, account: &str| {
+                let id = ResumeHandle::new(backend, native).journal_id().unwrap();
+                let mut header = JournalHeader::new(&id, backend);
+                header.cwd = Some(cwd.to_owned());
+                header.metadata.insert("catalogNativeId".into(), native.into());
+                header.metadata.insert("accountId".into(), account.into());
+                journals.create_new(&header).unwrap();
+                journals.append_entry(&id, &JournalEntry::Message {
+                    seq: 1, timestamp_ms: 1, message: ConversationMessage::user("fixture"),
+                }).unwrap();
+                journal_ref(backend, &id)
+            };
+            let native = "thread-owned-by-second-account";
+            let path = save(native, &project, "owner");
+            let archive = save("thread-missing-owner", &project, "unavailable");
+            let bot = profile.join("bots").join("Ada");
+            std::fs::create_dir_all(&bot).unwrap();
+            let handle = ResumeHandle::new(backend, "home-thread");
+            std::fs::write(
+                profile.join("bots.json"),
+                json!([{"id":"ada","name":"Ada","folder":bot,
+                    "home":handle.native_id,"homeHandle":handle}]).to_string(),
+            ).unwrap();
+            let home = save(&handle.native_id, &bot, "owner");
+            std::fs::write(journals.path_for("broken").unwrap(), b"{}\n").unwrap();
+            let events = ctx.with(|p| {
+                p.windows.entry(6).or_default();
+                p.active_by_window.insert(6, "held".into());
+                p.entry_mut("held").unwrap().cwd = Some(profile.to_string_lossy().into_owned());
+                p.desktop.as_ref().unwrap().events.clone()
+            });
+            ipc::start_desktop(events, profile, profile.to_str().unwrap(),
+                json!({"file":profile.join("bots.json"),"root":profile.join("bots")}));
+            let args = json!({"callerTabId":"held","request":{"sessionPath":path,"device":null}});
+            let catalog = dispatch(&ctx, "stored", &json!({"includeSources":true})).await.unwrap();
+            assert_eq!(catalog["sources"]["native"], false, "{catalog}");
+            assert!(catalog["sessions"].as_array().unwrap().iter().any(|r| r["path"] == path));
+            let listed = dispatch(&ctx, "stored", &json!({"forAgents":true})).await.unwrap();
+            assert!(listed.as_array().unwrap().iter().any(|r| r["path"] == home && r["botChatId"] == "ada"));
+            for (denied, code) in [(home, "session_not_found"), (archive, "session_not_open")] {
+                let mut request = args.clone();
+                request["request"]["sessionPath"] = json!(denied);
+                assert_eq!(dispatch(&ctx, "spawn", &request).await.unwrap_err().code, code);
+                assert_eq!(ctx.with(|p| p.entries.len()), 1);
+            }
+            let row = stored::visible(&ctx, &path).await.unwrap();
+            assert_eq!(row["historyOnly"], false, "{row}");
+            let opened = dispatch(&ctx, "spawn", &args).await.unwrap();
+            let tab = opened["tabId"].as_str().unwrap();
+            ctx.with(|p| {
+                let entry = p.entry(tab).unwrap();
+                assert_eq!(entry.backend, Some(backend));
+                assert_eq!(entry.account_id.as_deref(), Some("owner"));
+                assert_eq!(entry.cwd.as_deref(), project.to_str());
+                assert_eq!(entry.session_file.as_deref(), Some(native));
+                let handle = entry.resume_handle.as_ref().unwrap();
+                assert_eq!(handle.account_id(), Some("owner"));
+                assert_eq!(handle.native_id, native);
+                assert!(entry.background);
+                assert!(!entry.agent_opened);
+            });
+            assert!(!deleted::asked(&path));
+            let joined = dispatch(&ctx, "spawn", &args).await.unwrap();
+            assert_eq!(joined["tabId"], tab);
+            assert_eq!(joined["attached"], true);
+            assert_eq!(ctx.with(|p| p.entries.len()), 2);
+            ctx.release(tab).await.unwrap();
+            let prefs = stored::prefs(&ctx).unwrap();
+            for hidden in [native, path.as_str()] {
+                crate::prefs::set(&prefs, "sidebar.agentHidden", json!([hidden])).unwrap();
+                assert_eq!(dispatch(&ctx, "spawn", &args).await.unwrap_err().code, "session_not_found");
+                assert!(deleted::asked(&path));
+            }
+            crate::prefs::set(&prefs, "sidebar.agentHidden", json!([])).unwrap();
+            deleted::add_of(native, None, Some(backend));
+            assert_eq!(dispatch(&ctx, "spawn", &args).await.unwrap_err().code, "session_not_found");
+            assert_eq!(ctx.with(|p| p.entries.len()), 1);
+        })
+    }).await.unwrap();
 }
 
 /// `formal/worker-reopen` F7: an agent that messages a closed worker opens it again here. An automatic retirement hears
