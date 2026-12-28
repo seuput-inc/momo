@@ -389,7 +389,7 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 	await expect(
 		document(page).locator('[data-wiki-link^="decisions/search"], [data-wiki-link^="lessons/search"]').last(),
 	).toBeVisible();
-	await expect(page.locator("[data-home-aside]")).toContainText("Update");
+	await expect(page.locator("[data-home-aside]")).toContainText("문서 수정");
 });
 
 test("offline, creates, edits and renames refresh the tree, graph and backlinks without a push", async () => {
@@ -640,8 +640,10 @@ test("the graph's types, highlights, layouts and minimap are switches that this 
 	await expect(rows).toHaveCount(1);
 	await expect(rows).toContainText("용량 계획");
 	await page.locator('[data-graph-highlight="recent"]').click();
-	await expect(rows).toHaveCount(1);
-	await expect(rows).toContainText("한글 입력 교훈");
+	// The documents of the commits the curator made, and no other.
+	await expect(rows).toHaveCount(7);
+	await expect(rows.locator("button", { hasText: "한글 입력 교훈" })).toHaveCount(1);
+	await expect(rows.locator("button", { hasText: "용어집" })).toHaveCount(0);
 	await page.locator('[data-graph-highlight="recent"]').click();
 	await page.locator("[data-graph-list]").click();
 
@@ -677,8 +679,7 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await shoot(page, "history-dark");
 	await page.locator("[data-home-revert]").click();
 	await expect(commits).toHaveCount(before + 1);
-
-	await expect(commits.first()).toContainText("되돌림");
+	await expect(commits.first()).toHaveAccessibleName(/되돌림/);
 
 	await view(page, "inbox");
 	await expect(page.locator('[data-home-part="missing"]')).toContainText("용량 계획");

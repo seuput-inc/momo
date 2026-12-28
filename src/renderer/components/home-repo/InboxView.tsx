@@ -73,7 +73,7 @@ export function InboxView({
 		<div className="flex min-h-0 flex-1 flex-col" data-home-inbox>
 			<div
 				data-home-bar
-				className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-(--sc-line) px-1.5 py-1 [--hit-gap-x:10px] [--hit-gap-y:4px]"
+				className="flex shrink-0 flex-wrap items-center gap-x-2.5 gap-y-1 border-b border-(--sc-line) px-1.5 py-1.5 [--hit-gap-x:10px] [--hit-gap-y:4px]"
 			>
 				{leading}
 				{found && (
