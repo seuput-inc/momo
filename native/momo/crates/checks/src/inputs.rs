@@ -196,14 +196,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
-    let out = child_command("git")
+    let mut cmd = child_command("git");
+    for name in crate::GIT_SELECTOR_VARS {
+        cmd.env_remove(name);
+    }
+    let out = cmd
         .args(args)
         .current_dir(dir)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove("GIT_DIR")
-        .env_remove("GIT_WORK_TREE")
-        .env_remove("GIT_INDEX_FILE")
         .output()
         .ok()?;
     out.status.success().then_some(out.stdout)
@@ -463,6 +464,125 @@ fn hash_file(path: &Path) -> io::Result<String> {
 /// updates a write time at the clock's 1-16 ms resolution, HFS+ and FAT keep whole seconds), leaving size and times
 /// as the cache saw them with new bytes: git's "racy clean" case. Its hash is not cached, so the next look hashes it.
 const RACY: Duration = Duration::from_secs(3);
+
+/// An observed foreground check can attest to the workspace's source tree,
+/// never to the CLI's reusable suite or its environment. Include uncommitted
+/// and new inputs. Build artifacts ignored by Git are not source inputs.
+pub(crate) fn session_digest(
+    root: &Path,
+    cwd: &Path,
+    edited: Option<&str>,
+    started: std::time::SystemTime,
+) -> Option<String> {
+    let root = fs::canonicalize(root).ok()?;
+    let cwd = fs::canonicalize(cwd).ok()?;
+    if !cwd.is_dir() || !cwd.starts_with(&root) || root.parent().is_none() {
+        return None;
+    }
+    let mut hash = Sha256::new();
+    digest_entry(&mut hash, root.to_str()?, cwd.to_str()?);
+    let mut record = |relative: &str, explicit: bool| -> Option<()> {
+        let path = root.join(relative);
+        let meta = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                digest_entry(&mut hash, relative, "deleted");
+                return Some(());
+            }
+            Err(_) => return None,
+        };
+        // The blocking job may be scheduled after the process has exited.
+        // Never credit a file that was changed after the command began.
+        let age = started.duration_since(meta.modified().ok()?).ok()?;
+        let stat = stat_of(&meta);
+        digest_entry(&mut hash, relative, &format!("{stat:?}"));
+        if meta.is_symlink() {
+            if explicit {
+                return None;
+            }
+            let link = fs::read_link(&path).ok()?;
+            digest_entry(&mut hash, relative, link.to_str()?);
+        } else if meta.is_file() {
+            // As with the CLI's stat cache, very recent files need a content
+            // comparison, even if a write preserved their apparent size/time.
+            if explicit || age < RACY {
+                if !fs::canonicalize(&path).ok()?.starts_with(&root) {
+                    return None;
+                }
+                digest_entry(&mut hash, relative, &hash_file(&path).ok()?);
+            }
+        } else {
+            return None;
+        }
+        Some(())
+    };
+    // Include the edited input even when local Git ignores or a generated
+    // directory would hide it. This path comes from a live tool event.
+    if let Some(path) = edited {
+        if !Path::new(path)
+            .components()
+            .all(|part| matches!(part, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        record(path, true)?;
+    }
+    if root.ancestors().any(|dir| dir.join(".git").exists()) {
+        let paths = git(
+            &root,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--",
+                ".",
+            ],
+        )?;
+        let mut files = std::str::from_utf8(&paths)
+            .ok()?
+            .split_terminator('\0')
+            .collect::<Vec<_>>();
+        files.sort_unstable();
+        for path in files {
+            if Some(path) != edited {
+                record(path, false)?;
+            }
+        }
+    } else {
+        // Plain work folders have no ignore list. Never descend into links
+        // or known dependency and build directories.
+        let mut stack = vec![root.clone()];
+        let mut budget = 100_000usize;
+        while let Some(dir) = stack.pop() {
+            let mut children = fs::read_dir(dir)
+                .ok()?
+                .collect::<io::Result<Vec<_>>>()
+                .ok()?;
+            children.sort_by_key(|child| child.file_name());
+            for child in children {
+                budget = budget.checked_sub(1)?;
+                let path = child.path();
+                let rel = path.strip_prefix(&root).ok()?.to_str()?;
+                let name = path.file_name()?.to_str()?;
+                if child.file_type().ok()?.is_dir() {
+                    if !excluded_dir(&path, rel, name, None)
+                        && !matches!(
+                            name,
+                            "node_modules" | ".venv" | "target" | "dist" | "out" | "obj" | "bin"
+                        )
+                    {
+                        stack.push(path);
+                    }
+                } else if name != ".DS_Store" && Some(rel) != edited {
+                    record(rel, false)?;
+                }
+            }
+        }
+    }
+    Some(finish_sha256(hash))
+}
 
 type Found = Vec<(String, PathBuf, Option<Stat>, Option<String>)>;
 
@@ -1121,6 +1241,82 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn foreground_receipts_never_cross_lanes_folders_or_input_revisions() {
+        use crate::check::{Receipts, SessionCheck, SessionCommand};
+        for tracked in [false, true] {
+            let base = temp("foreground");
+            let root = base.join("work");
+            let src = root.join("src");
+            fs::create_dir_all(&src).unwrap();
+            fs::write(src.join("main.rs"), "before").unwrap();
+            if tracked {
+                git(&root, &["init", "-q"]).unwrap();
+                git(&root, &["add", "src"]).unwrap();
+            }
+            let owner = sha256_hex(root.as_os_str().as_encoded_bytes());
+            let start = |cwd: &Path| {
+                SessionCheck::start(
+                    "tag",
+                    &owner,
+                    root.clone(),
+                    cwd.to_owned(),
+                    "invocation".into(),
+                    Some(SessionCommand::Shell("cargo check".into())),
+                    Some("src/main.rs".into()),
+                )
+            };
+            let run = start(&src);
+            let digest = run.capture().unwrap();
+            assert!(!SessionCheck::verified(&owner, run.id()));
+            run.finish(Some(true));
+            assert!(SessionCheck::verified(&owner, run.id()));
+            assert!(!SessionCheck::verified("other", run.id()));
+            let receipts = Receipts::default();
+            assert!(receipts.for_session("tag").is_empty());
+            assert!(receipts.for_lane("tag", Some("other")).is_empty());
+            assert!(receipts.for_lane("other", Some(&owner)).is_empty());
+            assert!(receipts.for_lane("", Some(&owner)).is_empty());
+            assert_eq!(receipts.for_lane("tag", Some(&owner))[0].id, run.id());
+            let named = format!("{owner}-named");
+            SessionCheck::promote(&owner, &named);
+            SessionCheck::promote(&owner, "wrong");
+            assert!(SessionCheck::verified(&named, run.id()));
+            assert!(!SessionCheck::verified("wrong", run.id()));
+            assert!(!receipts.files_match(run.id(), Some(&"0".repeat(64))));
+            assert!(receipts.files_match(run.id(), Some(digest)));
+            fs::write(src.join("main.rs"), "change").unwrap();
+            assert!(!receipts.files_match(run.id(), Some(digest)));
+            let again = start(&src);
+            again.capture().unwrap();
+            again.finish(Some(true));
+            fs::write(root.join("new.rs"), "new").unwrap();
+            assert!(!SessionCheck::verified(&owner, again.id()));
+            let next = start(&root);
+            next.capture().unwrap();
+            next.finish(Some(true));
+            assert!(SessionCheck::verified(&owner, next.id()));
+            let fail = start(&root);
+            assert!(!SessionCheck::verified(&owner, next.id()));
+            fail.finish(Some(false));
+            fail.finish(Some(true));
+            assert!(!SessionCheck::verified(&owner, fail.id()));
+            assert!(start(&base).capture().is_none());
+            if tracked {
+                git(&root, &["rm", "--cached", "-f", "src/main.rs"]).unwrap();
+                fs::write(root.join(".gitignore"), "src/\n").unwrap();
+                let ignored = start(&src);
+                ignored.finish(Some(true));
+                assert!(SessionCheck::verified(&owner, ignored.id()));
+                fs::write(src.join("main.rs"), "edited").unwrap();
+                assert!(!SessionCheck::verified(&owner, ignored.id()));
+            }
+            SessionCheck::invalidate(&owner);
+            assert!(receipts.for_lane("tag", Some(&owner)).is_empty());
+            fs::remove_dir_all(base).unwrap();
+        }
     }
 
     fn policy(root: &Path, checks: serde_json::Value) {

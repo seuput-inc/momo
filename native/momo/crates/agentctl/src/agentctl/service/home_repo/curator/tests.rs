@@ -207,29 +207,33 @@ impl Peers for Cluster {
     fn name(&self, peer: &str) -> Option<String> {
         Some(format!("Computer {peer}"))
     }
-    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> BTreeMap<String, Reply> {
+    fn ask(&self, binding: &str, peers: &Members, question: &Request) -> Answers {
         let nodes = self.nodes.relock().clone();
-        let online = self.offline.relock().clone();
+        let offline = self.offline.relock().clone();
         peers
             .iter()
             .filter_map(|id| {
-                if online.contains(id) || online.contains(&self.actor) {
+                if offline.contains(id) || offline.contains(&self.actor) {
                     return None;
                 }
                 let voter = nodes.get(id)?.upgrade()?;
                 let access: Authority = Arc::new(|| true);
                 let reply = voter
                     .handle(&self.actor, binding, json!(question), &access)
-                    .ok()?;
-                Some((id.clone(), serde_json::from_value(reply).ok()?))
+                    .and_then(|v| serde_json::from_value(v).map_err(|_| Error::CuratorBusy));
+                Some((id.clone(), reply))
             })
             .collect()
     }
 }
 
-#[tokio::test]
-async fn simultaneous_claims_share_one_quorum_and_partitions_cannot_publish() {
-    let fixture = Fixture::new().await;
+struct ThreeHomes {
+    homes: Vec<Arc<HomeRepo>>,
+    group: Vec<(Arc<Curator>, Election)>,
+    offline: Arc<Mutex<Members>>,
+}
+
+async fn three_homes(fixture: &Fixture, control: Weak<Inner>) -> ThreeHomes {
     let binding = fixture.home.active_binding().unwrap();
     let head = fixture.read(json!({"op":"history"})).await.unwrap()["commits"][0]["oid"]
         .as_str()
@@ -260,7 +264,7 @@ async fn simultaneous_claims_share_one_quorum_and_partitions_cannot_publish() {
         .map(|home| {
             let actor = home.owner_device().to_owned();
             let curator = Arc::new(Curator {
-                control: Weak::new(),
+                control: control.clone(),
                 home: Arc::downgrade(home),
                 survey: Mutex::default(),
                 peers: Box::new(Cluster {
@@ -280,7 +284,145 @@ async fn simultaneous_claims_share_one_quorum_and_partitions_cannot_publish() {
             };
             (curator, election)
         })
-        .collect::<Vec<_>>();
+        .collect();
+    ThreeHomes {
+        homes,
+        group,
+        offline,
+    }
+}
+
+#[tokio::test]
+async fn quorum_diagnostics_explain_a_blocked_publication_and_follow_the_actual_push() {
+    use super::super::Connection;
+    use momo_services::home_repo::{
+        Channel,
+        curator::{Kind, Proposal},
+    };
+
+    let fixture = Fixture::new().await;
+    let (control, caller) = fixture.unbound_owner();
+    let cluster = three_homes(&fixture, Arc::downgrade(&control.0)).await;
+    let curator = cluster.group[0].0.clone();
+    fixture.home.register_curator(curator.clone()).unwrap();
+    assert!(
+        control
+            .home
+            .connection
+            .set(Connection {
+                home: fixture.home.clone(),
+                curator,
+            })
+            .is_ok()
+    );
+    let ctx = control.home_access(&caller).await.unwrap();
+    let proposal = Proposal {
+        kind: Kind::Lesson,
+        title: "Rebuild the parser cache".into(),
+        problem: "The parser cache outlived a schema migration.".into(),
+        resolution: "Invalidate the parser cache when migrating the schema.".into(),
+        applies_to: vec!["file:src/parser.rs".into()],
+        evidence: vec!["The parser regression suite passed.".into()],
+        suggested_links: vec![],
+    };
+    ctx.verified_recovery("parser cache", proposal.clone(), "test-run")
+        .await
+        .unwrap();
+    let run = async || fixture.manage(json!({"op":"runCurator"})).await;
+    let pipeline = async || {
+        fixture.read(json!({"op":"status"})).await.unwrap()["snapshot"]["automation"]["pipeline"]
+            .take()
+    };
+    let sync_b = async || {
+        cluster.homes[1]
+            .request(
+                Channel::Manage,
+                json!({"op":"sync"}),
+                Arc::new(|| true),
+                None,
+            )
+            .await
+            .unwrap();
+    };
+    cluster.offline.relock().extend(["b".into(), "c".into()]);
+    assert_eq!(run().await, Err(Error::CuratorBusy));
+    let offline = pipeline().await;
+    assert_eq!(
+        offline["quorumStatus"],
+        json!({"requiredVotes":2,"receivedVotes":1,"reason":"offline"})
+    );
+    assert_eq!(offline["droppedByReason"]["waiting_for_quorum"], 1);
+    assert_eq!(offline["published"], 0);
+    assert!(offline["nextCuratorAt"].is_number());
+
+    fixture.save("unrelated.md", "# Another edit\n").await;
+    fixture.manage(json!({"op":"sync"})).await.unwrap();
+    cluster.offline.relock().remove("b");
+    assert_eq!(run().await, Err(Error::CuratorBusy));
+    let stale = pipeline().await;
+    assert_eq!(
+        stale["quorumStatus"],
+        json!({"requiredVotes":2,"receivedVotes":1,"reason":"head_mismatch"})
+    );
+    assert_eq!(stale["droppedByReason"]["waiting_for_quorum"], 2);
+    assert_eq!(stale["published"], 0);
+    assert_eq!(fixture.server(&["rev-list", "--count", "HEAD"]), "2");
+
+    sync_b().await;
+    run().await.unwrap();
+    let published = pipeline().await;
+    assert_eq!(
+        published["quorumStatus"],
+        json!({"requiredVotes":2,"receivedVotes":2,"reason":null})
+    );
+    assert_eq!(
+        published["droppedByReason"],
+        json!({"waiting_for_quorum":2})
+    );
+    assert_eq!(published["queued"], 1);
+    assert_eq!(published["published"], 1);
+    assert!(published["nextCuratorAt"].is_null());
+    assert_eq!(
+        fixture.read(json!({"op":"health"})).await.unwrap()["pipeline"],
+        published
+    );
+    assert_eq!(fixture.server(&["rev-list", "--count", "HEAD"]), "3");
+    assert!(
+        fixture
+            .server(&["show", "HEAD"])
+            .contains(&proposal.resolution)
+    );
+
+    sync_b().await;
+    let forged = Submission {
+        proposal: Proposal {
+            title: "Another issue".into(),
+            ..proposal
+        },
+        source: "fixture".into(),
+        proof: "forged".into(),
+    };
+    fixture
+        .home
+        .propose(forged, Arc::new(|| true))
+        .await
+        .unwrap();
+    assert_eq!(run().await, Err(Error::Forbidden));
+    let rejected = pipeline().await;
+    assert_eq!(rejected["rejected"], 1);
+    assert_eq!(rejected["droppedByReason"]["evidence_expired"], 1);
+    assert_eq!(fixture.server(&["rev-list", "--count", "HEAD"]), "3");
+}
+
+#[tokio::test]
+async fn simultaneous_claims_share_one_quorum_and_partitions_cannot_publish() {
+    let fixture = Fixture::new().await;
+    let ThreeHomes {
+        homes: _homes,
+        group,
+        offline,
+    } = three_homes(&fixture, Weak::new()).await;
+    let binding = fixture.home.active_binding().unwrap();
     for (curator, e) in &group {
         assert!(curator.candidates(e).unwrap().is_empty());
     }

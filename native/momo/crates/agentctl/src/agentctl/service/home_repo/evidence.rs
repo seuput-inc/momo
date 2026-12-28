@@ -8,7 +8,7 @@ use crate::agentctl::service::{
 use momo_base::sha256_hex;
 use momo_checks::check::{Receipt, Receipts};
 use momo_services::home_repo::{
-    Error, Result,
+    Error, PipelineEvent, Result,
     curator::{Admission, Kind, Proposal, Submission},
 };
 use momo_services::upkeep::distill::{DigestPrompt, parse_proposals};
@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 struct Attestation {
     worker: Option<(String, u64)>,
     web: Option<(i64, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    execution: Option<String>,
     proof: Proof,
 }
 
@@ -26,17 +28,31 @@ struct Attestation {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Proof {
     /// Exact runs issued to this lane, still current for their input files.
-    Checks { tag: String, runs: Vec<String> },
-    /// The latest, complete worker report, including native check evidence.
+    Checks {
+        tag: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        runs: Vec<String>,
+    },
+    /// A complete worker report checked against its inputs before sealing.
     Report(skills::Proof),
     /// The lane tracker observed the failure or correction, the edit and
     /// a successful matching rerun. No model-facing path accepts this tag.
     Recovery(String),
 }
 
-fn check_runs(tag: &str, claims: &[String], by_id: bool) -> Result<Vec<String>> {
+fn execution(run: &str) -> String {
+    super::digest_label(&sha256_hex(run.as_bytes())[..32])
+}
+
+fn check_runs(
+    tag: &str,
+    scope: Option<&str>,
+    claims: &[String],
+    by_id: bool,
+) -> Result<Vec<String>> {
     let receipts = Receipts::read();
-    let runs = receipts.for_session(tag);
+    let runs = receipts.for_lane(tag, scope);
     matching_runs(&runs, claims, by_id, |run| {
         receipts.files_match(&run.id, run.fingerprint.as_deref())
     })
@@ -54,15 +70,17 @@ fn matching_runs(
     let mut verified = Vec::new();
     for claim in claims {
         let citation = check_invocation(claim).ok_or(Error::Forbidden)?;
-        let run = runs
+        let index = runs
             .iter()
-            .rev()
-            .find(|run| run.id == citation || (!by_id && run.command == citation))
+            .rposition(|run| run.id == citation || (!by_id && run.command == citation))
             .ok_or(Error::Forbidden)?;
-        if run.stale
-            || run.passed != Some(true)
-            || run.fingerprint.is_none()
-            || !verifies_work(&run.command)
+        let run = &runs[index];
+        // An explicit id must not sidestep a later failed, incomplete or
+        // stale run of the same command observed through the other path.
+        if runs[index..].iter().any(|later| {
+            later.command == run.command
+                && (later.stale || later.passed != Some(true) || later.fingerprint.is_none())
+        }) || !verifies_work(&run.command)
             || !current(run)
         {
             return Err(Error::Forbidden);
@@ -73,6 +91,9 @@ fn matching_runs(
 }
 
 pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
+    if !control.host.state().enabled || control.host.port().is_closed() {
+        return false;
+    }
     let Ok(attestation) = serde_json::from_str::<Attestation>(&submission.proof) else {
         return false;
     };
@@ -98,7 +119,9 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
         return false;
     }
     match attestation.proof {
-        Proof::Checks { tag, runs } => check_runs(&tag, &runs, true).is_ok(),
+        Proof::Checks { tag, scope, runs } => {
+            check_runs(&tag, scope.as_deref(), &runs, true).is_ok()
+        }
         Proof::Report(proof) => proof.verifies_home(control),
         Proof::Recovery(key) => submission
             .key()
@@ -107,12 +130,53 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
 }
 
 impl HomeAccess {
+    /// A direct proposal can precede the final report. Upgrade it only
+    /// when every cited run is in the worker's verified completion.
+    async fn seal_report(&self, proof: skills::Proof, passes: Vec<String>) -> Result<()> {
+        if !(self.write)()
+            || capabilities::approval(&self.control, &self.caller).await
+                == crate::agent::ApprovalMode::ReadOnly
+        {
+            return Err(Error::Forbidden);
+        }
+        let ctx = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let source = format!("host-{}", super::digest_label(&ctx.owner));
+            ctx.home
+                .seal_queued(&ctx.binding, &source, &ctx.write, |raw| {
+                    let mut attestation = serde_json::from_str::<Attestation>(raw).ok()?;
+                    if attestation.worker != ctx.assignment {
+                        return None;
+                    }
+                    match &attestation.proof {
+                        Proof::Checks { tag, scope, runs }
+                            if Some(tag) == ctx.caller.process_tag.as_ref()
+                                && scope
+                                    .as_ref()
+                                    .is_none_or(|s| Some(s) == ctx.shell_scope.as_ref())
+                                && !runs.is_empty()
+                                && runs.iter().all(|id| passes.contains(id)) => {}
+                        Proof::Recovery(_)
+                            if attestation.execution.as_ref().is_some_and(|run| {
+                                passes.iter().any(|id| execution(id) == *run)
+                            }) => {}
+                        _ => return None,
+                    }
+                    attestation.proof = Proof::Report(proof.clone());
+                    serde_json::to_string(&attestation).ok()
+                })
+        })
+        .await
+        .map_err(|_| Error::Forbidden)?
+    }
+
     async fn submit(
         &self,
         mut proposal: Proposal,
         proof: Option<Proof>,
         priority: bool,
         digest: Option<&str>,
+        run: Option<&str>,
     ) -> Result<(String, Option<String>)> {
         if !(self.write)()
             || capabilities::approval(&self.control, &self.caller).await
@@ -158,6 +222,7 @@ impl HomeAccess {
             submission.proof = serde_json::to_string(&Attestation {
                 worker: self.assignment.clone(),
                 web,
+                execution: run.filter(|r| !r.is_empty()).map(execution),
                 proof: proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key))),
             })
             .map_err(|_| Error::Forbidden)?;
@@ -167,6 +232,8 @@ impl HomeAccess {
                 self.decayed(&path, &submission.proposal.applies_to).await;
                 learned = Some(path);
             }
+            self.home
+                .record_pipeline(&self.binding, PipelineEvent::CandidateCreated);
         }
         let key = self
             .home
@@ -175,7 +242,7 @@ impl HomeAccess {
         Ok((key, learned))
     }
 
-    pub(super) async fn propose(&self, proposal: Proposal) -> Result<String> {
+    pub(super) async fn propose(&self, mut proposal: Proposal) -> Result<String> {
         let tag = self
             .caller
             .process_tag
@@ -183,14 +250,28 @@ impl HomeAccess {
             .filter(|tag| !tag.is_empty())
             .ok_or(Error::Forbidden)?;
         let claims = proposal.evidence.clone();
-        let proof = tokio::task::spawn_blocking(move || -> Result<Proof> {
-            let runs = check_runs(&tag, &claims, false)?;
-            Ok(Proof::Checks { tag, runs })
+        let scope = self.shell_scope.clone();
+        let runs = tokio::task::spawn_blocking({
+            let scope = scope.clone();
+            let tag = tag.clone();
+            move || check_runs(&tag, scope.as_deref(), &claims, false)
         })
         .await
-        .map_err(|_| Error::Forbidden)??;
+        .map_err(|_| Error::Forbidden)?
+        .inspect_err(|_| {
+            self.home
+                .record_pipeline(&self.binding, PipelineEvent::NoVerifiedCheck)
+        })?;
+        let scope = scope.filter(|_| runs.iter().any(|id| id.starts_with("shell-")));
+        for (claim, run) in proposal.evidence.iter_mut().zip(&runs) {
+            if run.starts_with("shell-") {
+                *claim = "Native session check passed for the current inputs.".into();
+            }
+        }
+        let run = runs.last().cloned();
+        let proof = Proof::Checks { tag, scope, runs };
         let query = proposal.problem.clone();
-        self.record(&query, proposal, Some(proof))
+        self.record(&query, proposal, Some(proof), run.as_deref())
             .await
             .map(|(key, _)| key)
     }
@@ -200,13 +281,14 @@ impl HomeAccess {
         query: &str,
         proposal: Proposal,
         proof: Option<Proof>,
+        run: Option<&str>,
     ) -> Result<(String, Option<String>)> {
         let priority = self.priority(query).await;
         // A checked direct proposal can close a matching search gap too.
         // Keep unrelated manual contributions out of the failure set.
         let recovery = priority || !matches!(proof, Some(Proof::Checks { .. }));
         let digest = proof.is_none().then_some(query);
-        let (key, learned) = self.submit(proposal, proof, priority, digest).await?;
+        let (key, learned) = self.submit(proposal, proof, priority, digest, run).await?;
         if recovery {
             self.resolved(query, &key).await;
         }
@@ -231,7 +313,7 @@ impl HomeAccess {
             evidence: vec!["Validated local SKILL.md saved by the skill tool.".into()],
             suggested_links: vec![],
         };
-        self.submit(proposal, None, false, None)
+        self.submit(proposal, None, false, None, None)
             .await
             .map(|(key, _)| key)
     }
@@ -243,22 +325,30 @@ impl HomeAccess {
         proof: Option<Proof>,
         run: &str,
     ) -> Result<String> {
-        let (key, learned) = self.record(query, lesson.clone(), proof.clone()).await?;
-        let execution = sha256_hex(run.as_bytes());
-        if !run.is_empty() && self.repeated_repair(key.clone(), execution).await? {
-            // The document name depends on the admitted solution, which
-            // can differ from the original recovery text.
-            let path = learned.ok_or(Error::InvalidPath)?;
+        let (key, learned) = self
+            .record(query, lesson.clone(), proof.clone(), Some(run))
+            .await?;
+        if run.is_empty() {
+            return Ok(key);
+        }
+        let queued = learned.ok_or(Error::InvalidPath)?;
+        let ctx = self.clone();
+        let check = key.clone();
+        let source = tokio::task::spawn_blocking(move || {
+            ctx.home
+                .repeated_source(&ctx.binding, &check, &queued, &ctx.write)
+        })
+        .await
+        .map_err(|_| Error::IndexRebuilding)??;
+        if let Some(path) = source {
             lesson.kind = Kind::Skill;
             lesson.suggested_links.push(path);
             lesson.resolution = format!(
                 "{}\nRun the same verification again and confirm that it passes.",
                 lesson.resolution
             );
-            lesson
-                .evidence
-                .push("Verified on separate recovery runs.".into());
-            self.submit(lesson, proof, false, None).await?;
+            lesson.evidence.push("Verified on separate runs.".into());
+            self.submit(lesson, proof, false, None, Some(run)).await?;
         }
         Ok(key)
     }
@@ -277,11 +367,16 @@ impl HomeAccess {
             || !proposal.suggested_links.is_empty()
             || !matches!(
                 proposal.kind,
-                momo_services::home_repo::curator::Kind::Lesson
-                    | momo_services::home_repo::curator::Kind::Correction
+                Kind::Lesson | Kind::Correction | Kind::Playbook | Kind::Decision
             )
         {
             return Err(Error::Forbidden);
+        }
+        if proposal.kind == Kind::Decision {
+            return self
+                .submit(proposal, None, false, Some(query), Some(run))
+                .await
+                .map(|p| p.0);
         }
         self.repair(query, proposal, None, run).await
     }
@@ -334,28 +429,50 @@ impl AgentControl {
         let Ok(origin) = self.home_turn(tab) else {
             return;
         };
+        let completion = match skills::Completion::parse(text) {
+            Ok(completion) => completion,
+            Err(reason) => {
+                origin.count(reason);
+                return;
+            }
+        };
         let control = self.clone();
         let tab = tab.clone();
         let report = report.to_owned();
-        let text = text.to_owned();
-        let Ok(Some((proof, proposal, run))) = tokio::task::spawn_blocking(move || {
-            skills::home_report_candidate(&control, &tab, &report, text)
+        let Ok(Some(checked)) = tokio::task::spawn_blocking(move || {
+            skills::home_report_candidate(&control, &tab, &report, completion)
         })
         .await
         else {
+            origin.count(PipelineEvent::NoVerifiedCheck);
             return;
         };
         let Ok(ctx) = origin.open().await else {
             return;
         };
-        let proof = Some(Proof::Report(proof));
-        if let Some(run) = run {
+        let Some(run) = checked.passes.last().cloned() else {
+            return;
+        };
+        if ctx
+            .seal_report(checked.proof.clone(), checked.passes)
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let Some((proposal, repair)) = checked.candidate else {
+            ctx.home
+                .record_pipeline(&ctx.binding, PipelineEvent::NoReusableCandidate);
+            return;
+        };
+        let proof = Some(Proof::Report(checked.proof));
+        if repair || proposal.kind == Kind::Playbook {
             let query = proposal.problem.clone();
             let _ = ctx.repair(&query, proposal, proof, &run).await;
         } else {
             // A first-pass solution is ordinary project knowledge. It
             // neither resolves a failure nor counts toward a repair skill.
-            let _ = ctx.submit(proposal, proof, false, None).await;
+            let _ = ctx.submit(proposal, proof, false, None, Some(&run)).await;
         }
     }
 }

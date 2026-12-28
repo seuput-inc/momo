@@ -15,7 +15,7 @@ use tokio::sync::Notify;
 use super::curator::{Admission, CuratorPort, Engine, Submission, Unregistered};
 use super::repository::{Binding, SyncState};
 use super::sync::Sync as SyncJob;
-use super::{Error, Result, storage};
+use super::{Error, PipelineEvent, QuorumStatus, Result, storage};
 
 mod bindings;
 
@@ -142,6 +142,24 @@ impl HomeRepo {
         self.binding().ok().map(|b| b.id.clone())
     }
 
+    pub fn record_pipeline(&self, id: &str, event: PipelineEvent) {
+        if let Ok(binding) = self.binding()
+            && binding.id == id
+            && binding.active.load(Ordering::Acquire)
+        {
+            binding.pipeline.record(event);
+        }
+    }
+
+    pub fn record_quorum(&self, id: &str, status: QuorumStatus) {
+        if let Ok(binding) = self.binding()
+            && binding.id == id
+            && binding.active.load(Ordering::Acquire)
+        {
+            binding.pipeline.quorum(status);
+        }
+    }
+
     pub fn peer_grant(&self, binding: &str, key: &str) -> HomeRepoGrant {
         self.binding()
             .ok()
@@ -206,19 +224,72 @@ impl HomeRepo {
         run: impl FnOnce(&super::index::Index, u64) -> Result<T>,
     ) -> Result<T> {
         let binding = self.binding()?;
-        let local = binding.local.relock();
-        binding.live(access.as_ref())?;
-        if binding.id != id
-            || !binding.verified.load(Ordering::Acquire)
-            || !local.index_ready
-            || local.blocked.is_some()
-            || local.sync == SyncState::Blocked
-        {
+        let local = Self::agent_local(&binding, id, access)?;
+        if !local.index_ready {
             return Err(Error::Forbidden);
         }
         let result = run(&local.index, binding.epoch.load(Ordering::SeqCst))?;
         binding.live(access.as_ref())?;
         Ok(result)
+    }
+
+    fn agent_local<'a>(
+        binding: &'a Binding,
+        id: &str,
+        access: &Authority,
+    ) -> Result<std::sync::MutexGuard<'a, super::repository::Local>> {
+        let local = binding.local.relock();
+        binding.live(access.as_ref())?;
+        if binding.id != id
+            || !binding.verified.load(Ordering::Acquire)
+            || local.blocked.is_some()
+            || local.sync == SyncState::Blocked
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok(local)
+    }
+
+    /// The native worker verifier can replace live proofs only while its
+    /// original grant is current. No page or tool request exposes this hook.
+    pub fn seal_queued(
+        &self,
+        id: &str,
+        source: &str,
+        access: &Authority,
+        seal: impl Fn(&str) -> Option<String>,
+    ) -> Result<()> {
+        let binding = self.binding()?;
+        let mut local = Self::agent_local(&binding, id, access)?;
+        local.inbox.seal_queued(source, seal)
+    }
+
+    /// A skill requires an independent pass for this exact admitted case.
+    /// The same journal decides eligibility both before and after publication.
+    pub fn repeated_source(
+        &self,
+        id: &str,
+        key: &str,
+        queued: &str,
+        access: &Authority,
+    ) -> Result<Option<String>> {
+        let binding = self.binding()?;
+        let repeated = Self::agent_local(&binding, id, access)?
+            .inbox
+            .repeated_check(key)?;
+        // A queued lesson can be published together with its skill. After
+        // publication only the active, matching page may get a backlink:
+        // the adviser may have grouped it, or the owner may have changed it.
+        let source = match repeated {
+            None => None,
+            Some((false, _)) => Some(queued.to_owned()),
+            Some((true, proposal)) => self
+                .port()
+                .verified_target(id, &proposal)
+                .map(|(path, _)| path),
+        };
+        binding.live(access.as_ref())?;
+        Ok(source)
     }
 
     pub fn agent_outcome(
@@ -291,20 +362,16 @@ impl HomeRepo {
         T: serde::Serialize + serde::de::DeserializeOwned + Default,
     {
         let binding = self.binding()?;
-        let local = binding.local.relock();
-        binding.live(access.as_ref())?;
-        if binding.id != id
-            || !binding.verified.load(Ordering::Acquire)
-            || local.blocked.is_some()
-            || local.sync == SyncState::Blocked
-        {
-            return Err(Error::Forbidden);
-        }
-        if let Some(expected) = head
-            && (local.sync != SyncState::Clean
-                || local.inbox.get::<String>("head")?.as_deref() != Some(expected))
-        {
-            return Err(Error::CuratorBusy);
+        let local = Self::agent_local(&binding, id, access)?;
+        if let Some(expected) = head {
+            if local.sync != SyncState::Clean {
+                return Err(Error::CuratorBusy);
+            }
+            // A pinned voter with a different clean HEAD is reachable.
+            // Return only the existing code, never its actual revision.
+            if local.inbox.get::<String>("head")?.as_deref() != Some(expected) {
+                return Err(Error::RevisionConflict);
+            }
         }
         let key = slot.key();
         let mut record = local.inbox.get::<T>(&key)?.unwrap_or_default();
@@ -394,6 +461,7 @@ impl HomeRepo {
                     "curatorDevice": device,
                     "jitHits": local.inbox.jit_hits().unwrap_or_default(),
                     "autoSkills": local.index.auto_skills().unwrap_or_default(),
+                    "pipeline": binding.pipeline_snapshot(&local),
                 });
                 return Ok(json!({"op":op,"snapshot":snapshot,"repository":binding.identity.repo}));
             }
@@ -509,6 +577,28 @@ impl HomeRepo {
             binding.live(access.as_ref())?;
             let admission = submission.into();
             let mut state = binding.local.relock();
+            let mut verified = None;
+            let mut target = None;
+            if let Admission::Ready { submission, .. } = &admission
+                && let Some((mut check, prior)) = state.inbox.recheck(submission)?
+            {
+                // The host may read the index and check current input files.
+                // Never keep the binding lock over those calls.
+                drop(state);
+                if check == super::inbox::Recheck::Published {
+                    target = home
+                        .port()
+                        .verified_target(&binding.id, &submission.proposal);
+                }
+                if !home.port().evidence_valid(submission) {
+                    return Err(Error::Forbidden);
+                }
+                if check == super::inbox::Recheck::Queued && !home.port().evidence_valid(&prior) {
+                    check = super::inbox::Recheck::ReplaceExpired;
+                }
+                verified = Some((check, prior.proof));
+                state = binding.local.relock();
+            }
             binding.live(access.as_ref())?;
             if let Some(error) = &state.blocked {
                 return Err(error.clone());
@@ -518,7 +608,18 @@ impl HomeRepo {
             }
             let (result, changed) = match admission {
                 Admission::Ready { submission, healed } => {
-                    let (key, changed) = state.inbox.propose(&submission, priority, healed)?;
+                    let (key, changed) =
+                        state
+                            .inbox
+                            .propose(&submission, priority, healed, verified)?;
+                    if changed
+                        && state.index_ready
+                        && let Some((path, blob)) = target
+                    {
+                        // The durable receipt survives a replaced or unavailable
+                        // index. Never credit another revision with this pass.
+                        let _ = state.index.outcome(&path, &blob, true);
+                    }
                     (Ok(key), changed)
                 }
                 Admission::Rejected { key, kind, error } => {
@@ -605,11 +706,17 @@ impl HomeRepo {
     }
 
     async fn background(self: Arc<Self>) {
+        let wake_time =
+            |after: Duration| momo_base::clock::wall_ms().saturating_add(after.as_millis() as u64);
         let mut delay = Duration::ZERO;
         let mut disk_retry = 5;
         let mut busy_retry = Duration::from_secs(5);
         let mut hold = None;
         loop {
+            let at = wake_time(delay);
+            if let Ok(binding) = self.binding() {
+                binding.pipeline.schedule(at);
+            }
             let deadline = momo_base::clock::sleep(delay);
             tokio::pin!(deadline);
             tokio::select! {
@@ -617,6 +724,9 @@ impl HomeRepo {
                 _=self.scope.on_cancel()=>return,
                 _=self.wake.notified()=>{
                     // Coalesce a burst of saves without delaying local durability.
+                    if let Ok(binding) = self.binding() {
+                        binding.pipeline.schedule(at.min(wake_time(Self::COALESCE)));
+                    }
                     tokio::select! {
                         _=self.scope.on_cancel()=>return,
                         _=&mut deadline=>{}

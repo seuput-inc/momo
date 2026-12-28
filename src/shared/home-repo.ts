@@ -29,6 +29,35 @@ export type HomeBlocked = {
 	/** The count is a lower bound when the diagnostic scan exhausted its budget. */
 	truncated?: boolean;
 };
+export type HomeDropReason =
+	| "missing_session_generation"
+	| "no_verified_check"
+	| "unsupported_command"
+	| "no_reusable_candidate"
+	| "evidence_expired"
+	| "firewall_blocked"
+	| "waiting_for_quorum";
+export type HomeQuorumStatus = {
+	requiredVotes: number;
+	/** Eligible replies when a majority could not even start a vote. */
+	receivedVotes: number;
+	reason: "offline" | "head_mismatch" | "membership_changed" | "vote_refused" | null;
+};
+/** Anonymous counters since this binding opened on its host. No session or voter identities. */
+export type HomePipeline = {
+	completedTurns: number;
+	trackerPreserved: number;
+	checksVerified: number;
+	candidatesCreated: number;
+	queued: number;
+	published: number;
+	rejected: number;
+	droppedByReason: Partial<Record<HomeDropReason, number>>;
+	/** Earliest scheduled queue run in Unix milliseconds, or null without pending work. */
+	nextCuratorAt: number | null;
+	/** Last observed quorum, or null before the first ballot. */
+	quorumStatus: HomeQuorumStatus | null;
+};
 export type HomeAutomation = {
 	/** Unix milliseconds of the last successful sync of this binding. */
 	lastSyncAt: number | null;
@@ -36,6 +65,8 @@ export type HomeAutomation = {
 	/** References actually delivered over the last 24 hours. */
 	jitHits: number;
 	autoSkills: number;
+	/** Absent on older hosts. */
+	pipeline?: HomePipeline;
 };
 /** A local index and inbox snapshot. Samples contain display-safe paths only.
  * Broken links name their sources, never the unresolved text. */
@@ -48,6 +79,7 @@ export type HomeHealth = {
 	duplicateCandidates: number;
 	quarantined: number;
 	pending: number;
+	pipeline?: HomePipeline;
 	samples: {
 		orphans: string[];
 		brokenLinks: string[];
@@ -156,6 +188,8 @@ export type HomeReceipt = {
 	curator?: HomeCurator;
 	/** Local-only marker for admitted sanitized proposals. */
 	healed?: true;
+	/** Independent verifications recorded by this host. */
+	verifiedCount?: number;
 	reason?: string;
 };
 

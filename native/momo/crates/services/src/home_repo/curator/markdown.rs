@@ -6,6 +6,8 @@ use serde_json::json;
 
 use super::{DocumentEdit, Error, Result};
 
+pub mod report;
+
 pub fn target(path: &str) -> String {
     path.split('/')
         .map(|part| {

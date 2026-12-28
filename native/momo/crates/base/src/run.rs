@@ -159,17 +159,7 @@ pub fn host_platform() -> &'static str {
 
 /// Git's variables that point a git at a repository other than the one its working folder is in
 /// (`src/shared/git-env.ts`): an ambient one (a hook's, `git bisect run`'s) never reaches a spawn.
-pub const GIT_SELECTOR_VARS: &[&str] = &[
-    "GIT_DIR",
-    "GIT_WORK_TREE",
-    "GIT_INDEX_FILE",
-    "GIT_COMMON_DIR",
-    "GIT_OBJECT_DIRECTORY",
-    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_NAMESPACE",
-    "GIT_PREFIX",
-    "GIT_SUPER_PREFIX",
-];
+pub use momo_checks::GIT_SELECTOR_VARS;
 
 /// The spawn environment ([`set_spawn_env`]) without the ambient repository selectors.
 pub async fn spawn_env_base() -> BTreeMap<String, String> {

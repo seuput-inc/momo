@@ -2,6 +2,7 @@
 //! disposable. The publication journal and proposal receipts are durable.
 
 pub mod curator;
+mod diagnostics;
 mod error;
 mod firewall;
 mod git;
@@ -14,6 +15,7 @@ mod sync;
 mod templates;
 mod watch;
 
+pub use diagnostics::{PipelineEvent, QuorumReason, QuorumStatus};
 pub use error::{Error, Result};
 pub use service::{Authority, Changes, Channel, HomeRepo};
 use storage::open_database;

@@ -345,6 +345,11 @@ pub trait CuratorPort: Send + Sync {
     fn reserve(&self, lease: &Lease, election: &Election, oid: &str) -> Result<()>;
     fn current(&self, lease: &Lease, election: &Election, phase: Phase) -> bool;
     fn evidence_valid(&self, submission: &Submission) -> bool;
+    /// Return a local revision only if the active page still contains the
+    /// verified solution in exactly the submitted scope. Never run inference.
+    fn verified_target(&self, _binding: &str, _proposal: &Proposal) -> Option<(String, String)> {
+        None
+    }
     /// Local selection only. Empty or unavailable means no inference.
     fn model(&self) -> Option<String> {
         None

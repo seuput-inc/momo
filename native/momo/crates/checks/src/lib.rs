@@ -23,3 +23,16 @@ pub use sys::windows_memory_pressure;
 #[cfg(target_os = "macos")]
 pub use sys::{MemorySysctl, ProcessInfo, memory_sysctl, process_info};
 pub use watch::{PauseControl, Watch};
+
+/// Shared by the local checks process and the desktop's spawn environment.
+pub const GIT_SELECTOR_VARS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_SUPER_PREFIX",
+];

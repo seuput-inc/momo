@@ -594,6 +594,26 @@ mod tests {
                 assert!(!refused.to_string().contains("plans.md"));
             }
             assert!(!refused.to_string().contains("not-for-the-reply"));
+            for op in ["status", "health"] {
+                let request = json!({"ownerDevice":wire.host,"binding":home.active_binding(),
+                    "request":{"op":op}});
+                let answer = wire.request("host.homeRepo.read", request).await;
+                assert_eq!(answer["ok"], read);
+                if !read {
+                    assert!(!answer.to_string().contains("pipeline"));
+                    continue;
+                }
+                let pipeline = if op == "status" {
+                    &answer["result"]["snapshot"]["automation"]["pipeline"]
+                } else {
+                    &answer["result"]["pipeline"]
+                };
+                assert_eq!(pipeline["completedTurns"], 0);
+                assert_eq!(pipeline, &snapshot["snapshot"]["automation"]["pipeline"]);
+                for id in [&wire.peer, &wire.host] {
+                    assert!(!pipeline.to_string().contains(id));
+                }
+            }
         }
         let round = json!({
             "head":snapshot["snapshot"]["head"],"members":[wire.host,wire.peer],
@@ -620,6 +640,16 @@ mod tests {
             svc.home_page(ctx.clone(), vote["request"].clone(), Channel::Manage)
                 .await
                 .is_err()
+        );
+        let mut stale = vote.clone();
+        stale["request"]["message"]["round"]["head"] = json!("0".repeat(40));
+        let refused = wire.request(method, stale).await;
+        assert_eq!(refused["ok"], false);
+        assert!(refused.to_string().contains("revision_conflict"));
+        assert!(
+            !refused
+                .to_string()
+                .contains(snapshot["snapshot"]["head"].as_str().unwrap())
         );
         let answer = wire.request(method, vote.clone()).await;
         assert_eq!(answer["ok"], true, "{answer}");

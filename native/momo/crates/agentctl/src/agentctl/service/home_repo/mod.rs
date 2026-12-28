@@ -75,6 +75,7 @@ pub(crate) struct HomeAccess {
     control: AgentControl,
     caller: Arc<ControlTab>,
     assignment: Option<(String, u64)>,
+    shell_scope: Option<String>,
 }
 
 fn assignment(control: &AgentControl, caller: &ControlTab) -> Option<(String, u64)> {
@@ -123,6 +124,7 @@ fn current(control: &AgentControl, caller: &ControlTab, worker: &Option<(String,
                 && !t.session_moved
                 && !t.setup_pending
                 && t.session_generation == caller.session_generation
+                && t.process_tag == caller.process_tag
         })
         && control.turn_scope_of(caller).is_none()
         && !control.worker_revoked(caller)
@@ -225,6 +227,62 @@ impl AgentControl {
 }
 
 impl HomeTurn {
+    /// Pin even a named session in the same process and folder. Only an
+    /// accepted first-turn promotion may transfer outstanding observations.
+    pub(in crate::agentctl::service) fn shell_scope(&self) -> Option<String> {
+        let tab = &self.caller;
+        let tag = tab.process_tag.as_deref().filter(|tag| !tag.is_empty())?;
+        let session = self
+            .named
+            .as_ref()
+            .map(|h| &h.native_id)
+            .or(tab.session_path.as_ref())?;
+        let handle = self.named.as_ref().or(tab.native_handle.as_ref());
+        let fingerprint = sha256_hex(
+            &serde_json::to_vec(&(
+                &self.binding,
+                self.epoch,
+                &self.page,
+                &self.worker,
+                tag,
+                &tab.tab_id,
+                &tab.lane_tab,
+                &tab.cwd,
+                tab.backend,
+                tab.session_generation,
+                session,
+                handle.and_then(|h| h.account_id()),
+            ))
+            .ok()?,
+        );
+        Some(digest_label(&fingerprint[..32]))
+    }
+
+    pub(crate) fn count(&self, event: momo_services::home_repo::PipelineEvent) {
+        if (self.authorized)() {
+            self.home.record_pipeline(&self.binding, event);
+        }
+    }
+
+    /// After a failed handoff only an anonymous completion count survives.
+    /// Drop the caller, its grants and any outstanding lookup or evidence.
+    pub(crate) fn into_completion_counter(self) -> impl FnOnce() + Send + Sync + 'static {
+        let Self {
+            authorized,
+            home,
+            binding,
+            ..
+        } = self;
+        move || {
+            if authorized() {
+                home.record_pipeline(
+                    &binding,
+                    momo_services::home_repo::PipelineEvent::CompletedTurn,
+                );
+            }
+        }
+    }
+
     pub(crate) fn cwd(&self) -> &Path {
         Path::new(&self.caller.cwd)
     }
@@ -232,8 +290,11 @@ impl HomeTurn {
     /// Record the one identity change that keeps the pool generation.
     /// The original capability stays pinned until the host confirms it.
     pub(crate) fn promote(&mut self, old: &ResumeHandle, next: &ResumeHandle) -> bool {
+        if self.caller.session_generation.is_none() {
+            self.count(momo_services::home_repo::PipelineEvent::MissingSessionGeneration);
+            return false;
+        }
         if self.named.is_some()
-            || self.caller.session_generation.is_none()
             || !matches!(old.backend, BackendId::ProviderCli(_))
             || self.caller.backend != Some(old.backend)
             || !self.matches_session(&old.native_id)
@@ -342,6 +403,7 @@ impl HomeTurn {
         cwd: PathBuf,
         observed: Arc<Mutex<metrics::Observed>>,
     ) -> Result<HomeAccess> {
+        let shell_scope = self.shell_scope();
         let Self {
             control,
             caller,
@@ -398,6 +460,7 @@ impl HomeTurn {
             control,
             caller,
             assignment: worker,
+            shell_scope,
             observed,
         })
     }
@@ -469,7 +532,7 @@ fn eligible(node: &Value, project: &str) -> bool {
 
 /// Group host-generated digests so opaque IDs never resemble an unbroken
 /// credential or a phone number. Never transform submitted text this way.
-fn digest_label(hex: &str) -> String {
+pub(in crate::agentctl::service) fn digest_label(hex: &str) -> String {
     debug_assert!(hex.bytes().all(|c| c.is_ascii_hexdigit()));
     hex.as_bytes()
         .chunks(8)

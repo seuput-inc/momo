@@ -6,6 +6,55 @@ fn group(sources: &[u64]) -> Value {
 }
 
 #[tokio::test]
+async fn the_adviser_receives_the_distilled_korean_case_and_no_report_or_proof() {
+    let fixture = with_adviser(Some(|input| {
+        let case = &input["proposals"][0];
+        assert!(
+            case["problem"]
+                .as_str()
+                .unwrap()
+                .contains("정렬 순서가 달라졌습니다")
+        );
+        assert!(case["resolution"].as_str().unwrap().contains("고유 키"));
+        assert_eq!(
+            case["reportedCoverage"],
+            "동시 입력과 페이지 이동 회귀 테스트"
+        );
+        for private in [
+            "private-chat",
+            "test-worker",
+            "cargo test",
+            "source",
+            "proof",
+            "커밋",
+            "session",
+        ] {
+            assert!(!input.to_string().contains(private), "{input}");
+        }
+        let mut advice = group(&[0]);
+        advice["summary"] = json!("시각이 같을 때에도 페이지 사이에 순서를 유지합니다.");
+        advice["points"] = json!(["같은 시각의 항목은 고유 키로 정렬합니다."]);
+        json!({"groups":[advice]})
+    }))
+    .await;
+    let mut p = proposal(Kind::Lesson, "Search");
+    let text = "private-chat\n| 구분 | 내용 |\n|---|---|\n| 문제 | 검색 결과에 중복 항목이 노출됩니다. |\n| 원인 | 페이지 경계에서 정렬 순서가 달라졌습니다. |\n| 해결 | 동일한 시각에는 고유 키로 순서를 고정했습니다. |\n| 검증 | 동시 입력과 페이지 이동 회귀 테스트 통과 |\n| 커밋 | test-worker |\nResult: ok";
+    let (mut case, _) =
+        crate::agentctl::service::work::skills::checked_report(text, false, false).unwrap();
+    case.applies_to = p.proposal.applies_to;
+    case.evidence.push("cargo test".into());
+    p.proposal = case;
+    fixture.home.propose(p, Arc::new(|| true)).await.unwrap();
+    fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+    let log = fixture.server(&["log", "--all", "-p"]);
+    assert!(
+        log.contains("페이지 사이에 순서를 유지합니다") && log.contains("고유 키"),
+        "{log}"
+    );
+    assert!(!log.contains("private-chat") && !log.contains("test-worker"));
+}
+
+#[tokio::test]
 async fn only_the_locally_repaired_solution_reaches_the_model_and_git() {
     static CALLS: AtomicU64 = AtomicU64::new(0);
     let f = with_adviser(Some(|input| {
@@ -317,7 +366,7 @@ async fn a_later_semantic_duplicate_can_extend_a_verified_page_without_rewriting
     let mut duplicate = proposal(Kind::Lesson, "Stale manifest");
     duplicate.proposal.resolution = "Regenerate the manifest before rebuilding".into();
     duplicate.proposal.evidence = vec!["Additional evidence".into()];
-    integrate(&f, &[duplicate]).await;
+    integrate(&f, std::slice::from_ref(&duplicate)).await;
     let tree = f
         .read(json!({"op":"tree","prefix":"lessons/"}))
         .await
@@ -328,6 +377,21 @@ async fn a_later_semantic_duplicate_can_extend_a_verified_page_without_rewriting
     assert!(text.contains("Regenerate the manifest before rebuilding"));
     assert!(text.contains("Packaging check passed"));
     assert!(text.contains("Additional evidence"));
+    assert_ne!(learned_path(&duplicate.proposal).as_ref(), Some(&path));
+    assert!(repeated_source(&f, &duplicate).await.is_none());
+    duplicate.proof = "second pass".into();
+    integrate(&f, std::slice::from_ref(&duplicate)).await;
+    let source = repeated_source(&f, &duplicate).await.unwrap();
+    assert_eq!(source, path);
+    let mut skill = proposal(Kind::Skill, "Refresh manifests");
+    skill.proposal.suggested_links.push(source);
+    integrate(&f, &[skill]).await;
+    let body = f.server(&["show", "HEAD:skills/refresh-manifests/SKILL.md"]);
+    assert!(body.contains(&format!("[[{path}]]")), "{body}");
+    assert_eq!(
+        f.read(json!({"op":"health"})).await.unwrap()["brokenLinks"],
+        0
+    );
 }
 
 #[tokio::test]

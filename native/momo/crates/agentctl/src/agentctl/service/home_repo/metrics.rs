@@ -48,8 +48,6 @@ struct Baseline {
 struct Signals {
     topics: BTreeMap<String, Topic>,
     files: BTreeMap<String, Baseline>,
-    #[serde(default)]
-    repairs: BTreeMap<String, (u64, String)>,
     cases: BTreeMap<String, u64>,
 }
 
@@ -147,20 +145,6 @@ impl HomeAccess {
         tokio::task::spawn_blocking(move || ctx.record_signals(action))
             .await
             .map_err(|_| Error::IndexRebuilding)?
-    }
-
-    /// The inbox deduplicates equal lessons across retries. Remember the
-    /// first successful execution separately, only in this project's WAL.
-    pub(super) async fn repeated_repair(&self, key: String, run: String) -> Result<bool> {
-        self.signals(move |state| {
-            if let Some((_, first)) = state.repairs.get(&key) {
-                return (*first != run, false);
-            }
-            state.repairs.insert(key, (wall_ms(), run));
-            truncate(&mut state.repairs, 256, |r| r.0);
-            (false, true)
-        })
-        .await
     }
 
     pub(crate) async fn note_search(&self, query: &str, hits: &[Value]) {

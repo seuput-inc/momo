@@ -1,11 +1,12 @@
-//! Distil the bot's own item events at completion. The item remains the source
-//! of evidence for a later review. Never promote free-form comments to skill
-//! instructions or copy transcripts into the profile.
+//! Distil a checked completion separately from the bot's own item events.
+//! Never promote free-form comments to skill instructions or copy transcripts.
 mod practice;
+mod report;
+pub(in crate::agentctl::service) use report::Completion;
 
 use super::super::bot_memory::key_words;
 use crate::agentctl::journal::items::{EvidenceStatus, ItemEvent, ItemRecord, Items};
-use momo_services::home_repo::curator::{Kind, Proposal, check_prose};
+use momo_services::home_repo::curator::{Kind, Proposal};
 use serde_json::json;
 
 pub(in crate::agentctl::service::work) fn correction(event: &ItemEvent) -> bool {
@@ -111,9 +112,8 @@ fn repeated(item: &ItemRecord, store: &Items, now: f64) -> Option<u32> {
     })
 }
 
-// A deny list cannot recognize an arbitrary name or credential. The candidate
-// is a projection onto a small vocabulary and never includes any source text,
-// including the title, acceptance criteria, check commands or owner comments.
+// Private skill-review hints over item history use only recognized actions.
+// Only the current, checked final answer may supply a more specific principle.
 #[derive(Default)]
 struct Episode {
     failure: Option<&'static str>,
@@ -271,14 +271,16 @@ impl Episode {
     }
 }
 
-/// Called only after the ledger revalidated the current worker's completed
-/// report. A first success is useful without being a repeated recovery.
-pub(super) fn checked_report(
-    text: &str,
+/// The caller must first verify the turn's edit and check, or the current
+/// worker's report. Text never supplies a pass. The flag denotes a repair.
+pub(in crate::agentctl::service) fn distill(
+    completion: Completion,
     corrected: bool,
     recovered: bool,
 ) -> Option<(Proposal, bool)> {
-    check_prose(text).ok()?;
+    if let Some(proposal) = completion.project(corrected, recovered) {
+        return Some((proposal, corrected || recovered));
+    }
     let mut episode = Episode {
         failure: if corrected {
             Some("Owner correction")
@@ -288,16 +290,8 @@ pub(super) fn checked_report(
         ..Default::default()
     };
     let mut technique = None;
-    let mut fenced = false;
-    for line in text.lines().map(str::trim_start) {
-        if line.starts_with("```") || line.starts_with("~~~") {
-            fenced = !fenced;
-            continue;
-        }
-        if fenced || line.starts_with('>') {
-            continue;
-        }
-        for sentence in strip_bullet(line).split(". ") {
+    for line in completion.prose {
+        for sentence in line.split(". ") {
             let sentence = sentence.trim().to_lowercase();
             if practice::uncertain(&sentence) {
                 // A disclaimer about unrelated work (for instance, "not
@@ -367,6 +361,15 @@ pub(super) fn checked_report(
         },
         repair,
     ))
+}
+
+#[cfg(test)]
+pub(in crate::agentctl::service) fn checked_report(
+    text: &str,
+    corrected: bool,
+    recovered: bool,
+) -> Option<(Proposal, bool)> {
+    distill(Completion::parse(text).ok()?, corrected, recovered)
 }
 
 pub(in crate::agentctl::service::work) fn proposal(

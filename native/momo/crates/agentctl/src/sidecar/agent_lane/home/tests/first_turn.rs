@@ -197,6 +197,43 @@ async fn lookup_timing_out_does_not_discard_learning() {
 }
 
 #[tokio::test]
+async fn missing_generation_counts_a_completed_turn_without_retaining_its_tracker() {
+    let fixture = Fixture::new().await;
+    let (control, tab) = fixture.owner();
+    let backend = BackendId::ProviderCli(Cli::Codex);
+    let pending = new_pending_handle(backend).unwrap();
+    let legacy = json!({
+        "enabled":true, "windowOf":{"t":"1"},
+        "tabs":[{"tabId":"t","laneTab":"lane","status":"ready","cwd":tab.cwd,
+            "processTag":tab.process_tag, "sessionPath":pending.native_id,
+            "nativeHandle":pending,"backend":backend}]
+    });
+    crate::ports::apply_state(control.host.port(), 1, &legacy.to_string()).unwrap();
+    let caller = control.host.state().tabs[0].clone();
+    let owner = (control, caller);
+    for reason in [TurnFinishReason::Completed, TurnFinishReason::Interrupted] {
+        let mut lane = AgentBackend::new(backend, None, None, Some(pending.clone()));
+        let mut input = TurnInput::text("Parser E0308");
+        input.turn_gen = Some(lane.begin_turn(None).0);
+        let request = lane
+            .memory
+            .home
+            .start(Some(&owner), backend, &input)
+            .unwrap();
+        lane.adopt_turn_handle(ResumeHandle::new(backend, "thread"), input.turn_gen);
+        assert!(request.receipt.upgrade().is_none());
+        assert!(lane.memory.home.pending.is_none());
+        assert!(lane.memory.home.finish(reason).is_none());
+    }
+    let health = fixture.read(json!({"op":"health"})).await.unwrap();
+    let pipeline = &health["pipeline"];
+    assert_eq!(pipeline["completedTurns"], 1);
+    assert_eq!(pipeline["trackerPreserved"], 0);
+    assert_eq!(pipeline["droppedByReason"]["missing_session_generation"], 2);
+    assert_eq!(pipeline["queued"], 0);
+}
+
+#[tokio::test]
 async fn a_switch_or_another_turn_cannot_take_pending_evidence() {
     let fixture = Fixture::new().await;
     let (control, _) = fixture.owner();

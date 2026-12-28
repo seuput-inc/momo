@@ -3256,7 +3256,9 @@ impl AgentBackend {
                 || self.backend != handle.backend
                 || !self.memory.home.promote(state.turn_gen, old, &handle)
             {
+                let home = self.memory.home.after_identity_change(started);
                 self.memory = Default::default();
+                self.memory.home = home;
             }
         }
         speed::stamp_handle(&mut handle, self.speed);
@@ -3386,6 +3388,9 @@ impl AgentBackend {
         let AgentEvent::TurnFinished { reason, .. } = event else {
             return;
         };
+        if *reason == TurnFinishReason::Completed {
+            self.memory.home.complete_text(&self.transcript.text);
+        }
         self.memory.finish(*reason);
         self.note_scope_turn_finished(event);
         if !reason.delivered() {

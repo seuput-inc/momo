@@ -1,5 +1,7 @@
 //! One short-lived home lookup for the originating lane. Keep raw requests
 //! and all excerpts out of the lane's transcript and long-lived state.
+#[cfg(feature = "test-support")]
+mod desktop_test;
 mod stock;
 use super::super::bot_rules;
 use super::{
@@ -28,6 +30,7 @@ const DEADLINE: Duration = Duration::from_millis(80);
 pub(super) struct Memory {
     held: Vec<String>,
     pending: Option<Pending>,
+    dropped: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
 struct Pending {
@@ -70,6 +73,7 @@ impl Memory {
     ) -> Option<Request> {
         // Replacing a turn invalidates its queued send, even on a miss.
         self.pending = None;
+        self.dropped = None;
         let (control, caller) = owner?;
         if input.permission_scope.is_some() || !bot_rules::takes_instructions(backend) {
             return None;
@@ -85,14 +89,14 @@ impl Memory {
             query: query.clone(),
             correction,
             receipt,
-            checks: Tracker::default(),
+            checks: Tracker::for_turn(&origin),
         });
         // Direct API rebuilds the conversation without private excerpts.
         // CLI sessions can retain the previous version in provider context.
         if matches!(backend, BackendId::DirectApi(_)) {
             self.held.clear();
         }
-        Some(Request {
+        (!query.is_empty()).then(|| Request {
             origin,
             query,
             held: self.held.clone(),
@@ -121,7 +125,20 @@ impl Memory {
             // The provider can still be assembling the first request.
             let _ = receipt.named.set(turn.origin.clone());
         }
+        turn.checks.promoted(&turn.origin);
         true
+    }
+
+    pub(super) fn after_identity_change(&mut self, generation: Option<u64>) -> Self {
+        let dropped = self
+            .pending
+            .take()
+            .filter(|turn| Some(turn.generation) == generation)
+            .map(|turn| Box::new(turn.origin.into_completion_counter()) as _);
+        Self {
+            dropped,
+            ..Self::default()
+        }
     }
 
     pub(super) fn observe(&mut self, generation: u64, frame: &Value) {
@@ -130,10 +147,21 @@ impl Memory {
         }
     }
 
+    pub(super) fn complete_text(&mut self, text: &str) {
+        if let Some(turn) = &mut self.pending {
+            turn.checks.complete_text(text, turn.correction);
+        }
+    }
+
     pub(super) fn finish(
         &mut self,
         reason: TurnFinishReason,
     ) -> Option<impl Future<Output = Result<()>> + Send + 'static> {
+        if let Some(completed) = self.dropped.take()
+            && reason == TurnFinishReason::Completed
+        {
+            completed();
+        }
         let Pending {
             receipt,
             checks,
@@ -156,6 +184,9 @@ impl Memory {
         }
         let learn =
             reason == TurnFinishReason::Completed && (correction || !checks.outcomes().is_empty());
+        if reason == TurnFinishReason::Completed {
+            checks.completed();
+        }
         if !injected && !learn {
             return None;
         }
@@ -183,11 +214,16 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
             .await;
     }
     let mut result = Ok(());
-    for (run, proposal) in checks.proposals(correction) {
+    for (run, proposal) in checks.candidates(correction).await {
         if !(ctx.access)() {
             return Err(Error::Forbidden);
         }
-        if let Err(error) = ctx.verified_recovery(query, proposal, &run).await {
+        let topic = if query.is_empty() {
+            proposal.problem.clone()
+        } else {
+            query.to_owned()
+        };
+        if let Err(error) = ctx.verified_recovery(&topic, proposal, &run).await {
             result = Err(error);
         }
     }
@@ -212,7 +248,7 @@ fn task(text: &str) -> Option<(String, bool)> {
             wrap::message_request(text).is_none() && correction_text(&bot_rules::typed_words(text));
         (jit::features(text), correction)
     };
-    (!query.is_empty()).then_some((query, correction))
+    Some((query, correction))
 }
 
 async fn within_budget<T>(lookup: impl Future<Output = Option<T>>) -> Option<T> {
@@ -299,6 +335,7 @@ mod tests {
     use serde_json::json;
 
     mod first_turn;
+    mod success;
 
     // A blocking task prevents Tokio's paused clock from jumping to the
     // deadline while waiting for real process I/O (especially Git on Windows).

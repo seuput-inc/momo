@@ -19,10 +19,52 @@ fn completed(message: &Value) -> bool {
 impl StockTurn {
     pub(in crate::sidecar) fn new(origin: HomeTurn) -> Self {
         Self {
+            checks: Tracker::for_turn(&origin),
             origin,
-            checks: Tracker::default(),
             query: None,
             stopped: false,
+        }
+    }
+
+    fn complete_text(&mut self, message: &Value) {
+        let content = &message["content"];
+        if let Some(text) = content.as_str() {
+            self.checks.complete_text(text, false);
+        } else if let Some(parts) = content.as_array() {
+            let text = parts
+                .iter()
+                .filter(|p| p["type"] == "text")
+                .filter_map(|p| p["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.checks.complete_text(&text, false);
+        }
+    }
+
+    // Stock can emit a completed foreground shell message instead of a
+    // tool pair. Only accept it on the live agent stream, never in the
+    // agent_end transcript (which can contain previous turns).
+    fn bash_execution(&mut self, message: &Value) {
+        use serde_json::json;
+        let (Some(command), Some(code), Some(output)) = (
+            message["command"].as_str(),
+            message["exitCode"].as_i64(),
+            message["output"].as_str(),
+        ) else {
+            return;
+        };
+        if command.len() > 1024 || output.len() > 256 * 1024 {
+            return;
+        }
+        for frame in [
+            json!({"type":"tool_execution_start","toolCallId":"stock-bash","toolName":"bashExecution",
+                "args":message}),
+            json!({"type":"tool_execution_end","toolCallId":"stock-bash","toolName":"bashExecution",
+                "isError":code != 0 || message["isError"] == true,
+                "result":{"content":[{"type":"text","text":output}],"details":message}}),
+        ] {
+            self.checks
+                .observe(BackendId::Omp, &frame, self.origin.cwd());
         }
     }
 
@@ -36,6 +78,12 @@ impl StockTurn {
             "message_end" => {
                 let message = &frame["message"];
                 self.stopped = completed(message);
+                if message["role"] == "bashExecution" {
+                    self.bash_execution(message);
+                }
+                if self.stopped {
+                    self.complete_text(message);
+                }
                 if self.query.is_none() && message["role"] == "user" {
                     let content = &message["content"];
                     let text = content.as_str().or_else(|| {
@@ -44,13 +92,16 @@ impl StockTurn {
                     self.query = text.and_then(task).map(|(query, _)| query);
                 }
             }
-            "message_start" | "auto_retry_start" => self.stopped = false,
+            "message_start" | "auto_retry_start" => {
+                self.stopped = false;
+                self.checks.complete_text("", false);
+            }
             _ => {}
         }
     }
 
     pub(in crate::sidecar) fn finish(
-        self,
+        mut self,
         session: &str,
         frame: &Value,
     ) -> Option<impl Future<Output = Result<()>> + Send + 'static + use<>> {
@@ -59,7 +110,6 @@ impl StockTurn {
             .as_array()
             .and_then(|messages| messages.last());
         if !self.origin.matches_session(session)
-            || self.checks.outcomes().is_empty()
             || !last
                 .filter(|m| m["role"].is_string())
                 .map_or(self.stopped, completed)
@@ -68,7 +118,14 @@ impl StockTurn {
         {
             return None;
         }
-        let query = self.query?;
+        let query = self.query.take()?;
+        self.checks.completed();
+        if self.checks.outcomes().is_empty() {
+            return None;
+        }
+        if let Some(last) = last.filter(|m| completed(m)) {
+            self.complete_text(last);
+        }
         Some(async move {
             let ctx = self.origin.open().await?;
             record(&ctx, self.checks, &query, false).await
@@ -125,6 +182,62 @@ mod tests {
         }
         assert_eq!(turn.checks.outcomes(), [false, true]);
         turn
+    }
+
+    #[tokio::test]
+    async fn live_stock_bash_execution_publishes_a_checked_document_edit_only_once() {
+        let fixture = Fixture::new().await;
+        let (control, tab) = fixture.owner();
+        let session = tab.session_path.as_deref().unwrap();
+        let cwd = std::path::Path::new(&tab.cwd);
+        let done = json!({"role":"assistant","stopReason":"stop","content":[{"type":"text",
+            "text":"- Issue: Duplicate deliveries on reconnect\n- Cause: Retries replayed pending events\n- Solution: Persist the cursor before acknowledging delivery\n- Coverage: Reconnect regression passed"}]});
+        let shell =
+            json!({"role":"bashExecution","command":"pytest","exitCode":0,"output":"4 passed"});
+        for mode in ["replay", "failed", "background", "live"] {
+            let mut turn = StockTurn::new(control.home_turn(&tab).unwrap());
+            turn.observe(
+                "message_end",
+                &json!({"message":{"role":"user","content":"Write the recovery guide."}}),
+            );
+            turn.observe(
+                "tool_execution_start",
+                &json!({"type":"tool_execution_start","toolCallId":"update","toolName":"write",
+                "args":{"path":"guide.md"}}),
+            );
+            std::fs::write(cwd.join("guide.md"), mode).unwrap();
+            turn.observe(
+                "tool_execution_end",
+                &json!({"type":"tool_execution_end","toolCallId":"update","toolName":"write",
+                "isError":false,"result":{}}),
+            );
+            let mut run = shell.clone();
+            match mode {
+                "failed" => run["exitCode"] = json!(1),
+                "background" => run["background"] = json!(true),
+                _ => (),
+            }
+            if mode != "replay" {
+                turn.observe("message_end", &json!({"message":run}));
+            }
+            turn.observe("message_end", &json!({"message":done}));
+            if let Some(finish) = turn.finish(session, &json!({"messages":[shell,done]})) {
+                finish.await.unwrap();
+            }
+            let inbox = fixture.read(json!({"op":"inbox"})).await.unwrap();
+            assert_eq!(
+                inbox["receipts"].as_array().unwrap().len(),
+                usize::from(mode == "live"),
+                "{mode} {inbox}"
+            );
+        }
+        fixture.manage(json!({"op":"runCurator"})).await.unwrap();
+        let log = fixture.server(&["log", "--all", "-p"]);
+        assert!(
+            log.contains("Persist the cursor") && log.contains("guide.md"),
+            "{log}"
+        );
+        assert!(!log.contains("Write the recovery guide") && !log.contains("4 passed"));
     }
 
     #[tokio::test]

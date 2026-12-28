@@ -30,6 +30,14 @@ CREATE TABLE IF NOT EXISTS proposals (
 );
 CREATE INDEX IF NOT EXISTS queue ON proposals(state, created);
 
+-- One attestation lives on the proposal and all other independent passes
+-- here. Old published receipts start at one without a backfill.
+CREATE TABLE IF NOT EXISTS rechecks (
+    proposal TEXT NOT NULL REFERENCES proposals(key),
+    execution TEXT NOT NULL,
+    PRIMARY KEY(proposal, execution)
+) WITHOUT ROWID;
+
 -- A pass over existing documents has no submitted proposal or evidence to
 -- replay. Keep the confirmed commit's engine and quorum receipt locally.
 CREATE TABLE IF NOT EXISTS refactors (

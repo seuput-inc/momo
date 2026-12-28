@@ -209,7 +209,15 @@ impl CuratorPort for Writer {
         Ok(())
     }
     fn evidence_valid(&self, submission: &Submission) -> bool {
-        submission.proof == "checked"
+        matches!(
+            submission.proof.as_str(),
+            "checked" | "second pass" | "third pass"
+        )
+    }
+    fn verified_target(&self, binding: &str, proposal: &Proposal) -> Option<(String, String)> {
+        let home = self.home.upgrade()?;
+        let (current, _, access) = home.agent_binding().ok()?;
+        (binding == current).then(|| verified_target(&home, access, proposal))?
     }
     fn model(&self) -> Option<String> {
         self.answer.map(|_| "Fixture model".into())
@@ -254,8 +262,45 @@ async fn read(f: &Fixture, path: &str) -> String {
         .to_owned()
 }
 
+async fn repeated_source(f: &Fixture, item: &Submission) -> Option<String> {
+    let home = f.home.clone();
+    let key = item.key().unwrap();
+    let queued = learned_path(&item.proposal).unwrap();
+    tokio::task::spawn_blocking(move || {
+        let (id, _, access) = home.agent_binding().unwrap();
+        home.repeated_source(&id, &key, &queued, &access).unwrap()
+    })
+    .await
+    .unwrap()
+}
+
 async fn fixture() -> Fixture {
     with_adviser(None).await
+}
+
+#[tokio::test]
+async fn a_promoted_procedure_links_its_playbook_even_before_the_first_publication() {
+    for separate in [false, true] {
+        let f = fixture().await;
+        let procedure = proposal(Kind::Playbook, "Rebuild assets");
+        let mut skill = proposal(Kind::Skill, "Bundle assets");
+        let source = learned_path(&procedure.proposal).unwrap();
+        let path = learned_path(&skill.proposal).unwrap();
+        skill.proposal.suggested_links.push(source.clone());
+        if separate {
+            integrate(&f, &[procedure]).await;
+            integrate(&f, &[skill]).await;
+        } else {
+            integrate(&f, &[skill, procedure]).await;
+        }
+        let git_page = |name: &str| f.server(&["show", &format!("HEAD:{name}")]);
+        assert!(git_page(&path).contains(&format!("[[{source}]]")));
+        assert!(git_page(&source).contains(&format!("[[{path}]]")));
+        assert_eq!(
+            f.read(json!({"op":"health"})).await.unwrap()["brokenLinks"],
+            0
+        );
+    }
 }
 
 async fn with_adviser(answer: Option<fn(Value) -> Value>) -> Fixture {
@@ -399,6 +444,58 @@ async fn later_evidence_merges_into_the_existing_lesson_once() {
     for proof in &lesson.proposal.evidence {
         assert_eq!(text.matches(proof).count(), 1);
     }
+}
+
+#[tokio::test]
+async fn a_repeat_strengthens_the_exact_active_solution_without_a_git_write() {
+    let f = fixture().await;
+    let mut lesson = proposal(Kind::Lesson, "Recompilation uses stale assets");
+    let path = learned_path(&lesson.proposal).unwrap();
+    let before = integrate(&f, std::slice::from_ref(&lesson)).await;
+    let request =
+        json!({"op":"search","query":"stale assets","project":"website","automatic":true});
+    let verified = async || {
+        f.read(request.clone()).await.unwrap()["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|hit| {
+                hit["path"] == path
+                    && hit["reason"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|r| r == "verified")
+            })
+    };
+    assert!(!verified().await);
+    lesson.proof = "second pass".into();
+    for _ in 0..2 {
+        assert_eq!(integrate(&f, std::slice::from_ref(&lesson)).await, before);
+    }
+    assert!(verified().await);
+    assert_eq!(repeated_source(&f, &lesson).await.as_ref(), Some(&path));
+    let receipts = f.read(json!({"op":"learning"})).await.unwrap();
+    assert_eq!(receipts["receipts"][0]["verifiedCount"], 2);
+    assert_eq!(receipts["receipts"].as_array().unwrap().len(), 1);
+    let doc = f.read(json!({"op":"document","path":path})).await.unwrap();
+    f.home.request(
+        Channel::Save,
+        json!({"opId":"owner-rewrite", "expectedBlob":doc["blob"], "path":path,
+            "markdown":doc["markdown"].as_str().unwrap().replace(&lesson.proposal.resolution, "Use a different method.")}),
+        Arc::new(|| true),
+        None,
+    ).await.unwrap();
+    f.manage(json!({"op":"sync"})).await.unwrap();
+    let saved = f.server(&["rev-parse", "HEAD"]);
+    lesson.proof = "third pass".into();
+    integrate(&f, std::slice::from_ref(&lesson)).await;
+    assert!(repeated_source(&f, &lesson).await.is_none());
+    assert_eq!(f.server(&["rev-parse", "HEAD"]), saved);
+    assert!(
+        !verified().await,
+        "the new owner revision did not pass this check"
+    );
 }
 
 #[tokio::test]

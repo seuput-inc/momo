@@ -114,8 +114,8 @@ impl CuratorPort for Quorum {
         self.active.relock().as_ref() == Some(&lease.token)
             && !(phase == Phase::Publish && self.lose_on_push.load(Ordering::Acquire))
     }
-    fn evidence_valid(&self, _: &Submission) -> bool {
-        self.valid.load(Ordering::Acquire)
+    fn evidence_valid(&self, submission: &Submission) -> bool {
+        self.valid.load(Ordering::Acquire) && submission.proof != "expired"
     }
     fn model(&self) -> Option<String> {
         (self.advisor.relock().is_some() || self.refactor_advisor.relock().is_some())
@@ -579,6 +579,153 @@ async fn a_revoked_proof_at_the_last_fence_rejects_only_that_submission() {
     port.valid.store(true, Ordering::Release);
     submit_titled(&home, "New proof").await;
     curate(&home).await.unwrap();
+    assert_eq!(remote.count(), "2");
+}
+
+#[tokio::test]
+async fn new_evidence_reopens_an_expired_submission_but_never_a_safety_refusal() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let access: Authority = Arc::new(|| true);
+    let original = proposal();
+    let key = home
+        .propose(original.clone(), access.clone())
+        .await
+        .unwrap();
+    port.valid.store(false, Ordering::Release);
+    assert_eq!(curate(&home).await, Err(Error::Forbidden));
+    let mut next = original.clone();
+    next.source = "another session".into();
+    next.proposal.applies_to.reverse();
+    assert_eq!(
+        home.propose(next.clone(), access.clone()).await.unwrap(),
+        key
+    );
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"],
+        json!([])
+    );
+    next.proof = "later pass".into();
+    let stale = home.propose(next.clone(), access.clone()).await;
+    port.valid.store(true, Ordering::Release);
+    assert_eq!(home.propose(next, access.clone()).await.unwrap(), key);
+    let queue = read(&home, json!({"op":"inbox"})).await.unwrap();
+    assert_eq!(queue["receipts"][0]["state"], "queued");
+    assert_eq!(stale, Err(Error::Forbidden));
+    assert!(queue["receipts"][0]["reason"].is_null());
+    assert_eq!(
+        read(&home, json!({"op":"learning"})).await.unwrap()["receipts"],
+        json!([])
+    );
+    curate(&home).await.unwrap();
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(history["receipts"].as_array().unwrap().len(), 1);
+    assert_eq!(history["receipts"][0]["state"], "published");
+    assert_eq!(history["receipts"][0]["commit"], remote.tip());
+    assert_eq!(history["receipts"][0]["verifiedCount"], 1);
+    assert!(
+        remote
+            .server(&["show", "HEAD:lessons/races.md"])
+            .contains("Check the revision")
+    );
+    for error in [Error::SecretDetected, Error::Forbidden, Error::TooLarge] {
+        let mut rejected = original.clone();
+        rejected.proposal.title = error.code().into();
+        *port.refused.relock() = Some((error.code().into(), error.clone()));
+        home.propose(rejected.clone(), access.clone())
+            .await
+            .unwrap();
+        assert_eq!(curate(&home).await, Err(error));
+        rejected.proof = "fresh verification".into();
+        home.propose(rejected, access.clone()).await.unwrap();
+    }
+    assert_eq!(
+        read(&home, json!({"op":"inbox"})).await.unwrap()["receipts"],
+        json!([])
+    );
+    assert_eq!(remote.count(), "2");
+}
+
+#[tokio::test]
+async fn distinct_valid_rechecks_strengthen_one_local_receipt_across_restarts() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    let port = Quorum::new();
+    home.register_curator(port.clone()).unwrap();
+    let access: Authority = Arc::new(|| true);
+    let recheck = |run: &str, source: &str| {
+        let mut next = proposal();
+        next.source = source.into();
+        next.proof = json!({"execution":run,"other":source}).to_string();
+        next
+    };
+    let first = recheck("verification-one", "first");
+    let key = home.propose(first.clone(), access.clone()).await.unwrap();
+    curate(&home).await.unwrap();
+    let published = remote.tip();
+    let second = recheck("verification-two", "second");
+    port.valid.store(false, Ordering::Release);
+    let stale = home.propose(second.clone(), access.clone()).await;
+    port.valid.store(true, Ordering::Release);
+    for item in [
+        first,
+        second,
+        recheck("verification-two", "another envelope"),
+    ] {
+        assert_eq!(home.propose(item, access.clone()).await.unwrap(), key);
+    }
+    drop(home);
+    let home = remote.restarted("a").await;
+    home.register_curator(port.clone()).unwrap();
+    sync(&home).await.unwrap();
+    for run in ["verification-two", "verification-one", "verification-three"] {
+        assert_eq!(
+            home.propose(recheck(run, "reloaded"), access.clone())
+                .await
+                .unwrap(),
+            key
+        );
+    }
+    curate(&home).await.unwrap();
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    let receipts = history["receipts"].as_array().unwrap();
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0]["state"], "published");
+    assert_eq!(receipts[0]["verifiedCount"], 3);
+    assert_eq!(stale, Err(Error::Forbidden));
+    assert_eq!(receipts[0]["commit"], published);
+    assert!(!history.to_string().contains("verification-"));
+    assert_eq!(port.prepared.load(Ordering::Acquire), 1);
+    assert_eq!(remote.tip(), published);
+    assert_eq!(remote.count(), "2");
+}
+
+#[tokio::test]
+async fn a_queued_submission_uses_the_latest_valid_proof_and_counts_only_independent_passes() {
+    let remote = Remote::new();
+    let home = remote.connected("a").await;
+    home.register_curator(Quorum::new()).unwrap();
+    for proof in ["expired", "first pass", "second pass", "first pass"] {
+        let mut item = proposal();
+        item.proof = proof.into();
+        home.propose(item, Arc::new(|| true)).await.unwrap();
+    }
+    let (queue, _) = home
+        .binding()
+        .unwrap()
+        .local
+        .relock()
+        .inbox
+        .queued()
+        .unwrap();
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].proof, "second pass");
+    curate(&home).await.unwrap();
+    let history = read(&home, json!({"op":"learning"})).await.unwrap();
+    assert_eq!(history["receipts"][0]["state"], "published");
+    assert_eq!(history["receipts"][0]["verifiedCount"], 2);
     assert_eq!(remote.count(), "2");
 }
 

@@ -15,6 +15,7 @@ use momo_remote::remote::devices::HomeRepoGrant;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::diagnostics::Pipeline;
 use super::git::Git;
 use super::inbox::{Conflict, Edit, Inbox, Intent, Publication};
 use super::index::Index;
@@ -73,6 +74,7 @@ pub(super) struct Binding {
     pub remote: Arc<dyn Provider>,
     pub scope: Scope,
     pub local: Mutex<Local>,
+    pub pipeline: Pipeline,
     pub active: AtomicBool,
     pub verified: AtomicBool,
     pub flight: Mutex<u64>,
@@ -180,6 +182,7 @@ impl Binding {
             remote,
             git,
             scope,
+            pipeline: inbox.1.clone(),
             local: Mutex::new(Local {
                 inbox,
                 index,
@@ -353,9 +356,13 @@ impl Binding {
             }
             _ if !state.index_ready => Err(Error::IndexRebuilding),
             "health" => {
-                state
-                    .index
-                    .health(wall_ms(), state.inbox.quarantined()?, state.inbox.count()?)
+                let mut health = state.index.health(
+                    wall_ms(),
+                    state.inbox.quarantined()?,
+                    state.inbox.count()?,
+                )?;
+                health["pipeline"] = self.pipeline_snapshot(&state);
+                Ok(health)
             }
             _ => state
                 .index

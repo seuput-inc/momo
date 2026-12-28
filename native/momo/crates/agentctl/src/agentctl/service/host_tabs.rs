@@ -55,6 +55,9 @@ struct Facts {
 struct Observed {
     row: PoolRow,
     window: String,
+    // The desktop snapshots this alongside the verified lane, outside
+    // the window's row. Older producers carried it in the row itself.
+    session_generation: Option<u64>,
     opener: Option<String>,
     #[serde(default)]
     peers: Vec<String>,
@@ -109,6 +112,7 @@ impl Observed {
         tab.session_held = self.session_held;
         tab.reconnecting = !local && self.reconnecting;
         tab.viewing = self.viewing;
+        tab.session_generation = self.session_generation.or(tab.session_generation);
         tab.lane_tab = nonempty(self.lane_tab).filter(|_| local && !self.viewing);
         tab.process_tag = nonempty(self.process_tag);
         tab.omp_pid = self.omp_pid.filter(|_| tab.process_tag.is_some());
@@ -128,6 +132,28 @@ impl Observed {
             opener: self.opener,
             peers: row.checkout_peers.unwrap_or(self.peers),
         }
+    }
+}
+
+#[test]
+fn the_pool_owns_the_generation_and_legacy_rows_keep_theirs() {
+    use serde_json::json;
+    let row = json!({"tabId":"t","status":"ready","cwd":"/work","sessionGeneration":4});
+    for (extra, expected) in [(json!({}), 4), (json!({"sessionGeneration":7}), 7)] {
+        let mut data = extra;
+        data["row"] = row.clone();
+        data["window"] = json!("6");
+        let tab = serde_json::from_value::<Observed>(data)
+            .unwrap()
+            .hosted()
+            .tab;
+        assert_eq!(tab.session_generation, Some(expected));
+        assert!(
+            serde_json::to_value(&tab)
+                .unwrap()
+                .get("sessionGeneration")
+                .is_none()
+        );
     }
 }
 

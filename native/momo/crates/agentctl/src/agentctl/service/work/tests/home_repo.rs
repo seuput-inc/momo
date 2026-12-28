@@ -5,6 +5,8 @@ use crate::agentctl::service::home_repo::{jit, tests::Fixture};
 use momo_checks::check::{Receipts, checks_dir, key_of, run_runner};
 use std::{fs, process::Command};
 
+mod shell;
+
 const TAG: &str = "11111111111111111111111111111111";
 const CHECK: &str = "cargo test --offline --lib";
 const SUMMARY: &str = "Refresh the cache before verifying the result.";

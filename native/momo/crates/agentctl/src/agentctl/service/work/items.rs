@@ -2087,7 +2087,11 @@ impl AgentControl {
             .clone()
             .filter(|_| caller.device.is_none() && kind != "review")
         {
-            tokio::task::spawn_blocking(move || Receipts::read().for_session(&tag))
+            let scope = self
+                .home_turn(caller)
+                .ok()
+                .and_then(|turn| turn.shell_scope());
+            tokio::task::spawn_blocking(move || Receipts::read().for_lane(&tag, scope.as_deref()))
                 .await
                 .unwrap_or_default()
         } else {
