@@ -15,7 +15,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type Browser, chromium, expect, test } from "@playwright/test";
 import { createServer, type ViteDevServer } from "vite";
-import { openBotTab } from "./bot-tab";
+import { BUSY_GROUP_WORK, expectBusyGroupCounts, openBotTab } from "./bot-tab";
 
 const SHOTS = process.env.MOMO_BOT_GROUP_SHOTS;
 
@@ -278,13 +278,13 @@ for (const theme of ["light", "dark"] as const)
 			};
 			try {
 				await page.goto(
-					`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group&groups=many&work=1,7,2,2${mobile ? "&web=1" : "&platform=darwin"}`,
+					`${origin}/harness.html?theme=${theme}&lang=ko&quiet=bot-group&groups=many${BUSY_GROUP_WORK}${mobile ? "&web=1" : "&platform=darwin"}`,
 				);
 				await page.locator("#root > *").first().waitFor({ timeout: 90_000 });
 				await page.evaluate(() => document.documentElement.setAttribute("data-gpu", "software"));
 				await drawer();
 				const row = page.locator('[data-bot-group="room-release"]');
-				await expect(row.locator("[data-bot-count]")).toHaveText(["1", "9", "3", "4"]);
+				await expectBusyGroupCounts(row.locator("[data-bot-count]"));
 				const box = await page.locator("[data-bot-groups]").boundingBox();
 				if (!box) throw new Error("no groups");
 				await shot("sidebar", box);

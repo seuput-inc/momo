@@ -68,6 +68,15 @@ export async function expectFlatBotRows(page: Page): Promise<void> {
 	).toHaveCount(0);
 }
 
+/** Extra items in the busy group fixture, on top of its two working, one waiting and two planned. */
+export const BUSY_GROUP_WORK = "&work=1,7,2,2";
+
+/** The sidebar lists working, needs you, waiting and planned in that order. */
+export async function expectBusyGroupCounts(counts: Locator): Promise<void> {
+	await expect(counts).toHaveText(["9", "1", "3", "4"]);
+	await expect(counts.nth(1)).toHaveAttribute("data-bot-count", "needs_you");
+}
+
 function menuAction(page: Page, key: "bots.menu.page" | "bots.menu.settings") {
 	const action = (name: string) => page.getByRole("menuitem", { name, exact: true });
 	return action(en[key]).or(action(ko[key]));

@@ -56,7 +56,7 @@ import { ItemInspector } from "./items/ItemInspector";
 import { ItemStatusIcon, statusName } from "./items/ItemStatusIcon";
 import { questionLine } from "./items/item-model";
 import { itemPlace, panelItemsOwner, parseItemPlace } from "./items/item-place";
-import { openItem, useItemsUi } from "./items/item-store";
+import { itemUiKey, openItem, useItemsUi } from "./items/item-store";
 
 /** How many items at work the phone sheet's closed Items line keeps in view (#242); the rest is one "+N" line. */
 const SHEET_AT_WORK = 4;
@@ -73,7 +73,7 @@ function NeedRow({ bot, item, onQuestion }: { bot: Bot; item: ListedItem; onQues
 	const line = (question && questionLine(question.text)) || item.title;
 	const open = () => {
 		if (question && tabId) {
-			openBotQuestion(tabId, item.id);
+			openBotQuestion(tabId, itemUiKey(item));
 			onQuestion?.();
 		} else openItem(panelItemsOwner(bot), itemPlace(bot.id, bot.device, item.id));
 	};

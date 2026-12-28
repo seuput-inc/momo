@@ -7,10 +7,12 @@ import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { ITEM_TEXT_MAX } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
+import type { AskingItem } from "../../lib/question-inbox";
 import { showBotQuestion } from "../../stores/bot-questions";
 import { CardFrame } from "../chat/cards/CardFrame";
 import { Button, IconButton, TextArea } from "../common";
-import { type Asking, nextAfter } from "./bot-questions";
+import { BotOwner } from "./BotOwner";
+import { nextAfter } from "./bot-questions";
 import { heldAnswers, holdAnswers } from "./items/held-answers";
 import { AnswerSendButton, AnswerStep, AnswerStepButtons } from "./items/ItemAnswerEditor";
 import { answersText, type DecisionAnswer, decisionsOf, questionLine } from "./items/item-model";
@@ -18,12 +20,14 @@ import { itemUiKey, sendComment } from "./items/item-store";
 
 export interface BotQuestionCardProps {
 	tabId: string;
-	item: Asking;
-	asks: readonly Asking[];
+	item: AskingItem;
+	asks: readonly AskingItem[];
 	focus: number;
+	/** In a group, say which member's item is open. */
+	member?: string;
 }
 
-export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardProps) {
+export function BotQuestionCard({ tabId, item, asks, focus, member }: BotQuestionCardProps) {
 	const t = useT();
 	const question = item.question;
 	const decisions = decisionsOf(question);
@@ -34,7 +38,7 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 	const [text, setText] = useState("");
 	const cardRef = useRef<HTMLDivElement>(null);
 	const textRef = useRef<HTMLTextAreaElement>(null);
-	const index = asks.findIndex(entry => entry.id === item.id);
+	const index = asks.indexOf(item);
 	const [step, setStep] = useState(0);
 	/** Answers are gathered and sent together; one plain question is answered by its first press instead. */
 	const gathering = decisions.length > 1 || decisions.some(decision => decision.multi);
@@ -60,7 +64,7 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 	const answerable = question.id !== undefined;
 	const answered = (words: string) => {
 		if (question.id === undefined) return;
-		const next = nextAfter(asks, item.id);
+		const next = nextAfter(asks, key);
 		sendComment(item, words, question.id);
 		hold(decisions.map(() => null));
 		showBotQuestion(tabId, next);
@@ -76,7 +80,7 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 	const close = () => showBotQuestion(tabId, null);
 	const page = (offset: number) => {
 		const target = asks[index + offset];
-		if (target) showBotQuestion(tabId, target.id);
+		if (target) showBotQuestion(tabId, itemUiKey(target));
 	};
 	const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (isImeKeyEvent(event.nativeEvent)) return;
@@ -137,6 +141,12 @@ export function BotQuestionCard({ tabId, item, asks, focus }: BotQuestionCardPro
 			}
 			heading={
 				<span className="text-(--sc-text-muted)" data-bot-question-item>
+					{member && (
+						<>
+							<span className="font-medium text-(--sc-text)">{member}</span>
+							{item.device && <BotOwner className="ms-1" device={item.device} />}{" "}
+						</>
+					)}
 					<span className="tabular-nums text-(--sc-text-subtle)">#{item.number}</span> {item.title}
 				</span>
 			}

@@ -11,7 +11,7 @@
 import { create } from "zustand";
 import type { Item } from "../../../../shared/bots";
 import { translate } from "../../../lib/i18n";
-import { useBotsStore } from "../../../stores/bots";
+import { listedItem, syncBotFeed, useBotsStore } from "../../../stores/bots";
 import { queryItems } from "../../../stores/item-query";
 import { toast, toastError } from "../../../stores/toast";
 import type { AnswerReceipt, AnswerReview } from "../inbox-answers";
@@ -180,13 +180,28 @@ async function post(item: ItemTarget, entry: PendingComment): Promise<void> {
 			return;
 		}
 	}
-	setPending(key, list => list.filter(known => known.requestId !== entry.requestId));
 	if (replaced) {
 		toast({ variant: "warning", message: translate("bots.items.ask.replaced") });
 		if (!useItemsUi.getState().drafts[key]?.trim()) setDraft(key, entry.text);
 	} else {
 		clearAnsweredInboxDraft(item, entry.question);
+		// The receipt can arrive before the feed. Keep this answer in place until that exact question
+		// leaves, otherwise the room, chat and item can offer it a second time.
+		const stillAsking = () => {
+			const row = listedItem(useBotsStore.getState().state, item.device, item.id);
+			return row?.status === "needs_you" && !row.closedAt && row.question?.id === entry.question;
+		};
+		if (stillAsking()) {
+			const stop = useBotsStore.subscribe(() => {
+				if (stillAsking()) return;
+				stop();
+				discardComment(item, entry.requestId);
+			});
+			syncBotFeed(device);
+			return;
+		}
 	}
+	discardComment(item, entry.requestId);
 }
 
 /** Sends the answer to `question`: shown at once, posted once whatever is retried. */

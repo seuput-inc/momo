@@ -11,13 +11,22 @@ import { useFirstAsking } from "../../dialogs/ChildAsks";
 import { ChildAskCard } from "../../dialogs/ExtensionDialog";
 import { AskDock, ForeignPrompt } from "../../dialogs/prompt/ask-dock";
 import { BotAvatar } from "../BotAvatar";
+import { BotItemQuestions } from "../BotQuestionsDock";
 
 export interface RoomAsk {
 	bot: Bot;
 	tabId: string;
 }
 
-export function RoomAsks({ asks, roomId }: { asks: readonly RoomAsk[]; roomId: string }) {
+export function RoomAsks({
+	asks,
+	members,
+	roomId,
+}: {
+	asks: readonly RoomAsk[];
+	members: readonly Bot[];
+	roomId: string;
+}) {
 	const t = useT();
 	const ids = useMemo(() => asks.map(ask => ask.tabId), [asks]);
 	const tabId = useFirstAsking(ids);
@@ -28,7 +37,7 @@ export function RoomAsks({ asks, roomId }: { asks: readonly RoomAsk[]; roomId: s
 	const waitingNames = waiting.map(ask => ask.bot.name).join(", ");
 	return (
 		<div className="empty:hidden" data-bot-room-asks>
-			{shown && (
+			{shown ? (
 				<div className="flex flex-col gap-1.5 pt-2" data-bot-room-ask={shown.bot.id}>
 					<p className="flex items-center gap-2 text-sc-sm font-medium">
 						<BotAvatar bot={shown.bot} mark="needsYou" size={20} />
@@ -51,6 +60,8 @@ export function RoomAsks({ asks, roomId }: { asks: readonly RoomAsk[]; roomId: s
 						</TabRuntimeProvider>
 					</ForeignPrompt.Provider>
 				</div>
+			) : (
+				<BotItemQuestions bots={members} group tabId={dock} />
 			)}
 		</div>
 	);

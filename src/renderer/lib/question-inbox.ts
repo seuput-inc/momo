@@ -29,9 +29,11 @@ interface Row {
 	bot?: Bot;
 }
 
+export type AskingItem = ListedItem & { question: ItemQuestion };
+
 export type QuestionRow = Row &
 	(
-		| { source: "item"; item: ListedItem & { question: ItemQuestion } }
+		| { source: "item"; item: AskingItem }
 		| { source: "ask" | "approval"; session: QuestionSession; requestId?: string; localTabId?: string }
 		| { source: "access"; bot: Bot; scheduleId: string; service: string; person: ConnectorAsker }
 	);
@@ -48,8 +50,9 @@ function time(value?: string): number | null {
 	return Number.isFinite(at) ? at : null;
 }
 
-function openItemQuestion(item: ListedItem): item is ListedItem & { question: ItemQuestion } {
-	return !item.closedAt && !!item.question;
+/** The same open, unsnoozed questions appear in Questions, the bot's chat and its group. */
+export function openItemQuestions(items: readonly ListedItem[], now: number): AskingItem[] {
+	return itemsNeedingYou(items, null, now).filter((item): item is AskingItem => !item.closedAt && !!item.question);
 }
 
 export function questionAttentionKind(row: QuestionRow): "approval" | "question" {
@@ -209,8 +212,7 @@ export function questionRows(
 			local,
 		);
 	}
-	for (const item of itemsNeedingYou(state.items, null, now)) {
-		if (!openItemQuestion(item)) continue;
+	for (const item of openItemQuestions(state.items, now)) {
 		const bot = state.bots.find(b => b.id === item.bot && b.device === item.device);
 		const askedAt =
 			"events" in item
