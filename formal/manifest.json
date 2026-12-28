@@ -180,7 +180,7 @@
 				"native/momo/crates/core/src/pool/desktop_control/callbacks.rs:304-327",
 				"native/momo/crates/agentctl/src/agentctl/service/sessions/stop.rs#close_tab_now"
 			],
-			"syncCommit": "e00aa210cbbdd8a303b3bf8aa242eb146058e9c6",
+			"syncCommit": "e0f99a729874f2d5f0dbdd47e53fa0835de4fe99",
 			"verifySkill": ".momo/skills/web-close-reports-verify/SKILL.md"
 		},
 		{
