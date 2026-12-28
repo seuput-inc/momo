@@ -1,6 +1,6 @@
 //! Model citations are claims. Only the native host can attach evidence to
 //! the local submission. Check it again on each commit and publish fence.
-use super::{AgentControl, ControlTab, HomeAccess, capabilities, window};
+use super::{AgentControl, ControlTab, HomeAccess, HomeTurn, ResumeHandle, capabilities, window};
 use crate::agentctl::service::{
     text::{check_invocation, verifies_work},
     work::skills,
@@ -54,25 +54,52 @@ fn execution(run: &str) -> String {
     super::digest_label(&sha256_hex(run.as_bytes())[..32])
 }
 
+fn journal_key(handle: &ResumeHandle) -> Option<String> {
+    let id = handle.journal_id()?;
+    Some(execution(&crate::sessions::journal_ref(
+        handle.backend,
+        &id,
+    )))
+}
+
 fn visibility(caller: &ControlTab) -> Vec<String> {
     let Some(path) = caller.session_path.as_deref() else {
         return Vec::new();
     };
     let mut ids = vec![execution(path)];
     if let Some(handle) = super::super::work::effective_native_handle(caller, path)
-        && let Some(id) = handle.journal_id()
+        && let Some(key) = journal_key(&handle)
     {
-        ids.push(execution(&crate::sessions::journal_ref(
-            handle.backend,
-            &id,
-        )));
+        ids.push(key);
     }
     ids
 }
 
+impl HomeTurn {
+    /// Use the same local identity as queued proofs. Prefer the backend's
+    /// journal reference over a provider ID that another backend could reuse.
+    pub(crate) fn session_private(&self, change: Option<bool>) -> Result<bool> {
+        let key = self
+            .named
+            .as_ref()
+            .and_then(journal_key)
+            .or_else(|| visibility(&self.caller).pop())
+            .ok_or(Error::Forbidden)?;
+        self.home.session_private(&key, change)
+    }
+}
+
 fn visible(control: &AgentControl, ids: &[String]) -> bool {
-    if ids.is_empty() {
+    let Some(session) = ids.last() else {
         return true; // Existing local receipts predate visibility pins.
+    };
+    if !control
+        .home
+        .connection
+        .get()
+        .is_some_and(|connection| connection.home.session_private(session, None) == Ok(false))
+    {
+        return false;
     }
     let state = control.host.state();
     if state.tabs.iter().any(|tab| {
@@ -278,7 +305,9 @@ impl HomeAccess {
         digest: Option<&str>,
         run: Option<&str>,
     ) -> Result<(String, Option<String>)> {
+        let visibility = visibility(&self.caller);
         if !(self.write)()
+            || !visible(&self.control, &visibility)
             || capabilities::approval(&self.control, &self.caller).await
                 == crate::agent::ApprovalMode::ReadOnly
             || proposal.applies_to.iter().any(|tag| !scope_allowed(tag))
@@ -343,7 +372,7 @@ impl HomeAccess {
             submission.proof = serde_json::to_string(&Attestation {
                 worker: self.assignment.clone(),
                 web,
-                visibility: visibility(&self.caller),
+                visibility,
                 execution: run.filter(|r| !r.is_empty()).map(execution),
                 proof,
             })

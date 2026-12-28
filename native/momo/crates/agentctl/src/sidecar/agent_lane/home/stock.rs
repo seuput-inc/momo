@@ -87,6 +87,24 @@ impl StockTurn {
     }
 
     pub(in crate::sidecar) fn observe(&mut self, ty: &str, frame: &Value) {
+        if ty == "message_end" && frame["message"]["role"] == "user" {
+            self.stopped = false;
+            if let Some(text) = message_text(&frame["message"]) {
+                // The owner may change future privacy even after a veto.
+                // A release never restores the current turn's discarded work.
+                if super::apply_privacy(&self.origin, &text) {
+                    self.private = true;
+                    self.query = None;
+                    self.checks = Tracker::default();
+                } else if !self.private
+                    && let Some((query, correction)) = task(&text)
+                {
+                    self.query.get_or_insert(query);
+                    self.correction |= correction;
+                }
+            }
+            return;
+        }
         if self.private {
             return;
         }
@@ -104,20 +122,6 @@ impl StockTurn {
                 }
                 if self.stopped {
                     self.complete_text(message);
-                }
-                if message["role"] == "user"
-                    && let Some(text) = message_text(message)
-                {
-                    // A privacy instruction in a later block or steering
-                    // message vetoes the whole turn, even after a check.
-                    if momo_services::home_repo::curator::private_report(&text) {
-                        self.private = true;
-                        self.query = None;
-                        self.checks = Tracker::default();
-                    } else if let Some((query, correction)) = task(&text) {
-                        self.query.get_or_insert(query);
-                        self.correction |= correction;
-                    }
                 }
             }
             "message_start" | "auto_retry_start" => {
@@ -220,6 +224,34 @@ mod tests {
         }
         assert_eq!(turn.checks.outcomes(), [false, true]);
         turn
+    }
+
+    #[tokio::test]
+    async fn home_learning_stock_session_privacy_vetoes_queued_and_later_observations() {
+        let fixture = Fixture::new().await;
+        let (control, tab) = fixture.owner();
+        let session = tab.session_path.as_deref().unwrap();
+        let answer = json!({"role":"assistant","stopReason":"stop",
+            "content":"Problem: Reconnects can deliver events more than once.\nDecision: Persist the cursor before acknowledging delivery."});
+        let run = |prompt: &str| {
+            let mut turn = StockTurn::new(control.home_turn(&tab).unwrap());
+            turn.observe(
+                "message_end",
+                &json!({"message":{"role":"user","content":prompt}}),
+            );
+            turn.observe("message_end", &json!({"message":answer}));
+            turn.finish(session, &json!({"messages":[answer]}))
+        };
+        run("Design reconnect handling.").unwrap().await.unwrap();
+        let before = fixture.server(&["rev-parse", "HEAD"]);
+        assert!(run("From now on, do not save anything.").is_none());
+        let _ = fixture.manage(json!({"op":"runCurator"})).await;
+        assert_eq!(fixture.server(&["rev-parse", "HEAD"]), before);
+        let history = fixture.read(json!({"op":"learning"})).await.unwrap();
+        assert_eq!(history["receipts"][0]["reason"], "forbidden");
+        assert!(!history.to_string().contains("Persist the cursor"));
+        assert!(run("Design reconnect handling.").is_none());
+        assert!(run("You can save this chat again.").is_some());
     }
 
     #[tokio::test]

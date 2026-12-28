@@ -6081,6 +6081,7 @@ impl AgentBackend {
                 // A live steer supplies user input only. Do not replace the
                 // pending receipt of the turn that is already running.
                 let (mut input, memory) = if running {
+                    self.memory.home.steer(self.current_turn_gen(), &text);
                     let (sections, stable) = self.instruction_sections(false);
                     (
                         context_compiler::standing(
@@ -11488,6 +11489,56 @@ the task"
             "active session must stay intact after failed checkpoint"
         );
         assert_eq!(backend.resume_handle, Some(initial_handle));
+    }
+
+    #[tokio::test]
+    async fn home_learning_live_steer_can_veto_or_correct_an_observation() {
+        use crate::agentctl::service::home_repo::tests::Fixture;
+
+        let fixture = Fixture::new().await;
+        let owner = fixture.owner();
+        let mut backend = test_backend(Arc::new(DirectProbe::Speed(Default::default())), "t").await;
+        for message in [
+            "Do not save this decision.",
+            "Correction: the design is wrong.",
+        ] {
+            let mut input = TurnInput::text("Design reconnect handling.");
+            input.turn_gen = Some(backend.begin_turn(None).0);
+            backend
+                .memory
+                .home
+                .start(Some(&owner), backend.backend, &input)
+                .unwrap();
+            let (inbox, mut rx) = mpsc::unbounded_channel();
+            backend
+                .dispatch_request(
+                    &json!({"type":"steer","message":message}),
+                    "t",
+                    &owner.1.cwd,
+                    1,
+                    1,
+                    1001,
+                    inbox,
+                    &mut None,
+                    true,
+                )
+                .unwrap();
+            assert!(matches!(
+                next_lane_msg(&mut rx).await,
+                Some(super::super::lane::Msg::AgentCommandDone { result: Ok(_), .. })
+            ));
+            backend.memory.home.complete_text(
+                "Problem: Reconnects can deliver events more than once.\nDecision: Persist the cursor before acknowledging delivery.",
+            );
+            if let Some(record) = backend.memory.home.finish(TurnFinishReason::Completed) {
+                record.await.unwrap();
+            }
+            assert_eq!(
+                fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+                json!([]),
+                "{message}"
+            );
+        }
     }
 
     #[tokio::test]

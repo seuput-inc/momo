@@ -44,6 +44,18 @@ impl Fixture {
         result["blob"].as_str().unwrap().to_owned()
     }
 
+    pub(crate) async fn reopen(&mut self) {
+        self.home = HomeRepo::test_with_remote(
+            &self.dir.path().join("a"),
+            "a",
+            &self.dir.path().join("server.git"),
+            self.public.clone(),
+        );
+        self.manage(json!({"op":"connect","repository":"sample/home"}))
+            .await
+            .unwrap();
+    }
+
     pub(crate) async fn manage(&self, req: Value) -> Result<Value> {
         self.home
             .request(Channel::Manage, req, Arc::new(|| true), None)

@@ -46,6 +46,76 @@ const DESIGN: &str = "Problem: Reconnects can deliver events more than once.\n\
     Decision: Persist the cursor before acknowledging delivery.\nResult: ok";
 
 #[tokio::test]
+async fn home_learning_session_privacy_survives_naming_and_reopen_until_the_owner_allows_saving() {
+    use crate::agent::{ProviderCliKind, journal::new_pending_handle};
+    let mut fixture = Fixture::new().await;
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let pending = new_pending_handle(backend).unwrap();
+    let named = ResumeHandle::new(backend, "privacy-thread");
+    let (control, _) = fixture.owner();
+    let tab = Fixture::name_session(&control, &pending, 1, 1);
+    let mut memory = Memory::default();
+    let mut input = TurnInput::text("이 대화는 비공개야");
+    input.turn_gen = Some(1);
+    memory.start(Some(&(control.clone(), tab)), backend, &input);
+    memory.promote(1, &pending, &named);
+    Fixture::name_session(&control, &named, 2, 1);
+    memory.complete_text(DESIGN);
+    assert!(memory.finish(TurnFinishReason::Completed).is_none());
+    drop(memory);
+    drop(control);
+
+    fixture.reopen().await;
+    let (control, _) = fixture.owner();
+    let tab = Fixture::name_session(&control, &named, 1, 2);
+    let owner = (control, tab);
+    let mut memory = Memory::default();
+    let permit = "이제 다시 저장해도 돼";
+    let allow_from_peer = wrap::wrap_agent_message(permit, "peer", None);
+    let deny_from_worker = wrap::wrap_agent_message("앞으로 저장하지 마", "worker", None);
+    for (i, (prompt, answer)) in [
+        (allow_from_peer.as_str(), DESIGN),
+        ("> 이제 다시 저장해도 돼", DESIGN),
+        ("Design a reconnect strategy.", DESIGN),
+        (permit, ""),
+        ("이 결정은 저장하지 마", DESIGN),
+        ("이 채팅에서 고객 요청을 조사해 주세요.", DESIGN),
+        (deny_from_worker.as_str(), ""),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut input = TurnInput::text(prompt);
+        input.turn_gen = Some(i as u64 + 2);
+        memory.start(Some(&owner), backend, &input);
+        memory.complete_text(answer);
+        if let Some(record) = memory.finish(TurnFinishReason::Completed) {
+            record.await.unwrap();
+        }
+        assert_eq!(
+            fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],
+            json!([])
+        );
+    }
+    let mut input = TurnInput::text("Design a reconnect strategy.");
+    input.turn_gen = Some(9);
+    memory.start(Some(&owner), backend, &input);
+    memory.complete_text(DESIGN);
+    memory
+        .finish(TurnFinishReason::Completed)
+        .unwrap()
+        .await
+        .unwrap();
+    assert_eq!(
+        fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn home_learning_drops_private_requests_and_checked_status_only_answers() {
     let fixture = Fixture::new().await;
     let owner = fixture.owner();

@@ -12,6 +12,46 @@ mod admission;
 pub use admission::Admission;
 pub mod markdown;
 
+/// Only apply to typed owner text. A topic like "customer" or a request
+/// about one decision never changes the privacy of later turns. Restoring
+/// saving requires a direct affirmative statement, not a quoted suggestion.
+pub fn session_privacy_request(words: &str) -> Option<bool> {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static STOP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?ix)
+            (?: (?:이|이번|현재)\s*(?:대화|채팅|세션)(?:방)?(?:\s*(?:전체|내용))?(?:은|는|을|를|에서)?
+              | 앞으로(?:는)? | (?:지금|이제|다음)부터(?:는)? )
+            [\s,]*(?:절대\s*|아무것도\s*|따로\s*|계속\s*)*
+            (?: 비공개 | 기밀 | (?:저장|기억|기록|학습)\s*(?:하지\s*마|하지\s*말|하지\s*않|금지) )
+          | \b (?:this\s+(?:chat|session|conversation)|from\s+now\s+on) \b
+            [\s,:-]*(?:is\s+|should\s+be\s+|please\s+|keep\s+(?:it|this)\s+)?
+            (?: private\b | confidential\b | off\s+the\s+record\b
+              | (?:do\s+not|don['’]t|never)\s+(?:save|record|remember|store)\b )
+          | \b (?:do\s+not|don['’]t|never)\s+(?:save|record|remember|store)\s+
+            (?:(?:anything|messages|any\s+messages)\s+(?:(?:in|from)\s+)?)?
+            (?:this\s+(?:chat|session|conversation)|from\s+now\s+on)\b
+        ").expect("session privacy request")
+    });
+    static RESUME: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)^
+            (?: (?:이제(?:부터)?|앞으로|지금부터|다시|이\s*(?:대화|채팅|세션)(?:은|는|을|를)?)\s*)*
+            (?:저장|기록|기억|학습)\s*해도\s*(?:돼요?|됩니다|좋아(?:요)?|괜찮아(?:요)?)[.!]*$
+          | ^(?:from\s+now\s+on[,\s]+)?(?:you\s+(?:can|may)\s+save|(?:please\s+)?resume\s+saving)
+            (?:\s+this\s+(?:chat|session|conversation))?(?:\s+again|\s+from\s+now\s+on)?[.!]*$
+        ",
+        )
+        .expect("explicit permission to resume saving")
+    });
+    if STOP.is_match(words) {
+        Some(true)
+    } else {
+        RESUME.is_match(words).then_some(false)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {

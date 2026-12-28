@@ -320,7 +320,13 @@ impl HomeTurn {
         {
             return false;
         }
+        // A first privacy request may precede the provider's real ID. Only
+        // the validated transition above can carry it to the named session.
+        let private = self.session_private(None);
         self.named = Some(next.clone());
+        if private == Ok(true) {
+            let _ = self.session_private(Some(true));
+        }
         true
     }
 

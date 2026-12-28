@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -87,6 +88,7 @@ pub struct HomeRepo {
     changed: Changes,
     current: Mutex<bindings::Current>,
     transition: Mutex<()>,
+    unsaved_private: Mutex<BTreeSet<String>>,
     curator: OnceLock<Arc<dyn CuratorPort>>,
     #[cfg(feature = "test-support")]
     manual_sync: bool,
@@ -106,6 +108,7 @@ impl HomeRepo {
             changed,
             current: Mutex::default(),
             transition: Mutex::default(),
+            unsaved_private: Mutex::default(),
             curator: OnceLock::new(),
             #[cfg(feature = "test-support")]
             manual_sync: false,
@@ -116,6 +119,27 @@ impl HomeRepo {
 
     pub fn owner_device(&self) -> &str {
         &self.device
+    }
+
+    /// Local to the profile, outside any clone or synced binding. The curator
+    /// also reads this under the inbox lock, so never acquire that lock here.
+    pub fn session_private(&self, session: &str, change: Option<bool>) -> Result<bool> {
+        let key = momo_base::sha256_hex(session.as_bytes());
+        let file = self.root.join(format!("private-{key}.json"));
+        let mut unsaved = self.unsaved_private.relock();
+        if change == Some(true) {
+            // Even a failed write must veto this session's outstanding work.
+            unsaved.insert(key.clone());
+        }
+        let saved = storage::load::<bool>(&file)?.unwrap_or(false);
+        let Some(private) = change else {
+            return Ok(saved || unsaved.contains(&key));
+        };
+        if saved != private {
+            storage::save(&file, &private)?;
+        }
+        unsaved.remove(&key);
+        Ok(private)
     }
 
     pub fn register_curator(&self, port: Arc<dyn CuratorPort>) -> Result<()> {

@@ -30,6 +30,9 @@ const DEADLINE: Duration = Duration::from_millis(80);
 pub(super) struct Memory {
     held: Vec<String>,
     pending: Option<Pending>,
+    // A vetoed turn keeps only its identity for later owner instructions
+    // and the first CLI session ID. No query, receipt or evidence survives.
+    excluded: Option<(u64, HomeTurn)>,
     dropped: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
@@ -73,17 +76,27 @@ impl Memory {
     ) -> Option<Request> {
         // Replacing a turn invalidates its queued send, even on a miss.
         self.pending = None;
+        self.excluded = None;
         self.dropped = None;
         let (control, caller) = owner?;
         if input.permission_scope.is_some() || !bot_rules::takes_instructions(backend) {
             return None;
         }
         let origin = control.home_turn(caller).ok()?;
-        let (query, correction) = task(&input.prompt)?;
+        let generation = input.turn_gen?;
+        let request = if apply_privacy(&origin, &input.prompt) {
+            None
+        } else {
+            task(&input.prompt)
+        };
+        let Some((query, correction)) = request else {
+            self.excluded = Some((generation, origin));
+            return None;
+        };
         let receipt = Arc::default();
         let weak = Arc::downgrade(&receipt);
         self.pending = Some(Pending {
-            generation: input.turn_gen?,
+            generation,
             backend,
             origin: origin.clone(),
             query: query.clone(),
@@ -104,6 +117,27 @@ impl Memory {
         })
     }
 
+    pub(super) fn steer(&mut self, generation: u64, text: &str) {
+        if !bot_rules::owner_typed(bot_rules::owner_words(text)) {
+            return;
+        }
+        if let Some((active, origin)) = &self.excluded {
+            if *active == generation {
+                // A later opt-in only applies to subsequent turns.
+                apply_privacy(origin, text);
+            }
+            return;
+        }
+        let Some(turn) = self.pending.as_mut().filter(|p| p.generation == generation) else {
+            return;
+        };
+        if apply_privacy(&turn.origin, text) {
+            self.excluded = self.pending.take().map(|p| (p.generation, p.origin));
+        } else if let Some((_, correction)) = task(text) {
+            turn.correction |= correction;
+        }
+    }
+
     /// Only an accepted start of this turn can bind its provisional ID.
     /// The authority itself is checked against the live tab at completion.
     pub(super) fn promote(
@@ -112,6 +146,9 @@ impl Memory {
         old: &ResumeHandle,
         next: &ResumeHandle,
     ) -> bool {
+        if let Some((active, origin)) = &mut self.excluded {
+            return *active == generation && origin.promote(old, next);
+        }
         let Some(turn) = self.pending.as_mut() else {
             return false;
         };
@@ -157,6 +194,7 @@ impl Memory {
         &mut self,
         reason: TurnFinishReason,
     ) -> Option<impl Future<Output = Result<()>> + Send + 'static> {
+        self.excluded = None;
         if let Some(completed) = self.dropped.take()
             && reason == TurnFinishReason::Completed
         {
@@ -246,15 +284,25 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
     result
 }
 
+/// Update only a session-wide instruction from the owner. Fail closed on
+/// unreadable state and apply the ordinary content veto to this turn alone.
+fn apply_privacy(origin: &HomeTurn, text: &str) -> bool {
+    use momo_services::home_repo::curator::{private_report, session_privacy_request};
+    let words = bot_rules::owner_words(text).trim();
+    let change = if bot_rules::owner_typed(words) && !words.starts_with(['/', '!', '$']) {
+        session_privacy_request(&bot_rules::typed_words(words))
+    } else {
+        None
+    };
+    origin.session_private(change) != Ok(false) || private_report(words)
+}
+
 fn task(text: &str) -> Option<(String, bool)> {
     fn prefix(text: &str) -> &str {
         &text[..text.floor_char_boundary(8192)]
     }
     let text = bot_rules::owner_words(text).trim();
-    if text.is_empty()
-        || text.starts_with(['/', '!', '$'])
-        || momo_services::home_repo::curator::private_report(text)
-    {
+    if text.is_empty() || text.starts_with(['/', '!', '$']) {
         return None;
     }
     let (query, correction) = if let Some(message) = wrap::parse_agent_message(text) {
