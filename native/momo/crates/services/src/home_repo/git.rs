@@ -453,17 +453,13 @@ impl Git {
                 .ok_or(Error::RemoteRejected)?;
             let subject = fields.next().ok_or(Error::RemoteRejected)?;
             let body = fields.next().ok_or(Error::RemoteRejected)?;
-            firewall::validate_text(subject)?;
-            // Imported subjects can predate the contribution privacy
-            // filter. Withhold private text without rewriting Git history.
-            let subject = if firewall::private_report(subject) {
-                "[redacted]"
-            } else {
-                subject
-            };
+            // An imported subject may fail today's contribution checks.
+            // Keep the commit in the page without exposing its message.
+            let redacted = firewall::validate_learning(subject).is_err();
+            let subject = if redacted { "[redacted]" } else { subject };
             let mut row =
                 json!({"oid":oid, "subject":subject, "timestamp":timestamp.saturating_mul(1000)});
-            if let Some(knowledge) = history::knowledge(subject, body) {
+            if !redacted && let Some(knowledge) = history::knowledge(subject, body) {
                 row["knowledge"] = json!(knowledge);
             }
             size += row.to_string().len() + 1;
