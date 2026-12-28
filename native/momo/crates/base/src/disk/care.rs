@@ -163,6 +163,21 @@ pub fn report_degraded(step: &str, reason: &str) {
     }
 }
 
+/// A worker sweep runs outside the hourly tally. Keep the checkout name
+/// and the first specific hold even when the output never moves.
+pub fn report_build_hold(checkout: &Path, reason: &str) {
+    let worker = checkout.file_name().and_then(|n| n.to_str());
+    let reason = diagnostic(reason);
+    if let Ok(Care::Desktop(service)) = super::current() {
+        service.report(
+            "kept",
+            json!({"step":"worker-builds", "worker":worker, "reason":reason}),
+        );
+    } else {
+        eprintln!("[disk-care] kept {worker:?}: {reason}");
+    }
+}
+
 /// An item left in place for a known reason is different from an inspection
 /// or removal failure. Keep the counts even if nothing could be removed.
 #[derive(Debug, Default)]
@@ -466,7 +481,12 @@ impl Desktop {
         Ok(state.view(self.automatic))
     }
 
-    pub(super) fn report(&self, message: &str, details: Value) {
+    pub(super) fn report(&self, message: &str, mut details: Value) {
+        // The runtime logger accepts scalar fields only. Preserve structured
+        // counts in state.json and serialize just the log copy.
+        if details["keptReasons"].is_object() {
+            details["keptReasons"] = Value::String(details["keptReasons"].to_string());
+        }
         (self.log)(json!({"source":"disk-care", "message":message, "details":details}));
     }
 
@@ -929,6 +949,26 @@ mod tests {
         let Care::Desktop(service) = super::super::current().unwrap() else {
             unreachable!()
         };
+        let mut failed = Sweep::default();
+        super::super::temp_cleanup::removal_failed(
+            &mut failed,
+            "worker-scratch",
+            std::io::Error::other("read only"),
+        );
+        assert_eq!(failed.failed, 1);
+        assert!(
+            log.relock()
+                .iter()
+                .any(|row| row["details"]["code"] == "remove_failed"
+                    && row["details"]["error"] == "worker-scratch: read only")
+        );
+        report_build_hold(Path::new("repo/worker"), "open_file");
+        assert!(
+            log.relock()
+                .iter()
+                .any(|row| row["details"]["worker"] == "worker"
+                    && row["details"]["reason"] == "open_file")
+        );
         const START: u64 = 12 * 3_600_000;
         let hooks = DesktopHooks {
             sessions: |_| Box::pin(async { None }),
@@ -989,7 +1029,11 @@ mod tests {
         assert!(
             log.relock()
                 .iter()
-                .any(|row| row["details"]["keptReasons"]["unmerged"] == 2)
+                .any(
+                    |row| row["details"]["keptReasons"].as_str().is_some_and(|text| {
+                        serde_json::from_str::<Value>(text).unwrap()["unmerged"] == 2
+                    })
+                )
         );
         close_desktop().await;
     }

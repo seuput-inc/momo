@@ -235,6 +235,7 @@ enum Next {
 impl Worker {
     async fn run(&self, users: &BuildSweep<'_>, git: &Git, scope: &Scope) -> R<Next> {
         if users.working.uses_branch(&self.branch) || users.protected(&self.path) {
+            crate::disk::report_build_hold(Path::new(&self.path), "open_item");
             return Ok(Next::Retry);
         }
         let same = || {
@@ -264,6 +265,9 @@ impl Worker {
                 .idle_artifacts(git, &self.repo, &self.path, kind, scope, &|_| same())
                 .await?
         };
+        if let Reclaim::Keep(reason) = &confirmed {
+            crate::disk::report_build_hold(Path::new(&self.path), reason);
+        }
         match confirmed {
             // A transient Git lock is not evidence that this tip was handled.
             Reclaim::Keep("merge_changed") => {

@@ -15,7 +15,7 @@ mod cache_policy;
 mod care;
 pub use care::{
     MIN_ARTIFACT_IDLE_MS, Sweep, bind_desktop, close_desktop, invalidate_usage, open_desktop,
-    report_degraded,
+    report_build_hold, report_degraded,
 };
 pub mod cleanup;
 pub mod deferred;

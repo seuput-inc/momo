@@ -459,45 +459,45 @@ impl Plan {
         complete.then_some(())
     }
 
-    pub(super) fn remove(&mut self, parent: &File) -> Option<()> {
+    pub(super) fn remove(&mut self, parent: &File) -> std::io::Result<()> {
         #[cfg(unix)]
         for depth in (1..=self.link_depth).rev() {
-            self.unlink_aliases(parent, depth)?;
+            self.unlink_aliases(parent, depth)
+                .ok_or_else(|| std::io::Error::other("could not revalidate or unlink alias"))?;
         }
         self.remove_contents(parent)
     }
 
-    fn remove_contents(&self, parent: &File) -> Option<()> {
-        let entry = Entry::in_dir(parent.try_clone().ok()?, &self.name, false).ok()?;
+    fn remove_contents(&self, parent: &File) -> std::io::Result<()> {
+        let entry = Entry::in_dir(parent.try_clone()?, &self.name, false)?;
         let file = if matches!(self.item, Item::Directory(_)) {
             entry.open_directory()
         } else {
             entry.file(false)
-        }
-        .ok()?;
-        let meta = file.metadata().ok()?;
-        if identity(&file).ok()? != self.id
-            || meta.modified().ok()? != self.modified
-            || matches!(self.item, Item::File(expected) if file_size(&file, &meta)?.0 != expected)
+        }?;
+        let meta = file.metadata()?;
+        if identity(&file)? != self.id
+            || meta.modified()? != self.modified
+            || matches!(self.item, Item::File(expected) if file_size(&file, &meta).ok_or_else(|| std::io::Error::other("missing link count"))?.0 != expected)
         {
-            return None;
+            return Err(std::io::Error::other("entry changed after inspection"));
         }
         if let Item::Directory(items) = &self.item {
             let mut changed = None;
             for (index, child) in items.iter().enumerate() {
-                if child.remove_contents(&file).is_none() {
+                if let Err(error) = child.remove_contents(&file) {
                     remember(parent, self.id, changed, &items[index..]);
-                    return None;
+                    return Err(error);
                 }
-                changed = file.metadata().ok()?.modified().ok();
+                changed = file.metadata()?.modified().ok();
             }
-            if !entry.still_names(&file).ok()? {
-                return None;
+            if !entry.still_names(&file)? {
+                return Err(std::io::Error::other("entry changed after inspection"));
             }
             drop(file);
-            if entry.remove_empty_directory().is_err() {
+            if let Err(error) = entry.remove_empty_directory() {
                 remember(parent, self.id, changed, &[]);
-                return None;
+                return Err(error);
             }
             #[cfg(unix)]
             if self.link_depth > 0
@@ -505,13 +505,13 @@ impl Plan {
             {
                 RETRIES.relock().remove(&(parent_id, self.id));
             }
-            Some(())
+            Ok(())
         } else {
-            if !entry.still_names(&file).ok()? {
-                return None;
+            if !entry.still_names(&file)? {
+                return Err(std::io::Error::other("entry changed after inspection"));
             }
             drop(file);
-            entry.remove().ok()
+            entry.remove()
         }
     }
 }
@@ -561,7 +561,10 @@ fn only_our_unlink_can_exempt_a_directory_from_the_next_age_check() {
     // Make the second recheck fail regardless of enumeration order.
     let remaining = dir.join(&items[1].name);
     items[1].modified = SystemTime::UNIX_EPOCH;
-    assert!(plan.remove(&parent).is_none());
+    assert_eq!(
+        plan.remove(&parent).unwrap_err().to_string(),
+        "entry changed after inspection"
+    );
     assert!(remaining.exists());
     assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
     let changed = fs::metadata(&dir).unwrap().modified().unwrap();
@@ -618,10 +621,10 @@ fn interrupted_link_chains_do_not_leave_a_dangling_alias_in_another_directory() 
     // Force the referent first in directory order, then interrupt at it.
     items.sort_by_key(|item| item.name != Path::new("inner"));
     items[0].modified = SystemTime::UNIX_EPOCH;
-    assert!(plan.remove(&parent).is_none());
+    assert!(plan.remove(&parent).is_err());
     assert!(!work.join("sub/outer").is_symlink());
     assert!(work.join("inner").is_file());
-    assert!(inspect().unwrap().remove(&parent).is_some());
+    assert!(inspect().unwrap().remove(&parent).is_ok());
 }
 
 #[cfg(unix)]
@@ -653,8 +656,8 @@ fn an_interruption_after_unlinking_an_alias_allows_an_exact_retry() {
         .find(|item| item.name == Path::new("binary"))
         .unwrap();
     file.modified = SystemTime::UNIX_EPOCH;
-    assert!(plan.remove(&parent).is_none());
+    assert!(plan.remove(&parent).is_err());
     assert!(!work.join("alias").is_symlink());
     assert!(output.exists());
-    assert!(inspect(cutoff).unwrap().remove(&parent).is_some());
+    assert!(inspect(cutoff).unwrap().remove(&parent).is_ok());
 }

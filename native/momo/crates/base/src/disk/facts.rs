@@ -939,7 +939,7 @@ fn reclaimable(
     let mut locks = Vec::new();
     let cargo = matches!(reason.as_str(), "cachedir-tag" | "cargo-build").then_some(&mut locks);
     if let Some(why) = kept.or(at::keeps(at, Some(&place), installed, cargo, scope)?) {
-        eprintln!("[disk-care] kept {}: {why}", target.display());
+        super::report_build_hold(at.0, &format!("{entry}: {why}"));
         return Ok(None);
     }
     Ok(Some(Candidate {
@@ -1284,6 +1284,110 @@ pub(super) mod tests {
         assert!(!tree.join("native/momo/crates/tauri-shell/target").exists());
         assert!(tree.join("manual/target/debug/app").exists());
         assert_eq!(sh(&tree, &["log", "-1", "--format=%s"]), "unmerged");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cargo_script_outputs_survive_only_the_idle_grace_after_a_merge() {
+        use crate::git::{repo_at, run::test_support::git, sh};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (main, tree) = (root.join("main"), root.join("worker"));
+        let (primary, cwd) = (main.to_str().unwrap(), tree.to_str().unwrap());
+        let branch = "momo/agent/worker";
+        repo_at(&main);
+        sh(&main, &["checkout", "-B", "dev"]);
+        sh(&main, &["worktree", "add", "-qb", branch, cwd]);
+        let target = tree.join("native/momo/target");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        fs::write(tree.join("native/momo/Cargo.toml"), "[workspace]\n").unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "worker"]);
+        let tip = sh(&tree, &["rev-parse", "HEAD"]);
+        sh(&main, &["merge", "--ff-only", branch]);
+        let git = git();
+        let scope = Scope::detached();
+        let merged = || inspect_merged(&git, primary, cwd, branch, &tip, &scope);
+        let build = || {
+            let put = |name: &str, text: &str| {
+                let path = target.join(name);
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, text).unwrap();
+            };
+            put(
+                "CACHEDIR.TAG",
+                "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n",
+            );
+            put("debug/.cargo-build-lock", "");
+            put(
+                "debug/build/serde-894b4f864ae5c3a2/out/private.rs",
+                "generated",
+            );
+            for (unit, name) in [
+                ("serde_core/894b4f864ae5c3a2", "private.rs"),
+                ("libsqlite3-sys/c93ccf11492479d4", "bindgen.rs"),
+            ] {
+                let base = format!("release/build/{unit}");
+                put(&format!("{base}/out/{name}"), "generated");
+                put(&format!("{base}/run/stdout"), "");
+                put(
+                    &format!("{base}/fingerprint/run-build-script-build-script-build"),
+                    "3c7726660e727e64",
+                );
+            }
+        };
+        build();
+        let pressure = crate::clock::now_ms().saturating_sub(1_800_000);
+        assert!(set_aside(&git, primary, cwd, pressure).await.is_none());
+        let idle = set_aside(&git, primary, cwd, u64::MAX).await.unwrap();
+        let idle_count = idle.free(&scope).await.unwrap().1;
+        build();
+        for name in [
+            "notes.rs",
+            "release/build/serde_core/894b4f864ae5c3a2/out/notes.rs",
+            "debug/build/local/894b4f864ae5c3a2/out/private.rs",
+            "release/build/serde_core/894b4f864ae5c3a2/out/.env",
+            "release/build/serde_core/894b4f864ae5c3a2/out/data.sqlite",
+        ] {
+            let path = target.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, "mine").unwrap();
+            if name.ends_with("/notes.rs") {
+                let fp = target.join("release/build/serde_core/894b4f864ae5c3a2/fingerprint/run-build-script-build-script-build");
+                fs::File::open(fp)
+                    .unwrap()
+                    .set_modified(std::time::SystemTime::UNIX_EPOCH)
+                    .unwrap();
+            }
+            assert!(
+                merged()
+                    .await
+                    .unwrap()
+                    .ready()
+                    .unwrap()
+                    .candidates
+                    .is_empty()
+            );
+            fs::remove_file(path).unwrap();
+            build();
+        }
+        let judged = merged().await.unwrap().ready().unwrap();
+        let aside = judged.set_aside(&|| true).unwrap();
+        let confirmed = aside
+            .settle(&git, &scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .confirm(&|| true)
+            .unwrap();
+        assert_eq!(
+            (idle_count, confirmed.free(&scope).await.unwrap().1),
+            (1, 1)
+        );
+        assert!(!target.exists());
+        assert!(tree.join("native/momo/Cargo.toml").exists());
     }
 
     /// A finished checkout whose branch never landed here gives back only what its project makes again.
