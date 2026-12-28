@@ -462,8 +462,12 @@ pub trait CuratorPort: Send + Sync {
     fn evidence_valid(&self, submission: &Submission) -> bool;
     /// A privacy withdrawal must discard the proposal text as well as
     /// stopping publication. This is distinct from a stale test receipt.
-    fn private_submission(&self, _submission: &Submission) -> bool {
-        false
+    /// An unreadable flag defers the decision. Never discard the text on a read error.
+    fn private_submission(&self, _submission: &Submission) -> Result<bool> {
+        Ok(false)
+    }
+    fn eligible(&self, submission: &Submission) -> Result<bool> {
+        Ok(!self.private_submission(submission)? && self.evidence_valid(submission))
     }
     /// Return a local revision only if the active page still contains the
     /// verified solution in exactly the submitted scope. Never run inference.
@@ -527,7 +531,7 @@ pub(super) struct Claim<'a> {
     pub proposals: Vec<Submission>,
     /// Evidence can be revoked at any fence. Preserve the exact failed row
     /// through cleanup without conflating it with a repository access error.
-    pub invalid_evidence: std::cell::Cell<Option<usize>>,
+    pub invalid_evidence: std::cell::Cell<Option<(usize, bool)>>,
 }
 
 impl Claim<'_> {
@@ -549,8 +553,9 @@ impl Claim<'_> {
         }
         for (index, proposal) in self.proposals.iter().enumerate() {
             proposal.check()?;
-            if !self.port.evidence_valid(proposal) {
-                self.invalid_evidence.set(Some(index));
+            let private = self.port.private_submission(proposal)?;
+            if private || !self.port.evidence_valid(proposal) {
+                self.invalid_evidence.set(Some((index, private)));
                 return Err(Error::Forbidden);
             }
         }

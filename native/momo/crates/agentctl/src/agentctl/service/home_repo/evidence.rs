@@ -180,28 +180,36 @@ impl HomeTurn {
     }
 }
 
-fn visible(control: &AgentControl, ids: &[String]) -> bool {
+fn visible(control: &AgentControl, ids: &[String]) -> Result<bool> {
     let Some(session) = ids.last() else {
-        return true; // Existing local receipts predate visibility pins.
+        return Ok(true); // Existing local receipts predate visibility pins.
     };
-    if !control
-        .home
-        .connection
-        .get()
-        .is_some_and(|connection| connection.home.session_private(session, None) == Ok(false))
-    {
-        return false;
-    }
     let state = control.host.state();
     if state.tabs.iter().any(|tab| {
         tab.device.is_none() && tab.hidden && visibility(tab).iter().any(|id| ids.contains(id))
     }) {
-        return false;
+        return Ok(false);
     }
-    state.prefs_file.as_deref().is_none_or(|file| {
-        crate::sessions::ipc::peer::hidden_paths(file)
-            .is_ok_and(|hidden| hidden.iter().all(|path| !ids.contains(&execution(path))))
-    })
+    let home = &control
+        .home
+        .connection
+        .get()
+        .ok_or(Error::CuratorBusy)?
+        .home;
+    if home
+        .session_private(session, None)
+        .map_err(|_| Error::CuratorBusy)?
+    {
+        return Ok(false);
+    }
+    if let Some(file) = state.prefs_file.as_deref() {
+        let hidden =
+            crate::sessions::ipc::peer::hidden_paths(file).map_err(|_| Error::CuratorBusy)?;
+        if hidden.iter().any(|path| ids.contains(&execution(path))) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn check_runs(
@@ -267,9 +275,12 @@ fn matching_runs(
     Ok(verified)
 }
 
-pub(super) fn private_submission(control: &AgentControl, submission: &Submission) -> bool {
-    serde_json::from_str::<Attestation>(&submission.proof)
-        .is_ok_and(|attestation| !visible(control, &attestation.visibility))
+pub(super) fn private_submission(control: &AgentControl, submission: &Submission) -> Result<bool> {
+    let Ok(attestation) = serde_json::from_str::<Attestation>(&submission.proof) else {
+        // Missing proof is invalid evidence, not an owner privacy withdrawal.
+        return Ok(false);
+    };
+    Ok(!visible(control, &attestation.visibility)?)
 }
 
 pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
@@ -279,10 +290,7 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
     let Ok(attestation) = serde_json::from_str::<Attestation>(&submission.proof) else {
         return false;
     };
-    if !visible(control, &attestation.visibility)
-        || submission.proposal.observation()
-            != matches!(attestation.proof, Proof::Observation { .. })
-    {
+    if submission.proposal.observation() != matches!(attestation.proof, Proof::Observation { .. }) {
         return false;
     }
     if let Some((id, generation)) = &attestation.worker
@@ -398,7 +406,7 @@ impl HomeAccess {
     ) -> Result<(String, Option<String>)> {
         let visibility = visibility(&self.caller);
         if !(self.write)()
-            || !visible(&self.control, &visibility)
+            || !visible(&self.control, &visibility)?
             || capabilities::approval(&self.control, &self.caller).await
                 == crate::agent::ApprovalMode::ReadOnly
             || proposal.applies_to.iter().any(|tag| !scope_allowed(tag))

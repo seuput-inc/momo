@@ -687,10 +687,6 @@ impl Binding {
             self.apply_claim(job, &claim, edits, engine)?;
             Ok(None)
         })();
-        let withheld = claim
-            .invalid_evidence
-            .get()
-            .is_some_and(|i| job.port.private_submission(&claim.proposals[i]));
         let mut local = self.local.relock();
         local.inbox.release(&claim)?;
         // Only this flight's refused curator push may keep the binding
@@ -699,7 +695,7 @@ impl Binding {
             flight.refused_push = local.inbox.retrying("unknown")?;
         }
         if matches!(outcome, Err(Error::Forbidden))
-            && let Some(index) = claim.invalid_evidence.get()
+            && let Some((index, withheld)) = claim.invalid_evidence.get()
         {
             let key = &claim.election.keys[index];
             if withheld {

@@ -335,7 +335,7 @@ impl Binding {
                     op == "learning",
                     limit,
                     request["offset"].as_u64().unwrap_or(0) as usize,
-                    |submission| port.private_submission(submission),
+                    |submission| port.private_submission(submission).unwrap_or(true),
                 )?;
                 if op == "learning" {
                     drop(state);

@@ -627,10 +627,10 @@ impl HomeRepo {
                         .port()
                         .verified_target(&binding.id, &submission.proposal);
                 }
-                if !home.port().evidence_valid(submission) {
+                if !home.port().eligible(submission)? {
                     return Err(Error::Forbidden);
                 }
-                if check == super::inbox::Recheck::Queued && !home.port().evidence_valid(&prior) {
+                if check == super::inbox::Recheck::Queued && !home.port().eligible(&prior)? {
                     check = super::inbox::Recheck::ReplaceExpired;
                 }
                 verified = Some((check, prior.proof));
