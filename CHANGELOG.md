@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.55] - 2026-12-28
+
+Windows와 macOS에서 Momo 업데이트를 더 빨리 배포할 수 있도록 릴리스 검사 순서를 바꿨습니다.
+
+- **Windows** — `agentctl` 테스트를 빌드할 때 증분 컴파일 결과가 생성되지 않던 문제를 고쳤습니다. 서비스 테스트는 다른 패키지의 빌드가 끝나기 전이라도 실행 파일이 준비되는 즉시 시작합니다.
+- **macOS** — 나머지 단위 테스트가 끝나면 Clippy가 검사 대상 코드를 분석하고, 메모리 업그레이드 검사가 끝나면 서명된 앱의 자동 업데이트를 확인합니다.
+- **빌드 캐시** — 두 플랫폼 모두 새로 만든 증분 컴파일 결과를 빌드 도구가 정리하기 전에 저장합니다.
+
+<!-- en -->
+
+We reordered release checks to deliver Momo updates sooner on Windows and macOS.
+
+- **Windows** — Fixed an issue that prevented the `agentctl` test build from generating incremental compilation data. Service tests now start as soon as their executable is ready, even while other packages are still building.
+- **macOS** — Clippy checks build targets as soon as the remaining unit tests finish. The signed app’s automatic update check starts after the memory upgrade check.
+- **Build cache** — Both platforms now save new incremental compilation data before the build tools clean it up.
+
 ## [0.18.54] - 2026-12-28
 
 그룹 대화방에서 멤버 봇의 질문에 바로 답하고, 상단 탭에서 어떤 봇이 작업 중인지 확인할 수 있습니다.
