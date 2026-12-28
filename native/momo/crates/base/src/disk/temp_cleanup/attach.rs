@@ -1,21 +1,14 @@
 //! Only the synthetic pair from agentctl/service/attach_tests.rs. Older tests
 //! used the PID alone. A killed TempDir owner can also leave a random suffix.
 //! Neither form authorizes removing a real outbox or a partial attachment set.
-use super::{Candidate, Origin, Scan, entry, plan, skipped, worker};
+use super::test_fixture::INVALID;
 use serde_json::{Value, json};
 use std::{
     fs::{File, Metadata},
     io::{self, Read},
-    os::{
-        fd::{AsRawFd, RawFd},
-        unix::fs::MetadataExt,
-    },
-    path::Path,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const PREFIX: &str = "attach-device-";
-const INVALID: &str = "unproven_fixture";
 // SHA-256 names of the only four permitted byte sequences. The test computes
 // them independently from the producer's bytes. Compare every byte below.
 const DIGESTS: [[&str; 2]; 2] = [
@@ -29,68 +22,12 @@ const DIGESTS: [[&str; 2]; 2] = [
     ],
 ];
 
-pub(super) fn private(parent: &File) -> Result<(), &'static str> {
-    let meta = parent.metadata().map_err(|_| "unreadable")?;
-    if meta.uid() != crate::sys::own_uid() || meta.mode() & 0o022 != 0 {
-        return Err("untrusted_temp_root");
-    }
-    Ok(())
-}
-
-pub(super) fn discover(temp: &Path, cutoff: SystemTime, scan: &mut Scan) {
-    let Ok(parent) = entry::directory(temp) else {
-        return skipped(&mut scan.summary, "unreadable");
-    };
-    if let Err(reason) = private(&parent) {
-        return skipped(&mut scan.summary, reason);
-    }
-    let Some(names) = plan::children(&parent) else {
-        return skipped(&mut scan.summary, "unreadable");
-    };
-    for name in names {
-        let Some(tail) = name.to_str().and_then(|s| s.strip_prefix(PREFIX)) else {
-            continue;
-        };
-        let Some(fixture) = Fixture::parse(tail) else {
-            scan.summary.keep(INVALID);
-            continue;
-        };
-        scan.add(fixture.abandoned().and_then(|()| {
-            Candidate::discover(
-                &parent,
-                temp.join(name),
-                cutoff,
-                Origin::DeviceFixture(fixture),
-            )
-        }));
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Fixture {
-    pid: u32,
     inline: usize,
 }
 
 impl Fixture {
-    fn parse(tail: &str) -> Option<Self> {
-        let (mode, owner) = tail.split_once('-')?;
-        let inline = match mode {
-            "0" => 0,
-            "1" => 1,
-            _ => return None,
-        };
-        let pid = worker::pid(owner).or_else(|| worker::owner(Path::new(owner)))?;
-        Some(Self { pid, inline })
-    }
-
-    pub(super) fn abandoned(self) -> Result<(), &'static str> {
-        if crate::sys::alive(self.pid) || !matches!(crate::sys::group_empty(self.pid), Ok(true)) {
-            return Err("fixture_active");
-        }
-        Ok(())
-    }
-
     fn size(self) -> usize {
         [10, 7][self.inline] * 1024 * 1024
     }
@@ -162,69 +99,23 @@ impl Part {
             _ => None,
         }
     }
-}
 
-fn image(mut file: &File, size: usize, i: usize) -> io::Result<bool> {
-    let mut header = [0; 12];
-    file.read_exact(&mut header)?;
-    if &header[..11] != b"\x89PNG\r\n\x1a\n\x01\x02\x03" || header[11] != [b'1', b'2'][i] {
-        return Ok(false);
+    pub(super) fn root(mode: &str) -> Option<Self> {
+        let inline = match mode {
+            "0" => 0,
+            "1" => 1,
+            _ => return None,
+        };
+        Some(Self::Root(Fixture { inline }))
     }
-    let mut buffer = [0; 32 * 1024];
-    let mut rest = size - header.len();
-    while rest > 0 {
-        let n = rest.min(buffer.len());
-        file.read_exact(&mut buffer[..n])?;
-        if buffer[..n] != [7; 32 * 1024][..n] {
-            return Ok(false);
-        }
-        rest -= n;
-    }
-    Ok(true)
-}
 
-// Keep all five handles and file locks until unlink. A late write, chmod,
-// hard link or replacement also changes ctime even with a restored mtime.
-#[derive(Default)]
-pub(super) struct Evidence(Vec<(File, i64, i64)>);
-
-impl Evidence {
     pub(super) fn check(
-        &mut self,
-        part: Part,
+        self,
         mut file: &File,
         meta: &Metadata,
         cutoff: SystemTime,
-        exempt: &mut Vec<RawFd>,
     ) -> Result<(), &'static str> {
-        let mode = meta.mode() & 0o7777;
-        let valid = match part {
-            Part::Root(_) => matches!(mode, 0o755 | 0o700),
-            Part::Store(_) => mode == 0o700,
-            _ => mode == 0o600 && meta.nlink() == 1,
-        };
-        if !valid || meta.uid() != crate::sys::own_uid() {
-            return Err(INVALID);
-        }
-        let changed = Duration::new(
-            meta.ctime().try_into().map_err(|_| INVALID)?,
-            meta.ctime_nsec().try_into().map_err(|_| INVALID)?,
-        );
-        if UNIX_EPOCH
-            .checked_add(changed)
-            .is_none_or(|time| time > cutoff)
-            || meta.created().map_err(|_| "unreadable")? > cutoff
-            || meta.modified().map_err(|_| "unreadable")? > cutoff
-        {
-            return Err("recent");
-        }
-        let held = file.try_clone().map_err(|_| "unreadable")?;
-        if meta.is_file() {
-            held.try_lock().map_err(|_| "fixture_busy")?;
-        }
-        exempt.push(held.as_raw_fd());
-        self.0.push((held, meta.ctime(), meta.ctime_nsec()));
-        match part {
+        match self {
             Part::Outbox(f) => {
                 let mut record = vec![0; [783, 713][f.inline]];
                 if meta.len() != record.len() as u64 {
@@ -244,11 +135,23 @@ impl Evidence {
         }
         Ok(())
     }
+}
 
-    pub(super) fn unchanged(&self) -> bool {
-        self.0.iter().all(|(file, sec, nanos)| {
-            file.metadata()
-                .is_ok_and(|m| m.ctime() == *sec && m.ctime_nsec() == *nanos)
-        })
+fn image(mut file: &File, size: usize, i: usize) -> io::Result<bool> {
+    let mut header = [0; 12];
+    file.read_exact(&mut header)?;
+    if &header[..11] != b"\x89PNG\r\n\x1a\n\x01\x02\x03" || header[11] != [b'1', b'2'][i] {
+        return Ok(false);
     }
+    let mut buffer = [0; 32 * 1024];
+    let mut rest = size - header.len();
+    while rest > 0 {
+        let n = rest.min(buffer.len());
+        file.read_exact(&mut buffer[..n])?;
+        if buffer[..n] != [7; 32 * 1024][..n] {
+            return Ok(false);
+        }
+        rest -= n;
+    }
+    Ok(true)
 }

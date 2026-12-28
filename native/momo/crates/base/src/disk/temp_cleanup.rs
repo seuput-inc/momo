@@ -9,6 +9,8 @@ pub(super) mod open;
 mod plan;
 #[cfg(target_os = "macos")]
 mod playwright;
+#[cfg(target_os = "macos")]
+mod test_fixture;
 pub mod worker;
 
 use super::{
@@ -83,7 +85,7 @@ fn transfers_enabled(profile: &Path) -> bool {
 
 enum Origin {
     #[cfg(target_os = "macos")]
-    DeviceFixture(attach::Fixture),
+    Fixture(test_fixture::Fixture),
     Worker {
         killed: Option<SystemTime>,
     },
@@ -209,7 +211,7 @@ impl Candidate {
         let layout = match self.origin {
             Origin::Worker { .. } => plan::Layout::Slot,
             #[cfg(target_os = "macos")]
-            Origin::DeviceFixture(fixture) => plan::Layout::Device(attach::Part::Root(fixture)),
+            Origin::Fixture(ref fixture) => plan::Layout::Fixture(fixture.root),
             #[cfg(target_os = "macos")]
             Origin::Playwright(check) => {
                 return playwright::retire(&self, &dir, check, verify, report, go);
@@ -227,9 +229,9 @@ impl Candidate {
         }
         match &self.origin {
             #[cfg(target_os = "macos")]
-            Origin::DeviceFixture(fixture) => {
-                fixture.abandoned()?;
-                attach::private(&dir)?;
+            Origin::Fixture(fixture) => {
+                fixture.abandoned(&self.path)?;
+                test_fixture::private(&dir)?;
             }
             Origin::Transfer { profile, decision } => {
                 if !transfers_enabled(profile)
@@ -390,7 +392,7 @@ fn scan_in(
         if trusted(&temp)
             && let Some(cutoff) = now.checked_sub(WORKER_TTL)
         {
-            attach::discover(&temp, cutoff, &mut scan);
+            test_fixture::discover(profile, &temp, cutoff, &mut scan);
         }
     } else {
         skipped(&mut scan.summary, "unreadable");

@@ -115,10 +115,20 @@ pub(super) enum Layout {
     #[cfg(target_os = "macos")]
     Transform,
     #[cfg(target_os = "macos")]
-    Device(super::attach::Part),
+    Fixture(super::test_fixture::Part),
 }
 
 impl Layout {
+    fn disposable(self, name: &str) -> bool {
+        // Only the tools fixture can justify this exact prefs file.
+        // Its bytes and the matching backup must both pass inspection.
+        #[cfg(target_os = "macos")]
+        if name == "prefs.json" && matches!(self, Self::Fixture(super::test_fixture::Part::Tools)) {
+            return true;
+        }
+        disposable(name)
+    }
+
     // Only the lane's work folder and a transfer's artifacts can have
     // arbitrary descendants. The transport names every other part.
     fn child(self, name: &str, directory: bool) -> Option<Self> {
@@ -134,7 +144,7 @@ impl Layout {
             #[cfg(target_os = "macos")]
             (Self::Shard(_), _, false) => Some(Self::Transform),
             #[cfg(target_os = "macos")]
-            (Self::Device(part), _, _) => part.child(name, directory).map(Self::Device),
+            (Self::Fixture(part), _, _) => part.child(name, directory).map(Self::Fixture),
             _ => None,
         }
     }
@@ -216,7 +226,7 @@ pub(super) struct Inspection {
     #[cfg(target_os = "macos")]
     pub(super) lock_fds: Vec<std::os::fd::RawFd>,
     #[cfg(target_os = "macos")]
-    pub(super) fixture: super::attach::Evidence,
+    pub(super) fixture: super::test_fixture::Evidence,
     #[cfg(unix)]
     work: PathBuf,
 }
@@ -250,7 +260,7 @@ impl Inspection {
     ) -> Result<Plan, &'static str> {
         let name = Path::new(path.file_name().ok_or("unexpected_entry")?);
         let text = name.to_str().ok_or("unreadable")?;
-        if depth > 128 || !disposable(text) {
+        if depth > 128 || !layout.disposable(text) {
             return Err("protected");
         }
         let entry = Entry::in_dir(parent.try_clone().map_err(|_| "unreadable")?, name, false)
@@ -323,7 +333,7 @@ impl Inspection {
             return Err("different_device");
         }
         #[cfg(target_os = "macos")]
-        if let Layout::Device(part) = layout {
+        if let Layout::Fixture(part) = layout {
             self.fixture
                 .check(part, &file, &meta, cutoff, &mut self.lock_fds)?;
         }
@@ -333,8 +343,10 @@ impl Inspection {
             }
             let names = children(&file).ok_or("unreadable")?;
             #[cfg(target_os = "macos")]
-            if matches!(layout, Layout::Device(_)) && names.len() != 2 {
-                return Err("unproven_fixture");
+            if let Layout::Fixture(part) = layout
+                && names.len() != part.children()
+            {
+                return Err(super::test_fixture::INVALID);
             }
             let mut items = Vec::new();
             for child in names {

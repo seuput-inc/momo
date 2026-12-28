@@ -374,6 +374,7 @@ fn links_and_protected_entries_keep_the_whole_tree() {
         "sessions",
         "items.sqlite3",
         "bots.json",
+        "prefs.json",
         "link",
     ]
     .into_iter()
@@ -411,7 +412,7 @@ fn links_and_protected_entries_keep_the_whole_tree() {
     }
 }
 
-fn exited_owner() -> u32 {
+pub(super) fn exited_owner() -> u32 {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--list")
         .stdout(std::process::Stdio::null())
