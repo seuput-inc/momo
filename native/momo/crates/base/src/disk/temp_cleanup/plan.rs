@@ -142,7 +142,7 @@ pub(super) struct Plan {
     modified: SystemTime,
     item: Item,
     #[cfg(unix)]
-    has_links: bool,
+    link_depth: u8,
 }
 
 enum Item {
@@ -183,7 +183,7 @@ fn link(parent: &File, name: &Path) -> Option<Plan> {
         ],
         modified,
         item: Item::Link(std::ffi::OsStr::from_bytes(target.to_bytes()).into()),
-        has_links: true,
+        link_depth: 1,
     })
 }
 
@@ -261,7 +261,7 @@ impl Inspection {
             Kind::File if depth != 0 => false,
             #[cfg(unix)]
             Kind::Link if matches!(layout, Layout::Work) => {
-                let item = link(parent, name).ok_or("unreadable")?;
+                let mut item = link(parent, name).ok_or("unreadable")?;
                 if item.id[..2] != identity(parent).map_err(|_| "unreadable")?[..2] {
                     return Err("different_device");
                 }
@@ -279,9 +279,7 @@ impl Inspection {
                 if item.modified > cutoff {
                     return Err("recent");
                 }
-                if !place.leads_inside(relative, target) {
-                    return Err("unsafe_link");
-                }
+                item.link_depth = place.link_depth(relative, target).ok_or("unsafe_link")?;
                 return Ok(item);
             }
             _ => return Err("unexpected_entry"),
@@ -374,7 +372,14 @@ impl Inspection {
             id,
             modified,
             #[cfg(unix)]
-            has_links: matches!(&item, Item::Directory(items) if items.iter().any(|item| item.has_links)),
+            link_depth: match &item {
+                Item::Directory(items) => items
+                    .iter()
+                    .map(|child| child.link_depth)
+                    .max()
+                    .unwrap_or(0),
+                _ => 0,
+            },
             item,
         })
     }
@@ -390,10 +395,7 @@ impl Plan {
     // Unlink internal aliases first. If removal is interrupted, a missing
     // referent must not turn the remaining tree into one with a broken link.
     #[cfg(unix)]
-    fn unlink_aliases(&mut self, parent: &File) -> Option<()> {
-        if !self.has_links {
-            return Some(());
-        }
+    fn unlink_aliases(&mut self, parent: &File, depth: u8) -> Option<()> {
         let entry = Entry::in_dir(parent.try_clone().ok()?, &self.name, false).ok()?;
         let Item::Directory(items) = &mut self.item else {
             let actual = link(parent, &self.name)?;
@@ -413,10 +415,10 @@ impl Plan {
         let before = items.len();
         let mut complete = true;
         items.retain_mut(|child| {
-            if !complete || !child.has_links {
+            if !complete || child.link_depth < depth {
                 return true;
             }
-            complete = child.unlink_aliases(&dir).is_some();
+            complete = child.unlink_aliases(&dir, depth).is_some();
             !complete || !matches!(child.item, Item::Link(_))
         });
         if before != items.len() {
@@ -430,7 +432,9 @@ impl Plan {
 
     pub(super) fn remove(&mut self, parent: &File) -> Option<()> {
         #[cfg(unix)]
-        self.unlink_aliases(parent)?;
+        for depth in (1..=self.link_depth).rev() {
+            self.unlink_aliases(parent, depth)?;
+        }
         self.remove_contents(parent)
     }
 
@@ -467,7 +471,7 @@ impl Plan {
                 return None;
             }
             #[cfg(unix)]
-            if self.has_links
+            if self.link_depth > 0
                 && let Ok(parent_id) = identity(parent)
             {
                 RETRIES.relock().remove(&(parent_id, self.id));
@@ -560,6 +564,35 @@ fn only_our_unlink_can_exempt_a_directory_from_the_next_age_check() {
     File::create(&remaining).unwrap().set_modified(old).unwrap();
     set_dir_time(changed);
     assert!(inspect().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn interrupted_link_chains_do_not_leave_a_dangling_alias_in_another_directory() {
+    use std::{fs, os::unix::fs::symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("slot");
+    let work = slot.join("work");
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::write(work.join("binary"), b"built").unwrap();
+    symlink("binary", work.join("inner")).unwrap();
+    symlink("../inner", work.join("sub/outer")).unwrap();
+    let parent = super::entry::directory(temp.path()).unwrap();
+    let inspect = || Inspection::default().inspect(&parent, &slot, SystemTime::now(), Layout::Slot);
+    let mut plan = inspect().unwrap();
+    let Item::Directory(root) = &mut plan.item else {
+        panic!()
+    };
+    let Item::Directory(items) = &mut root[0].item else {
+        panic!()
+    };
+    // Force the referent first in directory order, then interrupt at it.
+    items.sort_by_key(|item| item.name != Path::new("inner"));
+    items[0].modified = SystemTime::UNIX_EPOCH;
+    assert!(plan.remove(&parent).is_none());
+    assert!(!work.join("sub/outer").is_symlink());
+    assert!(work.join("inner").is_file());
+    assert!(inspect().unwrap().remove(&parent).is_some());
 }
 
 #[cfg(unix)]

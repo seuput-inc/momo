@@ -26,7 +26,7 @@ pub(super) use stored::LISTED;
 pub(super) use stored::profile;
 
 pub(super) async fn stored_sessions(ctx: &Ctx) -> R<Value> {
-    stored::list(ctx, &Value::Null).await
+    stored::for_cleanup(ctx).await
 }
 
 pub(super) async fn stored_folders(ctx: &Ctx) -> R<Vec<String>> {

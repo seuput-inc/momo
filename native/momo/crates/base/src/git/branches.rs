@@ -351,7 +351,7 @@ pub async fn worker_integrated(
             continue;
         }
         let proof = git
-            .raw(
+            .run(
                 cwd,
                 &[
                     "--no-replace-objects",
@@ -360,6 +360,10 @@ pub async fn worker_integrated(
                     tip,
                     &base,
                 ],
+                Opts {
+                    env: &[super::worktree::IGNORE_GRAFTS],
+                    ..Opts::default()
+                },
             )
             .await?;
         if proof.code == 0 && !proof.truncated {
@@ -2678,6 +2682,32 @@ pub mod tests {
             Removal::BranchKept
         );
         assert!(has_branch(std::path::Path::new(repo), name));
+    }
+
+    #[tokio::test]
+    async fn worker_retirement_never_trusts_rewritten_parentage() {
+        use crate::disk::removal_tests_support::{repo_with, run};
+        let home = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/unmerged";
+        let (repo, tree) = repo_with(home.path(), "grafted", branch);
+        let git = crate::git::run::test_support::git();
+        let cwd = repo.to_str().unwrap();
+        run(&tree, &["commit", "--allow-empty", "-qm", "only copy"]);
+        let tip = run(&tree, &["rev-parse", "HEAD"]);
+        let base = run(&repo, &["rev-parse", "main"]);
+        run(&repo, &["config", "advice.graftFileDeprecated", "false"]);
+        // A graft can make main appear to descend from the unmerged worker, even
+        // with --no-replace-objects. Do not use that history to retire the ref.
+        std::fs::write(
+            repo.join(".git/info/grafts"),
+            format!("{} {}\n{}\n", base.trim(), tip.trim(), tip.trim()),
+        )
+        .unwrap();
+        assert!(
+            !worker_integrated(&git, cwd, branch, tip.trim())
+                .await
+                .unwrap()
+        );
     }
 
     #[tokio::test]

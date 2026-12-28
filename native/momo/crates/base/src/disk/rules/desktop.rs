@@ -316,6 +316,7 @@ mod tests {
     #[tokio::test]
     async fn native_cleanup_joins_requests_and_refuses_a_failed_preview() {
         let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let _timer = crate::clock::TEST_CLOCK.lock().await;
         let profile = tempfile::tempdir().unwrap();
         let file = profile.path().join("disk-care/cleanup.json");
         static ENTERED: tokio::sync::Notify = tokio::sync::Notify::const_new();

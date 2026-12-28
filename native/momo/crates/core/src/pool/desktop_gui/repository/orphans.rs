@@ -221,6 +221,7 @@ impl Pass<'_> {
                 != Some(&sessions)
             || unused(self.events, held.path()).await.is_err()
             || !valid()
+            || !self.permitted(tree)?
             || !hidden.commit(|| false)()
             || !commit()
         {
@@ -296,7 +297,8 @@ impl Pass<'_> {
                 return Ok(Kept("unmerged"));
             }
             let commit = super::last_word(&claim, sessions.clone(), || false);
-            if !ready().await? || !tree.idle(cutoff) || !go() || !commit() {
+            if !ready().await? || !tree.idle(cutoff) || !go() || !self.permitted(tree)? || !commit()
+            {
                 return Ok(Kept("orphan_changed"));
             }
             return Ok(if tree.remove_empty(self.home).map_err(Fault::io)? {
@@ -321,11 +323,12 @@ impl Pass<'_> {
             &index.git,
             &tree.primary,
             &tree.path,
+            &tip,
             cutoff,
             self.scope,
         )
         .await?;
-        if !valid().await? {
+        if !valid().await? || !self.permitted(tree)? {
             return Ok(Kept("orphan_changed"));
         }
         let willing = || !claim.wanted() && go();
@@ -335,7 +338,7 @@ impl Pass<'_> {
         let settled = aside.settle(&index.git, self.scope).await?;
         #[cfg(test)]
         super::tests::judged(&tree.path).await;
-        if !valid().await? {
+        if !valid().await? || !self.permitted(tree)? {
             return Ok(Kept("orphan_changed"));
         }
         let commit = super::last_word(&claim, sessions.clone(), || false);
@@ -540,7 +543,30 @@ mod tests {
         assert_eq!(interrupted.count, 0);
         fs::rename(&admin, repo.join("held-admin")).unwrap();
         assert!(tree.join("native/app/target/debug/app").exists());
-        let result = run_before(&ctx, json!([]), 0, u64::MAX).await;
+        // The scratch index uses the primary's object store, but writes to
+        // that checkout must not make the orphan look busy forever.
+        let cutoff = momo_base::clock::now_ms() + 3 * 3_600_000;
+        let mut runner = crate::git::run::test_support::runner();
+        runner.env.insert(
+            "GIT_COMMITTER_DATE".into(),
+            format!("@{} +0000", cutoff / 1000 + 60),
+        );
+        let head = Git::new(runner, Scope::detached())
+            .text(
+                repo.to_str().unwrap(),
+                &[
+                    "commit-tree",
+                    "HEAD^{tree}",
+                    "-p",
+                    "HEAD",
+                    "-m",
+                    "active primary",
+                ],
+            )
+            .await
+            .unwrap();
+        sh(&repo, &["update-ref", "refs/heads/main", head.trim()]);
+        let result = run_before(&ctx, json!([]), 0, cutoff).await;
         assert_eq!(result.count, 1, "{result:?}");
         assert!(result.bytes > 0);
         assert!(!tree.join("native/app/target").exists());

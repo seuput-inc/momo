@@ -971,7 +971,7 @@ async fn reclaim_before(ctx: &super::Ctx, args: &Value, cutoff: u64) -> R<Value>
         .await
         .ok_or_else(|| Fault::new("git_missing", "Git is unavailable"))?;
     let scope = Scope::detached();
-    let git = Git::new(runner, scope.clone());
+    let git = Git::new(worktree::local_runner(runner), scope.clone());
     // One at a time: a batch of items closed together would fill the disk's queue. Waited for before anything is asked
     // or moved, so nothing waits between the last word and the deletion.
     let _turn = FREEING.lock().await;

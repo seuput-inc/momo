@@ -389,14 +389,28 @@ pub async fn last_activity(
     activity: Arc<Activity>,
     scope: &Scope,
 ) -> Result<Option<f64>, Fault> {
+    activity_at(git, worktree, activity, scope, "HEAD").await
+}
+
+async fn activity_at(
+    git: &Git,
+    worktree: &str,
+    activity: Arc<Activity>,
+    scope: &Scope,
+    revision: &str,
+) -> Result<Option<f64>, Fault> {
     let paths = activity.stamps().chain(&activity.ignored);
     super::tree::relative_entries(paths.map(String::as_str))?;
-    let (committed, dir) = tokio::join!(
-        git.text(worktree, &["log", "-1", "--format=%ct", "HEAD"]),
-        git_dir(git, worktree)
-    );
+    let log = ["log", "-1", "--format=%ct", revision, "--"];
+    let (committed, dir) = tokio::join!(git.text(worktree, &log), git_dir(git, worktree));
     let dir = dir?;
-    let committed = committed.map_or(0.0, |text| js_number(js_trim(&text)));
+    let committed = match committed {
+        Ok(text) => js_number(js_trim(&text)),
+        // An unborn checkout can still have build output. An orphan, on
+        // the other hand, must have a readable commit at its verified tip.
+        Err(_) if revision == "HEAD" => 0.0,
+        Err(error) => return Err(error),
+    };
     let worktree = worktree.to_owned();
     let scope = scope.clone();
     blocking(move || {
@@ -512,6 +526,7 @@ pub async fn judge_orphan_artifacts(
     git: &Git,
     primary: &str,
     worktree: &str,
+    tip: &str,
     cutoff: u64,
     scope: &Scope,
 ) -> Result<Option<Judged>, Fault> {
@@ -521,16 +536,16 @@ pub async fn judge_orphan_artifacts(
         worktree,
         cutoff,
         scope,
-        Inspection::OrphanBuilds,
+        Inspection::OrphanBuilds(tip),
     )
     .await?
     .ready())
 }
 
-enum Inspection {
+enum Inspection<'a> {
     Worker,
     Builds,
-    OrphanBuilds,
+    OrphanBuilds(&'a str),
 }
 
 /// A worker removal has to account for *every* ignored entry. Hold the
@@ -584,13 +599,18 @@ async fn judge(
     worktree: &str,
     cutoff: u64,
     scope: &Scope,
-    inspection: Inspection,
+    inspection: Inspection<'_>,
 ) -> Result<Reclaim<Judged>, Fault> {
     use crate::git::worktree::registered_linked;
     let whole = matches!(inspection, Inspection::Worker);
-    let (repo, real) = match inspection {
-        Inspection::OrphanBuilds => (primary.to_owned(), worktree.to_owned()),
-        _ => registered_linked(git, worktree).await?,
+    let (repo, real, revision) = match inspection {
+        // The scratch index shares objects with the primary. Its HEAD is
+        // unrelated to the folder being inspected.
+        Inspection::OrphanBuilds(tip) => (primary.to_owned(), worktree.to_owned(), tip),
+        _ => {
+            let (repo, real) = registered_linked(git, worktree).await?;
+            (repo, real, "HEAD")
+        }
     };
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
         return Ok(Reclaim::Keep("git_or_identity"));
@@ -655,7 +675,7 @@ async fn judge(
     if !whole && entries.is_empty() {
         return judged(Vec::new());
     }
-    if last_activity(git, worktree, activity.clone(), scope)
+    if activity_at(git, worktree, activity.clone(), scope, revision)
         .await?
         .is_none_or(|time| time >= cutoff as f64)
     {

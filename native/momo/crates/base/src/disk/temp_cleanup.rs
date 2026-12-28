@@ -93,7 +93,7 @@ enum Origin {
 
 fn skipped(summary: &mut Sweep, reason: &'static str) {
     match reason {
-        "remove_failed" | "unreadable" => summary.failed += 1,
+        "remove_failed" | "unreadable" | "process_check_failed" => summary.failed += 1,
         _ => summary.keep(reason),
     }
 }

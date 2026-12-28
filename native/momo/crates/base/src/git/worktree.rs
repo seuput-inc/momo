@@ -433,11 +433,17 @@ pub fn workspace_owner(project: &Path) -> std::io::Result<String> {
     Ok(repo.to_owned())
 }
 
+/// Git's replacement switch alone leaves info/grafts active. An empty path
+/// disables the graft file, including a path inherited from the login shell.
+pub(super) const IGNORE_GRAFTS: (&str, &str) = ("GIT_GRAFT_FILE", "");
+
 /// Even a missing object in a partial clone must never cause unattended
 /// disk care to contact a remote. Older Git also needs the protocol fence.
 pub fn local_runner(mut runner: Runner) -> Runner {
     runner.env = crate::run::without_selectors(runner.env);
     for (key, value) in [
+        IGNORE_GRAFTS,
+        ("GIT_NO_REPLACE_OBJECTS", "1"),
         ("GIT_NO_LAZY_FETCH", "1"),
         ("GIT_ALLOW_PROTOCOL", ""),
         ("GIT_OPTIONAL_LOCKS", "0"),
@@ -2309,7 +2315,14 @@ mod add_tests {
         original
             .env
             .insert("GIT_ALLOW_PROTOCOL".into(), "https".into());
+        original
+            .env
+            .insert("GIT_GRAFT_FILE".into(), "elsewhere".into());
         let local = local_runner(original.clone());
+        assert_eq!(
+            local.env.get("GIT_GRAFT_FILE").map(String::as_str),
+            Some("")
+        );
         assert!(!local.env.contains_key("GIT_DIR"));
         assert!(!local.env.contains_key("GIT_INDEX_FILE"));
         assert_eq!(local.env["GIT_ALLOW_PROTOCOL"], "");

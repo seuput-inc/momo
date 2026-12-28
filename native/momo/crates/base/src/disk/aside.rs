@@ -441,6 +441,12 @@ impl Place<'_> {
     /// Whether the link at `path` of the checkout ends at something in the checkout. Every name on the way is read:
     /// one that is a link itself can lead out. A link that ends nowhere, or in a circle, proves nothing.
     pub(super) fn leads_inside(&self, path: &Path, to: &Path) -> bool {
+        self.link_depth(path, to).is_some()
+    }
+
+    /// Counting the full chain lets an interrupted private scratch sweep
+    /// unlink aliases before the links they depend on.
+    pub(super) fn link_depth(&self, path: &Path, to: &Path) -> Option<u8> {
         use std::ffi::{OsStr, OsString};
         use std::os::unix::ffi::OsStrExt;
         let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
@@ -464,35 +470,31 @@ impl Place<'_> {
             links <= 40
         };
         if !follow(to, &mut at, &mut ahead) {
-            return false;
+            return None;
         }
         while let Some(name) = ahead.pop() {
             // Every name is looked for in a folder, `..` too: `app/..` leads nowhere when `app` is a file.
             let holder = self.now(&at).symlink_metadata();
             if !holder.is_ok_and(|meta| meta.is_dir()) {
-                return false;
+                return None;
             }
             match name.as_bytes() {
                 b"" | b"." => continue,
                 b".." if at.pop() => continue,
-                b".." => return false,
+                b".." => return None,
                 _ => at.push(&name),
             }
             let now = self.now(&at);
-            let Ok(meta) = now.symlink_metadata() else {
-                return false;
-            };
+            let meta = now.symlink_metadata().ok()?;
             if meta.is_symlink() {
-                let Ok(to) = std::fs::read_link(&now) else {
-                    return false;
-                };
+                let to = std::fs::read_link(&now).ok()?;
                 at.pop();
                 if !follow(&to, &mut at, &mut ahead) {
-                    return false;
+                    return None;
                 }
             }
         }
-        true
+        Some(links)
     }
 }
 

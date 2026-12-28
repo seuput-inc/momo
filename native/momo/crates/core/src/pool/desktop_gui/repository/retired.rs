@@ -772,6 +772,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cleanup_distinguishes_empty_catalogs_from_incomplete_publications() {
+        let (_profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
+        let complete = json!({
+            "version": "1", "sessions": [],
+            "sources": {"native":true, "stock":true, "live":true}
+        });
+        let read = |value: serde_json::Value| {
+            desktop_control::LISTED.scope(
+                Box::new(move || value.clone()),
+                desktop_control::stored_sessions(&ctx),
+            )
+        };
+        for source in ["native", "stock", "live"] {
+            let mut partial = complete.clone();
+            partial["sources"][source] = json!(false);
+            assert_eq!(read(partial).await.unwrap_err().code, "sessions_incomplete");
+        }
+        assert!(read(json!({"sessions":[]})).await.is_err());
+        let mut malformed = complete.clone();
+        malformed["sessions"] = json!([{"path":"unlocated"}]);
+        assert!(read(malformed).await.is_err());
+        assert_eq!(read(complete).await.unwrap(), json!([]));
+    }
+
+    #[tokio::test]
     async fn recent_sessions_hold_the_checkout() {
         let recent = |tree: &Path| json!([{"path":"active","cwd":tree,"modified":"2999-01-01"}]);
         assert!(!swept(recent, async |_, _| {}).await);
@@ -1088,6 +1113,7 @@ mod tests {
         for (project, landed) in [
             ("removed", "main"),
             ("integration", "test"),
+            ("graft", "graft"),
             ("disabled", "main"),
         ] {
             let base = home.join(project);
@@ -1103,6 +1129,17 @@ mod tests {
             fs::write(tree.join("work.txt"), "landed only on the remote").unwrap();
             sh(&tree, &["add", "work.txt"]);
             sh(&tree, &["commit", "-qm", "landed"]);
+            if landed == "graft" {
+                let head = sh(&base, &["rev-parse", "HEAD"]);
+                let tip = sh(&tree, &["rev-parse", "HEAD"]);
+                sh(&base, &["config", "advice.graftFileDeprecated", "false"]);
+                fs::write(
+                    base.join(".git/info/grafts"),
+                    format!("{head} {tip}\n{tip}\n"),
+                )
+                .unwrap();
+                continue;
+            }
             let reference = format!("refs/remotes/origin/{landed}");
             sh(&base, &["update-ref", &reference, branch]);
             if landed == "test" {
@@ -1155,9 +1192,11 @@ mod tests {
             );
         }
         assert!(kept.join("work.txt").exists(), "{report:?}");
+        assert!(root.join("graft/finished/work.txt").exists(), "{report:?}");
+        assert!(!sh(&home.join("graft"), &["branch", "--list", branch]).is_empty());
         assert_eq!(report.count, 2);
         assert_eq!(report.failed, 0);
-        assert_eq!(report.kept.values().sum::<usize>(), 1);
+        assert_eq!(report.kept.values().sum::<usize>(), 2);
     }
 
     #[tokio::test]

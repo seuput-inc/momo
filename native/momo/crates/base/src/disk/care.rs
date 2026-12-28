@@ -139,6 +139,7 @@ pub(super) struct Desktop {
     automatic: bool,
     pub(super) isolated: bool,
     refresh: tokio::sync::Mutex<()>,
+    pub(super) retry: watch::Sender<Option<u64>>,
     pub(super) scope: Scope,
     pub(super) cleanup: rules::DesktopCleanup,
     state: Mutex<State>,
@@ -148,6 +149,7 @@ pub(super) struct Desktop {
 struct State {
     saved: RunState,
     running: Option<Receipt>,
+    failures: u32,
     generation: u64,
     invalid: bool,
 }
@@ -187,10 +189,12 @@ pub fn open_desktop(
         state: Mutex::new(State {
             saved,
             running: None,
+            failures: 0,
             generation: 0,
             invalid: false,
         }),
         refresh: Default::default(),
+        retry: watch::channel(None).0,
         log: Box::new(log),
     });
     let owner = Care::Desktop(service.clone());
@@ -385,7 +389,16 @@ impl Desktop {
             }
             let view = state.view(service.automatic);
             broadcast(view.clone());
-            send.send_replace(Some(result.map(|()| view)));
+            let result = result.map(|()| view);
+            if service.automatic {
+                // Charge the shared run once, including manual and pressure
+                // requests outside the timer. A success cancels any retry.
+                let delay = super::next_delay(&result, &mut state.failures);
+                service.retry.send_replace(
+                    (delay < super::HOURLY_MS).then(|| now_ms().saturating_add(delay)),
+                );
+            }
+            send.send_replace(Some(result));
         });
         receipt
     }
@@ -431,10 +444,11 @@ impl Desktop {
                 continue;
             }
             tree::live(&self.scope)?;
-            let sweep = tokio::select! {
-                _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
-                result = run => result,
-            };
+            // The pool owns the claim until the action has actually stopped.
+            // Cancellation reaches the hook through its scope. Drain its
+            // answer before releasing the desktop generation.
+            let sweep = run.await;
+            tree::live(&self.scope)?;
             match sweep {
                 Ok(result) => self.report(kind, tally.record(kind, result)),
                 Err(error) => {

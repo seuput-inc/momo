@@ -420,15 +420,19 @@ pub(super) const HOURLY_MS: u64 = 3_600_000;
 const PRESSURE_CHECK_MS: u64 = 5 * 60_000;
 const PRESSURE_RERUN_MS: u64 = 60_000;
 
-fn can_check_pressure(state: &Value, now: u64) -> bool {
+fn just_reclaimed(state: &Value, now: u64) -> bool {
     let last = &state["lastRun"];
-    let just_freed = last["trigger"] == "pressure"
+    last["trigger"] == "pressure"
+        && last["failed"].as_u64().unwrap_or_default() == 0
         && last["freedBytes"].as_u64().is_some_and(|bytes| bytes > 0)
         && last["endedAt"]
             .as_u64()
             .and_then(|at| now.checked_sub(at))
-            .is_some_and(|elapsed| elapsed < PRESSURE_RERUN_MS);
-    state["running"] != true && !just_freed
+            .is_some_and(|elapsed| elapsed < PRESSURE_RERUN_MS)
+}
+
+fn can_check_pressure(state: &Value, now: u64) -> bool {
+    state["running"] != true && !just_reclaimed(state, now)
 }
 
 fn bind_care(call: crate::server::Call) -> Result<Reply, Fault> {
@@ -486,17 +490,41 @@ pub(super) fn retry_delay(failures: &mut u32, failed: bool) -> u64 {
     delay
 }
 
+/// Keep startup and the hourly deadline independent of manual requests.
+async fn wait_for_tick(port: &Care, due: u64) -> bool {
+    let Care::Desktop(service) = port else {
+        return wait_for_run(port, due).await;
+    };
+    let mut retry = service.retry.subscribe();
+    loop {
+        let at = retry.borrow_and_update().map_or(due, |when| due.min(when));
+        tokio::select! {
+            biased;
+            _ = retry.changed() => continue,
+            ready = wait_for_run(port, at) => return ready,
+        }
+    }
+}
+
 async fn ticks(port: Care, pressure: Option<Arc<Pressure>>, mut due: u64) {
     let mut trigger = "launch";
     let mut failures = 0;
-    while wait_for_run(&port, due).await {
+    while wait_for_tick(&port, due).await {
         let low = match &pressure {
             Some(check) => check.low(&port).await.is_some(),
             None => false,
         };
-        let result = port.run(if low { "pressure" } else { trigger }).await;
+        let mut delay = HOURLY_MS;
+        // A five-minute check may just have completed the same work. Startup
+        // is unconditional, including when the last receipt predates launch.
+        if !low || trigger == "launch" || !just_reclaimed(&port.state(), crate::clock::now_ms()) {
+            let result = port.run(if low { "pressure" } else { trigger }).await;
+            if matches!(port, Care::Hosted(_)) {
+                delay = next_delay(&result, &mut failures);
+            }
+        }
         trigger = "hourly";
-        due = crate::clock::now_ms().saturating_add(next_delay(&result, &mut failures));
+        due = crate::clock::now_ms().saturating_add(delay);
     }
 }
 
@@ -599,6 +627,9 @@ mod ipc_tests {
         }
         assert!(can_check_pressure(&recent("pressure", 0), now));
         let state = recent("pressure", 123);
+        let mut partial = state.clone();
+        partial["lastRun"]["failed"] = json!(1);
+        assert!(can_check_pressure(&partial, now));
         assert!(!can_check_pressure(&state, now + 59_999));
         assert!(can_check_pressure(&state, now + 60_000));
         assert!(can_check_pressure(&state, now - 1));
@@ -640,6 +671,26 @@ mod ipc_tests {
             assert_eq!(event["data"]["data"]["running"], running);
         }
         assert_eq!(current().unwrap().state()["lastRun"]["trigger"], "hourly");
+        // A caller outside the hourly timer must also arm the short retry.
+        // Fail only the receipt write, inside the fixture's private profile.
+        let file = profile.path().join("disk-care/state.json");
+        for trigger in ["user", "pressure"] {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            assert!(current().unwrap().run(trigger).await.is_err());
+            std::fs::remove_dir(&file).unwrap();
+            for _ in 0..2 {
+                frames.recv().await.unwrap();
+            }
+            tokio::task::yield_now().await;
+            crate::clock::advance(59_999).await;
+            assert!(frames.try_recv().is_err());
+            crate::clock::advance(1).await;
+            assert!(frames.try_recv().is_ok(), "no retry after {trigger}");
+            frames.recv().await.unwrap();
+            assert!(file.is_file());
+            assert_eq!(current().unwrap().state()["lastRun"]["trigger"], "hourly");
+        }
         close_desktop().await;
         crate::clock::advance(HOURLY_MS).await;
         crate::clock::set_real();

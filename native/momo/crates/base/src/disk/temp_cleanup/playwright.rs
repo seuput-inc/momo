@@ -100,6 +100,14 @@ fn processes_idle(output: &[u8], own: u32) -> Result<(), &'static str> {
             command = true;
             let name = arg.rsplit('/').next().unwrap_or(arg);
             runtime |= matches!(name, "node" | "nodejs" | "bun" | "npx" | "npm");
+            if arg == "@playwright/mcp"
+                || arg.starts_with("@playwright/mcp@")
+                || arg.ends_with("/@playwright/mcp/cli.js")
+            {
+                // Skip the MCP executable only. Explicit test or cache
+                // arguments and open files still protect the transforms.
+                continue;
+            }
             // A long-lived Node development server or MCP host alone is
             // unrelated. Protect test runners, scripts and explicit cache use.
             let runner = matches!(name, "playwright" | "playwright-test" | "vitest" | "jest")
@@ -337,6 +345,7 @@ fn unverifiable_or_busy_processes_hold_transforms() {
         "node /project/node_modules/jest/bin/jest.js",
         "node -e require('playwright')",
         "node /project/node_modules/@playwright/test/cli.js",
+        "node /path/node_modules/@playwright/mcp/cli.js --cache=/tmp/playwright-transform-cache-501",
         "node server.js --cache=/tmp/playwright-transform-cache-501",
         "bun ./node_modules/playwright/cli.js test",
         "vitest",
@@ -354,7 +363,7 @@ fn unverifiable_or_busy_processes_hold_transforms() {
 fn unrelated_node_services_allow_idle_transforms_to_expire() {
     assert_eq!(
         processes_idle(
-            b"20 /bin/sh\n30 /opt/homebrew/bin/node /project/server.js\n31 nodejs node_modules/mcp/cli.js",
+            b"20 /bin/sh\n30 /opt/homebrew/bin/node /project/server.js\n31 nodejs node_modules/mcp/cli.js\n32 node /path/node_modules/@playwright/mcp/cli.js --headless",
             20
         ),
         Ok(())
