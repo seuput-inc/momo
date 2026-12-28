@@ -28,7 +28,7 @@ import { ItemsPane } from "../items/ItemsPane";
 import { openItem, showOnly } from "../items/item-store";
 import { runsOf, useRunsLabel } from "./bot-runs";
 import { DeleteGroup } from "./DeleteGroup";
-import { type MemberRun, memberDoing, useMemberRuns } from "./member-state";
+import { type MemberRun, memberDoing, memberRunning, useMemberRuns } from "./member-state";
 import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { setRoomMention } from "./room-drafts";
 import { roomAnswering, useRoomAway } from "./room-faces";
@@ -56,15 +56,17 @@ function MemberRow({
 	run: MemberRun["run"];
 }) {
 	const t = useT();
-	const doing = useLiveRoom(room, live => (busy || run?.ask ? memberDoing(t, live[bot.id], run) : undefined));
+	const doing = useLiveRoom(room, live =>
+		(busy && memberRunning(live[bot.id], run)) || run?.ask ? memberDoing(t, live[bot.id], run) : undefined,
+	);
 	const work = useBotWork(useMemo(() => [bot], [bot]));
 	const model = useRunsLabel(runsOf(bot), t);
 	return (
 		<ListRow
 			description={
-				(busy || run?.ask || model) && (
+				(doing || model) && (
 					<span className="flex min-w-0 items-center gap-2">
-						{(busy || run?.ask) && (
+						{doing && (
 							<span className="flex min-w-0 items-center gap-1" data-room-member-doing>
 								{run?.ask ? <StatusDot decorative tone="attention" /> : <WorkingArc state="turn" />}
 								<span className="truncate">{doing}</span>
@@ -87,7 +89,7 @@ function MemberRow({
 					bot={bot}
 					mark={run?.ask ? "needsYou" : bot.paused ? "paused" : null}
 					size={28}
-					working={busy && !run?.ask}
+					working={!!doing && !run?.ask}
 				/>
 			}
 			onClick={() => {
@@ -174,7 +176,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 						<ListRow
 							disabled
 							key={id}
-							leading={<BotAvatar bot={{ id, name }} size={28} working={answering.has(id)} />}
+							leading={<BotAvatar bot={{ id, name }} size={28} />}
 							rowProps={{ "data-room-member": id }}
 							title={name}
 						/>

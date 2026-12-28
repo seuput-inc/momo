@@ -69,11 +69,16 @@ export function InputArea() {
 	/** A chat tab only differs in wording: it has no project to work in. */
 	const isChat = useActiveTabKind() === "chat";
 	const status = useSessionStore(s => s.status);
+	const interruptedBot = useTabsStore(state => {
+		const tab = state.tabs.find(tab => tab.id === runtimeTabId);
+		return tab?.botChatId && (tab.awaitingConnection || tab.settling || tab.cutOff || status !== "ready");
+	});
 	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount);
 	const awaitingAccount = useTabsStore(state => {
 		const tab = state.tabs.find(tab => tab.id === runtimeTabId);
 		return tab?.botChatId && (needsAccount || tab.needsAccount);
 	});
+	const showRunning = isStreaming && !interruptedBot && !awaitingAccount;
 	// Another omp still holds the session: the tab opens it by itself, so a message waits for it as for a start. A tab
 	// whose computer is out of reach takes a message too: it waits in the outbox until the link is back.
 	const sendsHeld = useSendsHeld(runtimeTabId);
@@ -387,7 +392,7 @@ export function InputArea() {
 					? t("composerQueue.editPlaceholder")
 					: shownPrompt !== undefined
 						? shownPrompt
-						: isStreaming
+						: showRunning
 							? t("input.placeholder.streaming")
 							: isChat || fieldNarrow
 								? t("input.placeholder.chat")
@@ -547,7 +552,7 @@ export function InputArea() {
 							routeReady={routeReady}
 							sendDisabled={sendDisabled}
 							hasDraft={hasDraft}
-							stoppable={isStreaming}
+							stoppable={showRunning}
 							touchInput={touchInput}
 						/>
 					</div>

@@ -231,7 +231,7 @@ function SessionTranscript({
 	const hasStreamingText = useMessagesStore(hasStreamingReply);
 	const hasStreamingThinking = useMessagesStore(s => isRenderableMessageText(s.streamingThinking));
 	const hasLiveToolsForStream = useToolsStore(s => !!streamingMessage && s.streamingTools.size > 0);
-	const isStreaming = useSessionStore(s => s.isStreaming);
+	const streaming = useSessionStore(s => s.isStreaming);
 	// TurnStatusRow reads the actual retry, compaction and wait details itself.
 	const awaitingModel = useSessionStore(s => s.awaitingModelSince != null);
 	const retryingOrCompacting = useSessionStore(s => s.retryInfo != null || s.compactionInfo != null);
@@ -243,6 +243,10 @@ function SessionTranscript({
 	const needsAccount = useSessionStore(s => s.sidecarNeedsAccount);
 	const tabNeedsAccount = useTabAwaitsAccount(tabId);
 	const awaitingAccount = botChat && (needsAccount || tabNeedsAccount);
+	const settling = useTabsStore(s => botChat && s.tabs.find(tab => tab.id === tabId)?.settling);
+	const isStreaming =
+		streaming &&
+		(!botChat || (!awaitingAccount && !awaitingConnection && !cutOff && !settling && status === "ready"));
 	const sessionId = useSessionStore(s => s.sessionId);
 	// Shared agent compaction preference and GUI-local transcript detail.
 	const collapseCompacted = useDisplayPreference("collapseCompacted");
@@ -343,14 +347,14 @@ function SessionTranscript({
 	// auto-compaction maintenance, or waiting on the model's first event.
 	// Priority matches the TUI, whose transient loaders replace the working
 	// loader; tool-execution windows show running tool cards instead.
-	const showStatusRow =
+	const showTurnStatus =
 		awaitingConnection !== null ||
 		resuming !== null ||
 		(cutOff && !isStreaming) ||
 		retryingOrCompacting ||
-		(isStreaming && awaitingModel && !hasStreamedContent) ||
-		// Between turns, the sessions this one opened still at work: what each is doing.
-		(!isStreaming && childrenAtWork);
+		(isStreaming && awaitingModel && !hasStreamedContent);
+	// An idle Home can show its workers without reviving a previous turn's model wait.
+	const showStatusRow = showTurnStatus || (!isStreaming && childrenAtWork);
 	// While a turn runs, its work stays ONE disclosure: the latest finalized
 	// work row absorbs the streaming message's steps (and keeps the spinner
 	// between steps) instead of a second live group mounting per step, so the
@@ -1412,7 +1416,7 @@ function SessionTranscript({
 											/>
 										) : (
 											<>
-												<TurnStatusRow attached={liveTail} />
+												{showTurnStatus && <TurnStatusRow attached={liveTail} />}
 												{isStreaming ? null : (
 													<ChildrenAtWork className="ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" />
 												)}

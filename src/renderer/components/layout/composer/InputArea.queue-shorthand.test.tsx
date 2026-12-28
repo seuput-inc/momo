@@ -49,7 +49,7 @@ import {
 import { useSettingsStore } from "../../../stores/settings";
 import { READY_WAIT_CAP_MS } from "../../../stores/tab-ready-gate";
 import { createTabRuntime, replaceTabRuntime } from "../../../stores/tab-runtime";
-import { pushTabExtensionUiRequest, useTabsStore } from "../../../stores/tabs";
+import { pushTabExtensionUiRequest, type SessionTab, useTabsStore } from "../../../stores/tabs";
 import { useToastStore } from "../../../stores/toast";
 import { queueTurnSelection } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
@@ -2618,6 +2618,39 @@ describe("InputArea run settings and modes", () => {
 
 		expect(setSetting).toHaveBeenCalledWith("tools.approvalMode", "always-ask");
 		expect(useSettingsStore.getState().approvalMode).toBe("always-ask");
+	});
+
+	it("tracks only the bot home's streaming turn for Stop, never the running worker or a lost connection", async () => {
+		await mount();
+		const action = () => document.querySelector('[data-slot="send"] button')?.getAttribute("aria-label");
+		const show = (streaming: boolean, patch: Partial<SessionTab> = {}) =>
+			act(async () => {
+				useTabsStore.setState(state => ({
+					tabs: state.tabs.map(tab =>
+						tab.id === "t0"
+							? {
+									...tab,
+									botChatId: "ada",
+									awaitingConnection: false,
+									settling: undefined,
+									needsAccount: false,
+									...patch,
+								}
+							: { ...tab, openedBy: "t0", status: "running" as const },
+					),
+				}));
+				useSessionStore.setState({ status: "ready", isStreaming: streaming });
+			});
+		await show(false);
+		expect(action()).toBe("Send");
+		await show(true);
+		expect(action()).toBe("Stop");
+		for (const patch of [{ awaitingConnection: true }, { settling: true }, { needsAccount: true }] as const) {
+			await show(true, patch);
+			expect(action()).toBe("Send");
+		}
+		await show(false);
+		expect(action()).toBe("Send");
 	});
 
 	it("uses the normal placeholder on a bot awaiting an account without pretending to connect", async () => {

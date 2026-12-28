@@ -39,7 +39,7 @@ struct Live {
     tab: String,
     room: String,
     bot: String,
-    /// `thinking`, `tool` or `writing`.
+    /// Empty while bound for delivery but no turn runs, else `thinking`, `tool` or `writing`.
     phase: &'static str,
     tool: Option<String>,
     text: String,
@@ -82,6 +82,15 @@ impl Live {
     fn observe(&mut self, event: &Value) {
         match event["type"].as_str() {
             Some("agent_start") => self.think(),
+            // A tool completion or buffered delta can arrive after Stop. Only a new turn
+            // (or binding an already running tab) should make the member active again.
+            _ if self.phase.is_empty() => {}
+            Some("agent_end") => {
+                self.start_text();
+                self.tool = None;
+                self.phase = "";
+                self.changed = true;
+            }
             Some("message_start") if event["message"]["role"] == "assistant" => {
                 self.start_text();
                 self.think();
@@ -165,7 +174,10 @@ impl Feeds {
 
     /// Every working member of `room`, whole. It already holds what the next flush adds: its `at` starts inside it.
     fn whole(&self, room: &str) -> Value {
-        let of_room = self.lives.iter().filter(|live| live.room == room);
+        let of_room = self
+            .lives
+            .iter()
+            .filter(|live| live.room == room && !live.phase.is_empty());
         let rows: Vec<Value> = of_room.map(|live| live.row(true)).collect();
         json!({ "room": room, "reset": true, "live": rows })
     }
@@ -173,7 +185,13 @@ impl Feeds {
     /// The changes since the last flush, by room, with who hears them. A room nobody shows is caught up silently.
     fn take(&mut self) -> Vec<Out> {
         let mut rooms: Vec<(String, Vec<Value>)> = Vec::new();
+        let mut ended = Vec::new();
         for live in self.lives.iter_mut().filter(|live| live.changed) {
+            if live.phase.is_empty() {
+                live.changed = false;
+                ended.push((live.room.clone(), live.bot.clone()));
+                continue;
+            }
             let row = live.row(false);
             live.changed = false;
             (live.sent, live.sent_units) = (live.text.len(), live.units);
@@ -185,6 +203,11 @@ impl Feeds {
         rooms
             .into_iter()
             .filter_map(|(room, rows)| self.out(&room, json!({ "room": room, "live": rows })))
+            .chain(
+                ended
+                    .into_iter()
+                    .filter_map(|(room, bot)| self.out(&room, json!({"room":room,"ended":[bot]}))),
+            )
             .collect()
     }
 
@@ -235,8 +258,8 @@ fn flush_soon() {
     }
 }
 
-/// `bot` answers `room` in `tab` now. Bound again to the same tab it goes on; to another it starts over.
-pub fn bind(tab: &str, room: &str, bot: &str) {
+/// Listen before sending so the first event cannot be missed. A restored turn can already be running.
+pub fn bind(tab: &str, room: &str, bot: &str, running: bool) {
     let due = {
         let mut feeds = FEEDS.relock();
         let known = feeds
@@ -244,18 +267,25 @@ pub fn bind(tab: &str, room: &str, bot: &str) {
             .iter_mut()
             .find(|live| live.room == room && live.bot == bot);
         match known {
-            Some(live) if live.tab == tab => return,
+            Some(live) if live.tab == tab => {
+                if !running || !live.phase.is_empty() {
+                    return;
+                }
+                live.think();
+            }
             Some(live) => {
                 live.start_text();
                 tab.clone_into(&mut live.tab);
+                live.tool = None;
+                live.phase = if running { "thinking" } else { "" };
                 live.changed = true;
             }
             None => feeds.lives.push(Live {
                 tab: tab.to_owned(),
                 room: room.to_owned(),
                 bot: bot.to_owned(),
-                phase: "thinking",
-                changed: true,
+                phase: if running { "thinking" } else { "" },
+                changed: running,
                 ..Live::default()
             }),
         }
@@ -439,6 +469,33 @@ mod tests {
         let at = row["at"].as_u64().unwrap() as usize;
         assert!(at <= units.len(), "the page missed a change");
         String::from_utf16(&units[..at]).unwrap() + row["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn listening_for_a_question_is_not_a_turn_and_an_end_clears_it_before_the_post() {
+        let member = Live {
+            phase: "",
+            ..live()
+        };
+        let mut feeds = Feeds {
+            lives: vec![member],
+            ..Feeds::default()
+        };
+        feeds.watching.insert(Viewer::Window(3), "r1".into());
+        assert_eq!(feeds.whole("r1")["live"], json!([]));
+        feeds.lives[0].observe(&json!({"type":"agent_start"}));
+        assert_eq!(feeds.take()[0].data["live"][0]["phase"], "thinking");
+        feeds.lives[0].observe(&delta("answer"));
+        feeds.lives[0].observe(&json!({"type":"agent_end"}));
+        feeds.lives[0].observe(&json!({"type":"tool_execution_end"}));
+        feeds.lives[0].observe(&delta("late"));
+        assert_eq!(feeds.take()[0].data["ended"], json!(["b1"]));
+        assert_eq!(feeds.whole("r1")["live"], json!([]));
+        assert!(feeds.take().is_empty());
+        feeds.lives[0].observe(&json!({"type":"agent_start"}));
+        let next = feeds.take();
+        assert_eq!(next[0].data["live"][0]["phase"], "thinking");
+        assert_eq!(next[0].data["live"][0]["text"], "");
     }
 
     #[test]
