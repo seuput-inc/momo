@@ -437,11 +437,10 @@ impl AgentControl {
                 && let Some(fields) = raw.as_mut().and_then(Value::as_object_mut)
                 && let Some(name) = fields.get("device").and_then(Value::as_str)
             {
-                match self.device(name)? {
-                    Some(host) if host.state == super::super::types::DeviceState::Online => {
+                match self.online_device(name)? {
+                    Some(host) => {
                         fields.insert("device".into(), json!(host.id));
                     }
-                    Some(host) => return fail(format!("{} is offline.", host.name)),
                     None => {
                         fields.remove("device");
                     }

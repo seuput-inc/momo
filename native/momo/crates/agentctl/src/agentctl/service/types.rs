@@ -1757,6 +1757,9 @@ pub struct BotArgs {
     /// A bot's name or id.
     #[serde(default)]
     pub bot: Option<String>,
+    /// `list` only. A paired host name or id.
+    #[serde(default)]
+    pub device: Option<String>,
     /// `""` clears it.
     #[serde(default)]
     pub model: Option<String>,

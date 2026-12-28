@@ -50,6 +50,56 @@ const bash = (command: string, s: unknown = session) =>
 	botWriteRefusal(root, { toolName: "bash", input: { command } }, s as Session);
 
 describe("a bot chat's Momo tool commands", () => {
+	it("accepts the documented local item query alone, piped and chained to another read", async () => {
+		const items = `"\${MOMO_CLI_COMMAND:-momo}" bot item list`;
+		for (const command of [items, `${items} | head -40`, `ls /tmp && ${items} | head -40`])
+			expect(await bash(command), command).toBeUndefined();
+		for (const other of ["ls /tmp;", "ls /tmp\n", "ls /tmp ||", 'ls "$MOMO_SCRATCH_DIR" &&'])
+			expect(await bash(`${other} ${items} | head -40`), other).toBe(POLICY.refusal);
+	});
+
+	it("accepts paired bot lists with the same device option as project lists", async () => {
+		for (const prefix of POLICY.cliPrefixes) {
+			for (const command of [
+				"bot list --on 맥북",
+				"bot list --on Mini && ls /tmp",
+				'bot list --on "Mac Book" | head -40',
+				"bot list --on=Mini --json",
+			])
+				expect(await bash(prefix + command), prefix + command).toBeUndefined();
+		}
+	});
+
+	it("requires cross-shell device names on Windows", async () => {
+		Object.defineProperty(process, "platform", { value: "win32" });
+		for (const cli of ['"%MOMO_CLI_COMMAND%"', "& $env:MOMO_CLI_COMMAND"]) {
+			expect(await bash(`${cli} bot list --on "Mac Book"`)).toBeUndefined();
+			for (const arg of ["'Mac Book'", "'Mini; touch file'", '"Mini%TEMP%"', '"$env:TEMP"', '"Mini\\name"'])
+				expect(await bash(`${cli} bot list --on ${arg}`), arg).toBe(POLICY.refusal);
+		}
+	});
+
+	it("keeps paired bot queries read-only across the whole shell command", async () => {
+		const bots = `"\${MOMO_CLI_COMMAND:-momo}" bot list --on`;
+		for (const command of [
+			bots,
+			`${bots} Mini --model other`,
+			`${bots} Mini && momo bot item done 3`,
+			`touch file && ${bots} Mini`,
+			`${bots} Mini | tee file`,
+			`${bots} Mini; touch file`,
+			`${bots} Mini & touch file`,
+			`${bots} "$(touch file)"`,
+			`${bots} \`touch file\``,
+			`${bots} Mini > file`,
+			`${bots} Mini | head -40 >> file`,
+			"momo bot item list --on Mini",
+			"momo bot work list --on Mini",
+			"momo bot pause Ada --on Mini",
+		])
+			expect(await bash(command), command).toBe(POLICY.refusal);
+	});
+
 	it("permits only a standalone emergency restart of this chat", async () => {
 		expect(POLICY.restartSelf).toHaveLength(3);
 		for (const command of POLICY.restartSelf) {

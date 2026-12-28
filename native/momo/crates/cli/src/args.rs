@@ -676,7 +676,8 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
     one_of(Some(action), BOT_ACTIONS, "action")?;
     let shape = match action {
         "create" => action_shape(p, "bot", &["NAME"], &["folder", "model"]),
-        "list" | "restart-self" => action_shape(p, "bot", &[], &[]),
+        "list" => action_shape(p, "bot", &[], &["on"]),
+        "restart-self" => action_shape(p, "bot", &[], &[]),
         "chat" => action_shape(p, "bot", &["BOT"], &["chat"]),
         "set" => action_shape(
             p,
@@ -708,6 +709,9 @@ fn build_bot(p: &Parsed) -> Result<Built, String> {
         action.replace('-', "_")
     };
     a.insert("action".into(), name.into());
+    if let Some(device) = p.str("on") {
+        a.insert("device".into(), device.into());
+    }
     if let Some(first) = p.pos(1) {
         let key = if action == "create" { "name" } else { "bot" };
         a.insert(key.into(), first.into());
@@ -1463,10 +1467,11 @@ pub static SPECS: &[Spec] = &[
     },
     Spec {
         name: "bot",
-        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT | restart-self | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
+        usage: "bot [ACTION] [ARGS]; ACTION is chat BOT | restart-self | item ACTION [ARGS] (see momo item --help) | work list | create NAME [--folder F] [--model M] | list [--on DEVICE] | pause BOT | resume BOT | set BOT [--model M] [--auto-approve | --no-auto-approve] [--stale-days N] [--reach DEVICE]... | rename BOT NAME | hand BOT SESSION TEXT|-|--text-file PATH|-",
         summary: "Manage bots (momo_bot). chat returns the bot's home session and creates it if needed. restart-self interrupts and reloads the calling bot chat only. --model \"\" clears it, --stale-days 0 is never.",
         flags: &[
             ("chat", S),
+            ("on", S),
             ("folder", S),
             ("model", S),
             ("auto-approve", B),
@@ -1925,6 +1930,28 @@ mod tests {
 
     fn tool(name: &str, args: Value) -> Value {
         json!({ "method": "tool", "tool": name, "args": args })
+    }
+
+    #[test]
+    fn bot_list_on_passes_the_device_only_to_list() {
+        for (args, device) in [
+            (&["bot", "list", "--on", "Office Mac"][..], "Office Mac"),
+            (&["bot", "list", "--on=dev-a"][..], "dev-a"),
+        ] {
+            assert_eq!(
+                Value::Object(run(args).body),
+                tool("momo_bot", json!({"action":"list","device":device}))
+            );
+        }
+        for args in [
+            &["bot", "list", "--on"][..],
+            &["bot", "pause", "Ada", "--on", "dev-a"],
+            &["bot", "restart-self", "--on", "dev-a"],
+            &["bot", "item", "list", "--on", "dev-a"],
+            &["bot", "work", "list", "--on", "dev-a"],
+        ] {
+            assert!(matches!(parse(&argv(args)), Command::Usage(_)), "{args:?}");
+        }
     }
 
     #[test]

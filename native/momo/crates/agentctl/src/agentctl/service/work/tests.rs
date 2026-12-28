@@ -5308,6 +5308,72 @@ async fn a_lost_peer_create_answer_is_settled_from_its_host_receipt() {
 }
 
 #[tokio::test]
+async fn bot_list_on_reads_only_the_named_paired_hosts_current_bots() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |method, args| {
+        (method == "args.parse").then(|| super::super::desktop::args::parse(args))
+    })
+    .await;
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["devices"] = json!([
+        {"id":"dev-a","name":"Office Mac","state":"online"},
+        {"id":"dev-b","name":"Office PC","state":"offline"}
+    ]);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let list = |device: &str| {
+        control.run(
+            "bot1",
+            "momo_bot",
+            json!({"action":"list","device":device}),
+            None,
+        )
+    };
+    let seed = json!({
+        "kind":"seed","version":"1","counts":{},"open":[],
+        "bots":[{"id":"bot-b","name":"Bea","folder":"/private","home":"private.jsonl"}]
+    });
+    for device in ["dev-a", "dev-b", "unpaired"] {
+        control.bots_remote(&json!({"device":device,"online":true,"feed":seed}));
+    }
+    for device in ["Office Mac", "dev-a"] {
+        let out = list(device).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("Office Mac") && out.text.contains("Bea (id bot-b)"));
+        assert!(!out.text.contains("Ada") && !out.text.contains("private"));
+    }
+    for device in ["Office", "unpaired", "dev-b", " "] {
+        let out = list(device).await;
+        assert!(out.is_error, "{device}: {}", out.text);
+    }
+    let pause = json!({"action":"pause","bot":"Ada","device":"dev-a"});
+    assert!(
+        control
+            .run("main0001", "momo_bot", pause, None)
+            .await
+            .is_error
+    );
+    assert!(!control.bot_named("Ada").unwrap().paused);
+    for online in [false, true] {
+        control.bots_remote(&json!({"device":"dev-a","online":online}));
+        assert!(list("dev-a").await.is_error);
+    }
+    control.bots_remote(&json!({
+        "device":"dev-a","online":true,
+        "change":{"version":"2","state":{"bots":[],"items":[]}}
+    }));
+    let empty = list("dev-a").await;
+    assert!(!empty.is_error && empty.text.contains("No bots on Office Mac"));
+    assert!(list("local").await.text.contains("Ada"));
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, _)| m == "botsCommand")
+    );
+}
+
+#[tokio::test]
 async fn a_paired_device_lists_this_computers_bots_and_its_answer_lands_here_once() {
     // The host: Ada, whose item asks the owner.
     let root = Scratch::new();

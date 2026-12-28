@@ -671,10 +671,23 @@ impl Copies {
         })
     }
 
-    /// The rows of the open items the bot `bot` has on `device`, as that host shows them now. None while it is away, or
-    /// has not been read since it came back.
+    /// A copy is current only after the host has shared its rows on this connection.
+    fn current(&self, device: &str) -> Option<&HostCopy> {
+        self.host(device).filter(|copy| copy.online && copy.heard)
+    }
+
+    pub(super) fn current_bots(&self, device: &str) -> Option<Vec<(&str, &str)>> {
+        self.current(device)?
+            .rows
+            .bots
+            .iter()
+            .map(|(id, row)| Some((id.as_str(), row["name"].as_str()?)))
+            .collect()
+    }
+
+    /// The rows of the open items the bot `bot` has on `device`, as that host shows them now.
     pub fn open_items(&self, device: &str, bot: &str) -> Option<Vec<Value>> {
-        let copy = self.host(device).filter(|copy| copy.online && copy.heard)?;
+        let copy = self.current(device)?;
         let rows: Vec<&Value> = match &copy.feed {
             Some(feed) => feed.open.values().collect(),
             None => copy.rows.items.iter().map(|(_, row)| row).collect(),
