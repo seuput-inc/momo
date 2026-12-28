@@ -131,7 +131,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
 		expect(macWave1).toBe(8);
 		const { jobs } = releaseWorkflow;
-		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri", "tauri-mac-clippy", "memory"]) {
+		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri", "memory"]) {
 			expect(jobs[job]?.needs, job).toBe("prepare");
 			expect(jobs[job]?.if, job).toBe("needs.prepare.outputs.release == 'true'");
 			expect(jobs.publish.needs, job).toContain(job);
@@ -154,16 +154,16 @@ describe("release.yml macOS critical path guards (#202)", () => {
 				donor,
 			).toBeLessThanOrEqual(macRunners(jobs[donor]));
 		expect(Object.fromEntries(takers)).toEqual({
-			"tauri-mac-clippy": ["native-mac-clippy"],
-			"bins-mac": ["tauri-mac-test"],
+			"bins-mac": ["tauri-mac-clippy"],
+			memory: ["tauri-mac-test"],
 			"native-mac-rest": ["native-mac-targets"],
-			memory: ["release-update-mac"],
+			"native-mac-clippy": ["release-update-mac"],
 		});
 	});
 
-	it("requires the signed Mac update independently of the memory result and verified CI", () => {
+	it("requires the signed Mac update independently of the lint result and verified CI", () => {
 		const { jobs } = releaseWorkflow;
-		expect(jobs["release-update-mac"].needs).toEqual(["prepare", "memory"]);
+		expect(jobs["release-update-mac"].needs).toEqual(["prepare", "native-mac-clippy"]);
 		expect(jobs["release-update-mac"].if).toBe(
 			"!cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && " +
 				"github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'",
@@ -185,7 +185,11 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(test["runs-on"]).toBe("macos-latest");
 		expect(test.strategy?.matrix?.include).toEqual([{ name: "macos arm64 test", mode: "test" }]);
 		expect(test.steps).toEqual(jobs.tauri.steps);
-		expect(test.needs).toEqual(["prepare", "bins-mac"]);
+		expect(first.needs).toEqual(["prepare", "bins-mac"]);
+		expect(first.if).toBe(test.if);
+		expect(jobs.publish.needs).toContain("tauri-mac-clippy");
+		expect(jobs.publish.if).toContain("needs.tauri-mac-clippy.result == 'success'");
+		expect(test.needs).toEqual(["prepare", "memory"]);
 		expect(test.if).toBe(
 			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched literally
 			"${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}",

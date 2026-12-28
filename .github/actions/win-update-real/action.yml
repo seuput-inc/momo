@@ -29,9 +29,10 @@ runs:
       shell: pwsh
       env:
         MODE: ${{ inputs.mode }}
+        CPU_LOAD: ${{ inputs.cpu-load }}
       run: |
         $w = Join-Path $env:RUNNER_TEMP 'win-update-real'
-        & ./scripts/shell-move/win-update-real.ps1 -Mode $env:MODE -PrepareBaseline `
+        & ./scripts/shell-move/win-update-real.ps1 -Mode $env:MODE -PrepareBaseline -CpuLoad ([int]$env:CPU_LOAD) `
           -OldSetup (Join-Path $w 'old\momo-windows-setup.exe') -OldVersion $env:OLD_VERSION -Out (Join-Path $w "out-$env:MODE")
     - uses: ./.github/actions/update-candidate
       with:

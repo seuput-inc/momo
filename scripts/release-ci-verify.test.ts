@@ -561,17 +561,42 @@ describe("release-ci-verify", () => {
 				"inputs.release-producer == 'true' && runner.os == 'Windows' && github.ref == 'refs/heads/main' && " +
 					build.if,
 			);
-			expect(cache.uses).toMatch(/^actions\/cache@[a-f0-9]{40}$/);
-			expect(cache.with.path).toBe("native/momo/target/release/incremental");
-			expect(cache.with["restore-keys"]).toBeUndefined();
+			expect(cache.uses).toBe("./.github/actions/restore-compiler-state");
+			expect(cache.with).toEqual({ name: "windows-core", profile: "release" });
+			const restore = yaml("actions/restore-compiler-state/action.yml");
+			expect(restore.inputs["legacy-key"].default).toBe("");
+			const key = restore.runs.steps.find((step: { id?: string }) => step.id === "snapshot").env.KEY;
 			for (const input of ["rust-toolchain.toml", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"])
-				expect(cache.with.key).toContain(`'native/momo/${input}'`);
-			expect(cache.with.key).toContain("runner.arch");
-			expect(cache.with.key).not.toMatch(/github\.(sha|run)|digest|\.rs/);
+				expect(key).toContain(`'native/momo/${input}'`);
+			expect(key).toContain("runner.arch");
+			expect(key).not.toMatch(/github\.(sha|run)|digest|\.rs/);
+			expect(action.outputs["windows-compiler-key"].value).toBe(expr("steps.windows-incremental.outputs.key"));
+			const producer = yaml("workflows/release.yml").jobs["bins-win"].steps;
+			const upload = producer.findIndex(
+				(step: { name?: string }) => step.name === "Upload checked Windows binaries",
+			);
+			expect(upload).toBeGreaterThan(0);
+			expect(producer[upload + 2]).toMatchObject({
+				if: "matrix.kind == 'core' && steps.core.outputs.windows-compiler-key != ''",
+				uses: "./.github/actions/save-compiler-state",
+				with: { key: expr("steps.core.outputs.windows-compiler-key"), profile: "release" },
+			});
 			expect(build.env.REUSE_COMPILER_WORK).toBe(expr("steps.windows-incremental.outcome == 'success'"));
 			expect(build.run).toContain('if [[ "$REUSE_COMPILER_WORK" == true ]]; then export CARGO_INCREMENTAL=1; fi');
 			expect(build.run).toContain(".sourceSha256 == $digest");
 			expect(build.run).not.toMatch(/CARGO_PROFILE_RELEASE|RUSTFLAGS|GITHUB_ENV/);
+		});
+
+		it("keeps the Preview cache key and installs only full Chromium on misses", () => {
+			const steps: { id?: string; run?: string; with?: { key?: string } }[] =
+				yaml("workflows/release.yml").jobs.tauri.steps;
+			expect(steps.find(step => step.id === "pw-cache")?.with?.key).toBe(
+				`pw-chromium-${expr("runner.os")}-${expr("runner.arch")}-${expr("steps.pw-ver.outputs.version")}`,
+			);
+			const browser = steps.find(step => step.run?.includes("MOMO_PREVIEW_TEST_BROWSER="))?.run;
+			expect(browser).toContain("chromium.executablePath()");
+			expect(browser).toContain("playwright install --no-shell chromium");
+			expect(browser).toContain("--ignored --exact real_chromium_preview");
 		});
 
 		it("keeps the #1107 package-free producers and makes cache writes follow their required uploads", () => {
@@ -862,7 +887,7 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			["mac", "release-update-mac", "mac-update-candidate", "memory"],
+			["mac", "release-update-mac", "mac-update-candidate", "native-mac-clippy"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);

@@ -687,7 +687,15 @@ async function main() {
 		// All workers can be running tests while this generator is suspended at yield.
 		// Stop the build clock when Cargo exits, before waiting for a free worker.
 		let buildSeconds;
-		const binaries = buildBinaries(selection, env, () => {
+		const binaries = buildBinaries(selection, env, code => {
+			// Cargo and libtest overlap. A failing test still leaves usable compiler state.
+			if (code === 0 && env.NATIVE_MAC_TEST_BUILD === "1" && env.GITHUB_OUTPUT) {
+				try {
+					fs.appendFileSync(env.GITHUB_OUTPUT, "compiled=true\n");
+				} catch (error) {
+					console.warn(`${tag}: cannot report successful compilation for snapshot: ${error.message}`);
+				}
+			}
 			buildSeconds = Math.round((Date.now() - started) / 1000);
 		});
 		for await (const target of binaries) {
