@@ -15,6 +15,7 @@ export { fillText as fill } from "../../shared/fill-text";
 
 const en = {
 	title: "Home repo",
+	shortTitle: "Home",
 	connect: "Connect a private GitHub repo",
 	autoConnectPending: "Waiting to connect {name} automatically",
 	create: "Create a private home repo",
@@ -323,6 +324,7 @@ const quorumEn: Record<NonNullable<HomeQuorumStatus["reason"]>, string> = {
 
 const ko: typeof en = {
 	title: "홈 레포",
+	shortTitle: "홈 레포",
 	connect: "기존 Private GitHub 레포 연결",
 	autoConnectPending: "{name} 자동 연결 대기 중",
 	create: "새 Private 홈 레포 생성",

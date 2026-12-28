@@ -196,7 +196,7 @@ function HomeWorkspace() {
 					{!treeOpen && (
 						<SegmentedChoice<HomeView>
 							aria-label={words.views}
-							fit="content"
+							fit={phone ? "auto" : "content"}
 							onChange={next => {
 								if (next !== "document") store().saveAll();
 								store().show(next);
@@ -275,7 +275,7 @@ function HomeWorkspace() {
 			}
 			body="fill"
 			meta={phone ? undefined : repository?.repository}
-			title={words.title}
+			title={phone ? words.shortTitle : words.title}
 		>
 			{pending && mayConnect() && (
 				<Suspense fallback={null}>
