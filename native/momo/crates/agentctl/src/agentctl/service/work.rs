@@ -355,7 +355,7 @@ impl AgentControl {
                         } else {
                             String::new()
                         };
-                        let to_merge = !facts.merged && facts.commits_ahead > 0;
+                        let to_merge = facts.has_merge_work();
                         let prediction = match &read {
                             Err(reason) => MergePrediction::Unknown {
                                 reason: reason.clone(),
@@ -428,8 +428,11 @@ impl AgentControl {
                                 && facts.comparison_base.is_some()
                                 && let Some(target) = &facts.base_branch
                             {
+                                let count = facts.commits_to_merge.map_or_else(String::new, |n| {
+                                    format!(" and would bring in {} commit(s)", number(n as f64))
+                                });
                                 lines.push(format!(
-                                    "  momo_merge targets the parent checkout ({target})."
+                                    "  momo_merge targets the parent checkout ({target}){count}."
                                 ));
                             }
                             lines.push(format!(

@@ -865,6 +865,10 @@ pub struct BranchFacts {
     pub comparison_base: Option<String>,
     #[serde(default)]
     pub commits_ahead: u64,
+    /// Commits the parent checkout's HEAD would gain, including any inherited from the fork.
+    /// Absent on older hosts and when the count is unavailable or the branch has landed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commits_to_merge: Option<u64>,
     /// Commits in the comparison target that the tip lacks; 0 once the branch's own work landed. An older paired host
     /// leaves it out.
     #[serde(default)]
@@ -888,6 +892,11 @@ impl BranchFacts {
         self.comparison_base
             .as_deref()
             .or(self.base_branch.as_deref())
+    }
+
+    pub fn has_merge_work(&self) -> bool {
+        // Zero ahead only establishes a landing when we compared against the landing target.
+        !self.merged && (self.comparison_base.is_some() || self.commits_ahead > 0)
     }
 }
 
@@ -1100,11 +1109,19 @@ pub async fn facts(git: &Git, worktree: &WorktreeRef) -> Result<BranchFacts, Fau
         && created_at(git, &worktree.base_cwd, &worktree.branch)
             .await?
             .is_some_and(|created| created != tip);
+    let commits_to_merge = if landed {
+        None
+    } else if target == base.head {
+        Some(ahead)
+    } else {
+        or_none(commits_between(git, &worktree.path, &base.head, &tip).await)?
+    };
     Ok(BranchFacts {
         branch: worktree.branch.clone(),
         base_branch: base.branch,
         comparison_base,
         commits_ahead: ahead,
+        commits_to_merge,
         commits_behind: if landed_work { 0 } else { behind },
         files,
         files_truncated,
@@ -2187,7 +2204,7 @@ pub fn merge_problem(worktree: &WorktreeRef, facts: &BranchFacts) -> Option<Stri
             worktree.base_cwd, facts.base_uncommitted
         ));
     }
-    if facts.merged || facts.commits_ahead == 0 {
+    if !facts.has_merge_work() {
         return Some(format!(
             "{} has nothing to merge into {base}.",
             worktree.branch
@@ -2363,6 +2380,46 @@ pub mod tests {
         std::fs::write(dir.join(file), file).unwrap();
         sh(dir, &["add", file]);
         sh(dir, &["commit", "-qm", file]);
+    }
+
+    #[tokio::test]
+    async fn fork_comparison_does_not_block_a_merge_into_the_parent() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("base");
+        crate::git::repo_at(&main);
+        sh(&main, &["checkout", "-qb", "feat"]);
+        commit(&main, "feature");
+        let tree = WorktreeRef {
+            path: dir.path().join("worker").to_string_lossy().into_owned(),
+            branch: "worker".into(),
+            base_cwd: main.to_string_lossy().into_owned(),
+        };
+        sh(
+            &main,
+            &["worktree", "add", "-qb", "worker", &tree.path, "feat"],
+        );
+        commit(std::path::Path::new(&tree.path), "work");
+        sh(&main, &["checkout", "-q", "main"]);
+        sh(&main, &["branch", "-f", "feat", "worker"]);
+
+        let git = crate::git::run::test_support::git();
+        let branch = facts(&git, &tree).await.unwrap();
+        assert_eq!(branch.comparison_base(), Some("feat"));
+        assert_eq!(branch.commits_ahead, 0);
+        assert!(!branch.merged);
+        assert_eq!(merge_problem(&tree, &branch), None);
+        assert!(matches!(
+            merge_check(&git, &tree).await,
+            Ok(MergeCheck::Ready { .. })
+        ));
+
+        sh(&main, &["checkout", "-q", "feat"]);
+        let landed = facts(&git, &tree).await.unwrap();
+        assert!(landed.merged);
+        assert_eq!(
+            merge_problem(&tree, &landed).as_deref(),
+            Some("worker has nothing to merge into feat.")
+        );
     }
 
     #[tokio::test]

@@ -624,6 +624,8 @@ async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
                 let mut facts = facts("omp/agent/b", 3);
                 facts["baseBranch"] = json!("test");
                 facts["comparisonBase"] = json!("main");
+                facts["commitsAhead"] = json!(0);
+                facts["commitsToMerge"] = json!(2);
                 facts["commitsBehind"] = json!(12);
                 Some(facts)
             }
@@ -656,7 +658,9 @@ async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
     );
     assert_eq!(text.matches("behind main").count(), 1, "{text}");
     assert!(
-        text.contains("momo_merge targets the parent checkout (test)"),
+        text.contains(
+            "momo_merge targets the parent checkout (test) and would bring in 2 commit(s)"
+        ),
         "{text}"
     );
     assert!(text.contains("Compare runs no tests"), "{text}");
