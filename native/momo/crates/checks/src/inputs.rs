@@ -465,16 +465,29 @@ fn hash_file(path: &Path) -> io::Result<String> {
 /// as the cache saw them with new bytes: git's "racy clean" case. Its hash is not cached, so the next look hashes it.
 const RACY: Duration = Duration::from_secs(3);
 
+// A canonical Windows root can be verbatim. Append each normal component
+// separately so Git's forward slashes never reach the filesystem as-is.
+fn session_input_path(root: &Path, relative: &str) -> Option<PathBuf> {
+    let mut path = root.to_owned();
+    for part in Path::new(relative).components() {
+        let std::path::Component::Normal(name) = part else {
+            return None;
+        };
+        path.push(name);
+    }
+    (path != root && path.starts_with(root)).then_some(path)
+}
+
 /// An observed foreground check can attest to the workspace's source tree,
 /// never to the CLI's reusable suite or its environment. Include uncommitted
 /// and new inputs. Build artifacts ignored by Git are not source inputs.
 pub(crate) fn session_digest(
-    root: &Path,
+    workspace: &Path,
     cwd: &Path,
     edited: Option<&str>,
     started: std::time::SystemTime,
 ) -> Option<String> {
-    let root = fs::canonicalize(root).ok()?;
+    let root = fs::canonicalize(workspace).ok()?;
     let cwd = fs::canonicalize(cwd).ok()?;
     if !cwd.is_dir() || !cwd.starts_with(&root) || root.parent().is_none() {
         return None;
@@ -482,7 +495,7 @@ pub(crate) fn session_digest(
     let mut hash = Sha256::new();
     digest_entry(&mut hash, root.to_str()?, cwd.to_str()?);
     let mut record = |relative: &str, explicit: bool| -> Option<()> {
-        let path = root.join(relative);
+        let path = session_input_path(&root, relative)?;
         let meta = match fs::symlink_metadata(&path) {
             Ok(meta) => meta,
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
@@ -519,17 +532,12 @@ pub(crate) fn session_digest(
     // Include the edited input even when local Git ignores or a generated
     // directory would hide it. This path comes from a live tool event.
     if let Some(path) = edited {
-        if !Path::new(path)
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)))
-        {
-            return None;
-        }
         record(path, true)?;
     }
     if root.ancestors().any(|dir| dir.join(".git").exists()) {
+        // Avoid passing the verbatim prefix from canonicalize to Git for Windows.
         let paths = git(
-            &root,
+            workspace,
             &[
                 "ls-files",
                 "-z",
@@ -565,6 +573,8 @@ pub(crate) fn session_digest(
                 budget = budget.checked_sub(1)?;
                 let path = child.path();
                 let rel = path.strip_prefix(&root).ok()?.to_str()?;
+                #[cfg(windows)]
+                let rel: &str = &rel.replace('\\', "/");
                 let name = path.file_name()?.to_str()?;
                 if child.file_type().ok()?.is_dir() {
                     if !excluded_dir(&path, rel, name, None)
@@ -1241,6 +1251,32 @@ mod tests {
         ));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn session_inputs_use_native_components_and_one_portable_key() {
+        let work = temp("session-path");
+        let root = fs::canonicalize(&work).unwrap();
+        let relative = "src/main.rs";
+        let file = root.join("src").join("main.rs");
+        let joined = session_input_path(&root, relative).unwrap();
+        assert_eq!(joined.as_os_str(), file.as_os_str());
+        assert!(session_input_path(&root, "../outside.rs").is_none());
+        assert!(session_input_path(&root, file.to_str().unwrap()).is_none());
+
+        fs::create_dir(root.join("src")).unwrap();
+        fs::write(&file, "input").unwrap();
+        // At age zero both paths include the content hash. The edited
+        // file must contribute exactly once, with the same key as Git.
+        let started = fs::metadata(&file).unwrap().modified().unwrap();
+        let digest = |edited| session_digest(&work, &work, edited, started).unwrap();
+        let expected = digest(None);
+        assert_eq!(digest(Some(relative)), expected);
+        git(&work, &["init", "-q"]).unwrap();
+        git(&work, &["add", "src"]).unwrap();
+        assert_eq!(digest(None), expected);
+        assert_eq!(digest(Some(relative)), expected);
+        fs::remove_dir_all(work).unwrap();
     }
 
     #[test]
