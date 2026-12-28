@@ -26,10 +26,10 @@ use super::resolve::OpenOptions;
 use super::state::SessionState;
 use super::text::{
     JournalMarks, OTHER_OPTION, card_text, cleanup_caller, is_agent_card, journal_marks, label,
-    named, pick_option, saved_id_of_path, transcript_page, waits, with_dispatch,
+    named, pick_option, saved_id_of_path, waits, with_dispatch,
 };
 use super::types::{
-    AnswerArgs, ControlTab, ReportArgs, RpcResponse, SendArgs, StoredSession, UiRequest,
+    AgentMessage, AnswerArgs, ControlTab, ReportArgs, RpcResponse, SendArgs, UiRequest,
 };
 use super::util::{Flight, join};
 use super::wrap::{dispatch_mark, request_mark};
@@ -97,8 +97,6 @@ pub(super) fn plain_behavior(card_open: bool) -> &'static str {
     if card_open { "followUp" } else { "steer" }
 }
 
-/// `EVIDENCE_MESSAGES`.
-const EVIDENCE_MESSAGES: u64 = 200;
 const APPROVE_DENY: &str = "Deny";
 
 /// `new Date(at).toISOString().slice(0, 16).replace("T", " ")`.
@@ -753,38 +751,27 @@ impl AgentControl {
         // request already there, and the last dispatch it was given. A target still starting has no omp to ask, so its
         // saved transcript is read: a dispatch numbered past nothing there would repeat one it holds, and the sweep would
         // then settle the new message as delivered without handing it over.
-        let mut marks = if up {
-            self.journal_marks(&target.tab_id).await
-        } else {
+        let marks = if up {
+            let live = self.transcript(target, false).await;
+            if own_child {
+                self.journal_marks(target, &live).await
+            } else {
+                journal_marks(&live)
+            }
+        } else if target.setup_pending {
             JournalMarks::default()
-        };
-        // After a relaunch an older dispatch can be outside the live page.
-        // Reusing its marker would let a sweep settle a different body.
-        let recover = own_child && marks.dispatch == 0 && !self.mailbox.knows(&target.tab_id);
-        if !target.setup_pending
-            && (!up || recover)
-            && let Some(kept) = &kept
-        {
-            let saved = StoredSession {
-                path: kept.path.to_owned(),
-                device: target.device.clone().filter(|device| !device.is_empty()),
-                ..StoredSession::default()
-            };
-            match self.host.stored_messages(&saved).await {
-                Ok(messages) => {
-                    let stored = journal_marks(&messages);
-                    marks.dispatch = stored.dispatch;
-                    marks.requests.extend(stored.requests);
-                }
-                Err(_) if !up && own_child => {
+        } else {
+            match self.saved_transcript(target).await {
+                Some(messages) => journal_marks(&messages),
+                None if own_child => {
                     return fail(format!(
                         "Not sent: {} is still starting and its saved transcript could not be read, so the dispatch this message would carry is unknown. Send it again once it is up (momo_sessions shows its state).",
                         named(target)
                     ));
                 }
-                Err(_) => {}
+                None => JournalMarks::default(),
             }
-        }
+        };
         if let Some(id) = args.request_id.as_deref().filter(|id| !id.is_empty())
             && marks.requests.contains(id)
         {
@@ -867,24 +854,30 @@ impl AgentControl {
                 Some(dispatch) => dispatch_mark(dispatch),
                 None => request_mark(request_id.as_deref().unwrap_or("")),
             };
+            // A retry may be older than the page containing the latest dispatch.
+            let request = request_id.as_deref().map(request_mark);
+            let mut probes = vec![mark.clone()];
+            if dispatch.is_some() {
+                probes.extend(request.iter().cloned());
+            }
             if up
-                && let Ok(Some(answer)) = self
-                    .host
-                    .sent_marks(&target.tab_id, std::slice::from_ref(&mark))
-                    .await
+                && let Ok(Some(answer)) = self.host.sent_marks(&target.tab_id, &probes).await
                 && let Some(answer) = sent_answer(&answer)
             {
-                if answer.journaled.contains(&mark) {
-                    if let Some(n) = dispatch_number {
-                        self.mailbox.seed(&target.tab_id, n as u64);
-                        return fail(
-                            "Not sent: the receiver already has this dispatch number. Retry once its transcript is available.",
-                        );
-                    }
+                if request
+                    .as_ref()
+                    .is_some_and(|id| answer.journaled.contains(id))
+                {
                     return Ok(format!(
                         "Sent to {}: this request was already delivered; nothing sent again.",
                         named(target)
                     ));
+                }
+                // A collision cannot identify the current assignment for a done report.
+                if answer.journaled.contains(&mark) {
+                    return fail(
+                        "Not sent: the receiver already has this dispatch number. Retry once its transcript is available.",
+                    );
                 }
                 instance = answer.instance;
             }
@@ -1120,19 +1113,21 @@ impl AgentControl {
         Ok(())
     }
 
-    /// `#journalMarks` of a session's recent transcript; nothing when it cannot be read (not started, gone).
-    pub(super) async fn journal_marks(&self, tab_id: &str) -> JournalMarks {
-        let command =
-            json!({ "type": "get_transcript_page", "fromEnd": true, "limit": EVIDENCE_MESSAGES });
-        let page = self
-            .host
-            .command(tab_id, &command, Deadline::Ms(self.tuning.state_timeout_ms))
-            .await
-            .ok()
-            .filter(|response| response.success)
-            .and_then(|response| response.data)
-            .and_then(|data| transcript_page(&data));
-        journal_marks(page.as_ref().map_or(&[][..], |page| &page.messages))
+    /// A long turn can push its assignment off the live page. A restored mailbox
+    /// may know only an older dispatch. Recover from the same saved journal as
+    /// auto-close, keeping the pool's original session id for outbox delivery.
+    pub(super) async fn journal_marks(
+        &self,
+        tab: &ControlTab,
+        live: &[AgentMessage],
+    ) -> JournalMarks {
+        let mut marks = journal_marks(live);
+        if marks.dispatch == 0 && !tab.setup_pending {
+            let saved = journal_marks(&self.transcript(tab, true).await);
+            marks.dispatch = saved.dispatch;
+            marks.requests.extend(saved.requests);
+        }
+        marks
     }
 
     /// A native lane can accept and start a prompt before the pool receives its
@@ -1480,7 +1475,8 @@ impl AgentControl {
                 // auto_done already read and seeded its saved dispatch.
                 0
             } else {
-                self.journal_marks(&caller.tab_id).await.dispatch
+                let live = self.transcript(caller, false).await;
+                self.journal_marks(caller, &live).await.dispatch
             };
             self.mailbox.seed(&caller.tab_id, seeded);
             // A report can beat the first outbox sweep after a restart.

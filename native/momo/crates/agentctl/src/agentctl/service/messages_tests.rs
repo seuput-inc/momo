@@ -743,6 +743,255 @@ async fn queued_dispatches_keep_their_bodies_and_fence_only_after_the_worker_rea
 }
 
 #[tokio::test]
+async fn restored_native_dispatch_survives_a_long_turn_and_a_retry() {
+    for (id, child, command) in [
+        (9_345, busy("b"), "agent_control_aside"),
+        (9_346, tab("b"), "prompt"),
+    ] {
+        let (ctl, asked) = restored_native_worker(id, child, false);
+        // A previous collision left a low number in the mailbox.
+        if command == "prompt" {
+            ctl.mailbox.seed("b", 3);
+        }
+        let send = |request: &str| {
+            ctl.run(
+                "a",
+                "momo_session_send",
+                json!({"session":"b","message":format!("task {request}"),"request_id":request}),
+                None,
+            )
+        };
+        let first = send("new").await;
+        assert!(first.text.contains("Dispatch d22"), "{}", first.text);
+        assert!(send("new").await.text.contains("nothing sent again"));
+        assert!(send("old").await.text.contains("nothing sent again"));
+        let delivered: Vec<_> = asked_with(&asked, "command")
+            .into_iter()
+            .filter(|v| {
+                matches!(
+                    v["command"]["type"].as_str(),
+                    Some("agent_control_aside" | "prompt")
+                )
+            })
+            .collect();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0]["command"]["type"], command);
+        let message = delivered[0]["command"]["message"].as_str().unwrap();
+        assert!(message.contains("[momo dispatch d22:"));
+        assert!(message.contains("[momo request new]"));
+        ctl.host.port().close();
+    }
+}
+
+fn restored_native_tab(mut child: Value) -> Value {
+    child["backend"] = json!({"kind":"provider_cli","provider":"codex"});
+    child["sessionPath"] = json!("native-worker");
+    child["restored"] = json!(true);
+    child
+}
+
+fn restored_native_worker(id: u64, child: Value, force_collision: bool) -> (AgentControl, Asked) {
+    let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+    let child = restored_native_tab(child);
+    let native = child["sessionPath"].as_str().unwrap();
+    let journal = crate::sessions::journal_ref(
+        backend,
+        &crate::agent::journal::cli_journal_id(backend, native),
+    );
+    let history: Vec<_> = (1..=21)
+        .map(|n| json!({"role":"user","content":format!("[momo dispatch d{n}: report]")}))
+        .chain([json!({"role":"user","content":"[momo request old]"})])
+        .collect();
+    rig_with_files(
+        id,
+        state(vec![tab("a"), child]),
+        Tuning {
+            turn_start_wait_ms: 0,
+            ..Tuning::default()
+        },
+        &Files {
+            send_outbox: Some(super::super::JournalFile { file: None }),
+            ..Files::default()
+        },
+        move |method, args| match method {
+            "command" if args["command"]["type"] == "get_transcript_page" => Ok(json!({
+                "success":true,"data":{"messages":[{"role":"assistant","content":"Finished.\nResult: ok","stopReason":"stop"}],"prevCursor":"older"}
+            })),
+            "storedMessages" if args["session"]["path"] == journal => Ok(json!(history)),
+            "storedMessages" => Err("No visible session for this caller.".into()),
+            // Exercise the refusal path even once the catalog lookup is fixed.
+            "sentMarks" if force_collision => {
+                Ok(json!({"instance":"one","journaled":args["marks"]}))
+            }
+            "sentMarks" => {
+                let journaled: Vec<_> = args["marks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|mark| {
+                        history.iter().any(|row| {
+                            row["content"]
+                                .as_str()
+                                .unwrap()
+                                .contains(mark.as_str().unwrap())
+                        })
+                    })
+                    .collect();
+                Ok(json!({"instance":"one","journaled":journaled}))
+            }
+            "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                Ok(json!({"success":true,"data":{"text":"Finished.\nResult: ok"}}))
+            }
+            "command" if args["command"]["type"] == "get_state" => Ok(
+                json!({"success":true,"data":{"isStreaming":false,"isSettled":true,"queuedMessageCount":0}}),
+            ),
+            _ => main_replies(method, args),
+        },
+    )
+}
+
+#[tokio::test]
+async fn restored_native_dispatch_matches_progress_and_automatic_done() {
+    let mut child = tab("b");
+    child["autoClosable"] = json!(true);
+    child["lastRun"] = json!({"id":1,"stopReason":"stop"});
+    child["closeTurn"] = json!({"pool":1,"entry":1,"turn":1});
+    let (ctl, asked) = restored_native_worker(9_347, child, false);
+    let progress = ctl
+        .run(
+            "b",
+            "momo_report",
+            json!({"kind":"progress","text":"checking","dispatch":"d21"}),
+            None,
+        )
+        .await;
+    assert!(!progress.is_error, "{}", progress.text);
+    assert_eq!(
+        ctl.mailbox
+            .state("b", "a")
+            .unwrap()
+            .last
+            .dispatch
+            .as_deref(),
+        Some("d21")
+    );
+    assert_eq!(ctl.mailbox.current("b").as_deref(), Some("d21"));
+    // A restart between reports leaves automatic completion to recover independently.
+    ctl.mailbox.forget("b");
+    ctl.auto_close("a").await.unwrap();
+    ctl.auto_close("a").await.unwrap();
+    let mails = asked_with(&asked, "mail");
+    let done: Vec<_> = mails
+        .iter()
+        .filter(|m| m["details"]["kind"] == "done")
+        .collect();
+    assert_eq!(done.len(), 1, "{mails:?}");
+    assert_eq!(done[0]["details"]["dispatch"], "d21");
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn a_fourth_refused_send_cannot_report_the_same_finished_turn_again() {
+    let (ctl, asked) = restored_native_worker(9_349, busy("b"), true);
+    let progress = ctl
+        .run(
+            "b",
+            "momo_report",
+            json!({"kind":"progress","text":"checking","dispatch":"d21"}),
+            None,
+        )
+        .await;
+    assert!(!progress.is_error, "{}", progress.text);
+    for attempt in 1..=4 {
+        let refused = ctl
+            .run(
+                "a",
+                "momo_session_send",
+                json!({"session":"b","message":format!("follow up {attempt}")}),
+                None,
+            )
+            .await;
+        assert!(
+            refused.is_error && refused.text.contains("already has this dispatch number"),
+            "{}",
+            refused.text
+        );
+        assert!(ctl.send_outbox.as_ref().unwrap().pending().is_empty());
+        assert!(!ctl.mailbox.awaiting_receipt("b"));
+        if attempt == 3 {
+            let mut ended = restored_native_tab(tab("b"));
+            ended["autoClosable"] = json!(true);
+            ended["lastRun"] = json!({"id":1,"stopReason":"stop"});
+            ended["closeTurn"] = json!({"pool":1,"entry":1,"turn":1});
+            let idle = state(vec![tab("a"), ended]);
+            crate::ports::apply_state(ctl.host.port(), 1, &idle.to_string()).unwrap();
+        }
+        if attempt >= 3 {
+            ctl.auto_close("a").await.unwrap();
+        }
+    }
+    let done: Vec<_> = asked_with(&asked, "mail")
+        .into_iter()
+        .map(|mail| mail["details"].clone())
+        .filter(|details| details["kind"] == "done")
+        .collect();
+    assert_eq!(done.len(), 1, "{done:?}");
+    assert_eq!(done[0]["dispatch"], "d21");
+    assert!(done[0]["text"].as_str().unwrap().contains("Finished."));
+    assert_eq!(ctl.mailbox.current("b").as_deref(), Some("d21"));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn a_collision_cannot_advance_the_mailbox_or_defeat_a_request_receipt() {
+    let files = Files {
+        send_outbox: Some(super::super::JournalFile { file: None }),
+        ..Files::default()
+    };
+    let (ctl, asked) = rig_with_files(
+        9_348,
+        state(vec![tab("a"), busy("b")]),
+        Tuning::default(),
+        &files,
+        |method, args| match method {
+            "sentMarks" => Ok(json!({"instance":"one","journaled":args["marks"]})),
+            _ => main_replies(method, args),
+        },
+    );
+    for _ in 0..3 {
+        let refused = ctl
+            .run(
+                "a",
+                "momo_session_send",
+                json!({"session":"b","message":"next"}),
+                None,
+            )
+            .await;
+        assert!(refused.text.contains("already has this dispatch number"));
+    }
+    assert!(!ctl.mailbox.knows("b"));
+    let receipt = ctl
+        .run(
+            "a",
+            "momo_session_send",
+            json!({"session":"b","message":"retry","request_id":"old"}),
+            None,
+        )
+        .await;
+    assert!(
+        receipt.text.contains("nothing sent again"),
+        "{}",
+        receipt.text
+    );
+    assert!(ctl.send_outbox.as_ref().unwrap().pending().is_empty());
+    assert!(asked_with(&asked, "command").iter().all(|v| !matches!(
+        v["command"]["type"].as_str(),
+        Some("agent_control_aside" | "prompt")
+    )));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
 async fn an_old_dispatch_outside_the_live_page_cannot_settle_a_new_message() {
     let files = Files {
         send_outbox: Some(super::super::JournalFile { file: None }),

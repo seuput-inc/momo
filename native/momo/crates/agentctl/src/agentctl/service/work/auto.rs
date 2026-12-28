@@ -430,18 +430,22 @@ impl AgentControl {
         ending
     }
 
+    /// Distinguish an empty journal from a failed read when numbering a send
+    /// before the worker starts.
+    pub(in crate::agentctl::service) async fn saved_transcript(
+        &self,
+        tab: &ControlTab,
+    ) -> Option<Vec<AgentMessage>> {
+        let path = stored_session_ref(tab, tab.session_path.as_deref()?)?;
+        let (messages, answered) = self.saved_messages(tab, &path).await;
+        (answered || !messages.is_empty()).then_some(messages)
+    }
+
     /// `#transcript`: a child's newest messages: the saved file of one not started (on the computer it runs on),
     /// else its live omp.
     pub async fn transcript(&self, tab: &ControlTab, asleep: bool) -> Vec<AgentMessage> {
         if asleep {
-            let Some(path) = tab
-                .session_path
-                .as_deref()
-                .and_then(|path| stored_session_ref(tab, path))
-            else {
-                return Vec::new();
-            };
-            return self.saved_messages(tab, &path).await.0;
+            return self.saved_transcript(tab).await.unwrap_or_default();
         }
         self.host
             .command(
@@ -1037,11 +1041,12 @@ impl AgentControl {
             self.mailbox.seed(&tab.tab_id, saved.dispatch);
         }
         if tab.restored && tab.last_run.is_some() {
+            let live = self.transcript(tab, false).await;
             if !self.mailbox.knows(&tab.tab_id) {
-                let marks = self.journal_marks(&tab.tab_id).await;
+                let marks = self.journal_marks(tab, &live).await;
                 self.mailbox.seed(&tab.tab_id, marks.dispatch);
             }
-            if transcript_ending(&self.transcript(tab, false).await).delivered {
+            if transcript_ending(&live).delivered {
                 return Ok(false);
             }
         }
