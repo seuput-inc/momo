@@ -595,7 +595,8 @@ mod tests {
         repo_at(&base);
         let (_profile, ctx) = test_desktop_without_omp();
         let _control = build_control(&ctx);
-        let home = momo_base::paths::momo_home();
+        // Pause at the path Git reports, including macOS /tmp -> /private/tmp.
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
         let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
         fs::create_dir_all(tree.parent().unwrap()).unwrap();
         let branch = "momo/agent/worker";
