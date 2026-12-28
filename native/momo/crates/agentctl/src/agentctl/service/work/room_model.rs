@@ -406,17 +406,15 @@ impl AgentControl {
     ) -> R<Option<String>> {
         let reached = self.reach_chat(chat, handle).await;
         let _ = self.host.fresh().await;
-        if reached.as_ref().is_ok_and(Option::is_none)
+        if (reached.as_ref().is_ok_and(Option::is_none)
             || reached
                 .as_ref()
-                .is_err_and(|error| error.has_code("tab_closed"))
-        {
-            if let Some(tab) = self
+                .is_err_and(|error| error.has_code("tab_closed")))
+            && let Some(tab) = self
                 .chat_tab(chat)
                 .filter(|held| matches!(held.status, TabStatus::Waiting | TabStatus::Error))
-            {
-                return Ok(Some(tab.tab_id));
-            }
+        {
+            return Ok(Some(tab.tab_id));
         }
         reached
     }

@@ -4211,8 +4211,7 @@ impl AgentBackend {
                     session_id,
                     now_ms,
                 ));
-                if pending
-                    && let Some(end) = frames.last_mut().filter(|f| f["type"] == "agent_end")
+                if pending && let Some(end) = frames.last_mut().filter(|f| f["type"] == "agent_end")
                 {
                     end["pendingWorkerReport"] = true.into();
                 }
