@@ -5,8 +5,11 @@
  * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
  * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale.
  * `?homeBlocked=1` refuses a connection or sync at the firewall. `?homePipeline=dropped` has an empty inbox and the
- * reasons nothing reached it, `?homePipeline=waiting` holds proposals a missing vote keeps back. Without it the host is
- * one that sends no counters yet. Saves, renames, undo and the curator change
+ * reasons nothing reached it, `?homePipeline=waiting` holds proposals a missing vote keeps back. `?homeSummary=1` adds
+ * the counts of the last twelve hours and an observation, as a newer host sends them. Without them the host is
+ * one that sends no counters yet. `?homeQuiet=1` has nothing to settle: no proposals and no gaps.
+ * `?homeHistory=<n>` adds that many older commits that name their own documents and lessons, as a newer host sends them.
+ * Saves, renames, undo and the curator change
  * the state here and are announced as the native service announces them.
  */
 import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState } from "../../shared/github-auth";
@@ -17,6 +20,7 @@ import type {
 	HomeCurator,
 	HomeEdge,
 	HomeErrorCode,
+	HomeLearningSummary,
 	HomeManage,
 	HomeManageResult,
 	HomeNode,
@@ -55,6 +59,8 @@ const BLOCKED: HomeBlocked | undefined =
 			}
 		: undefined;
 const PIPELINE = query.get("homePipeline");
+const QUIET = query.get("homeQuiet") === "1";
+const HISTORY = Number(query.get("homeHistory") ?? 0);
 const PUSH_MS = 300;
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -98,6 +104,19 @@ const PIPELINES: Record<string, HomePipeline> = {
 		quorumStatus: { requiredVotes: 2, receivedVotes: 1, reason: "offline" },
 	},
 };
+
+const SUMMARY: Omit<HomeLearningSummary, "pending"> | undefined =
+	query.get("homeSummary") === "1"
+		? {
+				since: NOW - 12 * HOUR,
+				notSubmitted: 21,
+				accessDenied: 1,
+				noEvidence: 32,
+				duplicates: 4,
+				failed: 2,
+				published: 3,
+			}
+		: undefined;
 
 const DOCUMENTS: Record<string, string> = {
 	"AGENTS.md": "# 에이전트 안내\n\n작업을 시작하기 전에 [[index]]와 관련 [[프로젝트 지도]]를 읽는다.\n",
@@ -177,6 +196,67 @@ for (let at = 0; at < EXTRA; at++)
 		// Most links stay in the project, one document in seven reaches another.
 		`# 기록 ${at}\n\n[[note-${(at % PROJECTS.length) + PROJECTS.length * Math.floor(at / PROJECTS.length / 3)}]]${at % 7 === 0 ? ` [[note-${(at * 7 + 1) % EXTRA}]]` : ""}\n`,
 	);
+
+if (QUIET) {
+	delete DOCUMENTS[GLOSSARY];
+	delete DOCUMENTS["references/broken.md"];
+	for (const [path, text] of Object.entries(DOCUMENTS))
+		DOCUMENTS[path] = text.replaceAll("[[용량 계획]]", "용량 계획");
+}
+
+/** The subjects the native service gives its commits (`home_repo/sync.rs`). */
+const SUBJECTS = {
+	first: "Initialize knowledge repository",
+	learned: "Integrate verified knowledge",
+	repaired: "Organize existing knowledge",
+	reverted: "Revert knowledge change",
+	saved: "Update knowledge documents",
+};
+
+/** Commits older than the three written out below: subject, document, hours ago and what was learned, if known here. */
+const EARLIER: [string, string, number, [string, HomeReceipt["proposal"]["kind"], string, string]?][] = [
+	[
+		SUBJECTS.learned,
+		"decisions/offline-sync.md",
+		101,
+		["저장은 로컬 커밋이 먼저", "decision", "연결이 끊기면 저장이 사라짐", "로컬 커밋 뒤에 올리기"],
+	],
+	[SUBJECTS.reverted, "playbooks/reindex.md", 120],
+	[
+		SUBJECTS.learned,
+		"playbooks/reindex.md",
+		122,
+		["색인은 동기화가 끝난 뒤 재구축", "playbook", "재구축 중 새 문서가 빠짐", "동기화 완료 뒤 실행"],
+	],
+	[
+		SUBJECTS.learned,
+		"playbooks/release.md",
+		149,
+		["배포 전 서명 점검", "playbook", "서명 누락으로 설치 실패", "점검표에 서명 확인 추가"],
+	],
+	[SUBJECTS.saved, "projects/project-map.md", 170],
+	[
+		SUBJECTS.learned,
+		"lessons/search-quality.md",
+		196,
+		["질문 40개로 순위 비교", "lesson", "체감으로만 순위를 판단함", "고정 질문의 첫 결과를 비교"],
+	],
+	[SUBJECTS.repaired, "references/conflict-order.md", 220],
+	[
+		SUBJECTS.learned,
+		"references/conflict-order.md",
+		244,
+		["세 판을 나란히 비교", "reference", "충돌에서 이전 판을 놓침", "원격·로컬·이전 판을 함께 표시"],
+	],
+	[SUBJECTS.saved, "AGENTS.md", 290],
+	[
+		SUBJECTS.learned,
+		"decisions/search-ranking.md",
+		320,
+		["제목 일치를 본문보다 먼저", "decision", "본문 일치가 위에 나옴", "제목과 별칭에 가중치"],
+	],
+	[SUBJECTS.first, "index.md", 400],
+];
 
 const proposal = (
 	title: string,
@@ -277,23 +357,42 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 	const commits: (HomeCommit & { diff: string; undo?: [string, string | null][] })[] = [
 		{
 			oid: hash("commit-3"),
-			subject: "교훈: 조합 중 Enter 처리",
+			subject: SUBJECTS.learned,
 			timestamp: NOW - HOUR,
 			diff: "diff --git a/lessons/hangul-input.md b/lessons/hangul-input.md\nindex 1..2 100644\n--- a/lessons/hangul-input.md\n+++ b/lessons/hangul-input.md\n@@ -7,3 +7,5 @@\n # 한글 입력 교훈\n \n-입력 중 Enter를 확인한다.\n+## 조합 중 확정 금지\n+\n+조합 중 Enter는 입력기의 것이다. [[검색 순위 결정]]의 자동완성에도 적용한다.\n",
 		},
 		{
 			oid: hash("commit-2"),
-			subject: "Update knowledge documents",
+			subject: SUBJECTS.saved,
 			timestamp: NOW - 26 * HOUR,
 			diff: "diff --git a/decisions/search-ranking.md b/decisions/search-ranking.md\nindex 1..2 100644\n--- a/decisions/search-ranking.md\n+++ b/decisions/search-ranking.md\n@@ -12,3 +12,4 @@\n 1. 정확한 이름과 별칭\n 2. 제목의 앞부분\n-3. 본문\n+3. 본문과 태그\n",
 		},
 		{
 			oid: hash("commit-1"),
-			subject: "결정: 날짜순 검색 대체",
+			subject: SUBJECTS.learned,
 			timestamp: NOW - 80 * HOUR,
 			diff: "diff --git a/archive/search-by-date.md b/archive/search-by-date.md\nindex 1..2 100644\n--- a/archive/search-by-date.md\n+++ b/archive/search-by-date.md\n@@ -1,3 +1,3 @@\n title: 날짜순 검색\n-status: active\n+status: superseded\n",
 		},
 	];
+	commits.push(
+		...EARLIER.map(([subject, path, hours]) => ({
+			oid: hash(`${path}${hours}`),
+			subject,
+			timestamp: NOW - hours * HOUR,
+			diff: `diff --git a/${path} b/${path}\nindex 1..2 100644\n--- a/${path}\n+++ b/${path}\n@@ -1,1 +1,2 @@\n # ${path}\n+${subject}\n`,
+		})),
+	);
+	for (let at = 1; at <= HISTORY; at++) {
+		const title = `지난 교훈 ${at}`;
+		commits.push({
+			oid: hash(title),
+			subject: title,
+			timestamp: NOW - (400 + at * 5) * HOUR,
+			diff: "",
+			documents: ["lessons/search-quality.md"],
+			knowledge: [{ title, kind: "lesson", sourceProject: "atlas" }],
+		});
+	}
 	let inbox: HomeReceipt[] = [
 		proposal(
 			"색인은 동기화 뒤에 만든다",
@@ -311,7 +410,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		),
 	];
 	let pipeline = PIPELINE === null ? undefined : PIPELINES[PIPELINE];
-	if (PIPELINE === "dropped") inbox = [];
+	if (PIPELINE === "dropped" || QUIET) inbox = [];
 	const refactors: HomeRefactor[] = [];
 	const learning: HomeReceipt[] = [
 		{
@@ -319,13 +418,37 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			state: "published",
 			commit: commits[0]?.oid ?? null,
 			curator: { mode: "rules" },
+			...(SUMMARY && { evidenceKind: "observation" }),
 		},
 		{
 			...proposal("모든 저장을 즉시 올리기", "decision", "저장이 늦게 보임", "저장마다 푸시", 30 * HOUR),
 			state: "rejected",
 			reason: "오프라인 동기화 결정과 어긋남",
 		},
+		...(SUMMARY
+			? [
+					{
+						...proposal("재연결 커서 저장", "decision", "이벤트가 두 번 전달됨", "전달 전에 커서 저장", 6 * HOUR),
+						state: "rejected",
+						reason: "evidence_expired",
+						evidenceKind: "observation",
+					} satisfies HomeReceipt,
+				]
+			: []),
+		...EARLIER.flatMap(([, path, hours, learned]): HomeReceipt[] =>
+			learned
+				? [
+						{
+							...proposal(...learned, hours * HOUR),
+							state: "published",
+							commit: hash(`${path}${hours}`),
+							curator: { mode: "rules" },
+						},
+					]
+				: [],
+		),
 	];
+	if (QUIET) learning.splice(1, 1);
 	let conflicts: HomeConflict[] =
 		query.get("homeConflict") === "1"
 			? [
@@ -582,11 +705,11 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			case "history": {
 				const { path } = request;
 				const own = path ? published().filter(({ diff }) => diff.includes(` b/${path}\n`)) : published();
+				const { items, truncated } = slice(own, Math.min(request.limit ?? 50, 100), request.offset);
 				return {
 					op: "history",
-					commits: own
-						.slice(0, request.limit ?? 50)
-						.map(({ oid, subject, timestamp }) => ({ oid, subject, timestamp })),
+					commits: items.map(({ diff: _, undo: __, ...commit }) => commit),
+					...(truncated && { nextOffset: (request.offset ?? 0) + items.length }),
 				};
 			}
 			case "diff":
@@ -608,7 +731,10 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 					op: request.op,
 					receipts: items,
 					truncated,
-					...(request.op === "learning" && { refactors: refactors.slice(0, 100) }),
+					...(request.op === "learning" && {
+						refactors: refactors.slice(0, 100),
+						...(SUMMARY && { summary: { ...SUMMARY, pending: inbox.length } }),
+					}),
 				};
 			}
 		}
@@ -645,13 +771,22 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		if (request.op === "runCurator") {
 			const engine = curator();
 			await new Promise(resolve => setTimeout(resolve, 400));
-			for (const receipt of inbox) {
-				const { title, problem, resolution } = receipt.proposal;
-				const oid = commit(`교훈: ${title}`, [
-					[`lessons/${title}.md`, `# ${title}\n\n${problem}. ${resolution}.\n\n관련: [[오프라인 동기화]]\n`],
-				]);
-				learning.unshift({ ...receipt, state: "published", commit: oid, curator: engine });
-			}
+			// One pass is one commit, whatever number of proposals it took in.
+			const oid =
+				inbox.length > 0 &&
+				commit(
+					SUBJECTS.learned,
+					inbox.map(({ proposal: { title, problem, resolution } }) => [
+						`lessons/${title}.md`,
+						`# ${title}\n\n${problem}. ${resolution}.\n\n관련: [[오프라인 동기화]]\n`,
+					]),
+				);
+			if (oid)
+				learning.unshift(
+					...inbox.map(
+						(receipt): HomeReceipt => ({ ...receipt, state: "published", commit: oid, curator: engine }),
+					),
+				);
 			if (pipeline)
 				pipeline = {
 					...pipeline,
@@ -669,7 +804,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			const text = documents.get(GLOSSARY);
 			if (!text || text !== DOCUMENTS[GLOSSARY] || !documents.has("references/conflict-order.md"))
 				return { snapshot: snapshot(), refactored: 0 };
-			const oid = commit("Organize existing knowledge", [
+			const oid = commit(SUBJECTS.repaired, [
 				[GLOSSARY, `${text}\n## Related\n\n- [[references/conflict-order.md]]\n`],
 			]);
 			refactors.unshift({ commit: oid, curator: { mode: "rules" } });
@@ -678,7 +813,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		if (request.op === "revert") {
 			if (request.expectedHead !== head) fail("revision_conflict");
 			const target = commits.find(({ oid }) => oid === request.oid) ?? fail("invalid_path");
-			commit(`Revert "${target.subject}"`, target.undo ?? []);
+			commit(SUBJECTS.reverted, target.undo ?? []);
 			return { snapshot: push() };
 		}
 		return { snapshot: changed() };
@@ -698,10 +833,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		const conflict = conflicts.find(item => item.path === path);
 		if (conflict && request.remoteHead !== conflict.remoteHead) fail("revision_conflict");
 		conflicts = conflicts.filter(item => item !== conflict);
-		commit("Update knowledge documents", [
-			...(renameFrom ? [[renameFrom, null] as [string, null]] : []),
-			[path, markdown],
-		]);
+		commit(SUBJECTS.saved, [...(renameFrom ? [[renameFrom, null] as [string, null]] : []), [path, markdown]]);
 		if (!OFFLINE) {
 			clearTimeout(pushing);
 			pushing = setTimeout(push, PUSH_MS);
@@ -749,7 +881,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 		},
 		/** Another device's save: the text changes under the page. */
 		remoteEdit(path: string, markdown: string) {
-			commit("Update knowledge documents", [[path, markdown]]);
+			commit(SUBJECTS.saved, [[path, markdown]]);
 			push();
 		},
 	};

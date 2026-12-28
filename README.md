@@ -59,7 +59,7 @@ Keep decisions, playbooks and fixes in Markdown. Press ⌘E (Ctrl+E on Windows) 
 
 Momo reindexes only the sections you change. Agents use the index to find relevant notes. From the first successful check in a regular chat, bot chat or worker session, Momo can extract a fix from a Korean or English answer. The curator checks proposals for sensitive information and processes a batch after three proposals or ten minutes. Momo saves fixes verified in two separate runs as reusable skills.
 
-Review five health indicators in the **Inbox**. See why proposals dropped out, when the curator will run next and how many votes are in. Choose **Clean up** or let the curator work when idle. Use **Undo** to reverse a change without losing its history. The curator uses local rules by default. To enable AI, choose a model under **Settings › Orchestration › Home repo curator**. For read-only access from another agent, choose **Copy external MCP config** in the home repo menu.
+Review five health indicators in the **Inbox**. See why proposals dropped out, when the curator will run next and how many votes are in. Choose **Repair documents** or let the curator work when idle. Use **Undo** to reverse a change without losing its history. The curator uses local rules by default. To enable AI, choose a model under **Settings › Orchestration › Home repo curator**. For read-only access from another agent, choose **Copy external MCP config** in the home repo menu.
 
 ## Delegate to bots
 

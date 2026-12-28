@@ -2,12 +2,12 @@
  * The right pane: the document's neighbours as a small graph, its headings with the one being read, what links to it,
  * what names it without a link, what is near it, and the commits that changed it.
  */
-import { Sparkles } from "lucide-react";
 import { useMemo } from "react";
-import type { HomeCommit, HomeCurator, HomeEdge } from "../../../shared/home-repo";
+import type { HomeEdge } from "../../../shared/home-repo";
 import { useHomeWords } from "../../locales/home-repo";
 import { useHomeRepoStore } from "../../stores/home-repo";
-import { InlineNotice, ListRow, PanelSection, TimeAgo } from "../common";
+import { InlineNotice, ListRow, PanelSection } from "../common";
+import { DocumentCommitRow, useLearnedCommits, useNodesByPath } from "./CommitRow";
 import { withoutWikiMarks } from "./excerpt";
 import { errorText } from "./home-actions";
 import { MentionsSection } from "./MentionsSection";
@@ -48,13 +48,13 @@ export function DocumentAside({
 	const revision = useHomeRevision();
 	const history = useHomeRead(path ? { op: "history" as const, path, limit: HISTORY_LIMIT } : null, revision);
 	const learned = useLearnedCommits();
-	const titles = useMemo(() => new Map(nodes.map(node => [node.path, node.title])), [nodes]);
+	const known = useNodesByPath();
 	const backlinks = links.data?.backlinks ?? [];
 	const related = useMemo(
 		() => (path && links.data ? relatedDocuments(path, nodes, links.data.links, links.data.backlinks) : []),
 		[path, nodes, links.data],
 	);
-	const node = useMemo(() => nodes.find(item => item.path === path), [nodes, path]);
+	const node = path ? known.get(path) : undefined;
 	const open = (target: string, heading?: string) => {
 		useHomeRepoStore.getState().open(target, heading);
 		onPicked?.();
@@ -62,7 +62,7 @@ export function DocumentAside({
 	const top = Math.min(...outline.map(item => item.level));
 	const none = <p className="px-2 text-sc-xs text-(--sc-text-subtle)">{words.none}</p>;
 	return (
-		<div className="min-h-0 flex-1 overflow-y-auto" data-home-aside>
+		<div className="omp-home-dense min-h-0 flex-1 overflow-y-auto" data-home-aside>
 			{path && links.data && (
 				<MiniGraph
 					backlinks={links.data.backlinks}
@@ -83,7 +83,7 @@ export function DocumentAside({
 					path={path}
 				/>
 			)}
-			<PanelSection className="px-1.5 pt-2 pb-1.5" label={words.outline} name="home-outline">
+			<PanelSection className="px-1.5 pt-1.5 pb-1" label={words.outline} name="home-outline">
 				{outline.length === 0
 					? none
 					: outline.map((item, at) => (
@@ -101,7 +101,7 @@ export function DocumentAside({
 						))}
 			</PanelSection>
 			<PanelSection
-				className="px-1.5 pt-2 pb-1.5"
+				className="px-1.5 pt-1.5 pb-1"
 				figure={links.data ? backlinks.length : undefined}
 				label={words.backlinks}
 				name="home-backlinks"
@@ -119,7 +119,7 @@ export function DocumentAside({
 						meta={edge.kind === "supersedes" || edge.kind === "superseded_by" ? words.replaced : undefined}
 						onClick={() => open(edge.source, edge.heading)}
 						size="sm"
-						title={titles.get(edge.source) ?? edge.source}
+						title={known.get(edge.source)?.title ?? edge.source}
 						titleText={edge.source}
 					/>
 				))}
@@ -133,7 +133,7 @@ export function DocumentAside({
 				onOpen={open}
 			/>
 			{related.length > 0 && (
-				<PanelSection className="px-1.5 pt-2 pb-1.5" label={words.related} name="home-related">
+				<PanelSection className="px-1.5 pt-1.5 pb-1" label={words.related} name="home-related">
 					{related.map(({ node, shared }) => (
 						<ListRow
 							key={node.path}
@@ -146,67 +146,27 @@ export function DocumentAside({
 					))}
 				</PanelSection>
 			)}
-			<PanelSection className="px-1.5 pt-2 pb-1.5" label={words.changes} name="home-history">
+			<PanelSection className="px-1.5 pt-1.5 pb-1" label={words.changes} name="home-history">
 				{history.data === null && history.error === null && path && <Rows count={2} />}
 				{history.error !== null && (
 					<InlineNotice title={errorText(words, history.error, words.readFailed)} tone="warning" />
 				)}
 				{history.data?.commits.length === 0 && none}
-				{history.data?.commits.map(commit => (
-					<CommitRow
-						commit={commit}
-						key={commit.oid}
-						learned={learned.has(commit.oid)}
-						onClick={() => {
-							useHomeRepoStore.getState().show("inbox", "history", commit.oid);
-							onPicked?.();
-						}}
-					/>
-				))}
+				{path &&
+					history.data?.commits.map(commit => (
+						<DocumentCommitRow
+							commit={commit}
+							key={commit.oid}
+							learned={learned.get(commit.oid)}
+							nodes={known}
+							onClick={() => {
+								useHomeRepoStore.getState().show("history", commit.oid);
+								onPicked?.();
+							}}
+							path={path}
+						/>
+					))}
 			</PanelSection>
 		</div>
-	);
-}
-
-/** A receipt without engine metadata still identifies a commit the curator made. */
-export function useLearnedCommits(): ReadonlyMap<string, HomeCurator | undefined> {
-	const revision = useHomeRevision();
-	const learning = useHomeRead({ op: "learning" as const, limit: 200 }, revision);
-	return useMemo(() => {
-		const commits = new Map<string, HomeCurator | undefined>();
-		for (const { commit, curator } of learning.data?.receipts ?? []) {
-			if (commit) commits.set(commit, curator);
-		}
-		for (const { commit, curator } of learning.data?.refactors ?? []) commits.set(commit, curator);
-		return commits;
-	}, [learning.data]);
-}
-
-export function CommitRow({
-	commit,
-	learned,
-	selected,
-	onClick,
-}: {
-	commit: HomeCommit;
-	learned: boolean;
-	selected?: boolean;
-	onClick: () => void;
-}) {
-	const words = useHomeWords();
-	return (
-		<ListRow
-			leading={
-				learned ? (
-					<Sparkles aria-label={words.learned} className="size-(--sc-icon-sm) text-(--sc-accent)" role="img" />
-				) : undefined
-			}
-			meta={<TimeAgo iso={new Date(commit.timestamp).toISOString()} />}
-			onClick={onClick}
-			selected={selected}
-			size="sm"
-			title={commit.subject}
-			titleText={commit.oid.slice(0, 10)}
-		/>
 	);
 }

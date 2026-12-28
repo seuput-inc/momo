@@ -21,8 +21,7 @@ import type {
 } from "../../shared/home-repo";
 import { type MergePart, merge3, mergedText } from "../components/home-repo/merge3";
 
-export type HomeView = "document" | "graph" | "inbox";
-export type HomeInboxTab = "proposals" | "history" | "conflicts" | "gaps";
+export type HomeView = "document" | "graph" | "inbox" | "history";
 
 const ERROR_CODES: readonly HomeErrorCode[] = [
 	"not_connected",
@@ -175,7 +174,6 @@ interface HomeRepoState {
 	clash: HomeSaveClash | null;
 	editing: boolean;
 	view: HomeView;
-	inboxTab: HomeInboxTab;
 	/** The commit whose changes show in the history. */
 	commit: string | null;
 	marks: HomeMarks;
@@ -185,7 +183,7 @@ interface HomeRepoState {
 	refresh: () => Promise<void>;
 	open: (path: string, heading?: string) => void;
 	step: (direction: "back" | "forward") => void;
-	show: (view: HomeView, tab?: HomeInboxTab, commit?: string | null) => void;
+	show: (view: HomeView, commit?: string | null) => void;
 	setEditing: (editing: boolean) => void;
 	edit: (path: string, text: string) => void;
 	discard: (path: string) => void;
@@ -599,7 +597,6 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 		pendingRepository: null,
 		...EMPTY,
 		view: "document",
-		inboxTab: "proposals",
 		marks: { favourites: [], recents: [] },
 		panes: storedPanes(),
 
@@ -621,12 +618,7 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 			else set({ forward: forward.slice(0, -1), back: [...back, ...here] });
 			goTo(next, null);
 		},
-		show: (view, tab, commit) =>
-			set(state => ({
-				view,
-				inboxTab: tab ?? state.inboxTab,
-				commit: commit === undefined ? state.commit : commit,
-			})),
+		show: (view, commit) => set(state => ({ view, commit: commit === undefined ? state.commit : commit })),
 		setEditing: editing => {
 			const { path, drafts } = get();
 			set({ editing });
@@ -819,7 +811,6 @@ export const useHomeRepoStore = create<HomeRepoState>()((set, get) => {
 				repository: null,
 				pendingRepository: null,
 				view: "document",
-				inboxTab: "proposals",
 				marks: { favourites: [], recents: [] },
 				panes: storedPanes(),
 			});

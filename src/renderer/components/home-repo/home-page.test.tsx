@@ -5,11 +5,16 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_GITHUB_AUTH_STATE } from "../../../shared/github-auth";
 import type {
+	HomeCommit,
 	HomeConflict,
 	HomeCurator,
+	HomeEdge,
 	HomeHealth,
+	HomeLearningSummary,
+	HomeNode,
 	HomePipeline,
 	HomeRead,
+	HomeReceipt,
 	HomeRefactor,
 	HomeSave,
 	HomeSnapshot,
@@ -44,6 +49,8 @@ const { setFocusedSessionRuntime } = await import("../../stores/session-runtime-
 const { setWebRuntime } = await import("../../web/runtime");
 const { useHomeRead, useHomeRevision } = await import("./use-home-read");
 const { InboxView } = await import("./InboxView");
+const { HistoryView } = await import("./HistoryView");
+const { useHomeWork } = await import("./use-home-work");
 const { HomeRepoPage } = await import("./HomeRepoPage");
 const { HomeOnboarding } = await import("./HomeOnboarding");
 const { linkMention } = await import("./use-mentions");
@@ -81,6 +88,11 @@ const HEALTH: HomeHealth = {
 };
 let health: HomeHealth | Error;
 let refactors: HomeRefactor[];
+let learned: HomeReceipt[];
+let summary: HomeLearningSummary | undefined;
+let commits: HomeCommit[];
+let diffs: Record<string, string>;
+let graph: { nodes: HomeNode[]; edges: HomeEdge[] };
 let conflicts: HomeConflict[] = [];
 let saves: HomeSave[] = [];
 let curator: HomeCurator | undefined;
@@ -89,6 +101,21 @@ let pendingProposals = 0;
 let blocked: HomeSnapshot["blocked"];
 let applied: HomeCurator | undefined;
 let pendingRepository: string | undefined;
+const receipt = (fields: Partial<HomeReceipt>, title = "Lesson learned"): HomeReceipt => ({
+	proposal: {
+		kind: "lesson",
+		title,
+		problem: "It broke",
+		resolution: "Fix it",
+		appliesTo: ["project/atlas"],
+		evidence: [],
+		suggestedLinks: [],
+	},
+	state: "published",
+	created: 0,
+	commit: "1",
+	...fields,
+});
 const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 	if (request.op === "status")
 		return {
@@ -97,7 +124,14 @@ const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 			repository: null,
 			pendingRepository,
 		};
-	if (request.op === "inbox") return { op: "inbox", receipts: [], truncated: false };
+	if (request.op === "inbox")
+		return {
+			op: "inbox",
+			receipts: Array.from({ length: pendingProposals }, (_, at) =>
+				receipt({ state: "queued", commit: null, created: at }, `Waiting ${at}`),
+			),
+			truncated: false,
+		};
 	if (request.op === "health") {
 		if (health instanceof Error) throw health;
 		return health;
@@ -105,16 +139,18 @@ const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 	if (request.op === "learning")
 		return {
 			op: "learning",
-			receipts: refactors.length ? [] : [{ commit: "1", state: "published", curator: applied }],
+			receipts: refactors.length ? [] : [receipt({ curator: applied }), ...learned],
 			refactors,
+			summary,
 			truncated: false,
 		};
-	if (request.op === "diff") return { op: "diff", oid: request.oid, diff: "" };
+	if (request.op === "diff") return { op: "diff", oid: request.oid, diff: diffs[request.oid] ?? "" };
 	if (request.op === "conflicts") return { op: "conflicts", conflicts };
 	if (request.op === "document")
 		return { op: "document", path: request.path, blob: "local", markdown: "a\nlocal\nc\n" };
 	if (request.op === "tree") return { op: "tree", documents: [], truncated: false };
-	return { op: "history", commits: [{ oid: "1", subject: "one", timestamp: 0 }] };
+	if (request.op === "graph") return { op: "graph", ...graph, truncated: false };
+	return { op: "history", commits };
 });
 const save = async (request: HomeSave) => {
 	saves.push(request);
@@ -138,7 +174,41 @@ const press = async (selector: string) => {
 	await act(() => flushTimeout());
 };
 
+/** The inbox as the page mounts it. */
+function Inbox() {
+	return <InboxView leading={null} onMissing={() => {}} work={useHomeWork()} />;
+}
+const parts = () =>
+	Object.fromEntries(
+		Array.from(container?.querySelectorAll("[data-home-part]") ?? [], part => [
+			part.getAttribute("data-home-part"),
+			part.querySelector("h3")?.textContent,
+		]),
+	);
+
+/** Each document row: its title and what was found in it. */
+const findings = () =>
+	Array.from(container?.querySelectorAll('[data-home-part="documents"] .omp-list-row') ?? [], row => [
+		row.querySelector("[data-home-row-title]")?.textContent,
+		...Array.from(row.querySelectorAll("[data-home-finding]"), badge => badge.textContent),
+	]);
+
+class Quiet {
+	observe() {}
+	unobserve() {}
+	disconnect() {}
+}
+/** Every row is on screen. */
+class Observer {
+	constructor(private readonly seen: (entries: { isIntersecting: boolean }[]) => void) {}
+	observe() {
+		this.seen([{ isIntersecting: true }]);
+	}
+	disconnect() {}
+}
 beforeEach(() => {
+	vi.stubGlobal("IntersectionObserver", Observer);
+	vi.stubGlobal("ResizeObserver", Quiet);
 	Object.assign(window, { omp: { homeRepo: { read, save, onChanged: () => () => {} } } });
 	conflicts = [];
 	saves = [];
@@ -149,6 +219,11 @@ beforeEach(() => {
 	applied = undefined;
 	health = HEALTH;
 	refactors = [];
+	learned = [];
+	summary = undefined;
+	commits = [{ oid: "1", subject: "one", timestamp: 0 }];
+	diffs = {};
+	graph = { nodes: [], edges: [] };
 	pendingRepository = undefined;
 	read.mockClear();
 	useHomeRepoStore.setState({ phase: "connected", snapshot: FIRST, listed: true });
@@ -169,7 +244,7 @@ afterEach(async () => {
 	useMachineSetupStore.getState().reset();
 });
 
-it("shows all five health counts, runs one repair pass and refreshes on a new generation", async () => {
+it("lists every health finding under its count, runs one repair pass and refreshes on a new generation", async () => {
 	setWebRuntime({ grants: () => ["host-admin", "accounts-admin"] } as Partial<WebRuntime> as WebRuntime);
 	const run = Promise.withResolvers<{ snapshot: HomeSnapshot; refactored: number }>();
 	const next = { ...FIRST, generation: 2 };
@@ -179,18 +254,18 @@ it("shows all five health counts, runs one repair pass and refreshes on a new ge
 		.mockResolvedValueOnce({ snapshot: next, refactored: 0 })
 		.mockRejectedValueOnce(new Error("curator_busy"));
 	Object.assign(window.omp.homeRepo, { manage });
-	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	await mount(<Inbox />);
 	const score = () => container?.querySelector("[data-home-score]")?.textContent;
 	const button = "[data-home-refactor]";
 	expect(read).toHaveBeenCalledWith({ op: "health", binding: "home" });
 	expect(score()).toBe("Health 62/100");
-	expect(Array.from(container?.querySelectorAll("[data-home-metric]") ?? [], chip => chip.textContent)).toEqual([
-		"Unlinked 1,234",
-		"Broken links 8",
-		"Stale 7",
-		"Similar pairs 1",
-		"Quarantined 3 · Pending 2",
+	expect(parts()).toEqual({ documents: "Docs9" });
+	expect(findings()).toEqual([
+		["c.md", "Stale"],
+		["b.md", "Broken links"],
+		["d.md ↔ e.md", "Similar pairs"],
 	]);
+	expect(container?.querySelector('[data-home-part="documents"]')?.textContent).toMatch(/6 more$/);
 	await press(button);
 	expect(container?.querySelector(button)?.getAttribute("aria-busy")).toBe("true");
 	await press(button);
@@ -203,14 +278,14 @@ it("shows all five health counts, runs one repair pass and refreshes on a new ge
 	await press(button);
 	expect(feedback()).toMatchObject({ message: "No automatic changes needed" });
 	await press(button);
-	expect(feedback()).toMatchObject({ variant: "warning", title: "Couldn't clean up documents" });
+	expect(feedback()).toMatchObject({ variant: "warning", title: "Couldn't repair documents" });
 	expect(container?.querySelector(button)?.hasAttribute("disabled")).toBe(false);
 });
 
 for (const grants of [[], ["host-admin"], ["accounts-admin"]] as const) {
 	it(`keeps health visible and hides cleanup without both management grants (${grants.join() || "none"})`, async () => {
 		setWebRuntime({ grants: () => grants } as Partial<WebRuntime> as WebRuntime);
-		await mount(<InboxView leading={null} onMissing={() => {}} />);
+		await mount(<Inbox />);
 		expect(container?.querySelector("[data-home-score]")?.textContent).toBe("Health 62/100");
 		expect(container?.querySelector("[data-home-refactor]")).toBeNull();
 	});
@@ -218,32 +293,213 @@ for (const grants of [[], ["host-admin"], ["accounts-admin"]] as const) {
 
 it("retries a failed health read without blocking the rest of the inbox", async () => {
 	health = new Error("index_rebuilding");
-	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	await mount(<Inbox />);
 	expect(container?.querySelector("[data-inline-notice]")?.textContent).toContain("The index is being built");
 	expect(container?.querySelector("[data-home-refactor]")).toBeNull();
 	expect(container?.querySelector("[data-home-curator]")).not.toBeNull();
 	health = HEALTH;
 	await press("[data-inline-notice] button");
-	expect(container?.querySelector("[data-home-refactor]")?.textContent).toBe("Clean up");
+	expect(container?.querySelector("[data-home-refactor]")?.textContent).toBe("Repair documents");
 });
 
 it("shows the engine behind a repair in history without a matching proposal", async () => {
 	refactors = [{ commit: "1", curator: { mode: "ai", model: "Repair model" } }];
-	useHomeRepoStore.setState({ inboxTab: "history" });
-	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	await mount(<HistoryView leading={null} />);
 	expect(container?.querySelector("[data-home-commit-curator]")?.textContent).toBe("AI · Repair model");
 	expect(container?.querySelector("[data-home-revert]")).not.toBeNull();
+});
+
+const PAGE: HomeNode = {
+	path: "decisions/rank.md",
+	title: "Ranking",
+	blob: "one",
+	status: "active",
+	pinned: false,
+	tags: [],
+	appliesTo: ["project/atlas"],
+};
+const changes = (...paths: string[]) =>
+	paths.map(path => `diff --git a/${path} b/${path}\n--- a/${path}\n+++ b/${path}\n@@ -1 +1 @@\n-a\n+b\n`).join("");
+
+it("says in each history row what was learned, its kind, project and document, from the receipt or the commit", async () => {
+	const integrated = "Integrate verified knowledge";
+	commits = [
+		{ oid: "row-a", subject: integrated, timestamp: 0 },
+		{ oid: "row-b", subject: integrated, timestamp: 0 },
+		{ oid: "row-c", subject: "Revert knowledge change", timestamp: 0 },
+		{ oid: "row-d", subject: "Update knowledge documents", timestamp: 0 },
+		{ oid: "row-e", subject: "Typed by hand", timestamp: 0 },
+	];
+	diffs = {
+		"row-a": changes("lessons/a.md", "lessons/b.md"),
+		"row-b": changes(PAGE.path),
+		"row-c": changes(PAGE.path),
+		"row-e": changes(PAGE.path),
+	};
+	learned = [
+		receipt({ commit: "row-a" }, "First lesson"),
+		receipt({ commit: "row-a", created: 1 }, "Second lesson"),
+		// The service no longer passes this title on: the document speaks for it.
+		receipt({ commit: "row-c", state: "rejected" }, "…"),
+	];
+	useHomeRepoStore.setState({ nodes: [PAGE] });
+	await mount(<HistoryView leading={null} />);
+	await act(() => flushTimeout());
+	const rows = Array.from(container?.querySelectorAll("[data-home-commit-row]") ?? [], row => [
+		row.querySelector("[data-home-row-title]")?.textContent,
+		row.querySelector("[data-home-row-detail]")?.textContent,
+	]);
+	expect(rows).toEqual([
+		["First lesson +1", "Lesson · atlas · a +1"],
+		["Ranking", "Decisions · atlas · rank.md"],
+		["Ranking", "Lesson · atlas · rank.md"],
+		["Edited", undefined],
+		["Typed by hand", "atlas · Ranking"],
+	]);
+	const lessons = Array.from(container?.querySelectorAll("[data-home-lesson]") ?? [], line => line.textContent);
+	expect(lessons).toEqual(["First lesson It broke → Fix it", "Second lesson It broke → Fix it"]);
+	// A commit never changes: coming back reads no diff of a row again.
+	read.mockClear();
+	await act(async () => root?.unmount());
+	await mount(<HistoryView leading={null} />);
+	await act(() => flushTimeout());
+	expect(read.mock.calls.filter(([request]) => request.op === "diff")).toHaveLength(1);
+});
+
+it("takes a commit's own documents and lessons without a diff, and reads older pages on demand", async () => {
+	const named = (oid: string, title: string): HomeCommit => ({
+		oid,
+		subject: title,
+		timestamp: 0,
+		documents: [PAGE.path],
+		knowledge: [{ title, kind: "decision", sourceProject: "example/orbit" }],
+	});
+	const pages: Record<number, unknown> = {
+		0: { op: "history", commits: [named("own-a", "Newest"), named("own-b", "Second")], nextOffset: 2 },
+		// A commit came in between the two reads, so this page starts with one already listed.
+		2: { op: "history", commits: [named("own-b", "Second"), named("own-c", "Oldest")] },
+	};
+	const answer = read.getMockImplementation();
+	read.mockImplementation(async request =>
+		request.op === "history" ? pages[request.offset ?? 0] : answer?.(request),
+	);
+	useHomeRepoStore.setState({ nodes: [PAGE] });
+	await mount(<HistoryView leading={null} />);
+	const rows = () =>
+		Array.from(container?.querySelectorAll("[data-home-commit-row]") ?? [], row => [
+			row.querySelector("[data-home-row-title]")?.textContent,
+			row.querySelector("[data-home-row-detail]")?.textContent,
+		]);
+	const detail = "Decision · example/orbit · Ranking";
+	expect(rows()).toEqual([
+		["Newest", detail],
+		["Second", detail],
+	]);
+	await press("[data-home-commits] > button");
+	expect(rows()).toEqual([
+		["Newest", detail],
+		["Second", detail],
+		["Oldest", detail],
+	]);
+	expect(container?.querySelector("[data-home-commits] > button")).toBeNull();
+	// Only the open commit's changes were read.
+	expect(read.mock.calls.flatMap(([request]) => (request.op === "diff" ? [request.oid] : []))).toEqual(["own-a"]);
+	if (answer) read.mockImplementation(answer);
+});
+
+it("says why a proposal was refused in words and marks what no check confirmed", async () => {
+	const refused = (reason: string, fields: Partial<HomeReceipt> = {}) =>
+		receipt({ state: "rejected", commit: null, reason, ...fields }, reason);
+	learned = [
+		refused("evidence_expired"),
+		refused("failed_check", { evidenceKind: "check" }),
+		refused("forbidden", { evidenceKind: "observation" }),
+		receipt({ evidenceKind: "observation" }, "Seen once"),
+	];
+	await mount(<Inbox />);
+	const rows = Array.from(container?.querySelectorAll('[data-home-part="rejected"] .omp-list-row') ?? [], row => [
+		row.querySelector("[data-home-row-detail]")?.textContent,
+		row.querySelector("[data-home-observation]")?.textContent,
+	]);
+	expect(rows).toEqual([
+		["Evidence could not be confirmed.", undefined],
+		["Evidence could not be confirmed.", undefined],
+		["Not allowed", "Observation"],
+	]);
+	await act(async () => root?.unmount());
+	await mount(<HistoryView leading={null} />);
+	const lessons = Array.from(container?.querySelectorAll("[data-home-lesson]") ?? [], line => line.textContent);
+	expect(lessons).toEqual(["Lesson learned It broke → Fix it", "Seen once It broke → Fix it Observation"]);
+});
+
+it("counts in the menu what the inbox lists, and shows neither a zero nor an empty part", async () => {
+	pendingProposals = 2;
+	conflicts = [{ path: "a.md", base: "a\n", local: "b\n", remote: "c\n", remoteHead: "theirs" }];
+	health = {
+		...HEALTH,
+		orphans: 1,
+		brokenLinks: 1,
+		staleDocs: 1,
+		duplicateCandidates: 0,
+		samples: { orphans: [PAGE.path], brokenLinks: ["b.md"], staleDocs: [PAGE.path], duplicateCandidates: [] },
+	};
+	const wanted = { source: "b.md", target: null, rawTarget: "Plan", kind: "wiki" } as const;
+	const broken = { ...PAGE, path: "c.md", title: "Broken", indexError: "frontmatter" } as const;
+	const old = { ...PAGE, path: "archive/old.md", title: "Old", status: "superseded" };
+	graph = { nodes: [PAGE, { ...PAGE, path: "b.md", title: "Asks" }, broken, old], edges: [wanted] };
+	learned = [receipt({ state: "rejected", commit: null, reason: "invalid_evidence" }, "Refused")];
+	useHomeRepoStore.setState({ view: "inbox" });
+	await mount(<HomeRepoPage />);
+	await act(async () => useHomeRepoStore.setState({ nodes: graph.nodes }));
+	const inbox = () => container?.querySelector('[data-home-view="inbox"]')?.textContent;
+	expect(parts()).toEqual({
+		conflicts: "Conflicts1",
+		proposals: "Proposals2",
+		documents: "Docs3",
+		rejected: "Not applied1",
+	});
+	// One row for a document, whatever was found in it.
+	expect(findings()).toEqual([
+		["Create “Plan”", "Broken links"],
+		["Broken", "YAML error"],
+		["Ranking", "Unlinked", "Stale"],
+	]);
+	expect(inbox()).toBe("Inbox6");
+	expect(container?.querySelector('[data-home-part="rejected"]')?.textContent).toContain(
+		"Evidence could not be confirmed.",
+	);
+
+	pendingProposals = 0;
+	conflicts = [];
+	learned = [];
+	graph = { nodes: [], edges: [] };
+	health = {
+		...HEALTH,
+		score: 100,
+		orphans: 0,
+		brokenLinks: 0,
+		staleDocs: 0,
+		duplicateCandidates: 0,
+		samples: { orphans: [], brokenLinks: [], staleDocs: [], duplicateCandidates: [] },
+	};
+	await act(async () =>
+		useHomeRepoStore.setState({
+			nodes: [],
+			snapshot: { ...FIRST, generation: 9, sync: "clean", pendingProposals: 0 },
+		}),
+	);
+	await act(() => flushTimeout());
+	expect(parts()).toEqual({});
+	expect(inbox()).toBe("Inbox");
+	expect(container?.querySelector("[data-home-inbox]")?.textContent).toContain("Nothing to settle");
 });
 
 it("refreshes the active device and delivered hits while the inbox is visible without a revision change", async () => {
 	vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
 	automation = { lastSyncAt: null, curatorDevice: null, jitHits: 0, autoSkills: 0 };
-	await mount(<InboxView leading={null} onMissing={() => {}} />);
-	const value = (key: string) => container?.querySelector(`[data-home-${key}]`)?.textContent;
-	expect(value("sync-at")).toBe("—");
-	expect(value("device")).toBe("—");
-	expect(value("jit")).toBe("JIT 0");
-	expect(value("skills")).toBe("Skills 0");
+	await mount(<Inbox />);
+	const detail = () => container?.querySelector("[data-home-automation]")?.getAttribute("aria-label");
+	expect(detail()).toContain("Last sync —\nCurator runs on —\n");
 	const visible = async (value: DocumentVisibilityState) =>
 		act(async () => {
 			Object.defineProperty(document, "visibilityState", { value, configurable: true });
@@ -255,13 +511,11 @@ it("refreshes the active device and delivered hits while the inbox is visible wi
 	await advance(60_000);
 	expect(read).not.toHaveBeenCalled();
 	await visible("visible");
-	expect(value("device")).toBe("Local");
-	expect(value("sync-at")).toMatch(/\d+:\d+/);
+	expect(detail()).toMatch(/Last sync .*\d+:\d+/);
+	expect(detail()).toContain("Curator runs on Local");
 	automation = { ...automation, curatorDevice: { name: "Studio" }, jitHits: 5 };
 	await advance(60_000);
-	expect(value("device")).toBe("Studio");
-	expect(value("jit")).toBe("JIT 5");
-	expect(value("skills")).toBe("Skills 2");
+	expect(detail()).toContain("Curator runs on Studio\nKnowledge used in chats (24h) 5\nAutomatic skills 2");
 	await act(async () => root?.unmount());
 	read.mockClear();
 	await advance(60_000);
@@ -291,7 +545,7 @@ describe("the pipeline on the curator's line", () => {
 			...(pipeline && { pipeline: { ...PIPELINE, ...pipeline } }),
 		};
 		if (root) await act(async () => useHomeRepoStore.getState().refresh());
-		else await mount(<InboxView leading={null} onMissing={() => {}} />);
+		else await mount(<Inbox />);
 	};
 	const text = (name: string) =>
 		Array.from(container?.querySelectorAll(`[data-home-${name}]`) ?? [], item => item.textContent);
@@ -360,9 +614,42 @@ describe("the pipeline on the curator's line", () => {
 		expect(text("pipeline")).toHaveLength(1);
 	});
 
+	it("puts the last hours and what kept turns from being saved first, and reads them again after a turn", async () => {
+		const HOUR = 3_600_000;
+		summary = {
+			since: Date.now() - 20 * HOUR,
+			notSubmitted: 21,
+			accessDenied: 1,
+			noEvidence: 32,
+			pending: 0,
+			duplicates: 4,
+			failed: 0,
+			published: 3,
+		};
+		await show({ droppedByReason: { no_verified_check: 5 } });
+		expect(text("pipeline")).toEqual(["Last 12h · Published 3"]);
+		expect(text("drop")).toEqual(["No evidence 32", "Not submitted 21"]);
+		await press("[data-home-pipeline]");
+		expect(text("figure").slice(0, 6)).toEqual([
+			"Published 3",
+			"No evidence 32",
+			"Not submitted 21",
+			"Duplicate 4",
+			"Not allowed 1",
+			"Turns 1,234",
+		]);
+		expect(text("figure").at(-1)).toBe("No check 5");
+		summary = { ...summary, since: Date.now() - 1.5 * HOUR, notSubmitted: 40 };
+		await show({ completedTurns: 1235 });
+		await act(() => flushTimeout());
+		await press("[data-home-pipeline]");
+		expect(text("pipeline")).toEqual(["Last 2h · Published 3"]);
+		expect(text("drop")).toEqual(["Not submitted 40", "No evidence 32"]);
+	});
+
 	it("draws nothing for a host that sends no counters", async () => {
 		await show(undefined, 2);
-		expect(text("curator")).toEqual(["Rule-based"]);
+		expect(text("curator")).toEqual(["Curator: Rule-based"]);
 		for (const name of ["pipeline", "next-run", "quorum", "drop"]) expect(text(name)).toEqual([]);
 	});
 });
@@ -516,10 +803,10 @@ it("shows the selected model as settings change and links to this computer's cur
 	});
 	useHomeRepoStore.setState({ view: "inbox" });
 	await mount(<HomeRepoPage />);
-	expect(container?.querySelector('[data-home-curator="rules"]')?.textContent).toBe("Rule-based");
+	expect(container?.querySelector('[data-home-curator="rules"]')?.textContent).toBe("Curator: Rule-based");
 	curator = { mode: "ai", model: "Selected model" };
 	await act(async () => changed());
-	expect(container?.querySelector('[data-home-curator="ai"]')?.textContent).toBe("AI · Selected model");
+	expect(container?.querySelector('[data-home-curator="ai"]')?.textContent).toBe("Curator: AI · Selected model");
 	await press("[data-home-curator]");
 	expect(switchTab).toHaveBeenCalledWith("local");
 	expect(useUiStore.getState()).toMatchObject({ destination: "settings", settingsTab: "orchestration:curator" });
@@ -529,8 +816,8 @@ it("shows the selected model as settings change and links to this computer's cur
 
 it("keeps the engine that applied a commit separate from the current model, including rule fallback", async () => {
 	const snapshot: HomeSnapshot = { ...FIRST, curator: { mode: "ai", model: "Current" } };
-	useHomeRepoStore.setState({ snapshot, inboxTab: "history" });
-	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	useHomeRepoStore.setState({ snapshot });
+	await mount(<HistoryView leading={null} />);
 	const badge = () => container?.querySelector("[data-home-commit-curator]");
 	expect(badge()).toBeNull();
 	applied = { mode: "ai", model: "Previous" };
@@ -548,12 +835,11 @@ it("settles typed words the service refused together with the conflict, and drop
 	];
 	const base = { path: "a.md", blob: "local", markdown: "a\nlocal\nc\n" };
 	useHomeRepoStore.setState({
-		inboxTab: "conflicts",
 		documents: { "a.md": base },
 		drafts: { "a.md": { text: "a\ntyped\nc\n", base } },
 		saveFailure: { path: "a.md", error: new Error("revision_conflict") },
 	});
-	await mount(<InboxView leading={null} onMissing={() => {}} />);
+	await mount(<Inbox />);
 	expect(container?.querySelector("[data-home-conflict]")?.textContent).toContain("typed");
 	await press('[data-merge-choice="both"]');
 	const buttons = [...(container?.querySelectorAll("[data-home-merge] button") ?? [])];

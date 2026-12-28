@@ -401,7 +401,7 @@ export function DocumentPane({
 				<InlineNotice
 					action={
 						repositoryConflict && homeError(saveFailure.error) === "revision_conflict" ? (
-							<Button onClick={() => useHomeRepoStore.getState().show("inbox", "conflicts")} size="sm">
+							<Button onClick={() => useHomeRepoStore.getState().show("inbox")} size="sm">
 								{words.conflicts}
 							</Button>
 						) : (

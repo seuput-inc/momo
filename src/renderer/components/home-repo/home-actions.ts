@@ -1,6 +1,6 @@
 /** What this page may do, and how an owner action reports a failure. */
 import { useState } from "react";
-import type { HomeBlocked, HomeManage, HomeManageSuccess } from "../../../shared/home-repo";
+import type { HomeBlocked, HomeCurator, HomeManage, HomeManageSuccess } from "../../../shared/home-repo";
 import { uiLocale } from "../../lib/format";
 import { fill, type HomeWords } from "../../locales/home-repo";
 import { homeBlocked, homeError, useHomeRepoStore } from "../../stores/home-repo";
@@ -24,6 +24,10 @@ export function blockedTitle(words: HomeWords, blocked: HomeBlocked): string {
 	return fill(blocked.truncated ? words.blockedMinimum : words.blockedFiles, {
 		n: blocked.total.toLocaleString(uiLocale()),
 	});
+}
+
+export function curatorLabel(words: HomeWords, curator?: HomeCurator): string {
+	return curator?.mode === "ai" ? fill(words.curatorAi, { model: curator.model }) : words.curatorRules;
 }
 
 export function showHomeView(...next: Parameters<ReturnType<typeof useHomeRepoStore.getState>["show"]>) {

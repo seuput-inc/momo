@@ -158,28 +158,41 @@ const showsRow = (page: Page, title: string) =>
 	expect(page.locator('[data-home-tree] [role="treeitem"]', { hasText: title })).toBeVisible();
 const view = (page: Page, name: "document" | "graph" | "inbox" | "history") =>
 	page.locator(`[data-home-view="${name}"]`).click();
-const inboxTab = async (page: Page, name: string) => {
-	await view(page, "inbox");
-	await page.locator(`[data-tab-id="${name}"]`).click();
+/** The sync button; a phone has it in the repository's menu. */
+const sync = async (page: Page, phone: boolean, menu = "example/home") => {
+	if (!phone) return page.locator("[data-home-sync]").click();
+	await page.getByRole("button", { name: menu, exact: true }).click();
+	await page.getByRole("menuitem", { name: /지금 동기화|Sync now/ }).click();
 };
+/** Nothing on the page reaches past the window's edge. */
+const fitsWindow = async (page: Page) =>
+	expect(
+		await page.evaluate(
+			() =>
+				[
+					...window.document.querySelectorAll(
+						"header button, [data-home-workspace] button, [data-home-workspace] [role=radio]",
+					),
+				]
+					.filter(item => !item.closest(".omp-home-graph-bar, .omp-graph-legend"))
+					.map(item => item.getBoundingClientRect())
+					.filter(box => box.width > 0 && (box.left < 0 || box.right > innerWidth)).length,
+		),
+		"controls past the edge",
+	).toBe(0);
 
-async function checkHealthBar(page: Page, phone: boolean) {
-	const bar = page.locator("[data-home-health]");
+async function checkInboxBar(page: Page, phone: boolean) {
+	const bar = page.locator("[data-home-bar]");
 	await expect(bar).toBeInViewport({ ratio: 1 });
-	await expect(bar.locator("[data-home-metric]")).toHaveCount(5);
+	await expect(bar.locator("[data-home-score]")).toBeVisible();
 	await expect(bar.locator("[data-home-refactor]")).toBeEnabled();
-	const layout = await bar.evaluate(row => {
-		const { left, right } = row.getBoundingClientRect();
-		const lines = new Set<number>();
-		const fits = [...row.children].every(item => {
-			const box = item.getBoundingClientRect();
-			lines.add(Math.round(box.top + box.height / 2));
-			return box.width > 0 && box.left >= left && box.right <= right && item.scrollWidth <= item.clientWidth;
-		});
-		return { fits, lines: lines.size };
-	});
-	expect(layout.fits, "all counts and the cleanup button fit in the inbox").toBe(true);
-	expect(layout.lines).toBeLessThanOrEqual(phone ? 2 : 1);
+	const { height, wide } = await bar.evaluate(row => ({
+		height: row.getBoundingClientRect().height,
+		wide: row.scrollWidth - row.clientWidth,
+	}));
+	expect(wide).toBeLessThanOrEqual(0);
+	if (!phone) expect(height, "one line").toBeLessThan(44);
+	await fitsWindow(page);
 }
 
 test("the rail opens the page beside the tabs, and leaving it finds the session as it was", async () => {
@@ -376,7 +389,7 @@ test("suggestions after [[ leave a composed syllable alone and write the link on
 	await expect(
 		document(page).locator('[data-wiki-link^="decisions/search"], [data-wiki-link^="lessons/search"]').last(),
 	).toBeVisible();
-	await expect(page.locator("[data-home-aside]")).toContainText("Update");
+	await expect(page.locator("[data-home-aside]")).toContainText("문서 수정");
 });
 
 test("offline, creates, edits and renames refresh the tree, graph and backlinks without a push", async () => {
@@ -627,8 +640,10 @@ test("the graph's types, highlights, layouts and minimap are switches that this 
 	await expect(rows).toHaveCount(1);
 	await expect(rows).toContainText("용량 계획");
 	await page.locator('[data-graph-highlight="recent"]').click();
-	await expect(rows).toHaveCount(1);
-	await expect(rows).toContainText("한글 입력 교훈");
+	// The documents of the commits the curator made, and no other.
+	await expect(rows).toHaveCount(7);
+	await expect(rows.locator("button", { hasText: "한글 입력 교훈" })).toHaveCount(1);
+	await expect(rows.locator("button", { hasText: "용어집" })).toHaveCount(0);
 	await page.locator('[data-graph-highlight="recent"]').click();
 	await page.locator("[data-graph-list]").click();
 
@@ -649,23 +664,29 @@ test("the graph's types, highlights, layouts and minimap are switches that this 
 
 test("the inbox curates in one press, shows each commit's changes and undoes one", async () => {
 	const page = await openHome();
-	await inboxTab(page, "proposals");
+	await view(page, "inbox");
 	await shoot(page, "inbox-dark");
 	await page.locator("[data-home-curate]").click();
-	await expect(page.locator('[data-home-view="inbox"]')).toHaveText("정리함");
+	await expect(page.locator('[data-home-part="proposals"]')).toHaveCount(0);
 	await view(page, "history");
 	const commits = page.locator("[data-home-commits] button");
+	// One pass is one commit: the row names what was learned, its kind, project and documents.
+	await expect(commits.first()).toHaveAccessibleName(/^색인은 동기화 뒤에 만든다 외 1건/);
+	await expect(page.locator("[data-home-commits]")).not.toContainText(/Integrate|Revert|Update|Organize|Initialize/);
 	const before = await commits.count();
 	await expect(page.locator("[data-home-commit]")).toContainText("+");
 	await expect(page.locator("[data-home-commit-curator]")).toHaveText("규칙 기반");
 	await shoot(page, "history-dark");
 	await page.locator("[data-home-revert]").click();
 	await expect(commits).toHaveCount(before + 1);
+	await expect(commits.first()).toHaveAccessibleName(/되돌림/);
 
-	await page.locator('[data-tab-id="gaps"]').click();
-	await expect(page.locator('[data-home-gap="missing"]')).toContainText("용량 계획");
-	await expect(page.locator('[data-home-gap="unreadable"]')).toBeVisible();
-	await page.locator('[data-home-gap="orphans"]').getByRole("button", { name: "용어집" }).click();
+	await view(page, "inbox");
+	const work = page.locator('[data-home-part="documents"]');
+	await expect(work.getByRole("button", { name: /용량 계획.*끊긴 링크/ })).toBeVisible();
+	await expect(work.getByRole("button", { name: /YAML 오류/ })).toBeVisible();
+	// One document, one row, whatever was found in it.
+	await work.getByRole("button", { name: /용어집.*고립.*오래됨/ }).click();
 	await showsDocument(page, "references/glossary.md");
 });
 
@@ -685,7 +706,7 @@ for (const phone of [false, true]) {
 					.every(box => box.left >= left && box.right <= right);
 			});
 		const dropped = await openHome({ phone, home: "connected&homePipeline=dropped", options });
-		await inboxTab(dropped, "proposals");
+		await view(dropped, "inbox");
 		const flow = dropped.locator("[data-home-pipeline]");
 		await expect(flow).toHaveText("턴 48 · 검증 9 · 후보 3 · 게시 1");
 		const drops = dropped.locator("[data-home-drop]:visible");
@@ -693,7 +714,12 @@ for (const phone of [false, true]) {
 		expect(await fits(dropped)).toBe(true);
 		const [line, reason] = [await flow.boundingBox(), await drops.first().boundingBox()];
 		if (!line || !reason) throw new Error("no line");
-		expect(reason.y, "the first reason stands on the same line").toBeLessThan(line.y + line.height);
+		// A phone's bar is two lines: the reason starts the second, beside the curator and the repair button.
+		const engine = await dropped.locator("[data-home-curator]").boundingBox();
+		const beside = phone ? engine : line;
+		if (!beside) throw new Error("no curator");
+		expect(reason.y, "the first reason stands beside what is on its line").toBeLessThan(beside.y + beside.height);
+		expect(reason.y + reason.height).toBeGreaterThan(beside.y);
 		await flow.click();
 		await expect(flow).toHaveAttribute("aria-expanded", "true");
 		await expect(dropped.locator("[data-home-figure]")).toHaveCount(13);
@@ -701,8 +727,19 @@ for (const phone of [false, true]) {
 		expect(await fits(dropped)).toBe(true);
 		expect((await flow.boundingBox())?.y, "opening leaves the line in place").toBe(line.y);
 
+		// A newer host counts the last hours, and why a turn saved nothing.
+		const recent = await openHome({ phone, home: "connected&homePipeline=dropped&homeSummary=1", options });
+		await view(recent, "inbox");
+		await expect(recent.locator("[data-home-pipeline]")).toHaveText("최근 12시간 · 게시 3");
+		await expect(recent.locator("[data-home-drop]:visible")).toHaveText(
+			phone ? ["근거 없음 32"] : ["근거 없음 32", "제출 안 함 21"],
+		);
+		await recent.locator("[data-home-pipeline]").click();
+		await expect(recent.locator('[data-home-figure="duplicates"]')).toHaveText("중복 4");
+		expect(await fits(recent)).toBe(true);
+
 		const waiting = await openHome({ phone, home: "connected&homePipeline=waiting", options });
-		await inboxTab(waiting, "proposals");
+		await view(waiting, "inbox");
 		await expect(waiting.locator("[data-home-next-run]")).toHaveText(/^다음 실행 \d+분 뒤$/);
 		await expect(waiting.locator("[data-home-quorum]")).toHaveText("투표 1 · 필요 2 · 오프라인");
 		await expect(waiting.locator("[data-home-pipeline]")).toHaveCount(0);
@@ -717,24 +754,22 @@ for (const device of variants(["desktop", "paired", "phone"])) {
 	test(`one cleanup repairs existing documents, leaves proposals queued and can be undone · ${device}`, async () => {
 		const phone = device === "phone";
 		const page = await openHome({ lang: "en", theme: "light", phone, paired: device === "paired" });
-		await inboxTab(page, "proposals");
-		await checkHealthBar(page, phone);
-		const orphans = page.locator('[data-home-metric="orphans"]');
-		await expect(orphans).toHaveText("Unlinked 1");
+		await view(page, "inbox");
+		await checkInboxBar(page, phone);
+		const orphans = page.locator('[data-home-finding="orphans"]');
+		await expect(orphans).toHaveCount(1);
 		await shoot(page, `${device}-light-health-en`);
-		if (phone) await orphans.tap();
-		else await orphans.hover();
-		await expect(page.getByRole("tooltip")).toContainText("references/glossary.md");
 		await page.locator("[data-home-refactor]").click();
 		await expect(page.locator("[data-toast-stack]")).toContainText("Applied 1 change");
-		await expect(orphans).toHaveText("Unlinked 0");
-		await expect(page.locator('[data-home-metric="proposals"]')).toContainText("Pending 2");
-		await page.locator('[data-tab-id="history"]').click();
+		await expect(orphans).toHaveCount(0);
+		await expect(page.locator('[data-home-part="proposals"] h3')).toHaveText("Proposals2");
+		await view(page, "history");
 		if (phone) await page.locator("[data-home-commits] button").first().click();
 		await expect(page.locator("[data-home-commit-curator]")).toHaveText("Rule-based");
 		await expect(page.locator("[data-home-commit]")).toContainText("[[references/conflict-order.md]]");
 		await page.locator("[data-home-revert]").click();
-		await expect(orphans).toHaveText("Unlinked 1");
+		await view(page, "inbox");
+		await expect(orphans).toHaveCount(1);
 	});
 }
 
@@ -760,7 +795,7 @@ test("a refused save keeps the draft and shows only its safe path and reason in 
 	await expect(list.locator('[data-home-reason="secret"]')).toHaveText("시크릿·인증 정보");
 	await expect(list.locator("[data-home-more]")).toHaveCount(0);
 	expect((await page.content()).includes(marker)).toBe(false);
-	await expect(page.locator("[data-home-device]")).toHaveText("로컬");
+	await expect(page.locator("[data-home-automation]")).toHaveAccessibleName(/사서 실행 기기 로컬/);
 	await page.locator('[data-tree-id="index.md"]').click();
 	await expect(editor).toContainText(marker);
 	expect(leaked).toBe(false);
@@ -839,28 +874,17 @@ for (const look of variants([
 		expect(await snapshot(page)).toMatchObject({ binding: "home-4", sync: "clean" });
 		await page.mouse.move(0, 0);
 		if (lang === "ko" && phone) await shoot(page, `${name}-connected`);
-		await inboxTab(page, "proposals");
+		await view(page, "inbox");
 		const chip = page.locator("[data-home-automation]");
 		await expect(chip).toBeInViewport({ ratio: 1 });
-		await expect(chip.locator("[data-home-sync-at]")).toHaveText(/\d{2}:\d{2}/);
-		await expect(chip.locator("[data-home-device]")).toHaveText("Mac Studio");
-		await expect(chip.locator("[data-home-jit]")).toHaveText("JIT 12");
-		await expect(chip.locator("[data-home-skills]")).toHaveText(lang === "ko" ? "스킬 3" : "Skills 3");
-		const oneLine = await chip.evaluate(el => {
-			const { left, right, top, height } = el.getBoundingClientRect();
-			const middle = top + height / 2;
-			const values = el.querySelectorAll(
-				"[data-home-sync-at], [data-home-device], [data-home-jit], [data-home-skills]",
-			);
-			return [...values].every(value => {
-				const box = value.getBoundingClientRect();
-				return box.width > 0 && box.left >= left && box.right <= right && box.top < middle && box.bottom > middle;
-			});
-		});
-		expect(oneLine, "all four values fit on a single line").toBe(true);
+		await expect(chip).toHaveAccessibleName(
+			lang === "ko"
+				? /\d+시 \d+분.*사서 실행 기기 Mac Studio.*\(24시간\) 12.*자동 스킬 3/s
+				: /\d{2}:\d{2}.*Curator runs on Mac Studio.*\(24h\) 12.*Automatic skills 3/s,
+		);
 		await page.mouse.move(0, 0);
 		if (lang === "ko") await shoot(page, `${name}-automation`);
-		await page.locator("[data-home-sync]").click();
+		await sync(page, phone, "example/notes-home");
 		await checkBlocked(page);
 		await expect(page.locator("[data-home-organize]")).toHaveCount(0);
 		expect(await snapshot(page)).toMatchObject({ sync: "blocked", blocked: { total: 7 } });
@@ -874,7 +898,7 @@ for (const look of variants([
 		await expect(page.locator("[data-home-inbox]")).toHaveCount(0);
 		await view(page, "inbox");
 		await checkBlocked(page);
-		await expect(chip.locator("[data-home-device]")).toHaveText("Mac Studio");
+		await expect(chip).toHaveAccessibleName(/Mac Studio/);
 		await page.mouse.move(0, 0);
 		if (lang === "ko") await shoot(page, `${name}-sync-blocked`);
 	});
@@ -893,14 +917,15 @@ for (const look of variants([
 		};
 		const rules = lang === "ko" ? "규칙 기반" : "Rule-based";
 		const badge = page.locator("[data-home-curator]");
+		const curator = lang === "ko" ? "사서: " : "Curator: ";
 		const role = page.locator("#settings-orchestration-curator");
 		const model = role.locator('[data-role-cell="model"] button');
-		await inboxTab(page, "proposals");
-		await expect(badge).toHaveText(rules);
+		await view(page, "inbox");
+		await expect(badge).toHaveText(`${curator}${rules}`);
 		await expect(badge).toHaveAccessibleName(
 			lang === "ko" ? "사서 설정 · 규칙 기반" : "Curator settings · Rule-based",
 		);
-		await checkHealthBar(page, phone);
+		await checkInboxBar(page, phone);
 		await capture("inbox-rules");
 
 		await badge.click();
@@ -924,28 +949,28 @@ for (const look of variants([
 		await capture("settings-ai");
 
 		await returnHome();
-		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4 Mini`);
 		await expect(badge).toBeInViewport({ ratio: 1 });
 		await capture("inbox-ai");
 		// Only status includes the engine. A sync reply and its change event must keep the last selection.
-		await page.locator("[data-home-sync]").click();
-		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await sync(page, phone);
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4 Mini`);
 		await page.locator("[data-home-curate]").click();
-		await expect(page.locator('[data-tab-id="proposals"]')).toHaveText(lang === "ko" ? "제안" : "Proposals");
-		await expect(badge).toHaveText("AI · GPT-5.4 Mini");
+		await expect(page.locator('[data-home-part="proposals"]')).toHaveCount(0);
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4 Mini`);
 
 		await badge.click();
 		await role.locator("[data-role-model-remove]").click();
 		await expect(model).toHaveText(rules);
 		await returnHome();
-		await expect(badge).toHaveText(rules);
+		await expect(badge).toHaveText(`${curator}${rules}`);
 		// Another window changes the role while the inbox is open. The head and generation are unchanged.
 		await page.evaluate(async () => {
 			const { config } = await window.omp.orchestration.get();
 			await window.omp.orchestration.update({ config: { ...config, curator: config.worker } });
 		});
-		await expect(badge).toHaveText("AI · GPT-5.4");
-		await page.locator('[data-tab-id="history"]').click();
+		await expect(badge).toHaveText(`${curator}AI · GPT-5.4`);
+		await view(page, "history");
 		if (phone) await page.locator("[data-home-commits] button").first().click();
 		await expect(page.locator("[data-home-commit-curator]")).toHaveText("AI · GPT-5.4 Mini");
 		await capture("history-ai");
@@ -954,7 +979,7 @@ for (const look of variants([
 
 test("a conflict with GitHub is settled part by part", async () => {
 	const page = await openHome({ home: "connected&homeConflict=1" });
-	await inboxTab(page, "conflicts");
+	await view(page, "inbox");
 	const conflict = page.locator("[data-home-conflict]");
 	const resolve = conflict.getByRole("button", { name: "해결 저장" });
 	await expect(resolve).toBeDisabled();
@@ -1116,6 +1141,9 @@ test("the hover shows a document's marks and words, the outline follows, starred
 	}
 	const tree = page.locator("[data-home-tree]");
 	await expect(tree.locator('[data-folder-count="decisions"]')).toHaveText("2");
+	await tree.locator("[data-home-recents]").click();
+	await expect(page.getByRole("menuitem")).toHaveText([/오프라인 동기화/, /배포 플레이북/]);
+	await page.keyboard.press("Escape");
 	const link = document(page).locator('[data-wiki-link="lessons/search-quality.md"]');
 	await link.hover();
 	const peek = page.locator("[data-wiki-preview]");

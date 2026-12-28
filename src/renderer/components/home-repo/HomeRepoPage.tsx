@@ -1,13 +1,13 @@
 /**
  * The home repo: a private GitHub repository of Markdown knowledge (rules: .momo/rules/home-repo.md). Unconnected it
- * is two buttons. Connected it is three panes (files, document, document info) with the graph and the inbox beside the
- * document view; a phone shows one area and puts the side panes in sheets. All of it is loaded on demand.
+ * is two buttons. Connected it is three panes (files, document, document info), and the graph, the inbox and the history
+ * take the document's place; a phone shows one area and puts the side panes in sheets. All of it is loaded on demand.
  */
 import { FolderGit2, Info, PanelLeft, PanelRight, RefreshCw } from "lucide-react";
 import { type RefObject, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { useShellMode } from "../../hooks/use-shell-mode";
 import { lazyChunk } from "../../lib/chunk-load";
-import { copyText } from "../../lib/format";
+import { copyText, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { isImeKeyEvent } from "../../lib/ime";
 import { openExternal } from "../../lib/open-external";
@@ -39,12 +39,14 @@ import { PaneDivider } from "./PaneDivider";
 import { Rows } from "./Rows";
 import { useDocumentKeys } from "./use-document-keys";
 import { useHomeRead, useHomeRevision } from "./use-home-read";
+import { useHomeWork } from "./use-home-work";
 import { linkIndex } from "./wiki-links";
 
 const HomeOnboarding = lazyChunk(() => import("./HomeOnboarding").then(m => ({ default: m.HomeOnboarding })));
 const PendingHome = lazyChunk(() => import("./HomeOnboarding").then(m => ({ default: m.PendingHome })));
 const GraphView = lazyChunk(() => import("./GraphView").then(m => ({ default: m.GraphView })));
 const InboxView = lazyChunk(() => import("./InboxView").then(m => ({ default: m.InboxView })));
+const HistoryView = lazyChunk(() => import("./HistoryView").then(m => ({ default: m.HistoryView })));
 
 const Loading = () => (
 	<div className="min-w-0 flex-1 p-4">
@@ -113,7 +115,6 @@ function HomeWorkspace() {
 	const store = useHomeRepoStore.getState;
 	const repository = useHomeRepoStore(state => state.repository);
 	const pending = useHomeRepoStore(state => state.pendingRepository);
-	const snapshot = useHomeRepoStore(state => state.snapshot);
 	const view = useHomeRepoStore(state => state.view);
 	const path = useHomeRepoStore(state => state.path);
 	const document = useHomeRepoStore(state => (state.path ? (state.documents[state.path] ?? null) : null));
@@ -126,6 +127,7 @@ function HomeWorkspace() {
 	const [naming, setNaming] = useState<Naming | null>(null);
 	const [leaving, setLeaving] = useState(false);
 	const { busy, run } = useHomeAction(words);
+	const work = useHomeWork();
 
 	const index = useMemo(() => linkIndex(nodes), [nodes]);
 	const revision = useHomeRevision();
@@ -146,7 +148,7 @@ function HomeWorkspace() {
 			onFilter={setFilter}
 			onNew={() => setNaming({ kind: "new", name: "" })}
 			onPicked={onPicked}
-			views={!phone}
+			work={phone ? undefined : work.count}
 		/>
 	);
 	const missing = (name: string) => setNaming({ kind: "new", name });
@@ -182,8 +184,9 @@ function HomeWorkspace() {
 		{ value: "graph", label: words.graph },
 		{
 			value: "inbox",
-			label: snapshot?.pendingProposals ? `${words.inbox} ${snapshot.pendingProposals}` : words.inbox,
+			label: work.count > 0 ? `${words.inbox} ${work.count.toLocaleString(uiLocale())}` : words.inbox,
 		},
+		{ value: "history", label: words.changes },
 	];
 
 	return (
@@ -193,7 +196,7 @@ function HomeWorkspace() {
 					{!treeOpen && (
 						<SegmentedChoice<HomeView>
 							aria-label={words.views}
-							fit="content"
+							fit={phone ? "auto" : "content"}
 							onChange={next => {
 								if (next !== "document") store().saveAll();
 								store().show(next);
@@ -203,7 +206,7 @@ function HomeWorkspace() {
 							value={view}
 						/>
 					)}
-					{maySave() && (
+					{maySave() && !phone && (
 						<IconButton
 							data-home-sync
 							disabled={!mayManage()}
@@ -224,6 +227,17 @@ function HomeWorkspace() {
 											id: "github",
 											label: words.openGithub,
 											onSelect: () => openExternal(`https://github.com/${repository.repository}`),
+										},
+									]
+								: []),
+							// A phone's header has room for the views and one button.
+							...(phone && mayManage()
+								? [
+										{
+											id: "sync",
+											label: words.sync,
+											disabled: busy === "sync",
+											onSelect: () => void run({ op: "sync" }),
 										},
 									]
 								: []),
@@ -261,7 +275,7 @@ function HomeWorkspace() {
 			}
 			body="fill"
 			meta={phone ? undefined : repository?.repository}
-			title={words.title}
+			title={phone ? words.shortTitle : words.title}
 		>
 			{pending && mayConnect() && (
 				<Suspense fallback={null}>
@@ -318,8 +332,10 @@ function HomeWorkspace() {
 						<Suspense fallback={<Loading />}>
 							{view === "graph" ? (
 								<GraphView leading={toggleTree} onMissing={missing} onScope={setScope} scope={scope} />
+							) : view === "history" ? (
+								<HistoryView leading={toggleTree} />
 							) : (
-								<InboxView leading={toggleTree} onMissing={missing} />
+								<InboxView leading={toggleTree} onMissing={missing} work={work} />
 							)}
 						</Suspense>
 					</div>
