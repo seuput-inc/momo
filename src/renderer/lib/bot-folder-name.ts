@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { useShallow } from "zustand/react/shallow";
 import type { Bot } from "../../shared/bots";
 import { isDefaultBotFolder } from "../../shared/momo-paths";
 import { normalizeSessionPathKey } from "../../shared/session-path-match";
@@ -20,6 +21,6 @@ export function botFolderNames(bots: readonly Pick<Bot, "device" | "folder" | "n
 }
 
 export function useBotFolderName() {
-	const bots = useBotsStore(state => state.state.bots);
+	const bots = useBotsStore(useShallow(state => state.state.bots));
 	return useMemo(() => botFolderNames(bots), [bots]);
 }
