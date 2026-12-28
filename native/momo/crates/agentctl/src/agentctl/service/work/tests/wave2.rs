@@ -1404,6 +1404,57 @@ async fn parallel_planned_cancel_notifies_without_releasing_the_dependency() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn queued_spawn_refusal_after_accept_wakes_once_and_allows_one_retry() {
+    if !isolated("MOMO_TEST_FAILED_QUEUE") {
+        return;
+    }
+    let root = Scratch::new();
+    let receiver = Receiver::default();
+    let rx = receiver.clone();
+    let inner = opener(receiver.clone(), Arc::default());
+    let fail = std::sync::atomic::AtomicBool::new(true);
+    let (control, asked, _) = ada(&root, Default::default(), move |method, args| {
+        if method == "spawn" && fail.swap(false, Ordering::SeqCst) {
+            // Main reserves an id before making the worktree. Refuse before a tab exists.
+            let effect = serde_json::from_value(args["request"]["itemOpen"].clone()).unwrap();
+            let ctl = rx.lock().unwrap().clone().unwrap();
+            assert!(
+                ctl.accept_item_open("bot1", &effect, "never-opened")
+                    .unwrap()
+            );
+            return Some(json!({"backendChanged":"Startup refused"}));
+        }
+        inner(method, args)
+    })
+    .await;
+    *receiver.lock().unwrap() = Some(control.clone());
+    let id = add(&control, "Retry launch", None).await;
+    hold_opens();
+    for (key, expected) in [("first", "Queued"), ("duplicate", "already queued")] {
+        let (args, call) = open(&id, key);
+        let reply = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(reply.text.contains(expected), "{}", reply.text);
+    }
+    assert_eq!(count(&asked, "spawn", None), 0);
+    drain_opens().await;
+    settled_pass(&control).await;
+    settled_pass(&control).await;
+    assert_eq!(count(&asked, "spawn", None), 1);
+    let mails = notices(&asked, "Startup refused");
+    assert_eq!(mails.len(), 1, "{mails:?}");
+    assert_eq!(mails[0]["delivery"]["triggerTurn"], true);
+    for key in ["retry", "again"] {
+        let (args, call) = open(&id, key);
+        let reply = control.run("bot1", "momo_session_open", args, call).await;
+        assert!(!reply.is_error, "{}", reply.text);
+    }
+    assert_eq!(count(&asked, "spawn", None), 2);
+    assert_eq!(count(&asked, "command", Some("prompt")), 1);
+    receiver.lock().unwrap().take();
+    control.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
 async fn parallel_planned_queue_discard_and_restart_notify_once_without_replaying() {
     use crate::agentctl::service::sessions::queue::clear_for;
     if !isolated("MOMO_TEST_PLANNED_RECOVERY") {

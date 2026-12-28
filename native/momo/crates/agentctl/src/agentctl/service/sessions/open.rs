@@ -37,6 +37,7 @@ struct OpeningItem<'a> {
     /// The work this open's fresh reservation replaced (`Some`), put back when main refuses the open before it made
     /// anything; `None` for a resent open of a reservation already there.
     replaced: Option<Option<ItemWork>>,
+    pending_local: bool,
 }
 
 fn uncertain_delivery(error: &Fail) -> bool {
@@ -77,6 +78,32 @@ fn item_peer_failure(error: &Fail) -> Option<Fail> {
 }
 
 impl OpeningItem<'_> {
+    // Local main accepts the id before creating the worktree and acquiring the tab.
+    // Keep the failed generation as a fence against replaying its request.
+    fn release_failed_local(&self) -> R<()> {
+        let state = self.control.host.state();
+        let mut store = self.control.items();
+        if let Some(mut work) = store.get(self.id).and_then(|item| item.work.clone())
+            && work.effect_key == self.effect.effect_key
+            && work.generation == self.effect.generation
+            && work.device.is_none()
+            && work.session.is_none()
+            && work.process_tag.is_none()
+            && !work.released
+            && work.accepted_tab.as_ref().is_some_and(|id| {
+                !state
+                    .tabs
+                    .iter()
+                    .any(|t| t.tab_id == *id || t.former_ids.contains(id))
+            })
+        {
+            work.revoked = true;
+            work.released = true;
+            store.commit_work(self.id, work).map_err(Fail::Tool)?;
+        }
+        Ok(())
+    }
+
     // Once a failed setup's tab has closed, a lost discard reply must
     // leave a bound session revoked but still reserved. A successful or
     // unconfirmed first submission never reaches this teardown.
@@ -133,6 +160,17 @@ impl OpeningItem<'_> {
 
 impl Drop for OpeningItem<'_> {
     fn drop(&mut self) {
+        // A cancelled local spawn can still arrive. undo_work and accept_item_open
+        // check the same effect under the store lock, so only one can win.
+        if self.pending_local
+            && let Some(previous) = self.replaced.take()
+            && let Err(error) =
+                self.control
+                    .items()
+                    .undo_work(self.id, &self.effect.effect_key, previous)
+        {
+            eprintln!("[items] worker reservation not restored: {error}");
+        }
         let flight = self.control.mem().item_opens.remove(self.id);
         if let Some(flight) = flight {
             flight.settle(());
@@ -973,7 +1011,7 @@ impl AgentControl {
         };
         ptc::check_write(self)?;
         let mut retry_rollback = false;
-        let opening_item = if let Some(id) = &args.item {
+        let mut opening_item = if let Some(id) = &args.item {
             let Some((bot, sender)) = owner.as_deref().zip(caller.session_path.as_deref()) else {
                 return fail("item works only from a bot's chat.");
             };
@@ -1209,6 +1247,7 @@ impl AgentControl {
                 id,
                 effect,
                 replaced,
+                pending_local: !paired_item,
             })
         } else {
             None
@@ -1257,6 +1296,23 @@ impl AgentControl {
             )
             .await;
         self.opened_delete(&caller.tab_id, reservation);
+        if let Some(open) = opening_item.as_mut().filter(|o| o.pending_local) {
+            open.pending_local = false;
+            if let Err(error) = &spawned
+                && !uncertain_delivery(error)
+                && !error.has_code("already_open")
+                && (matches!(error, Fail::FolderMissing { .. })
+                    || matches!(error, Fail::Other { code: Some(code), .. }
+                        if !matches!(code.as_str(), "port_closed" | "port_answer")))
+            {
+                if let Some(previous) = open.replaced.take() {
+                    self.items()
+                        .undo_work(open.id, &open.effect.effect_key, previous)
+                        .map_err(Fail::Tool)?;
+                }
+                open.release_failed_local()?;
+            }
+        }
         let spawned = match spawned {
             Ok(spawned) => spawned,
             Err(Fail::FolderMissing { folder, saved }) => {
@@ -1517,6 +1573,11 @@ impl AgentControl {
                 "{message} (its tab is still open, so its worktree {} and branch {} were kept)",
                 made.path, made.branch
             )));
+        }
+        if let Some(open) = &opening_item
+            && !uncertain_delivery(&error)
+        {
+            open.release_failed_local()?;
         }
         let removal = self
             .host

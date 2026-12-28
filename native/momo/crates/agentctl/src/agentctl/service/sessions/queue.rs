@@ -1122,6 +1122,10 @@ impl AgentControl {
             None => open.await,
         };
         drop(slot);
+        let wake = queued.receipt.bot.is_some()
+            && !results
+                .as_ref()
+                .is_ok_and(|rows| rows.iter().all(|r| r.error.is_none()));
         let text = match results {
             Ok(mut results) => {
                 if let Some(result) = results.first_mut()
@@ -1166,7 +1170,7 @@ impl AgentControl {
         mail.instruction = Some(
             "Nothing to do unless it failed: the worker reports back with momo_report.".to_owned(),
         );
-        self.mail_session(session, mail, false).await;
+        self.mail_session(session, mail, wake).await;
     }
 }
 
