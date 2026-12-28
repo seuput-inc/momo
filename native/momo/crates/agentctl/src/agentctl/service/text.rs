@@ -33,6 +33,43 @@ const CHECK_TAIL_CHARS: usize = 1_200;
 /// Stock's label for the custom-answer row of a choice card.
 pub const OTHER_OPTION: &str = "Other (type your own)";
 
+pub const HISTORY_ONLY: &str =
+    "This session is read-only. Use momo_session_read to read its history.";
+
+/// The owner labels native Homes with home_chat_title. Only a marked Home gets
+/// a bot address. A matching title on an ordinary journal conveys no authority.
+pub fn stored_action(
+    row: &StoredSession,
+    tab: Option<&str>,
+    caller: &str,
+    own_closed: bool,
+) -> String {
+    if tab == Some(caller) {
+        return "this session".into();
+    }
+    if row.native_home() {
+        let name = row
+            .title
+            .strip_suffix(&super::work::home_chat_title(""))
+            .filter(|name| !name.is_empty())
+            .unwrap_or("<name>");
+        let device = row.device.as_deref().map_or_else(String::new, |id| {
+            format!("@{}", row.device_name.as_deref().unwrap_or(id))
+        });
+        return format!("momo_session_send to bot:{name}{device}");
+    }
+    if tab.is_some() || row.elsewhere.is_some() {
+        return "momo_session_read or momo_session_send by saved id".into();
+    }
+    if row.history_only {
+        return "read-only history via momo_session_read".into();
+    }
+    if own_closed {
+        return "momo_session_read or continue with momo_session_send by saved id".into();
+    }
+    r#"momo_session_read or momo_session_open {"reopen":"<saved id>"} without item"#.into()
+}
+
 /// Where a session open in no tab of this app is open: on `computer`, in a tab it runs for `holder` or its own.
 pub fn open_in_text(computer: &str, holder: Option<&str>) -> String {
     match holder.filter(|holder| !holder.is_empty()) {

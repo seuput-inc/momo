@@ -159,6 +159,42 @@ pub(super) fn spawn(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     })
 }
 
+/// Revalidate the live reference while attaching. Never replace a vanished holder with a new lane.
+pub(crate) async fn attach_live(
+    win: i64,
+    row: &Value,
+    picked: Option<String>,
+    background: bool,
+) -> Result<Option<Value>, Fault> {
+    let Some(live) = text(row, "liveRef") else {
+        return Ok(None);
+    };
+    if sessions::hosted_lanes()
+        .iter()
+        .any(|lane| lane["ownerRef"] == live)
+    {
+        pool::attach_hosted(
+            win,
+            live,
+            text(row, "path").ok_or_else(ended)?,
+            None,
+            picked,
+            background,
+        )
+        .await
+        .map(Some)
+    } else {
+        pool::attach_catalog(
+            win,
+            text(row, "ownerTabId").ok_or_else(ended)?,
+            live,
+            background,
+        )
+        .await
+        .map(Some)
+    }
+}
+
 fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
     Box::pin(async move {
         let Some(win) = pool_window(&ctx) else {
@@ -174,32 +210,10 @@ fn open_tab(ctx: IpcContext, payload: Value, home: bool) -> Handled {
             && (file.starts_with("momo-live:") || file.starts_with("momo-journal:"))
         {
             let row = sessions::opening_row(ctx.clone(), file).await?;
-            path = text(&row, "path");
-            if let Some(live) = text(&row, "liveRef") {
-                if sessions::hosted_lanes()
-                    .iter()
-                    .any(|lane| lane["ownerRef"] == live)
-                {
-                    return pool::attach_hosted(
-                        win,
-                        live,
-                        path.ok_or_else(ended)?,
-                        None,
-                        picked,
-                        background,
-                    )
-                    .await
-                    .map(Some);
-                }
-                return pool::attach_catalog(
-                    win,
-                    text(&row, "ownerTabId").ok_or_else(ended)?,
-                    live,
-                    background,
-                )
-                .await
-                .map(Some);
+            if let Some(held) = attach_live(win, &row, picked.clone(), background).await? {
+                return Ok(Some(held));
             }
+            path = text(&row, "path");
         }
         let backend = match payload.get("backend") {
             None => None,

@@ -303,6 +303,24 @@ it("nudges only active bots with multiple ready items, even with no free slots",
 
 const guide = (name: string) => readFileSync(`resources/momo-builtin/skills/momo/references/${name}.md`, "utf8");
 
+it("distinguishes saved conversations, assigned workers and paired bot homes", () => {
+	const tool = (name: string) => desktop.hostTools.find(entry => entry.name === name);
+	const open = tool("momo_session_open")?.parameters.properties;
+	for (const text of [open?.reopen?.description, open?.sessions?.description]) {
+		expect(text).toContain("item");
+		expect(text).toContain("reopen");
+	}
+	for (const text of [cases.withSoul, guide("bots")]) {
+		for (const term of ["momo_session_send", "request_id", "reopen", "worktree: false", "bot:<name>@<device>"]) {
+			expect(text).toContain(term);
+		}
+	}
+	for (const text of [guide("across"), tool("momo_sessions")?.description]) {
+		expect(text).toContain("bot:<name>@<device>");
+		expect(text).toContain("read-only");
+	}
+});
+
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
 	for (const source of [cases.withSoul, guide("bots"), guide("orchestration"), guide("coordinator")]) {
 		const text = source.replaceAll("`", "");

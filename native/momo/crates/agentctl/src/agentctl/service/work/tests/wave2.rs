@@ -1699,6 +1699,122 @@ async fn drain_opens() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn item_reopen_from_home_rejects_the_whole_request_before_any_open() {
+    if !isolated("MOMO_TEST_ITEM_REOPEN") {
+        return;
+    }
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Default::default(), |method, _| {
+        (method == "stored")
+            .then(|| json!([{"id":"saved123","path":"/s/old_saved123.jsonl","cwd":"/repo"}]))
+    })
+    .await;
+    let item = add(&control, "Reassign", None).await;
+    let bad = json!({"item":item,"reopen":"saved123"});
+    for full in [false, true] {
+        if full {
+            hold_opens();
+        }
+        for args in [
+            bad.clone(),
+            json!({"item":item,"reopen":"saved123","device":"Desk"}),
+            json!({"sessions":[{"item":item,"worktree":false,"message":"Do it."},bad]}),
+        ] {
+            let reply = control.run("bot1", "momo_session_open", args, None).await;
+            assert!(reply.is_error, "{}", reply.text);
+            for hint in ["reopen", "momo_session_send", "folder", "worktree:false"] {
+                assert!(reply.text.contains(hint), "{}", reply.text);
+            }
+            assert!(control.items().get(&item).unwrap().work.is_none());
+            let bot = control.bot_named("Ada").unwrap();
+            assert!(crate::agentctl::service::sessions::queue::queued_items(&bot.id).is_empty());
+        }
+    }
+    drain_opens().await;
+    for method in ["stored", "spawnBackend", "spawn"] {
+        assert_eq!(count(&asked, method, None), 0, "{method}");
+    }
+    assert!(notices(&asked, "reached a free worker slot").is_empty());
+    control.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn queued_reopen_distinguishes_a_tab_from_an_incomplete_or_refreshed_index() {
+    use std::sync::atomic::AtomicBool;
+    if !isolated("MOMO_TEST_QUEUE_SAVED_ID") {
+        return;
+    }
+    let ready = Arc::new(AtomicBool::new(false));
+    let refreshed = ready.clone();
+    let (control, asked) = rig(
+        family(),
+        Caps::default(),
+        main_of(move |method, args| match method {
+            "stored" if !refreshed.load(Ordering::SeqCst) => {
+                let rows = json!([{"id":"unrelated","path":"/s/unrelated.jsonl","cwd":"/repo"}]);
+                Some(if args["includeSources"] == true {
+                    json!({"sessions":rows,"sources":{"stock":true,"native":false}})
+                } else {
+                    rows
+                })
+            }
+            "stored" => Some(json!([{"id":"saved123","path":"/s/saved.jsonl","cwd":"/repo"}])),
+            "spawn" => Some(json!({"tabId":"alpha001"})),
+            "mail" => Some(json!(true)),
+            _ => None,
+        }),
+    );
+    for (id, refresh, hint) in [
+        ("alpha001", false, "tab id"),
+        ("saved123", false, "incomplete"),
+        ("saved123", true, "alpha001"),
+    ] {
+        hold_opens();
+        let queued = control
+            .run("main0001", "momo_session_open", json!({"reopen":id}), None)
+            .await;
+        assert!(queued.text.contains("Queued"), "{}", queued.text);
+        ready.store(refresh, Ordering::SeqCst);
+        drain_opens().await;
+        let mail = notices(&asked, "reached a free worker slot");
+        assert!(
+            mail.last()
+                .is_some_and(|m| m["content"].as_str().unwrap().contains(hint)),
+            "{mail:?}"
+        );
+        assert_eq!(count(&asked, "spawn", None), usize::from(refresh));
+    }
+    // The same id can be requested while waiting for the first open to be published.
+    hold_opens();
+    let queued = control
+        .run(
+            "main0001",
+            "momo_session_open",
+            json!({"reopen":"saved123"}),
+            None,
+        )
+        .await;
+    assert!(queued.text.contains("Queued"), "{}", queued.text);
+    let mut world = family();
+    world["tabs"][1]["sessionPath"] = json!("/s/saved.jsonl");
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    drain_opens().await;
+    let mail = notices(&asked, "reached a free worker slot");
+    assert!(
+        mail.last().is_some_and(|m| m["content"]
+            .as_str()
+            .unwrap()
+            .contains("already open as alpha001")),
+        "{mail:?}"
+    );
+    assert_eq!(count(&asked, "spawn", None), 1);
+    let calls = asked.lock().unwrap();
+    let request = &calls.iter().find(|(m, _)| m == "spawn").unwrap().1["request"];
+    assert_eq!(request["sessionPath"], "/s/saved.jsonl");
+    control.host.port().close();
+}
+
+#[tokio::test(start_paused = true)]
 async fn queued_open_discard_follows_original_chat_then_falls_back_to_home() {
     if !isolated("MOMO_TEST_QUEUE_RECIPIENT") {
         return;

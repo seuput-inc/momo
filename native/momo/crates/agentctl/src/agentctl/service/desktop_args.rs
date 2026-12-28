@@ -3,6 +3,8 @@
 use super::TOOLS;
 use serde_json::{Value, json};
 
+pub(in crate::agentctl::service) const ITEM_REOPEN: &str = "Cannot combine item and reopen. If the item has a worker, use momo_session_send with item, message and request_id. If the assignment was released, start a new worker with momo_session_open using item, the same folder and worktree:false.";
+
 fn branch<'a>(s: &'a Value, kind: &str) -> Option<&'a Value> {
     std::iter::once(s)
         .chain(s["anyOf"].as_array().into_iter().flatten())
@@ -323,6 +325,18 @@ pub(in crate::agentctl::service) fn parse(request: &Value) -> Value {
             }
         }
     }
+    if name == "momo_session_open" {
+        let conflict = |one: &Value| one.get("item").is_some() && one.get("reopen").is_some();
+        if conflict(&args) {
+            return json!({"ok":false,"error":ITEM_REOPEN});
+        }
+        if let Some(index) = args["sessions"]
+            .as_array()
+            .and_then(|items| items.iter().position(conflict))
+        {
+            return json!({"ok":false,"error":format!("sessions[{index}] {ITEM_REOPEN}")});
+        }
+    }
     if check("", schema, &mut args) && refined(name, &args) {
         json!({"ok":true,"args":args})
     } else if name == "momo_session_open"
@@ -463,6 +477,39 @@ fn room_membership_has_one_schema_for_strict_and_loose_arguments() {
             !matches!(action, "list" | "read")
         );
     }
+}
+
+#[test]
+fn desktop_item_reopen_explains_both_assignment_states() {
+    let bad = json!({"reopen":"old","item":"i1"});
+    let batch = json!([{"folder":"/repo"}, bad]);
+    for (args, loose) in [
+        (bad, false),
+        (json!({"sessions":batch}), false),
+        (json!({"sessions":batch.to_string()}), true),
+    ] {
+        let reply = parse(&json!({"tool":"momo_session_open","args":args,"loose":loose}));
+        assert_eq!(reply["ok"], false, "{reply}");
+        let message = reply["error"].as_str().unwrap();
+        assert_eq!(
+            message.contains("sessions[1]"),
+            args.get("sessions").is_some()
+        );
+        for hint in [
+            "item",
+            "reopen",
+            "momo_session_send",
+            "folder",
+            "worktree:false",
+        ] {
+            assert!(message.contains(hint), "{message}");
+        }
+    }
+    let separate = json!({"sessions":[{"item":"i1","message":"New task"},{"reopen":"old"}]});
+    assert_eq!(
+        parse(&json!({"tool":"momo_session_open","args":separate}))["ok"],
+        true
+    );
 }
 
 #[test]

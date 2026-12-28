@@ -39,7 +39,7 @@ A path missing here is a path the model does not speak for: F7 was one. Each mus
 | A click, a saved link, a paired page | `ipc/tabs/opening.rs` `spawn` | `stock`, `native` |
 | A new window | `new_window` (`ask`, then the window's own open) | `stock`, `native` |
 | A bot's link | `bot`, then `pool::open_bot` or `spawn` | `stock`, `native` |
-| An agent's message to a closed child, or its reopen | `agentctl` `send_target` and `open`, both through `desktop_control/callbacks.rs` `spawn` | `stock` |
+| An agent's message to a closed child, or its reopen | `agentctl` `send_target` and `open`, both through `desktop_control/callbacks.rs` `spawn` | `stock`, `native` |
 | A paired computer | `sessions.folder`, `pool/peer.rs` `open` | `peer` |
 | A paired view that returns | `pool/peer.rs` `open` (`view_ended`) | `back` |
 | A tab with no session | `pool/windows.rs` | `plain` |

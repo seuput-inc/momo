@@ -270,6 +270,7 @@ pub struct ListedSession {
     pub first_message: String,
     pub cwd: String,
     pub bot_chat_id: Option<String>,
+    pub history_only: bool,
     /// A paired host's name as main names it on its tabs; absent: the snapshot's device list names it.
     pub device_name: Option<String>,
     pub modified: String,
@@ -611,6 +612,9 @@ impl HostState {
                 // Keep the internal owner id for routing. A device's hosted tab
                 // is presented by its current holder, never by a synthetic tab id.
                 let open = elsewhere(&row, tab_id.as_deref());
+                // Local desktop control can read a WSL copy but cannot launch its host.
+                let history_only =
+                    row.history_only || (device.is_none() && row.path.starts_with("momo-wsl:"));
                 Some(StoredSession {
                     native_handle: None,
                     id: row.id,
@@ -619,6 +623,7 @@ impl HostState {
                     first_message: row.first_message,
                     cwd: row.cwd,
                     bot_chat_id: row.bot_chat_id.filter(|id| !id.is_empty()),
+                    history_only,
                     modified: row.modified,
                     messages: row.message_count,
                     status: row.status,
@@ -1571,6 +1576,37 @@ impl Host {
     /// `stored(device, query)`: saved sessions on this computer or a paired host.
     pub async fn stored(&self, device: Option<&str>, query: Option<&str>) -> R<Vec<StoredSession>> {
         self.stored_rows(device, query, false).await
+    }
+
+    /// A miss in a partial publication does not establish that a session is absent.
+    pub(super) async fn stored_lookup(
+        &self,
+        device: Option<&str>,
+    ) -> R<(Vec<StoredSession>, bool)> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Answer {
+            Rows(Vec<ListedSession>),
+            Catalog {
+                sessions: Vec<ListedSession>,
+                sources: HashMap<String, bool>,
+            },
+        }
+        let answer = self
+            .ask(
+                "stored",
+                json!({
+                    "device":device,"forAgents":false,"includeSources":true
+                }),
+            )
+            .await?;
+        let (rows, incomplete) = match answer {
+            Answer::Rows(rows) => (rows, false),
+            Answer::Catalog { sessions, sources } => {
+                (sessions, sources.values().any(|ready| !ready))
+            }
+        };
+        Ok((self.state().stored_rows(device, None, rows), incomplete))
     }
 
     /// The public list can identify a bot's Home. It is not a generic

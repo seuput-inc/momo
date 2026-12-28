@@ -79,7 +79,26 @@ fn label_of_device(tab: &ControlTab) -> String {
 pub struct Found {
     pub target: Option<Target>,
     pub gone: Option<SessionFate>,
-    pub unreached: Vec<String>,
+    pub gaps: LookupGaps,
+}
+
+#[derive(Debug, Default)]
+pub struct LookupGaps {
+    offline: Vec<String>,
+    incomplete: Vec<String>,
+}
+
+impl LookupGaps {
+    pub fn describe(&self) -> String {
+        let mut note = unreached_text(&self.offline);
+        if !self.incomplete.is_empty() {
+            note.push_str(&format!(
+                ". The saved session list is incomplete on {}. Refresh the list before retrying",
+                self.incomplete.join(", ")
+            ));
+        }
+        note
+    }
 }
 
 /// What `rejoin` came to: the tab of this app that holds a saved session since it was named (`Held`), a tab opened on
@@ -296,7 +315,7 @@ impl AgentControl {
             return "No paired devices.".to_owned();
         }
         format!(
-            "Paired devices: {}; \"local\" is this computer. A session open in a paired device's own window, or in another device's tab there, lists with scope app; message, answer or show it by its saved id and Momo joins the tab that holds it (no second omp, not your child).",
+            "Paired devices: {}. \"local\" is this computer. Message, answer or show an open worker listed by scope app using its saved id. Joining keeps the original tab and owner. For a paired bot's Home use bot:<name>@<device>.",
             state
                 .devices
                 .iter()
@@ -826,7 +845,7 @@ impl AgentControl {
                 ..Found::default()
             });
         }
-        let (row, unreached) = self.stored_session(&name, device).await?;
+        let (row, gaps) = self.stored_session(&name, device).await?;
         let target = row.map(|row| match self.live_tab(tabs, &row) {
             Some(tab) => Target::Tab(Box::new(tab)),
             None => Target::Stored(Box::new(row)),
@@ -834,19 +853,19 @@ impl AgentControl {
         Ok(Found {
             target,
             gone: None,
-            unreached,
+            gaps,
         })
     }
 
     /// `#storedSession`: a saved session by stock id, unique id prefix or exact title: the rows the last stored
     /// lists printed first, then a fresh read of the index of `device` (this computer when `Some(None)`). With
-    /// `device` None, a name not saved here is looked up on every paired device too. `unreached` names the devices
-    /// whose index could not be read.
+    /// `device` None, a name not saved here is looked up on every paired device too. Keep partial
+    /// publications distinct from devices that did not answer.
     pub async fn stored_session(
         &self,
         session: &str,
         device: Option<&Option<ControlDevice>>,
-    ) -> R<(Option<StoredSession>, Vec<String>)> {
+    ) -> R<(Option<StoredSession>, LookupGaps)> {
         let where_: Option<Option<String>> =
             device.map(|device| device.as_ref().map(|device| device.id.clone()));
         let find = || -> R<Option<StoredSession>> {
@@ -916,16 +935,17 @@ impl AgentControl {
                     .collect(),
             )
         };
+        let mut gaps = LookupGaps::default();
         if let Some(known) = find()? {
-            return Ok((Some(known), Vec::new()));
+            return Ok((Some(known), gaps));
         }
         let load = |device_id: Option<String>| async move {
             let rows = self
                 .over_link(LinkRead::Retry, device_id.as_deref(), || {
-                    self.host.stored(device_id.as_deref(), None)
+                    self.host.stored_lookup(device_id.as_deref())
                 })
                 .await;
-            let rows = match rows {
+            let (rows, incomplete) = match rows {
                 Ok(rows) => rows,
                 // This computer's index is read through omp's own session code (the stock helper): its error alone said
                 // nothing of what the call did or that it can pass later.
@@ -943,21 +963,28 @@ impl AgentControl {
             for row in rows {
                 mem.stored.set(&row.id.clone(), row);
             }
-            Ok(())
+            Ok(incomplete)
         };
         if let Some(device) = device {
             if let Some(device) = device {
                 self.reach(device.clone()).await?;
             }
-            load(device.as_ref().map(|device| device.id.clone())).await?;
-            return Ok((find()?, Vec::new()));
+            if load(device.as_ref().map(|device| device.id.clone())).await? {
+                gaps.incomplete.push(
+                    device
+                        .as_ref()
+                        .map_or_else(|| "this computer".into(), |d| d.name.clone()),
+                );
+            }
+            return Ok((find()?, gaps));
         }
-        load(None).await?;
+        if load(None).await? {
+            gaps.incomplete.push("this computer".into());
+        }
         if let Some(local) = find()? {
-            return Ok((Some(local), Vec::new()));
+            return Ok((Some(local), gaps));
         }
         let paired = self.host.state().devices.clone();
-        let mut unreached = Vec::new();
         let lookups = paired.iter().map(|device| {
             let load = &load;
             super::util::join::boxed(async move {
@@ -967,11 +994,87 @@ impl AgentControl {
         });
         let results = super::util::join::all(lookups.collect()).await;
         for (device, result) in paired.iter().zip(results) {
-            if result.is_err() {
-                unreached.push(device.name.clone());
+            match result {
+                Err(_) => gaps.offline.push(device.name.clone()),
+                Ok(true) => gaps.incomplete.push(device.name.clone()),
+                Ok(false) => {}
             }
         }
-        Ok((find()?, unreached))
+        Ok((find()?, gaps))
+    }
+
+    /// A tab id can look like a saved id. Diagnose it only after the saved lookup
+    /// missed, and only from an actual current or former tab on the requested host.
+    pub(super) fn missing_reopen(
+        &self,
+        caller: &ControlTab,
+        id: &str,
+        target: &DeviceScope,
+        gaps: LookupGaps,
+    ) -> Fail {
+        let state = self.host.state();
+        let on_target = |device: Option<&str>| {
+            target
+                .as_ref()
+                .is_none_or(|d| device == d.as_ref().map(|d| d.id.as_str()))
+        };
+        if let Some(tab) = state
+            .tabs(&caller.tab_id)
+            .unwrap_or_default()
+            .iter()
+            .find(|tab| {
+                on_target(tab.device.as_deref())
+                    && (tab.tab_id == id || tab.former_ids.iter().any(|old| old == id))
+            })
+        {
+            if tab.hidden {
+                return Fail::Tool(HIDDEN_SESSION.into());
+            }
+            let action = if tab.tab_id == caller.tab_id {
+                "This is your current tab.".to_owned()
+            } else {
+                format!(
+                    "Use open tab {} directly with momo_session_read or momo_session_send.",
+                    tab.tab_id
+                )
+            };
+            return Fail::Tool(format!(
+                "\"{id}\" is a tab id. {action} Reopen takes a saved id from momo_sessions with scope stored{}.",
+                gaps.describe()
+            ));
+        }
+        if let Some(fate) = self.fate_of(&state, id)
+            && on_target(fate.session.device.as_deref())
+        {
+            if fate.state == FateState::Deleted {
+                return session_deleted(id, fate);
+            }
+            if fate.session.hidden {
+                return Fail::Tool(HIDDEN_SESSION.into());
+            }
+            if fate.session.path.as_deref() != Some(id)
+                && saved_id_of_path(fate.session.path.as_deref()).as_deref() != Some(id)
+                && fate
+                    .session
+                    .native_handle
+                    .as_ref()
+                    .is_none_or(|handle| handle.native_id != id)
+            {
+                return Fail::Tool(format!(
+                    "\"{id}\" was a tab id for a closed session. For reopen use its saved id from momo_sessions with scope stored{}.",
+                    gaps.describe()
+                ));
+            }
+        }
+        let place = match target {
+            Some(Some(target)) => format!("on {}", target.name),
+            Some(None) => "on this computer".to_owned(),
+            None => "on this computer or a paired device".to_owned(),
+        };
+        Fail::Tool(format!(
+            "Could not find saved session \"{id}\" {place}{}. Check momo_sessions with scope stored and the owning device. Use the saved id from a row marked for reopen.",
+            gaps.describe()
+        ))
     }
 
     /// `#resolveAny`: an open session, or a saved one (open in a tab: that tab). `device`: where a saved id is looked up.
@@ -995,7 +1098,7 @@ impl AgentControl {
             };
             return fail(format!(
                 "No session \"{session}\" open in this app or saved {where_}{}. Call momo_sessions (scope app for open ones, scope stored for saved ones, with device for a paired device's) and use an id it lists.",
-                unreached_text(&found.unreached)
+                found.gaps.describe()
             ));
         };
         let Target::Tab(tab) = target else {
@@ -1029,8 +1132,13 @@ impl AgentControl {
         }
         let Some(target) = found.target else {
             return fail(format!(
-                "No session \"{session}\" open in this app or saved{}. Call momo_sessions (scope app for every window, scope stored for saved ones) and use an id it lists.",
-                unreached_text(&found.unreached)
+                "No session \"{session}\" open in this app or saved{}. Check momo_sessions (scope app or stored) and follow the row's instructions.{}",
+                found.gaps.describe(),
+                if verb == "send to" {
+                    " For a bot's Home use bot:<name> here or bot:<name>@<device> on a paired device."
+                } else {
+                    ""
+                }
             ));
         };
         let tab = match target {
@@ -1071,6 +1179,16 @@ impl AgentControl {
             }
             Rejoined::Nowhere(now) => now,
         };
+        if now.history_only {
+            return fail(super::text::HISTORY_ONLY);
+        }
+        if now.native_handle.is_some() {
+            // This is still the closed tab's record. The owner did not list
+            // its journal and the old tab id cannot serve as a saved id.
+            return fail(
+                "The owning computer did not list a saved id for this tab. Check momo_sessions with scope stored on that computer.",
+            );
+        }
         // What a computer lists as held is its windows' tabs and the tabs it runs for devices that are attached. A
         // paired device's tab restored by a relaunch and not shown since runs no omp and tells no computer.
         fail(format!(
@@ -1124,12 +1242,16 @@ impl AgentControl {
                     self.host.stored(row.device.as_deref(), None)
                 })
                 .await?;
-            let current = rows
-                .into_iter()
-                .find(|entry| entry.path == row.path)
-                .unwrap_or_else(|| row.clone());
-            self.mem().stored.set(&current.id.clone(), current.clone());
-            Ok::<_, Fail>(current)
+            // A remembered tab carries a provider id, while the owner's saved
+            // list carries its journal. Cache only an id the list actually returned.
+            let journal =
+                super::sessions::native_history_ref(&row.path, row.native_handle.as_ref());
+            let path = journal.as_deref().unwrap_or(&row.path);
+            if let Some(current) = rows.into_iter().find(|entry| entry.path == path) {
+                self.mem().stored.set(&current.id, current.clone());
+                return Ok::<_, Fail>(current);
+            }
+            Ok(row.clone())
         }
         .await;
         let now = match now {
@@ -1154,14 +1276,12 @@ impl AgentControl {
         if now.elsewhere.is_none() {
             return Ok(Rejoined::Nowhere(now));
         }
-        Ok(Rejoined::Joined(self.join(caller, &now).await?))
-    }
-
-    /// `#join`: joins a saved session open in a tab elsewhere: a tab in the caller's window that views that tab's omp
-    /// (the host's `tab.open`, or this computer's view of a tab it runs for a paired device), never a second omp on
-    /// its file. It nests under nobody and is not "opened by you".
-    pub async fn join(&self, caller: &ControlTab, row: &StoredSession) -> R<ControlTab> {
-        self.join_resolved(caller, row, None).await
+        let (tab, kept) = self.join(caller, &now, None).await?;
+        Ok(if kept {
+            Rejoined::Held(tab)
+        } else {
+            Rejoined::Joined(tab)
+        })
     }
 
     pub(super) async fn join_resolved(
@@ -1170,6 +1290,19 @@ impl AgentControl {
         row: &StoredSession,
         resume_handle: Option<crate::agent::ResumeHandle>,
     ) -> R<ControlTab> {
+        self.join(caller, row, resume_handle)
+            .await
+            .map(|(tab, _)| tab)
+    }
+
+    /// `#join`: use a saved session's existing holder or make a mirror. Only
+    /// the new mirror may be released after a send, answer or report.
+    async fn join(
+        &self,
+        caller: &ControlTab,
+        row: &StoredSession,
+        resume_handle: Option<crate::agent::ResumeHandle>,
+    ) -> R<(ControlTab, bool)> {
         let home = row
             .device
             .as_deref()
@@ -1196,7 +1329,7 @@ impl AgentControl {
             tabs.into_iter()
                 .find(|entry| entry.tab_id == spawned.tab_id)
         });
-        let Some(joined) = joined else {
+        let Some(mut joined) = joined else {
             return fail(format!(
                 "\"{}\" was joined as {}, and that tab closed again.",
                 one_line(&stored_title(row), 80),
@@ -1205,13 +1338,10 @@ impl AgentControl {
         };
         // A view just attached names nothing until its omp says: it is the saved session it joined.
         if joined.title.is_empty() && joined.task.as_deref().is_none_or(str::is_empty) {
-            Ok(ControlTab {
-                title: stored_title(row),
-                ..joined
-            })
-        } else {
-            Ok(joined)
+            joined.title = stored_title(row);
         }
+        let kept = spawned.kept_holder(Some(&joined));
+        Ok((joined, kept))
     }
 
     /// `#whenReady`: waits for a started tab to be ready, however long its start takes (queued, an omp slow to
@@ -1319,7 +1449,9 @@ impl AgentControl {
         let found = self.find(tabs, session, None).await?.target;
         let row = match found {
             Some(Target::Stored(row))
-                if !row.hidden && self.own_closed(&self.host.state(), caller, &row) =>
+                if !row.hidden
+                    && !row.history_only
+                    && self.own_closed(&self.host.state(), caller, &row) =>
             {
                 row
             }
@@ -1341,7 +1473,10 @@ impl AgentControl {
             .spawn(
                 &caller.tab_id,
                 &SpawnRequest {
-                    session_path: Some(row.path.clone()),
+                    session_path: Some(
+                        super::sessions::native_history_ref(&row.path, row.native_handle.as_ref())
+                            .unwrap_or_else(|| row.path.clone()),
+                    ),
                     device: Some(row.device.clone()),
                     ..SpawnRequest::default()
                 },

@@ -154,7 +154,7 @@
     {
       "name": "momo_sessions",
       "label": "Momo sessions",
-      "description": "List open sessions and paired devices, or search saved sessions.\nShare the saved id and reply to the session in the message. Tab ids vary by computer and launch. Hidden sessions stay private. See skill://momo.",
+      "description": "List open sessions and devices. With scope stored, follow each row's action. Use momo_session_read for read-only history. Use saved ids across devices for workers, bot:<name>@<device> for paired bot Homes. Tab ids are local. Hidden sessions stay private. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -214,7 +214,7 @@
     {
       "name": "momo_session_open",
       "label": "Open Momo session",
-      "description": "Open independent workers directly in one momo_session_open { sessions: [...] } call.\nBots give each an item, folder and message. Queued workers start automatically. See skill://momo.",
+      "description": "Open independent workers via momo_session_open { sessions: [...] }. Give new bot workers item, folder and message. Queued opens start automatically.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -244,7 +244,7 @@
           },
           "folder": {
             "type": "string",
-            "description": "Defaults to your folder. Absolute or relative locally. Other devices require absolute paths and default to their workspace."
+            "description": "Defaults to your folder locally. Paired paths must be absolute and default to the host workspace."
           },
           "device": {
             "type": "string",
@@ -252,7 +252,7 @@
           },
           "reopen": {
             "type": "string",
-            "description": "Saved id from momo_sessions scope stored. Uses the original folder only. Omit worktree and mode."
+            "description": "Saved id marked for reopen in momo_sessions scope stored. Keeps account and folder. Omit item, worktree, mode and throwaway."
           },
           "restore": {
             "type": "boolean",
@@ -297,7 +297,7 @@
           },
           "item": {
             "type": "string",
-            "description": "Bot item number or id. Links worker, moves planned to working. For review or throwaway checks reuse the item and omit worktree to read its checkout."
+            "description": "Bot item number or id. Omit worktree for review or throwaway. Use momo_session_send {item,message,request_id} for holders. Once released, reuse item and folder with worktree:false."
           },
           "sessions": {
             "type": "array",
@@ -378,7 +378,7 @@
               },
               "additionalProperties": false
             },
-            "description": "Batch replaces single-session fields. Same rules per worker, including model."
+            "description": "Same rules per worker, including model. No item with reopen."
           },
           "show": {
             "type": "string",
@@ -397,13 +397,13 @@
     {
       "name": "momo_session_send",
       "label": "Message Momo session",
-      "description": "Message an open session as an agent, optionally with attachments. Starts idle sessions, wakes result waits and queues during startup or work. Never resend a queued message. Does not interrupt tools or answer a pending user question. Check the receipt. Replies use your saved id. See skill://momo.",
+      "description": "Message an open session or continue a closed worker you opened. Follow momo_sessions scope stored for other saved sessions. Starts idle sessions, wakes result waits and queues during startup or work. Never resend a queued message. Does not interrupt tools or answer a pending user question. Check the receipt. See skill://momo.",
       "parameters": {
         "type": "object",
         "properties": {
           "session": {
             "type": "string",
-            "description": "Saved id (momo_sessions or message \"session\", stable across devices/restarts), local tab id (old ids still work here) or title. Unique prefixes work. Ambiguous matches fail. Or bot:<name> (opens local home if closed) or bot:<name>@<device> (paired, only if this device is in reach)."
+            "description": "Worker saved id across devices, local tab id or title. Unique prefixes work. Ambiguous matches fail. For a bot's Home use bot:<name> locally or bot:<name>@<device> on a paired host that allows access. A Home's journal id is for listing only."
           },
           "sessions": {
             "type": "array",
