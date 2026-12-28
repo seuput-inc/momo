@@ -1124,10 +1124,27 @@ impl BuildSweep<'_> {
                 crate::disk::inspect_integration(git, repo, checkout, cutoff, scope).await?
             }
         };
-        let judged = match inspection {
+        let mut judged = match inspection {
             Reclaim::Keep(reason) => return Ok(Reclaim::Keep(reason)),
             Reclaim::Ready(judged) => judged,
         };
+        let mut hook = None;
+        if let BuildKind::Merged { branch, tip } = kind
+            && judged.has_dependencies()
+        {
+            match crate::pool::worker_setup::builds::restoration(
+                self.ctx, git, repo, checkout, branch, tip,
+            )
+            .await
+            {
+                Ok(digest) => hook = Some(digest),
+                Err(reason) => {
+                    judged.keep_dependencies();
+                    crate::disk::report_build_hold(Path::new(checkout), reason);
+                }
+            }
+        }
+        let removing_dependencies = judged.has_dependencies();
         #[cfg(test)]
         tests::judged(checkout).await;
         let Some(aside) = judged.set_aside(&go) else {
@@ -1152,6 +1169,17 @@ impl BuildSweep<'_> {
             }
             (settled, _) => settled,
         };
+        // Dropping an unsettled move restores the original directories.
+        if removing_dependencies
+            && !crate::pool::worker_setup::builds::still_restorable(
+                self.ctx,
+                repo,
+                checkout,
+                hook.as_deref(),
+            )
+        {
+            return Ok(Reclaim::Keep("restoration_changed"));
+        }
         let commit = claim.commit(|| false);
         Ok(
             match settled.and_then(|aside| aside.confirm(&|| go() && commit())) {

@@ -84,6 +84,21 @@ pub struct Judged {
 }
 
 impl Judged {
+    pub fn has_dependencies(&self) -> bool {
+        self.candidates
+            .iter()
+            .any(|c| Path::new(&c.entry).ends_with("node_modules"))
+    }
+
+    /// A merged checkout with no safe way to restore its dependencies
+    /// can still return its other verified outputs.
+    pub fn keep_dependencies(&mut self) {
+        let before = self.candidates.len();
+        self.candidates
+            .retain(|c| !Path::new(&c.entry).ends_with("node_modules"));
+        self.expected -= before - self.candidates.len();
+    }
+
     /// Ignored directories can acquire user files without changing git status
     /// or the directory id. Inspect their contents again with the locks held.
     pub(super) async fn recheck(self, scope: &Scope) -> Result<Option<Self>, Fault> {
@@ -1073,6 +1088,15 @@ pub(super) mod at {
             }
             if !matches!(cache, "target" | "out" | "dist") || self.stamp.is_some() {
                 return false;
+            }
+            // A build command proves the output directory, not a document
+            // copied there. Stamped Momo output was checked above.
+            if matches!(cache, "dist" | "out")
+                && path.extension().is_some_and(|ext| {
+                    ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("pdf")
+                })
+            {
+                return true;
             }
             if place.proof == super::Proof::Cargo && top {
                 return !matches!(

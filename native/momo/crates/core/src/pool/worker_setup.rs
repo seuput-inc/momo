@@ -63,7 +63,9 @@ impl Ctx {
                 result = async {
                     let primary = desktop_gui::repository::checkout_primary(&cwd, &tree).await?;
                     if let Some(restore) = restore {
-                        // Two tabs can take up the same checkout at once.
+                        // Hold through completion: a second tab must see the consumed
+                        // receipt, and the hook can come from the primary checkout.
+                        // The supervisor bounds this section with its 120 s deadline.
                         let _lock = checkout::lock(&primary).await;
                         let branch = tree["branch"].as_str().unwrap_or_default();
                         if !restore.authorized(&primary, &cwd, branch).await {
