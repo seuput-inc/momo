@@ -1,13 +1,18 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { TERMINAL_OUTPUT_BUDGET, TERMINAL_POLL_MAX_WAIT_MS } from "../../../shared/terminal-types";
+import { quietBots } from "../../dev-harness/fixture-quiet-bot";
 import { resetShellModeForTests } from "../../hooks/use-shell-mode";
 import { FILE_DRAG_TYPE } from "../../lib/file-drag";
 import { I18nProvider, translate } from "../../lib/i18n";
 import { WRITE_CHECK_MS } from "../../lib/terminal-poll";
+import { useBotsStore } from "../../stores/bots";
 import { useTabsStore } from "../../stores/tabs";
+import { useTerminalCommandsStore } from "../../stores/terminal-commands";
+import { dispatch } from "../../test-support/dom-fixture";
+import { TerminalCommandsDialog } from "./TerminalCommandsDialog";
 import { type TerminalMount, TerminalPanel, TerminalViewport } from "./TerminalPanel";
 
 const { document, window, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -37,6 +42,29 @@ async function mount(element: React.ReactNode) {
 	await act(async () => root?.render(<I18nProvider>{element}</I18nProvider>));
 }
 describe("TerminalPanel", () => {
+	it("labels saved folders on the terminal's host and keeps the real path when updating a command", async () => {
+		const { state } = useBotsStore.getState();
+		const { commands, save } = useTerminalCommandsStore.getState();
+		onTestFinished(() => {
+			useBotsStore.setState({ state });
+			useTerminalCommandsStore.setState({ commands, save });
+		});
+		const folder = "/fixture/.momo/bots/모모-2";
+		const bot = { ...quietBots("/sessions/home.jsonl", true)[0]!, name: "모모", folder };
+		useBotsStore.setState({ state: { ...state, bots: [bot, { ...bot, device: "host", name: "Peer" }] } });
+		const build = { id: "build", label: "Build", command: "bun run build", folder };
+		const other = { ...build, id: "other", folder: "/code/모모-2" };
+		const write = vi.fn().mockResolvedValue(undefined);
+		useTerminalCommandsStore.setState({ commands: [build, other], save: write });
+		await mount(<TerminalCommandsDialog device="host" folder={folder} onClose={vi.fn()} open />);
+		const [first, second] = document.querySelectorAll("[data-terminal-commands] li");
+		expect(first.textContent).toContain("Peer");
+		expect(first.textContent).not.toContain("모모-2");
+		expect(second.textContent).toContain("모모-2");
+		await dispatch(first.querySelector('[aria-label="Edit Build"]')!, new window.Event("click", { bubbles: true }));
+		await dispatch(document.querySelector("form")!, new window.Event("submit", { bubbles: true, cancelable: true }));
+		expect(write).toHaveBeenCalledWith([build, other]);
+	});
 	it("runs a paired host's tab on the host's terminals through the same request, its shells asked by tab", async () => {
 		const request = vi.fn().mockRejectedValue(new Error("Host offline"));
 		const shells = vi.fn().mockResolvedValue([]);

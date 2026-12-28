@@ -124,7 +124,7 @@ describe("Resources popover › Memory", () => {
 		expect(sessions.act).not.toHaveBeenCalled();
 	});
 
-	it("uses the picked computer's bot name for folder labels and keeps the actual path for sleep", async () => {
+	function botResources() {
 		const { state } = useBotsStore.getState();
 		const readHost = hostUse.getMockImplementation();
 		onTestFinished(() => {
@@ -138,10 +138,36 @@ describe("Resources popover › Memory", () => {
 		useBotsStore.setState({ state: { ...state, bots } });
 		useRemoteStore.setState({ state: { hosts: [{ deviceId: "pc-b", state: "online" }] } as never });
 		const usage = resourceUsageFixture();
-		usage.groups = [{ ...usage.groups[0], key: folder, name: "모모-2", workspaces: [0] }];
-		Object.assign(usage.workspaces[0], { path: folder, name: "모모-2", repo: folder, repoName: "모모-2" });
 		workspaceUse.mockResolvedValueOnce(usage);
 		hostUse.mockImplementation(async (_device, detail) => machineResources(usage, detail));
+		return { folder, usage };
+	}
+
+	it("shows the selected host's bot in terminal titles, paths and owner labels and keeps custom titles", async () => {
+		const { folder, usage } = botResources();
+		Object.assign(usage.ptys[0], { cwd: folder, title: "모모-2", ownerLabel: "Build chat" });
+		Object.assign(usage.ptys[1], { workspace: folder, ownerLabel: "모모-2", title: "Run 모모-2" });
+		await mount(<MemoryPane pty />);
+		const shell = () => all("[data-resource-pty='fixture-terminal']")[0];
+		expect(shell().getAttribute("title")).toBe("모모");
+		expect(shell().textContent).toContain("Build chat · 모모");
+		expect(shell().textContent).not.toContain("모모-2");
+		await click(all("[data-resources-machine='pc-b'] button")[0]);
+		expect(shell().getAttribute("title")).toBe("Peer");
+		expect(shell().textContent).toContain("Build chat · Peer");
+		expect(shell().textContent).not.toContain("모모-2");
+		const other = all("[data-resource-pty='fixture-dev-server']")[0];
+		expect(other.textContent).toContain("Run 모모-2");
+		expect(other.textContent).toContain("Peer · /work/website");
+		expect(other.getAttribute("title")).toBe("/work/website");
+		await click(shell().querySelector("[data-resource-close-pty]"));
+		expect(all("[data-resource-confirm]")[0].textContent).toContain("Peer · 4732");
+	});
+
+	it("uses the picked computer's bot name for folder labels and keeps the actual path for sleep", async () => {
+		const { folder, usage } = botResources();
+		usage.groups = [{ ...usage.groups[0], key: folder, name: "모모-2", workspaces: [0] }];
+		Object.assign(usage.workspaces[0], { path: folder, name: "모모-2", repo: folder, repoName: "모모-2" });
 		await mount(<MemoryPane />);
 		const labels = () => all(`[data-resource-group='${folder}'] button[aria-expanded]`).map(row => row.textContent);
 		expect(labels()).toEqual(["모모", "모모"]);

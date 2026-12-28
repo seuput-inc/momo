@@ -560,7 +560,9 @@ export function ScheduleDialog({
 				</FieldLabel>
 				{form.fixed ? (
 					<div className="flex flex-col gap-0.5" data-schedule-fixed-trigger>
-						<span className="text-sc-md text-(--sc-text)">{frequencySummary(form.fixed)}</span>
+						<span className="text-sc-md text-(--sc-text)">
+							{frequencySummary(form.fixed, path => nameOfBot(path, device))}
+						</span>
 						<span className="text-sc-xs text-(--sc-text-muted)">{t("schedules.field.triggerFixed")}</span>
 					</div>
 				) : (

@@ -164,7 +164,8 @@ export function SchedulesSection() {
 	const lastRun = (id: string) => state.runs.find(run => run.scheduleId === id && run.status !== "running");
 	const names = new Map(state.schedules.map(schedule => [schedule.id, schedule.name]));
 	const runs = showAllRuns ? state.runs : state.runs.slice(0, RUNS_SHOWN);
-	const groups = groupsOf(state.schedules, query, cwd => nameOfBot(cwd, device));
+	const nameForFolder = (path: string) => nameOfBot(path, device);
+	const groups = groupsOf(state.schedules, query, nameForFolder);
 	const toggleLog = (runId: string) => setOpenLog(current => (current === runId ? null : runId));
 	const newButton = (
 		<Button
@@ -203,7 +204,7 @@ export function SchedulesSection() {
 								)
 							)}
 							<span className="omp-sched-detail min-w-0 truncate">
-								{frequencySummary(schedule.frequency)}
+								{frequencySummary(schedule.frequency, nameForFolder)}
 								{schedule.model ? ` · ${schedule.model}` : ""}
 							</span>
 							<span className="shrink-0" data-schedule-next>
@@ -309,6 +310,7 @@ export function SchedulesSection() {
 			{view === "runs" ? (
 				<SettingsSection id="settings-schedules-all-runs">
 					<RunsTable
+						botName={nameForFolder}
 						device={device}
 						onOpenSession={run => {
 							if (run.session)
@@ -542,6 +544,7 @@ const RUNS_HEAD = cx(RUNS_CELL, "text-sc-xs font-medium whitespace-nowrap text-(
 const RUNS_COLUMNS = ["schedule", "trigger", "status", "started", "duration", "usage"] as const;
 
 function RunsTable({
+	botName,
 	runs,
 	schedules,
 	device,
@@ -550,6 +553,7 @@ function RunsTable({
 	onRunAgain,
 	onOpenSession,
 }: {
+	botName: (path: string) => string | undefined;
 	runs: readonly ScheduleRun[];
 	schedules: readonly Schedule[];
 	device: string | undefined;
@@ -601,7 +605,7 @@ function RunsTable({
 									<td className={cx(RUNS_CELL, "max-w-[12rem] truncate text-(--sc-text-muted)")}>
 										{run.trigger === "schedule"
 											? schedule
-												? frequencySummary(schedule.frequency)
+												? frequencySummary(schedule.frequency, botName)
 												: "—"
 											: t(`schedules.trigger.${run.trigger}`)}
 									</td>

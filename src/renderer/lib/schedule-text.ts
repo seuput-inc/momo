@@ -69,7 +69,7 @@ function list(items: string[], type: "conjunction" | "disjunction"): string {
  * "Every 2 h" / "Every day at 09:30" / "Mon, Wed at 09:30" / "Once at 09:30" / "On a webhook call" / "GitHub pull
  * requests in owner/name" / "When files change under src" / "New commits on main" / "When a session finishes a turn".
  */
-export function frequencySummary(frequency: ScheduleFrequency): string {
+export function frequencySummary(frequency: ScheduleFrequency, botName?: (path: string) => string | undefined): string {
 	switch (frequency.kind) {
 		case "interval":
 			return frequency.minutes % 60 === 0
@@ -91,12 +91,13 @@ export function frequencySummary(frequency: ScheduleFrequency): string {
 			return translate("schedules.cron", { expr: frequency.expr });
 		case "event": {
 			const by = frequency.by ? translate("schedules.event.by", { time: formatClock(frequency.by) }) : "";
-			return `${eventSummary(frequency.event)}${by}`;
+			return `${eventSummary(frequency.event, botName)}${by}`;
 		}
 	}
 }
 
-function eventSummary(event: ScheduleEvent): string {
+function eventSummary(event: ScheduleEvent, botName?: (path: string) => string | undefined): string {
+	const folder = (path: string) => botName?.(path) ?? (basename(path) || path);
 	switch (event.source) {
 		case "webhook":
 			return event.signedBy
@@ -125,7 +126,7 @@ function eventSummary(event: ScheduleEvent): string {
 				event.contains ? translate("schedules.event.githubContains", { text: event.contains }) : "",
 			].join("");
 		case "files":
-			return translate("schedules.event.files", { path: basename(event.path) || event.path });
+			return translate("schedules.event.files", { path: folder(event.path) });
 		case "git":
 			return translate("schedules.event.git", { branch: event.branch });
 		case "session": {
@@ -134,7 +135,7 @@ function eventSummary(event: ScheduleEvent): string {
 				"disjunction",
 			);
 			return event.folder
-				? translate("schedules.event.sessionIn", { what, folder: basename(event.folder) || event.folder })
+				? translate("schedules.event.sessionIn", { what, folder: folder(event.folder) })
 				: translate("schedules.event.session", { what });
 		}
 		case "email":

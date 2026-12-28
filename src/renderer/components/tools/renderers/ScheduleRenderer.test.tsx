@@ -1,8 +1,10 @@
 /** `momo_schedule` in the transcript: one line per action, a webhook card without its key, the rest generic. */
 
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
+import * as botNames from "../../../lib/bot-folder-name";
 import { I18nProvider } from "../../../lib/i18n";
+import * as remote from "../../../stores/remote";
 import { getToolRenderer } from "../index";
 import { GenericRenderer } from "./GenericRenderer";
 import { ScheduleRenderer } from "./ScheduleRenderer";
@@ -34,6 +36,31 @@ describe("ScheduleRenderer", () => {
 			render({ action: "create", name: "PRs", on: { source: "github", repo: "octo/app", events: ["pr_merged"] } }),
 		).toContain("GitHub merged pull requests in octo/app");
 		expect(render({ action: "create", name: "Later", in_minutes: 15 })).toContain("In 15 min");
+	});
+
+	it("labels watched folders on the computer where the schedule runs", () => {
+		const folder = "/fixture/.momo/bots/모모-2";
+		const lookup = vi.spyOn(botNames, "useBotFolderName").mockReturnValue(
+			botNames.botFolderNames([
+				{ folder, name: "모모" },
+				{ folder, name: "Courier", device: "mac" },
+			]),
+		);
+		const focused = vi.spyOn(remote, "useFocusedTabDevice").mockReturnValue("mac");
+		const hosts = vi
+			.spyOn(remote, "usePairedHosts")
+			.mockReturnValue([{ deviceId: "mac", name: "Office Mac", state: "online" }]);
+		onTestFinished(() => {
+			lookup.mockRestore();
+			focused.mockRestore();
+			hosts.mockRestore();
+		});
+		const watch = { action: "create", name: "Watch", on: { source: "files", path: folder } };
+		expect(render(watch)).toContain("under Courier");
+		expect(render({ ...watch, device: "local" })).toContain("under 모모<");
+		expect(render({ ...watch, device: "office" })).toContain("under Courier");
+		expect(render({ ...watch, target: "bot:모모" })).toContain("under 모모<");
+		expect(render({ ...watch, device: "Other" })).toContain("under 모모-2");
 	});
 
 	it("shows a webhook routine's path and never its key", () => {

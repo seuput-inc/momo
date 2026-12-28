@@ -158,12 +158,24 @@ describe("SchedulesSection", () => {
 		const bot = { ...quietBots("/sessions/home", true)[0]!, folder, name: "Courier" };
 		useBotsStore.setState({ state: { ...original, bots: [bot] } });
 		useSessionStore.setState({ cwd: folder });
-		state.schedules = [{ ...SCHEDULE, cwd: folder }];
+		state.schedules = [
+			{ ...SCHEDULE, cwd: folder, frequency: { kind: "event", event: { source: "files", path: folder } } },
+			{
+				...SCHEDULE,
+				id: "s2",
+				cwd: folder,
+				frequency: { kind: "event", event: { source: "session", events: ["done"], folder } },
+			},
+		];
 		try {
 			await mount();
 			const heading = document.body.querySelector("[data-schedule-group] h3");
 			expect(heading?.textContent).toContain(bot.name);
 			expect(heading?.textContent).not.toContain("모모-2");
+			expect(document.body.querySelector('[data-schedule="s1"]')?.textContent).toContain(
+				"When files change under Courier",
+			);
+			expect(document.body.querySelector('[data-schedule="s2"]')?.textContent).toContain("in Courier");
 			await click(document.body.querySelector("[data-schedule-new]"));
 			expect(document.body.querySelector("[data-schedule-cwd]")?.textContent).toBe(bot.name);
 			await type("Name", "Review");

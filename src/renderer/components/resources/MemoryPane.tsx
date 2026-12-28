@@ -496,6 +496,13 @@ export function MemoryPane({
 		if (!path || (name && name !== path && name !== pathBaseName(path))) return name;
 		return botFolderName(path, device ?? undefined) ?? name;
 	};
+	// The shell may have started in a different folder from the tab that owns it.
+	const terminals = usage.ptys.map(row => ({
+		...row,
+		title: folderLabel(row.cwd, row.title),
+		ownerLabel: row.ownerLabel && folderLabel(row.workspace || row.cwd, row.ownerLabel),
+		cwdLabel: folderLabel(row.cwd, row.cwd),
+	}));
 	const workspaceForDisplay = (index: number) => {
 		const workspace = usage.workspaces[index];
 		const { repo, repoName } = workspace;
@@ -546,7 +553,7 @@ export function MemoryPane({
 				onToggle={() => toggle(key)}
 				open={open.has(key)}
 			>
-				{sorted([...workspace.sessions, ...(workspace.terminals ?? []).map(i => usage.ptys[i])], sort, row =>
+				{sorted([...workspace.sessions, ...(workspace.terminals ?? []).map(i => terminals[i])], sort, row =>
 					"incarnation" in row ? row.title : sessionName(row),
 				).map(row => {
 					if ("incarnation" in row)
@@ -692,7 +699,7 @@ export function MemoryPane({
 				<>
 					{columns}
 					<ul>
-						{sorted(usage.ptys, sort).map(row => (
+						{sorted(terminals, sort).map(row => (
 							<ResourceRow
 								key={row.id}
 								attrs={{ "data-resource-pty": row.id }}
@@ -706,12 +713,12 @@ export function MemoryPane({
 										: row.attached
 											? t("resources.attached")
 											: t("resources.detached"),
-									row.ownerLabel,
-									row.cwd,
+									row.ownerLabel !== row.cwdLabel && row.ownerLabel,
+									row.cwdLabel,
 								]
 									.filter(Boolean)
 									.join(" · ")}
-								title={row.cwd}
+								title={row.cwdLabel}
 								bytes={row.bytes}
 								cpuPercent={row.cpuPercent}
 								actions={
