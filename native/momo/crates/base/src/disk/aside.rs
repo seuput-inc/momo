@@ -1173,10 +1173,11 @@ pub(super) mod at {
                 }
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
                     let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
-                    let generated = if self.cargo && entry.os() == "out" {
+                    // The same run covers all descendants, including a nested out/.
+                    let generated = if script.is_none() && self.cargo && entry.os() == "out" {
                         script_run(dir, path)
                     } else {
-                        None
+                        script
                     };
                     self.inside(&inner, &at, generated)?;
                 }

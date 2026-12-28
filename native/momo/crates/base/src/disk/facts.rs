@@ -1310,6 +1310,10 @@ pub(super) mod tests {
         let git = git();
         let scope = Scope::detached();
         let merged = || inspect_merged(&git, primary, cwd, branch, &tip, &scope);
+        let unit = "release/build/bindings/1234567890abcdef";
+        let nested = format!("{unit}/out/generated/out/module.rs");
+        let stamp =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
         let build = || {
             let put = |name: &str, text: &str| {
                 let path = target.join(name);
@@ -1337,12 +1341,37 @@ pub(super) mod tests {
                     "3c7726660e727e64",
                 );
             }
+            // A copy can round both timestamps to the same second.
+            let marker = format!("{unit}/fingerprint/run-build-script-build-script-build");
+            put(&nested, "generated");
+            put(&marker, "3c7726660e727e64");
+            for name in [&nested, &marker] {
+                fs::File::open(target.join(name))
+                    .unwrap()
+                    .set_modified(stamp)
+                    .unwrap();
+            }
         };
         build();
         let pressure = crate::clock::now_ms().saturating_sub(1_800_000);
         assert!(set_aside(&git, primary, cwd, pressure).await.is_none());
         let idle = set_aside(&git, primary, cwd, u64::MAX).await.unwrap();
         let idle_count = idle.free(&scope).await.unwrap().1;
+        build();
+        // A later edit in the same second must still protect the entire target.
+        fs::File::open(target.join(&nested))
+            .unwrap()
+            .set_modified(stamp + std::time::Duration::from_millis(1))
+            .unwrap();
+        assert!(
+            merged()
+                .await
+                .unwrap()
+                .ready()
+                .unwrap()
+                .candidates
+                .is_empty()
+        );
         build();
         for name in [
             "notes.rs",
