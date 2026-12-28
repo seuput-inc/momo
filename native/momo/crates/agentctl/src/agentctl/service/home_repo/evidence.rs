@@ -62,6 +62,97 @@ fn journal_key(handle: &ResumeHandle) -> Option<String> {
     )))
 }
 
+/// An owner instruction belongs to the conversation even when there is no
+/// learning turn or verified Git binding. Only the lane supplies identities.
+#[derive(Default)]
+pub(crate) struct SessionPrivacy {
+    home: std::sync::Weak<super::HomeRepo>,
+    previous: Option<String>,
+    before_name: Option<bool>,
+}
+
+impl SessionPrivacy {
+    /// Resolve only the local flag store. A first prompt can precede the
+    /// pool's session path, and a switch can precede its new backend. This
+    /// lookup must never grant a HomeTurn, read documents or submit work.
+    pub(crate) fn attach(&mut self, lane: &str) {
+        use crate::relock::Relock;
+        if !self.waiting() || self.home.upgrade().is_some() {
+            return;
+        }
+        let instances = super::super::INSTANCES.relock();
+        let mut homes = instances.values().filter_map(|control| {
+            let local = control.host.state().tabs.iter().any(|tab| {
+                !tab.viewing && tab.device.is_none() && tab.lane_tab.as_deref() == Some(lane)
+            });
+            if !local || control.host.port().is_closed() {
+                return None;
+            }
+            Some(&control.home.connection.get()?.home)
+        });
+        if let Some(home) = homes.next()
+            && homes.next().is_none()
+        {
+            self.home = std::sync::Arc::downgrade(home);
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.previous.is_some() || self.before_name.is_some()
+    }
+
+    pub(crate) fn leave(&mut self, handle: &ResumeHandle) {
+        // If the pool has not published the lane yet, a provisional ID
+        // must not displace the original source before we can read it.
+        if self.previous.is_none() {
+            self.previous = journal_key(handle);
+        }
+    }
+
+    pub(crate) fn leave_stock(&mut self, path: &str) {
+        self.previous.get_or_insert_with(|| execution(path));
+    }
+
+    pub(crate) fn request(&mut self, lane: &str, change: Option<bool>) {
+        self.before_name = change.or(self.before_name);
+        self.attach(lane);
+    }
+
+    pub(crate) fn named(&mut self, handle: &ResumeHandle) {
+        if self.waiting()
+            && let Some(key) = journal_key(handle)
+        {
+            self.apply(&key);
+        }
+    }
+
+    pub(crate) fn stock_named(&mut self, path: &str) {
+        if self.waiting() {
+            self.apply(&execution(path));
+        }
+    }
+
+    fn apply(&mut self, key: &str) {
+        let Some(home) = self.home.upgrade() else {
+            return;
+        };
+        // Copy only a veto. Older queued proposals still consult the old
+        // key, even if the user later opts in on the new one.
+        if self.before_name.is_none()
+            && let Some(old) = self.previous.as_deref().filter(|old| *old != key)
+        {
+            let Ok(private) = home.session_private(old, None) else {
+                return;
+            };
+            self.before_name = private.then_some(true);
+        }
+        self.previous = None;
+        if let Some(change) = self.before_name.take() {
+            let _ = home.session_private(key, Some(change));
+        }
+    }
+}
+
 fn visibility(caller: &ControlTab) -> Vec<String> {
     let Some(path) = caller.session_path.as_deref() else {
         return Vec::new();

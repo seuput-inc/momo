@@ -32,6 +32,7 @@ use crate::{
     control::conn::HOME_MCP_PREFIX,
 };
 use curator::Curator;
+pub(crate) use evidence::SessionPrivacy;
 
 type Window = dyn Fn(i64, bool) -> Option<String> + Send + Sync;
 
@@ -320,13 +321,7 @@ impl HomeTurn {
         {
             return false;
         }
-        // A first privacy request may precede the provider's real ID. Only
-        // the validated transition above can carry it to the named session.
-        let private = self.session_private(None);
         self.named = Some(next.clone());
-        if private == Ok(true) {
-            let _ = self.session_private(Some(true));
-        }
         true
     }
 

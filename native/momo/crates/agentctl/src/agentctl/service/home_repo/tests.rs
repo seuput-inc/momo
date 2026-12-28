@@ -128,6 +128,24 @@ impl Fixture {
         control.home_access(&caller).await.unwrap()
     }
 
+    pub(crate) fn register_lane(
+        control: &AgentControl,
+        mut tab: ControlTab,
+        lane: &str,
+    ) -> impl Drop {
+        struct Registration(u64);
+        impl Drop for Registration {
+            fn drop(&mut self) {
+                crate::agentctl::service::test_unregister(self.0);
+            }
+        }
+        tab.lane_tab = Some(lane.into());
+        Self::update_tab(control, &tab);
+        let id = control.host.port().id();
+        crate::agentctl::service::test_register(id, control.clone());
+        Registration(id)
+    }
+
     fn update_tab(control: &AgentControl, caller: &ControlTab) {
         // ControlTab omits these host-only fields when serialized. Preserve
         // the live lane so only the workspace or visibility changes.

@@ -19,25 +19,29 @@ pub fn session_privacy_request(words: &str) -> Option<bool> {
     use regex::Regex;
     use std::sync::LazyLock;
 
-    static STOP: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?ix)
-            (?: (?:이|이번|현재)\s*(?:대화|채팅|세션)(?:방)?(?:\s*(?:전체|내용))?(?:은|는|을|를|에서)?
-              | 앞으로(?:는)? | (?:지금|이제|다음)부터(?:는)? )
-            [\s,]*(?:절대\s*|아무것도\s*|따로\s*|계속\s*)*
-            (?: 비공개 | 기밀 | (?:저장|기억|기록|학습)\s*(?:하지\s*마|하지\s*말|하지\s*않|금지) )
+    static SCOPE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            (?:이|이번|현재)\s*(?:대화|채팅|세션) | 앞으로 | (?:지금|이제|다음)부터
           | \b (?:this\s+(?:chat|session|conversation)|from\s+now\s+on) \b
-            [\s,:-]*(?:is\s+|should\s+be\s+|please\s+|keep\s+(?:it|this)\s+)?
-            (?: private\b | confidential\b | off\s+the\s+record\b
-              | (?:do\s+not|don['’]t|never)\s+(?:save|record|remember|store)\b )
-          | \b (?:do\s+not|don['’]t|never)\s+(?:save|record|remember|store)\s+
-            (?:(?:anything|messages|any\s+messages)\s+(?:(?:in|from)\s+)?)?
-            (?:this\s+(?:chat|session|conversation)|from\s+now\s+on)\b
-        ").expect("session privacy request")
+        ",
+        )
+        .expect("session scope")
+    });
+    static STOP: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?ix)
+            비공개 | 기밀 | (?:저장|기억|기록|학습)\s*(?:하지\s*(?:마|말|않)|금지)
+          | \b (?:private | confidential | off\s+the\s+record
+              | (?:do\s+not|don['’]t|never)\s+(?:save|record|remember|store)) \b
+        ",
+        )
+        .expect("session privacy request")
     });
     static RESUME: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(
             r"(?ix)^
-            (?: (?:이제(?:부터)?|앞으로|지금부터|다시|이\s*(?:대화|채팅|세션)(?:은|는|을|를)?)\s*)*
+            (?: (?:이제(?:부터)?|앞으로|지금부터|다시|이\s*(?:대화|채팅|세션)(?:은|는|을|를)?)\s*)+
             (?:저장|기록|기억|학습)\s*해도\s*(?:돼요?|됩니다|좋아(?:요)?|괜찮아(?:요)?)[.!]*$
           | ^(?:from\s+now\s+on[,\s]+)?(?:you\s+(?:can|may)\s+save|(?:please\s+)?resume\s+saving)
             (?:\s+this\s+(?:chat|session|conversation))?(?:\s+again|\s+from\s+now\s+on)?[.!]*$
@@ -45,10 +49,18 @@ pub fn session_privacy_request(words: &str) -> Option<bool> {
         )
         .expect("explicit permission to resume saving")
     });
-    if STOP.is_match(words) {
+    static RESTART: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)다시|\b(?:resume|again)\b").expect("resume saving"));
+    // Scope and refusal can come in either order, with a destination or
+    // other qualifiers in between. Never join unrelated sentences.
+    if words
+        .split(['.', '!', '?', '。', '！', '？', '\n'])
+        .any(|sentence| SCOPE.is_match(sentence) && STOP.is_match(sentence))
+    {
         Some(true)
     } else {
-        RESUME.is_match(words).then_some(false)
+        (RESUME.is_match(words) && (SCOPE.is_match(words) || RESTART.is_match(words)))
+            .then_some(false)
     }
 }
 
@@ -555,6 +567,46 @@ impl Drop for Claim<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn home_learning_privacy_detects_session_scope_across_intervening_words() {
+        let missed = [
+            "이 대화는 홈 레포에 저장하지 마",
+            "이 대화는 GitHub에 저장하지 마",
+            "이 대화는 전부 저장하지 마",
+            "이 대화에서 나온 내용은 저장하지 마",
+            "앞으로 나오는 내용은 저장하지 마",
+            "Do not save any of this chat",
+        ]
+        .into_iter()
+        .filter(|words| session_privacy_request(words) != Some(true))
+        .collect::<Vec<_>>();
+        assert!(missed.is_empty(), "{missed:?}");
+        for words in [
+            "이 대화에서 고객 요청을 확인해 줘.",
+            "이 대화를 요약해. 이 결정은 저장하지 마.",
+            "Do not save this. Summarize this chat.",
+        ] {
+            assert_eq!(session_privacy_request(words), None, "{words}");
+        }
+    }
+
+    #[test]
+    fn home_learning_privacy_requires_scope_or_resumption_to_lift_a_ban() {
+        for words in ["저장해도 돼", "기억해도 돼", "You can save"] {
+            assert_eq!(session_privacy_request(words), None, "{words}");
+        }
+        for words in [
+            "이 대화는 저장해도 돼",
+            "이제 다시 기억해도 돼",
+            "앞으로 저장해도 돼",
+            "You can save this conversation.",
+            "You can save again.",
+            "Please resume saving.",
+        ] {
+            assert_eq!(session_privacy_request(words), Some(false), "{words}");
+        }
+    }
 
     #[test]
     fn jit_counts_expire_without_a_new_delivery_and_stay_bounded() {

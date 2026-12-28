@@ -30,9 +30,6 @@ const DEADLINE: Duration = Duration::from_millis(80);
 pub(super) struct Memory {
     held: Vec<String>,
     pending: Option<Pending>,
-    // A vetoed turn keeps only its identity for later owner instructions
-    // and the first CLI session ID. No query, receipt or evidence survives.
-    excluded: Option<(u64, HomeTurn)>,
     dropped: Option<Box<dyn FnOnce() + Send + Sync>>,
 }
 
@@ -76,7 +73,6 @@ impl Memory {
     ) -> Option<Request> {
         // Replacing a turn invalidates its queued send, even on a miss.
         self.pending = None;
-        self.excluded = None;
         self.dropped = None;
         let (control, caller) = owner?;
         if input.permission_scope.is_some() || !bot_rules::takes_instructions(backend) {
@@ -84,15 +80,10 @@ impl Memory {
         }
         let origin = control.home_turn(caller).ok()?;
         let generation = input.turn_gen?;
-        let request = if apply_privacy(&origin, &input.prompt) {
-            None
-        } else {
-            task(&input.prompt)
-        };
-        let Some((query, correction)) = request else {
-            self.excluded = Some((generation, origin));
+        if private_turn(&origin, &input.prompt) {
             return None;
-        };
+        }
+        let (query, correction) = task(&input.prompt)?;
         let receipt = Arc::default();
         let weak = Arc::downgrade(&receipt);
         self.pending = Some(Pending {
@@ -121,18 +112,11 @@ impl Memory {
         if !bot_rules::owner_typed(bot_rules::owner_words(text)) {
             return;
         }
-        if let Some((active, origin)) = &self.excluded {
-            if *active == generation {
-                // A later opt-in only applies to subsequent turns.
-                apply_privacy(origin, text);
-            }
-            return;
-        }
         let Some(turn) = self.pending.as_mut().filter(|p| p.generation == generation) else {
             return;
         };
-        if apply_privacy(&turn.origin, text) {
-            self.excluded = self.pending.take().map(|p| (p.generation, p.origin));
+        if private_turn(&turn.origin, text) {
+            self.pending = None;
         } else if let Some((_, correction)) = task(text) {
             turn.correction |= correction;
         }
@@ -146,9 +130,6 @@ impl Memory {
         old: &ResumeHandle,
         next: &ResumeHandle,
     ) -> bool {
-        if let Some((active, origin)) = &mut self.excluded {
-            return *active == generation && origin.promote(old, next);
-        }
         let Some(turn) = self.pending.as_mut() else {
             return false;
         };
@@ -194,7 +175,6 @@ impl Memory {
         &mut self,
         reason: TurnFinishReason,
     ) -> Option<impl Future<Output = Result<()>> + Send + 'static> {
-        self.excluded = None;
         if let Some(completed) = self.dropped.take()
             && reason == TurnFinishReason::Completed
         {
@@ -284,17 +264,18 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
     result
 }
 
-/// Update only a session-wide instruction from the owner. Fail closed on
-/// unreadable state and apply the ordinary content veto to this turn alone.
-fn apply_privacy(origin: &HomeTurn, text: &str) -> bool {
-    use momo_services::home_repo::curator::{private_report, session_privacy_request};
+pub(super) fn privacy_change(text: &str) -> Option<bool> {
     let words = bot_rules::owner_words(text).trim();
-    let change = if bot_rules::owner_typed(words) && !words.starts_with(['/', '!', '$']) {
-        session_privacy_request(&bot_rules::typed_words(words))
-    } else {
-        None
-    };
-    origin.session_private(change) != Ok(false) || private_report(words)
+    if !bot_rules::owner_typed(words) || words.starts_with(['/', '!', '$']) {
+        return None;
+    }
+    momo_services::home_repo::curator::session_privacy_request(&bot_rules::typed_words(words))
+}
+
+/// Discard this turn on an unreadable flag or a one-off content veto.
+fn private_turn(origin: &HomeTurn, text: &str) -> bool {
+    origin.session_private(None) != Ok(false)
+        || momo_services::home_repo::curator::private_report(bot_rules::owner_words(text))
 }
 
 fn task(text: &str) -> Option<(String, bool)> {

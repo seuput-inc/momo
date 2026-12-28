@@ -36,6 +36,19 @@ fn message_text(message: &Value) -> Option<std::borrow::Cow<'_, str>> {
 }
 
 impl StockTurn {
+    pub(in crate::sidecar) fn owner_input(
+        privacy: &mut crate::agentctl::service::home_repo::SessionPrivacy,
+        lane: &str,
+        path: Option<&str>,
+        message: &Value,
+    ) {
+        let change = message_text(message).and_then(|text| super::privacy_change(&text));
+        privacy.request(lane, change);
+        if let Some(path) = path {
+            privacy.stock_named(path);
+        }
+    }
+
     pub(in crate::sidecar) fn new(origin: HomeTurn) -> Self {
         Self {
             checks: Tracker::for_turn(&origin),
@@ -90,9 +103,8 @@ impl StockTurn {
         if ty == "message_end" && frame["message"]["role"] == "user" {
             self.stopped = false;
             if let Some(text) = message_text(&frame["message"]) {
-                // The owner may change future privacy even after a veto.
                 // A release never restores the current turn's discarded work.
-                if super::apply_privacy(&self.origin, &text) {
+                if super::private_turn(&self.origin, &text) {
                     self.private = true;
                     self.query = None;
                     self.checks = Tracker::default();
@@ -230,15 +242,18 @@ mod tests {
     async fn home_learning_stock_session_privacy_vetoes_queued_and_later_observations() {
         let fixture = Fixture::new().await;
         let (control, tab) = fixture.owner();
+        let lane = "stock-session-privacy";
+        let _registration = Fixture::register_lane(&control, tab.clone(), lane);
+        let tab = control.host.state().tabs[0].clone();
         let session = tab.session_path.as_deref().unwrap();
         let answer = json!({"role":"assistant","stopReason":"stop",
             "content":"Problem: Reconnects can deliver events more than once.\nDecision: Persist the cursor before acknowledging delivery."});
-        let run = |prompt: &str| {
+        let mut privacy = Default::default();
+        let mut run = |prompt: &str| {
             let mut turn = StockTurn::new(control.home_turn(&tab).unwrap());
-            turn.observe(
-                "message_end",
-                &json!({"message":{"role":"user","content":prompt}}),
-            );
+            let message = json!({"role":"user","content":prompt});
+            StockTurn::owner_input(&mut privacy, lane, Some(session), &message);
+            turn.observe("message_end", &json!({"message":message}));
             turn.observe("message_end", &json!({"message":answer}));
             turn.finish(session, &json!({"messages":[answer]}))
         };

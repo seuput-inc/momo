@@ -48,27 +48,39 @@ const DESIGN: &str = "Problem: Reconnects can deliver events more than once.\n\
 #[tokio::test]
 async fn home_learning_session_privacy_survives_naming_and_reopen_until_the_owner_allows_saving() {
     use crate::agent::{ProviderCliKind, journal::new_pending_handle};
+    use crate::agentctl::service::home_repo::SessionPrivacy;
+    let lane = "session-privacy";
     let mut fixture = Fixture::new().await;
     let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
     let pending = new_pending_handle(backend).unwrap();
     let named = ResumeHandle::new(backend, "privacy-thread");
     let (control, _) = fixture.owner();
     let tab = Fixture::name_session(&control, &pending, 1, 1);
+    let registration = Fixture::register_lane(&control, tab, lane);
+    let tab = control.host.state().tabs[0].clone();
+    let mut privacy = SessionPrivacy::default();
     let mut memory = Memory::default();
     let mut input = TurnInput::text("이 대화는 비공개야");
     input.turn_gen = Some(1);
+    privacy.request(lane, privacy_change(&input.prompt));
+    privacy.named(&pending);
     memory.start(Some(&(control.clone(), tab)), backend, &input);
+    privacy.leave(&pending);
+    privacy.named(&named);
     memory.promote(1, &pending, &named);
-    Fixture::name_session(&control, &named, 2, 1);
+    Fixture::name_session(&control, &named, 3, 1);
     memory.complete_text(DESIGN);
     assert!(memory.finish(TurnFinishReason::Completed).is_none());
     drop(memory);
+    drop(registration);
     drop(control);
 
     fixture.reopen().await;
     let (control, _) = fixture.owner();
     let tab = Fixture::name_session(&control, &named, 1, 2);
-    let owner = (control, tab);
+    let _registration = Fixture::register_lane(&control, tab, lane);
+    let owner = (control.clone(), control.host.state().tabs[0].clone());
+    let mut privacy = SessionPrivacy::default();
     let mut memory = Memory::default();
     let permit = "이제 다시 저장해도 돼";
     let allow_from_peer = wrap::wrap_agent_message(permit, "peer", None);
@@ -87,6 +99,8 @@ async fn home_learning_session_privacy_survives_naming_and_reopen_until_the_owne
     {
         let mut input = TurnInput::text(prompt);
         input.turn_gen = Some(i as u64 + 2);
+        privacy.request(lane, privacy_change(prompt));
+        privacy.named(&named);
         memory.start(Some(&owner), backend, &input);
         memory.complete_text(answer);
         if let Some(record) = memory.finish(TurnFinishReason::Completed) {
