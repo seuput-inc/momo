@@ -1,6 +1,7 @@
 use serde::Serialize;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -154,28 +155,62 @@ fn find_bundle(mount: &Path, dmg: &Path) -> Result<OsString, Failure> {
     })
 }
 
-/// The mount point is still the empty plain folder made for it, with nothing mounted on it.
-fn untouched(mount: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(mount) else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let parent = mount.parent().and_then(|p| fs::symlink_metadata(p).ok());
-        if parent.is_none_or(|p| p.dev() != meta.dev()) {
-            return false;
-        }
-    }
-    meta.is_dir() && fs::read_dir(mount).is_ok_and(|mut entries| entries.next().is_none())
+fn same_entry(path: &Path, original: &fs::Metadata) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|now| {
+        now.dev() == original.dev()
+            && now.ino() == original.ino()
+            && (original.is_dir() && now.is_dir()
+                || original.is_file()
+                    && now.is_file()
+                    && now.len() == original.len()
+                    && now.mtime() == original.mtime()
+                    && now.mtime_nsec() == original.mtime_nsec())
+    })
 }
 
-/// Attaches `dmg` read-only on `mount`. A failed attach is tried again after each of `ATTACH_RETRY_PAUSES`, only
-/// while `mount` is still the empty folder made for it, so a retry never mounts over what a failed try left there.
+/// Run 52408962346 exhausted the normal pauses with this error. An exclusive lock on the
+/// image reproduces it, including on Macs where hdiutil prints a translated message.
+fn temporarily_unavailable(dmg: &Path, why: &str) -> bool {
+    use rustix::fs::{Mode, OFlags, open};
+    why.ends_with("hdiutil: attach failed - Resource temporarily unavailable (exit status: 1)")
+        || open(
+            dmg,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .is_ok_and(|fd| {
+            matches!(
+                fs::File::from(fd).try_lock_shared(),
+                Err(fs::TryLockError::WouldBlock)
+            )
+        })
+}
+
+/// Attaches `dmg` read-only on `mount`. After `ATTACH_RETRY_PAUSES`, allow one last pause for a
+/// temporary refusal. Never retry on a changed image or over what a failed try left on the mount.
 /// The failure names hdiutil's reason for every try.
 fn attach(dmg: &Path, mount: &Path, run: &Run<'_>, pause: &Pause<'_>) -> Result<(), Failure> {
+    let image = fs::symlink_metadata(dmg).map_err(|e| io_error("lstat", dmg, e))?;
+    let folder = fs::symlink_metadata(mount).map_err(|e| io_error("lstat", mount, e))?;
+    let untouched = || {
+        image.is_file()
+            && folder.is_dir()
+            && dmg
+                .parent()
+                .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()))
+            && same_entry(dmg, &image)
+            && mount
+                .parent()
+                .is_some_and(|p| fs::symlink_metadata(p).is_ok_and(|m| m.dev() == folder.dev()))
+            && same_entry(mount, &folder)
+            && fs::read_dir(mount).is_ok_and(|mut entries| entries.next().is_none())
+    };
     let mut reasons = Vec::new();
     let mut pauses = ATTACH_RETRY_PAUSES.into_iter();
+    let mut last_pause = Some(Duration::from_secs(8));
+    if !untouched() {
+        return Err(Failure::new("mount", "Invalid disk image or mount point"));
+    }
     loop {
         match run(
             HDIUTIL,
@@ -192,9 +227,19 @@ fn attach(dmg: &Path, mount: &Path, run: &Run<'_>, pause: &Pause<'_>) -> Result<
             Ok(_) => return Ok(()),
             Err(why) => reasons.push(why),
         }
-        match pauses.next() {
-            Some(wait) if untouched(mount) => pause(wait),
-            _ => break,
+        if !untouched() {
+            break;
+        }
+        let Some(wait) = pauses.next().or_else(|| {
+            last_pause
+                .take()
+                .filter(|_| temporarily_unavailable(dmg, reasons.last().expect("failed attach")))
+        }) else {
+            break;
+        };
+        pause(wait);
+        if !untouched() {
+            break;
         }
     }
     let why = match reasons.as_slice() {

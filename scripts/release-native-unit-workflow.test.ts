@@ -490,10 +490,10 @@ describe("native-check action: unit-crates (#638)", () => {
 			profile: "debug",
 			"legacy-key": prefix + expr("hashFiles('native/momo/crates/base/src/**/*.rs')"),
 		});
-		const enable = "Enable incremental Mac test builds";
+		const enable = "Enable incremental test builds";
 		expect(step(enable)).toMatchObject({
-			if: "steps.mac-incremental.outcome == 'success'",
-			run: 'echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"\necho "NATIVE_MAC_TEST_BUILD=1" >> "$GITHUB_ENV"\n',
+			if: "steps.mac-incremental.outcome == 'success' || steps.windows-integration.outcome == 'success'",
+			run: 'echo "CARGO_INCREMENTAL=1" >> "$GITHUB_ENV"\nif [[ "$RUNNER_OS" == macOS ]]; then echo "NATIVE_MAC_TEST_BUILD=1" >> "$GITHUB_ENV"; fi\n',
 		});
 		const toolchain = steps.findIndex(item => item.uses === "./.github/actions/native-toolchain");
 		expect(toolchain).toBeGreaterThan(-1);
@@ -505,8 +505,36 @@ describe("native-check action: unit-crates (#638)", () => {
 		}
 	});
 
+	it("keeps the Windows integration profile through docs and refreshes only compiled main snapshots", () => {
+		const name = "Reuse Windows integration compiler work";
+		expect(step(name)).toMatchObject({
+			id: "windows-integration",
+			if:
+				"github.workflow == 'release' && github.ref == 'refs/heads/main' && runner.os == 'Windows' && " +
+				"inputs.checks == 'integration' && inputs.unit-crates == 'momo_core' && inputs.shard == ''",
+			uses: "./.github/actions/restore-compiler-state",
+			with: { name: "windows-integration", profile: "debug" },
+		});
+		expect(stepIndex(name)).toBeLessThan(stepIndex("Enable incremental test builds"));
+		const save = "Save Windows integration compiler work";
+		expect(stepIndex(save)).toBeGreaterThan(stepIndex("cargo test (doc)"));
+		expect(step(save)).toMatchObject({
+			if:
+				"!cancelled() && steps.windows-integration.outputs.key != '' && " +
+				"steps.integration-unit.outputs.compiled == 'true' && " +
+				"(failure() || steps.windows-integration.outputs.same-source != 'true')",
+			uses: "./.github/actions/save-compiler-state",
+			with: { profile: "debug", key: expr("steps.windows-integration.outputs.key") },
+		});
+	});
+
 	it("saves Mac compiler artifacts even after test failures, only if the compile finished", () => {
 		expect(step("cargo test (unit)")?.id).toBe("unit");
+		expect(step("cargo test (unit)")?.env?.NATIVE_MAC_PREPACK).toBe(
+			expr(
+				"steps.mac-incremental.outputs.key != '' && steps.mac-incremental.outputs.same-source != 'true' && inputs.unit-crates == 'momo_agentctl'",
+			),
+		);
 		expect(step(INTEGRATION_UNIT_STEP)?.id).toBe("integration-unit");
 		expect(step("Save Mac test compiler work")).toMatchObject({
 			if:
@@ -529,7 +557,9 @@ describe("native-check action: unit-crates (#638)", () => {
 				CARGO_NET_OFFLINE: "true",
 				CARGO_TARGET_DIR: join(cwd, "target"),
 				RUSTC: rustcPath(cargo),
-				NATIVE_MAC_TEST_BUILD: "1",
+				CARGO_INCREMENTAL: "1",
+				NATIVE_MAC_PREPACK: "true",
+				RUNNER_TEMP: cwd,
 				GITHUB_OUTPUT: output,
 			};
 			writeFileSync(
@@ -539,19 +569,27 @@ describe("native-check action: unit-crates (#638)", () => {
 			const source = join(cwd, "lib.rs");
 			writeFileSync(source, '#[test] fn broken() { panic!("intentional failure"); }');
 			execFileSync(cargo, ["generate-lockfile"], { cwd, env });
-			const run = () => {
+			const run = (status = 1, temp = cwd) => {
 				writeFileSync(output, "");
 				const child = spawnSync(process.execPath, [join(ACTION_DIR, "unit-shard.mjs"), "1/1"], {
 					cwd,
-					env,
+					env: { ...env, RUNNER_TEMP: temp },
 					encoding: "utf8",
 				});
-				expect(child.status, child.stderr).toBe(1);
+				expect(child.status, child.stderr).toBe(status);
+				if (temp !== cwd) expect(child.stderr).toContain("background packing failed");
 				return readFileSync(output, "utf8");
 			};
 			expect(run()).toBe("compiled=true\n");
+			const archive = join(cwd, "incremental.tar.zst");
+			expect(statSync(archive).size).toBeGreaterThan(0);
+			rmSync(archive);
+			// A missing pack directory must not turn a passing test into a failed job.
+			writeFileSync(source, "#[test] fn passes() {}");
+			expect(run(0, join(cwd, "missing"))).toBe("compiled=true\n");
 			writeFileSync(source, 'compile_error!("broken build");');
 			expect(run()).toBe("");
+			expect(globSync("incremental.tar.zst", { cwd })).toEqual([]);
 		} finally {
 			rmSync(cwd, { recursive: true, force: true });
 		}
@@ -727,7 +765,8 @@ describe("unit-shard.mjs stand-in plan (#638)", () => {
 	});
 
 	it("keeps every lib beside bins and integration tests", () => {
-		const plan = standInPlan(metadata, { exclude: false, names: ["momo_core"] }, { libs: false });
+		const noDeps = JSON.stringify({ ...JSON.parse(metadata), resolve: null });
+		const plan = standInPlan(noDeps, { exclude: false, names: ["momo_core"] }, { libs: false });
 		expect(names(plan.run)).toEqual(["momo_core"]);
 		expect(names(plan.stubTests)).toEqual([
 			"momo_agentctl",

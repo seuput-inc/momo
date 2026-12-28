@@ -138,6 +138,14 @@ function windowsReleaseLegs() {
 		}));
 }
 
+it("allows checkout to retry stalled HTTP fetches only within the renderer checkout step", () => {
+	const check = jobs("release").check;
+	expect(check["timeout-minutes"]).toBe(15);
+	expect(check.steps[0].uses).toMatch(/^actions\/checkout@/);
+	expect(check.steps[0].env).toEqual({ GIT_HTTP_LOW_SPEED_LIMIT: "1", GIT_HTTP_LOW_SPEED_TIME: "60" });
+	expect(JSON.stringify(check.steps.slice(1))).not.toContain("GIT_HTTP_LOW_SPEED");
+});
+
 it("partitions all Windows lib tests exactly once, including future crates (#656)", () => {
 	const legs = windowsReleaseLegs();
 	expect(crateFilterCoverage(unitTestLegs(legs))).toEqual([]);
@@ -273,6 +281,18 @@ it.each(["win32", "linux"] as const)(
 		expect(actual.sort()).toEqual(linked.flatMap(item => item.tests).sort());
 	},
 );
+
+it("starts Windows release core when linked and still fails on a late integration build error", async () => {
+	const integration = windowsReleaseLegs().find(leg => leg.checks === "integration");
+	const core = { target: { name: "momo_core", manifestPath: "core/Cargo.toml" }, tests: ["case"] };
+	async function* artifacts() {
+		yield core;
+		throw new Error("late integration build failure");
+	}
+	const scheduled = schedulePlans(artifacts(), "win32", integration?.unitCrates);
+	expect((await scheduled.next()).value).toBe(core);
+	await expect(scheduled.next()).rejects.toThrow("late integration build failure");
+});
 
 it("starts Windows release services on link and preserves both full suites and their failures (#1136)", async () => {
 	const pair = windowsReleaseLegs().find(leg => leg.unitCrates === "momo_agent,momo_services");
