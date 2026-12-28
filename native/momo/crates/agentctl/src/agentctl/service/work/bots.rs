@@ -38,6 +38,7 @@ use crate::agentctl::journal::mail_outbox::{
     MailAnswer, OutboxMail, RedeliverDeps, redeliver_mail,
 };
 use crate::agentctl::journal::session_fates::FateState;
+use crate::agentctl::rules::child_watch::{Tell, WatchFacts};
 use crate::agentctl::rules::mail::{
     Mail, MailDelivery, MailKind, REPORT_CONFLICT, delivery_for, mail_details, mail_text,
 };
@@ -1333,7 +1334,7 @@ impl AgentControl {
         if self.host.holds(session, None) {
             return Ok(());
         }
-        // An answer can wake the chat for its older notes, but must not overtake them.
+        // A reply or worker failure can wake the chat, but must not overtake older notes.
         let mut wake = self
             .items()
             .mail_wakes_session(session)
@@ -1388,6 +1389,85 @@ impl AgentControl {
         self.bot_pass(true).await;
     }
 
+    /// The normal child sweep needs a live opener. A restored worker can finish
+    /// before Home has a tab. Share the sweep's grace period and per-turn receipt.
+    fn watch_failed_workers_without_home(&self) {
+        let state = self.host.state();
+        if !state.enabled {
+            return;
+        }
+        let now = self.now();
+        for tab in &state.tabs {
+            let Some(run) = tab
+                .last_run
+                .as_ref()
+                .filter(|run| matches!(run.stop_reason.as_str(), "error" | "aborted"))
+            else {
+                continue;
+            };
+            let Some(session) = tab.session_path.as_deref() else {
+                continue;
+            };
+            if !tab.agent_worker
+                || tab.hidden
+                || tab.user_touched
+                || tab.session_moved
+                || tab.busy
+                || tab.session_held
+                || !tab.asks.is_empty()
+                || tab.recovering()
+                || tab.worker_startup().is_some()
+                || self
+                    .worker_opener(&state, tab)
+                    .is_none_or(|opener| opener.tab.is_some())
+            {
+                continue;
+            }
+            let managed = {
+                let store = self.items();
+                store
+                    .bound_worker(None, Some(session))
+                    .and_then(|(id, _)| store.get(id))
+                    .is_some_and(|row| {
+                        row.status == "working"
+                            && row.work.as_ref().is_some_and(|work| work.authorized())
+                    })
+            };
+            if !managed {
+                continue;
+            }
+            let facts = WatchFacts {
+                turn: run.id,
+                failed: Some(
+                    run.error_message
+                        .as_deref()
+                        .filter(|error| !error.trim().is_empty())
+                        .or(tab.failure.as_deref())
+                        .unwrap_or(&run.stop_reason)
+                        .to_owned(),
+                ),
+                now,
+                failure_settle_ms: self.tuning.failure_settle_ms as f64,
+                ..WatchFacts::default()
+            };
+            let tells = self
+                .mem()
+                .watched
+                .entry(tab.tab_id.clone())
+                .or_default()
+                .step(&facts);
+            for tell in tells {
+                if let Tell::Failed(reason) = tell
+                    && let Err(error) = self.worker_resume_failed(session, now, &reason)
+                {
+                    // The mail did not commit. Let the next pass try again.
+                    self.mem().watched.remove(&tab.tab_id);
+                    eprintln!("[items] worker failure not saved: {error}");
+                }
+            }
+        }
+    }
+
     async fn bot_pass(&self, nudge: bool) {
         if nudge {
             self.request_plan_check();
@@ -1413,6 +1493,12 @@ impl AgentControl {
             }
             self.settle_rooms().await;
             self.review_questions();
+            if any_bot {
+                self.watch_failed_workers_without_home();
+            }
+            if let Err(error) = self.recover_released_workers() {
+                eprintln!("[items] cannot recover released workers: {error}");
+            }
             self.drain_item_mail().await;
             self.recover_queue().await;
             {

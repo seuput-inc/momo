@@ -627,6 +627,38 @@ fn record_worker_event(
     item.touched = now;
 }
 
+const WORKER_CLOSED: &str =
+    "The worker closed without a result. Check the saved work before reassigning this item.";
+
+fn wait_for_worker(item: &mut ItemRecord, now: f64) {
+    let at = item.updated_at.clone();
+    item.status = "waiting".into();
+    item.wait = Some(ItemWait {
+        text: WORKER_CLOSED.into(),
+        until: None,
+        at: Some(at.clone()),
+    });
+    settle_status(item, "working", &at, now, "bot", Some(WORKER_CLOSED));
+}
+
+fn blocked_worker_mail(
+    item: &mut ItemRecord,
+    session: &str,
+    report: &str,
+    text: &str,
+    now: f64,
+) -> Mail {
+    let mut mail = Mail::new(report, "momo", "Momo", "", MailKind::Blocked, text, now);
+    mail.instruction = Some(
+        "Check the worker and its saved work before retrying or reassigning this item.".into(),
+    );
+    record_worker_event(item, session, "blocked", text, report, None, now);
+    if item.status == "working" && item.work.as_ref().is_some_and(|work| work.released) {
+        wait_for_worker(item, now);
+    }
+    mail
+}
+
 fn accepts_report(item: &ItemRecord, caller: &ControlTab) -> bool {
     item.work
         .as_ref()
@@ -768,7 +800,11 @@ pub(super) fn needs_check(state: &HostState, item: &ItemRecord, bot: &BotRecord,
     {
         return false;
     }
-    !item_sessions(state, item)
+    !has_active_session(state, item)
+}
+
+fn has_active_session(state: &HostState, item: &ItemRecord) -> bool {
+    item_sessions(state, item)
         .iter()
         .any(|(tab, _)| tab.recovering() || matches!(session_state(tab), "working" | "waiting"))
 }
@@ -1669,12 +1705,62 @@ impl AgentControl {
             }
         };
         if released {
-            let planned = self
+            let refresh = self
                 .items()
                 .get(id)
-                .is_some_and(|item| item.status == "planned");
-            self.items_changed(planned);
+                .is_some_and(|item| matches!(item.status.as_str(), "planned" | "working"));
+            self.items_changed(refresh);
         }
+    }
+
+    /// Confirmed teardown can outlive the process that recorded it. Repair old releases
+    /// in the same pass as new ones. A missing tab alone never frees or reassigns work.
+    pub(super) fn recover_released_workers(&self) -> std::io::Result<()> {
+        let state = self.host.state();
+        let now = self.now();
+        let mut store = self.items();
+        let mut changes = Vec::new();
+        let mut mails = Vec::new();
+        for row in store.all_open().filter(|row| row.status == "working") {
+            let Some(work) = row.work.as_ref().filter(|work| {
+                work.released && work.revoked && !work.review && work.device.is_none()
+            }) else {
+                continue;
+            };
+            let Some(session) = work.session.as_deref() else {
+                continue;
+            };
+            if row.snoozed(now)
+                || worker_tab(&state, work).is_some()
+                || has_active_session(&state, row)
+            {
+                continue;
+            }
+            let last = store.last_worker_report(&row.id, work)?;
+            if last.as_deref() == Some("done") {
+                continue;
+            }
+            let mut item = row.clone();
+            if last.as_deref() == Some("blocked") {
+                // A failed turn may already have alerted the bot before the tab closed.
+                item.version += 1;
+                item.updated_at = iso(now.max(0.0) as u64);
+                item.touched = now;
+                wait_for_worker(&mut item, now);
+            } else {
+                let report = format!("released-{}-{}", row.id, work.generation);
+                let text = format!("Item #{} has no worker. {WORKER_CLOSED}", item.number);
+                let mail = blocked_worker_mail(&mut item, session, &report, &text, now);
+                mails.push((work.requested_by.clone(), mail));
+            }
+            changes.push(item);
+        }
+        if !changes.is_empty() {
+            store.commit_owner_scoped(changes, None, None, &mails, &[], &[])?;
+            drop(store);
+            self.items_changed(false);
+        }
+        Ok(())
     }
 
     fn local_worker_tab<'a>(state: &'a HostState, work: &ItemWork) -> Option<&'a ControlTab> {
@@ -1980,6 +2066,14 @@ impl AgentControl {
             work.generation,
             started_at.to_bits()
         );
+        if work.released
+            && matches!(
+                store.last_worker_report(&row.id, work)?.as_deref(),
+                Some("done" | "blocked")
+            )
+        {
+            return Ok(());
+        }
         if row.events.iter().any(|event| {
             event.report.as_ref() == Some(&report)
                 || (event.kind == "worker"
@@ -1997,19 +2091,13 @@ impl AgentControl {
             work.accepted_tab.as_deref().unwrap_or(session),
             super::super::js::one_line(reason, 600)
         );
-        let mut mail = Mail::new(&report, "momo", "Momo", "", MailKind::Blocked, &text, now);
-        mail.instruction = Some(
-            "Check the worker and its saved work before retrying or reassigning this item.".into(),
-        );
-        record_worker_event(&mut item, session, "blocked", &text, &report, None, now);
+        let mail = blocked_worker_mail(&mut item, session, &report, &text, now);
+        let refresh = row.status != item.status;
         store.commit_owner_scoped(vec![item], None, None, &[(parent.clone(), mail)], &[], &[])?;
         drop(store);
-        self.items_changed(false);
+        self.items_changed(refresh);
         let control = self.clone();
         tokio::spawn(async move {
-            if !control.host.holds(&parent, None) {
-                let _ = control.host.reach(&parent).await;
-            }
             control.deliver_item_mail(&parent).await;
         });
         Ok(())
@@ -2656,7 +2744,16 @@ impl AgentControl {
                 });
             }
             item.event(&at, "bot", "linked", Some(child_tab));
-            if item.status == "planned" {
+            if item.status == "planned"
+                || (item.status == "waiting"
+                    && item
+                        .wait
+                        .as_ref()
+                        .is_some_and(|wait| wait.text == WORKER_CLOSED)
+                    && item.work.as_ref().is_some_and(|work| {
+                        work.authorized() && work.accepted_tab.as_deref() == Some(child_tab)
+                    }))
+            {
                 item.status = "working".to_owned();
             }
             settle_status(item, &before, &at, now, "bot", None);
