@@ -71,6 +71,122 @@ async fn confirm(control: &AgentControl, id: &str) -> Value {
     expected
 }
 
+#[tokio::test]
+async fn integration_folders_are_only_the_direct_checkout_and_hold_off_bot_moves() {
+    let root = Scratch::new();
+    let home = folder(&root, "managed");
+    let repo = folder(&root, "managed/integration");
+    let nested = folder(&root, "managed/tools/integration");
+    let other = folder(&root, "unknown/integration");
+    let (control, _) = host(
+        &root,
+        json!([{"id":"one","name":"Bot","folder":home,"managedFolder":true}]),
+    );
+    assert_eq!(control.integration_folders(), [repo.clone()]);
+    for path in [&home, &nested, &other, &repo.join("../integration")] {
+        assert!(control.hold_integration(path).is_none());
+    }
+    let hold = control.hold_integration(&repo).unwrap();
+    assert!(control.bot_moves.try_write().is_err());
+    drop(hold);
+    let moving = control.bot_moves.try_write().unwrap();
+    assert!(control.integration_folders().is_empty());
+    assert!(control.hold_integration(&repo).is_none());
+    drop(moving);
+    control.bots().remove("one").unwrap();
+    assert!(control.hold_integration(&repo).is_none());
+    assert!(repo.is_dir());
+}
+
+#[tokio::test]
+async fn integration_folders_require_a_unique_stationary_owner() {
+    for conflict in ["moving", "id", "identity", "shared", "custom"] {
+        let root = Scratch::new();
+        let home = folder(&root, "managed");
+        let repo = folder(&root, "managed/integration");
+        let id = crate::fs::disk::directory_identity(&home).unwrap();
+        let (control, _) = host(
+            &root,
+            json!([{"id":"one","name":"Bot","folder":home,"managedFolder":conflict != "custom",
+                "folderIdentity":id}]),
+        );
+        match conflict {
+            "moving" => {
+                control
+                    .bots()
+                    .change("one", |bot| bot.moving = Some(Default::default()))
+                    .unwrap();
+            }
+            "custom" => {}
+            _ => control.bots().add(BotRecord {
+                id: if conflict == "id" { "one" } else { "other" }.into(),
+                name: "Other".into(),
+                folder: if conflict == "shared" {
+                    repo.clone()
+                } else {
+                    folder(&root, "other")
+                }
+                .to_string_lossy()
+                .into_owned(),
+                folder_identity: (conflict == "identity").then_some(id),
+                ..Default::default()
+            }),
+        }
+        assert!(control.integration_folders().is_empty(), "{conflict}");
+        assert!(control.hold_integration(&repo).is_none(), "{conflict}");
+    }
+}
+
+#[tokio::test]
+async fn integration_folders_do_not_follow_links_or_adopt_another_bots_directory() {
+    let root = Scratch::new();
+    let home = folder(&root, "managed");
+    let repo = home.join("integration");
+    let other = folder(&root, "other");
+    let (control, _) = host(
+        &root,
+        json!([
+            {"id":"one","name":"Bot","folder":home,"managedFolder":true,
+                "folderIdentity":crate::fs::disk::directory_identity(&home).unwrap()},
+            {"id":"two","name":"Other","folder":other,"managedFolder":true,
+                "folderIdentity":crate::fs::disk::directory_identity(&other).unwrap()}
+        ]),
+    );
+    let blocked = || {
+        assert!(control.integration_folders().is_empty());
+        assert!(control.hold_integration(&repo).is_none());
+    };
+    blocked();
+    link(&other, &repo);
+    blocked();
+    fs::rename(&repo, home.join("alias")).unwrap();
+    fs::rename(&other, &repo).unwrap();
+    blocked();
+    fs::rename(&home, root.0.join("original")).unwrap();
+    fs::create_dir_all(&repo).unwrap();
+    blocked();
+}
+
+#[tokio::test]
+async fn integration_folders_respect_a_protected_directory_at_the_checkout_path() {
+    let root = Scratch::new();
+    let home = folder(&root, "managed");
+    let repo = folder(&root, "managed/integration");
+    let (control, _) = host(
+        &root,
+        json!([{"id":"one","name":"Bot","folder":home,"managedFolder":true}]),
+    );
+    assert!(control.hold_integration(&repo).is_some());
+    let id = crate::fs::disk::directory_identity(&repo).unwrap();
+    fs::write(
+        root.0.join("bot-folder-cleanup.json"),
+        json!({"pending": {}, "protected": [id]}).to_string(),
+    )
+    .unwrap();
+    assert!(control.integration_folders().is_empty());
+    assert!(control.hold_integration(&repo).is_none());
+}
+
 #[test]
 fn bot_folder_components_are_portable_and_preserve_case_and_korean() {
     assert_eq!(slug("  RNGAN . "), "RNGAN");
@@ -762,6 +878,10 @@ async fn conflicting_launch_profiles_or_invalid_mcp_keep_the_original_folder_int
     refused();
     assert_eq!(fs::read_to_string(&file).unwrap(), prefs.to_string());
     crate::prefs::delete_and_notify(file.to_str().unwrap(), "launchProfiles").unwrap();
+    // Finish the asynchronous backup before the second case and the scratch folder's teardown.
+    crate::prefs::flush(std::time::Duration::from_secs(5));
+    let saved: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    assert!(saved.get("launchProfiles").is_none());
     let config = from.join(".momo").join("mcp.json");
     fs::create_dir(config.parent().unwrap()).unwrap();
     fs::write(&config, "{").unwrap();

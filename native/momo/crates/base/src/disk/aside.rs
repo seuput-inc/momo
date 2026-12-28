@@ -19,6 +19,14 @@ use super::tree::{live, under};
 use crate::git::read::blocking;
 use crate::server::{Fault, Scope};
 
+/// Extra content checks that must hold before and after a move.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proof {
+    Basic,
+    Stamp,
+    Cargo,
+}
+
 /// A folder of the checkout that the project makes again, as it was judged.
 pub(super) struct Candidate {
     /// Relative, `/`-separated, without a slash at its end.
@@ -26,13 +34,49 @@ pub(super) struct Candidate {
     pub id: at::Id,
     /// When its install ended (`node_modules` alone): a package's own key file is no newer.
     pub installed: Option<SystemTime>,
-    pub stamped: bool,
+    pub proof: Proof,
+    pub merged: bool,
     /// An external Cargo invocation can use this checkout's target directory from a different cwd.
     pub _locks: Vec<crate::git::build_cache::Held>,
 }
 
+/// The only open files allowed here are the profile locks taken by this pass.
+pub(super) fn readers<'a>(
+    roots: &[&Path],
+    candidates: impl Iterator<Item = &'a Candidate>,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let exempt: Vec<_> = candidates
+            .flat_map(|c| c._locks.iter().map(|held| held.raw_fd()))
+            .collect();
+        super::temp_cleanup::open::busy(roots, &exempt)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (roots, candidates);
+        false
+    }
+}
+
+/// Use the same view of Git's ignored entries at inspection and just before removal.
+pub(super) fn build_entries(root: &Path, ignored: Vec<String>) -> Vec<String> {
+    #[cfg(unix)]
+    if let Some(index) = ignored.iter().position(|name| name == ".cache/")
+        && let Some(children) = at::cache_children(root)
+    {
+        let mut expanded = ignored;
+        expanded.splice(index..=index, children);
+        return expanded;
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    ignored
+}
+
 /// The folders of one checkout that may go.
 pub struct Judged {
+    pub(super) expected: usize,
     pub(super) worktree: PathBuf,
     pub(super) activity: std::sync::Arc<super::facts::Activity>,
     pub(super) candidates: Vec<Candidate>,
@@ -46,7 +90,9 @@ impl Judged {
         let scope = scope.clone();
         blocking(move || {
             let worktree = self.worktree.to_str()?;
-            if self.activity.latest_write(worktree, &scope).ok()?? >= self.cutoff as f64 {
+            if self.activity.latest_write(worktree, &scope).ok()?? >= self.cutoff as f64
+                || readers(&[&self.worktree], self.candidates.iter())
+            {
                 return None;
             }
             for candidate in &self.candidates {
@@ -55,7 +101,8 @@ impl Judged {
                     entry: &candidate.entry,
                     moved: &[],
                     cutoff: self.cutoff,
-                    stamped: candidate.stamped,
+                    proof: candidate.proof,
+                    merged: candidate.merged,
                 };
                 let folder = (place.worktree, place.entry);
                 if at::id(folder).ok()? != candidate.id
@@ -73,7 +120,8 @@ impl Judged {
 
     /// A whole checkout can go only with exactly the ignored directories
     /// just inspected, still at their original identities.
-    pub(super) fn matches(&self, ignored: &[String]) -> bool {
+    pub(super) fn matches(&self, ignored: Vec<String>) -> bool {
+        let ignored = build_entries(&self.worktree, ignored);
         self.candidates.len() == ignored.len()
             && self
                 .candidates
@@ -91,6 +139,7 @@ impl Judged {
     /// can run it where that state cannot change in between.
     pub fn set_aside(self, go: &dyn Fn() -> bool) -> Option<SetAside> {
         let mut aside = SetAside {
+            expected: self.expected,
             worktree: self.worktree,
             activity: self.activity,
             moved: Vec::new(),
@@ -139,6 +188,7 @@ fn checkout_name(worktree: &Path) -> io::Result<&str> {
 /// Folders moved out of their checkout, where nobody reaches them by their old names. All but `confirm` ends with every
 /// one back in its place, a pass that is called off in the middle too (`Drop`).
 pub struct SetAside {
+    expected: usize,
     worktree: PathBuf,
     activity: std::sync::Arc<super::facts::Activity>,
     moved: Vec<Moved>,
@@ -202,16 +252,7 @@ impl SetAside {
         let settled = blocking(move || {
             #[cfg(test)]
             super::facts::tests::stage("moved", &self.worktree);
-            let mut folders = vec![self.worktree.clone()];
-            folders.extend(
-                self.moved
-                    .iter()
-                    .map(|moved| self.beside().join(&moved.name)),
-            );
-            let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
-            if !self.moved.is_empty() && super::facts::processes_in(&folders) {
-                return None;
-            }
+
             let out: Vec<(&str, PathBuf)> = (self.moved.iter())
                 .map(|moved| {
                     let path = self.beside().join(&moved.name);
@@ -225,7 +266,8 @@ impl SetAside {
                         entry: &moved.candidate.entry,
                         moved: &out,
                         cutoff: self.cutoff,
-                        stamped: moved.candidate.stamped,
+                        proof: moved.candidate.proof,
+                        merged: moved.candidate.merged,
                     };
                     let folder = (self.beside(), moved.name.as_str());
                     at::keeps(
@@ -277,7 +319,31 @@ impl SetAside {
                 return Ok(None);
             }
         }
-        Ok(Some(aside))
+        aside.still_idle().await
+    }
+
+    /// A merge proof can involve several more Git reads and a session
+    /// inventory. A reader that arrived during them must still win.
+    pub async fn still_idle(self) -> Result<Option<Self>, Fault> {
+        if self.moved.is_empty() {
+            return Ok(Some(self));
+        }
+        blocking(move || {
+            let mut folders = vec![self.worktree.clone()];
+            folders.extend(
+                self.moved
+                    .iter()
+                    .map(|moved| self.beside().join(&moved.name)),
+            );
+            let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+            if super::facts::processes_in(&folders)
+                || readers(&folders, self.moved.iter().map(|m| &m.candidate))
+            {
+                return None;
+            }
+            Some(self)
+        })
+        .await
     }
 
     /// The last word before the deletion: at a no of `go` everything is back in its place and the answer is none. From
@@ -287,6 +353,7 @@ impl SetAside {
             return None;
         }
         let mut folders = Vec::new();
+        let mut dependencies = Vec::new();
         for moved in std::mem::take(&mut self.moved) {
             let id = moved.candidate.id;
             let renamed = checkout_name(&self.worktree).and_then(|checkout| {
@@ -295,7 +362,12 @@ impl SetAside {
                 Ok(name)
             });
             match renamed {
-                Ok(name) => folders.push((name, id)),
+                Ok(name) => {
+                    if Path::new(&moved.candidate.entry).ends_with("node_modules") {
+                        dependencies.push(moved.candidate.entry);
+                    }
+                    folders.push((name, id));
+                }
                 Err(error) => {
                     eprintln!("[disk-care] kept {}: {error}", moved.candidate.entry);
                     self.restore(&moved);
@@ -303,7 +375,9 @@ impl SetAside {
             }
         }
         Some(Confirmed {
+            expected: self.expected,
             beside: self.beside().to_owned(),
+            dependencies,
             folders,
         })
     }
@@ -312,28 +386,75 @@ impl SetAside {
 /// Folders whose deletion is decided. They are deleted without the repository lock and the folder claim, which others
 /// wait for. What is not deleted here a later pass finishes (`facts::drop_confirmed`).
 pub struct Confirmed {
+    expected: usize,
     beside: PathBuf,
     folders: Vec<(String, at::Id)>,
+    dependencies: Vec<String>,
 }
 
 impl Confirmed {
+    /// Only dependencies actually moved under their confirmed name can
+    /// request the checkout's normal setup on a subsequent turn.
+    pub fn dependencies(&self) -> &[String] {
+        &self.dependencies
+    }
+
+    pub fn complete(&self) -> bool {
+        !self.folders.is_empty() && self.expected == self.folders.len()
+    }
+
+    /// A finished worker can be reclaimed between scheduled passes.
+    /// Keep logical sizes separate from actual available-space gains.
+    pub async fn free_worker(self, scope: &Scope) -> Result<super::Sweep, Fault> {
+        let mut baseline = super::care::FreeSpace::default();
+        let parent = self.beside.clone();
+        baseline.include(move || vec![parent]).await;
+        let mut sweep = self.free_report(scope).await?;
+        let logical = sweep.bytes;
+        sweep.bytes = 0;
+        if sweep.count > 0 {
+            super::invalidate_usage();
+        }
+        if let Ok(super::Care::Desktop(service)) = super::current() {
+            sweep.bytes = baseline.finish(&service, sweep.count > 0, false).await;
+            service.report("worker-builds", serde_json::json!({
+                "count":sweep.count, "sizeBytes":logical, "freedBytes":sweep.bytes, "kept":sweep.kept, "failed":sweep.failed,
+            }));
+        }
+        Ok(sweep)
+    }
+
     /// The bytes and folders deleted.
     pub async fn free(self, scope: &Scope) -> Result<(u64, usize), Fault> {
+        Ok(self.free_report(scope).await?.totals())
+    }
+
+    /// A failed unlink must not lose successful counts or prevent the next
+    /// confirmed folder from going. A later pass can finish the remnant.
+    pub async fn free_report(self, scope: &Scope) -> Result<super::Sweep, Fault> {
         let scope = scope.clone();
         blocking(move || {
-            let mut freed = (0, 0);
+            let mut freed = super::Sweep::default();
+            if self.expected > self.folders.len() {
+                freed
+                    .kept
+                    .insert("protected_cache".into(), self.expected - self.folders.len());
+            }
             for (name, id) in &self.folders {
                 live(&scope)?;
                 let path = self.beside.join(name);
-                let bytes = super::sizes::measure(&path, None, 0.0, &scope)?.bytes;
-                at::remove((&self.beside, name), *id, &scope).map_err(|error| {
-                    match live(&scope) {
-                        Ok(()) => super::tree::fault(&error, "rm", &path),
-                        Err(cancelled) => cancelled,
+                let bytes = super::sizes::measure(&path, None, 0.0, &scope).and_then(|usage| {
+                    at::remove((&self.beside, name), *id, &scope)
+                        .map_err(|error| super::tree::fault(&error, "rm", &path))?;
+                    Ok(usage.bytes)
+                });
+                match bytes {
+                    Ok(bytes) => freed.add(bytes, 1),
+                    Err(error) => {
+                        live(&scope)?;
+                        freed.fail("remove-build", &error);
                     }
-                })?;
-                freed.0 += bytes;
-                freed.1 += 1;
+                }
             }
             Ok(freed)
         })
@@ -403,7 +524,8 @@ pub(super) struct Place<'a> {
     pub entry: &'a str,
     /// A write to any output keeps the incremental build of the whole checkout.
     pub cutoff: u64,
-    pub stamped: bool,
+    pub proof: Proof,
+    pub merged: bool,
     /// The folders that are out of the checkout now, and where each one is.
     pub moved: &'a [(&'a str, PathBuf)],
 }
@@ -421,7 +543,13 @@ impl Place<'_> {
 
     /// Whether the link at `path` of the checkout ends at something in the checkout. Every name on the way is read:
     /// one that is a link itself can lead out. A link that ends nowhere, or in a circle, proves nothing.
-    fn leads_inside(&self, path: &Path, to: &Path) -> bool {
+    pub(super) fn leads_inside(&self, path: &Path, to: &Path) -> bool {
+        self.link_depth(path, to).is_some()
+    }
+
+    /// Counting the full chain lets an interrupted private scratch sweep
+    /// unlink aliases before the links they depend on.
+    pub(super) fn link_depth(&self, path: &Path, to: &Path) -> Option<u8> {
         use std::ffi::{OsStr, OsString};
         use std::os::unix::ffi::OsStrExt;
         let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
@@ -445,41 +573,39 @@ impl Place<'_> {
             links <= 40
         };
         if !follow(to, &mut at, &mut ahead) {
-            return false;
+            return None;
         }
         while let Some(name) = ahead.pop() {
             // Every name is looked for in a folder, `..` too: `app/..` leads nowhere when `app` is a file.
             let holder = self.now(&at).symlink_metadata();
             if !holder.is_ok_and(|meta| meta.is_dir()) {
-                return false;
+                return None;
             }
             match name.as_bytes() {
                 b"" | b"." => continue,
                 b".." if at.pop() => continue,
-                b".." => return false,
+                b".." => return None,
                 _ => at.push(&name),
             }
             let now = self.now(&at);
-            let Ok(meta) = now.symlink_metadata() else {
-                return false;
-            };
+            let meta = now.symlink_metadata().ok()?;
             if meta.is_symlink() {
-                let Ok(to) = std::fs::read_link(&now) else {
-                    return false;
-                };
+                let to = std::fs::read_link(&now).ok()?;
                 at.pop();
                 if !follow(&to, &mut at, &mut ahead) {
-                    return false;
+                    return None;
                 }
             }
         }
-        true
+        Some(links)
     }
 }
 
 /// The calls, each relative to a folder held open. `(root, relative)`: `root` absolute and real.
 #[cfg(unix)]
 pub(super) mod at {
+    pub(in crate::disk) mod generated;
+
     use std::ffi::{OsStr, OsString};
     use std::io::{self, Read};
     use std::os::fd::OwnedFd;
@@ -527,7 +653,7 @@ pub(super) mod at {
     }
 
     /// Down from `/`, one name at a time: a link anywhere on the way is an error.
-    fn folder(path: &Path) -> io::Result<OwnedFd> {
+    pub(in crate::disk) fn folder(path: &Path) -> io::Result<OwnedFd> {
         let mut dir = open("/", FOLDER, Mode::empty())?;
         for part in path.components() {
             match part {
@@ -625,6 +751,28 @@ pub(super) mod at {
         Ok(found)
     }
 
+    /// Traditional porcelain collapses a root /.cache/ ignore into a
+    /// single entry. Keep every sibling visible to whole-checkout checks.
+    pub(in crate::disk) fn cache_children(root: &Path) -> Option<Vec<String>> {
+        let dir = folder(&root.join(".cache")).ok()?;
+        let mut children = Vec::new();
+        let mut known = false;
+        for item in entries(&dir).ok()? {
+            let name = item.os().to_str()?;
+            if name.contains('\\') || name.chars().any(char::is_control) {
+                return None;
+            }
+            let mut path = format!(".cache/{name}");
+            if item.kind == FileType::Directory {
+                known |= super::super::regenerable::momo_cache_entry(&path);
+                path.push('/');
+            }
+            children.push(path);
+        }
+        children.sort_unstable();
+        known.then_some(children)
+    }
+
     /// Read only bounded, regular files directly inside the directory we verified.
     fn contents(dir: &OwnedFd, name: &str) -> Option<Vec<u8>> {
         const LIMIT: u64 = 16 * 1024 * 1024;
@@ -636,6 +784,25 @@ pub(super) mod at {
         let mut data = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
         (data.len() as u64 <= LIMIT).then_some(data)
+    }
+
+    pub(in crate::disk) fn build_input(root: &Path, relative: &str) -> Option<String> {
+        let (parent, name) = holder((root, relative)).ok()?;
+        String::from_utf8(contents(&parent, name)?).ok()
+    }
+
+    fn cargo_build(dir: &OwnedFd, place: &super::Place<'_>) -> bool {
+        let Some(parent) = place.entry.strip_suffix("target") else {
+            return false;
+        };
+        let manifest = format!("{parent}Cargo.toml");
+        // Use the held descriptor for the tag. After a rename the old
+        // name can refer to a completely different build.
+        let Some(tag) = contents(dir, "CACHEDIR.TAG") else {
+            return false;
+        };
+        tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n")
+            && build_input(place.worktree, &manifest).is_some()
     }
 
     /// Vite gives its optimized dependencies a package.json, and Electron's installer can rewrite path.txt
@@ -738,6 +905,7 @@ pub(super) mod at {
     /// `scripts/build-cache.ts` records every file it produced as `<bytes>:<mtimeMs>`. Read the stamp from the
     /// same directory handle being inspected. Its names are only lookup keys, never filesystem paths to open.
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Stamp {
         hash: String,
         out: std::collections::HashMap<String, String>,
@@ -792,9 +960,28 @@ pub(super) mod at {
     ) -> io::Result<Option<String>> {
         let (dir, name) = holder(at)?;
         let dir = openat(&dir, name, FOLDER, Mode::empty())?;
-        let stamped = place.is_some_and(|p| p.stamped);
+        if let Some(place) = place
+            && super::super::regenerable::momo_cache_entry(place.entry)
+            && !generated::verified(&dir, place.entry, scope)?
+        {
+            return Ok(Some("unverified Momo build cache".to_owned()));
+        }
+        if let Some(place) = place
+            && place.proof == super::Proof::Cargo
+            && !cargo_build(&dir, place)
+        {
+            return Ok(Some("unverified Cargo build".to_owned()));
+        }
+        let stamped = place.is_some_and(|p| p.proof == super::Proof::Stamp);
         let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
         let mut look = Look {
+            // Under pressure a cache may otherwise be only 30 minutes old.
+            // A compiler's incremental state still gets its normal grace.
+            incremental_cutoff: place.filter(|place| !place.merged).and_then(|place| {
+                let normal =
+                    crate::clock::now_ms().saturating_sub(super::super::MIN_ARTIFACT_IDLE_MS);
+                (place.cutoff > normal).then_some(Duration::from_millis(normal))
+            }),
             place,
             installed,
             locks,
@@ -817,6 +1004,7 @@ pub(super) mod at {
     }
 
     struct Look<'a> {
+        incremental_cutoff: Option<Duration>,
         place: Option<&'a super::Place<'a>>,
         installed: Option<SystemTime>,
         locks: Option<&'a mut Vec<Held>>,
@@ -837,6 +1025,55 @@ pub(super) mod at {
             Ok(())
         }
 
+        // A tag proves the tool owns the cache, not a loose source file someone put there.
+        fn unexpected_input(&self, path: &Path, name: &str) -> bool {
+            let Some(place) = self.place else {
+                return false;
+            };
+            let Some(cache) = Path::new(place.entry).file_name().and_then(OsStr::to_str) else {
+                return false;
+            };
+            let top = path.parent() == Some(Path::new(""));
+            if cache == "node_modules" {
+                return top && !super::super::saved::INSTALL_MARKERS.contains(&name);
+            }
+            if !matches!(cache, "target" | "out" | "dist") || self.stamp.is_some() {
+                return false;
+            }
+            if place.proof == super::Proof::Cargo && top {
+                return !matches!(
+                    name,
+                    "CACHEDIR.TAG"
+                        | ".rustc_info.json"
+                        | ".rustdoc_fingerprint.json"
+                        | ".future-incompat-report.json"
+                        | ".cargo-lock"
+                        | ".cargo-build-lock"
+                        | ".cargo-artifact-lock"
+                );
+            }
+            // Cargo build scripts generate bindings in build/<crate>/out.
+            if cache == "target"
+                && path.ancestors().any(|a| {
+                    a.ends_with("out")
+                        && a.parent()
+                            .and_then(Path::parent)
+                            .is_some_and(|p| p.ends_with("build"))
+                })
+            {
+                return false;
+            }
+            matches!(
+                name,
+                "Cargo.toml" | "Cargo.lock" | "project.godot" | "pyproject.toml" | "tsconfig.json"
+            ) || matches!(
+                path.extension().and_then(OsStr::to_str),
+                Some(
+                    "rs" | "tsx" | "jsx" | "swift" | "go" | "kt" | "java" | "py" | "vue" | "svelte"
+                )
+            ) || name.ends_with(".ts") && !name.ends_with(".d.ts")
+        }
+
         /// Keep checking times after finding personal data. A fresh file in a kept folder protects its siblings too.
         fn inside(&mut self, dir: &OwnedFd, path: &Path) -> io::Result<()> {
             if self.scope.cancelled() {
@@ -846,6 +1083,23 @@ pub(super) mod at {
                 let at = path.join(entry.os());
                 let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
                 self.idle(&stat)?;
+                if let Some(cutoff) = self.incremental_cutoff
+                    && self.kept.is_none()
+                    && (at.extension().is_some_and(|ext| ext == "tsbuildinfo")
+                        || at.iter().any(|name| name == "incremental")
+                        || (self.place.is_some_and(|place| {
+                            place
+                                .entry
+                                .rsplit('/')
+                                .next()
+                                .is_some_and(|entry| entry.starts_with(".next"))
+                        }) && at.starts_with("cache")))
+                    && written(&stat)
+                        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                        .is_none_or(|time| time >= cutoff)
+                {
+                    self.kept = Some("recent incremental compilation".to_owned());
+                }
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
                     let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
                     self.inside(&inner, &at)?;
@@ -870,7 +1124,11 @@ pub(super) mod at {
                 }
                 match FileType::from_raw_mode(stat.st_mode) {
                     FileType::RegularFile => {
-                        if accessat(dir, entry.os(), Access::READ_OK, AtFlags::empty()).is_err() {
+                        if self.unexpected_input(&at, &name) {
+                            self.kept = holds("an unverified source or local file");
+                        } else if accessat(dir, entry.os(), Access::READ_OK, AtFlags::empty())
+                            .is_err()
+                        {
                             self.kept = holds("not readable");
                         } else if self
                             .stamp

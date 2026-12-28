@@ -75,6 +75,47 @@ struct CleanupRuntime {
     known_projects: Vec<Value>,
 }
 
+/// The sidebar may list several subfolders of the same project. Use the same
+/// primary checkout as the rules, and share the sidebar's Git lookup cache.
+async fn known_projects(profile: &Path) -> Result<Vec<Value>, Fault> {
+    let prefs = profile.join("prefs.json");
+    let (sidebar, list) = on_pool(
+        move || -> Result<_, Fault> {
+            let file = prefs.to_string_lossy();
+            Ok((
+                crate::prefs::get(&file, crate::prefs::sidebar::KEY)?.unwrap_or_default(),
+                crate::prefs::get(&file, "sidebarProjects")?.unwrap_or_default(),
+            ))
+        },
+        "Cleanup projects read failed",
+    )
+    .await??;
+    let folders: Vec<_> = list["projects"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|project| project["path"].as_str())
+        .filter(|path| Path::new(path).is_absolute())
+        .map(str::to_owned)
+        .collect();
+    let origins = momo_base::git::project::project_origins(folders.clone()).await;
+    let mut seen = HashSet::new();
+    Ok(folders
+        .iter()
+        .filter_map(|folder| {
+            let path = origins.get(folder)?["root"].as_str()?;
+            if !seen.insert(path) {
+                return None;
+            }
+            let name = sidebar["groupAliases"][folder.as_str()]
+                .as_str()
+                .or_else(|| Path::new(folder).file_name()?.to_str())
+                .unwrap_or(folder);
+            Some(json!({"path":path,"name":name}))
+        })
+        .collect())
+}
+
 async fn cleanup_report(runtime: CleanupRuntime) -> Result<Value, Fault> {
     on_pool(
         move || {
@@ -85,7 +126,7 @@ async fn cleanup_report(runtime: CleanupRuntime) -> Result<Value, Fault> {
             let pending = state
                 .runs
                 .iter()
-                .find(|run| run.preview && !state.may_remove());
+                .find(|run| run.preview && run.error.is_none() && !state.may_remove());
             Ok(json!({
                 "rules": state.rules,
                 "projects": state.projects,
@@ -105,17 +146,37 @@ async fn cleanup_report(runtime: CleanupRuntime) -> Result<Value, Fault> {
 }
 
 pub(super) async fn auto_cleanup(ctx: IpcContext) -> Result<Value, Fault> {
-    let host = care_port()?;
-    let Some(facts) = host
+    let profile = ctx
+        .user_data
+        .as_deref()
+        .ok_or_else(|| Fault::invalid_params("Missing workspace profile"))?;
+    let local = rules::local(profile)?;
+    let facts = if let Some(local) = &local {
+        if !ctx.caller.is_desktop_origin() {
+            return Ok(Value::Null);
+        }
+        let (running, next_run_at, automatic) = local.status();
+        CleanupRuntime {
+            file: profile.join("disk-care/cleanup.json"),
+            running,
+            next_run_at,
+            automatic,
+            known_projects: known_projects(profile).await?,
+        }
+    } else if let Some(hosted) = care_port()?
         .ask::<Option<CleanupRuntime>, _>("cleanupRuntime", &())
         .await?
-    else {
+    {
+        hosted
+    } else {
         return Ok(Value::Null);
     };
     match cleanup_report(facts).await {
         Ok(report) => Ok(report),
         Err(error) => {
-            if let Some(dir) = ctx.user_data
+            if let Some(local) = local {
+                local.report_error(&error);
+            } else if let Some(dir) = ctx.user_data
                 && let Ok(ledger) = super::ledger::read(Some(&dir))
             {
                 log(
@@ -444,18 +505,31 @@ pub(super) async fn remove(action: Value) -> Result<Value, Fault> {
 }
 
 pub(super) async fn change_cleanup(ctx: IpcContext, action: Value) -> Result<Value, Fault> {
-    let host = care_port()?;
-    let runtime = host
-        .ask::<Option<CleanupRuntime>, _>("cleanupRuntime", &())
-        .await?
-        .ok_or_else(|| Fault::new("unavailable", "Automatic cleanup is not on this computer."))?;
+    if !ctx.caller.is_desktop_origin() || !action["device"].is_null() {
+        return Err(Fault::invalid_params(
+            "Automatic cleanup is set on the computer itself.",
+        ));
+    }
     let Some(dir) = ctx.user_data.as_ref() else {
         return Err(Fault::invalid_params("Missing workspace profile"));
     };
     let file = dir.join("disk-care/cleanup.json");
-    if runtime.file != file {
-        return Err(Fault::invalid_params("Wrong cleanup profile"));
-    }
+    let local = rules::local(dir)?;
+    let host = if local.is_none() {
+        let host = care_port()?;
+        let runtime = host
+            .ask::<Option<CleanupRuntime>, _>("cleanupRuntime", &())
+            .await?
+            .ok_or_else(|| {
+                Fault::new("unavailable", "Automatic cleanup is not on this computer.")
+            })?;
+        if runtime.file != file {
+            return Err(Fault::invalid_params("Wrong cleanup profile"));
+        }
+        Some(host)
+    } else {
+        None
+    };
     let run = action["kind"] == "cleanupRunNow";
     if !run {
         let (settings, seen) = on_pool(
@@ -485,20 +559,28 @@ pub(super) async fn change_cleanup(ctx: IpcContext, action: Value) -> Result<Val
         )
         .await??;
         if settings {
-            host.tell("settingsChanged", &());
+            if let Some(local) = &local {
+                local.settings_changed();
+            } else if let Some(host) = host {
+                host.tell("settingsChanged", &());
+            }
         }
-        if let Some(run) = seen
-            && let Ok(ledger) = super::ledger::read(Some(dir))
-        {
-            log(
-                dir,
-                ledger.log_context,
-                "auto-cleanup preview seen",
-                json!({"run":run}),
-            )
-            .await;
+        if let Some(run) = seen {
+            if let Some(local) = local {
+                local.preview_seen(&run);
+            } else if let Ok(ledger) = super::ledger::read(Some(dir)) {
+                log(
+                    dir,
+                    ledger.log_context,
+                    "auto-cleanup preview seen",
+                    json!({"run":run}),
+                )
+                .await;
+            }
         }
-    } else {
+    } else if let Some(local) = local {
+        local.run_now().await?;
+    } else if let Some(host) = host {
         host.ask::<Value, _>("cleanupNow", &()).await?;
     }
     let report = auto_cleanup(ctx).await?;
@@ -554,4 +636,118 @@ pub(super) async fn log(
         "Resource log write failed",
     )
     .await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::procs::ipc::{ipc_resources_act, ipc_resources_read};
+
+    #[tokio::test]
+    async fn native_cleanup_settings_are_local_and_use_the_live_profile() {
+        let _guard = crate::TEST_LOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let here = profile.path();
+        let ctx = |page| {
+            let mut ctx = crate::test_ipc_context(Some(1), page);
+            ctx.user_data = Some(here.to_owned());
+            ctx
+        };
+        let read = || ipc_resources_read(ctx(None), vec![json!({"autoCleanup":true})]);
+        let root = momo_base::fs::disk::spelled(&here.canonicalize().unwrap());
+        let repo = Path::new(&root).join("repo");
+        let sub = repo.join("src");
+        momo_base::git::repo_at(&repo);
+        std::fs::create_dir(&sub).unwrap();
+        std::fs::write(
+            here.join("prefs.json"),
+            json!({
+                "sidebarProjects":{"projects":[{"path":sub},{"path":repo},{"path":here.join("missing")}]},
+                "sidebar":{"groupAliases":{(sub.to_str().unwrap()):"Alias"}}
+            })
+            .to_string(),
+        )
+        .unwrap();
+        rules::bind_desktop(|_, _, _, _| Box::pin(async { Ok(Vec::new()) }));
+        momo_base::disk::open_desktop(here, false, false, |_| {}).unwrap();
+        let before = read().await.unwrap().unwrap();
+        assert_eq!(
+            before["rules"]["inactive"],
+            json!({"enabled":false,"afterDays":30})
+        );
+        assert_eq!(before["previewSeen"], false);
+        assert_eq!(before["automatic"], false);
+        assert_eq!(before["nextRunAt"], Value::Null);
+        assert_eq!(
+            before["knownProjects"],
+            json!([{"path":repo,"name":"Alias"}])
+        );
+        assert_eq!(
+            ipc_resources_read(ctx(Some("phone")), vec![json!({"autoCleanup":true})])
+                .await
+                .unwrap()
+                .unwrap(),
+            Value::Null
+        );
+        let change = json!({"kind":"cleanupProject","repo":"/repo","policy":{"mode":"off"}});
+        let act = |ctx, command| ipc_resources_act(ctx, vec![command]);
+        let refused = act(ctx(Some("phone")), change.clone())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(refused["kind"], "failed");
+        assert_eq!(read().await.unwrap().unwrap(), before);
+        let mut wrong = ctx(None);
+        wrong.user_data = Some(here.join("other"));
+        assert_eq!(
+            act(wrong, change.clone()).await.unwrap().unwrap()["kind"],
+            "failed"
+        );
+        assert!(!here.join("other").exists());
+        let changed = act(ctx(None), change).await.unwrap().unwrap();
+        assert_eq!(changed["kind"], "autoCleanup");
+        assert_eq!(changed["report"]["projects"]["/repo"]["mode"], "off");
+        let seen = json!({"kind":"cleanupPreviewSeen","run":"not-a-preview"});
+        assert_eq!(
+            act(ctx(None), seen).await.unwrap().unwrap()["report"]["previewSeen"],
+            false
+        );
+        assert_eq!(read().await.unwrap().unwrap(), changed["report"]);
+        let run = || act(ctx(None), json!({"kind":"cleanupRunNow"}));
+        let mut off = before["rules"].clone();
+        for key in [
+            "merged",
+            "unchanged",
+            "automationRuns",
+            "orchestrationWorkers",
+        ] {
+            off[key]["enabled"] = json!(false);
+        }
+        let set = |rules: &Value| act(ctx(None), json!({"kind":"cleanupRules","rules":rules}));
+        assert_eq!(set(&off).await.unwrap().unwrap()["report"]["rules"], off);
+        assert_eq!(run().await.unwrap().unwrap()["report"]["runs"], json!([]));
+        assert_eq!(
+            set(&before["rules"]).await.unwrap().unwrap()["report"]["rules"],
+            before["rules"]
+        );
+        let preview = run().await.unwrap().unwrap();
+        let pending = &preview["report"]["previewPending"];
+        assert_eq!(pending["trigger"], "run-now");
+        assert_eq!(pending["preview"], true);
+        let seen = json!({"kind":"cleanupPreviewSeen","run":pending["id"]});
+        assert_eq!(
+            act(ctx(None), seen).await.unwrap().unwrap()["report"]["previewSeen"],
+            true
+        );
+        assert_eq!(
+            run().await.unwrap().unwrap()["report"]["runs"][0]["preview"],
+            false
+        );
+        let file = here.join("disk-care/cleanup.json");
+        std::fs::write(&file, "broken").unwrap();
+        assert_eq!(run().await.unwrap().unwrap()["kind"], "failed");
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "broken");
+        momo_base::disk::close_desktop().await;
+        assert!(read().await.is_err());
+    }
 }

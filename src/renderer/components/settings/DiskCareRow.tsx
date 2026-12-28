@@ -1,5 +1,9 @@
 import { useEffect, useState } from "react";
-import { DISK_CARE_ARTIFACT_IDLE_DAYS, type DiskCareState } from "../../../shared/disk-care";
+import {
+	DISK_CARE_ARTIFACT_IDLE_HOURS,
+	DISK_CARE_PRESSURE_IDLE_MINUTES,
+	type DiskCareState,
+} from "../../../shared/disk-care";
 import { basename, formatBytes } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { lastRead, rememberRead } from "../../lib/last-read";
@@ -21,7 +25,12 @@ function valueLine(t: Translate, state: DiskCareState | null, ago: string): stri
 }
 
 function tooltip(t: Translate, state: DiskCareState | null): string {
-	const lines = [t("diskCare.info", { artifactDays: DISK_CARE_ARTIFACT_IDLE_DAYS })];
+	const lines = [
+		t("diskCare.info", {
+			hours: DISK_CARE_ARTIFACT_IDLE_HOURS,
+			minutes: DISK_CARE_PRESSURE_IDLE_MINUTES,
+		}),
+	];
 	if (state && !state.automatic) lines.push(t("diskCare.manualOnly"));
 	if (state?.usage)
 		for (const part of state.usage.parts) {
@@ -31,8 +40,10 @@ function tooltip(t: Translate, state: DiskCareState | null): string {
 		}
 	const run = state?.lastRun;
 	if (run) {
-		for (const action of run.actions)
+		for (const action of run.actions) {
+			if (action.count === 0) continue;
 			lines.push(t(`diskCare.action.${action.kind}`, { count: action.count, size: formatBytes(action.bytes) }));
+		}
 		if (run.kept > 0) lines.push(t("diskCare.kept", { count: run.kept }));
 		if (run.failed > 0) lines.push(t("diskCare.failed", { count: run.failed }));
 	}

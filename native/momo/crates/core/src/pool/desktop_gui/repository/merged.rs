@@ -1,0 +1,669 @@
+//! Build output follows successful worker merges independently of
+//! whole-checkout retirement.
+
+use super::{
+    BuildKind, BuildSweep, Git, R, Reclaim, Scope, Sweep, checkout, default_git_runner,
+    desktop_control, disk, read, retired, worktree,
+};
+use crate::pool::{DESKTOP, on_pool, state::Ctx};
+use momo_base::sessions::source::{self, Raw};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::sync::Notify;
+
+// The merge and the last turn can end in either order. Notifications
+// coalesce. No caller waits for Git, a folder claim or an unlink.
+static REFS: Notify = Notify::const_new();
+static READY: Notify = Notify::const_new();
+
+pub(super) fn ui_merge(cmd: &serde_json::Value, result: &R<serde_json::Value>) -> bool {
+    cmd["type"] == "git_branch"
+        && cmd["action"] == "merge"
+        && result.as_ref().is_ok_and(|v| v["conflicts"] == 0)
+}
+
+pub(in crate::pool) fn changed() {
+    REFS.notify_one();
+}
+
+pub(crate) fn retry() {
+    READY.notify_one();
+}
+
+pub(crate) fn watch(scope: Scope) {
+    tokio::spawn(async move {
+        while !scope.cancelled() {
+            let current = scope.clone();
+            let run = on_pool(Some(DESKTOP), move |ctx| {
+                Box::pin(async move {
+                    let Some(ctx) = ctx else { return Ok(()) };
+                    monitor(&ctx, &current).await
+                })
+            })
+            .await;
+            if let Err(error) = run.and_then(|r| r)
+                && !scope.cancelled()
+            {
+                crate::disk::report_degraded("merged-builds", &error.message);
+            }
+            // Disk service registration can precede the desktop pool.
+            tokio::select! {
+                _ = scope.on_cancel() => return,
+                _ = tokio::time::sleep(Duration::from_secs(5)) => (),
+            }
+        }
+    });
+}
+
+#[derive(Clone, Hash, PartialEq, Eq)]
+struct Worker {
+    repo: String,
+    branch: String,
+    path: String,
+    tip: String,
+    identity: String,
+}
+
+#[derive(Default)]
+struct Pending {
+    remaining: HashSet<Worker>,
+    finished: HashSet<Worker>,
+    watches: HashMap<PathBuf, source::Source>,
+}
+
+fn refs_changed(event: Raw) -> bool {
+    let Raw::Names(names) = event else {
+        return true;
+    };
+    names.iter().any(|name| {
+        let relative = Path::new(name);
+        matches!(
+            name.as_str(),
+            "" | "HEAD" | "packed-refs" | "config" | "MERGE_HEAD"
+        ) || relative.starts_with("refs")
+            || relative.starts_with("reftable")
+            || relative.starts_with("worktrees") && relative.ends_with("HEAD")
+    })
+}
+
+impl Pending {
+    // Observe the Git directory only. Compiling or removing output in a
+    // checkout must never create another merge notification.
+    async fn observe(&mut self, repo: &str) {
+        let root = Path::new(repo).join(".git");
+        if self.watches.contains_key(&root) {
+            return;
+        }
+        let dir = root.clone();
+        let watcher = read::blocking(move || {
+            if !dir
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_dir() && !disk::linked(&m))
+            {
+                return None;
+            }
+            source::start(&dir, |event| {
+                if refs_changed(event) {
+                    changed();
+                }
+            })
+            .ok()
+        })
+        .await;
+        if let Ok(Some(watcher)) = watcher {
+            self.watches.insert(root, watcher);
+        }
+    }
+
+    async fn discover(
+        &mut self,
+        ctx: &Ctx,
+        git: &Git,
+        runner: &momo_base::run::Runner,
+        scope: &Scope,
+    ) -> R<()> {
+        let Some(home) = disk::real(momo_base::paths::momo_home()).await else {
+            return Ok(());
+        };
+        let Some(root) = worktree::workspace_root(&home) else {
+            return Ok(());
+        };
+        let events = ctx
+            .with(|pool| pool.desktop.as_ref().map(|d| d.events.clone()))
+            .ok_or_else(crate::pool::no_desktop)?;
+        let mut total = Sweep::default();
+        let repos = retired::repositories(&events, runner, root, scope, &mut total).await?;
+        let mut next = HashSet::new();
+        self.watches.retain(|path, _| {
+            path.parent()
+                .and_then(Path::to_str)
+                .is_some_and(|p| repos.contains(p))
+        });
+        for repo in repos {
+            crate::disk::tree::live(scope)?;
+            if !Path::new(&repo).is_absolute() {
+                continue;
+            }
+            match read::primary_root(git, &repo).await {
+                Ok(base) if momo_base::paths::same_folder(Path::new(&base), Path::new(&repo)) => {}
+                Ok(_) => continue,
+                Err(error) => {
+                    total.fail("merged-primary", &error);
+                    continue;
+                }
+            }
+            self.observe(&repo).await;
+            let rows = match retired::landed(
+                git,
+                &repo,
+                scope,
+                &mut total,
+                retired::Purpose::Builds,
+            )
+            .await
+            {
+                Ok(rows) => rows,
+                Err(error) => {
+                    total.fail("merged-listing", &error);
+                    continue;
+                }
+            };
+            for row in rows {
+                let Some(identity) = worktree::managed_worker(&home, &repo, Path::new(&row.path))
+                else {
+                    continue;
+                };
+                next.insert(Worker {
+                    repo: repo.clone(),
+                    branch: row.name().to_owned(),
+                    tip: row.tip,
+                    path: row.path,
+                    identity,
+                });
+            }
+        }
+        self.finished.retain(|worker| next.contains(worker));
+        let completed = crate::pool::worker_setup::builds::completed(ctx);
+        next.retain(|worker| {
+            !self.finished.contains(worker)
+                && !completed(&worker.path, &worker.identity, &worker.tip)
+        });
+        self.remaining = next;
+        Ok(())
+    }
+
+    async fn run(&mut self, ctx: &Ctx, git: &Git, scope: &Scope) -> R<()> {
+        if self.remaining.is_empty() {
+            return Ok(());
+        }
+        let mut users = BuildSweep::read(ctx).await?;
+        let mut total = Sweep::default();
+        for worker in self.remaining.clone() {
+            crate::disk::tree::live(scope)?;
+            if !ctx.out.open() || ctx.with(|pool| pool.quitting) {
+                break;
+            }
+            if !users.current() {
+                users = BuildSweep::read(ctx).await?;
+            }
+            match worker.run(&users, git, scope).await {
+                Ok(Next::Done) => {
+                    self.remaining.remove(&worker);
+                    self.finished.insert(worker);
+                }
+                Ok(Next::Discover) => {
+                    self.remaining.remove(&worker);
+                }
+                Ok(Next::Retry) => {}
+                Err(error) => {
+                    crate::disk::tree::live(scope)?;
+                    total.fail("merged-worker", &error);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+enum Next {
+    Done,
+    Retry,
+    Discover,
+}
+
+impl Worker {
+    async fn run(&self, users: &BuildSweep<'_>, git: &Git, scope: &Scope) -> R<Next> {
+        if users.working.uses_branch(&self.branch) || users.protected(&self.path) {
+            return Ok(Next::Retry);
+        }
+        let same = || {
+            disk::directory_identity(Path::new(&self.path))
+                .as_ref()
+                .ok()
+                == Some(&self.identity)
+        };
+        let confirmed = {
+            let _lock = checkout::lock(&self.repo).await;
+            if !same() {
+                return Ok(Next::Discover);
+            }
+            if crate::pool::worker_setup::builds::already_handled(
+                users.ctx,
+                &self.path,
+                &self.identity,
+                &self.tip,
+            ) {
+                return Ok(Next::Done);
+            }
+            let kind = BuildKind::Merged {
+                branch: &self.branch,
+                tip: &self.tip,
+            };
+            users
+                .idle_artifacts(git, &self.repo, &self.path, kind, scope, &|_| same())
+                .await?
+        };
+        match confirmed {
+            // A transient Git lock is not evidence that this tip was handled.
+            Reclaim::Keep("merge_changed") => {
+                if crate::disk::in_progress(git, &self.repo).await?.is_some()
+                    || crate::disk::in_progress(git, &self.path).await?.is_some()
+                {
+                    Ok(Next::Retry)
+                } else {
+                    Ok(Next::Discover)
+                }
+            }
+            Reclaim::Keep(_) => Ok(Next::Retry),
+            Reclaim::Ready(aside) => {
+                let result = aside.free_worker(scope).await?;
+                Ok(if result.failed > 0 {
+                    Next::Retry
+                } else if !result.kept.is_empty() {
+                    Next::Discover
+                } else {
+                    Next::Done
+                })
+            }
+        }
+    }
+}
+
+/// The live pool checks active turns, including reviews. Keep an
+/// unbound host session and any reopen that has not acquired its tab yet.
+pub(super) async fn occupied(users: &BuildSweep<'_>, path: &str) -> R<bool> {
+    let held = |cwd: &str| crate::disk::cleanup_holds(path, cwd);
+    if momo_base::disk::arrived()
+        .iter()
+        .any(|p| held(&p.to_string_lossy()))
+    {
+        return Ok(true);
+    }
+    let catalog = desktop_control::stored_sessions(users.ctx).await?;
+    for row in catalog.as_array().ok_or_else(crate::pool::no_desktop)? {
+        let id = row["path"].as_str().ok_or_else(crate::pool::no_desktop)?;
+        let tab = row["tabId"].as_str();
+        let bound = tab.is_some_and(|tab| {
+            users
+                .ctx
+                .with(|pool| pool.entry(tab).is_some_and(|e| pool.idle_turn(e).is_some()))
+        });
+        if matches!(
+            row["status"].as_str(),
+            Some("running" | "starting" | "resuming" | "busy")
+        ) || (row["heldOnHost"] == true || tab.is_some()) && !bound
+            || users.working.uses_session(id)
+            || crate::sessions::deleted::asked(id)
+        {
+            let cwd = row["cwd"].as_str().ok_or_else(crate::pool::no_desktop)?;
+            if held(cwd) || held(&disk::nearest_real(Path::new(cwd)).await.to_string_lossy()) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+async fn monitor(ctx: &Ctx, scope: &Scope) -> R<()> {
+    let Some(runner) = default_git_runner().await else {
+        return Err(crate::server::Fault::new(
+            "git_missing",
+            "Git is unavailable",
+        ));
+    };
+    let runner = worktree::local_runner(runner);
+    let git = Git::new(runner.clone(), scope.clone());
+    let mut pending = Pending::default();
+    // Read the surviving checkouts on each new launch. A missed watcher
+    // event or a new repository is also recovered by the infrequent scan.
+    let mut refresh = true;
+    let mut fallback = tokio::time::interval(Duration::from_secs(120));
+    fallback.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    fallback.tick().await;
+    while !scope.cancelled() && ctx.out.open() && !ctx.with(|pool| pool.quitting) {
+        if refresh {
+            pending.discover(ctx, &git, &runner, scope).await?;
+        }
+        pending.run(ctx, &git, scope).await?;
+        refresh = tokio::select! {
+            _ = scope.on_cancel() => break,
+            _ = REFS.notified() => true,
+            _ = fallback.tick() => true,
+            _ = READY.notified(), if !pending.remaining.is_empty() => false,
+            _ = tokio::time::sleep(Duration::from_secs(10)), if !pending.remaining.is_empty() => false,
+        };
+    }
+    Ok(())
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::super::{
+        desktop_control, json, reclaim,
+        tests::{build_control, isolated, pause, paused_at},
+    };
+    use crate::git::{repo_at, sh};
+    use crate::pool::desktop_resume::test_desktop_without_omp;
+    use std::{fs, path::Path};
+
+    fn cargo_build(tree: &Path) {
+        let target = tree.join("native/momo/target");
+        fs::create_dir_all(target.join("debug/incremental/unit")).unwrap();
+        fs::write(target.join("CACHEDIR.TAG"), "Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n# For information about cache directory tags see https://bford.info/cachedir/\n").unwrap();
+        fs::write(
+            target.join("debug/incremental/unit/query-cache.bin"),
+            b"fresh",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn only_a_successful_merge_in_the_branch_menu_announces_a_merge() {
+        let cmd = json!({"type":"git_branch","action":"merge"});
+        let clean = Ok(json!({"conflicts":0}));
+        assert!(super::ui_merge(&cmd, &clean));
+        assert!(!super::ui_merge(&cmd, &Ok(json!({"conflicts":1}))));
+        assert!(!super::ui_merge(&cmd, &Ok(json!({}))));
+        assert!(!super::ui_merge(
+            &cmd,
+            &Err(crate::server::Fault::cancelled())
+        ));
+        assert!(!super::ui_merge(
+            &json!({"type":"git_branch","action":"switch"}),
+            &clean
+        ));
+    }
+
+    #[test]
+    fn a_ref_change_wakes_the_sweep_but_checking_the_index_does_not() {
+        use super::{Raw, refs_changed};
+        for name in [
+            "refs/heads/dev",
+            "refs/remotes/origin/test",
+            "packed-refs",
+            "MERGE_HEAD",
+            "worktrees/worker/HEAD",
+        ] {
+            assert!(refs_changed(Raw::Names(vec![name.into()])));
+        }
+        assert!(refs_changed(Raw::Anything));
+        assert!(!refs_changed(Raw::Names(vec![
+            "index".into(),
+            "objects/pack/data".into()
+        ])));
+    }
+
+    #[tokio::test]
+    async fn merged_worker_builds_survive_conflicts_and_resume_after_restart_and_process_exit() {
+        if !isolated(
+            "merged_worker_builds_survive_conflicts_and_resume_after_restart_and_process_exit",
+        ) {
+            return;
+        }
+        use super::{Git, Pending, Scope, default_git_runner, worktree};
+        use crate::git::branches::WorktreeRef;
+        use std::process::{Command, Stdio};
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
+        let base = home.join("repo");
+        repo_at(&base);
+        let project = momo_base::paths::workspaces_root(&home).join("repo");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(
+            project.join(momo_base::paths::REPO_MARK),
+            base.to_str().unwrap(),
+        )
+        .unwrap();
+        let tree = project.join("worker");
+        let branch = "momo/agent/worker";
+        sh(&base, &["checkout", "-qb", "release/qa"]);
+        sh(
+            &base,
+            &["worktree", "add", "-qb", branch, tree.to_str().unwrap()],
+        );
+        let wt = WorktreeRef {
+            path: tree.to_string_lossy().into_owned(),
+            base_cwd: base.to_string_lossy().into_owned(),
+            branch: branch.into(),
+        };
+        fs::write(
+            tree.join(".gitignore"),
+            "target/\nnode_modules/\ndist/\nout/\n.next*/\n",
+        )
+        .unwrap();
+        fs::create_dir_all(tree.join("native/momo")).unwrap();
+        fs::write(tree.join("native/momo/Cargo.toml"), "[workspace]\n").unwrap();
+        fs::create_dir_all(tree.join("apps/app")).unwrap();
+        fs::write(
+            tree.join("apps/app/package.json"),
+            r#"{"devDependencies":{"vite":"7","next":"16"},"scripts":{"build":"vite build","web":"vite build --outDir out"}}"#,
+        )
+        .unwrap();
+        fs::write(tree.join("bun.lock"), "{}").unwrap();
+        fs::write(tree.join("README.md"), "worker").unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "worker"]);
+        fs::write(base.join("README.md"), "parent").unwrap();
+        sh(&base, &["commit", "-qam", "parent"]);
+        let target = tree.join("native/momo/target");
+        let deps = tree.join("apps/app/node_modules");
+        let dist = tree.join("apps/app/dist");
+        let out = tree.join("apps/app/out");
+        let next = tree.join("apps/app/.next-preview");
+        cargo_build(&tree);
+        let install = || {
+            // Git does not report an empty .bin directory as ignored output.
+            fs::create_dir_all(deps.join("vite")).unwrap();
+            fs::write(
+                deps.join("vite/package.json"),
+                r#"{"name":"vite","version":"7.0.0"}"#,
+            )
+            .unwrap();
+            fs::create_dir_all(deps.join(".bin")).unwrap();
+        };
+        install();
+        for folder in [&dist, &out] {
+            fs::create_dir_all(folder).unwrap();
+            fs::write(folder.join("index.html"), "built").unwrap();
+        }
+        fs::create_dir_all(next.join("cache")).unwrap();
+        fs::write(next.join("cache/index"), b"fresh incremental data").unwrap();
+        fs::write(next.join("build-manifest.json"),
+            r#"{"pages":{},"devFiles":[],"polyfillFiles":[],"lowPriorityFiles":[],"rootMainFiles":[]}"#,
+        ).unwrap();
+        let (_profile, ctx) = test_desktop_without_omp();
+        let _control = build_control(&ctx);
+        let scope = Scope::detached();
+        let runner = worktree::local_runner(default_git_runner().await.unwrap());
+        let git = Git::new(runner.clone(), scope.clone());
+        desktop_control::LISTED
+            .scope(Box::new(|| json!([])), async {
+                let merged = super::super::merge_worker(&git, &wt, "worker")
+                    .await
+                    .unwrap();
+                assert_eq!(merged["merged"], false, "{merged}");
+                let mut pass = Pending::default();
+                pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+                assert!(pass.remaining.is_empty());
+                assert!(target.is_dir() && deps.is_dir() && dist.is_dir());
+                sh(&base, &["merge", "--no-edit", "-Xtheirs", branch]);
+                let mut process = Command::new("/bin/cat")
+                    .current_dir(&tree)
+                    .stdin(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+                assert_eq!(pass.remaining.len(), 1);
+                pass.run(&ctx, &git, &scope).await.unwrap();
+                assert_eq!(pass.remaining.len(), 1);
+                assert!(target.is_dir() && deps.is_dir() && dist.is_dir());
+                drop(pass);
+                assert!(process.wait().unwrap().success());
+
+                // No in-memory notification or previous descriptor survives.
+                let mut restarted = Pending::default();
+                restarted
+                    .discover(&ctx, &git, &runner, &scope)
+                    .await
+                    .unwrap();
+                let held = tree.to_string_lossy().into_owned();
+                desktop_control::LISTED
+                    .scope(
+                        Box::new(move || json!([{"cwd":held,"path":"review","heldOnHost":true}])),
+                        restarted.run(&ctx, &git, &scope),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(restarted.remaining.len(), 1);
+                assert!(target.is_dir() && deps.is_dir() && dist.is_dir());
+
+                // A repository lock acquired after discovery must not mark
+                // the tip as handled for the lifetime of the desktop.
+                let lock = base.join(".git/index.lock");
+                fs::write(&lock, b"").unwrap();
+                restarted.run(&ctx, &git, &scope).await.unwrap();
+                assert_eq!(restarted.remaining.len(), 1, "transient Git lock");
+                assert!(target.is_dir() && deps.is_dir() && dist.is_dir());
+                fs::remove_file(lock).unwrap();
+
+                // A cache tag does not authorize deleting loose user source.
+                // Other verified builds can go now. The next launch can
+                // recover the protected cache once its owner takes it away.
+                let source = target.join("not-compiled.rs");
+                fs::write(&source, b"personal").unwrap();
+                restarted.run(&ctx, &git, &scope).await.unwrap();
+                assert_eq!(fs::read(&source).unwrap(), b"personal");
+                assert!(!deps.exists() && !dist.exists());
+                fs::remove_file(source).unwrap();
+                let mut restarted = Pending::default();
+                restarted
+                    .discover(&ctx, &git, &runner, &scope)
+                    .await
+                    .unwrap();
+                restarted.run(&ctx, &git, &scope).await.unwrap();
+                assert!(restarted.remaining.is_empty());
+                for output in [&target, &deps, &dist, &out, &next] {
+                    assert!(!output.exists(), "retained {}", output.display());
+                }
+                assert_eq!(
+                    fs::read_to_string(tree.join("README.md")).unwrap(),
+                    "worker"
+                );
+                assert!(tree.join(".git").is_file());
+
+                // A prompt in the same checkout can reinstall. An unrelated
+                // ref notification must not keep deleting that new build.
+                install();
+                let mut restarted = Pending::default();
+                restarted
+                    .discover(&ctx, &git, &runner, &scope)
+                    .await
+                    .unwrap();
+                restarted.run(&ctx, &git, &scope).await.unwrap();
+                assert!(deps.is_dir());
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn merged_worker_builds_go_now_and_retry_after_the_last_reader_exits() {
+        if !isolated("merged_worker_builds_go_now_and_retry_after_the_last_reader_exits") {
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path().canonicalize().unwrap().join("repo");
+        repo_at(&base);
+        let (_profile, ctx) = test_desktop_without_omp();
+        let _control = build_control(&ctx);
+        // Pause at the path Git reports, including macOS /tmp -> /private/tmp.
+        let home = momo_base::paths::momo_home().canonicalize().unwrap();
+        let tree = momo_base::paths::workspaces_root(&home).join("repo/worker");
+        fs::create_dir_all(tree.parent().unwrap()).unwrap();
+        let branch = "momo/agent/worker";
+        sh(&base, &["checkout", "-qb", "dev"]);
+        sh(
+            &base,
+            &["worktree", "add", "-qb", branch, tree.to_str().unwrap()],
+        );
+        fs::create_dir_all(tree.join("native/momo")).unwrap();
+        fs::write(tree.join(".gitignore"), "target/\n.env\n*.db\n").unwrap();
+        fs::write(tree.join("native/momo/Cargo.toml"), "[workspace]\n").unwrap();
+        sh(&tree, &["add", "-A"]);
+        sh(&tree, &["commit", "-qm", "worker change"]);
+        cargo_build(&tree);
+        let target = tree.join("native/momo/target");
+        let ask = momo_agentctl::reclaim::Ask::begin(|| true);
+        let args = json!({"worktree":{"baseCwd":base,"branch":branch,"path":tree},"ask":ask.id()});
+        let pass = async || {
+            desktop_control::LISTED
+                .scope(Box::new(|| json!([])), reclaim(&ctx, &args))
+                .await
+                .unwrap()
+        };
+        assert!(
+            pass().await.is_null(),
+            "unmerged work keeps the grace period"
+        );
+        assert!(target.exists());
+        sh(&base, &["merge", "--ff-only", branch]);
+        for name in ["README.md", "notes.txt", ".env", "local.db"] {
+            fs::write(tree.join(name), "mine").unwrap();
+        }
+        let reader = fs::File::open(target.join("debug/incremental/unit/query-cache.bin")).unwrap();
+        assert!(pass().await.is_null(), "a reader can outlive a merge");
+        assert!(target.exists());
+        drop(reader);
+
+        // Another process can open the checkout after the initial file
+        // inventory, while Git and the session catalogue are rechecked.
+        let path = tree.to_str().unwrap();
+        let before = pause(path);
+        let moved = pause(path);
+        let late = async {
+            before.0.await.unwrap();
+            before.1.send(()).unwrap();
+            moved.0.await.unwrap();
+            assert!(!target.exists());
+            let file = fs::File::open(tree.join("notes.txt")).unwrap();
+            moved.1.send(()).unwrap();
+            file
+        };
+        let (kept, file) = tokio::join!(paused_at(path, pass()), late);
+        assert!(kept.is_null(), "a late reader must win: {kept}");
+        assert!(target.is_dir());
+        drop(file);
+        let result = pass().await;
+        assert_eq!(result["count"], 1, "{result}");
+        assert!(!target.exists());
+        for name in ["README.md", "notes.txt", ".env", "local.db"] {
+            assert_eq!(fs::read_to_string(tree.join(name)).unwrap(), "mine");
+        }
+        assert!(tree.join(".git").is_file());
+
+        // The controller can request another pass long after the watcher.
+        // A fresh reinstall at the same integrated tip gets the idle grace.
+        cargo_build(&tree);
+        let again = pass().await;
+        assert!(target.is_dir(), "reinstalled output was reclaimed: {again}");
+    }
+}

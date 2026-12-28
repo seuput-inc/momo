@@ -172,16 +172,61 @@ fn call(_: u64, method: &str, raw: &RawValue) -> Outcome {
 mod tests {
     use super::*;
 
-    fn file(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("momo-kinds-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir.join("session-kinds.json")
+    struct Fixture(tempfile::TempDir);
+
+    impl Fixture {
+        fn file(&self) -> PathBuf {
+            self.0.path().join("session-kinds.json")
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let file = self.file();
+            // Finish only this test's writer, without holding the shared records lock.
+            let record = FILES.relock().remove(&file);
+            if let Some(record) = record {
+                record.drain(&file, save);
+            }
+            let _ = crate::disk::saves::remove_kept(&file);
+        }
+    }
+
+    fn fixture(name: &str) -> Fixture {
+        let dir = tempfile::Builder::new()
+            .prefix(&format!("momo-kinds-{name}-{}-", std::process::id()))
+            .rand_bytes(crate::disk::temp_cleanup::worker::RANDOM)
+            .tempdir()
+            .unwrap();
+        Fixture(dir)
+    }
+
+    #[tokio::test]
+    async fn fixture_dirs_isolate_chat_records_and_retire_pending_writes_on_unwind() {
+        let first = fixture("kept");
+        let path = first.file();
+        std::fs::write(&path, b"{}").unwrap();
+        let second = fixture("kept");
+        let other = second.file();
+        assert_ne!(path, other);
+        assert!(path.is_file());
+        mark(&other, "pending");
+        let result = std::panic::catch_unwind(move || {
+            let _owner = second;
+            std::panic::resume_unwind(Box::new(()))
+        });
+        assert!(result.is_err());
+        assert!(!FILES.relock().contains_key(&other));
+        assert!(!other.parent().unwrap().try_exists().unwrap());
+        assert!(path.is_file());
+        drop(first);
+        assert!(!path.parent().unwrap().try_exists().unwrap());
     }
 
     #[tokio::test]
     async fn a_marked_chat_is_saved_in_order_and_read_back_by_a_new_core() {
-        let file = file("kept");
+        let dir = fixture("kept");
+        let file = dir.file();
         std::fs::write(&file, r#"{"chat":["old"]}"#).unwrap();
         mark(&file, "new");
         mark(&file, "old");
@@ -203,7 +248,8 @@ mod tests {
         use std::sync::mpsc;
         use std::thread;
 
-        let file = file("slow");
+        let dir = fixture("slow");
+        let file = dir.file();
         let hub = thread::current().id();
         let (entered, writes) = mpsc::channel();
         let (release, resume) = mpsc::channel();
@@ -229,7 +275,8 @@ mod tests {
 
     #[test]
     fn a_damaged_or_missing_record_names_no_chat() {
-        let file = file("damaged");
+        let dir = fixture("damaged");
+        let file = dir.file();
         assert_eq!(which(Some(&file), &["a"]), [false]);
         FILES.relock().remove(&file);
         std::fs::write(&file, r#"{"chat":"a"}"#).unwrap();

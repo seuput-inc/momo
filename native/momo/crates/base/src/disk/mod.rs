@@ -13,7 +13,10 @@ mod aside;
 mod cache;
 mod cache_policy;
 mod care;
-pub use care::{MIN_ARTIFACT_IDLE_MS, bind_desktop, close_desktop, open_desktop};
+pub use care::{
+    MIN_ARTIFACT_IDLE_MS, Sweep, bind_desktop, close_desktop, invalidate_usage, open_desktop,
+    report_degraded,
+};
 pub mod cleanup;
 pub mod deferred;
 pub mod full;
@@ -22,8 +25,11 @@ pub use cleanup::holds as cleanup_holds;
 mod facts;
 mod fence;
 pub use aside::{Confirmed, Judged, SetAside};
-pub(crate) use facts::in_progress;
-pub use facts::judge_artifacts;
+
+pub use facts::{
+    Reclaim, in_progress, inspect_artifacts, inspect_integration, inspect_merged, judge_artifacts,
+    judge_orphan_artifacts,
+};
 pub use fence::{Removing, arrived, arriving, restoring, restoring_any};
 pub mod history_usage;
 pub mod local_files;
@@ -300,7 +306,6 @@ pub fn register(registry: &mut Registry) {
 struct CarePortParams {
     port: u64,
     state: Value,
-    now: u64,
     pressure: Option<Pressure>,
 }
 
@@ -308,7 +313,32 @@ struct CarePortParams {
 #[serde(rename_all = "camelCase")]
 struct Pressure {
     folders: Vec<PathBuf>,
-    below_bytes: u64,
+    below_bytes: Option<u64>,
+}
+
+impl Pressure {
+    /// Compare each volume with its own size. The smallest number of free bytes
+    /// need not be on the volume that is running short.
+    async fn low(&self, owner: &Care) -> Option<u64> {
+        let folders = self.folders.clone();
+        let bound = self.below_bytes;
+        let (free, total) = blocking(move || {
+            folders
+                .iter()
+                .filter_map(|folder| volume_space(folder))
+                .filter(|&(free, total)| {
+                    care::under_pressure(free, total) || bound.is_some_and(|limit| free < limit)
+                })
+                .min()
+        })
+        .await
+        .ok()
+        .flatten()?;
+        if let Care::Desktop(service) = owner {
+            service.report("pressure", json!({"freeBytes": free, "totalBytes": total}));
+        }
+        Some(free)
+    }
 }
 
 /// Free bytes this user may still write and all bytes of the volume that holds `path`.
@@ -364,13 +394,18 @@ impl Care {
     fn pressure(&self, free: u64) {
         match self {
             Care::Hosted(port) => port.tell("run", &json!({"trigger":"pressure","freeBytes":free})),
-            Care::Desktop(service) => service.pressure(free),
+            Care::Desktop(service) => service.pressure(),
         }
     }
 
-    fn schedule(self, trigger: &'static str, delay: u64, pressure: Option<Pressure>) {
+    fn schedule(self, pressure: Option<Pressure>) {
         let at = crate::clock::now_ms();
-        tokio::spawn(ticks(self.clone(), trigger, at.saturating_add(delay)));
+        let pressure = pressure.map(Arc::new);
+        tokio::spawn(ticks(
+            self.clone(),
+            pressure.clone(),
+            at.saturating_add(FIRST_DELAY_MS),
+        ));
         if let Some(pressure) = pressure {
             tokio::spawn(pressure_checks(
                 self,
@@ -383,37 +418,30 @@ impl Care {
 
 static CARE: LazyLock<Mutex<Option<Care>>> = LazyLock::new(Default::default);
 
-const FIRST_DELAY_MS: u64 = 2 * 60_000;
-const DAILY_MS: u64 = 24 * 60 * 60_000;
-const LAUNCH_THROTTLE_MS: u64 = 20 * 60 * 60_000;
+pub(super) const FIRST_DELAY_MS: u64 = 20_000;
+pub(super) const HOURLY_MS: u64 = 3_600_000;
 const PRESSURE_CHECK_MS: u64 = 5 * 60_000;
-const PRESSURE_RERUN_MS: u64 = 30 * 60_000;
+const PRESSURE_RERUN_MS: u64 = 60_000;
 
-fn can_check_pressure(state: &Value, now: u64) -> bool {
-    state["running"] != true
-        && state["lastRun"]["endedAt"]
+fn just_reclaimed(state: &Value, now: u64) -> bool {
+    let last = &state["lastRun"];
+    last["trigger"] == "pressure"
+        && last["failed"].as_u64().unwrap_or_default() == 0
+        && last["freedBytes"].as_u64().is_some_and(|bytes| bytes > 0)
+        && last["endedAt"]
             .as_u64()
-            .is_none_or(|ended| now.saturating_sub(ended) >= PRESSURE_RERUN_MS)
+            .and_then(|at| now.checked_sub(at))
+            .is_some_and(|elapsed| elapsed < PRESSURE_RERUN_MS)
 }
 
-/// A recent run skips the launch sweep and keeps the next day's due time.
-fn first_run(ended: Option<u64>, now: u64) -> (&'static str, u64) {
-    match ended {
-        Some(at) if now.saturating_sub(at) < LAUNCH_THROTTLE_MS => (
-            "daily",
-            at.saturating_add(DAILY_MS)
-                .saturating_sub(now)
-                .max(FIRST_DELAY_MS),
-        ),
-        _ => ("launch", FIRST_DELAY_MS),
-    }
+fn can_check_pressure(state: &Value, now: u64) -> bool {
+    state["running"] != true && !just_reclaimed(state, now)
 }
 
 fn bind_care(call: crate::server::Call) -> Result<Reply, Fault> {
     let CarePortParams {
         port,
         state,
-        now,
         pressure,
     } = call.params()?;
     let mut slot = CARE.relock();
@@ -427,13 +455,12 @@ fn bind_care(call: crate::server::Call) -> Result<Reply, Fault> {
         return Err(Fault::new("instance_open", "The desktop owns disk care"));
     }
     let automatic = state["automatic"] == true;
-    let (trigger, delay) = first_run(state["lastRun"]["endedAt"].as_u64(), now);
     let opened = Care::Hosted(Port::open(&call.events, port, state)?);
     if let Some(prev) = slot.replace(opened.clone()) {
         prev.close();
     }
     if automatic {
-        opened.schedule(trigger, delay, pressure);
+        opened.schedule(pressure);
     }
     Reply::json(&())
 }
@@ -448,21 +475,67 @@ async fn wait_for_run(port: &Care, due: u64) -> bool {
     }
 }
 
-/// The daily interval counts from the end even on failure.
-async fn ticks(port: Care, mut trigger: &'static str, mut due: u64) {
-    while wait_for_run(&port, due).await {
-        let _ = port.run(trigger).await;
-        trigger = "daily";
-        due = crate::clock::now_ms().saturating_add(DAILY_MS);
+/// A failed step gets a bounded retry. Success restores the hourly interval.
+fn next_delay(result: &Result<Value, Fault>, failures: &mut u32) -> u64 {
+    let failed = !result
+        .as_ref()
+        .is_ok_and(|state| state["lastRun"]["failed"].as_u64().unwrap_or(0) == 0);
+    retry_delay(failures, failed)
+}
+
+pub(super) fn retry_delay(failures: &mut u32, failed: bool) -> u64 {
+    if !failed {
+        *failures = 0;
+        return HOURLY_MS;
+    }
+    let delay = (60_000 << (*failures).min(4)).min(15 * 60_000);
+    *failures = failures.saturating_add(1);
+    delay
+}
+
+/// Keep startup and the hourly deadline independent of manual requests.
+async fn wait_for_tick(port: &Care, due: u64) -> bool {
+    let Care::Desktop(service) = port else {
+        return wait_for_run(port, due).await;
+    };
+    let mut retry = service.retry.subscribe();
+    loop {
+        let at = retry.borrow_and_update().map_or(due, |when| due.min(when));
+        tokio::select! {
+            biased;
+            _ = retry.changed() => continue,
+            ready = wait_for_run(port, at) => return ready,
+        }
     }
 }
 
-/// Check the volumes here. Only an actual pressure run needs the host's live claims.
-async fn pressure_checks(port: Care, pressure: Pressure, mut due: u64) {
+async fn ticks(port: Care, pressure: Option<Arc<Pressure>>, mut due: u64) {
+    let mut trigger = "launch";
+    let mut failures = 0;
+    while wait_for_tick(&port, due).await {
+        let low = match &pressure {
+            Some(check) => check.low(&port).await.is_some(),
+            None => false,
+        };
+        let mut delay = HOURLY_MS;
+        // A five-minute check may just have completed the same work. Startup
+        // is unconditional, including when the last receipt predates launch.
+        if !low || trigger == "launch" || !just_reclaimed(&port.state(), crate::clock::now_ms()) {
+            let result = port.run(if low { "pressure" } else { trigger }).await;
+            if matches!(port, Care::Hosted(_)) {
+                delay = next_delay(&result, &mut failures);
+            }
+        }
+        trigger = "hourly";
+        due = crate::clock::now_ms().saturating_add(delay);
+    }
+}
+
+/// Only an actual pressure run needs the host's live claims.
+async fn pressure_checks(port: Care, pressure: Arc<Pressure>, mut due: u64) {
     while wait_for_run(&port, due).await {
         if can_check_pressure(&port.state(), crate::clock::now_ms())
-            && let Ok(Some(free)) = volume_free_bytes(pressure.folders.clone()).await
-            && free < pressure.below_bytes
+            && let Some(free) = pressure.low(&port).await
             && can_check_pressure(&port.state(), crate::clock::now_ms())
         {
             port.pressure(free);
@@ -497,7 +570,12 @@ pub fn care_port() -> Result<Arc<Port<Value>>, Fault> {
 }
 
 pub fn ipc_get_state(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
-    Box::pin(async move { Ok(Some(current()?.state())) })
+    Box::pin(async move {
+        match current()? {
+            Care::Desktop(service) => Ok(Some(service.snapshot().await?)),
+            care => Ok(Some(care.state())),
+        }
+    })
 }
 
 pub fn ipc_run(_ctx: IpcContext, _args: Vec<Value>) -> Handled {
@@ -526,24 +604,38 @@ mod ipc_tests {
     }
 
     #[test]
-    fn schedules_first_run_at_launch_or_a_day_after_a_recent_run() {
-        let now = DAILY_MS;
-        assert_eq!(first_run(None, now), ("launch", FIRST_DELAY_MS));
+    fn retries_failed_runs_and_partial_failures_then_resumes_hourly() {
+        let mut failures = 0;
+        assert_eq!(next_delay(&Err(unavailable()), &mut failures), 60_000);
+        let partial = Ok(json!({"lastRun":{"failed":1}}));
+        assert_eq!(next_delay(&partial, &mut failures), 120_000);
+        for _ in 0..40 {
+            assert!(next_delay(&partial, &mut failures) <= 900_000);
+        }
         assert_eq!(
-            first_run(Some(now - LAUNCH_THROTTLE_MS), now),
-            ("launch", FIRST_DELAY_MS)
+            next_delay(&Ok(json!({"lastRun":{"failed":0}})), &mut failures),
+            HOURLY_MS
         );
-        assert_eq!(first_run(Some(now - 1), now), ("daily", DAILY_MS - 1));
+        assert_eq!(failures, 0);
     }
 
     #[test]
-    fn pressure_skips_running_and_recent_sweeps() {
-        let now = DAILY_MS;
+    fn pressure_only_defers_a_running_or_just_successful_pressure_pass() {
+        let now = 24 * 3_600_000;
         assert!(!can_check_pressure(&json!({"running":true}), now));
         assert!(can_check_pressure(&json!({"running":false}), now));
-        let state = json!({"lastRun":{"endedAt":now}});
-        assert!(!can_check_pressure(&state, now + PRESSURE_RERUN_MS - 1));
-        assert!(can_check_pressure(&state, now + PRESSURE_RERUN_MS));
+        let recent = |trigger: &str, freed: u64| json!({"lastRun":{"endedAt":now,"trigger":trigger,"freedBytes":freed}});
+        for trigger in ["user", "launch", "hourly"] {
+            assert!(can_check_pressure(&recent(trigger, 123), now));
+        }
+        assert!(can_check_pressure(&recent("pressure", 0), now));
+        let state = recent("pressure", 123);
+        let mut partial = state.clone();
+        partial["lastRun"]["failed"] = json!(1);
+        assert!(can_check_pressure(&partial, now));
+        assert!(!can_check_pressure(&state, now + 59_999));
+        assert!(can_check_pressure(&state, now + 60_000));
+        assert!(can_check_pressure(&state, now - 1));
     }
 
     #[tokio::test]
@@ -554,6 +646,15 @@ mod ipc_tests {
         let (shell, _tx, mut frames) = Events::capture();
         crate::ipc::pages::attach(shell);
         crate::clock::set_manual(1_000);
+        run_state::save(
+            profile.path(),
+            &run_state::RunState {
+                last_run: json!({"endedAt":999,"trigger":"user"}),
+                usage: Value::Null,
+            },
+        )
+        .unwrap();
+        assert_eq!(FIRST_DELAY_MS, 20_000);
         open_desktop(profile.path(), true, true, |_| {}).unwrap();
         tokio::task::yield_now().await;
         crate::clock::advance(FIRST_DELAY_MS - 1).await;
@@ -565,10 +666,71 @@ mod ipc_tests {
             assert_eq!(event["data"]["data"]["running"], running);
         }
         assert_eq!(current().unwrap().state()["lastRun"]["trigger"], "launch");
+        tokio::task::yield_now().await;
+        crate::clock::advance(3_600_000).await;
+        for running in [true, false] {
+            let frame = frames.recv().await.unwrap();
+            let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            assert_eq!(event["data"]["data"]["running"], running);
+        }
+        assert_eq!(current().unwrap().state()["lastRun"]["trigger"], "hourly");
+        // A caller outside the hourly timer must also arm the short retry.
+        // Fail only the receipt write, inside the fixture's private profile.
+        let file = profile.path().join("disk-care/state.json");
+        for trigger in ["user", "pressure"] {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+            assert!(current().unwrap().run(trigger).await.is_err());
+            std::fs::remove_dir(&file).unwrap();
+            for _ in 0..2 {
+                frames.recv().await.unwrap();
+            }
+            tokio::task::yield_now().await;
+            crate::clock::advance(59_999).await;
+            assert!(frames.try_recv().is_err());
+            crate::clock::advance(1).await;
+            assert!(frames.try_recv().is_ok(), "no retry after {trigger}");
+            frames.recv().await.unwrap();
+            assert!(file.is_file());
+            assert_eq!(current().unwrap().state()["lastRun"]["trigger"], "hourly");
+        }
         close_desktop().await;
-        crate::clock::advance(DAILY_MS).await;
+        crate::clock::advance(HOURLY_MS).await;
         crate::clock::set_real();
         assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn stale_status_remeasures_external_changes_without_cleaning_or_rewriting_the_last_run() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let _timer = crate::clock::TEST_CLOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let last_run = json!({"trigger":"user","endedAt":999,"kept":12});
+        run_state::save(
+            profile.path(),
+            &run_state::RunState {
+                usage: json!({"total":1,"parts":[],"measuredAt":1_000}),
+                last_run: last_run.clone(),
+            },
+        )
+        .unwrap();
+        crate::clock::set_manual(1_000);
+        open_desktop(profile.path(), false, true, |_| {}).unwrap();
+        let get = || async { ipc_get_state(ctx(), vec![]).await.unwrap().unwrap() };
+        assert_eq!(get().await["usage"]["total"], 1);
+        let external = profile.path().join("external");
+        std::fs::write(&external, vec![1u8; 256 * 1024]).unwrap();
+        crate::clock::advance(300_000).await;
+        let fresh = get().await;
+        assert_eq!(fresh["usage"]["measuredAt"], 301_000);
+        assert!(external.exists());
+        std::fs::remove_file(&external).unwrap();
+        invalidate_usage();
+        let after = get().await;
+        assert!(after["usage"]["total"].as_u64() < fresh["usage"]["total"].as_u64());
+        assert_eq!(after["lastRun"], last_run);
+        close_desktop().await;
+        crate::clock::set_real();
     }
 
     #[tokio::test]

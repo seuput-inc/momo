@@ -83,7 +83,7 @@ pub(super) async fn handle(call: Call) -> Result<Reply, Fault> {
 
 pub(super) async fn desktop(
     profile: &Path,
-    reading: u64,
+    reading: Option<u64>,
     cwd: String,
     caches: &[super::cache_policy::Located],
     isolated: bool,
@@ -119,7 +119,7 @@ pub(super) async fn desktop(
         root.map(|root| root.join("momo/scratch"))
     };
     let mut params = Params {
-        reading: Some(reading),
+        reading,
         cwd,
         worktrees: text(crate::paths::workspaces_root(&home)),
         sessions: text(agent.join("sessions")),

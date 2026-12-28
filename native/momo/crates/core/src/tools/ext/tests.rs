@@ -6,7 +6,6 @@
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde_json::{Value, json};
 use tokio::sync::Notify;
@@ -28,6 +27,8 @@ type Answers = RefCell<HashMap<String, Result<Value, String>>>;
 
 /// Main and every dependency of the part, as a test sets them.
 struct Fake {
+    // The updater's tasks can keep Tools and its fake main alive after the test drops its harness.
+    profile: Profile,
     items: RefCell<Vec<Value>>,
     /// Stock helper calls in order: `<method> <id or name>`.
     calls: RefCell<Vec<String>>,
@@ -73,6 +74,7 @@ struct Fake {
 impl Default for Fake {
     fn default() -> Fake {
         Fake {
+            profile: user_data(),
             items: RefCell::default(),
             calls: RefCell::default(),
             order: RefCell::default(),
@@ -310,20 +312,56 @@ struct Harness {
     fake: Rc<Fake>,
 }
 
+fn fixture() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("momo-tools-ext-{}-", std::process::id()))
+        .rand_bytes(crate::disk::temp_cleanup::worker::RANDOM)
+        .tempdir()
+        .unwrap()
+}
+
+struct Profile {
+    dir: tempfile::TempDir,
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        // Don't let a background save or a disk-full retry recreate the profile.
+        crate::prefs::flush(std::time::Duration::from_secs(5));
+        let _ = crate::disk::saves::remove_kept(&self.dir.path().join("prefs.json"));
+    }
+}
+
 /// A fresh user-data folder: its prefs hold a proxy so no test waits on the system's proxy lookup.
-fn user_data() -> String {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "momo-tools-ext-{}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let dir = dir.to_string_lossy().into_owned();
-    let prefs = format!("{dir}/prefs.json");
-    crate::prefs::set(&prefs, "proxyUrl", json!("http://127.0.0.1:9")).unwrap();
-    dir
+fn user_data() -> Profile {
+    let profile = Profile { dir: fixture() };
+    let prefs = profile.dir.path().join("prefs.json");
+    crate::prefs::set(
+        &prefs.to_string_lossy(),
+        "proxyUrl",
+        json!("http://127.0.0.1:9"),
+    )
+    .unwrap();
+    profile
+}
+
+#[test]
+fn fixture_dirs_isolate_tool_profiles_and_release_them_on_unwind() {
+    let first = user_data();
+    let path = first.dir.path().to_owned();
+    let second = user_data();
+    let other = second.dir.path().to_owned();
+    assert_ne!(path, other);
+    let result = std::panic::catch_unwind(move || {
+        let _owner = second;
+        std::panic::resume_unwind(Box::new(()))
+    });
+    assert!(result.is_err());
+    crate::prefs::flush(std::time::Duration::from_secs(5));
+    assert!(!other.try_exists().unwrap());
+    assert!(path.join("prefs.json").is_file());
+    drop(first);
+    assert!(!path.try_exists().unwrap());
 }
 
 fn harness_with_builtin(
@@ -337,7 +375,7 @@ fn harness_with_builtin(
         "platform": platform,
         "arch": "x64",
         "toolsDir": "/tools",
-        "userData": user_data(),
+        "userData": fake.profile.dir.path(),
         "appVersion": "0.0.0",
         "automatic": false,
         "scheduled": {"omp": false, "cli": false, "ext": scheduled},
@@ -560,6 +598,22 @@ fn run(test: impl Future<Output = ()>) {
         .build()
         .unwrap();
     runtime.block_on(LocalSet::new().run_until(test));
+}
+
+#[test]
+fn fixture_dirs_keep_the_profile_alive_for_the_last_tools_user() {
+    let mut path = std::path::PathBuf::new();
+    run(async {
+        let h = harness(false);
+        h.set_pref(false);
+        let tools = Rc::clone(&h.tools);
+        path = std::path::PathBuf::from(&tools.opts.user_data);
+        drop(h);
+        assert!(path.is_dir());
+        assert!(!tools.auto_update());
+    });
+    crate::prefs::flush(std::time::Duration::from_secs(5));
+    assert!(!path.try_exists().unwrap());
 }
 
 // ---- listing ---------------------------------------------------------------------------------------------------
@@ -1188,11 +1242,10 @@ fn a_pinned_runner_package_is_checked_and_never_changed_and_an_unpinned_one_foll
 }
 
 /// A folder holding executables named `names` (on Windows, the `.cmd`/`.exe` names the platform looks up).
-fn bin_dir(names: &[&str]) -> std::path::PathBuf {
-    let dir = std::path::PathBuf::from(user_data()).join("bin");
-    std::fs::create_dir_all(&dir).unwrap();
+fn bin_dir(names: &[&str]) -> tempfile::TempDir {
+    let dir = fixture();
     for name in names {
-        let file = dir.join(name);
+        let file = dir.path().join(name);
         std::fs::write(&file, "#!/bin/sh\n").unwrap();
         #[cfg(unix)]
         {
@@ -1201,6 +1254,15 @@ fn bin_dir(names: &[&str]) -> std::path::PathBuf {
         }
     }
     dir
+}
+
+#[test]
+fn fixture_dirs_keep_fake_commands_until_their_owner_is_dropped() {
+    let owner = bin_dir(&["stand-in"]);
+    let command = owner.path().join("stand-in");
+    assert!(command.is_file());
+    drop(owner);
+    assert!(!command.parent().unwrap().try_exists().unwrap());
 }
 
 fn host() -> &'static str {
@@ -1216,7 +1278,8 @@ fn checks_a_pinned_runner_package_through_the_real_registry_command_when_no_inst
         } else {
             ("npm", "python3")
         };
-        let dir = bin_dir(&[npm, python]);
+        let binaries = bin_dir(&[npm, python]);
+        let dir = binaries.path();
         let h = harness_with(true, host(), None);
         *h.fake.path.borrow_mut() = dir.to_string_lossy().into_owned();
         h.set_inventory(
@@ -1483,7 +1546,8 @@ fn without_an_installer_it_asks_the_owner_and_runs_the_owners_own_update() {
     // "an owner with no tool to run the update with is a recorded failure"
     run(async {
         let npm = if cfg!(windows) { "npm.cmd" } else { "npm" };
-        let dir = bin_dir(&[npm]);
+        let binaries = bin_dir(&[npm]);
+        let dir = binaries.path();
         let h = harness_with(true, host(), None);
         *h.fake.path.borrow_mut() = dir.to_string_lossy().into_owned();
         h.with_server(Some(npm_binary("1.0.0")));
@@ -1704,7 +1768,8 @@ fn uv_has_no_read_only_check_its_own_upgrade_is_the_check() {
     // "uv has no read-only check: the owner's own upgrade is the check, compared before and after"
     run(async {
         let uv_bin = if cfg!(windows) { "uv.exe" } else { "uv" };
-        let dir = bin_dir(&[uv_bin]);
+        let binaries = bin_dir(&[uv_bin]);
+        let dir = binaries.path();
         let h = harness_with(true, host(), None);
         *h.fake.path.borrow_mut() = dir.to_string_lossy().into_owned();
         let uv = json!({"method": "uv", "name": "mcp-thing", "dir": "/h/uv/tools/mcp-thing"});
@@ -2149,7 +2214,8 @@ fn pipx_uv_and_pip_have_their_own_check_and_update_commands() {
     // "uv has no read-only check and upgrades through uv tool", "pip asks and upgrades through the python its script
     // names"
     let platform = host();
-    let venv = std::path::PathBuf::from(user_data()).join("venv");
+    let profile = fixture();
+    let venv = profile.path().join("venv");
     let scripts = venv.join(if cfg!(windows) { "Scripts" } else { "bin" });
     std::fs::create_dir_all(&scripts).unwrap();
     let python = scripts.join(spawn::executable_name("python", platform));
@@ -2158,7 +2224,8 @@ fn pipx_uv_and_pip_have_their_own_check_and_update_commands() {
         spawn::executable_name("pipx", platform),
         spawn::executable_name("uv", platform),
     ];
-    let bin = bin_dir(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let binaries = bin_dir(&names.iter().map(String::as_str).collect::<Vec<_>>());
+    let bin = binaries.path();
     let tools = spawn::PlanTools {
         platform: platform.to_owned(),
         path_env: bin.to_string_lossy().into_owned(),
@@ -2230,7 +2297,8 @@ fn runner_packages_ask_their_registry_through_the_first_tool_found() {
             "python3".to_owned()
         },
     );
-    let bin = bin_dir(&[npm.as_str(), bun.as_str(), python.as_str()]);
+    let binaries = bin_dir(&[npm.as_str(), bun.as_str(), python.as_str()]);
+    let bin = binaries.path();
     let tools = spawn::PlanTools {
         platform: platform.to_owned(),
         path_env: bin.to_string_lossy().into_owned(),
@@ -2253,7 +2321,7 @@ fn runner_packages_ask_their_registry_through_the_first_tool_found() {
     let only_bun = bin_dir(&[bun.as_str()]);
     let tools = spawn::PlanTools {
         platform: platform.to_owned(),
-        path_env: only_bun.to_string_lossy().into_owned(),
+        path_env: only_bun.path().to_string_lossy().into_owned(),
     };
     assert!(
         super::owner::runner_check(&runner("npx", "npm", true), &tools)

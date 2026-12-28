@@ -1368,25 +1368,28 @@ pub mod test_support {
 
     /// The tests' own git, which no host config shapes (an empty file: Windows git cannot open `NUL` as one).
     pub fn sh(dir: &Path, args: &[&str]) -> String {
+        let mut nonce = [0; 16];
+        crate::sys::random(&mut nonce).unwrap();
         let config =
-            std::env::temp_dir().join(format!("momo-core-scm-config-{}", std::process::id()));
-        if !config.exists() {
-            std::fs::write(&config, "").unwrap();
+            std::env::temp_dir().join(format!("momo-core-scm-config-{}", crate::hex(&nonce)));
+        let mut git = Command::new("git");
+        for name in crate::run::GIT_SELECTOR_VARS {
+            git.env_remove(name);
         }
-        let output = Command::new("git")
-            .args(args)
+        git.args(args)
             .current_dir(dir)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", &config)
             .env("GIT_AUTHOR_NAME", "T")
             .env("GIT_AUTHOR_EMAIL", "t@example.com")
             .env("GIT_COMMITTER_NAME", "T")
-            .env("GIT_COMMITTER_EMAIL", "t@example.com")
-            .env_remove("GIT_DIR")
-            .env_remove("GIT_WORK_TREE")
-            .env_remove("GIT_INDEX_FILE")
-            .output()
-            .unwrap();
+            .env("GIT_COMMITTER_EMAIL", "t@example.com");
+        // Avoid sharing a global config file across test threads. Even a
+        // failed spawn or a failed Git assertion must release it.
+        std::fs::File::create_new(&config).unwrap();
+        let output = git.output();
+        std::fs::remove_file(config).unwrap();
+        let output = output.unwrap();
         assert!(
             output.status.success(),
             "git {args:?}: {}",

@@ -6793,7 +6793,7 @@ export const ko: Record<string, string> = {
 	"diskCare.freed": "{size} 확보 ({ago})",
 	"diskCare.neverRun": "아직 정리한 적 없어요",
 	"diskCare.info":
-		"{artifactDays}일 쓰지 않은 워크트리는 빌드 결과물과 의존성을 지워요. 워크스페이스 전체는 아래 자동 정리 규칙으로만 지워요.",
+		"{hours}시간 동안 쓰지 않은 빌드 결과물과 의존성을 정리해요. 여유 공간이 부족하면 {minutes}분 후에 정리해요.",
 	"autoCleanup.failed": "정리 설정을 바꾸지 못했어요",
 	"autoCleanup.title": "자동 정리",
 	"autoCleanup.on": "켬",
@@ -6864,6 +6864,7 @@ export const ko: Record<string, string> = {
 	"diskCare.action.check-inputs": "쓰지 않는 검사 입력 캐시 정리 ({size})",
 	"diskCare.action.scratch": "닫힌 세션의 임시 파일 삭제: {count}개 ({size})",
 	"diskCare.action.terminal-history": "삭제된 세션의 터미널 기록 삭제: {count}개 ({size})",
+	"diskCare.action.temp-folders": "임시 폴더 삭제: {count}개 ({size})",
 	"diskCare.action.app-temp": "Momo가 남긴 임시 파일 삭제: {count}개 ({size})",
 	"diskCare.kept": "그대로 둔 항목: {count}개",
 	"diskCare.failed": "실패: {count}건",

@@ -120,6 +120,9 @@ pub(super) enum Step {
 pub(super) struct Receipts {
     file: Option<PathBuf>,
     rows: Option<Vec<Receipt>>,
+    // Read-only, additive holds. A damaged ledger never grants a command,
+    // releases a worker, or gets rewritten from the partial read.
+    recovery: Option<super::work::BuildUsers>,
 }
 
 impl Receipts {
@@ -130,7 +133,15 @@ impl Receipts {
         users: &mut super::work::BuildUsers,
         state: &super::host::HostState,
     ) -> Option<()> {
-        let rows = self.rows.as_ref()?;
+        let Some(rows) = self.rows.as_ref() else {
+            let holds = self.recovery.as_ref()?;
+            users.sessions.extend(holds.sessions.iter().cloned());
+            users.worktrees.extend(holds.worktrees.iter().cloned());
+            users.branches.extend(holds.branches.iter().cloned());
+            users.local_only = holds.local_only.clone();
+            users.damaged_receipts = true;
+            return Some(());
+        };
         // Accept appends generations in increasing order. Review the newest of each only, including aborts.
         let mut seen = std::collections::HashSet::new();
         for row in rows.iter().rev() {
@@ -159,12 +170,66 @@ impl Receipts {
 
     pub(super) fn new(profile_file: Option<&Path>) -> Self {
         let file = profile_file.map(|f| f.with_file_name("paired-item-opens.json"));
+        let mut recovery = None;
         let rows = file.as_deref().and_then(|f| match std::fs::read(f) {
-            Ok(bytes) => serde_json::from_slice(&bytes).ok(),
+            Ok(bytes) => match serde_json::from_slice(&bytes) {
+                Ok(rows) => Some(rows),
+                Err(_) => {
+                    recovery = Some(Self::recover_holds(&bytes));
+                    None
+                }
+            },
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
-            Err(_) => None,
+            Err(_) => {
+                recovery = Some(Self::recover_holds(&[]));
+                None
+            }
         });
-        Self { file, rows }
+        Self {
+            file,
+            rows,
+            recovery,
+        }
+    }
+
+    fn recover_holds(bytes: &[u8]) -> super::work::BuildUsers {
+        let mut holds = super::work::BuildUsers::default();
+        // Ignore release, generation and delivery fields entirely. A malformed
+        // binding limits the rest of this pass to independently known local work.
+        let rows = serde_json::from_slice::<Vec<Value>>(bytes).ok();
+        let mut uncertain = rows.is_none();
+        for row in rows.into_iter().flatten() {
+            // Salvage all holds independently, even beyond an unreadable field
+            // in the same row. Never trust a partial receipt as a release.
+            let mut retain = |set: &mut std::collections::HashSet<String>, value: &Value| {
+                if let Some(text) = value.as_str().filter(|s| !s.is_empty()) {
+                    set.insert(text.to_owned());
+                } else {
+                    uncertain = true;
+                }
+            };
+            retain(&mut holds.sessions, &row["tab"]);
+            for key in ["session", "observed"] {
+                if !row[key].is_null() {
+                    retain(&mut holds.sessions, &row[key]);
+                }
+            }
+            match row.get("worktree") {
+                Some(Value::Null) => {}
+                Some(Value::Array(pair)) if pair.len() == 2 => {
+                    let tree = &pair[1];
+                    if !tree.is_null() {
+                        retain(&mut holds.worktrees, &tree["path"]);
+                        retain(&mut holds.branches, &tree["branch"]);
+                    }
+                }
+                _ => uncertain = true,
+            }
+        }
+        if uncertain {
+            holds.local_only = Some(Default::default());
+        }
+        holds
     }
 
     fn bound(&self, peer: &str, tab: Option<&str>, session: Option<&str>) -> Option<&Receipt> {
@@ -1325,6 +1390,48 @@ mod tests {
     }
 
     #[test]
+    fn a_broken_auxiliary_field_does_not_hide_local_items_or_lose_paired_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path().join("items.json");
+        let file = dir.path().join("paired-item-opens.json");
+        let bytes = serde_json::to_vec(&json!([{
+            "peer":"A","tab":"item-remote","session":"/sessions/remote",
+            "confirmed":"malformed","worktree":["fingerprint",{"path":"/repo/remote","branch":"momo/agent/remote"}]
+        }])).unwrap();
+        std::fs::write(&file, &bytes).unwrap();
+        let mut receipts = Receipts::new(Some(&profile));
+        let mut users = super::super::work::BuildUsers::default();
+        assert!(
+            receipts
+                .protect_builds(&mut users, &Default::default())
+                .is_some()
+        );
+        assert!(users.uses_session("/sessions/remote"));
+        assert!(users.worktrees.contains("/repo/remote"));
+        assert!(users.uses_branch("momo/agent/remote"));
+        assert!(!users.uses_branch("momo/agent/local"));
+        assert!(
+            receipts
+                .apply("A", "item-remote", Step::Read, |_| false)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(file).unwrap(), bytes);
+    }
+
+    #[test]
+    fn a_malformed_early_row_cannot_hide_other_checkout_holds() {
+        let bytes = serde_json::to_vec(&json!([
+            {"tab": 5, "worktree": ["x", {"path":"/repo/first","branch":"momo/agent/first"}]},
+            {"tab":"item-later","session":"later.jsonl","worktree":["y",{"path":"/repo/later","branch":"momo/agent/later"}]}
+        ])).unwrap();
+        let holds = Receipts::recover_holds(&bytes);
+        assert!(holds.unverified_checkout("/repo/unknown"));
+        assert!(holds.worktrees.contains("/repo/first"));
+        assert!(holds.worktrees.contains("/repo/later"));
+        assert!(holds.uses_session("later.jsonl"));
+    }
+
+    #[test]
     fn commit_failure_and_corrupt_receipts_never_authorize_an_open() {
         let dir = tempfile::tempdir().unwrap();
         let profile = dir.path().join("items.json");
@@ -1346,6 +1453,19 @@ mod tests {
         std::fs::remove_dir(&file).unwrap();
         std::fs::write(file, b"truncated").unwrap();
         let mut receipts = Receipts::new(Some(&profile));
+        let mut users = super::super::work::BuildUsers::default();
+        receipts
+            .protect_builds(&mut users, &Default::default())
+            .unwrap();
+        assert!(users.unverified_checkout("/repo/unknown"));
+        assert!(users.uses_branch("momo/agent/unknown"));
+        users
+            .local_only
+            .as_mut()
+            .unwrap()
+            .insert(("/repo/own".into(), "momo/agent/own".into()));
+        assert!(!users.unverified_checkout("/repo/own"));
+        assert!(users.unverified_checkout("/repo/other"));
         assert!(
             receipts
                 .apply("A", &tab, accept_omp(old), |_| false)

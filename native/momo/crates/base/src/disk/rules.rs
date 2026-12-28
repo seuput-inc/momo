@@ -31,6 +31,11 @@ use crate::git::run::Git;
 use crate::run::Runner;
 use crate::server::{Fault, Registry, Reply, Scope};
 
+mod desktop;
+mod execution;
+pub(super) use desktop::{DesktopCleanup, start_desktop};
+pub use desktop::{Local, bind_desktop, local};
+
 /// Orca's `WORKSPACE_CLEANUP_RULE_GRACE_MS`: a workspace used within this long stays.
 pub const GRACE_MS: f64 = 60.0 * 60.0 * 1000.0;
 const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
@@ -303,11 +308,12 @@ fn timed(reason: RuleReason, after_days: u32, elapsed: f64) -> Match {
 
 /// Orca's `evaluateWorkspaceCleanup`, in its order.
 pub fn evaluate(input: &Input, policy: &Resolved, now: f64) -> Verdict {
-    if input
-        .blockers
-        .iter()
-        .any(|blocker| matches!(blocker, Blocker::MainWorktree | Blocker::FolderRepo))
-    {
+    if input.blockers.iter().any(|blocker| {
+        matches!(
+            blocker,
+            Blocker::MainWorktree | Blocker::FolderRepo | Blocker::Dismissed
+        )
+    }) {
         return keep(KeepCause::NotRemovable);
     }
     if policy.project_off {
@@ -519,11 +525,16 @@ impl State {
         self.preview_seen
             .as_deref()
             .is_some_and(|seen| !seen.trim().is_empty())
+            && self.runs.iter().any(|run| self.is_seen_preview(run))
     }
 
     /// The person saw the preview run `run`: removal may start. Only a preview run the state holds opens the gate.
     fn seen(&mut self, run: &str) {
-        if self.runs.iter().any(|kept| kept.preview && kept.id == run) {
+        if self
+            .runs
+            .iter()
+            .any(|kept| kept.preview && kept.error.is_none() && kept.id == run)
+        {
             self.preview_seen = Some(run.to_owned());
         }
     }
@@ -546,13 +557,22 @@ impl State {
     }
 
     fn is_seen_preview(&self, run: &Run) -> bool {
-        run.preview && self.preview_seen.as_deref() == Some(run.id.as_str())
+        run.preview && run.error.is_none() && self.preview_seen.as_deref() == Some(run.id.as_str())
     }
 }
+
+// Creating the first file also writes it. Serialize that with the settings and run history,
+// otherwise an initial report and a first policy change can overwrite one another.
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Reads the state; a missing file starts it now (the upgrade). A file that cannot be read is an error, never a reset:
 /// a reset would forget the person's switches and reopen the preview gate.
 pub fn read_state(file: &Path, now: u64) -> Result<State, Fault> {
+    let _held = LOCK.relock();
+    read_locked(file, now)
+}
+
+fn read_locked(file: &Path, now: u64) -> Result<State, Fault> {
     match std::fs::read(file) {
         Ok(bytes) => parse_state(file, &bytes, now),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -632,9 +652,8 @@ fn update<T>(
     now: u64,
     change: impl FnOnce(&mut State) -> T,
 ) -> Result<(State, T), Fault> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _held = LOCK.relock();
-    let mut state = read_state(file, now)?;
+    let mut state = read_locked(file, now)?;
     let answer = change(&mut state);
     // Never write what the next read would find corrupt (a run without an id).
     validate(&state, now).map_err(|why| Fault::new("invalid_state", why))?;
@@ -696,40 +715,43 @@ fn same(a: &str, b: &str) -> bool {
 
 /// Epoch ms of the newest of: the HEAD commit, the worktree's git dir (made with it), its HEAD, index and reflog,
 /// and the folder itself. A workspace just made reads as just active.
-async fn git_activity(git: &Git, path: &str) -> f64 {
+async fn git_activity(git: &Git, path: &str) -> Option<f64> {
     let commit = git
         .text(path, &["log", "-1", "--format=%ct", "HEAD"])
         .await
         .ok()
         .and_then(|text| text.trim().parse::<f64>().ok())
-        .map_or(0.0, |seconds| seconds * 1000.0);
-    let dir = super::facts::git_dir(git, path).await.ok();
-    let folder = path.to_owned();
-    let stamps = blocking(move || {
-        let mut newest = 0.0_f64;
-        let mut look = |file: PathBuf| {
-            if let Ok(modified) = std::fs::metadata(&file).and_then(|meta| meta.modified())
-                && let Ok(since) = modified.duration_since(std::time::UNIX_EPOCH)
-            {
-                newest = newest.max(since.as_secs_f64() * 1000.0);
-            }
-        };
-        look(PathBuf::from(&folder));
-        if let Some(dir) = dir {
-            let dir = PathBuf::from(dir);
-            for name in ["", "HEAD", "index", "logs/HEAD"] {
-                look(if name.is_empty() {
-                    dir.clone()
-                } else {
-                    dir.join(name)
-                });
-            }
+        .filter(|seconds| seconds.is_finite())?;
+    let dir = PathBuf::from(super::facts::git_dir(git, path).await.ok()?);
+    let folder = PathBuf::from(path);
+    blocking(move || {
+        let mut newest = commit * 1000.0;
+        let log = dir.join("logs/HEAD");
+        for file in [
+            folder,
+            dir.join("HEAD"),
+            dir.join("index"),
+            dir,
+            log.clone(),
+        ] {
+            let meta = match std::fs::metadata(&file) {
+                Ok(meta) => meta,
+                // Reflogs may be disabled. A failed read of an existing stamp is not evidence of idleness.
+                Err(e) if file == log && e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+            };
+            let since = meta
+                .modified()
+                .ok()?
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            newest = newest.max(since.as_secs_f64() * 1000.0);
         }
-        newest
+        Some(newest)
     })
     .await
-    .unwrap_or(0.0);
-    commit.max(stamps)
+    .ok()
+    .flatten()
 }
 
 /// Scans `targets` with `context` and judges each under `state`'s rules at `now`.
@@ -757,7 +779,8 @@ pub async fn plan(
             None
         } else {
             match super::removal::identity(git, &path).await {
-                Ok(identity) => super::provenance::maker_of(&ledger, &identity.admin),
+                Ok(identity) => super::provenance::maker_of(&ledger, &identity.admin)
+                    .filter(|entry| same(&entry.path, &path)),
                 Err(_) => None,
             }
         };
@@ -779,7 +802,11 @@ pub async fn plan(
         let last_activity_at = if candidate.target.main || candidate.target.repo.is_none() {
             now_ms
         } else {
-            git_activity(git, &path).await.max(sessions).max(floor)
+            git_activity(git, &path)
+                .await
+                .unwrap_or(now_ms)
+                .max(sessions)
+                .max(floor)
         };
         let resolved = state.resolve(candidate.target.repo.as_deref());
         let mut verdict = evaluate(
@@ -794,8 +821,22 @@ pub async fn plan(
         // A delete carries who the workspace is now; one whose identity cannot be read is kept.
         let identity = match verdict {
             Verdict::Delete { reason } => match super::removal::identity(git, &path).await {
-                Ok(identity) => Some(identity),
-                Err(_) => {
+                Ok(identity)
+                    if same(&identity.path, &path)
+                        && candidate
+                            .target
+                            .repo
+                            .as_ref()
+                            .is_some_and(|repo| same(repo, &identity.primary))
+                        && identity.branch == candidate.target.branch
+                        && identity
+                            .branch
+                            .as_ref()
+                            .is_none_or(|_| identity.tip.as_ref() == Some(&identity.head)) =>
+                {
+                    Some(identity)
+                }
+                _ => {
                     verdict = Verdict::Keep {
                         cause: KeepCause::GitUnknown,
                         reason: Some(reason),
@@ -1539,22 +1580,47 @@ mod tests {
         provenance::mark(&git, &ledger, &s(&worker), ORCHESTRATION_WORKER, "tab-1")
             .await
             .unwrap();
-        let facts = Facts {
-            automation_runs: vec![s(&run_wt)],
-            provenance: Some(s(&ledger)),
-            ..Facts::default()
+        let mut context = Context {
+            terminals_known: true,
+            sessions_known: true,
+            ..Context::default()
         };
+        let journal = root.join("schedules.json");
+        let ended = crate::clock::iso(crate::clock::now_ms());
+        let save = |owner: &str, status: &str| {
+            std::fs::write(
+                &journal,
+                json!({"runs":[{"worktree":s(&run_wt),
+                "scheduleId":owner,"status":status,"endedAt":ended}]})
+                .to_string(),
+            )
+            .unwrap();
+        };
+        save("different", "success");
+        assert!(
+            Facts::from_profile(&root, &mut context)
+                .unwrap()
+                .automation_runs
+                .is_empty()
+        );
+        save("schedule-1", "running");
+        assert!(
+            Facts::from_profile(&root, &mut context)
+                .unwrap()
+                .automation_runs
+                .is_empty()
+        );
+        assert_eq!(context.open, vec![s(&run_wt)]);
+        context.open.clear();
+        save("schedule-1", "success");
+        let facts = Facts::from_profile(&root, &mut context).unwrap();
+        assert_eq!(facts.automation_runs, vec![s(&run_wt)]);
         let target = |path: &Path, branch: &str| Target {
             path: s(path),
             repo: Some(s(&repo)),
             repo_name: None,
             branch: Some(branch.into()),
             main: false,
-        };
-        let context = Context {
-            terminals_known: true,
-            sessions_known: true,
-            ..Context::default()
         };
         let state = read_state(&root.join("cleanup.json"), 1).unwrap();
         let planned = |targets: Vec<Target>| {

@@ -1701,7 +1701,10 @@ impl Host {
                 }),
             )
             .await?;
-        Ok(freed.is_some())
+        Ok(freed
+            .as_ref()
+            .and_then(|row| row["count"].as_u64())
+            .is_some_and(|count| count > 0))
     }
 
     /// `discardWorktree(worktree, device)`.

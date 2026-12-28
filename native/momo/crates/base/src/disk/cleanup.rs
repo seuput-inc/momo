@@ -576,13 +576,7 @@ async fn evidence(git: &Git, target: &Target, locked: Option<&[String]>) -> GitE
             return found;
         }
     }
-    found.archive_hook = [path, repo].iter().any(|dir| {
-        std::fs::metadata(super::tree::under(
-            &crate::git::read::native(dir),
-            ".momo/worktree-archive",
-        ))
-        .is_ok_and(|meta| meta.is_file())
-    });
+    found.archive_hook = archive_hook(repo, path);
     found.merge = merge_evidence(git, path, target.branch.as_deref(), repo)
         .await
         .ok()
@@ -597,6 +591,13 @@ async fn evidence(git: &Git, target: &Target, locked: Option<&[String]>) -> GitE
         .ok()
         .and_then(|count| count.trim().parse().ok());
     found
+}
+
+/// A workspace with a repository-specific archive hook stays for manual review.
+pub fn archive_hook(repo: &str, path: &str) -> bool {
+    [".momo/worktree-archive", ".momo/worktree-archive.cmd"]
+        .iter()
+        .any(|script| crate::git::seed::find_hook(repo, path, script).is_some())
 }
 
 /// Whether the host a worktree lives on is down: a WSL distribution that is not running.
