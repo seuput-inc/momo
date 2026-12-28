@@ -388,7 +388,7 @@ pub(super) async fn apply_selection(
     token: Option<u64>,
 ) -> Result<(), SelectionError> {
     let tab = &request.tab_id;
-    let _selection = queue(ctx, win, tab, token).await?;
+    let selection = queue(ctx, win, tab, token).await?;
     let registry = ctx
         .with(|pool| {
             check(pool, win, tab, token)?;
@@ -408,9 +408,17 @@ pub(super) async fn apply_selection(
         model,
         provider.flatten(),
     );
-    Change::reserve(ctx, win, tab, target, token)?
-        .apply(&registry)
-        .await
+    let change = Change::reserve(ctx, win, tab, target, token)?;
+    let manual_change = token.is_none()
+        && change.target.model.is_some()
+        && change.previous.as_ref() != Some(&change.target);
+    change.apply(&registry).await?;
+    drop(change);
+    drop(selection);
+    if manual_change {
+        ctx.resume_pending_report(tab, win).await;
+    }
+    Ok(())
 }
 
 fn check<'a>(pool: &'a Pool, win: i64, tab: &str, token: Option<u64>) -> R<&'a Entry> {
@@ -922,7 +930,7 @@ impl<'a> Change<'a> {
     /// A saved snapshot includes the journal's report ids. A live snapshot
     /// leaves the final read to left_mail unless it was refreshed after delivery.
     async fn snapshot(&self) -> R<Option<(Vec<HistoryMessage>, Option<Vec<String>>)>> {
-        let (status, waiting, saved, quota_retry) = self.current(|entry| {
+        let (status, waiting, saved, quota_retry, pending_report) = self.current(|entry| {
             (
                 entry.status.clone(),
                 waiting(entry),
@@ -931,6 +939,7 @@ impl<'a> Change<'a> {
                     || entry.session_id.is_some()
                     || entry.prompted > 0,
                 entry.quota_retry.is_some(),
+                entry.pending_report_session == Some(entry.session_generation),
             )
         })?;
         if quota_retry && (waiting || matches!(status.as_str(), "error" | "exited")) {
@@ -977,17 +986,21 @@ impl<'a> Change<'a> {
         let (lane, in_flight) =
             self.current(|entry| (entry.local_lane.clone(), entry.mail.under_way()))?;
         let lane = lane.ok_or_else(|| failed(UNREAD))?;
-        match lane_messages(&lane, READ_WAIT).await {
-            Ok(Some(rows)) if !in_flight => {
-                self.check_source(&lane)?;
-                return Ok(Some((Self::handoff(&rows, quota_retry)?, None)));
+        // A displayed wake can be newer than the unprocessed report without being
+        // accepted yet. Use the receipt-filtered snapshot below for recovery.
+        if !pending_report {
+            match lane_messages(&lane, READ_WAIT).await {
+                Ok(Some(rows)) if !in_flight => {
+                    self.check_source(&lane)?;
+                    return Ok(Some((Self::handoff(&rows, quota_retry)?, None)));
+                }
+                // A WSL guest routes get_messages over its guest RPC connection.
+                Ok(None) if !self.desktop && !quota_retry => return Ok(None),
+                Ok(None) => return Err(failed(UNREAD)),
+                Ok(Some(_)) => {}
+                Err(error) if error.code == "timeout" => {}
+                Err(error) => return Err(error),
             }
-            // A WSL guest routes get_messages over its guest RPC connection.
-            Ok(None) if !self.desktop && !quota_retry => return Ok(None),
-            Ok(None) => return Err(failed(UNREAD)),
-            Ok(Some(_)) => {}
-            Err(error) if error.code == "timeout" => {}
-            Err(error) => return Err(error),
         }
 
         // Only the live session knows the active branch, pending handoff and
@@ -1025,7 +1038,10 @@ impl<'a> Change<'a> {
             journaled_mail(&rows)
         };
         self.check_source(&lane)?;
-        Ok(Some((Self::handoff(&rows, quota_retry)?, Some(held))))
+        Ok(Some((
+            Self::handoff(&rows, quota_retry || pending_report)?,
+            Some(held),
+        )))
     }
 
     /// The report ids the session this switch leaves answers for, which the chat's new session must never run again:
@@ -1964,6 +1980,11 @@ pub(super) mod tests {
                 row["cachedModels"] =
                     json!([{"id":"gpt-test","provider":"openai-codex","name":"Test"}]);
                 match *id {
+                    "two-models" => {
+                        let extra =
+                            json!({"id":"gpt-extra","provider":"openai-codex","name":"Extra"});
+                        row["cachedModels"].as_array_mut().unwrap().push(extra);
+                    }
                     "broken" => row["storageSpec"]["relative_dir"] = json!("codex/broken/home"),
                     "key" => {
                         row["kind"] = json!("direct_api");
@@ -2479,6 +2500,51 @@ pub(super) mod tests {
             ..worker
         };
         assert_eq!(decide(Some(&worker))["action"], "stop");
+    }
+
+    #[test]
+    fn unknown_model_key_tries_siblings_then_only_enabled_choices_once_per_model() {
+        use crate::usage::rotation::{self, Request, RotationPhase, TriedRoute};
+        let profile = tempfile::tempdir().unwrap();
+        let registry = explicit_accounts(profile.path(), &["two-models", "sibling"]);
+        let config = json!({
+            "fallback":{"enabled":true, "triggers":["unavailable"],
+                "defaultChain":[{"accountId":"two-models", "modelId":"gpt-extra"}],
+                "roleChains":{"review":[{"accountId":"sibling", "modelId":"retired"}]}}
+        });
+        assert!(
+            registry
+                .orchestration_update(serde_json::from_value(config).unwrap())
+                .ok
+        );
+        let tried = |account: &str, model: &str| TriedRoute {
+            account_id: account.into(),
+            provider: None,
+            model: Some(model.into()),
+        };
+        let mut request = Request {
+            account_id: "two-models".into(),
+            model: Some("gpt-test".into()),
+            phase: Some(RotationPhase::Unavailable),
+            exclude_routes: vec![tried("two-models", "gpt-test")],
+            ..Default::default()
+        };
+        let decide = |request: &Request, worker: Option<&WorkerPool>| {
+            rotation::registered_for_worker(&registry, request, worker).unwrap()
+        };
+        assert_eq!(decide(&request, None)["accountId"], "sibling");
+        request.exclude_routes.push(tried("sibling", "gpt-test"));
+        let next = decide(&request, None);
+        assert_eq!(next["accountId"], "two-models");
+        assert_eq!(next["modelId"], "gpt-extra");
+        let pool = worker_pool(&json!({"role":"review"})).unwrap();
+        assert_eq!(decide(&request, Some(&pool))["action"], "stop");
+        request
+            .exclude_routes
+            .push(tried("two-models", "gpt-extra"));
+        assert_eq!(decide(&request, None)["action"], "stop");
+        request.phase = Some(RotationPhase::Error);
+        assert_eq!(decide(&request, None)["action"], "stop");
     }
 
     #[test]

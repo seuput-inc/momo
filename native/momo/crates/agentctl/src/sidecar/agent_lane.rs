@@ -2376,6 +2376,7 @@ impl PersonSections {
 /// Per-lane multi-backend state held alongside the legacy OMP fields.
 pub(super) struct AgentBackend {
     mail_notes: Vec<crate::agent::journal::SessionMail>,
+    turn_mail: (Option<u64>, Vec<String>),
     stopped_mail: Vec<String>,
     pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     pub backend: BackendId,
@@ -2662,6 +2663,7 @@ impl AgentBackend {
         let mark = mark.as_deref();
         Self {
             mail_notes: Vec::new(),
+            turn_mail: Default::default(),
             stopped_mail: Vec::new(),
             accounts_override: None,
             backend,
@@ -4197,10 +4199,11 @@ impl AgentBackend {
                 ));
                 return frames;
             }
-            AgentEvent::TurnFinished { .. } => {
+            AgentEvent::TurnFinished { reason, .. } => {
                 // The turn is over: whatever it still asked can no longer run.
                 let mut frames = self.withdraw_approvals();
                 frames.extend(self.withdraw_a2ui_forms());
+                let pending = self.defer_rejected_mail(*reason, turn_gen, now_ms, &mut frames);
                 frames.extend(self.transcript.translate(
                     self.backend,
                     event,
@@ -4208,6 +4211,11 @@ impl AgentBackend {
                     session_id,
                     now_ms,
                 ));
+                if pending
+                    && let Some(end) = frames.last_mut().filter(|f| f["type"] == "agent_end")
+                {
+                    end["pendingWorkerReport"] = true.into();
+                }
                 return frames;
             }
             _ => {}

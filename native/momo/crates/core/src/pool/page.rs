@@ -735,7 +735,8 @@ fn hold_quota_frames(
     backend: crate::agent::BackendId,
     reported: bool,
 ) -> Vec<Value> {
-    use crate::usage::rotation::{explicit, explicit_reason};
+    use crate::agent::backends::antigravity::is_unknown_model_key;
+    use crate::usage::rotation::{explicit, explicit_reason, unavailable};
     let held = &mut stream.quota_frames;
     let mut release = Vec::new();
     let mut visible = Vec::new();
@@ -760,11 +761,13 @@ fn hold_quota_frames(
                         .as_str()
                         .filter(|s| !s.trim().is_empty())
                         .map_or(reported || stream.retry_exhausted == Some(true), |s| {
-                            explicit_reason("", s, backend)
+                            explicit_reason("", s, backend) || is_unknown_model_key(s)
                         }))
         };
         let hold = match ty {
-            "notice" => event["level"] == "error" && explicit(&event, backend),
+            "notice" => {
+                event["level"] == "error" && (explicit(&event, backend) || unavailable(&event))
+            }
             "message_start" | "message_end" | "turn_end" => failed(&event["message"]),
             "agent_end" => {
                 event["isTerminal"] != false
@@ -1440,6 +1443,18 @@ pub(super) fn project_events(events: &[Value]) -> Vec<Value> {
                 out.insert("type".into(), json!(ty));
                 defined(&mut out, "isTerminal", event.get("isTerminal"));
                 defined(&mut out, "hostTurn", event.get("hostTurn"));
+                if event["pendingWorkerReport"] == true {
+                    out.insert("pendingWorkerReport".into(), Value::Bool(true));
+                }
+                // The projection below drops tool results. Even a terminal-only
+                // batch must not authorize automatic replay after a tool ran.
+                if last.is_some_and(|m| m["stopReason"] == "error")
+                    && event["messages"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|m| m["role"] == "toolResult"))
+                {
+                    out.insert("ranTool".into(), Value::Bool(true));
+                }
                 let messages = match last {
                     Some(last) => {
                         let mut message = Map::new();
@@ -1813,6 +1828,28 @@ fn quota_frames_wait_for_rotation_across_batches_without_hiding_work() {
 }
 
 #[test]
+fn unknown_model_key_waits_for_recovery_and_keeps_the_unprocessed_report_signal() {
+    use crate::agent::{BackendId, ProviderCliKind};
+    let backend = BackendId::ProviderCli(ProviderCliKind::Antigravity);
+    let mut stream = LaneStream::default();
+    let error = "The model is unavailable. Choose another model or account to continue.";
+    let mut first =
+        vec![json!({"type":"notice","level":"error","code":"model_not_found","message":error})];
+    let mut last = vec![
+        json!({"type":"agent_end","pendingWorkerReport":true,"messages":[
+            {"role":"assistant","stopReason":"error","errorMessage":error}
+        ]}),
+    ];
+    let projected = project_events(&last);
+    assert!(hold_quota_frames(&mut stream, &mut first, backend, false).is_empty());
+    assert!(first.is_empty());
+    let held = hold_quota_frames(&mut stream, &mut last, backend, false);
+    assert!(last.is_empty());
+    assert_eq!(held.len(), 2);
+    assert_eq!(projected[0]["pendingWorkerReport"], true);
+}
+
+#[test]
 fn quota_retry_end_uses_the_reported_error_if_stock_omits_final_error() {
     let backend = crate::agent::BackendId::Omp;
     for reported in [true, false] {
@@ -1908,6 +1945,7 @@ async fn quota_frames_belong_to_one_turn_even_across_a_failed_switch_or_exit() {
         e.quota_tried.push(crate::usage::rotation::TriedRoute {
             account_id: "spent".into(),
             provider: None,
+            model: None,
         });
         assert!(
             e.tracking

@@ -310,6 +310,15 @@ impl AgentBackend {
     /// A passive report enters context on the next turn. The marker travels with that input
     /// into the adapter journal, so a restored lane can distinguish notes that model already saw.
     pub(super) fn include_mail_notes(&mut self, input: &mut TurnInput) {
+        // Only this input's wake and the notes that fit its budget may be retried.
+        self.turn_mail = (input.turn_gen, Vec::new());
+        if let Some(id) = input
+            .turn_id
+            .as_ref()
+            .filter(|id| id.starts_with("momo-mail:"))
+        {
+            self.turn_mail.1.push(id.clone());
+        }
         if self.mail_notes.is_empty() {
             return;
         }
@@ -363,6 +372,9 @@ impl AgentBackend {
                     .is_some_and(|from| !seen.insert(from.to_owned()));
             room -= prepared.minimum.len();
             used = budget;
+            if note.wake {
+                self.turn_mail.1.push(note.key);
+            }
             batch.push(prepared);
         }
 
@@ -383,6 +395,73 @@ impl AgentBackend {
             input.attachments.extend(note.images);
         }
         input.prepend_mail(&prefix);
+    }
+
+    pub(super) fn defer_rejected_mail(
+        &mut self,
+        reason: TurnFinishReason,
+        turn_gen: u64,
+        now_ms: u64,
+        frames: &mut Vec<Value>,
+    ) -> bool {
+        use crate::agent::backends::antigravity::is_unknown_model_key;
+        let (generation, keys) = std::mem::take(&mut self.turn_mail);
+        if generation != Some(turn_gen)
+            || keys.is_empty()
+            || self.backend != BackendId::ProviderCli(crate::agent::ProviderCliKind::Antigravity)
+            || reason != TurnFinishReason::Error
+            || !self.transcript.running_tools.is_empty()
+            || !self.transcript.ended_tools.is_empty()
+            || !self.transcript.tool_calls.is_empty()
+            || !self.transcript.declared_tools.is_empty()
+            || !is_unknown_model_key(self.transcript.failure_message())
+        {
+            return false;
+        }
+        self.defer_worker_reports(keys, now_ms)
+            .unwrap_or_else(|error| {
+                frames.push(json!({
+                    "type":"notice","level":"error","code":error.code,"message":error.message
+                }));
+                false
+            })
+    }
+
+    fn defer_worker_reports(&mut self, keys: Vec<String>, now_ms: u64) -> Result<bool, Fault> {
+        use crate::agentctl::rules::mail::{MailKind, delivery_for};
+        let (store, journal) = self.mail_store()?;
+        let mut saved = store.catalog_mail(&journal).map_err(fault)?.mail;
+        let mut pending = Vec::new();
+        for key in keys {
+            if let Some(mut report) = saved.remove(&key)
+                && report.wake
+                && report.accepted
+                && report.details["id"].as_str().is_some_and(|id| !id.is_empty())
+                && report.details["kind"]
+                    .as_str()
+                    .and_then(MailKind::parse)
+                    .is_some_and(|kind| delivery_for(kind).trigger_turn)
+            {
+                report.defer();
+                pending.push(report);
+            }
+        }
+        if pending.is_empty() {
+            return Ok(false);
+        }
+        let keys: Vec<_> = pending.iter().map(|m| &m.key).collect();
+        let result = store.append_entry(
+            &journal,
+            &JournalEntry::Metadata {
+                seq: 0,
+                timestamp_ms: now_ms,
+                key: SessionMail::UNANSWERED.into(),
+                value: serde_json::to_string(&keys).map_err(fault)?,
+            },
+        );
+        self.mail_notes.extend(pending);
+        result.map_err(fault)?;
+        Ok(true)
     }
 
     pub(in crate::sidecar) fn restore_mail(
@@ -905,6 +984,7 @@ pub(super) fn has_marker(history: &[Value], marker: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::backends::antigravity::MODEL_UNAVAILABLE_MESSAGE as UNAVAILABLE;
     use base64::Engine;
 
     fn lane(dir: &std::path::Path) -> AgentBackend {
@@ -1128,6 +1208,147 @@ mod tests {
         held.sort();
         // The waking report whose turn was never accepted stays the sender's to deliver again.
         assert_eq!(held, ["note", "taken"]);
+    }
+
+    fn blocked_wake(lane: &mut AgentBackend, id: &str, tagged: bool) -> Option<Value> {
+        let mut request = json!({
+            "type":"agent_control_mail", "triggerTurn":true,
+            "details":{"id":id,"from":"kid","kind":"blocked"},
+            "content":format!("Waiting for {id}")
+        });
+        if !tagged {
+            request["details"].as_object_mut().unwrap().remove("kind");
+        }
+        lane.turn_state.relock().active_turn_in_flight = true;
+        let DispatchOutcome::Immediate(reply) = lane
+            .receive_mail(
+                &request,
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+            )
+            .unwrap()
+        else {
+            panic!("expected immediate reply")
+        };
+        lane.turn_state.relock().active_turn_in_flight = false;
+        let wake = lane.judge.queue.pop_front().map(|item| item.request);
+        if wake.is_none() {
+            assert_eq!(reply["data"], json!({"duplicate":true,"journaled":true}));
+        }
+        wake
+    }
+
+    fn report_turn(
+        lane: &mut AgentBackend,
+        request: &Value,
+        error: Option<&str>,
+        ran_tool: bool,
+    ) -> (String, bool) {
+        use crate::agent::journal::CliTranscriptJournal;
+        let (generation, turn_id) = lane.begin_turn(request["turnId"].as_str().map(str::to_owned));
+        let mut input = TurnInput::text(request["message"].as_str().unwrap());
+        input.turn_gen = Some(generation);
+        input.turn_id = Some(turn_id.clone());
+        lane.include_mail_notes(&mut input);
+        let (store, _) = lane.mail_store().unwrap();
+        let mut journal = CliTranscriptJournal::new(
+            lane.backend,
+            "/ada".into(),
+            None,
+            Some(Arc::new(store)),
+            Some("ag-mail-batch"),
+        );
+        journal
+            .record_user(&input.prompt, &[], Some(&turn_id), Some(generation))
+            .unwrap();
+        let mut emit = |event| {
+            journal.observe_event(&event, Some(generation)).unwrap();
+            assert!(lane.accepts(Some(generation), &event));
+            lane.settle_turn(&event);
+            lane.translate_current(&event, "ag-mail-batch", 2)
+        };
+        emit(AgentEvent::TurnStarted {
+            turn_id: Some(turn_id.clone()),
+            model: None,
+            resume_handle: None,
+        });
+        if ran_tool {
+            emit(AgentEvent::ToolCallFinished {
+                call_id: "action".into(),
+                name: Some("momo_item".into()),
+                output: Some("Added item".into()),
+                is_error: false,
+            });
+        }
+        if let Some(message) = error {
+            emit(AgentEvent::Error {
+                code: "model_not_found".into(),
+                message: message.into(),
+                retryable: false,
+            });
+        }
+        let frames = emit(AgentEvent::TurnFinished {
+            turn_id: Some(turn_id),
+            reason: if error.is_some() {
+                TurnFinishReason::Error
+            } else {
+                TurnFinishReason::Completed
+            },
+            resume_handle: None,
+        });
+        let end = frames.iter().find(|f| f["type"] == "agent_end").unwrap();
+        (input.prompt, end["pendingWorkerReport"] == true)
+    }
+
+    #[test]
+    fn unavailable_model_keeps_the_report_until_one_successful_turn() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        let wake = blocked_wake(&mut receiver, "blocked-1", true).unwrap();
+        // A later report is already visible, but its turn hasn't been accepted.
+        assert!(blocked_wake(&mut receiver, "later", true).is_some());
+        let (_, pending) = report_turn(&mut receiver, &wake, Some(UNAVAILABLE), false);
+        assert!(pending);
+        assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+        assert!(receiver.judge.queue.is_empty());
+        let next = json!({"message":"Continue"});
+        let (retry, pending) = report_turn(&mut receiver, &next, Some(UNAVAILABLE), false);
+        assert_eq!(retry.matches("Waiting for blocked-1").count(), 1);
+        assert!(!retry.contains("Waiting for later"));
+        assert!(pending);
+        let mut receiver = lane(dir.path());
+        receiver.restore_mail(true).unwrap();
+        assert!(blocked_wake(&mut receiver, "blocked-1", true).is_none());
+        let (success, pending) = report_turn(&mut receiver, &next, None, false);
+        assert_eq!(success.matches("Waiting for blocked-1").count(), 1);
+        assert!(!pending);
+        receiver.restore_mail(false).unwrap();
+        assert!(receiver.mail_notes.is_empty());
+        assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+    }
+
+    #[test]
+    fn unavailable_model_does_not_repeat_tools_or_reopen_untagged_or_past_mail() {
+        for (tagged, ran_tool, previous) in
+            [(true, true, false), (false, false, false), (true, false, true)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let mut receiver = lane(dir.path());
+            let mut request = blocked_wake(&mut receiver, "blocked-1", tagged).unwrap();
+            if previous {
+                report_turn(&mut receiver, &request, None, false);
+                request = json!({"message":"New turn"});
+            }
+            let (_, pending) = report_turn(&mut receiver, &request, Some(UNAVAILABLE), ran_tool);
+            assert!(!pending);
+            receiver.restore_mail(false).unwrap();
+            assert!(receiver.mail_notes.is_empty());
+            assert_eq!(receiver.journaled_mail().unwrap(), ["blocked-1"]);
+        }
     }
 
     /// #877: the outbox asks whether a message reached this conversation by its marker, which is text.

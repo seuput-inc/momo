@@ -22,8 +22,8 @@ use serde_json::{Value, json};
 use super::book::window_duration_ms;
 use super::{UsageBook, UsageEntry, UsageState, UsageWindow, WindowKind};
 use crate::accounts::{
-    AccountModelDescriptor, AccountModelRef, AccountStatus, OrchestrationConfig, RegisteredAccount,
-    RotationStrategy,
+    AccountModelDescriptor, AccountModelRef, AccountStatus, FallbackTrigger, OrchestrationConfig,
+    RegisteredAccount, RotationStrategy,
 };
 use crate::agent::types::{BackendId, ProviderCliKind};
 use crate::relock::Relock;
@@ -71,6 +71,9 @@ pub enum RotationPhase {
     TurnStart,
     /// Mid-turn or prompt failure with an explicit quota/rate-limit error.
     Error,
+    /// A local turn's concrete model was refused. Never spend or cool the whole account.
+    #[serde(skip)]
+    Unavailable,
 }
 
 /// A route a turn already tried. The providers of one omp profile have limits of their own, so there it names one
@@ -79,11 +82,14 @@ pub enum RotationPhase {
 pub struct TriedRoute {
     pub account_id: String,
     pub provider: Option<String>,
+    /// Quota excludes the route. A refused model leaves the account's other models usable.
+    pub model: Option<String>,
 }
 
 impl TriedRoute {
-    fn covers(&self, entry: &UsageEntry) -> bool {
+    fn covers(&self, entry: &UsageEntry, model: Option<&str>) -> bool {
         self.account_id == entry.account_id
+            && self.model.as_deref().is_none_or(|id| Some(id) == model)
             && (entry.backend != BackendId::Omp
                 || self
                     .provider
@@ -114,9 +120,12 @@ pub struct Request {
 }
 
 impl Request {
-    fn excludes(&self, entry: &UsageEntry) -> bool {
+    fn excludes(&self, entry: &UsageEntry, model: Option<&str>) -> bool {
         self.exclude_account_ids.contains(&entry.account_id)
-            || self.exclude_routes.iter().any(|route| route.covers(entry))
+            || self
+                .exclude_routes
+                .iter()
+                .any(|route| route.covers(entry, model))
     }
 
     /// A rotation without a concrete destination model keeps the original route as a unit.
@@ -535,6 +544,56 @@ struct Ranking<'a> {
 }
 
 impl<'a> Ranking<'a> {
+    /// Require a concrete catalog entry for a recovery. A stale role or a missing
+    /// catalog is insufficient evidence after an explicit unknown-key refusal.
+    fn offers(&self, entry: &UsageEntry, id: &str) -> bool {
+        eligible_state(&entry.state)
+            && self.accounts.iter().any(|account| {
+                account.id == entry.account_id
+                    && account.enabled
+                    && account.status == AccountStatus::Ready
+                    && scoped_models(account, entry).any(|model| model.id == id)
+            })
+    }
+
+    fn fallback(
+        &self,
+        req: &Request,
+        config: &OrchestrationConfig,
+        worker: Option<&WorkerPool>,
+    ) -> Option<(AccountModelRef, &'a UsageEntry)> {
+        let fallback = &config.fallback;
+        let role = worker.map_or("defaultCoordinator", |pool| pool.role.as_str());
+        if !fallback.enabled
+            || !fallback.triggers.contains(&FallbackTrigger::Unavailable)
+            || role == "image"
+        {
+            return None;
+        }
+        let chain = fallback
+            .role_chains
+            .get(role)
+            .filter(|chain| !chain.is_empty())
+            .unwrap_or(&fallback.default_chain);
+        chain.iter().find_map(|choice| {
+            let id = crate::agent::concrete_model(&choice.model_id)?;
+            let pick = Request {
+                account_id: choice.account_id.clone(),
+                provider: choice.sub_provider.clone(),
+                model: Some(id.into()),
+                ..Default::default()
+            };
+            let entry = &self.entries[find_current_index(self.entries, self.accounts, &pick)?];
+            (self.offers(entry, id)
+                && !req.excludes(entry, Some(id))
+                && !is_exhausted(entry, Some(id), self.cooldowns, self.now)
+                && worker
+                    .and_then(|pool| pool.pinned)
+                    .is_none_or(|backend| backend == entry.backend))
+            .then(|| (choice.clone(), entry))
+        })
+    }
+
     fn siblings(
         &self,
         current: &UsageEntry,
@@ -736,6 +795,14 @@ pub fn explicit(error: &Value, backend: BackendId) -> bool {
     let code = error.get("code").and_then(Value::as_str).unwrap_or("");
     let message = error.get("message").and_then(Value::as_str).unwrap_or("");
     explicit_reason(code, message, backend)
+}
+
+/// The notice can carry a code while the final assistant message carries just its text.
+pub fn unavailable(error: &Value) -> bool {
+    error["code"] == crate::agent::backends::antigravity::MODEL_NOT_FOUND
+        || error["message"]
+            .as_str()
+            .is_some_and(crate::agent::backends::antigravity::is_unknown_model_key)
 }
 
 pub fn explicit_reason(code: &str, message: &str, backend: BackendId) -> bool {
@@ -1062,11 +1129,15 @@ impl WorkerPool {
             } else {
                 continue;
             };
-            let excluded = |e: &UsageEntry| failed.is_some_and(|(_, req)| req.excludes(e));
+            let excluded =
+                |e: &UsageEntry| failed.is_some_and(|(_, req)| req.excludes(e, Some(id)));
             let siblings = ranking.siblings(anchor, Some(id), excluded, Some(source), |e| {
                 self.pinned.is_none_or(|backend| backend == e.backend)
                     && (same_selection(e, anchor) || self.implicit_sibling(e))
-                    && failed.is_none_or(|(current, _)| {
+                    && failed.is_none_or(|(current, req)| {
+                        if req.phase == Some(RotationPhase::Unavailable) {
+                            return ranking.offers(e, id);
+                        }
                         e.account_id != current.account_id
                             && provider_of(e) != provider_of(current)
                             && !self.tried_providers.iter().any(|p| p == provider_of(e))
@@ -1149,7 +1220,7 @@ fn decide_scoped(
     strategy: RotationStrategy,
     now: u64,
     only_provider: Option<&str>,
-    worker: Option<(&WorkerPool, &OrchestrationConfig)>,
+    routing: Option<(&OrchestrationConfig, Option<&WorkerPool>)>,
 ) -> Value {
     // A decision is one operation per profile: the next worker must see the cooldown
     // and the assignment together, even when both rejected the same account at once.
@@ -1166,6 +1237,8 @@ fn decide_scoped(
         RotationPhase::TurnStart
     });
     let current = &entries[index];
+    let worker = routing.and_then(|(config, pool)| pool.map(|p| (p, config)));
+    let unavailable = phase == RotationPhase::Unavailable;
     let ranking = Ranking {
         entries: &entries,
         accounts,
@@ -1178,10 +1251,11 @@ fn decide_scoped(
             .siblings(
                 current,
                 model,
-                |e| req.excludes(e),
+                |e| req.excludes(e, model),
                 None,
                 |e| {
                     (include_current || !same_selection(e, current))
+                        && (!unavailable || model.is_some_and(|id| ranking.offers(e, id)))
                         && worker.is_none_or(|(pool, config)| {
                             let implicit = pool.implicit_sibling(e);
                             let explicit = || {
@@ -1217,9 +1291,10 @@ fn decide_scoped(
         result
     };
     let current_exhausted = is_exhausted(current, model, &cooldowns, now);
-    let current_excluded = req.excludes(current);
+    let current_excluded = req.excludes(current, model);
 
-    if current_exhausted
+    if unavailable
+        || current_exhausted
         || current_excluded
         || !eligible_state(&current.state)
         || phase == RotationPhase::Error
@@ -1232,19 +1307,25 @@ fn decide_scoped(
             && !current_exhausted
             && !current_excluded
             && phase != RotationPhase::Error
+            && !unavailable
         {
             return json!({"action":"stay"});
         }
-        // Only a routed worker may leave its concrete model. Keep this inside the
-        // same lock so no other launch can miss the rejection or the new assignment.
-        if let Some((pool, config)) = worker
-            && let Some((choice, target)) = pool.choose(
+        // A role pool belongs to its delegated worker only. Explicit fallbacks
+        // take precedence and stay inside the same assignment lock.
+        let alternative = routing.and_then(|(config, pool)| {
+            if unavailable && let Some(next) = ranking.fallback(req, config, pool) {
+                return Some(next);
+            }
+            let pool = pool?;
+            pool.choose(
                 &ranking,
                 &config.role_models(&pool.role).collect::<Vec<_>>(),
                 strategy,
                 Some((current, req)),
             )
-        {
+        });
+        if let Some((choice, target)) = alternative {
             book.record_assignment(&target.account_id, now);
             return json!({"action":"switch","accountId":target.account_id,"label":target.account_label,
                 "modelId":choice.model_id,"subProvider":choice.sub_provider});
@@ -1290,7 +1371,7 @@ fn decide_scoped(
             }
             json!({"action":"stay"})
         }
-        RotationPhase::Error => unreachable!("handled above"),
+        RotationPhase::Error | RotationPhase::Unavailable => unreachable!("handled above"),
     }
 }
 
@@ -1336,9 +1417,9 @@ pub fn registered_for_worker(
         .accounts;
     let book = super::book_for_dir(registry.user_data());
     let now = crate::clock::now_ms();
-    let Some(worker) = worker else {
+    if worker.is_none() && req.phase != Some(RotationPhase::Unavailable) {
         return Ok(decide(&book, &accounts, req, strategy, now));
-    };
+    }
     let config = registry
         .orchestration_get()
         .map_err(|e| Fault::new("orchestration_store", e))?
@@ -1350,7 +1431,7 @@ pub fn registered_for_worker(
         strategy,
         now,
         None,
-        Some((worker, &config)),
+        Some((&config, worker)),
     ))
 }
 

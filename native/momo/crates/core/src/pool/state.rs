@@ -156,6 +156,10 @@ pub(super) struct Entry {
     pub tracking: Tracking,
     /// A provider rejection is actionable only if this run ends in error.
     pub quota_notice: Option<Value>,
+    /// Tool events can precede the provider error by several batches.
+    pub turn_ran_tool: bool,
+    /// Only a report explicitly left unprocessed can resume on a manual selection.
+    pub pending_report_session: Option<u64>,
     /// Pending continuation token and the prompt/session counters at rejection.
     pub quota_retry: Option<QuotaRetry>,
     pub stopped_continuation: bool,
@@ -302,6 +306,8 @@ impl Entry {
             starting: None,
             tracking: Tracking::default(),
             quota_notice: None,
+            turn_ran_tool: false,
+            pending_report_session: None,
             quota_retry: None,
             stopped_continuation: false,
             quota_tried: Vec::new(),

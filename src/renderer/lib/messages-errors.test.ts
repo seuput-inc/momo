@@ -132,6 +132,19 @@ describe("describeTurnError", () => {
 });
 
 describe("turnErrorToast", () => {
+	it("offers a model or account change for a rejected model key", () => {
+		for (const error of [
+			"agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M535: model not found",
+			"The model is unavailable. Choose another model or account to continue.",
+		]) {
+			expect(describeTurnError(error)).toMatchObject({
+				kind: "modelUnavailable",
+				actions: ["changeModel", "openProviders"],
+			});
+			expect(turnErrorToast(error).message).toMatch(/model or account/i);
+		}
+	});
+
 	it("never surfaces raw provider English as the toast", () => {
 		const toast = turnErrorToast("Unable to connect. Is the computer able to access the url?");
 		expect(toast.kind).toBe("connection");
