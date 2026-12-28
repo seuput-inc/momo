@@ -95,6 +95,14 @@ describe("watch-run: how long a release took", () => {
 		]);
 	});
 
+	it("warns above 9m30s while preserving the ten-minute SLOW alert", () => {
+		const pace = (end: number) => releasePace({ createdAt, attempt: 1, jobs: [ran("publish", 540, end)] });
+		expect(pace(570).join(" ")).not.toMatch(/WARNING|SLOW/);
+		expect(pace(571)).toContain("  WARNING 0m01s over the 9m30s release budget");
+		expect(pace(600)).toContain("  WARNING 0m30s over the 9m30s release budget");
+		expect(pace(601)[0]).toMatch(/^SLOW /);
+	});
+
 	it("measures to the end of publish, or of the last gate when a rehearsal has none", () => {
 		const fast = [ran("bins-mac", 21, 222), ran("win-update-real (feed)", 87, 439), ran("publish", 445, 459)];
 		expect(releasePace({ createdAt, attempt: 1, jobs: fast })[0]).toBe(
