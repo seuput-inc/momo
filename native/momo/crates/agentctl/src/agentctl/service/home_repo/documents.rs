@@ -12,13 +12,14 @@ pub(super) use markdown::contains_solution;
 
 use momo_base::{git::parse::slugify_name, sha256_hex};
 use momo_services::{
-    care::curate::{CuratePage, candidate_pairs, code_verdict, terms_of},
+    care::curate::{CuratePage, NEAR_IDENTICAL, candidate_pairs, code_verdict, overlap, terms_of},
     home_repo::{
         Authority, Channel, Error, HomeRepo, Result,
         curator::{DocumentEdit, Kind, Proposal, Submission, project_scope},
     },
     upkeep::{
         distill::{DistillKind, KnownPage, proposal_path},
+        rules_file::content_terms,
         supersede::page_to_replace,
     },
 };
@@ -210,10 +211,11 @@ fn merge(submissions: &[Submission]) -> Result<Vec<Proposal>> {
                 && (!matches!(p.kind, Kind::Decision | Kind::Correction)
                     || decisions(&p).eq(decisions(other)))
                 && (p.problem == other.problem
-                    || candidates.iter().any(|pair| {
-                        ((pair.a == *i && pair.b == index) || (pair.a == index && pair.b == *i))
-                            && code_verdict(&pages, pair).is_some()
-                    }))
+                    || !p.observation()
+                        && candidates.iter().any(|pair| {
+                            ((pair.a == *i && pair.b == index) || (pair.a == index && pair.b == *i))
+                                && code_verdict(&pages, pair).is_some()
+                        }))
         });
         if let Some((_, other)) = duplicate {
             combine_references(other, &p);
@@ -231,6 +233,22 @@ fn combine_references(other: &mut Proposal, p: &Proposal) {
         .extend(p.suggested_links.iter().cloned());
     sorted(&mut other.evidence);
     sorted(&mut other.suggested_links);
+}
+
+// Keep both original cases. A shared topic alone does not justify grouping
+// different decisions or procedures, even in the same project.
+fn similar_observations(a: &Proposal, b: &Proposal) -> bool {
+    let similar = |x: &str, y: &str| {
+        x == y || overlap(&content_terms(x), &content_terms(y)) >= NEAR_IDENTICAL
+    };
+    a.observation()
+        && b.observation()
+        && a.kind == b.kind
+        && a.applies_to == b.applies_to
+        && a.suggested_links.is_empty()
+        && b.suggested_links.is_empty()
+        && similar(&a.problem, &b.problem)
+        && similar(&a.resolution, &b.resolution)
 }
 
 /// No model-provided file name. The suffix keeps two projects, solutions
@@ -284,6 +302,53 @@ struct Draft {
 }
 
 impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
+    /// Use recent local receipts to identify generated pages. Callers must
+    /// still check the current scope, confidence and original solution.
+    fn published(&self, observations: bool) -> Result<BTreeMap<String, Proposal>> {
+        let history = (self.0)(json!({"op":"learning","limit":100}))?;
+        let mut known = BTreeMap::new();
+        for receipt in history["receipts"].as_array().into_iter().flatten() {
+            if receipt["state"] == "published"
+                && (receipt["evidenceKind"] == "observation") == observations
+                && let Ok(p) = serde_json::from_value::<Proposal>(receipt["proposal"].clone())
+                && p.observation() == observations
+                && let Some(path) = learned_path(&p)
+            {
+                known.insert(path, normalized(p));
+            }
+        }
+        Ok(known)
+    }
+
+    fn observation_page(
+        &self,
+        p: &Proposal,
+        known: &BTreeMap<String, Proposal>,
+    ) -> Result<Option<Page>> {
+        for (path, prior) in known {
+            if !similar_observations(p, prior) {
+                continue;
+            }
+            let Some(node) = self.metadata(path)? else {
+                continue;
+            };
+            if node["pinned"] != false
+                || node["confidence"] != "low"
+                || node["status"] != "active"
+                || !node["indexError"].is_null()
+                || node["appliesTo"] != json!(p.applies_to)
+            {
+                continue;
+            }
+            let page = self.page(&node, project(&p.applies_to)?)?;
+            // Leave room for every case in the batch and the owner's notes.
+            if page.doc.markdown.len() < 64 * 1024 && markdown::same_solution(&page.doc, prior) {
+                return Ok(Some(page));
+            }
+        }
+        Ok(None)
+    }
+
     fn metadata(&self, path: &str) -> Result<Option<Value>> {
         let tree = (self.0)(json!({"op":"tree", "prefix":path, "limit":1}))?;
         let item = &tree["documents"][0];
@@ -407,6 +472,11 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
 
     fn drafts(&self, proposals: &[Submission]) -> Result<Vec<Draft>> {
         let mut drafts: Vec<Draft> = Vec::new();
+        let known = if proposals.iter().any(|s| s.proposal.observation()) {
+            self.published(true)?
+        } else {
+            BTreeMap::new()
+        };
         for proposal in merge(proposals)? {
             let previous = if global_skill(&proposal) {
                 if !proposal.suggested_links.is_empty()
@@ -419,6 +489,21 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
                 self.predecessor(&proposal, project(&proposal.applies_to)?)?
             };
             let mut skill_sources = Vec::new();
+            let mut extend = None;
+            if proposal.observation() && proposal.suggested_links.is_empty() {
+                if let Some(draft) = drafts.iter_mut().find(|d| {
+                    let original = d
+                        .extend
+                        .as_ref()
+                        .and_then(|page| known.get(&page.doc.path))
+                        .unwrap_or(&d.proposal);
+                    similar_observations(&proposal, original)
+                }) {
+                    draft.variants.push(proposal);
+                    continue;
+                }
+                extend = self.observation_page(&proposal, &known)?;
+            }
             if proposal.kind == Kind::Skill {
                 skill_sources.extend(
                     proposal
@@ -443,7 +528,7 @@ impl<F: Fn(Value) -> Result<Value>> Catalog<F> {
             drafts.push(Draft {
                 proposal,
                 previous,
-                extend: None,
+                extend,
                 overview: String::new(),
                 variants: Vec::new(),
                 skill_sources,

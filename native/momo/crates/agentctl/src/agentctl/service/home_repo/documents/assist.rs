@@ -60,25 +60,6 @@ fn prose(text: &str) -> Result<()> {
     check_prose(text)
 }
 
-/// The most recent local receipts can prove that a page still contains a
-/// solution we published. Unrecognized or hand-rewritten pages are link-only.
-fn published(
-    catalog: &Catalog<impl Fn(Value) -> Result<Value>>,
-) -> Result<BTreeMap<String, Proposal>> {
-    let history = (catalog.0)(json!({"op":"learning","limit":100}))?;
-    let mut known = BTreeMap::new();
-    for receipt in history["receipts"].as_array().into_iter().flatten() {
-        if receipt["state"] == "published"
-            && receipt["evidenceKind"] != "observation"
-            && let Ok(p) = serde_json::from_value::<Proposal>(receipt["proposal"].clone())
-            && let Some(path) = learned_path(&p)
-        {
-            known.insert(path, normalized(p));
-        }
-    }
-    Ok(known)
-}
-
 fn choices(
     catalog: &Catalog<impl Fn(Value) -> Result<Value>>,
     p: &Proposal,
@@ -245,7 +226,7 @@ fn plan_assisted(
     {
         return Err(Error::Forbidden);
     }
-    let known = published(&catalog)?;
+    let known = catalog.published(false)?;
     let mut items = Vec::new();
     let mut pages = Vec::new();
     for (id, draft) in drafts.iter().enumerate() {
