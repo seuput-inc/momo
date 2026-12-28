@@ -168,6 +168,7 @@ export { SidebarCustomizeHost } from "./sidebar-customize";
 
 import { openedChildCounts, openedChildRows } from "../work-board/opened-children";
 import { childFoldSignal, type FoldSignal, foldSummary, sessionFoldSignal } from "./fold-summary";
+import { gridStep } from "./grid-step";
 import {
 	looseChildHeld,
 	ownerSummary,
@@ -1549,8 +1550,14 @@ export const Sidebar = memo(function Sidebar({
 			event.preventDefault();
 			return;
 		}
-		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
 		const items = [...(listRef.current?.querySelectorAll<HTMLElement>("[data-roving-item]") ?? [])];
+		const beside = gridStep(items, document.activeElement, event.key);
+		if (beside) {
+			event.preventDefault();
+			focusRovingItem(beside);
+			return;
+		}
+		if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
 		const index = items.indexOf(document.activeElement as HTMLElement);
 		if (index === -1) return;
 		event.preventDefault();

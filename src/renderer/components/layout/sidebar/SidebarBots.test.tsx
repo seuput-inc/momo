@@ -402,6 +402,38 @@ describe("bot groups", () => {
 		}
 	});
 
+	it("tell in a member's description and tooltip what its half line has no room for", async () => {
+		const far = bot("far", "Far", { device: "mini" });
+		useBotsStore.setState({
+			state: {
+				bots: [ada, rex, far],
+				items: [item(1, "working", { bot: "ada" }), item(2, "planned", { bot: "ada" })],
+				rooms: [crew(["ada", "rex", "far"])],
+				remote: [{ device: "mini", name: "Mini", online: true, bots: [far], items: [] }],
+			} as never,
+		});
+		useBotsView.setState({ open: ["crew"] });
+		const waits = { path: "/s/ada", title: "Ship it", running: false, waiting: "Approval", failed: false };
+		const chat = { ...waits, unread: false, modified: "2026-12-01T00:00:00.000Z" };
+		await render([
+			entry(ada, botFacts(ada, [chat], 0)),
+			entry(rex, botFacts(rex, [], 0)),
+			entry(far, botFacts(far, [], 0)),
+		]);
+		const row = (id: string) => container.querySelector(`[data-bot-group-members] [data-bot-row="${id}"]`);
+		const line = (id: string) => row(id)?.closest(".omp-list-row");
+		const said = "Approval · Ship it · Working 1 · Planned 1";
+		expect(row("ada")?.getAttribute("title")).toBe(`Ada · ${said}`);
+		expect(document.getElementById(row("ada")?.getAttribute("aria-describedby") ?? "")?.textContent).toBe(said);
+		expect(line("ada")?.querySelector("[data-list-row-secondary]")).toBeNull();
+		expect(line("ada")?.querySelectorAll("[data-bot-count]")).toHaveLength(2);
+		// Nothing at hand leaves no empty place, and only another computer than the group's is named.
+		expect(line("rex")?.querySelector("[data-list-row-end]")).toBeNull();
+		expect(row("rex")?.getAttribute("title")).toBe("Rex");
+		expect(line("far")?.querySelector("[data-bot-owner]")?.textContent).toBe("Mini");
+		expect(row("far")?.getAttribute("title")).toBe("Far · Mini");
+	});
+
 	it("take a bot in and let it go from its menu", async () => {
 		const before = [crew(["ada", "rex"])];
 		await show(before);

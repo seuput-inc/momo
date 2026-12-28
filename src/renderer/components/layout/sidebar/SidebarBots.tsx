@@ -6,6 +6,7 @@
  *   each with its members under it: only a bot in no group is listed here. A search lists every bot it finds.
  * - Options (`BotSidebarOptionsMenu.tsx:16-90`): Sort by Manual, Agent activity, Recent or Name; Hide paused bots.
  * - A row: face and exception mark on the left, name and paired host above the open work counts, one line when idle.
+ *   A group's member is half a line (`room`): its counts stand after its name, the rest is told by its face and tooltip.
  *   Its menu renames it in place, opens its items or settings in a tab, pauses it, copies its folder, moves it in the
  *   person's order (Alt+↑/↓ too) and deletes it. Hovering it shows its details (`BotHoverCard`).
  * - A bot row drags to a new place (pointer, armed after a short move so a click still opens it, as a project does);
@@ -51,7 +52,7 @@ import { toast, toastError } from "../../../stores/toast";
 import { BotAvatar, type BotMark } from "../../bots/BotAvatar";
 import { BotHoverCard } from "../../bots/BotHoverCard";
 import { BotLineText, botLineText } from "../../bots/BotLineText";
-import { BotOwner, useOfflineBotHosts } from "../../bots/BotOwner";
+import { BotOwner, useBotHostName, useOfflineBotHosts } from "../../bots/BotOwner";
 import { BotWorkCounts, useBotWork } from "../../bots/BotWorkCounts";
 import { openBotDialog, openBotHome, toastFailure } from "../../bots/bot-launch";
 import { botPageKey, openBotPage } from "../../bots/bot-page";
@@ -94,18 +95,25 @@ export function botMark(bot: Bot, facts: BotFacts | undefined): BotMark {
 
 function BotRow({
 	entry,
+	room,
 	buttonProps,
 	...controls
-}: { entry: SidebarBotEntry } & Pick<ListRowProps, "buttonProps" | "onClick">) {
+}: {
+	entry: SidebarBotEntry;
+	/** The group it stands under, two members on a line: one line high. */
+	room?: Room;
+} & Pick<ListRowProps, "buttonProps" | "onClick">) {
 	const t = useT();
 	const { bot, facts: fact } = entry;
 	const stateId = useId();
-	const state =
-		fact.line.kind === "paused" || fact.line.kind === "failed" ? botLineText(fact.line, bot, t) : undefined;
+	const host = useBotHostName(bot.device);
 	const work = useBotWork(useMemo(() => [bot], [bot]));
 	// A chat can be working or asking for approval without a corresponding item.
 	const chat = fact.line.kind === "waiting" || fact.line.kind === "working";
 	const arc = fact.working && !work.counts.working;
+	// What the row does not write out. A member's half line has no room for its chat, nor always for every count.
+	const told = fact.line.kind === "paused" || fact.line.kind === "failed" || (room && chat);
+	const state = [told && botLineText(fact.line, bot, t), room && work.label].filter(Boolean).join(" · ");
 	const secondary = work.active.length ? (
 		<BotWorkCounts live={fact.working} work={work}>
 			{arc && <WorkingArc state="turn" />}
@@ -119,6 +127,8 @@ function BotRow({
 
 	// The bot's own tab on screen selects its row, as its home chat does.
 	const shown = useShownPageTab() === pageTabId("bot", botPageKey(bot.id, bot.device)) || entry.current;
+	// The group's own row already names the computer both are on.
+	const device = room && room.device === bot.device ? undefined : bot.device;
 	return (
 		<ListRow
 			{...controls}
@@ -135,17 +145,33 @@ function BotRow({
 				</>
 			}
 			rowProps={{ "data-active": shown, "data-current": shown || undefined }}
-			secondary={secondary}
-			titleText={work.label || undefined}
+			// Apart from the counts, so the arc stays when a count finds no room.
+			meta={
+				room && (work.active.length > 0 || arc) ? (
+					<>
+						{work.active.length > 0 && <BotWorkCounts live={fact.working} work={work} />}
+						{arc && <WorkingArc state="turn" />}
+					</>
+				) : undefined
+			}
+			secondary={room ? undefined : secondary}
+			titleText={room ? [bot.name, host, state].filter(Boolean).join(" · ") : work.label || undefined}
 			selected={shown}
 			size="sm"
 			title={
-				bot.device ? (
+				device ? (
 					<span className="flex min-w-0 items-baseline gap-1">
-						<span className={cx("max-w-[70%] shrink-0 truncate", fact.unread && "font-semibold")}>
+						<span
+							className={cx(
+								"shrink-0 truncate",
+								// A member's half line gives its computer only what the name leaves.
+								room ? "max-w-full" : "max-w-[70%]",
+								fact.unread && "font-semibold",
+							)}
+						>
 							{bot.name}
 						</span>
-						<BotOwner device={bot.device} />
+						<BotOwner device={device} />
 					</span>
 				) : (
 					<span className={cx(fact.unread && "font-semibold")}>{bot.name}</span>
@@ -430,7 +456,7 @@ export function SidebarBots({
 		const key = room ? `${roomKey(room)}:${own}` : own;
 		if (renaming === botPageKey(bot.id, bot.device))
 			return (
-				<div className="px-1 py-0.5" key={key}>
+				<div className={room ? undefined : "px-1 py-0.5"} key={key}>
 					<Input
 						aria-label={t("bots.rename.label", { name: bot.name })}
 						autoFocus
@@ -473,6 +499,7 @@ export function SidebarBots({
 					>
 						<BotRow
 							entry={entry}
+							room={room}
 							buttonProps={{
 								tabIndex: -1,
 								"data-roving-item": key,

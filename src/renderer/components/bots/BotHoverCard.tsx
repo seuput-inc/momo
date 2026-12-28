@@ -23,7 +23,7 @@ export function BotHoverCard({ bot, facts }: { bot: Bot; facts: BotFacts }) {
 			<div className="flex items-center gap-2.5">
 				<BotAvatar bot={bot} size={40} />
 				<div className="min-w-0">
-					<p className="truncate font-semibold text-(--sc-text)">{bot.name}</p>
+					<p className="line-clamp-3 break-words font-semibold text-(--sc-text)">{bot.name}</p>
 					<p className="flex items-center gap-1 text-sc-md text-(--sc-text-muted)">
 						<Laptop aria-hidden className="size-(--sc-icon-sm)" />
 						{t("bots.hover.here")} · {state}

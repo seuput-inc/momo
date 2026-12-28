@@ -2,8 +2,8 @@
  * The sidebar's Bot groups section, above Bots, there while a group exists: its header folds it, "+" makes a group.
  * A row: the members' faces in one square, the group's name, and under it what all members have at hand as counts (a bot
  * row's own); with nothing at hand, which member waits on the person (in the room or in its own
- * chats) or the newest post. A click opens the room in a tab of the strip; the arrow unfolds the members, each the row it has
- * under Bots (its chats, its menu). A row drags to a new place and moves by its menu and Alt+↑/↓, as a bot's does; the
+ * chats) or the newest post. A click opens the room in a tab of the strip; the arrow unfolds the members, two on a line
+ * (#1161), each with the menu and Home its row has under Bots. A row drags to a new place and moves by its menu and Alt+↑/↓, as a bot's does; the
  * person's order is this device's own (`groupOrder`), a new group below it. A bot in a group is listed here and not under Bots. A paired computer's group stands
  * here as its bots do, with whose it is beside its name.
  */
@@ -150,7 +150,7 @@ function GroupRow({
 				/>
 			</div>
 			<Collapse open={open}>
-				<div className="space-y-px pl-3" data-bot-group-members={room.id}>
+				<div className="omp-sidebar-bot-members" data-bot-group-members={room.id} data-roving-grid>
 					{own.map(entry => member(entry.bot, room))}
 				</div>
 			</Collapse>
