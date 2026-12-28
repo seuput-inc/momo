@@ -5,7 +5,7 @@ mod attach;
 #[cfg(target_os = "macos")]
 mod killed;
 #[cfg(target_os = "macos")]
-mod open;
+pub(super) mod open;
 mod plan;
 #[cfg(target_os = "macos")]
 mod playwright;

@@ -181,6 +181,11 @@ async fn read_files(git: &Git, worktree: &str, strict: bool) -> Result<Files, Fa
     let root = worktree.to_owned();
     let tracked_set: HashSet<String> = tracked.iter().cloned().collect();
     let (ignored, untracked) = blocking(move || {
+        let ignored = if strict {
+            super::aside::build_entries(Path::new(&root), ignored)
+        } else {
+            ignored
+        };
         let evidence = Evidence {
             tracked: tracked_set,
             ignored_by,
@@ -570,6 +575,9 @@ pub(super) async fn judge_worker(
 }
 
 fn worker_output(entry: &str) -> bool {
+    if regenerable::momo_cache_entry(entry.trim_end_matches('/')) {
+        return true;
+    }
     entry
         .trim_end_matches('/')
         .rsplit('/')
@@ -710,13 +718,18 @@ async fn judge(
                 candidates.push(candidate);
             }
         }
-        Ok::<_, std::io::Error>(candidates)
+        let busy =
+            !candidates.is_empty() && super::aside::readers(&[Path::new(&root)], candidates.iter());
+        Ok::<_, std::io::Error>((candidates, busy))
     })
     .await?;
     super::tree::live(scope)?;
-    let Ok(mut candidates) = candidates else {
+    let Ok((mut candidates, busy)) = candidates else {
         return Ok(Reclaim::Keep("busy_build"));
     };
+    if busy {
+        return Ok(Reclaim::Keep("open_file"));
+    }
     let names: Vec<&str> = candidates.iter().map(|c| c.entry.as_str()).collect();
     let still = ignored_only(git, worktree, &names).await?;
     candidates.retain(|candidate| still.contains(&candidate.entry));
@@ -891,7 +904,10 @@ fn drop_confirmed(worktree: &Path, scope: &Scope) {
         let Some(found) = at::id(at).ok().filter(|found| found.text() == id) else {
             continue;
         };
-        if own != checkout && !gone() || processes_in(&[&entry.path()]) {
+        if own != checkout && !gone()
+            || processes_in(&[&entry.path()])
+            || super::aside::readers(&[&entry.path()], std::iter::empty())
+        {
             continue;
         }
         // Nothing dates its install any more, so any key in it keeps it, a package's own too.
@@ -1256,6 +1272,128 @@ pub(super) mod tests {
         let freed = aside.free(&scope).await.unwrap();
         assert_eq!(freed, (0, 0));
         assert!(tree.join("node_modules/next/patched.js").exists());
+    }
+
+    #[cfg(unix)]
+    fn momo_cache_producers(tree: &Path) {
+        use std::fs;
+        fs::create_dir_all(tree.join("scripts")).unwrap();
+        fs::write(tree.join(".gitignore"), "target/\n/.cache/\n").unwrap();
+        fs::write(
+            tree.join("package.json"),
+            r#"{"name":"momo","scripts":{"build":"bun scripts/build-cache.ts","build:native":"bun scripts/build-native.ts"}}"#,
+        ).unwrap();
+        for script in [
+            "scripts/build-cache.ts",
+            "scripts/out-snapshot.ts",
+            "scripts/build-native.ts",
+            "electron.vite.config.ts",
+        ] {
+            fs::write(tree.join(script), "// producer").unwrap();
+        }
+        crate::git::sh(tree, &["add", "-A"]);
+        crate::git::sh(tree, &["commit", "-qm", "tracked Momo producers"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn momo_cache_reclaims_only_verified_children_of_an_ignored_parent() {
+        use super::super::aside::at::generated::tests::{snapshot, staged};
+        use std::fs;
+        let work = Tagged::new();
+        let cache = work.tree.join(".cache");
+        let snapshots = cache.join("out-snapshots");
+        let binaries = cache.join("momo-bin");
+        let out = snapshot(&snapshots);
+        let bin = staged(&binaries);
+        fs::write(work.tree.join(".gitignore"), "target/\n/.cache/\n").unwrap();
+        fs::write(cache.join("notes"), "mine").unwrap();
+        work.left().await;
+        assert!(out.exists() && bin.exists(), "missing tracked producers");
+        momo_cache_producers(&work.tree);
+        fs::write(bin.join("mine"), "mine").unwrap();
+        work.left().await;
+        assert!(
+            !snapshots.exists(),
+            "the verified sibling should be reclaimed"
+        );
+        assert!(bin.join("mine").exists());
+        fs::remove_file(bin.join("mine")).unwrap();
+        work.left().await;
+        assert!(!binaries.exists());
+        assert_eq!(fs::read_to_string(cache.join("notes")).unwrap(), "mine");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn momo_cache_retirement_rechecks_the_ignored_parent_and_producer_output() {
+        use super::super::aside::at::generated::tests::{snapshot, staged};
+        use super::super::removal::tests::{repo_with, run};
+        use crate::git::branches::{WorktreeRef, retire_worker};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/finished";
+        let (primary, tree) = repo_with(&dir.path().canonicalize().unwrap(), "finished", branch);
+        momo_cache_producers(&tree);
+        run(&primary, &["merge", "--ff-only", branch]);
+        let worker = WorktreeRef {
+            path: tree.to_str().unwrap().to_owned(),
+            branch: branch.to_owned(),
+            base_cwd: primary.to_str().unwrap().to_owned(),
+        };
+        let git = crate::git::run::test_support::git();
+        let cache = tree.join(".cache");
+        let out = snapshot(&cache.join("out-snapshots"));
+        staged(&cache.join("momo-bin"));
+        let judged = judge_worker(&git, &worker.base_cwd, &worker.path, u64::MAX)
+            .await
+            .unwrap()
+            .expect("both outputs verified");
+        fs::write(cache.join("late"), "mine").unwrap();
+        let ignored = super::super::local_files::ignored_entries(&git, &worker.path)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!judged.matches(ignored));
+        drop(judged);
+        fs::remove_file(cache.join("late")).unwrap();
+        fs::write(out.join(".env"), "mine").unwrap();
+        assert!(
+            retire_worker(&git, &worker, None, &|| true)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(fs::read_to_string(out.join(".env")).unwrap(), "mine");
+        fs::remove_file(out.join(".env")).unwrap();
+        assert!(
+            retire_worker(&git, &worker, None, &|| true)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(!tree.exists());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn momo_cache_reclaim_waits_for_a_reader_outside_the_checkout() {
+        let work = Tagged::new();
+        let reader = std::fs::File::open(work.tree.join("a/target/debug/app")).unwrap();
+        assert_eq!(
+            work.left().await,
+            ["a", "[b]", "c"],
+            "file is open, cwd is elsewhere"
+        );
+        drop(reader);
+        let reader = std::fs::File::open(work.tree.join("c/Cargo.toml")).unwrap();
+        assert_eq!(
+            work.left().await,
+            ["a", "[b]", "c"],
+            "a review is reading the project"
+        );
+        drop(reader);
+        assert!(work.left().await.is_empty());
     }
 
     /// The desktop builds through a wrapper. Only the unchanged contents of its stamped bundle can go.

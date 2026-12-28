@@ -47,6 +47,9 @@ pub trait Source {
     /// `NotFound` only when nothing has the name: a file that is there and gives no text is another error.
     fn read_text(&self, relative: &str) -> io::Result<String>;
     fn cache_dir_tagged(&self, relative: &str) -> bool;
+    fn build_input(&self, relative: &str) -> Option<String> {
+        self.read_text(relative).ok()
+    }
     /// Every file under the directory ends with `.pyc` (false past `BYTECODE_SCAN_LIMIT` entries).
     fn only_bytecode(&self, relative: &str) -> bool;
     /// The directory holds a manifest of a Next build or dev server and, at its top, only what Next writes.
@@ -816,6 +819,10 @@ fn normalize(path: &str) -> String {
     if rooted { format!("/{out}") } else { out }
 }
 
+pub(super) fn momo_cache_entry(entry: &str) -> bool {
+    matches!(entry, ".cache/out-snapshots" | ".cache/momo-bin")
+}
+
 fn trim_dir(relative: &str) -> &str {
     relative.trim_end_matches('/')
 }
@@ -1059,6 +1066,22 @@ fn set(outputs: &mut Outputs, key: String, evidence: String) {
 }
 
 impl<S: Source> Evidence<S> {
+    /// Presence in the index alone does not show that a build can still be reproduced.
+    fn momo_build(&self, action: &str, script: &str, also: &[&str]) -> bool {
+        self.tracked.contains("package.json")
+            && [script]
+                .into_iter()
+                .chain(also.iter().copied())
+                .all(|file| self.tracked.contains(file) && self.source.build_input(file).is_some())
+            && self
+                .source
+                .build_input("package.json")
+                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+                .is_some_and(|pkg| {
+                    pkg["name"] == "momo" && pkg["scripts"][action] == format!("bun {script}")
+                })
+    }
+
     /// Whether the tracked `package.json` at `manifest_path` names `pkg` among its dependencies.
     fn depends_on(&self, manifest_path: &str, pkg: &str) -> bool {
         self.source
@@ -1313,6 +1336,25 @@ impl<S: Source> Evidence<S> {
         let folder = entry.ends_with('/');
         let target = trim_dir(entry);
         let name = basename(target);
+        // Never infer ownership of this whole container or of a sibling
+        // from a cache tag. Both outputs have their own receipt in aside.
+        if self.strict && (target == ".cache" || target.starts_with(".cache/")) {
+            if folder && momo_cache_entry(target) {
+                let (action, script, also): (_, _, &[&str]) = if target == ".cache/momo-bin" {
+                    ("build:native", "scripts/build-native.ts", &[])
+                } else {
+                    (
+                        "build",
+                        "scripts/build-cache.ts",
+                        &["electron.vite.config.ts", "scripts/out-snapshot.ts"],
+                    )
+                };
+                if self.momo_build(action, script, also) {
+                    return found("momo-cache", script.to_owned());
+                }
+            }
+            return Ok(None);
+        }
         if folder && self.source.cache_dir_tagged(target) {
             return found("cachedir-tag", format!("{target}/CACHEDIR.TAG"));
         }
@@ -1331,21 +1373,11 @@ impl<S: Source> Evidence<S> {
         if self.strict
             && folder
             && target == "out"
-            && [
-                "package.json",
+            && self.momo_build(
+                "build",
                 "scripts/build-cache.ts",
-                "electron.vite.config.ts",
-            ]
-            .iter()
-            .all(|file| self.tracked.contains(*file))
-            && self
-                .source
-                .read_text("package.json")
-                .ok()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-                .is_some_and(|pkg| {
-                    pkg["name"] == "momo" && pkg["scripts"]["build"] == "bun scripts/build-cache.ts"
-                })
+                &["electron.vite.config.ts"],
+            )
         {
             return found(
                 "momo-build",
@@ -1483,6 +1515,11 @@ pub struct Disk {
 }
 
 impl Source for Disk {
+    #[cfg(unix)]
+    fn build_input(&self, relative: &str) -> Option<String> {
+        super::aside::at::build_input(std::path::Path::new(&self.root), relative)
+    }
+
     fn read_text(&self, relative: &str) -> io::Result<String> {
         let path = under(&self.root, relative);
         match std::fs::read(&path) {

@@ -31,6 +31,40 @@ pub(super) struct Candidate {
     pub _locks: Vec<crate::git::build_cache::Held>,
 }
 
+/// The only open files allowed here are the profile locks taken by this pass.
+pub(super) fn readers<'a>(
+    roots: &[&Path],
+    candidates: impl Iterator<Item = &'a Candidate>,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let exempt: Vec<_> = candidates
+            .flat_map(|c| c._locks.iter().map(|held| held.raw_fd()))
+            .collect();
+        super::temp_cleanup::open::busy(roots, &exempt)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (roots, candidates);
+        false
+    }
+}
+
+/// Use the same view of Git's ignored entries at inspection and just before removal.
+pub(super) fn build_entries(root: &Path, ignored: Vec<String>) -> Vec<String> {
+    #[cfg(unix)]
+    if let Some(index) = ignored.iter().position(|name| name == ".cache/")
+        && let Some(children) = at::cache_children(root)
+    {
+        let mut expanded = ignored;
+        expanded.splice(index..=index, children);
+        return expanded;
+    }
+    #[cfg(not(unix))]
+    let _ = root;
+    ignored
+}
+
 /// The folders of one checkout that may go.
 pub struct Judged {
     pub(super) expected: usize,
@@ -47,7 +81,9 @@ impl Judged {
         let scope = scope.clone();
         blocking(move || {
             let worktree = self.worktree.to_str()?;
-            if self.activity.latest_write(worktree, &scope).ok()?? >= self.cutoff as f64 {
+            if self.activity.latest_write(worktree, &scope).ok()?? >= self.cutoff as f64
+                || readers(&[&self.worktree], self.candidates.iter())
+            {
                 return None;
             }
             for candidate in &self.candidates {
@@ -74,7 +110,8 @@ impl Judged {
 
     /// A whole checkout can go only with exactly the ignored directories
     /// just inspected, still at their original identities.
-    pub(super) fn matches(&self, ignored: &[String]) -> bool {
+    pub(super) fn matches(&self, ignored: Vec<String>) -> bool {
+        let ignored = build_entries(&self.worktree, ignored);
         self.candidates.len() == ignored.len()
             && self
                 .candidates
@@ -212,7 +249,10 @@ impl SetAside {
                     .map(|moved| self.beside().join(&moved.name)),
             );
             let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
-            if !self.moved.is_empty() && super::facts::processes_in(&folders) {
+            if !self.moved.is_empty()
+                && (super::facts::processes_in(&folders)
+                    || readers(&folders, self.moved.iter().map(|m| &m.candidate)))
+            {
                 return None;
             }
             let out: Vec<(&str, PathBuf)> = (self.moved.iter())
@@ -501,6 +541,8 @@ impl Place<'_> {
 /// The calls, each relative to a folder held open. `(root, relative)`: `root` absolute and real.
 #[cfg(unix)]
 pub(super) mod at {
+    pub(in crate::disk) mod generated;
+
     use std::ffi::{OsStr, OsString};
     use std::io::{self, Read};
     use std::os::fd::OwnedFd;
@@ -646,6 +688,28 @@ pub(super) mod at {
         Ok(found)
     }
 
+    /// Traditional porcelain collapses a root /.cache/ ignore into a
+    /// single entry. Keep every sibling visible to whole-checkout checks.
+    pub(in crate::disk) fn cache_children(root: &Path) -> Option<Vec<String>> {
+        let dir = folder(&root.join(".cache")).ok()?;
+        let mut children = Vec::new();
+        let mut known = false;
+        for item in entries(&dir).ok()? {
+            let name = item.os().to_str()?;
+            if name.contains('\\') || name.chars().any(char::is_control) {
+                return None;
+            }
+            let mut path = format!(".cache/{name}");
+            if item.kind == FileType::Directory {
+                known |= super::super::regenerable::momo_cache_entry(&path);
+                path.push('/');
+            }
+            children.push(path);
+        }
+        children.sort_unstable();
+        known.then_some(children)
+    }
+
     /// Read only bounded, regular files directly inside the directory we verified.
     fn contents(dir: &OwnedFd, name: &str) -> Option<Vec<u8>> {
         const LIMIT: u64 = 16 * 1024 * 1024;
@@ -657,6 +721,11 @@ pub(super) mod at {
         let mut data = Vec::new();
         file.take(LIMIT + 1).read_to_end(&mut data).ok()?;
         (data.len() as u64 <= LIMIT).then_some(data)
+    }
+
+    pub(in crate::disk) fn build_input(root: &Path, relative: &str) -> Option<String> {
+        let (parent, name) = holder((root, relative)).ok()?;
+        String::from_utf8(contents(&parent, name)?).ok()
     }
 
     /// Vite gives its optimized dependencies a package.json, and Electron's installer can rewrite path.txt
@@ -759,6 +828,7 @@ pub(super) mod at {
     /// `scripts/build-cache.ts` records every file it produced as `<bytes>:<mtimeMs>`. Read the stamp from the
     /// same directory handle being inspected. Its names are only lookup keys, never filesystem paths to open.
     #[derive(serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
     struct Stamp {
         hash: String,
         out: std::collections::HashMap<String, String>,
@@ -813,6 +883,12 @@ pub(super) mod at {
     ) -> io::Result<Option<String>> {
         let (dir, name) = holder(at)?;
         let dir = openat(&dir, name, FOLDER, Mode::empty())?;
+        if let Some(place) = place
+            && super::super::regenerable::momo_cache_entry(place.entry)
+            && !generated::verified(&dir, place.entry, scope)?
+        {
+            return Ok(Some("unverified Momo build cache".to_owned()));
+        }
         let stamped = place.is_some_and(|p| p.stamped);
         let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
         let mut look = Look {

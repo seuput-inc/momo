@@ -777,7 +777,7 @@ pub(super) async fn remove(
         let Some(ignored) = super::local_files::ignored_entries(git, &now.path).await? else {
             return Err(keep("Unable to verify ignored files"));
         };
-        if !outputs.matches(&ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
+        if !outputs.matches(ignored) || !super::facts::worker_idle(&now.path, git.scope()).await? {
             return Err(keep("Files or processes changed"));
         }
         Some(outputs)
