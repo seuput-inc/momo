@@ -20,9 +20,9 @@ import { rendererBuildEnv } from "./worker-budget";
 
 export const STAMP = path.join("out", ".build-stamp.json");
 
-/** Root-level files electron-vite, Vite, Tailwind or this build read. */
+/** Root-level build inputs, including the changelog bundled by the renderer's What's New card. */
 const ROOT_INPUT =
-	/^(package\.json|bun\.lockb?|electron\.vite\.config\.[cm]?[jt]s|tsconfig.*\.json|\.gitignore|\.env(\..+)?|postcss\.config\..+|tailwind\.config\..+|\.browserslistrc)$/;
+	/^(package\.json|CHANGELOG\.md|bun\.lockb?|electron\.vite\.config\.[cm]?[jt]s|tsconfig.*\.json|\.gitignore|\.env(\..+)?|postcss\.config\..+|tailwind\.config\..+|\.browserslistrc)$/;
 /** The scripts `bun run build` runs, and the script data the main bundle inlines. */
 const BUILD_SCRIPTS = [
 	"scripts/build-cache.ts",

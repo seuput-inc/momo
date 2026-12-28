@@ -16,6 +16,10 @@ describe("changedScope", () => {
 		expect(changedScope(["vitest.renderer-setup.ts"])).toMatchObject({ allTests: true });
 	});
 
+	it("builds the renderer when only its bundled changelog changes", () => {
+		expect(changedScope(["CHANGELOG.md"])).toEqual({ files: ["CHANGELOG.md"], build: true, allTests: false });
+	});
+
 	it("keeps source as before and leaves docs and other root files out", () => {
 		expect(
 			changedScope(["src/main/ipc.ts", "AGENTS.md", "docs/updates.md", "README.ko.md", "src/main/ipc.ts"]),

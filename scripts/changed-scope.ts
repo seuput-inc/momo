@@ -8,8 +8,8 @@
 import { isBuildInput } from "./build-cache";
 
 const SOURCE = /^(?:src|e2e|resources|scripts)\//;
-const ROOT_CONFIG =
-	/^(?:[^/]+\.config\.[cm]?ts|vitest[^/]*\.[cm]?ts|tsconfig[^/]*\.json|package\.json|bun\.lock|bunfig\.toml|biome\.jsonc?)$/;
+const ROOT_FILES =
+	/^(?:[^/]+\.config\.[cm]?ts|vitest[^/]*\.[cm]?ts|tsconfig[^/]*\.json|package\.json|CHANGELOG\.md|bun\.lock|bunfig\.toml|biome\.jsonc?)$/;
 /** Root files that decide which tests vitest runs and with what. */
 const TEST_RUNNER = /^(?:vitest[^/]*\.[cm]?ts|package\.json|bun\.lock|bunfig\.toml)$/;
 
@@ -22,7 +22,7 @@ export function biomeFiles(files: readonly string[]): string[] {
 }
 
 export interface ChangedScope {
-	/** Every changed file a check looks at (source and root configuration). */
+	/** Every changed file a check looks at (source, bundled changelog and root configuration). */
 	files: string[];
 	/** A build input changed (`isBuildInput`: app source, resources, root build config): build even when no e2e spec matched. */
 	build: boolean;
@@ -31,7 +31,7 @@ export interface ChangedScope {
 }
 
 export function changedScope(paths: readonly string[]): ChangedScope {
-	const files = [...new Set(paths)].filter(file => SOURCE.test(file) || ROOT_CONFIG.test(file)).sort();
+	const files = [...new Set(paths)].filter(file => SOURCE.test(file) || ROOT_FILES.test(file)).sort();
 	return {
 		files,
 		build: files.some(isBuildInput),
