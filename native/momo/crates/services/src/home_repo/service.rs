@@ -132,9 +132,10 @@ impl HomeRepo {
             unsaved.insert(key.clone());
         }
         let saved = storage::load::<bool>(&file)?.unwrap_or(false);
-        let Some(private) = change else {
-            return Ok(saved || unsaved.contains(&key));
-        };
+        // write_kept owns ENOSPC retries and load sees its pending bytes.
+        // A failure before reaching the writer has no such retry. Repair it
+        // on the next lookup, unless the owner has since lifted the veto.
+        let private = change.unwrap_or_else(|| saved || unsaved.contains(&key));
         if saved != private {
             storage::save(&file, &private)?;
         }
