@@ -95,6 +95,7 @@ function transcript() {
 afterEach(async () => {
 	await unmount();
 	resetStream();
+	useUiStore.getState().setTranscriptDetail("compact");
 	useExtensionUiStore.getState().clearAll();
 	useBotsStore.getState().reset();
 });
@@ -1280,7 +1281,7 @@ describe("an omp turn whose error the auto-retry answered past", () => {
  * frames are the bridge's for Claude Code 2.1.356: each parallel call is a step of its own, and the refusal is one
  * call's error result that ends neither its sibling nor the turn.
  */
-describe("a guard's refusal beside a call that runs on", () => {
+describe("tool calls across assistant message boundaries", () => {
 	beforeEach(useTimeoutClock);
 	afterEach(() => vi.useRealTimers());
 
@@ -1343,6 +1344,95 @@ describe("a guard's refusal beside a call that runs on", () => {
 		];
 	};
 	const card = () => host.querySelector("section.omp-execution-group");
+
+	it.each([
+		["compact", "done"],
+		["full", "done"],
+		["compact", "error"],
+		["full", "aborted"],
+	] as const)("keeps an early tool result visible across message_end (%s, %s)", async (detail, outcome) => {
+		useUiStore.getState().setTranscriptDetail(detail);
+		await open();
+		// OMP's Cursor exec bridge runs the call during the stream, even without a toolcall_delta.
+		const sent = Date.now() + (detail === "full" ? 1_000 : -1_000);
+		const [begin, declare, start] = step("early", SESSION_READ, sent + 1);
+		const [end, ...result] = settle("early", SESSION_READ, outcome, outcome === "error", sent + 2);
+		if (outcome === "aborted" && end.type === "tool_execution_end") end.result = { details: { __interrupted: true } };
+		const states = () =>
+			[...host.querySelectorAll("[data-tool-call-id] [data-step-state]")].map(node =>
+				node.getAttribute("data-step-state"),
+			);
+		await play([{ type: "agent_start" }, ...user("Check", sent), begin, start]);
+		expect(states()).toEqual(["running"]);
+		await play([end]);
+		expect(useToolsStore.getState().liveTools.size).toBe(0);
+		const before = states();
+		await play([declare]);
+		const after = states();
+		await play(result);
+		expect([before, after, states()]).toEqual([[outcome], [outcome], [outcome]]);
+		expect(useToolsStore.getState().finishedTools.size).toBe(1);
+		expect(useToolsStore.getState().liveTools.size).toBe(0);
+	});
+
+	it.each(["compact", "full"] as const)("keeps one row per call while a sibling streams (%s)", async detail => {
+		useUiStore.getState().setTranscriptDetail(detail);
+		await open();
+		// The host has already begun the next message by the time this window sees the execution start.
+		const sent = Date.now() - 1_000;
+		await play([{ type: "agent_start" }, ...user("Check the sessions", sent)]);
+		const ids = ["a", "b", "c", "d", "e", "f"];
+		const rows = () => [...host.querySelectorAll<HTMLElement>("[data-tool-call-id]")];
+		const visible = (calls: string[]) => (detail === "compact" ? calls.slice(-4) : calls);
+		const during = [];
+		for (const [index, id] of ids.entries()) {
+			const timestamp = sent + 2 * index + 1;
+			const message: AgentMessage = { role: "assistant", timestamp, content: [] };
+			const call = { type: "toolCall" as const, id, name: SESSION_READ, arguments: {} };
+			await play([
+				{ type: "message_start", message },
+				{
+					type: "message_update",
+					message,
+					assistantMessageEvent: {
+						type: "toolcall_delta",
+						contentIndex: 0,
+						delta: "{}",
+						partial: { ...message, content: [call] },
+					},
+				},
+			]);
+			during.push(rows().map(row => row.dataset.toolCallId));
+			await play(step(id, SESSION_READ, timestamp).slice(1));
+			const previous = ids[index - 1];
+			if (previous) await play(settle(previous, SESSION_READ, "ok", false, timestamp + 1));
+		}
+		await play([...settle("f", SESSION_READ, "ok", false, sent + 20), ...streams("All checked.", sent + 21)]);
+		expect(useToolsStore.getState().liveTools.size).toBe(0);
+		expect(rows().map(row => row.dataset.toolCallId)).toEqual(visible(ids));
+		if (detail === "compact")
+			expect(rows().map(row => !!row.closest("[data-step-peek]"))).toEqual([true, false, false, false]);
+		expect(host.querySelectorAll('[data-step-state="done"]')).toHaveLength(visible(ids).length);
+		expect(during).toEqual(ids.map((_, index) => visible(ids.slice(0, index + 1))));
+	});
+
+	it.each([false, true])(
+		"settles a result delivered without an execution end while the reply streams (error %s)",
+		async isError => {
+			await open();
+			const name = "mcp__momo__momo_session_open";
+			await play([{ type: "agent_start" }, ...user("Reopen", at), ...step("open", name, at + 1)]);
+			const mark = () =>
+				card()?.querySelector('[data-tool-call-id="open"] [data-step-state]')?.getAttribute("data-step-state");
+			expect(mark()).toBe("running");
+			await play([
+				...settle("open", name, isError ? "Refused" : "ok", isError, at + 22_001).slice(1),
+				...streams("Next.", at + 22_002),
+			]);
+			expect(mark()).toBe(isError ? "error" : "done");
+			expect(useToolsStore.getState().liveTools.size).toBe(0);
+		},
+	);
 
 	const REPLY = "네, 유유 인계 건으로 이해했습니다.";
 	const refusal = settle("shell", "PowerShell", "Coordinator chats cannot run this command.", true, at + 12_300);
