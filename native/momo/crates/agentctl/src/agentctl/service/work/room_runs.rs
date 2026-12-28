@@ -1810,9 +1810,7 @@ impl AgentControl {
         let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
             return;
         };
-        let words = if quiet_result(words)
-            || turn.posted && (turn.handed != 0 || !words.starts_with('@'))
-        {
+        let words = if turn.posted && (turn.handed != 0 || !words.starts_with('@')) {
             ""
         } else {
             words
@@ -1856,12 +1854,21 @@ impl AgentControl {
             .ok()
             .and_then(|answer| answer.data)
             .and_then(|data| data["text"].as_str().map(str::to_owned));
-        // Another turn may have begun: its words are not this one's.
+        // Another turn may have begun: its words are not this one's. The outcome inserts newlines
+        // between text blocks, while the agent lane concatenates them. Only use that looser match
+        // to suppress the same quiet reply, never to post different words. Check before truncation.
+        let whole = whole.as_deref().map(str::trim);
         let words = whole
-            .as_deref()
-            .map(str::trim)
             .filter(|whole| whole.starts_with(start))
             .unwrap_or(start);
+        if quiet_result(words)
+            || start.contains('\n')
+                && whole.is_some_and(|text| {
+                    quiet_result(text) && text.replace('\n', "") == start.replace('\n', "")
+                })
+        {
+            return String::new();
+        }
         match words.char_indices().nth(POST_MAX - 1) {
             Some((cut, last)) if cut + last.len_utf8() < words.len() => {
                 format!("{}…", &words[..cut])

@@ -1691,6 +1691,21 @@ fn reads_a_runs_answer() {
     assert_eq!(run_answer(&"x".repeat(2500)).len(), 2000);
 }
 
+#[test]
+fn a_quiet_retry_is_recognized_before_the_delivery_limit_cuts_off_its_start() {
+    use super::engine::run_answer;
+    let retry = format!(
+        "NO_REPLY回归 Wait. {} Only `NO_REPLY`.",
+        "checking ".repeat(300)
+    );
+    assert_eq!(
+        run_answer(&format!("$ momo schedule test\n# /work\n\n{retry}")),
+        ""
+    );
+    let explanation = "NO_REPLY 규칙을 수정했습니다.";
+    assert_eq!(run_answer(explanation), explanation);
+}
+
 /// The bridge and the renderer check the same cases (`src/shared/bots.test.ts`).
 #[test]
 fn a_quiet_result_ends_in_its_marker_and_says_nothing_after_it() {

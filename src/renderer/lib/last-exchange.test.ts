@@ -7,6 +7,16 @@ const reply = (text: string): AgentMessage => ({ role: "assistant", content: [{ 
 const tool = (): AgentMessage => ({ role: "toolResult", content: [{ type: "text", text: "ok" }] });
 
 describe("lastExchange", () => {
+	it("keeps the person's words, without previewing the model's quiet retry or an earlier progress message", () => {
+		const prompt = user("NO_REPLY");
+		expect(lastExchange([prompt, reply("Checking"), reply("NO_REPLY回归 Wait.`NO_REPLY`.NO_REPLY")])).toEqual({
+			prompt: "NO_REPLY",
+		});
+		expect(lastExchange([prompt, reply("NO_REPLY 규칙을 수정했습니다.\nNO_REPLY")])?.reply).toBe(
+			"NO_REPLY 규칙을 수정했습니다.",
+		);
+	});
+
 	it("pairs the newest prompt with the last reply after it, skipping tool rows", () => {
 		expect(
 			lastExchange([

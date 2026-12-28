@@ -14,7 +14,7 @@ use super::room_runs::{ASK_FIELD, asked_by};
 use super::rooms::POST_MAX;
 use crate::agentctl::journal::rooms::{RoomLayout, RoomMessage};
 use crate::agentctl::rules::mail::{MAIL_CUSTOM_TYPE, MailKind, delivery_for};
-use crate::schedules::engine::quiet_result;
+use crate::schedules::engine::without_no_reply_tail;
 
 fn is_mail(m: &Value) -> bool {
     m["role"] == "custom" && m["customType"] == MAIL_CUSTOM_TYPE
@@ -239,7 +239,6 @@ impl RoomUi {
             let mut write = |text: &str, units: &mut usize| {
                 let text = text.trim();
                 if text.is_empty()
-                    || quiet_result(text)
                     || *units >= POST_MAX
                     || matches!(message["stopReason"].as_str(), Some("error" | "aborted"))
                 {
@@ -256,18 +255,41 @@ impl RoomUi {
                 }
             };
             if let Some(text) = message["content"].as_str() {
-                write(text, &mut units);
+                write(without_no_reply_tail(text), &mut units);
             }
-            for (position, block) in message["content"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .enumerate()
-            {
-                if block["type"] == "text"
-                    && let Some(text) = block["text"].as_str()
-                {
-                    write(text, &mut units);
+            // A model can split both the marker and a normal mention anywhere. Judge adjacent
+            // text together, preserving the original paragraph breaks and call positions.
+            let Some(blocks) = message["content"].as_array() else {
+                continue;
+            };
+            let mut next = 0;
+            for group in blocks.chunk_by(|a, b| a["type"] == "text" && b["type"] == "text") {
+                let position = next;
+                next += group.len();
+                if group[0]["type"] == "text" {
+                    let mut parts: Vec<_> = group
+                        .iter()
+                        .filter_map(|block| block["text"].as_str())
+                        .collect();
+                    if parts.len() > 1 {
+                        // Map the retained UTF-8 prefix back to the original blocks.
+                        let mut kept = without_no_reply_tail(&parts.concat()).len();
+                        for part in &mut parts {
+                            *part = &part[..kept.min(part.len())];
+                            kept -= part.len();
+                        }
+                    }
+                    // A final marker can also occupy a paragraph of its own after real words.
+                    while let Some(last) = parts.last_mut() {
+                        *last = without_no_reply_tail(last);
+                        if !last.trim().is_empty() {
+                            break;
+                        }
+                        parts.pop();
+                    }
+                    for text in parts {
+                        write(text, &mut units);
+                    }
                 } else if let Some(call) = calls.next_if(|call| call.at == (index, position))
                     && let Some(Value::Array(batch)) = call.messages
                 {

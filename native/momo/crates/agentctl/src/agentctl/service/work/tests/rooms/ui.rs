@@ -300,6 +300,82 @@ async fn a_turn_keeps_its_successful_calls_in_order_and_no_other_turns_cards() {
 }
 
 #[tokio::test]
+async fn a_quiet_retry_split_across_text_blocks_cannot_be_posted_with_a_card() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    team.post("show").await;
+    team.working(&["Ada"], 1).await;
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.shows(card("scene"));
+        chat.messages.push(json!({"role":"assistant","content":[
+            {"type":"text","text":"NO_REPLY回归 Wait"},
+            {"type":"text","text":".`NO_REPLY`.NO_"},
+            {"type":"text","text":"REPLY"}
+        ]}));
+    });
+    team.ends(
+        "Ada",
+        json!({
+            "stopReason":"stop",
+            "reply":"NO_REPLY回归 Wait\n.`NO_REPLY`.NO_\nREPLY",
+            "whole":"NO_REPLY回归 Wait.`NO_REPLY`.NO_REPLY"
+        }),
+    )
+    .await;
+    assert_eq!(team.last().ui_messages, [card("scene")]);
+    assert_eq!(team.last().text, "");
+
+    team.post("explain").await;
+    team.working(&["Ada"], 2).await;
+    let seq = team.last().seq;
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(seq, &team.ids["Ada"]));
+        chat.messages.push(json!({"role":"assistant","content":[
+            {"type":"text","text":"NO_REPLY"},
+            {"type":"text","text":" 규칙을 수정했습니다."}
+        ]}));
+        chat.shows(card("explanation"));
+    });
+    team.says("Ada", "NO_REPLY").await;
+    assert_eq!(team.last().text, "NO_REPLY\n\n규칙을 수정했습니다.");
+    assert_eq!(team.last().ui_messages, [card("explanation")]);
+}
+
+#[tokio::test]
+async fn a_card_keeps_progress_before_a_quiet_block_but_drops_a_split_retry() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada"]).await;
+    for (index, (first, last, expected)) in [
+        ("Progress update", "NO_REPLY", "Progress update"),
+        ("Progress update.", "NO_REPLY", "Progress update."),
+        ("작업을 완료했습니다.", "NO_REPLY", "작업을 완료했습니다."),
+        ("Progress update\n", "NO_REPLY", "Progress update"),
+        ("NO_REPLY回归 Wait.", "NO_REPLY", ""),
+        ("완료했습니다.NO_", "REPLY", "완료했습니다."),
+        ("첫 문단", "다음 문단.NO_REPLY", "첫 문단\n\n다음 문단."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        team.post("progress").await;
+        team.working(&["Ada"], index + 1).await;
+        let seq = team.last().seq;
+        team.change("Ada", |chat| {
+            chat.question(&team.mail(seq, &team.ids["Ada"]));
+            chat.messages.push(json!({"role":"assistant","content":[
+                {"type":"text","text":first},
+                {"type":"text","text":last}
+            ]}));
+            chat.shows(card("progress"));
+        });
+        team.says("Ada", "NO_REPLY").await;
+        assert_eq!(team.last().ui_messages, [card("progress")]);
+        assert_eq!(team.last().text, expected, "{first:?} + {last:?}");
+    }
+}
+
+#[tokio::test]
 async fn a_card_can_be_the_whole_reply_but_a_deleted_one_makes_no_blank_post() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;

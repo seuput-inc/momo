@@ -171,16 +171,30 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(text()).not.toContain("NO_REPLY");
 	});
 
-	it("never shows with the stray tokens a model left after it, live or reloaded (the owner's screenshot, #1007)", async () => {
+	it.each([
+		["#1007", [" 折", "\n\n折", "\n\n折"]],
+		[
+			"#1130",
+			[
+				"回",
+				"归",
+				" Wait—don't output stray characters!",
+				" Let's output strictly `NO_REPLY` cleanly.",
+				" Actually I'm inside thought, so my final output will just be `NO_REPLY`.NO_",
+				"REPLY",
+			],
+		],
+	] as const)("never shows a quiet retry while it streams, at completion or on reload (%s)", async (_, deltas) => {
+		const raw = `NO_REPLY${deltas.join("")}`;
 		const final: AgentMessage = {
 			role: "assistant",
-			content: [{ type: "text", text: "NO_REPLY 折\n\n折\n\n折" }],
+			content: [{ type: "text", text: raw }],
 			timestamp: now + 3,
 			stopReason: "end_turn",
 		};
 		await open();
 		await play(liveFrames(final));
-		for (const delta of [" 折", "\n\n折", "\n\n折"]) {
+		for (const delta of deltas) {
 			await play([
 				{
 					type: "message_update",
@@ -188,21 +202,22 @@ describe("a bare NO_REPLY in the transcript", () => {
 					assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta },
 				},
 			] as AgentSessionEvent[]);
-			expect(text()).not.toMatch(/NO_|折/);
+			expect(text()).not.toMatch(/NO_|折|回|Wait|thought/);
+			expect(host.querySelector(".omp-streaming-turn")).toBeNull();
 		}
-		expect(useMessagesStore.getState().streamingText).toBe("NO_REPLY 折\n\n折\n\n折");
+		expect(useMessagesStore.getState().streamingText).toBe(raw);
 		await play([
 			{ type: "message_end", message: final },
 			{ type: "turn_end" },
 			{ type: "agent_end" },
 		] as AgentSessionEvent[]);
 		expect(cards()).toBe(1);
-		expect(text()).not.toMatch(/NO_|折/);
+		expect(text()).not.toMatch(/NO_|折|回|Wait|thought/);
 		stream.served = [user, step, result, final];
 		await act(async () => hydrateSession());
 		expect(cards()).toBe(1);
 		expect(text()).toContain("빌드 지켜봐줘");
-		expect(text()).not.toMatch(/NO_|折/);
+		expect(text()).not.toMatch(/NO_|折|回|Wait|thought/);
 	});
 
 	it.each(["NO_REPLY", "I received the error."])(

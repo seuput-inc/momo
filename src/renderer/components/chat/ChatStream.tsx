@@ -36,7 +36,8 @@ import { createGalleryRows, GalleryRowsContext } from "../common/gallery-rows";
 import { ReadGroupCard } from "../tools/renderers/ReadGroupCard";
 import { ToolCard } from "../tools/ToolCard";
 import { BotCardsInRun, RunBotCards, useBotChat } from "./bots/bot-card-kind";
-import { compactBotHistory, hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
+import { compactBotHistory } from "./bots/compact-history";
+import { hasStreamingReply, quietMarker, withoutBareNoReply } from "./bots/quiet-turns";
 import { ChatFilePreview } from "./ChatFilePreview";
 import {
 	buildTranscriptHistory,

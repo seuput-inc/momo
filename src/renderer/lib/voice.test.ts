@@ -121,6 +121,14 @@ describe.each(["yield", "assistant", "all"])("a hidden turn in %s speech mode", 
 		await expectSpeech([final], "Finished");
 	});
 
+	it("never speaks a quiet retry, or earlier progress in its place", async () => {
+		await expectSpeech([interim, tool, { ...final, content: "NO_REPLY回归 Wait.`NO_REPLY`.NO_REPLY" }], null);
+		await expectSpeech(
+			[{ ...final, content: "NO_REPLY 규칙을 수정했습니다.\nNO_REPLY" }],
+			"NO_REPLY 규칙을 수정했습니다.",
+		);
+	});
+
 	it("speaks the final answer when progress, tool output and the answer land together", async () => {
 		await expectSpeech([interim, tool, final], "Finished");
 	});
