@@ -151,6 +151,19 @@ impl HomeRepo {
         }
     }
 
+    /// Non-submissions also matter, but must never create proposal rows.
+    /// Only anonymous counters cross this boundary, never a tab or prompt.
+    pub fn record_learning(&self, id: &str, outcome: super::LearningOutcome) {
+        if let Ok(binding) = self.binding()
+            && binding.id == id
+            && binding.active.load(Ordering::Acquire)
+        {
+            // A turn must not take the index lock away from the next
+            // automatic lookup. Flush with the queue, sync or disconnect.
+            binding.pipeline.outcome(outcome);
+        }
+    }
+
     pub fn record_quorum(&self, id: &str, status: QuorumStatus) {
         if let Ok(binding) = self.binding()
             && binding.id == id
@@ -444,7 +457,7 @@ impl HomeRepo {
                     return Err(Error::Forbidden);
                 }
                 if op != "status" {
-                    return binding.read(&request).map_err(Error::plain);
+                    return binding.read(&request, self.port()).map_err(Error::plain);
                 }
                 // The curator can read the ballot under the binding lock.
                 // Resolve it first, then take one snapshot of the local journal and index.

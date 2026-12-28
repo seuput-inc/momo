@@ -6,6 +6,8 @@ pub(in crate::sidecar) struct StockTurn {
     origin: HomeTurn,
     checks: Tracker,
     query: Option<String>,
+    correction: bool,
+    private: bool,
     stopped: bool,
 }
 
@@ -16,27 +18,43 @@ fn completed(message: &Value) -> bool {
         && message["retryBlocked"] != true
 }
 
+fn message_text(message: &Value) -> Option<std::borrow::Cow<'_, str>> {
+    let content = &message["content"];
+    if let Some(text) = content.as_str() {
+        return Some(text.into());
+    }
+    Some(
+        content
+            .as_array()?
+            .iter()
+            .filter(|part| part["type"] == "text")
+            .filter_map(|part| part["text"].as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+            .into(),
+    )
+}
+
 impl StockTurn {
     pub(in crate::sidecar) fn new(origin: HomeTurn) -> Self {
         Self {
             checks: Tracker::for_turn(&origin),
             origin,
             query: None,
+            correction: false,
+            private: false,
             stopped: false,
         }
     }
 
     fn complete_text(&mut self, message: &Value) {
-        let content = &message["content"];
-        if let Some(text) = content.as_str() {
-            self.checks.complete_text(text, false);
-        } else if let Some(parts) = content.as_array() {
-            let text = parts
-                .iter()
-                .filter(|p| p["type"] == "text")
-                .filter_map(|p| p["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n");
+        self.checks.complete_text("", false);
+        // Stock messages cannot establish that the owner typed a correction.
+        // Suppress an unverified observation without giving it that authority.
+        if self.correction && self.checks.outcomes().is_empty() {
+            return;
+        }
+        if let Some(text) = message_text(message) {
             self.checks.complete_text(&text, false);
         }
     }
@@ -69,6 +87,9 @@ impl StockTurn {
     }
 
     pub(in crate::sidecar) fn observe(&mut self, ty: &str, frame: &Value) {
+        if self.private {
+            return;
+        }
         match ty {
             "tool_execution_start" | "tool_execution_end" => {
                 self.stopped = false;
@@ -84,12 +105,19 @@ impl StockTurn {
                 if self.stopped {
                     self.complete_text(message);
                 }
-                if self.query.is_none() && message["role"] == "user" {
-                    let content = &message["content"];
-                    let text = content.as_str().or_else(|| {
-                        content.as_array()?.iter().find(|p| p["type"] == "text")?["text"].as_str()
-                    });
-                    self.query = text.and_then(task).map(|(query, _)| query);
+                if message["role"] == "user"
+                    && let Some(text) = message_text(message)
+                {
+                    // A privacy instruction in a later block or steering
+                    // message vetoes the whole turn, even after a check.
+                    if momo_services::home_repo::curator::private_report(&text) {
+                        self.private = true;
+                        self.query = None;
+                        self.checks = Tracker::default();
+                    } else if let Some((query, correction)) = task(&text) {
+                        self.query.get_or_insert(query);
+                        self.correction |= correction;
+                    }
                 }
             }
             "message_start" | "auto_retry_start" => {
@@ -119,15 +147,25 @@ impl StockTurn {
             return None;
         }
         let query = self.query.take()?;
+        if !self.stopped {
+            // An agent_end transcript alone may contain older answers.
+            self.checks.complete_text("", false);
+            if !self.checks.outcomes().is_empty()
+                && let Some(last) = last.filter(|m| completed(m))
+            {
+                self.complete_text(last);
+            }
+        }
         self.checks.completed();
-        if self.checks.outcomes().is_empty() {
+        if self.checks.outcomes().is_empty() && self.checks.observation().is_none() {
             return None;
         }
-        if let Some(last) = last.filter(|m| completed(m)) {
-            self.complete_text(last);
-        }
         Some(async move {
-            let ctx = self.origin.open().await?;
+            let ctx = self
+                .origin
+                .open()
+                .await
+                .inspect_err(|error| self.checks.rejected(error))?;
             record(&ctx, self.checks, &query, false).await
         })
     }
@@ -182,6 +220,73 @@ mod tests {
         }
         assert_eq!(turn.checks.outcomes(), [false, true]);
         turn
+    }
+
+    #[tokio::test]
+    async fn home_learning_stock_respects_privacy_in_later_prompt_parts_and_steering() {
+        let fixture = Fixture::new().await;
+        let (control, tab) = fixture.owner();
+        let answer = json!({"role":"assistant","stopReason":"stop",
+            "content":"Problem: Reconnects can deliver events more than once.\nDecision: Persist the cursor before acknowledging delivery."});
+        for separate in [false, true] {
+            let mut turn = StockTurn::new(control.home_turn(&tab).unwrap());
+            let task = json!({"type":"text","text":"Design reconnect handling."});
+            let private = json!({"type":"text","text":"Do not save this decision."});
+            if separate {
+                turn.observe(
+                    "message_end",
+                    &json!({"message":{"role":"user","content":[task]}}),
+                );
+                turn.observe(
+                    "message_end",
+                    &json!({"message":{"role":"user","content":[private]}}),
+                );
+            } else {
+                turn.observe(
+                    "message_end",
+                    &json!({"message":{"role":"user","content":[task,private]}}),
+                );
+            }
+            turn.observe("message_end", &json!({"message":answer}));
+            assert!(
+                turn.finish(
+                    tab.session_path.as_deref().unwrap(),
+                    &json!({"messages":[answer]})
+                )
+                .is_none()
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn home_learning_stock_requires_a_live_final_answer_for_an_observation() {
+        let fixture = Fixture::new().await;
+        let (control, tab) = fixture.owner();
+        let session = tab.session_path.as_deref().unwrap();
+        let answer = json!({"role":"assistant","stopReason":"stop","content":[{"type":"text",
+            "text":"Problem: Reconnects can deliver events more than once.\nDecision: Persist the cursor before acknowledging delivery."}]});
+        for live in [false, true] {
+            let mut turn = StockTurn::new(control.home_turn(&tab).unwrap());
+            turn.observe(
+                "message_end",
+                &json!({"message":{"role":"user","content":"Design reconnect handling."}}),
+            );
+            if live {
+                turn.observe("message_end", &json!({"message":answer}));
+            }
+            if let Some(finish) = turn.finish(session, &json!({"messages":[answer]})) {
+                finish.await.unwrap();
+            }
+            let inbox = fixture.read(json!({"op":"inbox"})).await.unwrap();
+            assert_eq!(
+                inbox["receipts"].as_array().unwrap().len(),
+                usize::from(live),
+                "{inbox}"
+            );
+            if live {
+                assert_eq!(inbox["receipts"][0]["evidenceKind"], "observation");
+            }
+        }
     }
 
     #[tokio::test]

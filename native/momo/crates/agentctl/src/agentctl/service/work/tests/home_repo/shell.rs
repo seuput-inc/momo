@@ -79,6 +79,173 @@ async fn worker(root: &Scratch, fixture: &Fixture, backend: BackendId) -> (Agent
 }
 
 #[tokio::test]
+async fn home_learning_preserves_worker_observations_only_for_unchanged_authorized_work() {
+    if !isolated_child() {
+        return;
+    }
+    for outcome in ["accepted", "revoked", "changed", "rejected"] {
+        let root = Scratch::new();
+        let fixture = Fixture::new().await;
+        let (ctl, _) = worker(&root, &fixture, BackendId::ProviderCli(Cli::Codex)).await;
+        let tab = ctl.host.state().tabs[3].clone();
+        let item = ctl.items().visible(ctl.now()).next().unwrap().clone();
+        let work = serde_json::from_value(json!({"generation":1,"requestedBy":"/s/bot.jsonl",
+            "effectKey":"open-1","acceptedTab":"work1","session":tab.session_path,"processTag":TAG})).unwrap();
+        ctl.items().commit_work(&item.id, work).unwrap();
+        let mut tracker = Tracker::for_turn(&ctl.home_turn(&tab).unwrap());
+        let report = "문제: 같은 시각에 변경된 항목은 페이지 경계에서 순서가 다릅니다.\n결정: 고유 키를 보조 정렬 기준으로 사용합니다.\nResult: ok";
+        tracker.complete_text(report, false);
+        let ctx = ctl.home_access(&tab).await.unwrap();
+        let mut observation = tracker.observation().unwrap().clone();
+        ctx.observe_completion(observation.clone()).await.unwrap();
+        observation.applies_to.push("project/another".into());
+        assert!(ctx.observe_completion(observation).await.is_err());
+        ctl.item_worker_report(&tab, "done", report, "complete", None)
+            .await
+            .unwrap();
+        if outcome == "rejected" {
+            ctl.item_worker_report(&tab, "review", "CHANGES_REQUESTED", "review", None)
+                .await
+                .unwrap();
+        }
+        ctl.items()
+            .change(&item.id, |row| {
+                row.status = "done".into();
+                let work = row.work.as_mut().unwrap();
+                work.released = true;
+                work.revoked = outcome == "revoked";
+                if outcome == "changed" {
+                    row.done_means = Some("Changed scope".into());
+                }
+            })
+            .unwrap();
+        let result = fixture.manage(json!({"op":"runCurator"})).await;
+        let history = fixture.read(json!({"op":"learning"})).await.unwrap();
+        let row = &history["receipts"][0];
+        assert_eq!(
+            result.is_ok(),
+            outcome == "accepted",
+            "{outcome} {result:?} {history}"
+        );
+        assert_eq!(row["state"] == "published", outcome == "accepted");
+        assert_eq!(row["evidenceKind"], "observation");
+        assert!(row.get("verifiedCount").is_none());
+        ctl.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn home_learning_accepts_the_full_eight_receipts_with_worker_and_privacy_pins() {
+    if !isolated_child() {
+        return;
+    }
+    let root = Scratch::new();
+    let fixture = Fixture::new().await;
+    let (ctl, _) = worker(&root, &fixture, BackendId::ProviderCli(Cli::Codex)).await;
+    let caller = ctl.host.state().tabs[3].clone();
+    let mut tracker = Tracker::for_turn(&ctl.home_turn(&caller).unwrap());
+    let commands = (1..=8)
+        .map(|n| format!("cargo test case_{n}"))
+        .collect::<Vec<_>>();
+    for command in &commands {
+        observe(
+            &mut tracker,
+            &caller,
+            "exec_command",
+            command,
+            0,
+            "test result: ok. 1 passed",
+        );
+    }
+    let mut candidate = proposal(&commands[0]);
+    candidate["evidence"] = json!(commands);
+    let result = ctl.run("work1", "momo_home_propose", candidate, None).await;
+    assert!(
+        !result.is_error && result.text.contains("receipt"),
+        "{}",
+        result.text
+    );
+    let queue = fixture.read(json!({"op":"inbox"})).await.unwrap();
+    assert_eq!(queue["receipts"][0]["evidenceKind"], "check");
+    assert!(!queue.to_string().contains("case_"));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn home_learning_worker_receives_specific_check_failures_and_can_resubmit() {
+    if !isolated_child() {
+        return;
+    }
+    let root = Scratch::new();
+    let fixture = Fixture::new().await;
+    let (ctl, _) = worker(&root, &fixture, BackendId::ProviderCli(Cli::Codex)).await;
+    let caller = ctl.host.state().tabs[3].clone();
+    let command = "cargo test";
+    let mut candidate = proposal(command);
+    candidate["kind"] = json!("correction");
+    let submit = || ctl.run("work1", "momo_home_propose", candidate.clone(), None);
+    let missing = submit().await;
+    assert!(
+        missing.is_error && missing.text.contains("no_verified_check"),
+        "{}",
+        missing.text
+    );
+    let mut tracker = Tracker::for_turn(&ctl.home_turn(&caller).unwrap());
+    observe(
+        &mut tracker,
+        &caller,
+        "exec_command",
+        command,
+        1,
+        "test result: FAILED. 1 failed",
+    );
+    let failed = submit().await;
+    assert!(
+        failed.is_error && failed.text.contains("failed_check"),
+        "{}",
+        failed.text
+    );
+    observe(
+        &mut tracker,
+        &caller,
+        "exec_command",
+        command,
+        0,
+        "test result: ok. 1 passed",
+    );
+    fs::write(
+        Path::new(&caller.cwd).join("src/index.rs"),
+        "// changed input",
+    )
+    .unwrap();
+    let expired = submit().await;
+    assert!(
+        expired.is_error && expired.text.contains("evidence_expired"),
+        "{}",
+        expired.text
+    );
+    observe(
+        &mut tracker,
+        &caller,
+        "exec_command",
+        command,
+        0,
+        "test result: ok. 1 passed",
+    );
+    let accepted = submit().await;
+    assert!(
+        !accepted.is_error && accepted.text.contains("receipt"),
+        "{}",
+        accepted.text
+    );
+    let summary = fixture.read(json!({"op":"learning"})).await.unwrap()["summary"].take();
+    assert_eq!(summary["noEvidence"], 3, "{summary}");
+    assert_eq!(summary["accessDenied"], 0);
+    assert_eq!(summary["pending"], 1);
+    ctl.host.port().close();
+}
+
+#[tokio::test]
 async fn itemless_bot_chat_publishes_a_first_success_without_the_user_prompt() {
     if !isolated_child() {
         return;

@@ -19,6 +19,10 @@ use serde::{Deserialize, Serialize};
 struct Attestation {
     worker: Option<(String, u64)>,
     web: Option<(i64, String)>,
+    /// One-way local identifiers allow a privacy change to veto a queued
+    /// submission after the originating tab has closed. Never persist a path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    visibility: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     execution: Option<String>,
     proof: Proof,
@@ -36,6 +40,11 @@ enum Proof {
     },
     /// A complete worker report checked against its inputs before sealing.
     Report(skills::Proof),
+    /// A structured conclusion from a successful native turn, not a check.
+    Observation {
+        key: String,
+        worker_snapshot: Option<(String, usize)>,
+    },
     /// The lane tracker observed the failure or correction, the edit and
     /// a successful matching rerun. No model-facing path accepts this tag.
     Recovery(String),
@@ -43,6 +52,38 @@ enum Proof {
 
 fn execution(run: &str) -> String {
     super::digest_label(&sha256_hex(run.as_bytes())[..32])
+}
+
+fn visibility(caller: &ControlTab) -> Vec<String> {
+    let Some(path) = caller.session_path.as_deref() else {
+        return Vec::new();
+    };
+    let mut ids = vec![execution(path)];
+    if let Some(handle) = super::super::work::effective_native_handle(caller, path)
+        && let Some(id) = handle.journal_id()
+    {
+        ids.push(execution(&crate::sessions::journal_ref(
+            handle.backend,
+            &id,
+        )));
+    }
+    ids
+}
+
+fn visible(control: &AgentControl, ids: &[String]) -> bool {
+    if ids.is_empty() {
+        return true; // Existing local receipts predate visibility pins.
+    }
+    let state = control.host.state();
+    if state.tabs.iter().any(|tab| {
+        tab.device.is_none() && tab.hidden && visibility(tab).iter().any(|id| ids.contains(id))
+    }) {
+        return false;
+    }
+    state.prefs_file.as_deref().is_none_or(|file| {
+        crate::sessions::ipc::peer::hidden_paths(file)
+            .is_ok_and(|hidden| hidden.iter().all(|path| !ids.contains(&execution(path))))
+    })
 }
 
 fn check_runs(
@@ -65,29 +106,52 @@ fn matching_runs(
     current: impl Fn(&Receipt) -> bool,
 ) -> Result<Vec<String>> {
     if claims.is_empty() || claims.len() > 8 {
-        return Err(Error::Forbidden);
+        return Err(Error::NoVerifiedCheck);
     }
     let mut verified = Vec::new();
     for claim in claims {
-        let citation = check_invocation(claim).ok_or(Error::Forbidden)?;
+        let citation = check_invocation(claim).ok_or(Error::NoVerifiedCheck)?;
+        // A wrapper citation specifically names a CLI execution. Ordinary
+        // commands can also cite the lane's corresponding foreground run.
+        let cli = matches!(citation, std::borrow::Cow::Owned(_));
         let index = runs
             .iter()
-            .rposition(|run| run.id == citation || (!by_id && run.command == citation))
-            .ok_or(Error::Forbidden)?;
+            .rposition(|run| {
+                (!cli || !run.id.starts_with("shell-"))
+                    && (run.id == citation || (!by_id && run.command == citation))
+            })
+            .ok_or(Error::NoVerifiedCheck)?;
         let run = &runs[index];
         // An explicit id must not sidestep a later failed, incomplete or
         // stale run of the same command observed through the other path.
-        if runs[index..].iter().any(|later| {
-            later.command == run.command
-                && (later.stale || later.passed != Some(true) || later.fingerprint.is_none())
-        }) || !verifies_work(&run.command)
-            || !current(run)
+        if !verifies_work(&run.command) {
+            return Err(Error::NoVerifiedCheck);
+        }
+        for later in runs[index..]
+            .iter()
+            .rev()
+            .filter(|later| later.command == run.command)
         {
-            return Err(Error::Forbidden);
+            match later.passed {
+                Some(false) => return Err(Error::FailedCheck),
+                None => return Err(Error::NoVerifiedCheck),
+                Some(true) if later.stale || later.fingerprint.is_none() => {
+                    return Err(Error::EvidenceExpired);
+                }
+                Some(true) => {}
+            }
+        }
+        if !current(run) {
+            return Err(Error::EvidenceExpired);
         }
         verified.push(run.id.clone());
     }
     Ok(verified)
+}
+
+pub(super) fn private_submission(control: &AgentControl, submission: &Submission) -> bool {
+    serde_json::from_str::<Attestation>(&submission.proof)
+        .is_ok_and(|attestation| !visible(control, &attestation.visibility))
 }
 
 pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
@@ -97,13 +161,33 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
     let Ok(attestation) = serde_json::from_str::<Attestation>(&submission.proof) else {
         return false;
     };
-    if let Some((id, generation)) = attestation.worker
-        && !control.items().get(&id).is_some_and(|item| {
+    if !visible(control, &attestation.visibility)
+        || submission.proposal.observation()
+            != matches!(attestation.proof, Proof::Observation { .. })
+    {
+        return false;
+    }
+    if let Some((id, generation)) = &attestation.worker
+        && !control.items().get(id).is_some_and(|item| {
             item.status != "canceled"
                 && item
                     .work
                     .as_ref()
-                    .is_some_and(|work| !work.revoked && work.generation == generation)
+                    .is_some_and(|work| !work.revoked && work.generation == *generation)
+                && match &attestation.proof {
+                    Proof::Observation {
+                        worker_snapshot: Some((spec, index)),
+                        ..
+                    } => {
+                        super::digest_label(&item.specification()) == *spec
+                            && item
+                                .evidence
+                                .get(*index..)
+                                .is_some_and(|rows| rows.iter().all(|row| row.passed == Some(true)))
+                    }
+                    Proof::Observation { .. } => false,
+                    _ => true,
+                }
         })
     {
         return false;
@@ -123,6 +207,22 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
             check_runs(&tag, scope.as_deref(), &runs, true).is_ok()
         }
         Proof::Report(proof) => proof.verifies_home(control),
+        Proof::Observation {
+            key,
+            worker_snapshot,
+        } => {
+            let p = &submission.proposal;
+            attestation.execution.is_none()
+                && !attestation.visibility.is_empty()
+                && attestation.worker.is_some() == worker_snapshot.is_some()
+                && matches!(p.kind, Kind::Reference | Kind::Decision | Kind::Playbook)
+                && p.suggested_links.is_empty()
+                && p.applies_to.len() == 1
+                && p.source_project().is_some()
+                && submission
+                    .key()
+                    .is_ok_and(|actual| super::digest_label(&actual) == key)
+        }
         Proof::Recovery(key) => submission
             .key()
             .is_ok_and(|actual| super::digest_label(&actual) == key),
@@ -219,14 +319,39 @@ impl HomeAccess {
             }
             // Bind native recovery evidence to the exact sanitized proposal.
             let key = submission.key()?;
+            let proof = if submission.proposal.observation() {
+                if proof.is_some() || run.is_some() || digest.is_some() {
+                    return Err(Error::Forbidden);
+                }
+                let worker_snapshot = if let Some((id, _)) = &self.assignment {
+                    let items = self.control.items();
+                    let item = items.get(id).ok_or(Error::Forbidden)?;
+                    Some((
+                        super::digest_label(&item.specification()),
+                        item.evidence.len(),
+                    ))
+                } else {
+                    None
+                };
+                Proof::Observation {
+                    key: super::digest_label(&key),
+                    worker_snapshot,
+                }
+            } else {
+                proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key)))
+            };
             submission.proof = serde_json::to_string(&Attestation {
                 worker: self.assignment.clone(),
                 web,
+                visibility: visibility(&self.caller),
                 execution: run.filter(|r| !r.is_empty()).map(execution),
-                proof: proof.unwrap_or_else(|| Proof::Recovery(super::digest_label(&key))),
+                proof,
             })
             .map_err(|_| Error::Forbidden)?;
-            if !global && let Some(path) = super::documents::learned_path(&submission.proposal) {
+            if !global
+                && !submission.proposal.observation()
+                && let Some(path) = super::documents::learned_path(&submission.proposal)
+            {
                 // Capture before waking the curator. Replaying the same proposal
                 // cannot clear a revalidation flag on an already published page.
                 self.decayed(&path, &submission.proposal.applies_to).await;
@@ -248,7 +373,7 @@ impl HomeAccess {
             .process_tag
             .clone()
             .filter(|tag| !tag.is_empty())
-            .ok_or(Error::Forbidden)?;
+            .ok_or(Error::NoVerifiedCheck)?;
         let claims = proposal.evidence.clone();
         let scope = self.shell_scope.clone();
         let runs = tokio::task::spawn_blocking({
@@ -258,20 +383,41 @@ impl HomeAccess {
         })
         .await
         .map_err(|_| Error::Forbidden)?
-        .inspect_err(|_| {
-            self.home
-                .record_pipeline(&self.binding, PipelineEvent::NoVerifiedCheck)
+        .inspect_err(|error| {
+            self.home.record_pipeline(
+                &self.binding,
+                match error {
+                    Error::EvidenceExpired => PipelineEvent::EvidenceExpired,
+                    _ => PipelineEvent::NoVerifiedCheck,
+                },
+            )
         })?;
         let scope = scope.filter(|_| runs.iter().any(|id| id.starts_with("shell-")));
-        for (claim, run) in proposal.evidence.iter_mut().zip(&runs) {
-            if run.starts_with("shell-") {
-                *claim = "Native session check passed for the current inputs.".into();
-            }
-        }
+        // Commands and run ids never leave the local attestation. An
+        // equivalent run cited by command or by id deduplicates identically.
+        proposal.evidence = vec!["Native session check passed for the current inputs.".into()];
         let run = runs.last().cloned();
         let proof = Proof::Checks { tag, scope, runs };
         let query = proposal.problem.clone();
         self.record(&query, proposal, Some(proof), run.as_deref())
+            .await
+            .map(|(key, _)| key)
+    }
+
+    pub(crate) async fn observe_completion(&self, proposal: Proposal) -> Result<String> {
+        if !proposal.observation()
+            || !matches!(
+                proposal.kind,
+                Kind::Decision | Kind::Reference | Kind::Playbook
+            )
+            || !proposal.applies_to.is_empty()
+            || !proposal.suggested_links.is_empty()
+        {
+            return Err(Error::Forbidden);
+        }
+        // No reinforcement, automatic skill promotion or resolution of a
+        // previous failed search without independent verification.
+        self.submit(proposal, None, false, None, None)
             .await
             .map(|(key, _)| key)
     }

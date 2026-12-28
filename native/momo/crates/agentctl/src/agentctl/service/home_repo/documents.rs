@@ -15,7 +15,7 @@ use momo_services::{
     care::curate::{CuratePage, candidate_pairs, code_verdict, terms_of},
     home_repo::{
         Authority, Channel, Error, HomeRepo, Result,
-        curator::{DocumentEdit, Kind, Proposal, Submission},
+        curator::{DocumentEdit, Kind, Proposal, Submission, project_scope},
     },
     upkeep::{
         distill::{DistillKind, KnownPage, proposal_path},
@@ -57,20 +57,7 @@ fn reader(home: &Arc<HomeRepo>, access: Authority) -> Result<impl Fn(Value) -> R
 }
 
 fn project(applies_to: &[String]) -> Result<&str> {
-    let mut projects = applies_to.iter().filter(|scope| {
-        scope
-            .get(..8)
-            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("project/"))
-    });
-    let name = projects
-        .next()
-        .and_then(|scope| scope.strip_prefix("project/"))
-        .filter(|s| !s.is_empty() && s.trim() == *s)
-        .ok_or(Error::Forbidden)?;
-    if projects.next().is_some() {
-        return Err(Error::Forbidden);
-    }
-    Ok(name)
+    project_scope(applies_to).ok_or(Error::Forbidden)
 }
 
 fn sorted(values: &mut Vec<String>) {
@@ -216,6 +203,7 @@ fn merge(submissions: &[Submission]) -> Result<Vec<Proposal>> {
     for (index, p) in proposals.into_iter().enumerate() {
         let duplicate = kept.iter_mut().find(|(i, other)| {
             p.kind == other.kind
+                && p.observation() == other.observation()
                 && (p.kind != Kind::Skill || skill_name(&p.title) == skill_name(&other.title))
                 && p.resolution == other.resolution
                 && p.applies_to == other.applies_to
@@ -263,7 +251,13 @@ fn destination(p: &Proposal, replaces: Option<&str>) -> Result<String> {
         .trim_end_matches(".md");
     let canonical = serde_json::to_vec(&(&p.applies_to, &p.problem, &p.resolution, replaces))
         .map_err(|_| Error::Forbidden)?;
-    let digest = sha256_hex(&canonical);
+    // A later verification must never inherit an observation's low
+    // confidence or lend its authority to an unverified page.
+    let digest = if p.observation() {
+        sha256_hex(&[b"observation\0".as_slice(), canonical.as_slice()].concat())
+    } else {
+        sha256_hex(&canonical)
+    };
     Ok(format!(
         "{folder}/{slug}-{}.md",
         super::digest_label(&digest[..12])

@@ -121,6 +121,59 @@ pub fn validate_text(text: &str) -> Result<()> {
     check(text).map_err(Reason::error)
 }
 
+/// An automatic contribution cannot publish customer details or a request
+/// to keep the exchange private. Check decoded text and Markdown emphasis
+/// as well as the literal input before selecting any part of the answer.
+pub fn private_report(text: &str) -> bool {
+    inspect_views(text, |view| {
+        let lower = view
+            .to_ascii_lowercase()
+            .replace(['*', '_', '~', '\u{60}'], "");
+        let lower = lower.split_whitespace().collect::<Vec<_>>().join(" ");
+        if lower.trim_matches(|c: char| !c.is_alphabetic()) == "private"
+            || [
+                "confidential",
+                "customer",
+                "client name",
+                "client information",
+                "private session",
+                "private chat",
+                "private:",
+                "private：",
+                "internal only",
+                "do not save",
+                "do not record",
+                "off the record",
+                "고객",
+                "의뢰인",
+                "거래처",
+                "기밀",
+                "비공개",
+                "개인정보",
+                "개인 정보",
+                "대외비",
+                "저장하지",
+                "기억하지",
+                "기록하지",
+            ]
+            .iter()
+            .any(|term| lower.contains(term))
+        {
+            return Err(Reason::Personal);
+        }
+        Ok(())
+    })
+    .is_err()
+}
+
+pub fn validate_learning(text: &str) -> Result<()> {
+    validate_text(text)?;
+    if private_report(text) {
+        return Err(Reason::Personal.error());
+    }
+    Ok(())
+}
+
 pub(super) fn check(text: &str) -> std::result::Result<(), Reason> {
     if text.len() > FILE_LIMIT {
         return Err(Reason::TooLarge);

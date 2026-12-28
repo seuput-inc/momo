@@ -161,6 +161,21 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn home_learning_refuses_a_private_tab_even_if_it_was_visible_at_start() {
+    let fixture = Fixture::new().await;
+    let ctx = fixture.access().await;
+    assert!((ctx.access)());
+    let mut caller = (*ctx.caller).clone();
+    caller.hidden = true;
+    assert!(ctx.control.home_turn(&caller).is_err());
+    let state = json!({"enabled":true,"windowOf":{"t":"1"},"tabs":[caller]});
+    crate::ports::apply_state(ctx.control.host.port(), 2, &state.to_string()).unwrap();
+    assert!(!(ctx.write)());
+    assert!(!(ctx.access)());
+    assert!(ctx.control.home_turn(&ctx.caller).is_err());
+}
+
+#[tokio::test]
 async fn a_public_repository_invalidates_prepared_access_and_pending_writes() {
     let fixture = Fixture::new().await;
     let ctx = fixture.access().await;

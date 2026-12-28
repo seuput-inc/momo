@@ -478,6 +478,12 @@ impl CuratorPort for Curator {
             .is_some_and(|inner| evidence::valid(&AgentControl(inner), proposal))
     }
 
+    fn private_submission(&self, proposal: &Submission) -> bool {
+        self.control
+            .upgrade()
+            .is_some_and(|inner| evidence::private_submission(&AgentControl(inner), proposal))
+    }
+
     fn verified_target(
         &self,
         binding: &str,

@@ -182,8 +182,8 @@ impl Memory {
             self.held.extend_from_slice(&versions);
             self.held.drain(..self.held.len().saturating_sub(32));
         }
-        let learn =
-            reason == TurnFinishReason::Completed && (correction || !checks.outcomes().is_empty());
+        let learn = reason == TurnFinishReason::Completed
+            && (correction || !checks.outcomes().is_empty() || checks.observation().is_some());
         if reason == TurnFinishReason::Completed {
             checks.completed();
         }
@@ -192,7 +192,14 @@ impl Memory {
         }
         // The same live identity that read the index must authorize learning.
         Some(async move {
-            let ctx = origin.finish(turn.map(|r| r.ctx)).await?;
+            let ctx = origin
+                .finish(turn.map(|r| r.ctx))
+                .await
+                .inspect_err(|error| {
+                    if learn {
+                        checks.rejected(error);
+                    }
+                })?;
             if injected {
                 ctx.note_jit(versions.len()).await;
             }
@@ -206,7 +213,14 @@ impl Memory {
 }
 
 async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool) -> Result<()> {
-    if checks.outcomes().is_empty() {
+    if let Some(proposal) = checks.observation() {
+        return ctx
+            .observe_completion(proposal.clone())
+            .await
+            .map(|_| ())
+            .inspect_err(|error| checks.rejected(error));
+    }
+    if correction && checks.outcomes().is_empty() {
         ctx.note_correction(query).await;
     }
     for (index, passed) in checks.outcomes().iter().enumerate() {
@@ -216,6 +230,7 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
     let mut result = Ok(());
     for (run, proposal) in checks.candidates(correction).await {
         if !(ctx.access)() {
+            checks.rejected(&Error::Forbidden);
             return Err(Error::Forbidden);
         }
         let topic = if query.is_empty() {
@@ -224,6 +239,7 @@ async fn record(ctx: &HomeAccess, checks: Tracker, query: &str, correction: bool
             query.to_owned()
         };
         if let Err(error) = ctx.verified_recovery(&topic, proposal, &run).await {
+            checks.rejected(&error);
             result = Err(error);
         }
     }
@@ -235,7 +251,10 @@ fn task(text: &str) -> Option<(String, bool)> {
         &text[..text.floor_char_boundary(8192)]
     }
     let text = bot_rules::owner_words(text).trim();
-    if text.is_empty() || text.starts_with(['/', '!', '$']) {
+    if text.is_empty()
+        || text.starts_with(['/', '!', '$'])
+        || momo_services::home_repo::curator::private_report(text)
+    {
         return None;
     }
     let (query, correction) = if let Some(message) = wrap::parse_agent_message(text) {

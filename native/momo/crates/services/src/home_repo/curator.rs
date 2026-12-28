@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+pub use super::firewall::private_report;
 use super::{Error, Result, firewall};
 use momo_base::{clock::wall_ms, sha256_hex};
 
@@ -22,6 +23,20 @@ pub enum Kind {
     Correction,
 }
 
+/// This sentence is readable evidence in an ordinary Markdown document.
+/// Only a native attestation can establish its provenance.
+pub const OBSERVATION_EVIDENCE: &str =
+    "Reported in a completed session without an independent check.";
+
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum EvidenceKind {
+    Check,
+    Observation,
+    Recovery,
+    Skill,
+}
+
 /// The complete model input. No filesystem destination, shell command,
 /// submitter identity or authorization decision comes from the model.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -38,6 +53,38 @@ pub struct Proposal {
     pub suggested_links: Vec<String>,
 }
 
+impl Proposal {
+    pub fn observation(&self) -> bool {
+        self.evidence == [OBSERVATION_EVIDENCE]
+    }
+
+    pub fn source_project(&self) -> Option<&str> {
+        project_scope(&self.applies_to)
+    }
+}
+
+/// A single canonical project scope is required even when a second
+/// scope attempts to disguise its prefix with different capitalization.
+pub fn project_scope(tags: &[String]) -> Option<&str> {
+    let mut projects = tags.iter().filter(|tag| {
+        tag.get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("project/"))
+    });
+    let project = projects.next()?.strip_prefix("project/")?;
+    (!project.is_empty() && project.trim() == project && projects.next().is_none())
+        .then_some(project)
+}
+
+pub fn valid_project_id(id: &str) -> bool {
+    id.len() <= 220
+        && id.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+        })
+}
+
 /// Issued by the authorized native tool host. Kept only in the local inbox.
 /// The proof is a reference to current evidence, never raw logs or credentials.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +96,23 @@ pub struct Submission {
 }
 
 impl Submission {
+    /// Legacy or third-party native receipts can lack a recognizable proof.
+    /// Keep their provenance absent instead of guessing from the title.
+    pub fn evidence_kind(&self) -> Option<EvidenceKind> {
+        let envelope: serde_json::Value = serde_json::from_str(&self.proof).ok()?;
+        let proof = envelope["proof"].as_object()?;
+        if proof.len() != 1 {
+            return None;
+        }
+        match proof.keys().next()?.as_str() {
+            "checks" | "report" => Some(EvidenceKind::Check),
+            "observation" if self.proposal.observation() => Some(EvidenceKind::Observation),
+            "recovery" if self.proposal.kind == Kind::Skill => Some(EvidenceKind::Skill),
+            "recovery" => Some(EvidenceKind::Recovery),
+            _ => None,
+        }
+    }
+
     pub(super) fn check(&self) -> Result<()> {
         let p = &self.proposal;
         if p.title.len() > 512 {
@@ -56,7 +120,9 @@ impl Submission {
         }
         if p.evidence.is_empty()
             || self.source.len() > 512
-            || self.proof.len() > 512
+            // The local envelope may contain up to eight check IDs plus
+            // the lane, visibility, worker and web grant pins. No raw logs.
+            || self.proof.len() > 1024
             || [
                 &p.title,
                 &p.problem,
@@ -73,19 +139,16 @@ impl Submission {
         }
         for link in &p.suggested_links {
             firewall::validate_path(link)?;
+            firewall::validate_learning(link)?;
         }
-        for text in [
-            &p.title,
-            &p.problem,
-            &p.resolution,
-            &self.source,
-            &self.proof,
-        ]
-        .into_iter()
-        .chain(&p.evidence)
-        .chain(&p.applies_to)
+        firewall::validate_text(&self.source)?;
+        firewall::validate_text(&self.proof)?;
+        for text in [&p.title, &p.problem, &p.resolution]
+            .into_iter()
+            .chain(&p.evidence)
+            .chain(&p.applies_to)
         {
-            firewall::validate_text(text)?;
+            firewall::validate_learning(text)?;
         }
         let bytes = serde_json::to_vec(self).map_err(|_| Error::Forbidden)?;
         if bytes.len() > firewall::FILE_LIMIT {
@@ -345,6 +408,11 @@ pub trait CuratorPort: Send + Sync {
     fn reserve(&self, lease: &Lease, election: &Election, oid: &str) -> Result<()>;
     fn current(&self, lease: &Lease, election: &Election, phase: Phase) -> bool;
     fn evidence_valid(&self, submission: &Submission) -> bool;
+    /// A privacy withdrawal must discard the proposal text as well as
+    /// stopping publication. This is distinct from a stale test receipt.
+    fn private_submission(&self, _submission: &Submission) -> bool {
+        false
+    }
     /// Return a local revision only if the active page still contains the
     /// verified solution in exactly the submitted scope. Never run inference.
     fn verified_target(&self, _binding: &str, _proposal: &Proposal) -> Option<(String, String)> {
