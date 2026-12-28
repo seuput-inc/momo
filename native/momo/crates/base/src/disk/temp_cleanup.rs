@@ -1,6 +1,8 @@
 //! Private disposable trees only. A prefix in the shared temp directory,
 //! an arbitrary session path, or an old checkout is never deletion authority.
 #[cfg(target_os = "macos")]
+mod attach;
+#[cfg(target_os = "macos")]
 mod killed;
 #[cfg(target_os = "macos")]
 mod open;
@@ -80,6 +82,8 @@ fn transfers_enabled(profile: &Path) -> bool {
 }
 
 enum Origin {
+    #[cfg(target_os = "macos")]
+    DeviceFixture(attach::Fixture),
     Worker {
         killed: Option<SystemTime>,
     },
@@ -205,6 +209,8 @@ impl Candidate {
         let layout = match self.origin {
             Origin::Worker { .. } => plan::Layout::Slot,
             #[cfg(target_os = "macos")]
+            Origin::DeviceFixture(fixture) => plan::Layout::Device(attach::Part::Root(fixture)),
+            #[cfg(target_os = "macos")]
             Origin::Playwright(check) => {
                 return playwright::retire(&self, &dir, check, verify, report, go);
             }
@@ -220,6 +226,11 @@ impl Candidate {
             return Err("process_open_file");
         }
         match &self.origin {
+            #[cfg(target_os = "macos")]
+            Origin::DeviceFixture(fixture) => {
+                fixture.abandoned()?;
+                attach::private(&dir)?;
+            }
             Origin::Transfer { profile, decision } => {
                 if !transfers_enabled(profile)
                     || finished(profile)
@@ -251,6 +262,10 @@ impl Candidate {
         if !go() {
             return Err("state_changed");
         }
+        #[cfg(target_os = "macos")]
+        if !inspection.fixture.unchanged() {
+            return Err("changed");
+        }
         tree.remove(&dir).ok_or("remove_failed")?;
         report.add(inspection.bytes, 1);
         Ok(())
@@ -266,6 +281,8 @@ pub fn scan_candidates(profile: &Path, pressure: bool) -> (Vec<Candidate>, Sweep
         pressure,
         #[cfg(target_os = "macos")]
         playwright::idle,
+        #[cfg(target_os = "macos")]
+        private_temp,
     )
 }
 
@@ -278,6 +295,8 @@ fn scan(profile: &Path, temp: &Path, now: SystemTime, pressure: bool) -> Vec<Can
         pressure,
         #[cfg(target_os = "macos")]
         |_| Ok(()),
+        #[cfg(target_os = "macos")]
+        |_| true,
     )
     .0
 }
@@ -326,6 +345,7 @@ fn scan_in(
     now: SystemTime,
     pressure: bool,
     #[cfg(target_os = "macos")] check: playwright::Check,
+    #[cfg(target_os = "macos")] trusted: fn(&Path) -> bool,
 ) -> (Vec<Candidate>, Sweep) {
     let mut scan = Scan::default();
     let ttl = if pressure {
@@ -366,6 +386,12 @@ fn scan_in(
         }
         #[cfg(target_os = "macos")]
         playwright::discover(&temp, now, pressure, check, &mut scan);
+        #[cfg(target_os = "macos")]
+        if trusted(&temp)
+            && let Some(cutoff) = now.checked_sub(WORKER_TTL)
+        {
+            attach::discover(&temp, cutoff, &mut scan);
+        }
     } else {
         skipped(&mut scan.summary, "unreadable");
     }
@@ -396,6 +422,16 @@ fn scan_in(
         }
     }
     (scan.found, scan.summary)
+}
+
+#[cfg(target_os = "macos")]
+fn private_temp(temp: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    temp.file_name().is_some_and(|name| name == "T")
+        && temp.ancestors().nth(3) == Some(Path::new("/private/var/folders"))
+        && temp
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir() && m.uid() == crate::sys::own_uid() && m.mode() & 0o022 == 0)
 }
 
 #[cfg(test)]

@@ -114,6 +114,8 @@ pub(super) enum Layout {
     Shard(super::playwright::Digest),
     #[cfg(target_os = "macos")]
     Transform,
+    #[cfg(target_os = "macos")]
+    Device(super::attach::Part),
 }
 
 impl Layout {
@@ -131,6 +133,8 @@ impl Layout {
             }
             #[cfg(target_os = "macos")]
             (Self::Shard(_), _, false) => Some(Self::Transform),
+            #[cfg(target_os = "macos")]
+            (Self::Device(part), _, _) => part.child(name, directory).map(Self::Device),
             _ => None,
         }
     }
@@ -211,6 +215,8 @@ pub(super) struct Inspection {
     locks: Vec<crate::git::build_cache::Held>,
     #[cfg(target_os = "macos")]
     pub(super) lock_fds: Vec<std::os::fd::RawFd>,
+    #[cfg(target_os = "macos")]
+    pub(super) fixture: super::attach::Evidence,
     #[cfg(unix)]
     work: PathBuf,
 }
@@ -316,12 +322,22 @@ impl Inspection {
         if id[..2] != parent_id[..2] {
             return Err("different_device");
         }
+        #[cfg(target_os = "macos")]
+        if let Layout::Device(part) = layout {
+            self.fixture
+                .check(part, &file, &meta, cutoff, &mut self.lock_fds)?;
+        }
         let item = if directory {
             if !old_directory(parent_id, id, modified, cutoff) {
                 return Err("recent");
             }
+            let names = children(&file).ok_or("unreadable")?;
+            #[cfg(target_os = "macos")]
+            if matches!(layout, Layout::Device(_)) && names.len() != 2 {
+                return Err("unproven_fixture");
+            }
             let mut items = Vec::new();
-            for child in children(&file).ok_or("unreadable")? {
+            for child in names {
                 items.push(self.walk(&file, &path.join(child), cutoff, depth + 1, layout)?);
             }
             #[cfg(target_os = "macos")]

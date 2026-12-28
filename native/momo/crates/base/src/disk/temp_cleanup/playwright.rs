@@ -63,12 +63,7 @@ pub(super) fn discover(
 // Missing/partial process information never means idle. Do not log argv.
 pub(super) fn idle(temp: &Path) -> Result<(), &'static str> {
     let uid = crate::sys::own_uid();
-    if temp.file_name().is_none_or(|name| name != "T")
-        || temp.ancestors().nth(3) != Some(Path::new("/private/var/folders"))
-        || !temp
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir() && m.uid() == uid && m.mode() & 0o022 == 0)
-    {
+    if !super::private_temp(temp) {
         return Err("untrusted_temp_root");
     }
     let output = Command::new("/bin/ps")

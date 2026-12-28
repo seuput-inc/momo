@@ -31,12 +31,15 @@ pub fn private_root(path: &Path) -> bool {
 
 pub fn owner(slot: &Path) -> Option<u32> {
     let (id, nonce) = slot.file_name()?.to_str()?.split_once('-')?;
+    if nonce.len() != RANDOM || !nonce.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return None;
+    }
+    pid(id)
+}
+
+pub(super) fn pid(id: &str) -> Option<u32> {
     let pid = id.parse::<u32>().ok()?;
-    (pid != 0
-        && id == pid.to_string()
-        && nonce.len() == RANDOM
-        && nonce.bytes().all(|b| b.is_ascii_alphanumeric()))
-    .then_some(pid)
+    (pid != 0 && id == pid.to_string()).then_some(pid)
 }
 
 pub(super) fn abandoned(slot: &Path) -> bool {

@@ -23,6 +23,229 @@ fn later() -> SystemTime {
     SystemTime::now() + TRANSFER_TTL + Duration::from_secs(120)
 }
 
+#[cfg(target_os = "macos")]
+mod attach {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    // The former pictures_for_a_paired_device_stay_under_the_links_frame_cap
+    // fixture. Compute the filenames from its bytes as the real store does.
+    fn fixture(temp: &Path, inline: bool, pid: u32) -> PathBuf {
+        let root = temp.join(format!("attach-device-{}-{pid}", u8::from(inline)));
+        let store = root.join("agent-attachments");
+        fs::create_dir_all(&store).unwrap();
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::set_permissions(&store, fs::Permissions::from_mode(0o700)).unwrap();
+        let write = |file: PathBuf, bytes: &[u8]| {
+            fs::write(&file, bytes).unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        let size = if inline { 7 } else { 10 } * 1024 * 1024;
+        let mut files = Vec::new();
+        let mut images = Vec::new();
+        let mut message = "<momo-agent-message from=\"a\" session=\"1\">\nlook\n".to_owned();
+        for digit in ['1', '2'] {
+            let name = format!("{}{digit}.png", if inline { 's' } else { 'p' });
+            let mut bytes = vec![7; size];
+            bytes[..11].copy_from_slice(b"\x89PNG\r\n\x1a\n\x01\x02\x03");
+            bytes[11] = digit as u8;
+            let sha = crate::sha256_hex(&bytes);
+            write(store.join(&sha), &bytes);
+            let mut item = json!({"sha256":sha,"name":name,"mimeType":"image/png","size":size});
+            if inline && digit == '1' {
+                images.push(item);
+            } else {
+                message.push_str(&format!("\nAttached: /up/{name}"));
+                item["path"] = json!(format!("/up/{name}"));
+                item["landedAt"] = json!(crate::clock::wall_ms());
+                files.push(item);
+            }
+        }
+        message.push_str("\n\n[momo dispatch d1: report with momo_report, dispatch \"d1\"]\n</momo-agent-message>");
+        let outbox = json!([{
+            "mark":"[momo dispatch d1:", "dispatch":1, "sessionPath":"/s/b_1.jsonl",
+            "device":"dev-1","from":"/s/a_1.jsonl","body":"look","message":message,
+            "attachments":{"images":images,"files":files},"streamingBehavior":"steer",
+            "at":crate::clock::wall_ms(),"instance":"tab:b"
+        }])
+        .to_string();
+        assert_eq!(outbox.len(), if inline { 713 } else { 783 });
+        write(root.join("send-outbox.json"), outbox.as_bytes());
+        root
+    }
+
+    #[test]
+    fn only_old_paired_device_fixtures_expire_even_under_pressure() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let pid = exited_owner();
+        let both = fixture(profile, false, pid);
+        let inline = profile.join(format!("attach-device-1-{pid}-ab90KL3471jKm420dJn8"));
+        fs::rename(fixture(profile, true, pid), &inline).unwrap();
+        fs::set_permissions(&inline, fs::Permissions::from_mode(0o700)).unwrap();
+        let now = SystemTime::now();
+        assert!(
+            scan_in(profile, profile, later(), true, |_| Ok(()), private_temp)
+                .0
+                .is_empty(),
+            "an arbitrary temporary root is not the private OS temp directory"
+        );
+        assert!(scan(profile, profile, now + Duration::from_secs(7190), true).is_empty());
+        let candidates = scan(profile, profile, now + Duration::from_secs(7210), true);
+        assert_eq!(candidates.len(), 2);
+        for candidate in candidates {
+            assert!(
+                candidate.held_by(&[candidate
+                    .path()
+                    .join("agent-attachments")
+                    .display()
+                    .to_string()])
+            );
+            let report = candidate.retire_report(&|| true, test_digest);
+            assert_eq!(report.count, 1, "{report:?}");
+            assert!(report.bytes > 0);
+        }
+        assert!(!both.exists() && !inline.exists());
+    }
+
+    #[test]
+    fn a_single_recent_or_changed_fixture_entry_holds_the_entire_pair() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let root = fixture(profile, false, exited_owner());
+        let outbox = root.join("send-outbox.json");
+        let record = fs::read_to_string(&outbox).unwrap();
+        let row: serde_json::Value = serde_json::from_str(&record).unwrap();
+        let blob = root.join("agent-attachments").join(
+            row[0]["attachments"]["files"][0]["sha256"]
+                .as_str()
+                .unwrap(),
+        );
+        let before = blob.metadata().unwrap().modified().unwrap();
+        let at = later();
+        File::open(&blob).unwrap().set_modified(at).unwrap();
+        assert_eq!(sweep(profile, at), 0);
+        File::open(&blob).unwrap().set_modified(before).unwrap();
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(sweep(profile, at), 0);
+        fs::set_permissions(&outbox, fs::Permissions::from_mode(0o600)).unwrap();
+        let selected = scan(profile, profile, at, false).pop().unwrap();
+        let changed = record.replace("look", "mine");
+        let before = outbox.metadata().unwrap().modified().unwrap();
+        let report = selected.retire_report(
+            &|| {
+                fs::write(&outbox, &changed).unwrap();
+                File::open(&outbox).unwrap().set_modified(before).unwrap();
+                true
+            },
+            test_digest,
+        );
+        assert_eq!(report.kept.get("changed"), Some(&1));
+        assert_eq!(fs::read_to_string(outbox).unwrap(), changed);
+        assert!(blob.exists());
+        assert_eq!(
+            fs::read_dir(root.join("agent-attachments"))
+                .unwrap()
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_paired_device_folder_is_not_disposable_by_name_or_hash_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = temp.path();
+        let pid = exited_owner();
+        let root = fixture(profile, true, pid);
+        let outbox = root.join("send-outbox.json");
+        let original = fs::read_to_string(&outbox).unwrap();
+        let row: serde_json::Value = serde_json::from_str(&original).unwrap();
+        let store = root.join("agent-attachments");
+        let png = store.join(
+            row[0]["attachments"]["images"][0]["sha256"]
+                .as_str()
+                .unwrap(),
+        );
+        let bytes = fs::read(&png).unwrap();
+        let kept = || {
+            assert_eq!(sweep(profile, later()), 0);
+            assert!(outbox.exists() && png.exists());
+        };
+        for (from, to) in [
+            ("look", "mine"),
+            ("/s/a_1.jsonl", "/s/x_1.jsonl"),
+            ("dev-1", "dev-2"),
+            ("s1.png", "s2.png"),
+            ("image/png", "image/gif"),
+            ("/up/s2.png", "/up/s1.png"),
+            ("7340032", "7340033"),
+            ("tab:b", "tab:c"),
+            ("\"at\":", "\"other\":1,\"at\":"),
+        ] {
+            let altered = original.replacen(from, to, 1);
+            assert_ne!(original, altered);
+            fs::write(&outbox, altered).unwrap();
+            kept();
+        }
+        let mut future = row;
+        future[0]["attachments"]["files"][0]["landedAt"] = json!(9999999999999_u64);
+        fs::write(&outbox, future.to_string()).unwrap();
+        kept();
+        fs::write(&outbox, original).unwrap();
+        for index in [0, 11, bytes.len() - 1] {
+            let mut changed = bytes.clone();
+            changed[index] ^= 1;
+            fs::write(&png, changed).unwrap();
+            kept();
+        }
+        fs::write(&png, &bytes).unwrap();
+        let other = profile.join("elsewhere");
+        fs::hard_link(&png, &other).unwrap();
+        kept();
+        fs::remove_file(&png).unwrap();
+        link(&other, &png);
+        kept();
+        assert_eq!(fs::read(&other).unwrap(), bytes);
+        fs::remove_file(&png).unwrap();
+        fs::rename(&other, &png).unwrap();
+        for extra in [root.join("notes"), store.join("lock")] {
+            fs::write(&extra, "keep").unwrap();
+            kept();
+            fs::remove_file(extra).unwrap();
+        }
+        fs::rename(&png, &other).unwrap();
+        assert_eq!(sweep(profile, later()), 0);
+        assert!(outbox.exists());
+        fs::rename(&other, &png).unwrap();
+        let reader = File::open(&png).unwrap();
+        kept();
+        reader.try_lock().unwrap();
+        kept();
+        drop(reader);
+        let vetoed = scan(profile, profile, later(), false).pop().unwrap();
+        assert_eq!(
+            vetoed
+                .retire_report(&|| false, test_digest)
+                .kept
+                .get("state_changed"),
+            Some(&1)
+        );
+        for suffix in [
+            std::process::id().to_string(),
+            format!("0{pid}"),
+            format!("{pid}-extra"),
+            format!("{pid}-{}", "_".repeat(20)),
+            format!("{pid}-{}-x", "a".repeat(20)),
+        ] {
+            let changed = profile.join(format!("attach-device-1-{suffix}"));
+            fs::rename(&root, &changed).unwrap();
+            assert_eq!(sweep(profile, later()), 0);
+            fs::rename(&changed, &root).unwrap();
+        }
+        assert_eq!(sweep(profile, later()), 1);
+    }
+}
+
 fn sweep(profile: &Path, now: SystemTime) -> usize {
     scan(profile, profile, now, false)
         .into_iter()
@@ -532,13 +755,20 @@ fn a_new_reader_or_changed_map_prevents_final_transform_removal() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path();
     let root = transform_cache(profile);
-    let item = scan_in(profile, profile, later(), false, |_| {
-        if ACTIVE.load(Ordering::Acquire) {
-            Err("playwright_busy")
-        } else {
-            Ok(())
-        }
-    })
+    let item = scan_in(
+        profile,
+        profile,
+        later(),
+        false,
+        |_| {
+            if ACTIVE.load(Ordering::Acquire) {
+                Err("playwright_busy")
+            } else {
+                Ok(())
+            }
+        },
+        |_| true,
+    )
     .0
     .pop()
     .unwrap();
