@@ -400,17 +400,12 @@ export function hasStreamingTranscriptContent(
 	message: AgentMessage | null,
 	streamingText: string,
 	streamingThinking: string,
-	liveTools: ReadonlyMap<string, ToolEntry>,
+	streamingTools: ReadonlyMap<string, ToolEntry>,
 ): boolean {
 	if (!message) return false;
 	if (isRenderableMessageText(withoutNoReplyTail(streamingText, true)) || isRenderableMessageText(streamingThinking))
 		return true;
-	if (isVisibleLiveMessage(message)) return true;
-	const streamStart = messageTimestampMs(message);
-	for (const entry of liveTools.values()) {
-		if ((entry.status === "pending" || entry.status === "running") && entry.startTime >= streamStart) return true;
-	}
-	return false;
+	return isVisibleLiveMessage(message) || streamingTools.size > 0;
 }
 
 /** The thoughts a reader can open in these messages. */
