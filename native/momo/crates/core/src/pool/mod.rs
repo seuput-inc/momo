@@ -46,7 +46,11 @@ mod desktop_watch;
 pub(crate) use desktop_watch::close_finished_tabs;
 mod desktop_worktree;
 pub(crate) mod peer;
-pub(crate) use desktop_gui::repository::{retired::sweep_worktrees, sweep_artifacts};
+pub(crate) use desktop_gui::repository::{
+    retired::{sweep_temps, sweep_worktrees},
+    rules::run as run_cleanup_rules,
+    sweep_artifacts,
+};
 mod desktop_launch;
 mod desktop_paired;
 pub(crate) use desktop_paired::connect_restored_tabs;
@@ -1401,9 +1405,6 @@ async fn open_desktop_pool(
     });
     desktop_watch::start(&ctx);
     desktop_checkout::start(&ctx);
-    if tools["diskAutomatic"] == true && tools["isolated"] != true {
-        desktop_gui::repository::retired::start(ctx.clone());
-    }
     desktop_resume::open(profile, tools["online"].as_bool().unwrap_or(true))?;
     let mut requests = Vec::new();
     let (path, explicit) = momo_base::fs::startup_cwd(&argv, None, &cwd, &home.to_string_lossy());

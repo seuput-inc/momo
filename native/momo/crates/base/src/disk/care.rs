@@ -1,30 +1,99 @@
 //! Disk care for a shell-owned core. Use the same clock and measured state as a hosted
 //! launch. Timers and the page join one run, even when the initiating caller disappears.
 use super::run_state::RunState;
-use super::{
-    CARE, Care, Pressure, cache_policy, first_run, rules, run_state, sizes, temp_sweep, tree, usage,
-};
+use super::{CARE, Care, Pressure, cache_policy, rules, run_state, sizes, temp_sweep, tree, usage};
 use crate::clock::now_ms;
 use crate::git::read::blocking;
 use crate::relock::Relock;
 use crate::server::{Fault, Scope};
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::SystemTime;
 use tokio::sync::watch;
 
-const PRESSURE_FREE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
+const USAGE_TTL_MS: u64 = 5 * 60_000;
+pub const PRESSURE_IDLE_MS: u64 = 30 * 60_000;
+
+pub(super) fn under_pressure(free: u64, total: u64) -> bool {
+    const GIB: u64 = 1 << 30;
+    free < (total / 10).clamp(24 * GIB, 64 * GIB)
+}
+
 /// Even a finished item may need another incremental build right away.
 pub const MIN_ARTIFACT_IDLE_MS: u64 = 2 * 3_600_000;
 const CHANNEL: &str = "disk-care:state";
+
+pub(super) fn diagnostic(message: &str) -> String {
+    crate::redact::secret_like(message.lines().next().unwrap_or_default())
+        .chars()
+        .take(512)
+        .collect()
+}
+
+/// Report an incomplete auxiliary ledger separately from per-checkout
+/// holds. Failure to read it does not authorize a cleanup or a command.
+pub fn report_degraded(step: &str, reason: &str) {
+    if let Ok(Care::Desktop(service)) = super::current() {
+        service.report("degraded", json!({"step":step,"reason":reason}));
+    } else {
+        eprintln!("[disk-care] {step}: {reason}");
+    }
+}
+
+/// An item left in place for a known reason is different from an inspection
+/// or removal failure. Keep the counts even if nothing could be removed.
+#[derive(Debug, Default)]
+pub struct Sweep {
+    pub bytes: u64,
+    pub count: usize,
+    pub kept: BTreeMap<String, usize>,
+    pub failed: usize,
+}
+
+impl Sweep {
+    pub fn keep(&mut self, reason: &str) {
+        *self.kept.entry(reason.to_owned()).or_default() += 1;
+    }
+
+    pub fn totals(&self) -> (u64, usize) {
+        (self.bytes, self.count)
+    }
+
+    pub fn add(&mut self, bytes: u64, count: usize) {
+        self.bytes = self.bytes.saturating_add(bytes);
+        self.count += count;
+    }
+
+    pub fn fail(&mut self, step: &str, error: &Fault) {
+        self.failed += 1;
+        if let Ok(Care::Desktop(service)) = super::current() {
+            service.report(
+                "failed",
+                json!({"step":step, "code":error.code,"error":diagnostic(&error.message)}),
+            );
+        } else {
+            eprintln!("[disk-care] {step}: {}", diagnostic(&error.message));
+        }
+    }
+
+    pub fn merge(&mut self, other: Self) {
+        self.add(other.bytes, other.count);
+        self.failed += other.failed;
+        for (reason, count) in other.kept {
+            *self.kept.entry(reason).or_default() += count;
+        }
+    }
+}
+
 type Receipt = watch::Receiver<Option<Result<Value, Fault>>>;
 type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<String>>>;
-type WorkspaceSweep =
-    fn(Scope, u64) -> crate::server::Closing<'static, Result<(u64, usize), Fault>>;
+type Pass = crate::server::Closing<'static, Result<Sweep, Fault>>;
 struct DesktopHooks {
-    artifacts: WorkspaceSweep,
-    worktrees: WorkspaceSweep,
+    artifacts: fn(Scope, u64) -> Pass,
+    worktrees: fn(Scope, u64, u64) -> Pass,
+    temps: fn(Scope, bool) -> Pass,
     sessions: SessionFiles,
     paired: fn(&str, &Value),
 }
@@ -34,14 +103,16 @@ static HOOKS: OnceLock<DesktopHooks> = OnceLock::new();
 /// index keeps every terminal's history.
 pub fn bind_desktop(
     sessions: SessionFiles,
-    artifacts: WorkspaceSweep,
-    worktrees: WorkspaceSweep,
+    artifacts: fn(Scope, u64) -> Pass,
+    worktrees: fn(Scope, u64, u64) -> Pass,
+    temps: fn(Scope, bool) -> Pass,
     paired: fn(&str, &Value),
 ) {
     let _ = HOOKS.set(DesktopHooks {
         sessions,
         artifacts,
         worktrees,
+        temps,
         paired,
     });
 }
@@ -64,10 +135,12 @@ pub(super) fn prune_inputs(scope: &Scope) -> Result<u64, Fault> {
 }
 
 pub(super) struct Desktop {
-    profile: PathBuf,
+    pub(super) profile: PathBuf,
     automatic: bool,
-    isolated: bool,
+    pub(super) isolated: bool,
+    refresh: tokio::sync::Mutex<()>,
     pub(super) scope: Scope,
+    pub(super) cleanup: rules::DesktopCleanup,
     state: Mutex<State>,
     log: Box<dyn Fn(Value) + Send + Sync>,
 }
@@ -75,6 +148,8 @@ pub(super) struct Desktop {
 struct State {
     saved: RunState,
     running: Option<Receipt>,
+    generation: u64,
+    invalid: bool,
 }
 
 impl State {
@@ -87,7 +162,7 @@ impl State {
 }
 
 /// One owner per desktop generation. A replacement process reads the last completed
-/// run again and keeps the original daily deadline.
+/// run again, then schedules its own launch sweep.
 pub fn open_desktop(
     profile: &Path,
     automatic: bool,
@@ -95,7 +170,6 @@ pub fn open_desktop(
     log: impl Fn(Value) + Send + Sync + 'static,
 ) -> Result<(), Fault> {
     let saved = run_state::read(profile);
-    let (trigger, delay) = first_run(saved.last_run["endedAt"].as_u64(), now_ms());
     let mut slot = CARE.relock();
     if let Some(owner) = slot.as_ref() {
         match owner {
@@ -104,30 +178,52 @@ pub fn open_desktop(
             _ => return Err(Fault::new("instance_open", "Disk care is already running")),
         }
     }
-    let owner = Care::Desktop(Arc::new(Desktop {
+    let service = Arc::new(Desktop {
         profile: profile.to_owned(),
         automatic,
         isolated,
         scope: Scope::detached(),
+        cleanup: rules::DesktopCleanup::new(automatic && !isolated),
         state: Mutex::new(State {
             saved,
             running: None,
+            generation: 0,
+            invalid: false,
         }),
+        refresh: Default::default(),
         log: Box::new(log),
-    }));
+    });
+    let owner = Care::Desktop(service.clone());
     *slot = Some(owner.clone());
     if automatic {
-        let pressure = Pressure {
-            folders: vec![crate::paths::momo_home(), profile.to_owned()],
-            below_bytes: PRESSURE_FREE_BYTES,
-        };
-        owner.schedule(trigger, delay, Some(pressure));
+        if !isolated {
+            rules::start_desktop(&service);
+        }
+        let pressure = (!isolated).then(|| Pressure {
+            folders: vec![
+                crate::paths::workspaces_root(&crate::paths::momo_home()),
+                crate::paths::momo_home(),
+                profile.to_owned(),
+                std::env::temp_dir(),
+            ],
+            below_bytes: None,
+        });
+        owner.schedule(pressure);
     }
     Ok(())
 }
 
+/// An independent rules pass changed what the last measurement described.
+pub fn invalidate_usage() {
+    if let Ok(Care::Desktop(service)) = super::current() {
+        let mut state = service.state.relock();
+        state.generation = state.generation.wrapping_add(1);
+        state.invalid = true;
+    }
+}
+
 pub async fn close_desktop() {
-    let receipt = {
+    let (service, receipt) = {
         let mut slot = CARE.relock();
         let Some(Care::Desktop(service)) = slot.as_ref() else {
             return;
@@ -136,9 +232,11 @@ pub async fn close_desktop() {
         service.scope.cancel();
         let receipt = state.running.clone();
         drop(state);
+        let service = service.clone();
         slot.take();
-        receipt
+        (service, receipt)
     };
+    service.cleanup.drain().await;
     if let Some(mut done) = receipt {
         let _ = done.wait_for(Option::is_some).await;
     }
@@ -148,13 +246,35 @@ pub async fn close_desktop() {
 struct Tally {
     actions: Vec<Value>,
     failed: usize,
-    kept: usize,
+    kept: BTreeMap<String, usize>,
     freed: u64,
 }
 
 impl Tally {
+    fn summary(self, trigger: &str, started: u64) -> Value {
+        json!({
+            "trigger":trigger, "startedAt":started, "endedAt":now_ms(),
+            "actions":self.actions, "freedBytes":self.freed,
+            "kept":self.kept.values().sum::<usize>(), "keptReasons":self.kept, "failed":self.failed
+        })
+    }
+
+    fn record(&mut self, kind: &str, sweep: Sweep) -> Value {
+        let details = json!({
+            "kind":kind, "bytes":sweep.bytes, "count":sweep.count,
+            "kept":sweep.kept.values().sum::<usize>(), "keptReasons":sweep.kept, "failed":sweep.failed
+        });
+        self.freed = self.freed.saturating_add(sweep.bytes);
+        self.failed += sweep.failed;
+        for (reason, count) in sweep.kept {
+            *self.kept.entry(reason).or_default() += count;
+        }
+        self.actions.push(details.clone());
+        details
+    }
+
     fn add(&mut self, kind: &str, bytes: u64, count: usize) {
-        self.freed += bytes;
+        self.freed = self.freed.saturating_add(bytes);
         self.actions
             .push(json!({"kind":kind, "bytes":bytes, "count":count}));
     }
@@ -165,13 +285,64 @@ impl Desktop {
         self.state.relock().view(self.automatic)
     }
 
-    fn report(&self, message: &str, details: Value) {
+    /// A read never starts a cleanup. Collapse simultaneous status requests and
+    /// discard a measurement if a cleanup started while its walk was running.
+    pub(super) async fn snapshot(&self) -> Result<Value, Fault> {
+        let _refresh = self.refresh.lock().await;
+        tree::live(&self.scope)?;
+        let generation = {
+            let state = self.state.relock();
+            let fresh = state.saved.usage["measuredAt"]
+                .as_u64()
+                .and_then(|at| now_ms().checked_sub(at))
+                .is_some_and(|age| age < USAGE_TTL_MS);
+            if state.running.is_some() || (fresh && !state.invalid) {
+                return Ok(state.view(self.automatic));
+            }
+            state.generation
+        };
+        let cwd = std::env::current_dir()
+            .map_err(Fault::io)?
+            .to_string_lossy()
+            .into_owned();
+        let caches = if self.isolated {
+            Vec::new()
+        } else {
+            cache_policy::system_caches(cwd.clone(), &self.scope)
+                .await
+                .unwrap_or_else(|error| {
+                    self.report(
+                        "failed",
+                        json!({"step":"status-caches","error":diagnostic(&error.message)}),
+                    );
+                    Vec::new()
+                })
+        };
+        let usage = usage::desktop(
+            &self.profile,
+            None,
+            cwd,
+            &caches,
+            self.isolated,
+            self.automatic && !self.isolated,
+            &self.scope,
+        )
+        .await?;
+        tree::live(&self.scope)?;
+        let mut state = self.state.relock();
+        if generation == state.generation {
+            state.saved.usage = usage;
+            state.invalid = false;
+        }
+        Ok(state.view(self.automatic))
+    }
+
+    pub(super) fn report(&self, message: &str, details: Value) {
         (self.log)(json!({"source":"disk-care", "message":message, "details":details}));
     }
 
-    pub(super) fn pressure(self: &Arc<Self>, free: u64) {
+    pub(super) fn pressure(self: &Arc<Self>) {
         if !self.scope.cancelled() {
-            self.report("pressure", json!({"freeBytes":free}));
             self.start("pressure");
         }
     }
@@ -182,14 +353,30 @@ impl Desktop {
             return watch::channel(Some(Err(Fault::cancelled()))).1;
         }
         if let Some(receipt) = &state.running {
+            self.report("joined", json!({"trigger":trigger}));
             return receipt.clone();
         }
         let (send, receipt) = watch::channel(None);
+        state.generation = state.generation.wrapping_add(1);
         state.running = Some(receipt.clone());
         broadcast(state.view(self.automatic));
         let service = self.clone();
         tokio::spawn(async move {
-            let result = service.perform(trigger).await;
+            // Release the receipt even if a task fails so later runs never
+            // join a sweep that can no longer send its answer.
+            let runner = service.clone();
+            let result = tokio::spawn(async move { runner.perform(trigger).await })
+                .await
+                .map_err(Fault::io)
+                .and_then(|result| result);
+            if let Err(error) = &result
+                && !service.scope.cancelled()
+            {
+                service.report(
+                    "failed",
+                    json!({"step":"run","trigger":trigger,"error":diagnostic(&error.message)}),
+                );
+            }
             let mut state = service.state.relock();
             state.running.take();
             if service.scope.cancelled() {
@@ -215,62 +402,84 @@ impl Desktop {
         }
     }
 
+    async fn workspace_steps(
+        &self,
+        hooks: &DesktopHooks,
+        started: u64,
+        trigger: &str,
+        tally: &mut Tally,
+    ) -> Result<(), Fault> {
+        let pressure = trigger == "pressure";
+        let cutoff = started.saturating_sub(MIN_ARTIFACT_IDLE_MS);
+        let artifacts = if pressure {
+            started.saturating_sub(PRESSURE_IDLE_MS)
+        } else {
+            cutoff
+        };
+        for (kind, run) in [
+            ("temp-folders", (hooks.temps)(self.scope.clone(), pressure)),
+            (
+                "worktree-landed",
+                (hooks.worktrees)(self.scope.clone(), cutoff, artifacts),
+            ),
+            (
+                "artifacts",
+                (hooks.artifacts)(self.scope.clone(), artifacts),
+            ),
+        ] {
+            if kind == "artifacts" && cfg!(windows) {
+                continue;
+            }
+            tree::live(&self.scope)?;
+            let sweep = tokio::select! {
+                _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
+                result = run => result,
+            };
+            match sweep {
+                Ok(result) => self.report(kind, tally.record(kind, result)),
+                Err(error) => {
+                    tally.failed += 1;
+                    self.report(
+                        "failed",
+                        json!({"step":kind,"error":diagnostic(&error.message)}),
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn perform(&self, trigger: &str) -> Result<(), Fault> {
         tree::live(&self.scope)?;
         let started = now_ms();
+        let generation = self.state.relock().generation;
         let mut tally = Tally::default();
         let checks = self.automatic && !self.isolated;
+        if !self.isolated
+            && (self.automatic || trigger == "user")
+            && let Some(hooks) = HOOKS.get()
+        {
+            self.workspace_steps(hooks, started, trigger, &mut tally)
+                .await?;
+        }
         if checks {
-            // Match src/shared/disk-care.ts. Under pressure, reclaim idle builds
-            // before the heavy command admission floor is reached.
-            if let Some(hooks) = HOOKS.get() {
-                let idle = if trigger == "pressure" {
-                    MIN_ARTIFACT_IDLE_MS
-                } else {
-                    3 * 24 * 3_600_000
-                };
-                for (kind, run, grace) in [
-                    ("worktree-landed", hooks.worktrees, MIN_ARTIFACT_IDLE_MS),
-                    ("artifacts", hooks.artifacts, idle),
-                ] {
-                    if kind == "artifacts" && cfg!(windows) {
-                        continue;
-                    }
-                    tree::live(&self.scope)?;
-                    let sweep = tokio::select! {
-                        _ = self.scope.on_cancel() => return Err(Fault::cancelled()),
-                        result = run(self.scope.clone(), started.saturating_sub(grace)) => result,
-                    };
-                    match sweep {
-                        Ok((bytes, count)) if count > 0 => {
-                            self.report(kind, json!({"bytes":bytes,"count":count}));
-                            tally.add(kind, bytes, count);
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            tally.failed += 1;
-                            self.report("failed", json!({"step":kind,"error":error.message}));
-                        }
-                    }
-                }
-            }
-            let profile = self.profile.clone();
             let scope = self.scope.clone();
-            let (inputs, temp) = blocking(move || {
+            let (inputs, sweep) = blocking(move || {
                 tree::live(&scope)?;
-                let file = profile.join("disk-care/cleanup.json");
-                let temp = rules::read_state(&file, now_ms())
-                    .ok()
-                    .filter(|state| state.may_remove())
-                    .map(|_| temp_sweep::sweep(&std::env::temp_dir(), SystemTime::now()));
+                let temp = temp_sweep::sweep(&std::env::temp_dir(), SystemTime::now());
                 let inputs = prune_inputs(&scope)?;
                 Ok::<_, Fault>((inputs, temp))
             })
             .await??;
-            if temp.is_some() {
-                self.terminal_history(&mut tally).await?;
+            if let Err(error) = self.terminal_history(&mut tally).await {
+                tree::live(&self.scope)?;
+                tally.failed += 1;
+                self.report(
+                    "failed",
+                    json!({"step":"terminal-history","error":diagnostic(&error.message)}),
+                );
             }
-            if let Some(sweep) = temp.filter(|s| s.removed > 0) {
+            if sweep.removed > 0 {
                 self.report("app-temp", json!(sweep));
                 tally.add("app-temp", sweep.bytes, sweep.removed);
             }
@@ -294,7 +503,10 @@ impl Desktop {
                 Ok(caches) => caches,
                 Err(error) => {
                     tally.failed += 1;
-                    self.report("failed", json!({"step":"caches","error":error.message}));
+                    self.report(
+                        "failed",
+                        json!({"step":"caches","error":diagnostic(&error.message)}),
+                    );
                     Vec::new()
                 }
             }
@@ -306,7 +518,7 @@ impl Desktop {
                 tally.failed += 1;
                 self.report(
                     "failed",
-                    json!({"step":item.cache.action,"path":item.dir,"error":error.message}),
+                    json!({"step":item.cache.action,"path":item.dir,"error":diagnostic(&error.message)}),
                 );
             }
         }
@@ -314,7 +526,7 @@ impl Desktop {
         tree::live(&self.scope)?;
         let usage = usage::desktop(
             &self.profile,
-            reading,
+            Some(reading),
             cwd,
             &caches,
             self.isolated,
@@ -330,27 +542,35 @@ impl Desktop {
                     blocking(move || sizes::save(reading, now_ms() as f64, &scope)).await?
                 {
                     tally.failed += 1;
-                    self.report("failed", json!({"step":"usage","error":error.message}));
+                    self.report(
+                        "failed",
+                        json!({"step":"usage","error":diagnostic(&error.message)}),
+                    );
                 }
                 usage
             }
             Err(error) => {
                 tally.failed += 1;
-                self.report("failed", json!({"step":"usage","error":error.message}));
+                self.report(
+                    "failed",
+                    json!({"step":"usage","error":diagnostic(&error.message)}),
+                );
                 self.state.relock().saved.usage.clone()
             }
         };
         tree::live(&self.scope)?;
         let saved = RunState {
             usage: measured,
-            last_run: json!({
-                "trigger":trigger, "startedAt":started, "endedAt":now_ms(),
-                "actions":tally.actions, "freedBytes":tally.freed,
-                "kept":tally.kept, "failed":tally.failed
-            }),
+            last_run: tally.summary(trigger, started),
         };
         self.report("run", saved.last_run.clone());
-        self.state.relock().saved = saved.clone();
+        {
+            let mut state = self.state.relock();
+            state.saved = saved.clone();
+            if state.generation == generation {
+                state.invalid = false;
+            }
+        }
         let profile = self.profile.clone();
         let scope = self.scope.clone();
         blocking(move || {
@@ -370,6 +590,10 @@ impl Desktop {
             files = tokio::time::timeout(std::time::Duration::from_secs(60), (hooks.sessions)(self.profile.clone())) => files.ok().flatten(),
         };
         let Some(sessions) = sessions else {
+            self.report(
+                "skipped",
+                json!({"step":"terminal-history","reason":"session_index_unavailable"}),
+            );
             return Ok(());
         };
         let folder = self.profile.join(crate::termhistory::FOLDER);
@@ -414,7 +638,7 @@ impl Desktop {
             None => cache_policy::clear_system(item, self.scope.clone()).await?,
         };
         if let Some(reason) = reason {
-            tally.kept += 1;
+            *tally.kept.entry(reason.to_owned()).or_default() += 1;
             self.report("kept", json!({"path":item.dir,"reason":reason}));
         } else {
             let freed = before.saturating_sub(bytes(None).await??);
@@ -422,5 +646,91 @@ impl Desktop {
             self.report(item.cache.action, json!({"path":item.dir,"bytes":freed}));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_926_gib_volume_with_14_gib_free_is_under_pressure() {
+        let gib = 1 << 30;
+        assert!(under_pressure(14 * gib, 926 * gib));
+        assert!(!under_pressure(64 * gib, 926 * gib));
+        assert!(under_pressure(23 * gib, 228 * gib));
+        assert!(!under_pressure(24 * gib, 228 * gib));
+        assert!(under_pressure(39 * gib, 400 * gib));
+        assert!(!under_pressure(40 * gib, 400 * gib));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn independent_steps_save_holds_failures_and_actual_grace_periods() {
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let recorded = log.clone();
+        open_desktop(profile.path(), false, true, move |row| {
+            recorded.relock().push(row)
+        })
+        .unwrap();
+        let Care::Desktop(service) = super::super::current().unwrap() else {
+            unreachable!()
+        };
+        const START: u64 = 12 * 3_600_000;
+        let hooks = DesktopHooks {
+            sessions: |_| Box::pin(async { None }),
+            paired: |_, _| {},
+            temps: |_, _| Box::pin(async { Err(Fault::internal("one unreadable folder")) }),
+            worktrees: |_, cutoff, _| {
+                Box::pin(async move {
+                    assert_eq!(START - cutoff, 7_200_000);
+                    let mut landed = Sweep::default();
+                    landed.keep("unmerged");
+                    landed.keep("unmerged");
+                    landed.keep("session_or_item");
+                    Ok(landed)
+                })
+            },
+            artifacts: |_, cutoff| {
+                Box::pin(async move {
+                    let mut outputs = Sweep::default();
+                    outputs.keep("recent_activity");
+                    outputs.add(START - cutoff, 1);
+                    Ok(outputs)
+                })
+            },
+        };
+        for (trigger, grace) in [
+            ("user", 7_200_000),
+            ("hourly", 7_200_000),
+            ("pressure", 1_800_000),
+        ] {
+            let mut tally = Tally::default();
+            service
+                .workspace_steps(&hooks, START, trigger, &mut tally)
+                .await
+                .unwrap();
+            let state = RunState {
+                usage: Value::Null,
+                last_run: tally.summary(trigger, START),
+            };
+            run_state::save(profile.path(), &state).unwrap();
+            let run = run_state::read(profile.path()).last_run;
+            assert_eq!(run["freedBytes"], grace);
+            assert_eq!(run["failed"], 1);
+            assert_eq!(run["kept"], 4);
+            assert_eq!(
+                run["keptReasons"],
+                json!({"unmerged":2,"session_or_item":1,"recent_activity":1})
+            );
+        }
+        assert!(
+            log.relock()
+                .iter()
+                .any(|row| row["details"]["keptReasons"]["unmerged"] == 2)
+        );
+        close_desktop().await;
     }
 }

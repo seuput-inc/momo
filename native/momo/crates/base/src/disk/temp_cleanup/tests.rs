@@ -20,11 +20,11 @@ fn stage(profile: &Path, id: &str) -> PathBuf {
 }
 
 fn later() -> SystemTime {
-    SystemTime::now() + TTL + Duration::from_secs(120)
+    SystemTime::now() + TRANSFER_TTL + Duration::from_secs(120)
 }
 
 fn sweep(profile: &Path, now: SystemTime) -> usize {
-    scan(profile, profile, now)
+    scan(profile, profile, now, false)
         .into_iter()
         .map(Candidate::retire)
         .filter(|removed| *removed)
@@ -96,7 +96,7 @@ fn unrelated_handoffs_do_not_restart_the_ttl_and_the_selected_decision_must_stil
             .unwrap();
     };
     save(&rows);
-    let candidates = scan(profile, profile, now);
+    let candidates = scan(profile, profile, now, false);
     assert_eq!(candidates.len(), 2);
     rows["transfer-2"]["from"] = json!("other");
     rows["transfer-4"] = json!({"from":"other","state":{"kind":"staged"}});
@@ -125,13 +125,13 @@ fn changed_policy_or_unknown_state_keeps_previously_selected_folders() {
     .unwrap();
     let folder = stage(profile, "transfer-1");
     let now = later();
-    let selected = scan(profile, profile, now).pop().unwrap();
+    let selected = scan(profile, profile, now, false).pop().unwrap();
     let policy = profile.join("disk-care/cleanup.json");
     rules::set_policy(&policy, None, Some(("/disabled", &json!({"mode":"off"})))).unwrap();
     assert!(!selected.retire());
-    assert!(scan(profile, profile, now).is_empty());
+    assert!(scan(profile, profile, now, false).is_empty());
     fs::write(&policy, b"corrupt").unwrap();
-    assert!(scan(profile, profile, now).is_empty());
+    assert!(scan(profile, profile, now, false).is_empty());
     assert!(folder.join("session.jsonl").exists());
 }
 
@@ -188,10 +188,7 @@ fn links_and_protected_entries_keep_the_whole_tree() {
     }
 }
 
-#[test]
-fn stale_worker_needs_a_private_root_an_exited_owner_and_only_disposable_contents() {
-    let temp = world();
-    let profile = temp.path();
+fn exited_owner() -> u32 {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .arg("--list")
         .stdout(std::process::Stdio::null())
@@ -199,6 +196,10 @@ fn stale_worker_needs_a_private_root_an_exited_owner_and_only_disposable_content
         .unwrap();
     let pid = child.id();
     assert!(child.wait().unwrap().success());
+    pid
+}
+
+fn private_root(profile: &Path) -> PathBuf {
     let root = profile.join(worker::ROOT);
     fs::create_dir(&root).unwrap();
     #[cfg(unix)]
@@ -206,6 +207,191 @@ fn stale_worker_needs_a_private_root_an_exited_owner_and_only_disposable_content
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
     }
+    root
+}
+
+fn abandoned_slot(profile: &Path) -> PathBuf {
+    let root = private_root(profile);
+    let slot = root.join(format!("{}-{}", exited_owner(), "a".repeat(worker::RANDOM)));
+    fs::create_dir_all(slot.join("work")).unwrap();
+    slot
+}
+
+#[test]
+fn abandoned_worker_is_disposable_after_two_hours_even_without_workspace_cleanup() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let target = slot.join("work/before-artifacts/apps/workspace/native/target");
+    fs::create_dir_all(&target).unwrap();
+    fs::write(target.join("unit.rlib"), b"compiler output").unwrap();
+    let now = SystemTime::now();
+    assert_eq!(sweep(profile, now + Duration::from_secs(7190)), 0);
+    assert_eq!(sweep(profile, now + Duration::from_secs(7210)), 1);
+    assert!(!slot.exists());
+    assert!(!profile.join("disk-care/cleanup.json").exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn only_a_killed_core_that_owned_the_slot_shortens_the_grace_period() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let pid = worker::owner(&slot).unwrap();
+    let created = slot.metadata().unwrap().created().unwrap();
+    let at = created
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let shell = json!({"event":"shell.started","t":100,"at":at-10000,"pid":77});
+    let started = json!({"event":"core.started","t":200,"generation":1,"pid":pid,"ready":true});
+    let ended =
+        json!({"event":"core.ended","t":15100,"generation":1,"code":null,"signal":"SIGKILL"});
+    let write = |events: &[&serde_json::Value]| {
+        let mut text = String::new();
+        for row in events {
+            text.push_str(&row.to_string());
+            text.push('\n');
+        }
+        fs::write(profile.join("tauri-shell.jsonl"), text).unwrap();
+    };
+    let after = created + Duration::from_secs(930);
+    let mut wrong_pid = started.clone();
+    wrong_pid["pid"] = json!(pid + 1);
+    let mut newer = started.clone();
+    newer["t"] = json!(12000);
+    let mut restart = shell.clone();
+    restart["at"] = json!(at + 1000);
+    let mut normal = ended.clone();
+    normal["signal"] = json!(null);
+    let mut other = ended.clone();
+    other["generation"] = json!(2);
+    for events in [
+        vec![&started, &ended],
+        vec![&shell, &wrong_pid, &ended],
+        vec![&shell, &newer, &ended],
+        vec![&shell, &started, &normal],
+        vec![&shell, &started, &other],
+        vec![&shell, &started, &restart, &ended],
+        vec![&shell, &started, &started, &ended],
+    ] {
+        write(&events);
+        assert_eq!(sweep(profile, after), 0, "{events:?}");
+    }
+    write(&[&shell, &started, &ended]);
+    assert_eq!(sweep(profile, created + Duration::from_secs(903)), 0);
+    assert_eq!(sweep(profile, after), 1);
+    assert!(!slot.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn pressure_reclaims_only_the_abandoned_workers_internal_cargo_links() {
+    use std::os::unix::fs::MetadataExt;
+    let temp = world();
+    let profile = temp.path();
+    let policy = profile.join("disk-care/cleanup.json");
+    rules::set_policy(&policy, None, Some(("/disabled", &json!({"mode":"off"})))).unwrap();
+    let slot = abandoned_slot(profile);
+    let target = slot.join("work/before-artifacts/apps/workspace/native/target");
+    fs::create_dir_all(target.join("debug/deps")).unwrap();
+    fs::write(
+        target.join("CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    let artifact = target.join("debug/deps/app-123");
+    fs::write(&artifact, b"compiler output").unwrap();
+    fs::hard_link(&artifact, target.join("debug/app")).unwrap();
+    let lock = File::create(target.join("debug/.cargo-build-lock")).unwrap();
+    lock.try_lock().unwrap();
+    let now = SystemTime::now();
+    let recover = |seconds| {
+        scan(profile, profile, now + Duration::from_secs(seconds), true)
+            .into_iter()
+            .any(Candidate::retire)
+    };
+    assert!(!recover(920), "a running Cargo build owns the lock");
+    assert!(artifact.exists());
+    drop(lock);
+    assert!(!recover(880), "too recent even under pressure");
+    let external = profile.join("mine");
+    fs::hard_link(&artifact, &external).unwrap();
+    assert!(!recover(920), "a hard link leads outside");
+    assert_eq!(fs::read(&external).unwrap(), b"compiler output");
+    fs::remove_file(external).unwrap();
+    let key = target.join("forgotten.pem");
+    fs::write(&key, b"private").unwrap();
+    assert!(!recover(920));
+    assert!(key.exists() && artifact.exists());
+    fs::remove_file(key).unwrap();
+    let expected = [
+        artifact,
+        target.join("CACHEDIR.TAG"),
+        target.join("debug/.cargo-build-lock"),
+    ]
+    .iter()
+    .map(|path| path.metadata().unwrap().blocks() * 512)
+    .sum::<u64>();
+    let selected = scan(profile, profile, now + Duration::from_secs(920), true)
+        .pop()
+        .unwrap();
+    let report = selected.retire_report(
+        &|| true,
+        #[cfg(target_os = "macos")]
+        test_digest,
+    );
+    assert_eq!(report.totals(), (expected, 1));
+    assert!(!slot.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn worker_links_must_stay_in_the_same_work_directory_at_every_step() {
+    use std::os::unix::fs::symlink;
+    let temp = world();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let target = slot.join("work/nested/target");
+    fs::create_dir_all(target.join("debug/deps")).unwrap();
+    fs::write(target.join("debug/deps/built"), b"generated").unwrap();
+    let alias = target.join("debug/app");
+    let outside = profile.join("mine");
+    fs::write(&outside, b"keep").unwrap();
+    for bad in [
+        outside.as_path(),
+        Path::new("app"),
+        Path::new("gone"),
+        Path::new("../../../.."),
+    ] {
+        symlink(bad, &alias).unwrap();
+        assert_eq!(sweep(profile, later()), 0);
+        assert!(alias.is_symlink());
+        fs::remove_file(&alias).unwrap();
+    }
+    symlink("deps/built", &alias).unwrap();
+    symlink("debug/app", target.join("app")).unwrap();
+    let lock = target.join("debug/.cargo-lock");
+    symlink("deps/built", &lock).unwrap();
+    assert_eq!(
+        sweep(profile, later()),
+        0,
+        "a Cargo lock must be a regular file"
+    );
+    assert!(lock.is_symlink() && alias.is_symlink());
+    fs::remove_file(lock).unwrap();
+    assert_eq!(sweep(profile, later()), 1);
+    assert!(!slot.exists());
+    assert_eq!(fs::read(&outside).unwrap(), b"keep");
+}
+
+#[test]
+fn stale_worker_needs_a_private_root_an_exited_owner_and_only_disposable_contents() {
+    let temp = world();
+    let profile = temp.path();
+    let pid = exited_owner();
+    let root = private_root(profile);
     let slot = |pid, code: &str| {
         let folder = root.join(format!("{pid}-{}", code.repeat(worker::RANDOM)));
         fs::create_dir_all(folder.join("work/verification")).unwrap();
@@ -239,6 +425,220 @@ fn stale_worker_needs_a_private_root_an_exited_owner_and_only_disposable_content
     assert!(user.join("notes.txt").exists());
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn test_digest(body: &[u8], hash: &str) -> bool {
+    // Verified against the complete transformHook output, including the
+    // inline map. The production caller supplies the real digest function.
+    hash == "ad3822eb236215eab423b4a915c05c415687d8fe"
+        && body.len() == 473
+        && body.starts_with(b"\"use strict\";")
+}
+
+#[cfg(target_os = "macos")]
+fn transform_cache(temp: &Path) -> PathBuf {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    // The layout and output from the pinned Playwright 1.66.1 transformHook.
+    let root = temp.join(format!(
+        "playwright-transform-cache-{}",
+        crate::sys::own_uid()
+    ));
+    let shard = root.join("00");
+    fs::create_dir_all(&shard).unwrap();
+    let stem = shard.join("00ab6ad6cb_f487238_fooe2e");
+    let map = r#"{"version":3,"names":["count","exports"],"sources":["foo.e2e.ts"],"sourcesContent":["export const count: number = 3;"],"mappings":";;;;;;AAAO,MAAMA,KAAa,GAAAC,OAAA,CAAAD,KAAA,GAAG,CAAC","ignoreList":[]}"#;
+    let code = format!(
+        r#"// ad3822eb236215eab423b4a915c05c415687d8fe
+"use strict";
+
+Object.defineProperty(exports, "__esModule", {{
+  value: true
+}});
+exports.count = void 0;
+const count = exports.count = 3;
+//# sourceMappingURL=data:application/json;charset=utf-8;base64,{}"#,
+        STANDARD.encode(map)
+    );
+    fs::write(stem.with_extension("js"), code).unwrap();
+    fs::write(stem.with_extension("map"), map).unwrap();
+    root
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn retired_playwright_transforms_need_format_proof_and_their_own_idle_period() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let root = transform_cache(profile);
+    let now = SystemTime::now();
+    let run = |seconds, pressure| {
+        scan(
+            profile,
+            profile,
+            now + Duration::from_secs(seconds),
+            pressure,
+        )
+        .into_iter()
+        .any(Candidate::retire)
+    };
+    assert!(!run(1790, true));
+    assert!(!run(7000, false));
+    assert!(run(1810, true));
+    assert!(!root.exists());
+    transform_cache(profile);
+    let unknown = root.join("00/mine.ts");
+    fs::write(&unknown, b"keep").unwrap();
+    assert!(!run(7300, false));
+    assert!(unknown.exists());
+    fs::remove_file(unknown).unwrap();
+    assert!(run(7300, false));
+    assert!(!root.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_unproven_or_recent_shard_keeps_only_its_own_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let root = transform_cache(profile);
+    let temporary = root.join("leftover.tmp");
+    fs::write(&temporary, b"preserve").unwrap();
+    let user = root.join("ab");
+    fs::create_dir(&user).unwrap();
+    fs::write(user.join("mine.txt"), b"keep").unwrap();
+    link(&user, &root.join("bc"));
+    let recent = root.join("cd");
+    fs::create_dir(&recent).unwrap();
+    let now = SystemTime::now() + Duration::from_secs(7300);
+    File::open(&recent).unwrap().set_modified(now).unwrap();
+    // A root mtime from a write to a different shard is not a shared lease.
+    File::open(&root).unwrap().set_modified(now).unwrap();
+    let selected = scan(profile, profile, now, false).pop().unwrap();
+    let report = selected.retire_report(&|| true, test_digest);
+    assert_eq!(report.count, 1);
+    assert_eq!(report.failed, 0);
+    assert_eq!(report.kept.get("unexpected_entry"), Some(&2));
+    assert_eq!(report.kept.get("recent"), Some(&1));
+    assert_eq!(report.kept.get("unproven_cache"), Some(&1));
+    assert!(!root.join("00").exists());
+    assert!(temporary.exists() && recent.exists() && root.join("bc").is_symlink());
+    assert_eq!(fs::read(user.join("mine.txt")).unwrap(), b"keep");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_new_reader_or_changed_map_prevents_final_transform_removal() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static ACTIVE: AtomicBool = AtomicBool::new(false);
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let root = transform_cache(profile);
+    let item = scan_in(profile, profile, later(), false, |_| {
+        if ACTIVE.load(Ordering::Acquire) {
+            Err("playwright_busy")
+        } else {
+            Ok(())
+        }
+    })
+    .0
+    .pop()
+    .unwrap();
+    ACTIVE.store(true, Ordering::Release);
+    assert!(!item.retire());
+    let stem = root.join("00/00ab6ad6cb_f487238_fooe2e");
+    fs::write(stem.with_extension("map"), b"personal").unwrap();
+    assert_eq!(sweep(profile, later()), 0);
+    assert!(stem.with_extension("js").exists());
+    assert_eq!(fs::read(stem.with_extension("map")).unwrap(), b"personal");
+    fs::remove_file(stem.with_extension("map")).unwrap();
+    assert_eq!(sweep(profile, later()), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_body_that_no_longer_matches_its_digest_stays() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let root = transform_cache(profile);
+    let candidate = scan(profile, profile, later(), false).pop().unwrap();
+    let report = candidate.retire_report(&|| true, |body, hash| {
+        assert!(test_digest(body, hash));
+        false
+    });
+    assert_eq!(report.count, 0);
+    assert_eq!(report.kept.get("unproven_cache"), Some(&1));
+    assert!(root.join("00/00ab6ad6cb_f487238_fooe2e.js").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_process_working_in_abandoned_scratch_keeps_it() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let folder = abandoned_slot(profile).join("work");
+    let mut child = std::process::Command::new("/bin/cat")
+        .current_dir(&folder)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let removed = sweep(profile, later());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(removed, 0);
+    assert!(folder.exists());
+    assert_eq!(sweep(profile, later()), 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn an_open_file_outside_the_holders_cwd_preserves_the_slot() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let log = slot.join("work/held.log");
+    let mut child = std::process::Command::new("/bin/cat")
+        .current_dir(profile)
+        .stdin(std::process::Stdio::piped())
+        .stdout(File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+    let removed = sweep(profile, later());
+    assert!(child.wait().unwrap().success());
+    assert_eq!(removed, 0);
+    assert!(log.exists());
+    assert_eq!(sweep(profile, later()), 1);
+}
+
+#[test]
+fn late_admission_failure_preserves_the_inspected_trees() {
+    let temp = world();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let folder = stage(profile, "transfer-1");
+    fs::write(
+        profile.join("session-handoffs-in.json"),
+        r#"{"transfer-1":{"from":"peer","state":{"kind":"aborted"}}}"#,
+    )
+    .unwrap();
+    #[cfg(target_os = "macos")]
+    let cache = transform_cache(profile);
+    let candidates = scan(profile, profile, later(), false);
+    assert_eq!(
+        candidates.len(),
+        if cfg!(target_os = "macos") { 3 } else { 2 }
+    );
+    for item in candidates {
+        let report = item.retire_report(
+            &|| false,
+            #[cfg(target_os = "macos")]
+            test_digest,
+        );
+        assert_eq!(report.kept.get("state_changed"), Some(&1));
+        assert_eq!(report.count, 0);
+    }
+    assert!(slot.join("work").exists() && folder.join("session.jsonl").exists());
+    #[cfg(target_os = "macos")]
+    assert!(cache.join("00").exists());
+}
+
 #[test]
 fn a_session_inside_the_folder_holds_it_and_a_replacement_cannot_inherit_approval() {
     let temp = world();
@@ -250,7 +650,7 @@ fn a_session_inside_the_folder_holds_it_and_a_replacement_cannot_inherit_approva
     )
     .unwrap();
     let folder = stage(profile, "transfer-1");
-    let selected = scan(profile, profile, later()).pop().unwrap();
+    let selected = scan(profile, profile, later(), false).pop().unwrap();
     let cwd = selected
         .path()
         .join("artifacts")

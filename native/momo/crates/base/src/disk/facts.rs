@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::aside::{Candidate, Judged, Place, at, confirmed};
 use super::regenerable::{self, Disk, Evidence, Regenerable};
 use super::tree::under;
-use crate::fs::disk::{self, mtime_ms};
+use crate::fs::disk::mtime_ms;
 use crate::fs::order::js_trim;
 use crate::git::read::{blocking, resolve};
 use crate::git::run::Git;
@@ -19,7 +19,7 @@ use crate::server::{Fault, Scope};
 
 /// git's output kept for a worktree's status and file lists.
 const LIST_MAX_BYTES: usize = 64 * 1024 * 1024;
-/// Entries an activity walk reads before it gives up and calls the worktree active (fail closed).
+/// Bound the ordinary ignored-data walk. A truncated result cannot authorize checkout removal.
 const ACTIVITY_WALK_LIMIT: usize = 20_000;
 /// Markers git leaves while a rebase, merge, cherry-pick, revert or bisect waits to be finished.
 const IN_PROGRESS: [&str; 6] = [
@@ -265,6 +265,9 @@ pub struct Activity {
     tracked: Vec<String>,
     untracked_files: Vec<String>,
     ignored: Vec<String>,
+    /// Never skip an ordinary file when deciding whether its checkout can go.
+    #[serde(skip)]
+    builds_only: bool,
     sessions_root: std::path::PathBuf,
     temp: std::path::PathBuf,
     home: std::path::PathBuf,
@@ -358,9 +361,10 @@ impl Activity {
         for entry in &self.ignored {
             super::tree::live(scope)?;
             let path = under(worktree, entry.trim_end_matches('/'));
-            match newest_under(&path, &mut left) {
-                Some(time) => newest = newest.max(time),
-                None => return Ok(None),
+            let (time, complete) = newest_under(&path, &mut left);
+            newest = newest.max(time);
+            if !complete && !self.builds_only {
+                return Ok(None);
             }
         }
         let name = session_name(worktree, &self.temp, &self.home);
@@ -422,11 +426,13 @@ fn js_number(text: &str) -> f64 {
         .unwrap_or(0.0)
 }
 
-/// The newest mtime under `target` (itself included), not following links; none once more than `left` names were
-/// read in all. Every name counts, whatever it is.
-fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
+/// Read at most the budget's worth of names. Keep the timestamps already
+/// seen, including each ignored root even when a sibling uses up the budget.
+/// Only the independent build sweep can proceed after a truncated walk.
+fn newest_under(target: &Path, left: &mut usize) -> (f64, bool) {
     let mut newest = 0.0f64;
     let mut pending = vec![target.to_owned()];
+    let mut complete = true;
     while let Some(path) = pending.pop() {
         let Ok(meta) = std::fs::symlink_metadata(&path) else {
             continue;
@@ -435,18 +441,19 @@ fn newest_under(target: &Path, left: &mut usize) -> Option<f64> {
         if !meta.is_dir() {
             continue;
         }
-        let Ok(entries) = disk::entries(&path) else {
+        let Ok(entries) = std::fs::read_dir(&path) else {
             continue;
         };
-        for entry in entries {
+        for entry in entries.flatten() {
             if *left == 0 {
-                return None;
+                complete = false;
+                break;
             }
             *left -= 1;
-            pending.push(path.join(&entry.raw));
+            pending.push(entry.path());
         }
     }
-    Some(newest)
+    (newest, complete)
 }
 
 /// What the project of one linked checkout makes again, for a pass nobody asked for: `Judged::set_aside` moves it out
@@ -467,7 +474,63 @@ pub async fn judge_artifacts(
     cutoff: u64,
     scope: &Scope,
 ) -> Result<Option<Judged>, Fault> {
-    judge(git, primary, worktree, cutoff, scope, false).await
+    Ok(inspect_artifacts(git, primary, worktree, cutoff, scope)
+        .await?
+        .ready())
+}
+
+/// The reason travels with the checkout through the claim, inspection and
+/// confirmation. A hold is not a failed Git or filesystem operation.
+pub enum Reclaim<T> {
+    Ready(T),
+    Keep(&'static str),
+}
+
+impl<T> Reclaim<T> {
+    pub fn ready(self) -> Option<T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            Self::Keep(_) => None,
+        }
+    }
+}
+
+pub async fn inspect_artifacts(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Reclaim<Judged>, Fault> {
+    judge(git, primary, worktree, cutoff, scope, Inspection::Builds).await
+}
+
+/// The caller proves the original worker's pointer, branch and ownership
+/// under the checkout lock, and supplies a Git runner with a separate index.
+/// Never authorize removal of the checkout through this entry point.
+pub async fn judge_orphan_artifacts(
+    git: &Git,
+    primary: &str,
+    worktree: &str,
+    cutoff: u64,
+    scope: &Scope,
+) -> Result<Option<Judged>, Fault> {
+    Ok(judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        scope,
+        Inspection::OrphanBuilds,
+    )
+    .await?
+    .ready())
+}
+
+enum Inspection {
+    Worker,
+    Builds,
+    OrphanBuilds,
 }
 
 /// A worker removal has to account for *every* ignored entry. Hold the
@@ -479,7 +542,16 @@ pub(super) async fn judge_worker(
     worktree: &str,
     cutoff: u64,
 ) -> Result<Option<Judged>, Fault> {
-    judge(git, primary, worktree, cutoff, git.scope(), true).await
+    Ok(judge(
+        git,
+        primary,
+        worktree,
+        cutoff,
+        git.scope(),
+        Inspection::Worker,
+    )
+    .await?
+    .ready())
 }
 
 fn worker_output(entry: &str) -> bool {
@@ -494,7 +566,7 @@ fn worker_output(entry: &str) -> bool {
 
 /// Keep local environment files and databases even when someone added
 /// them to git. Tracked configuration templates remain project inputs.
-fn tracked_data(path: &str) -> bool {
+pub(super) fn tracked_data(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
     if matches!(
         name.as_str(),
@@ -512,12 +584,16 @@ async fn judge(
     worktree: &str,
     cutoff: u64,
     scope: &Scope,
-    whole: bool,
-) -> Result<Option<Judged>, Fault> {
+    inspection: Inspection,
+) -> Result<Reclaim<Judged>, Fault> {
     use crate::git::worktree::registered_linked;
-    let (repo, real) = registered_linked(git, worktree).await?;
+    let whole = matches!(inspection, Inspection::Worker);
+    let (repo, real) = match inspection {
+        Inspection::OrphanBuilds => (primary.to_owned(), worktree.to_owned()),
+        _ => registered_linked(git, worktree).await?,
+    };
     if repo != primary || real != worktree || in_progress(git, worktree).await?.is_some() {
-        return Ok(None);
+        return Ok(Reclaim::Keep("git_or_identity"));
     }
     if !whole {
         let (cut_off, held) = (real.clone(), scope.clone());
@@ -533,7 +609,7 @@ async fn judge(
                 .any(|entry| !worker_output(&entry.path))
             || files.tracked.iter().any(|path| tracked_data(path))
         {
-            return Ok(None);
+            return Ok(Reclaim::Keep("local_changes"));
         }
         files.tracked.push(".git".to_owned());
     }
@@ -548,19 +624,28 @@ async fn judge(
         }
     }
     if whole && !ignored.is_empty() {
-        return Ok(None);
+        return Ok(Reclaim::Keep("local_files"));
     }
-    let required = entries.len();
+    // A folder with no evidence of being disposable must still appear in
+    // the report. Its name alone is never enough to move or delete it.
+    let unproven = ignored
+        .iter()
+        .chain(files.untracked.iter().map(|v| &v.path))
+        .filter(|path| path.ends_with('/') && worker_output(path))
+        .count();
+    let required = entries.len() + unproven;
     let activity = Arc::new(Activity {
         tracked: files.tracked,
         untracked_files: files.untracked_files,
         ignored,
+        builds_only: !whole,
         sessions_root: crate::fs::path::omp_agent_dir().join("sessions"),
         home: crate::paths::momo_home(),
         temp: std::env::temp_dir(),
     });
     let judged = |candidates| {
-        Ok(Some(Judged {
+        Ok(Reclaim::Ready(Judged {
+            expected: required,
             worktree: real.clone().into(),
             activity: activity.clone(),
             candidates,
@@ -574,7 +659,7 @@ async fn judge(
         .await?
         .is_none_or(|time| time >= cutoff as f64)
     {
-        return Ok(None);
+        return Ok(Reclaim::Keep("recent_activity"));
     }
     // Windows checks held directory handles after verifying the whole tree.
     // A build-only pass still requires a process cwd inventory.
@@ -584,7 +669,7 @@ async fn judge(
         worker_idle(worktree, scope).await?
     };
     if !idle {
-        return Ok(None);
+        return Ok(Reclaim::Keep("process"));
     }
     let list = git
         .text(primary, &["worktree", "list", "--porcelain", "-z"])
@@ -593,7 +678,7 @@ async fn judge(
         .iter()
         .any(|p| super::cleanup::holds(p, worktree))
     {
-        return Ok(None);
+        return Ok(Reclaim::Keep("locked"));
     }
     let (root, held) = (real.clone(), scope.clone());
     // Check the times inside builds in the same no-follow walk as their contents. A large dependency tree can
@@ -610,13 +695,13 @@ async fn judge(
     .await?;
     super::tree::live(scope)?;
     let Ok(mut candidates) = candidates else {
-        return Ok(None);
+        return Ok(Reclaim::Keep("busy_build"));
     };
     let names: Vec<&str> = candidates.iter().map(|c| c.entry.as_str()).collect();
     let still = ignored_only(git, worktree, &names).await?;
     candidates.retain(|candidate| still.contains(&candidate.entry));
     if (whole && candidates.len() != required) || in_progress(git, worktree).await?.is_some() {
-        return Ok(None);
+        return Ok(Reclaim::Keep("git_changed"));
     }
     judged(candidates)
 }
@@ -1364,6 +1449,102 @@ pub(super) mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_cache_without_build_evidence_is_counted_but_never_deleted() {
+        let work = Tagged::new();
+        std::fs::remove_file(work.tree.join("a/target/CACHEDIR.TAG")).unwrap();
+        std::fs::write(work.tree.join("c/target/.env"), "private").unwrap();
+        let report = work
+            .set_aside()
+            .await
+            .unwrap()
+            .free_report(&Scope::detached())
+            .await
+            .unwrap();
+        assert_eq!(report.count, 1, "{report:?}");
+        assert!(work.tree.join("c/target/.env").exists());
+        assert!(work.tree.join("a/target/debug/app").exists());
+        assert_eq!(report.kept.values().sum::<usize>(), 2, "{report:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pressure_preserves_incremental_compilation_modified_within_two_hours() {
+        use std::fs;
+        use std::time::{Duration, SystemTime};
+        let tree = tempfile::tempdir().unwrap();
+        let target = tree.path().join("target");
+        let incremental = target.join("debug/incremental");
+        fs::create_dir_all(&incremental).unwrap();
+        fs::write(incremental.join("query-cache.bin"), "compiled").unwrap();
+        let set_age = |minutes| {
+            for path in [
+                incremental.join("query-cache.bin"),
+                incremental.clone(),
+                target.join("debug"),
+                target.clone(),
+            ] {
+                fs::File::open(path)
+                    .unwrap()
+                    .set_modified(SystemTime::now() - Duration::from_secs(minutes * 60))
+                    .unwrap();
+            }
+        };
+        let place = Place {
+            entry: "target",
+            worktree: tree.path(),
+            moved: &[],
+            stamped: false,
+            cutoff: crate::clock::now_ms().saturating_sub(super::super::care::PRESSURE_IDLE_MS),
+        };
+        let held = || {
+            at::keeps(
+                (tree.path(), "target"),
+                Some(&place),
+                None,
+                None,
+                &Scope::detached(),
+            )
+            .unwrap()
+        };
+        set_age(65u64);
+        assert!(held().is_some());
+        set_age(125u64);
+        assert!(held().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn oversized_unrelated_ignored_data_does_not_pin_verified_builds() {
+        use std::fs;
+        let work = Tagged::new();
+        let dir = work.tree.join("private");
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            work.tree.join(".gitignore"),
+            "target/\nprivate/\nnode_modules/\n",
+        )
+        .unwrap();
+        fs::write(
+            work.tree.join("package.json"),
+            r#"{"dependencies":{"next":"16"}}"#,
+        )
+        .unwrap();
+        fs::write(work.tree.join("bun.lock"), "{}").unwrap();
+        crate::git::sh(&work.tree, &["add", "package.json", "bun.lock"]);
+        fs::create_dir_all(work.tree.join("node_modules/next")).unwrap();
+        fs::write(work.tree.join("node_modules/next/package.json"), "{}").unwrap();
+        fs::create_dir(work.tree.join("node_modules/.bin")).unwrap();
+        for index in 0..=ACTIVITY_WALK_LIMIT {
+            fs::File::create(dir.join(index.to_string())).unwrap();
+        }
+        assert_eq!(work.left().await, Vec::<&str>::new());
+        assert!(!work.tree.join("node_modules").exists());
+        assert!(work.tree.join("a/Cargo.toml").is_file());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), ACTIVITY_WALK_LIMIT + 1);
+    }
+
     /// Overwriting a build product leaves its parent directories' timestamps unchanged. Even an open file
     /// written after the rename, or an output that was going to stay anyway, protects the other packages.
     #[cfg(unix)]
@@ -1975,11 +2156,11 @@ pub(super) mod tests {
             std::fs::write(dir.join(name), "x").unwrap();
         }
         let mut left = 5;
-        assert!(newest_under(&dir, &mut left).is_some(), "five names fit");
+        assert!(newest_under(&dir, &mut left).1, "five names fit");
         let mut left = 4;
-        assert_eq!(newest_under(&dir, &mut left), None);
+        assert!(!newest_under(&dir, &mut left).1);
         let mut left = 10;
-        assert_eq!(newest_under(&dir.join("missing"), &mut left), Some(0.0));
+        assert_eq!(newest_under(&dir.join("missing"), &mut left), (0.0, true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

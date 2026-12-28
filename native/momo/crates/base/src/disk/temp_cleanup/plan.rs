@@ -1,10 +1,11 @@
 //! Inspect the entire tree before unlinking anything. Re-open only the inspected
 //! entries, relative to held directories. A late arrival prevents rmdir.
+use super::super::aside;
 use super::super::saved::entry::{Entry, Kind, RootId, identity};
 use crate::relock::Relock;
 use std::{
     collections::BTreeMap,
-    fs::File,
+    fs::{File, Metadata},
     path::{Path, PathBuf},
     sync::Mutex,
     time::SystemTime,
@@ -22,11 +23,26 @@ struct Retry {
 
 static RETRIES: Mutex<BTreeMap<(RootId, RootId), Retry>> = Mutex::new(BTreeMap::new());
 
+fn remember(parent: &File, id: RootId, changed: Option<SystemTime>, remaining: &[Plan]) {
+    if let Some(modified) = changed
+        && let Ok(parent_id) = identity(parent)
+    {
+        let remaining = remaining.iter().map(|p| (p.name.clone(), p.id)).collect();
+        RETRIES.relock().insert(
+            (parent_id, id),
+            Retry {
+                modified,
+                remaining,
+            },
+        );
+    }
+}
+
 pub(super) fn expire_retries() {
     let now = SystemTime::now();
     RETRIES.relock().retain(|_, retry| {
         now.duration_since(retry.modified)
-            .is_ok_and(|age| age < super::TTL)
+            .is_ok_and(|age| age < super::TRANSFER_TTL)
     });
 }
 
@@ -44,7 +60,7 @@ pub(super) fn old_directory(
 }
 
 #[cfg(unix)]
-fn children(dir: &File) -> Option<Vec<PathBuf>> {
+pub(super) fn children(dir: &File) -> Option<Vec<PathBuf>> {
     use std::os::unix::ffi::OsStrExt;
     let mut names = Vec::new();
     for entry in rustix::fs::Dir::read_from(dir).ok()? {
@@ -58,7 +74,7 @@ fn children(dir: &File) -> Option<Vec<PathBuf>> {
 }
 
 #[cfg(windows)]
-fn children(dir: &File) -> Option<Vec<PathBuf>> {
+pub(super) fn children(dir: &File) -> Option<Vec<PathBuf>> {
     let path = crate::sys::final_file_path(dir).ok()?;
     std::fs::read_dir(path)
         .ok()?
@@ -67,30 +83,37 @@ fn children(dir: &File) -> Option<Vec<PathBuf>> {
 }
 
 fn disposable(name: &str) -> bool {
-    !matches!(
-        name.to_ascii_lowercase().as_str(),
-        ".git"
-            | ".hg"
-            | ".svn"
-            | ".momo"
-            | "memory"
-            | "memory.md"
-            | "bots.json"
-            | "items.sqlite3"
-            | "saved.json"
-            | "sessions"
-            | "saved"
-            | "archives"
-            | "prefs.json"
-    )
+    !aside::personal(name)
+        && !aside::key(name)
+        && !matches!(
+            name.to_ascii_lowercase().as_str(),
+            ".git"
+                | ".hg"
+                | ".svn"
+                | ".momo"
+                | "memory"
+                | "memory.md"
+                | "bots.json"
+                | "items.sqlite3"
+                | "saved.json"
+                | "sessions"
+                | "saved"
+                | "archives"
+                | "prefs.json"
+        )
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Layout {
     Slot,
+    Work,
     Transfer,
     Blobs,
     Contents,
+    #[cfg(target_os = "macos")]
+    Shard(super::playwright::Digest),
+    #[cfg(target_os = "macos")]
+    Transform,
 }
 
 impl Layout {
@@ -98,139 +121,356 @@ impl Layout {
     // arbitrary descendants. The transport names every other part.
     fn child(self, name: &str, directory: bool) -> Option<Self> {
         match (self, name, directory) {
-            (Self::Slot, "work", true)
-            | (Self::Transfer, "artifacts", true)
+            (Self::Slot, "work", true) | (Self::Work, _, _) => Some(Self::Work),
+            (Self::Transfer, "artifacts", true)
             | (Self::Transfer, "session.jsonl", false)
             | (Self::Contents, _, _) => Some(Self::Contents),
             (Self::Transfer, "blobs", true) => Some(Self::Blobs),
             (Self::Blobs, hash, false) if super::super::temp_sweep::hex(hash, 64) => {
                 Some(Self::Contents)
             }
+            #[cfg(target_os = "macos")]
+            (Self::Shard(_), _, false) => Some(Self::Transform),
             _ => None,
         }
     }
 }
 
 pub(super) struct Plan {
-    name: PathBuf,
+    pub(super) name: PathBuf,
     pub(super) id: RootId,
     modified: SystemTime,
-    contents: Option<Vec<Plan>>,
-}
-
-fn open(entry: &Entry<'_>, directory: bool) -> Option<File> {
-    if directory {
-        return entry.open_directory().ok();
-    }
-    let file = entry.file(false).ok()?;
+    item: Item,
     #[cfg(unix)]
-    let links = {
-        use std::os::unix::fs::MetadataExt;
-        file.metadata().ok()?.nlink()
-    };
-    #[cfg(windows)]
-    let links = crate::sys::file_identity(&file).ok()?.2;
-    (links == 1).then_some(file)
+    has_links: bool,
 }
 
-impl Plan {
+enum Item {
+    Directory(Vec<Plan>),
+    // Removal walks the plan in inspection order. This is the number of names
+    // the file must *still* have when we reach it.
+    File(u64),
+    #[cfg(unix)]
+    Link(PathBuf),
+}
+
+#[cfg(unix)]
+fn link(parent: &File, name: &Path) -> Option<Plan> {
+    use rustix::fs::{AtFlags, FileType, readlinkat, statat};
+    use std::os::unix::ffi::OsStrExt;
+    let stat = statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+    if FileType::from_raw_mode(stat.st_mode) != FileType::Symlink || stat.st_nlink != 1 {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    if stat.st_uid != crate::sys::own_uid() {
+        return None;
+    }
+    let device = stat.st_dev as u64;
+    let inode = stat.st_ino;
+    let modified = SystemTime::UNIX_EPOCH.checked_add(std::time::Duration::new(
+        stat.st_mtime.try_into().ok()?,
+        stat.st_mtime_nsec.try_into().ok()?,
+    ))?;
+    let target = readlinkat(parent, name, Vec::new()).ok()?;
+    Some(Plan {
+        name: name.into(),
+        id: [
+            (device >> 32) as u32,
+            device as u32,
+            (inode >> 32) as u32,
+            inode as u32,
+        ],
+        modified,
+        item: Item::Link(std::ffi::OsStr::from_bytes(target.to_bytes()).into()),
+        has_links: true,
+    })
+}
+
+fn file_size(file: &File, meta: &Metadata) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let _ = file;
+        Some((meta.nlink(), meta.blocks().saturating_mul(512)))
+    }
+    #[cfg(windows)]
+    {
+        Some((crate::sys::file_identity(file).ok()?.2.into(), meta.len()))
+    }
+}
+
+// Cargo links profile binaries to their hashed artifacts. Accept only sets
+// entirely accounted for in the same abandoned work folder. Count each inode
+// once and pin Cargo's own locks through the last unlink.
+#[derive(Default)]
+pub(super) struct Inspection {
+    remaining: BTreeMap<RootId, u64>,
+    pub(super) bytes: u64,
+    #[cfg(unix)]
+    locks: Vec<crate::git::build_cache::Held>,
+    #[cfg(target_os = "macos")]
+    pub(super) lock_fds: Vec<std::os::fd::RawFd>,
+    #[cfg(unix)]
+    work: PathBuf,
+}
+
+impl Inspection {
     pub(super) fn inspect(
+        &mut self,
         parent: &File,
-        name: &Path,
+        path: &Path,
+        cutoff: SystemTime,
+        layout: Layout,
+    ) -> Result<Plan, &'static str> {
+        #[cfg(unix)]
+        if matches!(layout, Layout::Slot) {
+            self.work = path.join("work");
+        }
+        let plan = self.walk(parent, path, cutoff, 0, layout)?;
+        if self.remaining.values().any(|count| *count != 0) {
+            return Err("external_hardlink");
+        }
+        Ok(plan)
+    }
+
+    fn walk(
+        &mut self,
+        parent: &File,
+        path: &Path,
         cutoff: SystemTime,
         depth: usize,
         layout: Layout,
-    ) -> Option<Self> {
-        if depth > 128 || !disposable(name.to_str()?) {
-            return None;
+    ) -> Result<Plan, &'static str> {
+        let name = Path::new(path.file_name().ok_or("unexpected_entry")?);
+        let text = name.to_str().ok_or("unreadable")?;
+        if depth > 128 || !disposable(text) {
+            return Err("protected");
         }
-        let entry = Entry::in_dir(parent.try_clone().ok()?, name, false).ok()?;
-        let directory = match entry.kind().ok()? {
+        let entry = Entry::in_dir(parent.try_clone().map_err(|_| "unreadable")?, name, false)
+            .map_err(|_| "unreadable")?;
+        let kind = entry.kind().map_err(|_| "unreadable")?;
+        if matches!(layout, Layout::Work)
+            && kind != Kind::File
+            && crate::git::build_cache::profile_lock(text)
+        {
+            return Err("invalid_cargo_lock");
+        }
+        let directory = match kind {
             Kind::Directory => true,
             Kind::File if depth != 0 => false,
-            _ => return None,
+            #[cfg(unix)]
+            Kind::Link if matches!(layout, Layout::Work) => {
+                let item = link(parent, name).ok_or("unreadable")?;
+                if item.id[..2] != identity(parent).map_err(|_| "unreadable")?[..2] {
+                    return Err("different_device");
+                }
+                let Item::Link(target) = &item.item else {
+                    unreachable!()
+                };
+                let place = aside::Place {
+                    worktree: &self.work,
+                    entry: "",
+                    cutoff: 0,
+                    stamped: false,
+                    moved: &[],
+                };
+                let relative = path.strip_prefix(&self.work).map_err(|_| "unsafe_link")?;
+                if item.modified > cutoff {
+                    return Err("recent");
+                }
+                if !place.leads_inside(relative, target) {
+                    return Err("unsafe_link");
+                }
+                return Ok(item);
+            }
+            _ => return Err("unexpected_entry"),
         };
         let layout = if depth == 0 {
             layout
         } else {
-            layout.child(name.to_str()?, directory)?
+            layout.child(text, directory).ok_or("unexpected_entry")?
         };
-        let file = open(&entry, directory)?;
-        let modified = file.metadata().ok()?.modified().ok()?;
-        let id = identity(&file).ok()?;
-        let parent_id = identity(parent).ok()?;
-        if id[..2] != parent_id[..2] {
-            return None;
+        let file = if directory {
+            entry.open_directory()
+        } else {
+            entry.file(false)
         }
-        let contents = if directory {
+        .map_err(|_| "unreadable")?;
+        let meta = file.metadata().map_err(|_| "unreadable")?;
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if matches!(
+                layout,
+                Layout::Slot | Layout::Work | Layout::Shard(_) | Layout::Transform
+            ) && meta.uid() != crate::sys::own_uid()
+            {
+                return Err("different_owner");
+            }
+            if matches!(layout, Layout::Shard(_) | Layout::Transform) && meta.mode() & 0o022 != 0 {
+                return Err("untrusted_cache");
+            }
+        }
+        let modified = meta.modified().map_err(|_| "unreadable")?;
+        let id = identity(&file).map_err(|_| "unreadable")?;
+        let parent_id = identity(parent).map_err(|_| "unreadable")?;
+        if id[..2] != parent_id[..2] {
+            return Err("different_device");
+        }
+        let item = if directory {
             if !old_directory(parent_id, id, modified, cutoff) {
-                return None;
+                return Err("recent");
             }
             let mut items = Vec::new();
-            for child in children(&file)? {
-                items.push(Self::inspect(&file, &child, cutoff, depth + 1, layout)?);
+            for child in children(&file).ok_or("unreadable")? {
+                items.push(self.walk(&file, &path.join(child), cutoff, depth + 1, layout)?);
+            }
+            #[cfg(target_os = "macos")]
+            if let Layout::Shard(digest) = layout {
+                super::playwright::verify(&file, text, &mut items, digest)?;
             }
             if modified > cutoff {
                 let retries = RETRIES.relock();
-                let retry = retries.get(&(parent_id, id))?;
+                let retry = retries.get(&(parent_id, id)).ok_or("changed")?;
                 if retry.modified != modified
                     || retry.remaining.len() != items.len()
                     || items
                         .iter()
                         .any(|item| retry.remaining.get(&item.name) != Some(&item.id))
                 {
-                    return None;
+                    return Err("changed");
                 }
             }
-            Some(items)
+            Item::Directory(items)
         } else if modified > cutoff {
-            return None;
+            return Err("recent");
         } else {
-            None
+            let (count, bytes) = file_size(&file, &meta).ok_or("unreadable")?;
+            let mut links = 1;
+            if count != 1 {
+                if !matches!(layout, Layout::Work) {
+                    return Err("external_hardlink");
+                }
+                let remaining = self.remaining.entry(id).or_insert(count);
+                links = *remaining;
+                *remaining = remaining.checked_sub(1).ok_or("changed")?;
+            }
+            if links == 1 {
+                self.bytes = self.bytes.saturating_add(bytes);
+            }
+            #[cfg(unix)]
+            if matches!(layout, Layout::Work) && crate::git::build_cache::profile_lock(text) {
+                #[cfg(target_os = "macos")]
+                self.lock_fds.push(std::os::fd::AsRawFd::as_raw_fd(&file));
+                self.locks.push(
+                    crate::git::build_cache::Held::exclusive(file).map_err(|_| "cargo_busy")?,
+                );
+            }
+            Item::File(links)
         };
-        Some(Self {
+        Ok(Plan {
             name: name.into(),
             id,
             modified,
-            contents,
+            #[cfg(unix)]
+            has_links: matches!(&item, Item::Directory(items) if items.iter().any(|item| item.has_links)),
+            item,
         })
     }
+}
 
-    pub(super) fn remove(&self, parent: &File) -> Option<()> {
+impl Plan {
+    #[cfg(target_os = "macos")]
+    pub(super) fn in_use(&self, held: &std::collections::HashSet<RootId>) -> bool {
+        held.contains(&self.id)
+            || matches!(&self.item, Item::Directory(items) if items.iter().any(|item| item.in_use(held)))
+    }
+
+    // Unlink internal aliases first. If removal is interrupted, a missing
+    // referent must not turn the remaining tree into one with a broken link.
+    #[cfg(unix)]
+    fn unlink_aliases(&mut self, parent: &File) -> Option<()> {
+        if !self.has_links {
+            return Some(());
+        }
         let entry = Entry::in_dir(parent.try_clone().ok()?, &self.name, false).ok()?;
-        let file = open(&entry, self.contents.is_some())?;
-        if identity(&file).ok()? != self.id
-            || file.metadata().ok()?.modified().ok()? != self.modified
+        let Item::Directory(items) = &mut self.item else {
+            let actual = link(parent, &self.name)?;
+            if actual.id != self.id
+                || actual.modified != self.modified
+                || !matches!((&self.item, actual.item), (Item::Link(a), Item::Link(b)) if a == &b)
+            {
+                return None;
+            }
+            return entry.remove().ok();
+        };
+        let dir = entry.open_directory().ok()?;
+        if identity(&dir).ok()? != self.id || dir.metadata().ok()?.modified().ok()? != self.modified
         {
             return None;
         }
-        if let Some(items) = &self.contents {
-            let remember = |changed: Option<SystemTime>, remaining: &[Plan]| {
-                if let Some(modified) = changed
-                    && let Ok(parent_id) = identity(parent)
-                {
-                    let remaining = remaining.iter().map(|p| (p.name.clone(), p.id)).collect();
-                    RETRIES.relock().insert(
-                        (parent_id, self.id),
-                        Retry {
-                            modified,
-                            remaining,
-                        },
-                    );
-                }
-            };
+        let before = items.len();
+        let mut complete = true;
+        items.retain_mut(|child| {
+            if !complete || !child.has_links {
+                return true;
+            }
+            complete = child.unlink_aliases(&dir).is_some();
+            !complete || !matches!(child.item, Item::Link(_))
+        });
+        if before != items.len() {
+            self.modified = dir.metadata().ok()?.modified().ok()?;
+            // A failure in another directory, or before the first ordinary
+            // file, must not restart this directory's entire idle period.
+            remember(parent, self.id, Some(self.modified), items);
+        }
+        complete.then_some(())
+    }
+
+    pub(super) fn remove(&mut self, parent: &File) -> Option<()> {
+        #[cfg(unix)]
+        self.unlink_aliases(parent)?;
+        self.remove_contents(parent)
+    }
+
+    fn remove_contents(&self, parent: &File) -> Option<()> {
+        let entry = Entry::in_dir(parent.try_clone().ok()?, &self.name, false).ok()?;
+        let file = if matches!(self.item, Item::Directory(_)) {
+            entry.open_directory()
+        } else {
+            entry.file(false)
+        }
+        .ok()?;
+        let meta = file.metadata().ok()?;
+        if identity(&file).ok()? != self.id
+            || meta.modified().ok()? != self.modified
+            || matches!(self.item, Item::File(expected) if file_size(&file, &meta)?.0 != expected)
+        {
+            return None;
+        }
+        if let Item::Directory(items) = &self.item {
             let mut changed = None;
             for (index, child) in items.iter().enumerate() {
-                if child.remove(&file).is_none() {
-                    remember(changed, &items[index..]);
+                if child.remove_contents(&file).is_none() {
+                    remember(parent, self.id, changed, &items[index..]);
                     return None;
                 }
                 changed = file.metadata().ok()?.modified().ok();
             }
+            if !entry.still_names(&file).ok()? {
+                return None;
+            }
             drop(file);
             if entry.remove_empty_directory().is_err() {
-                remember(changed, &[]);
+                remember(parent, self.id, changed, &[]);
                 return None;
+            }
+            #[cfg(unix)]
+            if self.has_links
+                && let Ok(parent_id) = identity(parent)
+            {
+                RETRIES.relock().remove(&(parent_id, self.id));
             }
             Some(())
         } else {
@@ -253,7 +493,7 @@ fn only_our_unlink_can_exempt_a_directory_from_the_next_age_check() {
     let name = Path::new("artifacts");
     let dir = temp.path().join(name);
     fs::create_dir(&dir).unwrap();
-    let cutoff = SystemTime::now() - super::TTL;
+    let cutoff = SystemTime::now() - super::TRANSFER_TTL;
     let old = cutoff - Duration::from_secs(60);
     for child in ["one", "two"] {
         File::create(dir.join(child))
@@ -276,9 +516,15 @@ fn only_our_unlink_can_exempt_a_directory_from_the_next_age_check() {
         handle.set_modified(at).unwrap();
     };
     set_dir_time(old);
-    let inspect = || Plan::inspect(&parent, name, cutoff, 0, Layout::Contents);
+    let inspect = || {
+        Inspection::default()
+            .inspect(&parent, name, cutoff, Layout::Contents)
+            .ok()
+    };
     let mut plan = inspect().unwrap();
-    let items = plan.contents.as_mut().unwrap();
+    let Item::Directory(items) = &mut plan.item else {
+        panic!()
+    };
     // Make the second recheck fail regardless of enumeration order.
     let remaining = dir.join(&items[1].name);
     items[1].modified = SystemTime::UNIX_EPOCH;
@@ -314,4 +560,39 @@ fn only_our_unlink_can_exempt_a_directory_from_the_next_age_check() {
     File::create(&remaining).unwrap().set_modified(old).unwrap();
     set_dir_time(changed);
     assert!(inspect().is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_interruption_after_unlinking_an_alias_allows_an_exact_retry() {
+    use std::{fs, os::unix::fs::symlink, time::Duration};
+    let temp = tempfile::tempdir().unwrap();
+    let slot = temp.path().join("slot");
+    let work = slot.join("work");
+    fs::create_dir_all(&work).unwrap();
+    let output = work.join("binary");
+    fs::write(&output, b"built").unwrap();
+    symlink("binary", work.join("alias")).unwrap();
+    let cutoff = SystemTime::now() - Duration::from_secs(900);
+    for file in [&slot, &work, &output] {
+        File::open(file).unwrap().set_modified(cutoff).unwrap();
+    }
+    let parent = super::entry::directory(temp.path()).unwrap();
+    let inspect = |age| Inspection::default().inspect(&parent, &slot, age, Layout::Slot);
+    let mut plan = inspect(SystemTime::now()).unwrap();
+    let Item::Directory(root) = &mut plan.item else {
+        panic!()
+    };
+    let Item::Directory(items) = &mut root[0].item else {
+        panic!()
+    };
+    let file = items
+        .iter_mut()
+        .find(|item| item.name == Path::new("binary"))
+        .unwrap();
+    file.modified = SystemTime::UNIX_EPOCH;
+    assert!(plan.remove(&parent).is_none());
+    assert!(!work.join("alias").is_symlink());
+    assert!(output.exists());
+    assert!(inspect(cutoff).unwrap().remove(&parent).is_some());
 }

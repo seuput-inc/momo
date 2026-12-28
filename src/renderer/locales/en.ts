@@ -6808,7 +6808,7 @@ export const en: Record<string, string> = {
 	"diskCare.freed": "Freed {size} ({ago})",
 	"diskCare.neverRun": "Nothing cleaned yet",
 	"diskCare.info":
-		"Momo clears build output and dependencies from worktrees idle {artifactDays} days. Whole workspaces go only by the automatic cleanup rules below.",
+		"Momo clears idle build output and dependencies after {hours} hours, or {minutes} minutes when space is low.",
 	"autoCleanup.failed": "Cleanup change failed",
 	"autoCleanup.title": "Automatic cleanup",
 	"autoCleanup.on": "On",
@@ -6880,6 +6880,7 @@ export const en: Record<string, string> = {
 	"diskCare.action.check-inputs": "Unused check input cache cleared ({size})",
 	"diskCare.action.scratch": "Closed sessions' scratch files removed: {count} ({size})",
 	"diskCare.action.terminal-history": "Terminal history of deleted sessions removed: {count} ({size})",
+	"diskCare.action.temp-folders": "Temporary folders removed: {count} ({size})",
 	"diskCare.action.app-temp": "Momo's leftover temp files removed: {count} ({size})",
 	"diskCare.kept": "Left in place: {count}",
 	"diskCare.failed": "Failed: {count}",

@@ -420,6 +420,9 @@ fn disk_text(state: &Value) -> String {
                 disk_size(number_of(usage.get("total"))),
                 parts.join(", ")
             ));
+            if let Some(measured) = usage.get("measuredAt").and_then(Value::as_f64) {
+                lines.push(format!("Measured {}.", iso_ms(measured)));
+            }
         }
         None => lines.push("Disk use is not measured yet.".into()),
     }
@@ -430,6 +433,7 @@ fn disk_text(state: &Value) -> String {
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
+                .filter(|action| action["count"] != 0)
                 .map(|action| {
                     format!(
                         "{} {} ({})",
@@ -452,6 +456,16 @@ fn disk_text(state: &Value) -> String {
                 js_string(run.get("kept")),
                 js_string(run.get("failed")),
             ));
+            if let Some(reasons) = run.get("keptReasons").and_then(Value::as_object)
+                && !reasons.is_empty()
+            {
+                let reasons = reasons
+                    .iter()
+                    .map(|(reason, count)| format!("{reason} {count}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                lines.push(format!("Kept because of {reasons}."));
+            }
         }
         None => lines.push("No cleanup has run yet.".into()),
     }
@@ -3032,6 +3046,21 @@ async fn h_mobile_web_rename_device<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Don
         "기기 이름",
         arg(&args, "name"),
     ))
+}
+
+#[test]
+fn disk_status_distinguishes_a_new_measurement_from_an_older_empty_cleanup() {
+    let report = disk_text(&json!({
+        "usage":{"measuredAt":123_000,"parts":[],"total":0},
+        "lastRun":{"trigger":"user","endedAt":1_000,"freedBytes":0,
+            "actions":[{"kind":"artifacts","count":0,"bytes":0}],
+            "kept":13,"keptReasons":{"open_item":3,"unmerged":10},"failed":0}
+    }));
+    assert!(report.contains(&iso_ms(123_000.0)));
+    assert!(report.contains(&iso_ms(1_000.0)));
+    assert!(report.contains("13 left in place"));
+    assert!(report.contains("open_item 3") && report.contains("unmerged 10"));
+    assert!(!report.contains("artifacts 0"));
 }
 
 #[cfg(test)]

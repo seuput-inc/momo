@@ -5,10 +5,12 @@ use crate::server::Closing;
 use std::path::PathBuf;
 
 pub(super) fn bind() {
+    crate::disk::rules::bind_desktop(crate::pool::run_cleanup_rules);
     crate::disk::bind_desktop(
         sessions,
         crate::pool::sweep_artifacts,
         crate::pool::sweep_worktrees,
+        crate::pool::sweep_temps,
         |channel, view| {
             crate::pages::send(&crate::web::router::paired_windows(), channel, view);
         },

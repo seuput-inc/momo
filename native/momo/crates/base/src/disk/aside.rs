@@ -33,6 +33,7 @@ pub(super) struct Candidate {
 
 /// The folders of one checkout that may go.
 pub struct Judged {
+    pub(super) expected: usize,
     pub(super) worktree: PathBuf,
     pub(super) activity: std::sync::Arc<super::facts::Activity>,
     pub(super) candidates: Vec<Candidate>,
@@ -91,6 +92,7 @@ impl Judged {
     /// can run it where that state cannot change in between.
     pub fn set_aside(self, go: &dyn Fn() -> bool) -> Option<SetAside> {
         let mut aside = SetAside {
+            expected: self.expected,
             worktree: self.worktree,
             activity: self.activity,
             moved: Vec::new(),
@@ -139,6 +141,7 @@ fn checkout_name(worktree: &Path) -> io::Result<&str> {
 /// Folders moved out of their checkout, where nobody reaches them by their old names. All but `confirm` ends with every
 /// one back in its place, a pass that is called off in the middle too (`Drop`).
 pub struct SetAside {
+    expected: usize,
     worktree: PathBuf,
     activity: std::sync::Arc<super::facts::Activity>,
     moved: Vec<Moved>,
@@ -303,6 +306,7 @@ impl SetAside {
             }
         }
         Some(Confirmed {
+            expected: self.expected,
             beside: self.beside().to_owned(),
             folders,
         })
@@ -312,6 +316,7 @@ impl SetAside {
 /// Folders whose deletion is decided. They are deleted without the repository lock and the folder claim, which others
 /// wait for. What is not deleted here a later pass finishes (`facts::drop_confirmed`).
 pub struct Confirmed {
+    expected: usize,
     beside: PathBuf,
     folders: Vec<(String, at::Id)>,
 }
@@ -319,21 +324,35 @@ pub struct Confirmed {
 impl Confirmed {
     /// The bytes and folders deleted.
     pub async fn free(self, scope: &Scope) -> Result<(u64, usize), Fault> {
+        Ok(self.free_report(scope).await?.totals())
+    }
+
+    /// A failed unlink must not lose successful counts or prevent the next
+    /// confirmed folder from going. A later pass can finish the remnant.
+    pub async fn free_report(self, scope: &Scope) -> Result<super::Sweep, Fault> {
         let scope = scope.clone();
         blocking(move || {
-            let mut freed = (0, 0);
+            let mut freed = super::Sweep::default();
+            if self.expected > self.folders.len() {
+                freed
+                    .kept
+                    .insert("protected_cache".into(), self.expected - self.folders.len());
+            }
             for (name, id) in &self.folders {
                 live(&scope)?;
                 let path = self.beside.join(name);
-                let bytes = super::sizes::measure(&path, None, 0.0, &scope)?.bytes;
-                at::remove((&self.beside, name), *id, &scope).map_err(|error| {
-                    match live(&scope) {
-                        Ok(()) => super::tree::fault(&error, "rm", &path),
-                        Err(cancelled) => cancelled,
+                let bytes = super::sizes::measure(&path, None, 0.0, &scope).and_then(|usage| {
+                    at::remove((&self.beside, name), *id, &scope)
+                        .map_err(|error| super::tree::fault(&error, "rm", &path))?;
+                    Ok(usage.bytes)
+                });
+                match bytes {
+                    Ok(bytes) => freed.add(bytes, 1),
+                    Err(error) => {
+                        live(&scope)?;
+                        freed.fail("remove-build", &error);
                     }
-                })?;
-                freed.0 += bytes;
-                freed.1 += 1;
+                }
             }
             Ok(freed)
         })
@@ -421,7 +440,7 @@ impl Place<'_> {
 
     /// Whether the link at `path` of the checkout ends at something in the checkout. Every name on the way is read:
     /// one that is a link itself can lead out. A link that ends nowhere, or in a circle, proves nothing.
-    fn leads_inside(&self, path: &Path, to: &Path) -> bool {
+    pub(super) fn leads_inside(&self, path: &Path, to: &Path) -> bool {
         use std::ffi::{OsStr, OsString};
         use std::os::unix::ffi::OsStrExt;
         let mut at = path.parent().unwrap_or(Path::new("")).to_owned();
@@ -527,7 +546,7 @@ pub(super) mod at {
     }
 
     /// Down from `/`, one name at a time: a link anywhere on the way is an error.
-    fn folder(path: &Path) -> io::Result<OwnedFd> {
+    pub(in crate::disk) fn folder(path: &Path) -> io::Result<OwnedFd> {
         let mut dir = open("/", FOLDER, Mode::empty())?;
         for part in path.components() {
             match part {
@@ -795,6 +814,13 @@ pub(super) mod at {
         let stamped = place.is_some_and(|p| p.stamped);
         let stamp = stamped.then(|| Stamp::read(&dir)).flatten();
         let mut look = Look {
+            // Under pressure a cache may otherwise be only 30 minutes old.
+            // A compiler's incremental state still gets its normal grace.
+            incremental_cutoff: place.and_then(|place| {
+                let normal =
+                    crate::clock::now_ms().saturating_sub(super::super::MIN_ARTIFACT_IDLE_MS);
+                (place.cutoff > normal).then_some(Duration::from_millis(normal))
+            }),
             place,
             installed,
             locks,
@@ -817,6 +843,7 @@ pub(super) mod at {
     }
 
     struct Look<'a> {
+        incremental_cutoff: Option<Duration>,
         place: Option<&'a super::Place<'a>>,
         installed: Option<SystemTime>,
         locks: Option<&'a mut Vec<Held>>,
@@ -846,6 +873,23 @@ pub(super) mod at {
                 let at = path.join(entry.os());
                 let stat = statat(dir, entry.os(), AtFlags::SYMLINK_NOFOLLOW)?;
                 self.idle(&stat)?;
+                if let Some(cutoff) = self.incremental_cutoff
+                    && self.kept.is_none()
+                    && (at.extension().is_some_and(|ext| ext == "tsbuildinfo")
+                        || at.iter().any(|name| name == "incremental")
+                        || (self.place.is_some_and(|place| {
+                            place
+                                .entry
+                                .rsplit('/')
+                                .next()
+                                .is_some_and(|entry| entry.starts_with(".next"))
+                        }) && at.starts_with("cache")))
+                    && written(&stat)
+                        .and_then(|time| time.duration_since(SystemTime::UNIX_EPOCH).ok())
+                        .is_none_or(|time| time >= cutoff)
+                {
+                    self.kept = Some("recent incremental compilation".to_owned());
+                }
                 if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
                     let inner = openat(dir, entry.os(), FOLDER, Mode::empty())?;
                     self.inside(&inner, &at)?;

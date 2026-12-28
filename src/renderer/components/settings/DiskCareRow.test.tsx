@@ -96,6 +96,16 @@ afterEach(async () => {
 });
 
 describe("DiskCareRow", () => {
+	it("states the normal and low-space idle periods without reporting zero removals", async () => {
+		const state = diskState();
+		state.lastRun?.actions.push({ kind: "worktree-landed", count: 0, bytes: 0 });
+		await mount(state);
+		const info = document.body.textContent ?? "";
+		expect(info).toContain("2 hours");
+		expect(info).toContain("30 minutes");
+		expect(info).not.toContain(translate("diskCare.action.worktree-landed", { count: 0, size: "0 B" }));
+	});
+
 	it("shows the total and what the last run freed, with the breakdown in the info text", async () => {
 		await mount(diskState());
 		expect(status()).toContain("12.0 GB");

@@ -35,13 +35,12 @@ pub struct Roots {
 /// would authorize its destination for automatic build cleanup.
 pub async fn workspace_roots(home: &Path) -> Roots {
     let name = |path: PathBuf| path.to_string_lossy().into_owned();
+    let Some(home) = crate::fs::disk::real(home).await else {
+        return Roots::default();
+    };
     Roots {
-        workspaces: crate::fs::disk::real(home)
-            .await
-            .and_then(|home| super::worktree::workspace_root(&home))
-            .map(name),
-        legacy: crate::fs::disk::real(crate::paths::legacy_worktrees_root(home))
-            .await
+        workspaces: super::worktree::workspace_root(&home).map(name),
+        legacy: super::worktree::real_workspace_root(crate::paths::legacy_worktrees_root(&home))
             .map(name),
     }
 }
@@ -783,6 +782,30 @@ mod tests {
             },
             &at(home.join("Momo").join("Workspaces").join("app").join("fix"))
         ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn legacy_workspace_rejects_links_at_both_directory_levels() {
+        use std::os::unix::fs::symlink;
+        for parent_link in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let home = root.path().join("home");
+            let legacy = crate::paths::legacy_worktrees_root(&home);
+            let worker = legacy.join("gui-work-1234567");
+            std::fs::create_dir_all(&worker).unwrap();
+            assert!(momo_made_below(&home, &worker).await);
+            let linked = if parent_link {
+                legacy.parent().unwrap()
+            } else {
+                &legacy
+            };
+            let outside = root.path().join("outside");
+            std::fs::rename(linked, &outside).unwrap();
+            symlink(&outside, linked).unwrap();
+            assert!(workspace_roots(&home).await.legacy.is_none());
+            assert!(!momo_made_below(&home, &worker).await);
+        }
     }
 
     /// #602: a retired worker's folder is Momo's only below the home's own worktree folders, read on real paths (a
