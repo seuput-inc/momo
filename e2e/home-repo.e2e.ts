@@ -669,6 +669,50 @@ test("the inbox curates in one press, shows each commit's changes and undoes one
 	await showsDocument(page, "references/glossary.md");
 });
 
+for (const phone of [false, true]) {
+	test(`the inbox says what stopped turns and what waiting proposals need · ${phone ? "phone" : "desktop"}`, async () => {
+		const options = { reducedMotion: "reduce" } as const;
+		const fits = (page: Page) =>
+			page.locator("[data-home-inbox]").evaluate(inbox => {
+				const { left, right } = inbox.getBoundingClientRect();
+				return [
+					...inbox.querySelectorAll(
+						"[data-home-pipeline], [data-home-drop], [data-home-figure], [data-home-next-run], [data-home-quorum]",
+					),
+				]
+					.map(item => item.getBoundingClientRect())
+					.filter(box => box.width > 0)
+					.every(box => box.left >= left && box.right <= right);
+			});
+		const dropped = await openHome({ phone, home: "connected&homePipeline=dropped", options });
+		await inboxTab(dropped, "proposals");
+		const flow = dropped.locator("[data-home-pipeline]");
+		await expect(flow).toHaveText("턴 48 · 검증 9 · 후보 3 · 게시 1");
+		const drops = dropped.locator("[data-home-drop]:visible");
+		await expect(drops).toHaveText(phone ? ["검증 없음 32"] : ["검증 없음 32", "미지원 명령 7"]);
+		expect(await fits(dropped)).toBe(true);
+		const [line, reason] = [await flow.boundingBox(), await drops.first().boundingBox()];
+		if (!line || !reason) throw new Error("no line");
+		expect(reason.y, "the first reason stands on the same line").toBeLessThan(line.y + line.height);
+		await flow.click();
+		await expect(flow).toHaveAttribute("aria-expanded", "true");
+		await expect(dropped.locator("[data-home-figure]")).toHaveCount(13);
+		await expect(dropped.locator('[data-home-figure="firewall_blocked"]')).toHaveText("방화벽 차단 1");
+		expect(await fits(dropped)).toBe(true);
+		expect((await flow.boundingBox())?.y, "opening leaves the line in place").toBe(line.y);
+
+		const waiting = await openHome({ phone, home: "connected&homePipeline=waiting", options });
+		await inboxTab(waiting, "proposals");
+		await expect(waiting.locator("[data-home-next-run]")).toHaveText(/^다음 실행 \d+분 뒤$/);
+		await expect(waiting.locator("[data-home-quorum]")).toHaveText("투표 1 · 필요 2 · 오프라인");
+		await expect(waiting.locator("[data-home-pipeline]")).toHaveCount(0);
+		expect(await fits(waiting)).toBe(true);
+		await waiting.locator("[data-home-curate]").click();
+		await expect(waiting.locator("[data-home-pipeline]")).toHaveText("턴 6 · 검증 2 · 후보 2 · 게시 2");
+		await expect(waiting.locator("[data-home-next-run], [data-home-quorum]")).toHaveCount(0);
+	});
+}
+
 for (const device of variants(["desktop", "paired", "phone"])) {
 	test(`one cleanup repairs existing documents, leaves proposals queued and can be undone · ${device}`, async () => {
 		const phone = device === "phone";

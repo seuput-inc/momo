@@ -2,12 +2,13 @@
 import { parseHTML } from "linkedom";
 import { act } from "react";
 import type { Root } from "react-dom/client";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EMPTY_GITHUB_AUTH_STATE } from "../../../shared/github-auth";
 import type {
 	HomeConflict,
 	HomeCurator,
 	HomeHealth,
+	HomePipeline,
 	HomeRead,
 	HomeRefactor,
 	HomeSave,
@@ -84,6 +85,7 @@ let conflicts: HomeConflict[] = [];
 let saves: HomeSave[] = [];
 let curator: HomeCurator | undefined;
 let automation: HomeSnapshot["automation"];
+let pendingProposals = 0;
 let blocked: HomeSnapshot["blocked"];
 let applied: HomeCurator | undefined;
 let pendingRepository: string | undefined;
@@ -91,7 +93,7 @@ const read = vi.fn(async (request: HomeRead): Promise<unknown> => {
 	if (request.op === "status")
 		return {
 			op: "status",
-			snapshot: { ...FIRST, curator, automation, blocked },
+			snapshot: { ...FIRST, pendingProposals, curator, automation, blocked },
 			repository: null,
 			pendingRepository,
 		};
@@ -142,6 +144,7 @@ beforeEach(() => {
 	saves = [];
 	curator = undefined;
 	automation = undefined;
+	pendingProposals = 0;
 	blocked = undefined;
 	applied = undefined;
 	health = HEALTH;
@@ -152,6 +155,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	await act(async () => root?.unmount());
+	root = null;
 	vi.useRealTimers();
 	Reflect.deleteProperty(document, "visibilityState");
 	container?.remove();
@@ -262,6 +266,105 @@ it("refreshes the active device and delivered hits while the inbox is visible wi
 	read.mockClear();
 	await advance(60_000);
 	expect(read).not.toHaveBeenCalled();
+});
+
+describe("the pipeline on the curator's line", () => {
+	const PIPELINE: HomePipeline = {
+		completedTurns: 1234,
+		trackerPreserved: 40,
+		checksVerified: 9,
+		candidatesCreated: 3,
+		queued: 1,
+		published: 1,
+		rejected: 0,
+		droppedByReason: {},
+		nextCuratorAt: null,
+		quorumStatus: null,
+	};
+	const show = async (pipeline: Partial<HomePipeline> | undefined, pending = 0) => {
+		pendingProposals = pending;
+		automation = {
+			lastSyncAt: null,
+			curatorDevice: null,
+			jitHits: 0,
+			autoSkills: 0,
+			...(pipeline && { pipeline: { ...PIPELINE, ...pipeline } }),
+		};
+		if (root) await act(async () => useHomeRepoStore.getState().refresh());
+		else await mount(<InboxView leading={null} onMissing={() => {}} />);
+	};
+	const text = (name: string) =>
+		Array.from(container?.querySelectorAll(`[data-home-${name}]`) ?? [], item => item.textContent);
+
+	it("sums an empty inbox up in one line and opens every stage and reason", async () => {
+		await show({
+			rejected: 2,
+			droppedByReason: {
+				firewall_blocked: 1,
+				waiting_for_quorum: 50,
+				unsupported_command: 7,
+				no_verified_check: 32,
+				evidence_expired: 0,
+			},
+		});
+		expect(text("pipeline")).toEqual(["Turns 1,234 · Verified 9 · Candidates 3 · Published 1"]);
+		// A vote still to come is no loss, however often it was tried.
+		expect(text("drop")).toEqual(["No check 32", "Unsupported command 7"]);
+		expect(text("next-run")).toEqual([]);
+		expect(text("figure")).toEqual([]);
+		await press("[data-home-pipeline]");
+		expect(container?.querySelector("[data-home-pipeline]")?.getAttribute("aria-expanded")).toBe("true");
+		expect(text("figure")).toEqual([
+			"Turns 1,234",
+			"Tracked 40",
+			"Verified 9",
+			"Candidates 3",
+			"Queued 1",
+			"Vote waits 50",
+			"Published 1",
+			"Rejected 2",
+			"No check 32",
+			"Unsupported command 7",
+			"Firewall blocked 1",
+		]);
+		expect(text("drop")).toEqual([]);
+	});
+
+	it("shows the next run and the votes only while proposals wait", async () => {
+		const waiting = {
+			nextCuratorAt: Date.now() + 12 * 60_000 - 5000,
+			quorumStatus: { requiredVotes: 2, receivedVotes: 1, reason: "head_mismatch" },
+		} as const;
+		await show(waiting, 2);
+		expect(text("next-run")).toEqual(["Next run in 12m"]);
+		expect(text("quorum")).toEqual(["Votes 1 · Need 2 · HEAD mismatch"]);
+		expect(text("pipeline")).toEqual([]);
+		for (const [reason, label] of [
+			["offline", "Offline"],
+			["membership_changed", "Devices changed"],
+			["vote_refused", "Vote refused"],
+		] as const) {
+			await show({ ...waiting, quorumStatus: { ...waiting.quorumStatus, reason } }, 2);
+			expect(text("quorum")).toEqual([`Votes 1 · Need 2 · ${label}`]);
+		}
+		// Past its time, reached, and with something lost on the way.
+		const reached = { requiredVotes: 2, receivedVotes: 2, reason: null };
+		await show({ nextCuratorAt: Date.now() - 1, quorumStatus: reached, rejected: 1 }, 2);
+		expect(text("next-run")).toEqual(["Running soon"]);
+		expect(text("quorum")).toEqual(["Votes 2 · Need 2"]);
+		expect(text("pipeline")).toHaveLength(1);
+		// Nothing waits any more: an old failed ballot is no news.
+		await show(waiting);
+		expect(text("next-run")).toEqual([]);
+		expect(text("quorum")).toEqual([]);
+		expect(text("pipeline")).toHaveLength(1);
+	});
+
+	it("draws nothing for a host that sends no counters", async () => {
+		await show(undefined, 2);
+		expect(text("curator")).toEqual(["Rule-based"]);
+		for (const name of ["pipeline", "next-run", "quorum", "drop"]) expect(text(name)).toEqual([]);
+	});
 });
 
 it("links a blocked path to the inbox and treats a bounded scan's total as a minimum", async () => {

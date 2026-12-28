@@ -4,7 +4,9 @@
  * `?home=pending` awaits sign-in to a paired choice.
  * A save moves only the generation, as the service's does: the head follows a moment later with the push, and never
  * with `?homeOffline=1`. `?homeDocs=<n>` adds that many documents, for the graph and the list at scale.
- * `?homeBlocked=1` refuses a connection or sync at the firewall. Saves, renames, undo and the curator change
+ * `?homeBlocked=1` refuses a connection or sync at the firewall. `?homePipeline=dropped` has an empty inbox and the
+ * reasons nothing reached it, `?homePipeline=waiting` holds proposals a missing vote keeps back. Without it the host is
+ * one that sends no counters yet. Saves, renames, undo and the curator change
  * the state here and are announced as the native service announces them.
  */
 import { EMPTY_GITHUB_AUTH_STATE, type GithubAuthState } from "../../shared/github-auth";
@@ -18,6 +20,7 @@ import type {
 	HomeManage,
 	HomeManageResult,
 	HomeNode,
+	HomePipeline,
 	HomeRead,
 	HomeReadResult,
 	HomeReceipt,
@@ -51,6 +54,7 @@ const BLOCKED: HomeBlocked | undefined =
 				],
 			}
 		: undefined;
+const PIPELINE = query.get("homePipeline");
 const PUSH_MS = 300;
 const NOW = Date.now();
 const HOUR = 3_600_000;
@@ -60,6 +64,40 @@ const page = (fields: Record<string, string>, body: string) =>
 	`---\n${Object.entries(fields)
 		.map(([key, value]) => `${key}: ${value}`)
 		.join("\n")}\n---\n${body}`;
+
+const PIPELINES: Record<string, HomePipeline> = {
+	dropped: {
+		completedTurns: 48,
+		trackerPreserved: 41,
+		checksVerified: 9,
+		candidatesCreated: 3,
+		queued: 1,
+		published: 1,
+		rejected: 2,
+		droppedByReason: {
+			no_verified_check: 32,
+			unsupported_command: 7,
+			no_reusable_candidate: 6,
+			evidence_expired: 1,
+			firewall_blocked: 1,
+			waiting_for_quorum: 2,
+		},
+		nextCuratorAt: null,
+		quorumStatus: { requiredVotes: 2, receivedVotes: 2, reason: null },
+	},
+	waiting: {
+		completedTurns: 6,
+		trackerPreserved: 6,
+		checksVerified: 2,
+		candidatesCreated: 2,
+		queued: 2,
+		published: 0,
+		rejected: 0,
+		droppedByReason: { waiting_for_quorum: 3 },
+		nextCuratorAt: NOW + 12 * 60_000,
+		quorumStatus: { requiredVotes: 2, receivedVotes: 1, reason: "offline" },
+	},
+};
 
 const DOCUMENTS: Record<string, string> = {
 	"AGENTS.md": "# 에이전트 안내\n\n작업을 시작하기 전에 [[index]]와 관련 [[프로젝트 지도]]를 읽는다.\n",
@@ -272,6 +310,8 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 			5 * HOUR,
 		),
 	];
+	let pipeline = PIPELINE === null ? undefined : PIPELINES[PIPELINE];
+	if (PIPELINE === "dropped") inbox = [];
 	const refactors: HomeRefactor[] = [];
 	const learning: HomeReceipt[] = [
 		{
@@ -388,6 +428,7 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 								curatorDevice: BLOCKED ? { name: "Mac Studio" } : "local",
 								jitHits: 12,
 								autoSkills: 3,
+								...(pipeline && { pipeline }),
 							},
 						}
 					: null,
@@ -611,6 +652,13 @@ export function createHomeRepoFixture(emit: (channel: string, payload: unknown) 
 				]);
 				learning.unshift({ ...receipt, state: "published", commit: oid, curator: engine });
 			}
+			if (pipeline)
+				pipeline = {
+					...pipeline,
+					published: pipeline.published + inbox.length,
+					nextCuratorAt: null,
+					quorumStatus: { requiredVotes: 2, receivedVotes: 2, reason: null },
+				};
 			inbox = [];
 			return { snapshot: push() };
 		}
