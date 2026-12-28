@@ -124,12 +124,11 @@ impl Part {
                 file.read_exact(&mut record).map_err(|_| "unreadable")?;
                 f.outbox(&record, cutoff).ok_or(INVALID)?;
             }
-            Part::Image(f, i) => {
+            Part::Image(f, i)
                 if meta.len() != f.size() as u64
-                    || !image(file, f.size(), i).map_err(|_| "unreadable")?
-                {
-                    return Err(INVALID);
-                }
+                    || !image(file, f.size(), i).map_err(|_| "unreadable")? =>
+            {
+                return Err(INVALID);
             }
             _ => {}
         }
@@ -140,7 +139,7 @@ impl Part {
 fn image(mut file: &File, size: usize, i: usize) -> io::Result<bool> {
     let mut header = [0; 12];
     file.read_exact(&mut header)?;
-    if &header[..11] != b"\x89PNG\r\n\x1a\n\x01\x02\x03" || header[11] != [b'1', b'2'][i] {
+    if &header[..11] != b"\x89PNG\r\n\x1a\n\x01\x02\x03" || header[11] != b"12"[i] {
         return Ok(false);
     }
     let mut buffer = [0; 32 * 1024];
