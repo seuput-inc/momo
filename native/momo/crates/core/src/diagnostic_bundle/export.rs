@@ -1,6 +1,6 @@
 //! Authorize, choose the destination, request a redacted archive on its owning tab, and release
 //! that exact tab's archive after publishing (or on any failure). The port never selects local files.
-use super::{Params, REPORT, publish};
+use super::{Input, Params, REPORT, publish};
 use crate::ipc::{IpcContext, shell_request};
 use crate::pool::{self, CommandTarget};
 use crate::remote::devices::tab::RemoteTab;
@@ -100,6 +100,7 @@ pub(super) async fn run(ctx: IpcContext, args: Vec<Value>) -> Result<Option<Valu
 
 enum Source {
     Local(LocalLane),
+    DiagnosticsOnly,
     Peer { window: i64, tab: Arc<RemoteTab> },
 }
 
@@ -119,8 +120,21 @@ async fn source(ctx: &IpcContext, req: &Value) -> Result<Option<Source>, Fault> 
     };
     if let (Some(window), Some(tab)) = (window, tab) {
         match pool::ipc_command_target(None, window, Some(tab.into())).await? {
-            Some(CommandTarget::Local(_, lane)) if lane.local_spawn().await.is_some() => {
-                return Ok(Some(Source::Local(lane)));
+            Some(CommandTarget::Local(_, lane)) => {
+                if lane.local_spawn().await.is_some() {
+                    return Ok(Some(Source::Local(lane)));
+                }
+                // Only the agent's anonymized request for its own live adapter
+                // can omit the OMP archive. Never downgrade a failed stock dump.
+                if req["forAgent"] == true
+                    && req["anonymized"] == true
+                    && req.get("tabId").is_some()
+                    && req.get("sessionPath").is_none()
+                    && req.get("device").is_none()
+                    && lane.ready_adapter().await
+                {
+                    return Ok(Some(Source::DiagnosticsOnly));
+                }
             }
             Some(CommandTarget::Peer(tab)) => return Ok(Some(Source::Peer { window, tab })),
             _ => {}
@@ -190,6 +204,13 @@ async fn export(ctx: &IpcContext, req: &Value, source: &Source) -> Result<Value,
     // or change the anonymization choice, just as in the hosted dump_session_archive command.
     let grant;
     let dump = match source {
+        Source::DiagnosticsOnly => {
+            let file = write_bundle(ctx, req, file, Input::DiagnosticsOnly).await?;
+            return Ok(
+                json!({"ok":true, "path":file, "files":[REPORT], "subagentCount":0,
+                "anonymized":true, "diagnosticsOnly":true}),
+            );
+        }
         Source::Local(lane) => {
             grant = crate::archive::Temporary::reserve().await?;
             let raw = lane
@@ -299,7 +320,7 @@ async fn publish_dump(
         }
         _ => None,
     };
-    let bin = if let Some((read, bytes)) = remote {
+    let input = if let Some((read, bytes)) = remote {
         let read = read.unwrap_or(Value::Null);
         if read["ok"] != true {
             let mut result = json!({"ok":false, "error":read["error"].as_str().unwrap_or("The host's archive could not be read")});
@@ -314,25 +335,15 @@ async fn publish_dump(
                 "The host's archive was truncated",
             ));
         }
-        Some(
+        Input::Peer(
             bytes.ok_or_else(|| {
                 Fault::new("remote_protocol", "The host's archive bytes are missing")
             })?,
         )
     } else {
-        None
+        Input::Local(archive.path.into())
     };
-    let diagnostics = crate::diagnostics::build(ctx.clone(), vec![])
-        .await?
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .ok_or_else(|| Fault::internal("Diagnostics report is missing"))?;
-    let params = Params {
-        file: file.into(),
-        unique: req["destination"]["kind"] == "downloads",
-        source: bin.is_none().then(|| archive.path.into()),
-        diagnostics,
-    };
-    let file = publish(params, bin).await?;
+    let file = write_bundle(ctx, req, file, input).await?;
     archive.files.push(REPORT.into());
     let mut result = json!({"ok":true, "path":file, "files":archive.files, "subagentCount":archive.subagent_count, "anonymized":archive.anonymized});
     if !archive.dropped.is_empty() {
@@ -342,6 +353,24 @@ async fn publish_dump(
         result["subagentError"] = json!(error);
     }
     Ok(result)
+}
+
+async fn write_bundle(
+    ctx: &IpcContext,
+    req: &Value,
+    file: String,
+    input: Input,
+) -> Result<std::path::PathBuf, Fault> {
+    let diagnostics = crate::diagnostics::build(ctx.clone(), vec![])
+        .await?
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .ok_or_else(|| Fault::internal("Diagnostics report is missing"))?;
+    let params = Params {
+        file: file.into(),
+        unique: req["destination"]["kind"] == "downloads",
+        diagnostics,
+    };
+    publish(params, input).await
 }
 
 #[cfg(test)]
@@ -432,6 +461,99 @@ mod tests {
                 json!({"type":"discard_session_archive","path":"/tmp/old.zip"}),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_live_adapter_diagnostic_bundle_saves_only_redacted_momo_diagnostics() {
+        use std::io::Read;
+
+        // The desktop pool and its shell port are process-wide. Use the same isolated
+        // local Codex tab as the paired transcript tests, with no provider process.
+        const CHILD: &str = "MOMO_TEST_ADAPTER_BUNDLE";
+        let profile = tempfile::tempdir().unwrap();
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "diagnostic_bundle::export::tests::a_live_adapter_diagnostic_bundle_saves_only_redacted_momo_diagnostics"])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", profile.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        crate::server::registry();
+        let (shell, _out, mut frames) = crate::server::Events::capture();
+        let port = crate::ipc::test_shell(Some(&shell)).unwrap();
+        let mut commands =
+            crate::pool::peer::test_owner(shell.clone(), profile.path().into()).await;
+        let ctx = IpcContext {
+            user_data: Some(profile.path().into()),
+            caller: serde_json::from_value(
+                json!({"key":"agent-7","window":7,"nativeWindow":false}),
+            )
+            .unwrap(),
+        };
+        let req = json!({"tabId":"paired-holder","anonymized":true,"forAgent":true,
+            "destination":{"kind":"downloads"}});
+        let file = profile.path().join("report.zip");
+        let call = crate::ipc::test_call(&ctx, "sessions:dump-bundle", req.clone());
+        tokio::pin!(call);
+        for (method, reply) in [
+            ("diagnosticBundle.destination", json!(file)),
+            (
+                "diagnostics.facts",
+                json!({
+                    "system":{"appVersion":"1","packaged":true,"electron":"shell","chrome":"?",
+                        "platform":"darwin","arch":"arm64","osRelease":"25","osVersion":"26"},
+                    "display":{"rendering":"hardware"},
+                    "logLines":["token=private-marker"],"probeLines":[]
+                }),
+            ),
+        ] {
+            let frame = tokio::select! {
+                result = &mut call => panic!("ended before {method}: {result}"),
+                frame = frames.recv() => frame.unwrap(),
+            };
+            let message: Value = serde_json::from_slice(frame.parts().0).unwrap();
+            let ask = &message["data"];
+            assert_eq!(ask["method"], method);
+            crate::ports::apply_answer(&port, ask["ask"].as_u64().unwrap(), Ok(&reply.to_string()));
+        }
+        let result = call.await;
+        assert_eq!(result["ok"], true, "{result}");
+        assert_eq!(result["diagnosticsOnly"], true);
+        assert_eq!(result["files"], json!([REPORT]));
+        let mut zip = zip::ZipArchive::new(std::fs::File::open(&file).unwrap()).unwrap();
+        assert_eq!(zip.len(), 1);
+        let mut text = String::new();
+        zip.by_name(REPORT)
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        assert!(text.contains("token=<secret>") && !text.contains("private-marker"));
+        for unsupported in [
+            json!({"tabId":"paired-holder","anonymized":false,"forAgent":true}),
+            json!({"tabId":"paired-holder","anonymized":true}),
+            json!({"sessionPath":"/test/held.jsonl","anonymized":true,"forAgent":true}),
+            json!({"tabId":"missing","anonymized":true,"forAgent":true}),
+        ] {
+            assert!(
+                source(&ctx, &unsupported).await.unwrap().is_none(),
+                "{unsupported}"
+            );
+        }
+        let mut other = ctx.clone();
+        other.caller.window = Some(8);
+        assert!(source(&other, &req).await.unwrap().is_none());
+        assert!(commands.try_recv().is_err());
+        crate::pool::peer::test_close().await;
+        crate::ipc::test_shell(None);
+        port.close();
     }
 
     #[tokio::test]

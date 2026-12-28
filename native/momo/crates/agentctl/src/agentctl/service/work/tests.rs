@@ -554,6 +554,10 @@ async fn compare_discovers_a_linked_checkout_without_granting_a_merge_binding() 
     let checkout = root.0.join("worker");
     let cwd = checkout.to_str().unwrap();
     crate::git::repo_at(&repo);
+    crate::git::sh(&repo, &["branch", "test"]);
+    std::fs::write(repo.join("upstream"), "inherited\n").unwrap();
+    crate::git::sh(&repo, &["add", "upstream"]);
+    crate::git::sh(&repo, &["commit", "-qm", "base change"]);
     crate::git::sh(&repo, &["worktree", "add", "-qb", "task", cwd, "main"]);
     std::fs::write(checkout.join("README.md"), "new content\n").unwrap();
     crate::git::sh(&checkout, &["commit", "-qam", "worker change"]);
@@ -582,6 +586,22 @@ async fn compare_discovers_a_linked_checkout_without_granting_a_merge_binding() 
         assert!(!text.contains("beta0002"), "{text}");
         assert!(!text.contains("ready to merge with momo_merge"), "{text}");
     }
+    // The primary checkout can switch branches after a worker forks. Comparison
+    // and the Git line on a done report must still describe only that worker.
+    crate::git::sh(&repo, &["checkout", "-q", "test"]);
+    let (text, error) = run(&control, "momo_compare", json!({})).await;
+    assert!(!error, "{text}");
+    assert!(
+        text.contains("branch task → main: 1 commit(s) ahead, 1 file(s) changed"),
+        "{text}"
+    );
+    assert!(!text.contains("inherited"), "{text}");
+    assert!(text.contains("merge: no conflict with test"), "{text}");
+    let tree = control.host.linked_checkout(cwd, None).await.unwrap();
+    let branch = control.host.branch_facts(&tree, None).await.unwrap();
+    let report = crate::agentctl::rules::custody::custody_of(&branch, &["README.md".into()]);
+    assert_eq!(report.line, "Git (task): 1 commit(s) not in main yet.");
+    assert_eq!(report.gap, None);
     assert!(control.host.state().tabs[1].worktree.is_none());
     assert!(
         control
@@ -602,6 +622,10 @@ async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
         main_of(|method, args| match method {
             "branchFacts" if branch_of(args) == "omp/agent/b" => {
                 let mut facts = facts("omp/agent/b", 3);
+                facts["baseBranch"] = json!("test");
+                facts["comparisonBase"] = json!("main");
+                facts["commitsAhead"] = json!(0);
+                facts["commitsToMerge"] = json!(2);
                 facts["commitsBehind"] = json!(12);
                 Some(facts)
             }
@@ -633,6 +657,12 @@ async fn compare_gives_each_branch_its_facts_its_answer_and_runs_no_tests() {
         "{text}"
     );
     assert_eq!(text.matches("behind main").count(), 1, "{text}");
+    assert!(
+        text.contains(
+            "momo_merge targets the parent checkout (test) and would bring in 2 commit(s)"
+        ),
+        "{text}"
+    );
     assert!(text.contains("Compare runs no tests"), "{text}");
     // Reading them counts as collecting their answers.
     assert!(control.mem().collected.contains("alpha001"));
@@ -1466,6 +1496,58 @@ async fn create_models_reads_only_model_roles_on_the_selected_computer() {
             .await
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn a_bot_home_diagnostic_bundle_defaults_to_its_own_visible_tab() {
+    for hidden in [false, true] {
+        let mut state = family();
+        state["tabs"][0]["botChatId"] = json!("ada");
+        state["tabs"][0]["hidden"] = json!(hidden);
+        let (control, asked) = rig(
+            state,
+            Caps {
+                app_ports: true,
+                ..Default::default()
+            },
+            main_of(|method, args| {
+                (method == "appPorts.invoke").then(|| {
+                    assert_eq!(args["channel"], "sessions:dump-bundle");
+                    assert_eq!(
+                        args["args"],
+                        json!([{
+                            "tabId":"main0001","forAgent":true,"anonymized":true,
+                            "destination":{"kind":"downloads"}
+                        }])
+                    );
+                    json!({"ok":true,"path":"/out.zip","files":["momo-diagnostics.txt"],
+                        "anonymized":true,"diagnosticsOnly":true})
+                })
+            }),
+        );
+        let (text, error) = run(
+            &control,
+            "momo_app",
+            json!({"action":"sessions.dump_bundle"}),
+        )
+        .await;
+        assert_eq!(error, hidden, "{text}");
+        if hidden {
+            assert!(text.contains("hid"), "{text}");
+            assert!(
+                !asked
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(m, _)| m == "appPorts.invoke")
+            );
+        } else {
+            assert!(
+                text.contains("/out.zip") && text.contains("no transcript"),
+                "{text}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
@@ -5308,6 +5390,72 @@ async fn a_lost_peer_create_answer_is_settled_from_its_host_receipt() {
     assert!(!root.0.join("Ada-2").exists());
     std::fs::write(files.bots.as_ref().unwrap(), "{").unwrap();
     assert!(host.bots().peer_created("peer", "host-key").is_err());
+}
+
+#[tokio::test]
+async fn bot_list_on_reads_only_the_named_paired_hosts_current_bots() {
+    let root = Scratch::new();
+    let (control, asked, _) = ada(&root, Mails::default(), |method, args| {
+        (method == "args.parse").then(|| super::super::desktop::args::parse(args))
+    })
+    .await;
+    let mut world = bot_world(&control.bot_named("Ada").unwrap().folder);
+    world["devices"] = json!([
+        {"id":"dev-a","name":"Office Mac","state":"online"},
+        {"id":"dev-b","name":"Office PC","state":"offline"}
+    ]);
+    crate::ports::apply_state(control.host.port(), 1, &world.to_string()).unwrap();
+    let list = |device: &str| {
+        control.run(
+            "bot1",
+            "momo_bot",
+            json!({"action":"list","device":device}),
+            None,
+        )
+    };
+    let seed = json!({
+        "kind":"seed","version":"1","counts":{},"open":[],
+        "bots":[{"id":"bot-b","name":"Bea","folder":"/private","home":"private.jsonl"}]
+    });
+    for device in ["dev-a", "dev-b", "unpaired"] {
+        control.bots_remote(&json!({"device":device,"online":true,"feed":seed}));
+    }
+    for device in ["Office Mac", "dev-a"] {
+        let out = list(device).await;
+        assert!(!out.is_error, "{}", out.text);
+        assert!(out.text.contains("Office Mac") && out.text.contains("Bea (id bot-b)"));
+        assert!(!out.text.contains("Ada") && !out.text.contains("private"));
+    }
+    for device in ["Office", "unpaired", "dev-b", " "] {
+        let out = list(device).await;
+        assert!(out.is_error, "{device}: {}", out.text);
+    }
+    let pause = json!({"action":"pause","bot":"Ada","device":"dev-a"});
+    assert!(
+        control
+            .run("main0001", "momo_bot", pause, None)
+            .await
+            .is_error
+    );
+    assert!(!control.bot_named("Ada").unwrap().paused);
+    for online in [false, true] {
+        control.bots_remote(&json!({"device":"dev-a","online":online}));
+        assert!(list("dev-a").await.is_error);
+    }
+    control.bots_remote(&json!({
+        "device":"dev-a","online":true,
+        "change":{"version":"2","state":{"bots":[],"items":[]}}
+    }));
+    let empty = list("dev-a").await;
+    assert!(!empty.is_error && empty.text.contains("No bots on Office Mac"));
+    assert!(list("local").await.text.contains("Ada"));
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(m, _)| m == "botsCommand")
+    );
 }
 
 #[tokio::test]

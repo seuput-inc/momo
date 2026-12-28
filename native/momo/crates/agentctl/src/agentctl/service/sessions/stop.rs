@@ -604,10 +604,13 @@ impl AgentControl {
         let mut unlanded: Vec<String> = Vec::new();
         if let Some(facts) = facts {
             if !facts.merged {
-                unlanded.push(format!(
-                    "{} commit(s) not in the base or its upstream",
-                    number(facts.commits_ahead as f64)
-                ));
+                unlanded.push(match facts.commits_to_merge.filter(|&count| count > 0) {
+                    Some(count) => format!(
+                        "{} commit(s) not in the parent checkout",
+                        number(count as f64)
+                    ),
+                    None => "unmerged commits (count unavailable)".to_owned(),
+                });
             }
             if facts.uncommitted != 0 {
                 unlanded.push(format!(
@@ -1061,6 +1064,78 @@ impl AgentControl {
 #[cfg(test)]
 mod close_tests {
     use super::*;
+    use crate::agentctl::service::Files;
+    use crate::agentctl::service::host::{Caps, Services};
+    use crate::agentctl::service::tests::{port_for, rig_with_port};
+    use crate::agentctl::service::tuning::Tuning;
+    use crate::git::sh;
+
+    #[tokio::test]
+    async fn fork_comparison_cannot_hide_commits_in_the_removal_warning() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("base");
+        crate::git::repo_at(&main);
+        sh(&main, &["checkout", "-qb", "feat"]);
+        for file in ["one", "two"] {
+            std::fs::write(main.join(file), file).unwrap();
+            sh(&main, &["add", file]);
+            sh(&main, &["commit", "-qm", file]);
+        }
+        let tree = WorktreeRef {
+            path: dir.path().join("worker").to_string_lossy().into_owned(),
+            branch: "worker".into(),
+            base_cwd: main.to_string_lossy().into_owned(),
+        };
+        sh(
+            &main,
+            &["worktree", "add", "-qb", "worker", &tree.path, "feat"],
+        );
+        sh(&main, &["checkout", "-q", "main"]);
+        sh(&main, &["branch", "-D", "feat"]);
+        let (control, _) = rig_with_port(
+            port_for(json!({"enabled":true,"tabs":[]})),
+            Caps {
+                services: Services::Desktop,
+                ..Caps::default()
+            },
+            &Files::default(),
+            Tuning::default(),
+            |_, _| unreachable!(),
+        );
+        let facts = control.host.branch_facts(&tree, None).await.unwrap();
+        assert_eq!(facts.commits_ahead, 0);
+        assert!(!facts.merged);
+        let warning = control.kept_worktree(&tree, None).await;
+        assert!(
+            warning.contains("2 commit(s) not in the parent checkout"),
+            "{warning}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fork_comparison_without_a_parent_count_does_not_claim_zero() {
+        let tree = WorktreeRef {
+            path: "/worker".into(),
+            branch: "worker".into(),
+            base_cwd: "/base".into(),
+        };
+        let (control, _) = rig_with_port(
+            port_for(json!({"enabled":true,"tabs":[]})),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            |_, _| {
+                Ok(
+                    json!({"branch":"worker","baseBranch":"main","comparisonBase":"feat","commitsAhead":0,"merged":false}),
+                )
+            },
+        );
+        let warning = control.kept_worktree(&tree, None).await;
+        assert!(
+            warning.contains("unmerged commits (count unavailable)"),
+            "{warning}"
+        );
+    }
 
     #[test]
     fn only_the_pending_tab_can_answer_and_only_once() {

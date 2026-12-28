@@ -46,7 +46,7 @@
 		{"prefix": ["momo", "device", "list"], "requires": [], "flags": ["--json"], "spaced": true},
 		{"prefix": ["momo", "worktree", "ps"], "requires": [], "flags": ["--repo=", "--device=", "--limit=", "--since=", "--json"], "spaced": true},
 		{"prefix": ["momo", "bot", "item", "list"], "requires": [], "flags": ["--status=", "--json"], "spaced": true},
-		{"prefix": ["momo", "bot", "list"], "requires": [], "flags": ["--json"], "spaced": true},
+		{"prefix": ["momo", "bot", "list"], "requires": [], "flags": ["--on=", "--json"], "spaced": true},
 		{"prefix": ["momo", "bot", "work", "list"], "requires": [], "flags": ["--json"], "spaced": true},
 		{"prefix": ["momo", "skills", "list"], "requires": [], "flags": ["--json"], "spaced": true},
 		{"prefix": ["momo", "sessions"], "requires": [], "flags": ["--scope=", "--device=", "--folder=", "--status=", "--mine", "--query=", "--limit=", "--json"], "spaced": true},

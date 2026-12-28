@@ -186,6 +186,16 @@ impl AgentControl {
         }
     }
 
+    /// `--on` lookups report an offline host immediately.
+    pub(super) fn online_device(&self, wanted: &str) -> R<Option<ControlDevice>> {
+        match self.device(wanted)? {
+            Some(host) if host.state != DeviceState::Online => {
+                fail(format!("{} is offline.", host.name))
+            }
+            device => Ok(device),
+        }
+    }
+
     /// `#reach`: a paired device once its link is up: waited for `link_wait_ms` while it connects or reconnects, so a
     /// blip never fails a call. A device that stays away fails with what to do.
     pub async fn reach(&self, device: ControlDevice) -> R<ControlDevice> {

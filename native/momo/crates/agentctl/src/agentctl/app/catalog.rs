@@ -1940,9 +1940,14 @@ async fn h_sessions_dump_bundle<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Done {
     }
     let files: Vec<String> = string_list(result.get("files"));
     let path = js_string(result.get("path"));
+    let omitted = if result["diagnosticsOnly"] == true {
+        " This backend has no OMP archive, so the ZIP contains no transcript."
+    } else {
+        ""
+    };
     Ok(ActionResult::changed(
         format!(
-            "Saved the {}diagnostic bundle ({}) to {path}.",
+            "Saved the {}diagnostic bundle ({}) to {path}.{omitted}",
             if truthy(result.get("anonymized")) {
                 "anonymized "
             } else {

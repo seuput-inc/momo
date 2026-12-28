@@ -1735,6 +1735,14 @@ impl AgentControl {
         tabs: &[ControlTab],
         args: BotArgs,
     ) -> R<String> {
+        if let Some(device) = args.device.as_deref() {
+            if args.action != "list" {
+                return fail("Only list takes a device.");
+            }
+            if let Some(host) = self.online_device(device)? {
+                return self.paired_bots_text(&host);
+            }
+        }
         // From a bot's own chat the bot may go unnamed.
         let own = || {
             self.bot_of_folder(&caller.cwd)
@@ -2023,6 +2031,25 @@ impl AgentControl {
             }
         }
         Ok(ids)
+    }
+
+    /// List just the names and ids the paired host already shared.
+    fn paired_bots_text(&self, host: &ControlDevice) -> R<String> {
+        let across = self.across();
+        let Some(bots) = across.copies.current_bots(&host.id) else {
+            return fail(format!(
+                "No current bot list from {}. Try again later.",
+                host.name
+            ));
+        };
+        if bots.is_empty() {
+            return Ok(format!("No bots on {}.", host.name));
+        }
+        let mut lines = vec![format!("Bots on {}:", host.name)];
+        for (id, name) in bots {
+            lines.push(format!("- {name} (id {id})"));
+        }
+        Ok(lines.join("\n"))
     }
 
     /// What `momo_bot list` says.

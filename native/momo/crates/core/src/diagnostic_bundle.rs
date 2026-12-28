@@ -17,8 +17,13 @@ use crate::server::{Fault, Scope};
 
 const REPORT: &str = "momo-diagnostics.txt";
 
+enum Input {
+    Local(PathBuf),
+    Peer(Vec<u8>),
+    DiagnosticsOnly,
+}
+
 struct Params {
-    source: Option<PathBuf>,
     file: PathBuf,
     unique: bool,
     diagnostics: String,
@@ -29,19 +34,16 @@ pub(crate) fn ipc_sessions_dump_bundle(ctx: IpcContext, args: Vec<Value>) -> Han
     Box::pin(export::run(ctx, args))
 }
 
-async fn publish(params: Params, bin: Option<Vec<u8>>) -> Result<PathBuf, Fault> {
+async fn publish(params: Params, input: Input) -> Result<PathBuf, Fault> {
     let scope = Scope::detached();
     let worker_scope = scope.clone();
-    let worker = tokio::task::spawn_blocking(move || match (&params.source, bin) {
-        (Some(path), None) => {
-            let input = File::open(path).map_err(|e| failed(path, e))?;
-            save(BufReader::new(input), &params, &worker_scope)
+    let worker = tokio::task::spawn_blocking(move || match input {
+        Input::Local(path) => {
+            let input = File::open(&path).map_err(|e| failed(&path, e))?;
+            save(Some(BufReader::new(input)), &params, &worker_scope)
         }
-        (None, Some(bytes)) => save(Cursor::new(bytes), &params, &worker_scope),
-        _ => Err(Fault::new(
-            "invalid_params",
-            "Expected a local archive or host bytes",
-        )),
+        Input::Peer(bytes) => save(Some(Cursor::new(bytes)), &params, &worker_scope),
+        Input::DiagnosticsOnly => save(None::<io::Empty>, &params, &worker_scope),
     });
     match tokio::time::timeout(std::time::Duration::from_secs(120), worker).await {
         Ok(result) => result.map_err(Fault::internal)?,
@@ -56,7 +58,7 @@ fn failed(path: &Path, error: io::Error) -> Fault {
     Fault::new("diagnostic_bundle", format!("{}: {error}", path.display()))
 }
 
-fn save(input: impl Read + Seek, params: &Params, scope: &Scope) -> Result<PathBuf, Fault> {
+fn save(input: Option<impl Read + Seek>, params: &Params, scope: &Scope) -> Result<PathBuf, Fault> {
     if scope.cancelled() {
         return Err(Fault::cancelled());
     }
@@ -115,14 +117,12 @@ fn save(input: impl Read + Seek, params: &Params, scope: &Scope) -> Result<PathB
     }
 }
 
-fn assemble(input: impl Read + Seek, out: &mut File, text: &str, scope: &Scope) -> io::Result<()> {
-    let mut archive = ZipArchive::new(input)?;
-    if archive.has_overlapping_entries()? {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "Overlapping ZIP members",
-        ));
-    }
+fn assemble(
+    input: Option<impl Read + Seek>,
+    out: &mut File,
+    text: &str,
+    scope: &Scope,
+) -> io::Result<()> {
     let mut zip = ZipWriter::new(out);
     let report = |zip: &mut ZipWriter<&mut File>| -> io::Result<()> {
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
@@ -130,31 +130,40 @@ fn assemble(input: impl Read + Seek, out: &mut File, text: &str, scope: &Scope) 
         zip.write_all(text.as_bytes())
     };
     let mut wrote_report = false;
-    for index in 0..archive.len() {
-        if scope.cancelled() {
-            return Err(io::Error::other("The request was cancelled"));
-        }
-        let member = archive.by_index(index)?;
-        let name = member.name()?;
-        if member.is_symlink()
-            || member.enclosed_name().is_none()
-            || name.contains(['\\', ':', '\0'])
-            || name
-                .trim_end_matches('/')
-                .split('/')
-                .any(|p| matches!(p, "" | "." | ".."))
-        {
+    if let Some(input) = input {
+        let mut archive = ZipArchive::new(input)?;
+        if archive.has_overlapping_entries()? {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                "Unsafe ZIP member",
+                "Overlapping ZIP members",
             ));
         }
-        if name == REPORT {
-            report(&mut zip)?;
-            wrote_report = true;
-        } else {
-            // Keep stock's compressed bytes without inflating a transcript (or an untrusted host's entry).
-            zip.raw_copy_file(member)?;
+        for index in 0..archive.len() {
+            if scope.cancelled() {
+                return Err(io::Error::other("The request was cancelled"));
+            }
+            let member = archive.by_index(index)?;
+            let name = member.name()?;
+            if member.is_symlink()
+                || member.enclosed_name().is_none()
+                || name.contains(['\\', ':', '\0'])
+                || name
+                    .trim_end_matches('/')
+                    .split('/')
+                    .any(|p| matches!(p, "" | "." | ".."))
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Unsafe ZIP member",
+                ));
+            }
+            if name == REPORT {
+                report(&mut zip)?;
+                wrote_report = true;
+            } else {
+                // Keep stock's compressed bytes without inflating a transcript (or an untrusted host's entry).
+                zip.raw_copy_file(member)?;
+            }
         }
     }
     if !wrote_report {
@@ -182,14 +191,13 @@ mod tests {
     fn captured_members_and_failure_leave_the_chosen_file_intact() {
         let dir = tempfile::tempdir().unwrap();
         let params = Params {
-            source: None,
             file: dir.path().join("chosen.zip"),
             unique: false,
             diagnostics: "report\n".into(),
         };
         let scope = Scope::detached();
         let input = STANDARD.decode(STOCK).unwrap();
-        let path = save(Cursor::new(&input), &params, &scope).unwrap();
+        let path = save(Some(Cursor::new(&input)), &params, &scope).unwrap();
         let saved = std::fs::read(&path).unwrap();
         let mut zip = ZipArchive::new(Cursor::new(&saved)).unwrap();
         assert_eq!(zip.len(), 2);
@@ -201,9 +209,9 @@ mod tests {
             entry.read_to_string(&mut text).unwrap();
             assert_eq!(text, content);
         }
-        assert!(save(Cursor::new(b"not a zip"), &params, &scope).is_err());
+        assert!(save(Some(Cursor::new(b"not a zip")), &params, &scope).is_err());
         scope.cancel();
-        assert!(save(Cursor::new(&input), &params, &scope).is_err());
+        assert!(save(Some(Cursor::new(&input)), &params, &scope).is_err());
         assert_eq!(std::fs::read(path).unwrap(), saved);
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }

@@ -1132,7 +1132,7 @@
     {
       "name": "momo_bot",
       "label": "Momo bot",
-      "description": "Manage bots. home_chat and new_chat resolve the same Home.\noffer creates nothing until the owner accepts the card. create makes a folder without messaging and needs confirmation if agent session management is off. rename moves only default folders to free destinations. pause holds messages until resume and refuses sends. set configures the model, routine approvals, stale_days and reach. Only the owner deletes bots or chooses chat approvals.\nhand makes the home chat a session's opener. Emergency restart_self interrupts and reloads only this bot chat. If MCP fails use MOMO_CLI_COMMAND bot restart-self. In bot chats use connectors for access, reply with the supplied handle and offer_connector for the owner's Connect card. See skill://momo/references/bots.md.",
+      "description": "Manage bots. home_chat and new_chat share one Home.\noffer needs owner approval on its card. create makes a folder without messaging and asks first if agent session management is off. rename moves only default folders to free paths. pause holds messages and blocks sends until resume. set changes model, routine approvals, stale_days and reach. Only the owner deletes bots or sets chat approvals.\nhand sets Home as a session's opener. Emergency restart_self interrupts and reloads only this bot chat. If MCP fails use MOMO_CLI_COMMAND bot restart-self. In bot chats use connectors for access, reply with the supplied handle and offer_connector for the owner's Connect card. See skill://momo/references/bots.md.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -1169,6 +1169,10 @@
           "bot": {
             "type": "string",
             "description": "Bot name or id."
+          },
+          "device": {
+            "type": "string",
+            "description": "list only. Name or id."
           },
           "model": {
             "type": "string",
@@ -3300,6 +3304,12 @@
           "x-trim": true
         },
         "bot": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "x-trim": true
+        },
+        "device": {
           "type": "string",
           "minLength": 1,
           "maxLength": 200,

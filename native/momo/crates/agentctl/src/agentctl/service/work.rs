@@ -355,7 +355,7 @@ impl AgentControl {
                         } else {
                             String::new()
                         };
-                        let to_merge = !facts.merged && facts.commits_ahead > 0;
+                        let to_merge = facts.has_merge_work();
                         let prediction = match &read {
                             Err(reason) => MergePrediction::Unknown {
                                 reason: reason.clone(),
@@ -398,7 +398,7 @@ impl AgentControl {
                         lines.push(format!(
                             "  branch {} → {}: {} commit(s) ahead, {} file(s) changed (+{} −{}){}",
                             facts.branch,
-                            facts.base_branch.as_deref().unwrap_or("(detached)"),
+                            facts.comparison_base().unwrap_or("(detached)"),
                             number(facts.commits_ahead as f64),
                             facts.files.len(),
                             added,
@@ -406,8 +406,7 @@ impl AgentControl {
                             if facts.merged { ", already merged" } else { "" }
                         ));
                         if facts.commits_behind > 0 {
-                            let target =
-                                facts.base_branch.as_deref().unwrap_or("the parent's HEAD");
+                            let target = facts.comparison_base().unwrap_or("the parent's HEAD");
                             lines.push(format!(
                                 "  {} commit{} behind {target} (rebase or merge {target} before landing)",
                                 number(facts.commits_behind as f64),
@@ -425,6 +424,17 @@ impl AgentControl {
                             }
                         ));
                         if to_merge {
+                            if bound
+                                && facts.comparison_base.is_some()
+                                && let Some(target) = &facts.base_branch
+                            {
+                                let count = facts.commits_to_merge.map_or_else(String::new, |n| {
+                                    format!(" and would bring in {} commit(s)", number(n as f64))
+                                });
+                                lines.push(format!(
+                                    "  momo_merge targets the parent checkout ({target}){count}."
+                                ));
+                            }
                             lines.push(format!(
                                 "  {}",
                                 prediction_line(&prediction, facts.base_branch.as_deref())

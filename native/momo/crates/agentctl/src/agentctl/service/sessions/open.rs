@@ -2025,7 +2025,7 @@ impl AgentControl {
                 "the worktree starts {} commit{} behind {}",
                 facts.commits_behind,
                 if facts.commits_behind == 1 { "" } else { "s" },
-                facts.base_branch.as_deref().unwrap_or("the parent's HEAD")
+                facts.comparison_base().unwrap_or("the parent's HEAD")
             )
         })
     }

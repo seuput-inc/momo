@@ -70,6 +70,13 @@ fn coordinator_checks_the_real_target_before_permission() {
     );
     for command in [
         "momo repo list --on 맥북 && momo sessions --scope app",
+        r#""${MOMO_CLI_COMMAND:-momo}" bot item list"#,
+        r#""${MOMO_CLI_COMMAND:-momo}" bot item list | head -40"#,
+        r#"ls /tmp && "${MOMO_CLI_COMMAND:-momo}" bot item list | head -40"#,
+        "momo bot list --on 맥북",
+        r#""${MOMO_CLI_COMMAND:-momo}" bot list --on "Mac Book" | head -40"#,
+        r#"& $env:MOMO_CLI_COMMAND bot list --on=Mini --json"#,
+        r#""%MOMO_CLI_COMMAND%" bot list --on Mini"#,
         "momo skills get momo",
         "ls",
         "git status -sb && git log -n3 --oneline | head -2",
@@ -81,7 +88,8 @@ fn coordinator_checks_the_real_target_before_permission() {
         assert!(
             hook(&root, &root, "Bash", serde_json::json!({"command":command}))
                 .status
-                .success()
+                .success(),
+            "{command}"
         );
     }
     for cmd in [
@@ -90,6 +98,23 @@ fn coordinator_checks_the_real_target_before_permission() {
         "gh run rerun 1",
         "gh release delete tag",
         "momo repo list --on 맥북; touch file",
+        "momo bot list --on",
+        "momo bot item list --on Mini",
+        "momo bot work list --on Mini",
+        "momo bot list --on Mini --model other",
+        "momo bot list --on Mini && momo bot pause Ada",
+        "momo bot list --on Mini | tee file",
+        "momo bot list --on Mini; touch file",
+        "momo bot list --on \"$(touch file)\"",
+        r#"& $env:MOMO_CLI_COMMAND bot list --on 'Mini; touch file'"#,
+        r#""%MOMO_CLI_COMMAND%" bot list --on "Mini%TEMP%""#,
+        #[cfg(windows)]
+        r#""%MOMO_CLI_COMMAND%" bot list --on 'Mac Book'"#,
+        r#"momo bot list --on "Mini\name""#,
+        "momo bot list --on `touch file`",
+        "momo bot list --on Mini > file",
+        "momo bot item list | head -40\nls /tmp",
+        r#"ls "$MOMO_SCRATCH_DIR" && "${MOMO_CLI_COMMAND:-momo}" bot item list | head -40"#,
         "momo sessions --scope app > file",
         "git status || cat notes",
         "git log | git branch -d feature",
