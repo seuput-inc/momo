@@ -38,9 +38,7 @@ fn sessions(profile: PathBuf) -> Closing<'static, Option<Vec<String>>> {
         let stock = crate::sessions::ipc::session_folders(ctx.clone())
             .await
             .ok()?;
-        let catalog = crate::sessions::ipc::ipc_sessions_list(ctx, vec![])
-            .await
-            .ok()??;
+        let catalog = crate::pool::cleanup_catalog(ctx).await.ok()?;
         let held = crate::pool::ipc_held_sessions(Some(crate::pool::DESKTOP))
             .await
             .ok()?;

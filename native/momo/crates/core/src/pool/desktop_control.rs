@@ -23,6 +23,7 @@ mod stored;
 #[cfg(test)]
 pub(super) use stored::LISTED;
 
+pub(crate) use stored::cleanup_catalog;
 pub(super) use stored::profile;
 
 pub(super) async fn stored_sessions(ctx: &Ctx) -> R<Value> {

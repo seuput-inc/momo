@@ -72,26 +72,35 @@ tokio::task_local! {
     pub(in crate::pool) static LISTED: Box<dyn Fn() -> Value>;
 }
 
-/// A display list may legitimately fall back to a partial or older copy.
-/// Cleanup needs positive confirmation from every source before it can
-/// conclude that a folder has no owner.
 pub(super) async fn for_cleanup(ctx: &Ctx) -> R<Value> {
     #[cfg(test)]
     if let Ok(publication) = LISTED.try_with(|rows| rows()) {
         return if publication.is_array() {
             Ok(publication)
         } else {
-            cleanup_rows(ctx, publication)
+            cleanup_rows(publication)
         };
     }
-    let payload = json!({"scope":"global","versioned":true});
-    let publication = ipc::ipc_sessions_list(profile(ctx)?, vec![payload])
-        .await?
-        .ok_or_else(no_desktop)?;
-    cleanup_rows(ctx, publication)
+    let mut sessions = cleanup_catalog(profile(ctx)?).await?;
+    for row in sessions.as_array_mut().ok_or_else(no_desktop)? {
+        let path = row["path"].as_str().ok_or_else(no_desktop)?;
+        row["tabId"] = ctx.session_owner(path, None)["tabId"].clone();
+    }
+    Ok(sessions)
 }
 
-fn cleanup_rows(ctx: &Ctx, mut publication: Value) -> R<Value> {
+/// A display list can fall back to a partial or older copy. Both terminal
+/// history and workspace cleanup need positive confirmation from every
+/// source before concluding that a session no longer exists.
+pub(crate) async fn cleanup_catalog(profile: IpcContext) -> R<Value> {
+    let payload = json!({"scope":"global","versioned":true});
+    let publication = ipc::ipc_sessions_list(profile, vec![payload])
+        .await?
+        .ok_or_else(no_desktop)?;
+    cleanup_rows(publication)
+}
+
+fn cleanup_rows(mut publication: Value) -> R<Value> {
     let incomplete = || {
         Fault::new(
             "sessions_incomplete",
@@ -106,18 +115,14 @@ fn cleanup_rows(ctx: &Ctx, mut publication: Value) -> R<Value> {
     }
     let mut sessions = publication["sessions"].take();
     let rows = sessions.as_array_mut().ok_or_else(incomplete)?;
-    // The versioned IPC preserves its edition even if a tombstone arrived
-    // while the read was pending. Recheck visibility and live ownership.
-    for row in rows.iter_mut() {
-        let path = row["path"]
-            .as_str()
-            .filter(|p| !p.is_empty())
-            .ok_or_else(incomplete)?;
-        if row["cwd"].as_str().is_none_or(str::is_empty) {
-            return Err(incomplete());
-        }
-        row["tabId"] = ctx.session_owner(path, None)["tabId"].clone();
+    if rows.iter().any(|row| {
+        row["path"].as_str().is_none_or(str::is_empty)
+            || row["cwd"].as_str().is_none_or(str::is_empty)
+    }) {
+        return Err(incomplete());
     }
+    // The versioned IPC preserves its edition even if a tombstone arrived
+    // while the read was pending. Recheck visibility.
     rows.retain(|row| {
         !crate::sessions::deleted::has(row["path"].as_str().unwrap_or_default(), None)
     });

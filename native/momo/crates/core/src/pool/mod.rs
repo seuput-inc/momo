@@ -39,7 +39,9 @@ mod desktop_checkout;
 mod desktop_control;
 #[cfg(test)]
 pub(crate) use desktop_control::test_invoke;
-pub(crate) use desktop_control::{discard_item_tree, worker_worktree, worktree_on};
+pub(crate) use desktop_control::{
+    cleanup_catalog, discard_item_tree, worker_worktree, worktree_on,
+};
 mod desktop_events;
 mod desktop_gui;
 mod desktop_watch;
