@@ -19,7 +19,14 @@ import type { ScheduleEvent, ScheduleFrequency } from "./schedules";
 import type { HubSkill, SkillHubAnswer, SkillHubParams, SkillPreview } from "./skills-hub";
 import type { ApprovalMode } from "./tool-approval";
 
-export { isLeftover, isMarkerDressing, isQuietResult, NO_REPLY } from "../../resources/gui-bridge/modes/quiet-result";
+export {
+	isLeftover,
+	isMarkerDressing,
+	isQuietResult,
+	markerStartOnLine,
+	NO_REPLY,
+	pendingQuietRetry,
+} from "../../resources/gui-bridge/modes/quiet-result";
 
 /**
  * Whether this build has bots: the registry and a way to make the first one (`momo_bot create`, the `momo bot`

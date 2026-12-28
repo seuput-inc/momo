@@ -6,6 +6,7 @@
  * never showed has none.
  */
 import type { AgentMessage } from "../../shared/rpc-types";
+import { withoutNoReply } from "../components/chat/bots/quiet-turns";
 import type { MessagesStore } from "../stores/messages";
 import { sessionRuntimeStore } from "../stores/session-runtime-context";
 import { messageDisplayText } from "./messages";
@@ -30,7 +31,11 @@ export function lastExchange(messages: readonly AgentMessage[]): LastExchange | 
 	let reply: string | undefined;
 	for (let index = messages.length - 1; index >= 0; index--) {
 		const message = messages[index] as AgentMessage;
-		if (message.role === "assistant" && reply === undefined) reply = clip(messageDisplayText(message));
+		if (message.role === "assistant" && reply === undefined) {
+			const shown = withoutNoReply(message);
+			// A quiet ending settles the turn. Don't substitute an earlier progress message.
+			reply = shown ? clip(messageDisplayText(shown)) : "";
+		}
 		if (message.role === "user") {
 			const prompt = clip(messageDisplayText(message));
 			return prompt || reply ? { ...(prompt ? { prompt } : {}), ...(reply ? { reply } : {}) } : null;

@@ -1,9 +1,7 @@
-import { isLeftover, isMarkerDressing, NO_REPLY } from "../../../../shared/bots";
+import { isLeftover, isMarkerDressing, markerStartOnLine, NO_REPLY, pendingQuietRetry } from "../../../../shared/bots";
 import type { AgentMessage, MessageContent } from "../../../../shared/rpc-types";
-import { resultDetails } from "../../../lib/format";
 import { isRenderableMessageText } from "../../../lib/messages";
 import type { MessagesStore } from "../../../stores/messages";
-import { parseTodoReminder } from "../todo-reminder";
 
 /**
  * How a finished answer's turn ended, across backends: stock writes `stop`, an ACP agent (Antigravity, Claude Code)
@@ -32,16 +30,18 @@ function startsApart(text: string, line: number, seam: number, seams: readonly n
 	if (markerStart(text.slice(0, seam), seams) >= 0) return true;
 	// A blank at the seam, a quote's or another line mark, an opening `**` or an open code span means one line, cut in two.
 	return (
-		!/(?:^|[\s\u0085>#-])[*_`~]*$/.test(left) &&
-		!/^[\s\u0085]/.test(text.slice(seam)) &&
+		!/^\s*(?:>|[\w.]+$)/.test(left) &&
+		!/(?:^|[\s\u0085>#"'“‘-])[*_`~]*$/.test(left) &&
+		!/^[\s\u0085.,;:!·…。、，．！：；]/.test(text.slice(seam)) &&
 		left.split("`").length % 2 === 1
 	);
 }
 
 /** Where the line that a marker at `at` stands alone on starts, or -1. A content block can start one too. */
 function markerLine(text: string, at: number, seams: readonly number[]): number {
+	const start = markerStartOnLine(text, at);
+	if (start >= 0) return start;
 	const line = text.lastIndexOf("\n", at) + 1;
-	if (isMarkerDressing(text.slice(line, at))) return line;
 	for (const seam of seams)
 		if (seam > line && seam <= at && isMarkerDressing(text.slice(seam, at)))
 			return startsApart(text, line, seam, seams) ? seam : -1;
@@ -83,6 +83,7 @@ function partialMarkerStart(text: string, seams: readonly number[]): number {
 
 /** The text before a suffix of marker lines and their leftovers. The same text when there is no such suffix. */
 function withoutMarkers(text: string, seams: readonly number[], streaming: boolean): string {
+	if (streaming && pendingQuietRetry(text)) return "";
 	let rest = text.trimEnd();
 	let removed = false;
 	while (rest) {
@@ -137,73 +138,6 @@ function readerTextOf(block: MessageContent): string | null {
 /** Only a completed marker, never a result with NO_REPLY appended or a person's quotation. */
 export function quietMarker(message: AgentMessage): boolean {
 	return isSettledAnswer(message) && withoutNoReply(message) === null;
-}
-
-const LOOKUPS = ["read", "grep", "find", "ls", "glob"];
-
-/** Keep every unknown operation. A lookup is private bookkeeping only after its matching successful result. */
-function quietStart(messages: AgentMessage[], end: number, floor: number): number {
-	let start = end;
-	while (start > floor) {
-		const entry = messages[start - 1];
-		if (!entry || entry.errorMessage || entry.cancelled || entry.isError) break;
-		if (parseTodoReminder(entry)) {
-			start--;
-			continue;
-		}
-		if (entry.role === "custom" && entry.customType === "advisor") {
-			const notes = resultDetails(entry)?.notes;
-			if (Array.isArray(notes) && notes.length && notes.every(note => note?.severity === "nit")) {
-				start--;
-				continue;
-			}
-		}
-		if (
-			entry.role !== "toolResult" ||
-			entry.isError !== false ||
-			!entry.toolCallId ||
-			!LOOKUPS.includes(entry.toolName ?? "") ||
-			start - 2 < floor
-		)
-			break;
-		const request = messages[start - 2];
-		if (
-			request?.role !== "assistant" ||
-			request.stopReason !== "toolUse" ||
-			request.errorMessage ||
-			!Array.isArray(request.content)
-		)
-			break;
-		const projected = withoutNoReply(request)?.content;
-		if (!Array.isArray(projected)) break;
-		const calls = projected.filter(block => block.type !== "thinking" || block.narration);
-		if (
-			calls.length !== 1 ||
-			calls[0]?.type !== "toolCall" ||
-			calls[0].id !== entry.toolCallId ||
-			calls[0].name !== entry.toolName
-		)
-			break;
-		start -= 2;
-	}
-	return start;
-}
-
-/** Projection of finalized compact bot history only. Full detail, live pending work and the journal keep their records. */
-export function compactBotHistory(messages: AgentMessage[]): AgentMessage[] {
-	let kept: AgentMessage[] | undefined;
-	let from = 0;
-	for (let i = 0; i < messages.length; i++) {
-		const message = messages[i];
-		if (!message || !quietMarker(message)) continue;
-		const end = quietStart(messages, i, from);
-		kept ??= [];
-		for (; from < end; from++) kept.push(messages[from]);
-		from = i + 1;
-	}
-	if (!kept) return messages;
-	for (; from < messages.length; from++) kept.push(messages[from]);
-	return kept;
 }
 
 /** Also a reply that calls tools: its bare `NO_REPLY` beside the calls is no answer either. */

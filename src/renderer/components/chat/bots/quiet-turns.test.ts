@@ -3,9 +3,9 @@ import cases from "../../../../../native/momo/crates/agentctl/src/schedules/quie
 	type: "json",
 };
 import type { AgentMessage } from "../../../../shared/rpc-types";
+import { compactBotHistory } from "./compact-history";
 import {
 	bareNoReply,
-	compactBotHistory,
 	quietMarker,
 	streamingReplyText,
 	withoutBareNoReply,
@@ -294,6 +294,41 @@ describe("bare NO_REPLY answers outside a bot chat", () => {
 });
 
 describe("live NO_REPLY text", () => {
+	it("holds every prefix of a marker-led quiet answer", () => {
+		for (const text of cases.quiet.filter(text => text.startsWith("NO_REPLY")))
+			for (let end = 1; end <= text.length; end++) {
+				const prefix = text.slice(0, end);
+				expect.soft(withoutNoReplyTail(prefix, true), JSON.stringify(prefix)).toBe("");
+			}
+	});
+
+	it("never flashes a Neon retry, even across four attempts and a partial final marker (#1130)", () => {
+		const attempt = cases.quiet.find(text => text.startsWith("NO_REPLY回归"));
+		if (!attempt) throw new Error("Missing Neon regression case");
+		for (const separator of ["", "\n"]) {
+			const raw = Array(4).fill(attempt).join(separator);
+			for (let end = 1; end <= raw.length; end++) {
+				const streamingText = raw.slice(0, end);
+				expect(withoutNoReplyTail(streamingText, true), `prefix ${end}`).toBe("");
+				expect(
+					streamingReplyText({
+						streamingText,
+						streamingTextBlocks: [
+							{ index: 0, start: 0 },
+							{ index: 1, start: Math.floor(end / 2) },
+						],
+					}),
+					`split prefix ${end}`,
+				).toBe("");
+			}
+			const answer = { ...marker, content: raw };
+			expect(withoutNoReply(answer)).toBeNull();
+			expect(compactBotHistory([quote, answer])).toEqual([quote]);
+			expect(withoutNoReply({ role: "user", content: raw })?.content).toBe(raw);
+			expect(withoutNoReply({ ...answer, stopReason: "error" })?.content).toBe(raw);
+		}
+	});
+
 	it("draws no streaming row for a bare NO_REPLY or its first letters (including Markdown dressing)", () => {
 		for (const text of [
 			"NO_",
@@ -316,6 +351,10 @@ describe("live NO_REPLY text", () => {
 			"NO_REPLY가 아직 안고쳐졌고",
 			"NO_REPLY 또 있네",
 			"NO_REPLY를 숨겼습니다",
+			"NO_REPLY 필터를 고쳤습니다.",
+			"마지막 줄에 NO_REPLY를 넣으면 숨겨집니다.",
+			"NO_REPLY is the marker. `NO_REPLY`.",
+			"NO_REPLY API behavior changed.",
 			"`NO_REPLY` is hidden now.",
 			"Done. NO_REPLY",
 			"NOTE",
@@ -409,12 +448,9 @@ describe("tokens a model leaves after its marker (#1007)", () => {
 		);
 	});
 	it("leaves exactly the words before the marker of every shared quiet case", () => {
+		const bodies = ["Checked the feed.", "Nothing new.", "확인했습니다.", "완료…"];
 		for (const text of cases.quiet) {
-			const body = text.startsWith("Checked the feed.")
-				? "Checked the feed."
-				: text.startsWith("Nothing new.")
-					? "Nothing new."
-					: "";
+			const body = bodies.find(prefix => text.startsWith(prefix)) ?? "";
 			expect(withoutNoReplyTail(text), JSON.stringify(text)).toBe(body);
 			expect(withoutNoReplyTail(text, true), JSON.stringify(text)).toBe(body);
 		}

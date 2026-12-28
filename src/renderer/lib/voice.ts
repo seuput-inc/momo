@@ -19,6 +19,7 @@
 import type { SttStreamStart } from "../../../resources/gui-bridge/stt-language-contracts";
 import type { SynthesizeSpeechResult } from "../../shared/rpc-types";
 import { TRANSCRIPTION_FAILURE_CODES } from "../../shared/transcription-target";
+import { withoutNoReply } from "../components/chat/bots/quiet-turns";
 import { useMessagesStore } from "../stores/messages";
 import { useSessionStore } from "../stores/session";
 import { useSettingsStore } from "../stores/settings";
@@ -420,7 +421,13 @@ export function startVoiceAutoSpeak(): () => void {
 		for (let i = appended.length - 1; i >= 0; i--) {
 			const message = appended[i];
 			if (message.role !== "assistant" || message.stopReason === "aborted") continue;
-			answer = messageText(message);
+			const shown = withoutNoReply(message);
+			if (!shown) {
+				// Nothing to read, including progress buffered for yield mode and tools in this batch.
+				lastRunAssistantText = null;
+				return;
+			}
+			answer = messageText(shown);
 			if (answer) break;
 		}
 		if (answer) lastRunAssistantText = answer;

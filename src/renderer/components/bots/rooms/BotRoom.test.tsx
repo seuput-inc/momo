@@ -761,6 +761,23 @@ function LiveReader({ id, seen }: { id: string; seen: string[] }) {
 }
 
 describe("a room's live answers", () => {
+	it("holds a quiet retry without changing the offset of the next delta, and keeps explanations", async () => {
+		const ask = post(1, "owner", "go", [turn("ada", "asked")]);
+		await draw(<BotRoom room={room({ messages: [ask], lastSeq: 1, ownerSeen: 1 })} />);
+		const push = (text: string, at = 0) =>
+			live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at, text }] });
+		const prefix = "NO_REPLY回归 Wait";
+		await push("NO_RE");
+		expect($("[data-bot-room-live] .omp-room-text")).toBeNull();
+		await push(prefix.slice(5), 5);
+		expect($("[data-bot-room-live] .omp-room-text")).toBeNull();
+		await push(".`NO_REPLY`.NO_REPLY", prefix.length);
+		expect($("[data-bot-room-live] .omp-room-text")).toBeNull();
+		expect(watchRoom).toHaveBeenCalledTimes(1);
+		await push("NO_REPLY 규칙을 수정했습니다.");
+		expect($("[data-bot-room-live] .omp-room-text")?.textContent).toContain("NO_REPLY 규칙을 수정했습니다.");
+	});
+
 	it("adds each push from where it starts and asks again when one was missed", () => {
 		const row = { tabId: "t", phase: "writing" as const };
 		const first = applyRoomLive({}, { room: "r1", reset: true, live: [{ ...row, bot: "ada", at: 0, text: "He" }] });

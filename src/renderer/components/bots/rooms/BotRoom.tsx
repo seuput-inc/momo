@@ -41,6 +41,7 @@ import { authorDevice, type RoomRef, roomBots, roomKey, roomMembers, roomUnread,
 import { renderableTail, segmentStreamingMarkdown } from "../../../lib/streaming-markdown";
 import { useBotsStore } from "../../../stores/bots";
 import { type PageTab, usePageTabs } from "../../../stores/page-tabs";
+import { withoutNoReplyTail } from "../../chat/bots/quiet-turns";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import { gestureReachesTranscript, scrollKeyReachesTranscript } from "../../chat/viewport/reader-scroll-input";
 import {
@@ -797,12 +798,14 @@ function RoomWorking({
 	useLayoutEffect(() => {
 		onGrow?.();
 	});
-	const to = recipients(live?.text ?? "");
+	// The next delta's offset counts the original text, including any hidden marker.
+	const text = withoutNoReplyTail(live?.text ?? "", true);
+	const to = recipients(text);
 	const name = bot?.name ?? turn.name;
-	const words = live?.text ? (
+	const words = text ? (
 		<BotFilesScope bot={turn.bot} device={device}>
 			<div className="omp-room-text">
-				<RoomStream text={live.text} marks={marks} />
+				<RoomStream text={text} marks={marks} />
 			</div>
 		</BotFilesScope>
 	) : null;
@@ -832,8 +835,8 @@ function RoomWorking({
 						/>
 					)}
 				</div>
-				{live?.text && to.bots.length > 0 ? (
-					<RoomWriting onToggle={() => onOpen(!open)} open={open} text={live.text}>
+				{text && to.bots.length > 0 ? (
+					<RoomWriting onToggle={() => onOpen(!open)} open={open} text={text}>
 						{words}
 					</RoomWriting>
 				) : (

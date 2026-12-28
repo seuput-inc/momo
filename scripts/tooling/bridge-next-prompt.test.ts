@@ -101,6 +101,13 @@ it.each([
 	[question, "NO_REPLY"],
 	[mail, "Checked the feed.\n**NO_REPLY**"],
 	[
+		mail,
+		[
+			{ type: "text", text: "NO_REPLY回归 Wait.`NO_REPLY`.NO_" },
+			{ type: "text", text: "REPLY" },
+		],
+	],
+	[
 		routine,
 		[
 			{ type: "thinking", thinking: "ok" },

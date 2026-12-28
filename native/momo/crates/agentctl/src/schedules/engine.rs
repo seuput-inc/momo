@@ -86,8 +86,7 @@ const ASKERS_KEPT: usize = 20;
 /// Thread chats a bot's Slack connector remembers, newest first: an older thread asks in a new chat.
 const THREADS_KEPT: usize = 200;
 
-/// Whether an answer is a quiet result: it ends in a `NO_REPLY` line, Markdown dressing aside (a heading's or a list's
-/// mark, `*`, `_`, backticks, `~` around it, never a quote's `>`). A model can go on after the marker with a stray
+/// Whether an answer is a quiet result: it ends in a `NO_REPLY` marker. A model can go on after it with a stray
 /// token (`NO_REPLY 折\n\n折\n\n折`, #1007), so blanks, punctuation and one stray letter after it change nothing. Any
 /// word does. The same rule as `isQuietResult` in `resources/gui-bridge/modes/quiet-result.ts`, which the renderer and
 /// the bridge read; this copy runs where a run's log is. Both check `quiet_result_cases.json` (after Orca's
@@ -97,7 +96,62 @@ pub fn quiet_result(answer: &str) -> bool {
         return false;
     };
     let line = answer[..at].rfind('\n').map_or(0, |end| end + 1);
-    dressed(&answer[line..at]) && leftover(&answer[at + NO_REPLY.len()..])
+    if answer[..line]
+        .trim_end_matches(blank)
+        .ends_with(['"', '\'', '“', '‘'])
+        && answer[at..].contains(['"', '\'', '’', '”'])
+    {
+        return false;
+    }
+    marker_prefix(&answer[line..at]) && leftover(&answer[at + NO_REPLY.len()..])
+}
+
+/// `markerStartOnLine`: marker-only repetitions, a marker followed by a retry (#1130), or a marker
+/// glued directly to sentence punctuation. Keep quoted examples, property names and ordinary mentions.
+fn marker_prefix(before: &str) -> bool {
+    const EMPHASIS: [char; 4] = ['*', '_', '`', '~'];
+    const STOP: [char; 6] = ['.', '!', '…', '。', '．', '！'];
+    let (first, rest) = before.split_once(NO_REPLY).unwrap_or((before, ""));
+    let repeated = rest.split(NO_REPLY).all(dressed);
+    let stem = before.trim_end_matches(EMPHASIS).trim_start_matches(blank);
+    let glued = stem.ends_with(STOP);
+    if dressed(first)
+        && (repeated
+            || glued
+            || fused_fragment(rest) && (rest.ends_with(blank) || rest.ends_with('`'))
+            || new_sentence(rest) && stem.trim_end_matches(blank).ends_with(STOP))
+    {
+        return true;
+    }
+    if !glued || stem.starts_with('>') {
+        return false;
+    }
+    if let Some(name) = stem.strip_suffix('.')
+        && name.split('.').all(|part| {
+            !part.is_empty()
+                && part
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '$'))
+        })
+    {
+        return false;
+    }
+    !stem.contains('`') || repeated && first.trim_end_matches(EMPHASIS).ends_with(blank)
+}
+
+/// `fusedFragment`: a stray fragment fused to the marker, as in `NO_REPLY回归 Wait`.
+fn fused_fragment(rest: &str) -> bool {
+    let after = rest.trim_start_matches(char::is_alphabetic);
+    rest.starts_with(stray_letter) && (after.is_empty() || after.starts_with(blank))
+}
+
+/// `SENTENCE`: capitalization can start a retry. A quoted marker in prose still belongs to that sentence.
+fn new_sentence(rest: &str) -> bool {
+    let words = rest.trim_start_matches([' ', '\t']);
+    let mut chars = words.chars();
+    words.len() < rest.len()
+        && chars.next().is_some_and(|c| c.is_ascii_uppercase())
+        && chars.next().is_none_or(|c| c.is_ascii_lowercase())
 }
 
 /// JavaScript's `\s` counts the byte order mark as a blank, `char::is_whitespace` does not.
@@ -105,7 +159,7 @@ fn blank(c: char) -> bool {
     c.is_whitespace() || c == '\u{feff}'
 }
 
-/// `DRESSED`: only Markdown stands before the marker on its line.
+/// `DRESSED`: only Markdown and punctuation stand before the marker on its line.
 fn dressed(before: &str) -> bool {
     let before = before.trim_start_matches(blank);
     let rest = if before.starts_with('#') {
@@ -116,8 +170,11 @@ fn dressed(before: &str) -> bool {
             .filter(|rest| rest.starts_with(blank))
             .unwrap_or(before)
     };
-    rest.chars()
-        .all(|c| matches!(c, '*' | '_' | '`' | '~') || blank(c))
+    rest.chars().all(dressing)
+}
+
+fn dressing(c: char) -> bool {
+    "*_`~.,;:!·…。、，．！：；".contains(c) || blank(c)
 }
 
 /// `isLeftover`: what follows the marker is blanks, punctuation and one stray letter. The letter stands alone on its
@@ -125,7 +182,7 @@ fn dressed(before: &str) -> bool {
 /// The dressing closes on the marker's own line: a fence closing on a later line means a quoted marker.
 fn leftover(after: &str) -> bool {
     let after = after.trim_start_matches(|c: char| {
-        matches!(c, '*' | '_' | '`' | '~' | '.') || (c != '\n' && blank(c))
+        c != '\n' && (dressing(c) || matches!(c, '"' | '\'' | '’' | '”'))
     });
     let mut stray = None;
     let mut lines = Vec::new();
@@ -162,8 +219,8 @@ fn says_nothing(c: char) -> bool {
 /// The most of a run's answer its result carries.
 const RESULT_KEPT_CHARS: usize = 2000;
 
-/// What an `omp -p` run answered, as its log holds it: the log without the header the launch wrote first (`$ omp …`,
-/// `# <folder>`, a blank line), its last `RESULT_KEPT_CHARS` characters, trimmed.
+/// The text to deliver from an `omp -p` log. Check the whole answer after the launch header
+/// before keeping its last `RESULT_KEPT_CHARS` characters: a retry can outgrow that preview.
 pub(super) fn run_answer(log: &str) -> String {
     let body = if log.starts_with("$ omp") || log.starts_with("$ momo schedule ") {
         log.split_once("\n\n").map_or("", |(_, body)| body)
@@ -171,6 +228,9 @@ pub(super) fn run_answer(log: &str) -> String {
         log
     };
     let body = body.trim();
+    if quiet_result(body) {
+        return String::new();
+    }
     let skip = body.chars().count().saturating_sub(RESULT_KEPT_CHARS);
     body.chars()
         .skip(skip)

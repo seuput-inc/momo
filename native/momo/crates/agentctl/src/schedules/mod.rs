@@ -448,7 +448,7 @@ impl Service {
                     .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
                     .unwrap_or_default();
                 let answer = engine::run_answer(&log);
-                if !answer.is_empty() && !engine::quiet_result(&answer) {
+                if !answer.is_empty() {
                     self.tell(
                         "schedules.result",
                         serde_json::json!({ "run": run, "name": name, "to": to, "text": answer }),
