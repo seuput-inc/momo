@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.18.64] - 2026-12-29
+
+요청마다 선택한 모델에 맞춰 속도를 적용하고 좁은 창에서도 봇 태그 목록과 인라인 카드, 작업상자를 읽기 쉽게 했습니다.
+
+- **요청별 속도** — 한 요청에만 선택한 모델이나 제공업체가 빠른 모드를 지원하지 않으면 그 요청만 표준 속도로 처리합니다. 대화의 속도 설정은 그대로 유지됩니다.
+- **그룹 채팅** — `@` 목록에서 봇 이름이 잘리지 않도록 긴 설명을 먼저 줄이고, 공간이 부족하면 이름을 여러 줄로 표시합니다. 창 크기를 바꿔도 선택한 항목이 보이도록 목록 높이와 스크롤 위치를 조정합니다.
+- **인라인 카드** — 넓은 표는 카드 안에서 가로로 스크롤할 수 있고, 대화상자를 여는 버튼의 긴 문구는 여러 줄로 표시됩니다. 이미지가 갱신되면서 커져도 옆에 있는 진행률 표시가 너무 좁아지지 않습니다.
+- **작업상자** — 긴 제목과 복사 버튼이 겹쳐 제목을 눌러도 요약이 복사되던 문제를 고쳤습니다. 긴 할 일은 줄을 바꿔 접기 버튼이 계속 보입니다. 화면을 확대하면 도구 이름에 공간을 우선 배정하고, 경로가 조금밖에 보이지 않을 때는 경로를 숨깁니다.
+- **테스트** — 화면 크기별 프로젝트 아이콘과 이름 표시를 확인하고, 임시 폴더 정리 테스트가 도중에 실패해도 폴더 권한을 복원합니다. 이미지 경로 노출 검사에서 허용된 업로드 경로를 잘못 감지하던 문제도 고쳤습니다.
+
+<!-- en -->
+
+Momo now adjusts speed per request and makes bot mentions, inline cards and Work Cards easier to read in narrow windows.
+
+- **Request speed** — If the model or provider you choose for a single request doesn’t support Fast mode, Momo uses Standard speed for that request only. The chat’s speed setting stays the same.
+- **Group chat** — The `@` list shortens long descriptions first and wraps bot names onto multiple lines when needed. When you resize the window, the list adjusts its height and scroll position to keep the highlighted entry in view.
+- **Inline cards** — Wide tables scroll horizontally inside the card, and long labels on buttons that open dialogs wrap onto multiple lines. When an image grows during an update, the progress indicator beside it stays readable.
+- **Work Cards** — The copy button no longer overlaps long titles, so clicking a title won’t accidentally copy the summary. Long tasks wrap to keep the collapse button visible. When you zoom in, Momo prioritizes the tool name and hides the path if only a sliver would fit.
+- **Tests** — Group chat tests check project icons and names at different screen sizes. The temporary folder cleanup test now restores folder permissions even if the test fails midway. The image path check no longer flags the allowed upload path.
+
 ## [0.18.63] - 2026-12-29
 
 작업 메일 처리와 원격 작업 목록 조회가 겹칠 때 두 작업이 서로를 기다리며 멈출 수 있던 문제를 고쳤습니다.
