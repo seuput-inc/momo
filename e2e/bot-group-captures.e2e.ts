@@ -112,7 +112,13 @@ for (const theme of ["light", "dark"] as const)
 				// The panel beside the room: open on a wide window, a sheet from the bar's toggle on a phone.
 				if (mobile) await page.locator("[data-page-tab-bar] [data-panel-toggle] button").click();
 				const views = page.locator(mobile ? "[data-panel-tabbar]" : "[data-room-views]");
-				await expect(page.locator("[data-room-items] [data-inspector-item-project]").first()).toBeVisible();
+				const items = page.locator("[data-room-items]");
+				const checkout = items.locator('[data-inspector-open-item="group-item-12"]');
+				// The docked row keeps the project's picture and title beside the model and rate.
+				// The wider phone sheet and the planned row have room for the name too.
+				await expect(checkout.getByTitle("쇼핑몰").locator("[data-item-project-mark]")).toBeVisible();
+				const named = mobile ? checkout : items.locator('[data-inspector-open-item="group-item-32"]');
+				await expect(named.locator("[data-inspector-item-project]")).toBeVisible();
 				await shot("items");
 				await views.getByText("멤버", { exact: true }).click();
 				const members = page.locator("[data-room-members]");
