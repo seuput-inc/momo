@@ -10,7 +10,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { SessionInfo } from "../../shared/ipc-types";
-import { resetSessionListFeeds } from "../stores/session-list";
+import { resetSessionListFeeds, sessionListFeed } from "../stores/session-list";
 import { advance } from "../test-support/clock";
 import { useSessionList } from "./use-session-list";
 
@@ -205,13 +205,25 @@ describe("useSessionList silent refresh", () => {
 		expect(omp.sessions.list).toHaveBeenCalledTimes(2);
 		expect(seen.at(-1)).toBe(loaded);
 
-		// One row grows: only that row is replaced.
+		// A size-only refresh replaces the raw row without rendering either list subscriber.
+		const renders = seen.length;
 		listResult = [session("/s/one.jsonl"), { ...session("/s/two.jsonl"), size: 99 }];
 		await act(async () => {
 			onSessionsChanged?.({});
 		});
 		await advance(400);
+		const raw = sessionListFeed("global").store.getState().sessions;
+		expect(raw).not.toBe(loaded);
+		expect(raw[0]).toBe(loaded?.[0]);
+		expect(raw[1].size).toBe(99);
+		expect(seen).toHaveLength(renders);
+
+		// The next visible edit brings the current size with it.
+		listResult = [raw[0], { ...raw[1], title: "Updated" }];
+		await act(async () => onSessionsChanged?.({}));
+		await advance(400);
 		const next = seen.at(-1);
+		expect(next?.[1].title).toBe("Updated");
 		expect(next).not.toBe(loaded);
 		expect(next?.[0]).toBe(loaded?.[0]);
 		expect(next?.[1]?.size).toBe(99);
