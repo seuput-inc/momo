@@ -9,6 +9,7 @@ import type {
 import { messageIdentity, sameDelivery, sameMessageContent } from "../lib/message-identity";
 import { samePromptPictures } from "../lib/prompt-images";
 import { withoutLaneWrappers } from "../lib/prompt-text";
+import { retainReplyFields, retainReplyMetadata } from "../lib/reply-metadata";
 import { applyTurnMeterEvent, EMPTY_TURN_METER, type TurnMeter } from "../lib/turn-meter";
 import { createScopedStoreHook } from "./session-runtime-context";
 
@@ -370,8 +371,9 @@ function upsertCommittedMessages(
 		if (!message.entryId) continue;
 		const index = positions.get(message.entryId) ?? -1;
 		if (index >= 0) {
-			if (inserted.has(next[index])) inserted.add(message);
-			next[index] = message;
+			const replacement = retainReplyFields(message, next[index]);
+			if (inserted.has(next[index])) inserted.add(replacement);
+			next[index] = replacement;
 			previous = index;
 			continue;
 		}
@@ -655,7 +657,10 @@ export const createMessagesStore = () =>
 						if (event.messages) {
 							delivered = undefined;
 							scans = 0;
-							const committed = withViewerOrigins(event.messages, liveMessages);
+							const committed = retainReplyMetadata(
+								withViewerOrigins(event.messages, liveMessages),
+								liveMessages,
+							);
 							const persisted = committed.some(message => message.entryId);
 							const missingPrompt = persisted && !committed.some(message => message.role === "user");
 							const shown = shownBetweenRuns(liveMessages, committed);
@@ -765,8 +770,9 @@ export const createMessagesStore = () =>
 					? state
 					: { liveMessages: state.liveMessages.filter(isWaitingEcho) },
 			),
-		reconcileFetched: (fetched, hasOlder) => {
+		reconcileFetched: (page, hasOlder) => {
 			const state = get();
+			const fetched = retainReplyMetadata(page, state.messages, state.liveMessages);
 			// A hydrated tail can retain thousands of older rows. Only live deliveries need a match.
 			const committedByIdentity = new Map<string, AgentMessage[]>();
 			for (const live of state.liveMessages) {
