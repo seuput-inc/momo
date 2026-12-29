@@ -2745,6 +2745,9 @@ export const ko: Record<string, string> = {
 	"approval.tier.write": "쓰기",
 	"approval.tier.exec": "실행",
 	"approval.noArgs": "미리 볼 인수가 없어요.",
+	"approval.codexReason": "Codex 승인 요청 사유",
+	"approval.codexMissingReason":
+		"전체 허용에서도 Codex가 확인을 요청한 작업이에요. 구체적인 사유는 제공되지 않았어요.",
 	"approval.details": "자세히",
 	"approval.waitedFor": "{time}째 기다리는 중",
 	"approval.deny": "거부",

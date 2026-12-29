@@ -411,6 +411,36 @@ async fn opens_and_starts_the_tab_on_the_host_then_re_emits_the_hosts_events() {
 }
 
 #[tokio::test]
+async fn a_paired_codex_worker_relays_only_the_hosts_approval_and_its_reason() {
+    let mut opts = options();
+    opts.agent_opened = true;
+    opts.backend = Some(json!({"kind":"provider_cli","provider":"codex"}));
+    let r = rig_with(opts);
+    r.tab.start();
+    settle().await;
+    status(&r.tab, "ready", json!({}));
+    let open = &r.link.sent()[0].params;
+    assert_eq!(open["workerScratch"], true);
+    assert!(open.get("approvalMode").is_none());
+    assert!(r.out.events("extensionUi").is_empty());
+
+    let card = json!({
+        "type":"extension_ui_request", "id":"worker:approval:1", "method":"select",
+        "title":"Allow tool: command\nprintf fixture\nProject rule",
+        "codexApprovalReason":"Project rule", "options":["Approve","Deny"]
+    });
+    r.tab.handle_event("extensionUi", Some(&card));
+    assert_eq!(r.out.events("extensionUi"), vec![card.clone()]);
+    r.tab.handle_event("openAsks", Some(&json!([card])));
+    assert_eq!(r.out.events("openAsks"), vec![json!([card])]);
+    let deny = json!({"type":"extension_ui_response","id":card["id"],"value":"Deny"});
+    r.tab.command(deny.clone(), None).await.unwrap();
+    assert_eq!(r.link.methods(), ["tab.open", "tab.start", "tab.command"]);
+    assert_eq!(r.link.sent().last().unwrap().params["command"], deny);
+    r.tab.dispose();
+}
+
+#[tokio::test]
 async fn review_support_follows_the_current_host_status() {
     let mut opts = options();
     opts.backend = Some(json!({"kind":"provider_cli","provider":"codex"}));

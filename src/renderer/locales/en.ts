@@ -2752,6 +2752,8 @@ export const en: Record<string, string> = {
 	"approval.tier.write": "write",
 	"approval.tier.exec": "exec",
 	"approval.noArgs": "No arguments to preview.",
+	"approval.codexReason": "Why Codex needs approval",
+	"approval.codexMissingReason": "Codex requires confirmation even with Full Access. It provided no specific reason.",
 	"approval.details": "Details",
 	"approval.waitedFor": "Waiting {time}",
 	"approval.deny": "Deny",

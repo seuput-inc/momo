@@ -119,11 +119,18 @@ export function ApprovalCard({
 	arrivedAt: number | undefined;
 }) {
 	const t = useT();
+	const reason =
+		typeof request.codexApprovalReason === "string" || request.codexApprovalReason === null
+			? request.codexApprovalReason
+			: undefined;
 	const { toolName, body } = useMemo(() => {
-		const [first = "", ...rest] = request.title.split("\n");
+		// The host also includes the reason in the title for older viewers.
+		const title =
+			reason && request.title.endsWith(`\n${reason}`) ? request.title.slice(0, -reason.length - 1) : request.title;
+		const [first = "", ...rest] = title.split("\n");
 		const name = first.startsWith(APPROVAL_TITLE_PREFIX) ? first.slice(APPROVAL_TITLE_PREFIX.length).trim() : first;
 		return { toolName: name || t("approval.unknownTool"), body: rest.join("\n").trim() };
-	}, [request.title, t]);
+	}, [request.title, reason, t]);
 
 	const tier = tierFor(toolName);
 	const now = useNowTick(arrivedAt !== undefined);
@@ -185,6 +192,15 @@ export function ApprovalCard({
 						{approvalToolLabel(toolName)}
 					</span>
 				</div>
+				{reason !== undefined && (
+					<div
+						className="max-h-[15vh] overflow-y-auto border-b border-(--sc-line) px-3 py-2 text-sc-sm break-words whitespace-pre-wrap"
+						data-approval-reason
+					>
+						<span className="block font-medium">{t("approval.codexReason")}</span>
+						{reason?.trim() || t("approval.codexMissingReason")}
+					</div>
+				)}
 				<div className="max-h-[30vh] overflow-y-auto px-3 py-2.5">
 					{body ? (
 						<ApprovalArgs body={body} />
