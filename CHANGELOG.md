@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.18.62] - 2026-12-29
+
+업데이트 후 역할별 AI 모델이나 추론 강도를 바꾸면 본인 기기로 페어링한 컴퓨터 중 이 기능을 지원하는 기기에 변경 사항이 동기화됩니다.
+
+- **대화별 추론 강도** — 추론 강도를 바꾸고 바로 메시지를 보내도 새 설정을 먼저 적용합니다. 다른 기기에서 같은 대화를 보거나 다시 연결해도 최신 모델과 추론 강도가 표시됩니다. 대화를 복원할 때도 추론 강도와 속도 설정을 유지합니다.
+- **그룹과 봇 Home** — 그룹에서 모델을 바꾸면 온라인 상태인 각 멤버의 기기에서 설정을 새로 고칩니다. 선택한 추론 강도가 적용돼야 모델 변경이 완료됩니다. 봇 Home에서도 추론 강도 적용을 확인할 수 없으면 메시지를 보내지 않습니다.
+- **봇에게 보낸 요청** — 원격 봇 이름과 기기 이름이 한 줄에 표시됩니다.
+- **탭 복원** — 업데이트 후 Momo를 다시 시작할 때 열어 두었던 탭이 사라지는 문제를 고쳤습니다.
+- **홈 레포 사서** — 통과한 Rust 테스트 이름에 오류나 취소를 뜻하는 단어가 있어도 사서가 검사 결과를 실패로 잘못 판단하지 않습니다.
+- **원격 작업상자** — 원격 대화에서 놓친 도구 결과와 내가 보낸 메시지를 자동으로 다시 불러옵니다. 이미 끝난 작업이 작업상자에 계속 대기 중으로 표시되는 문제를 고쳤습니다.
+
+<!-- en -->
+
+After you update, changes you make to the AI model or thinking level for each role sync to your other paired computers that support this feature.
+
+- **Thinking level in chats** — Momo applies your new thinking level before sending a message, even if you send it right away. You’ll see the latest model and thinking level when you view the same chat on another device or reconnect. Restoring a chat also preserves its thinking level and speed settings.
+- **Groups and bot Home** — Changing a group’s model refreshes the settings on each online member’s device. The change stays pending until the selected thinking level takes effect. In bot Home, Momo won’t send your message if it can’t confirm the thinking level.
+- **Requests to bots** — Remote bot and device names now appear on one line.
+- **Tab restoration** — Fixed an issue that could cause open tabs to disappear when Momo restarted after an update.
+- **Home repo librarian** — The librarian no longer mistakes a successful check for a failure when a passing Rust test has a name containing words like “error” or “cancelled”.
+- **Remote Work Card** — Momo automatically retrieves missing tool results and messages you sent in remote chats. Completed tasks no longer appear to be waiting in the Work Card.
+
 ## [0.18.61] - 2026-12-29
 
 원격 컴퓨터에 다시 연결한 직후 대화 기록을 불러오지 못하면 Momo가 자동으로 다시 시도해 놓친 답변을 가져옵니다.
