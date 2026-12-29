@@ -380,12 +380,22 @@ pub(super) fn apply(
         }
         left -= bytes.len();
         check_content(path, &bytes, entry.bot.is_some())?;
-        match read(folder, path, limit)? {
+        // Never include the local folder or either file's contents in a peer
+        // response. The owner knows the source ID from the approved mapping.
+        let conflict = || {
+            let item = match &entry.bot {
+                Some(id) => format!("memory {path} mapped from {id}"),
+                None => format!("attachment {path}"),
+            };
+            Fail::Tool(format!(
+                "Check destination {}. It differs or cannot be verified. Momo will not overwrite it.",
+                crate::redact::secret_like(&item)
+            ))
+        };
+        match read(folder, path, limit).map_err(|_| conflict())? {
             None => pending.push((folder, path, bytes)),
             Some(old) if old == bytes => {}
-            Some(_) => {
-                return fail("A different file already exists at the room move destination.");
-            }
+            Some(_) => return Err(conflict()),
         }
     }
     if !refs.is_empty() {

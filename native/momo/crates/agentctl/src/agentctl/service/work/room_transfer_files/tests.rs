@@ -125,7 +125,10 @@ fn preflight_checks_every_file_before_writing_and_a_retry_keeps_existing_bytes()
     let topic = to.folder().join("memory/topic.md");
     fs::write(&topic, "mine").unwrap();
     for commit in [false, true] {
-        assert!(to.receive(&file, &pack, commit).is_err());
+        let why = to.receive(&file, &pack, commit).unwrap_err().message();
+        assert!(why.contains("memory/topic.md") && why.contains("bot-source"));
+        assert!(!why.contains("mine") && !why.contains("주제"));
+        assert!(!why.contains(to.folder().to_str().unwrap()));
         assert_eq!(fs::read_to_string(&topic).unwrap(), "mine");
         assert!(!to.root.exists());
         assert!(!to.folder().join(MEMORY_FILE).exists());
@@ -274,6 +277,10 @@ fn a_restart_before_room_commit_recovers_from_the_preserved_snapshot() {
     let file = from.seed();
     let pack = from.bundle(&file).unwrap();
     let to = Side::new("two");
+    let topic = to.folder().join("memory/topic.md");
+    fs::create_dir(to.folder().join("memory")).unwrap();
+    fs::write(&topic, "주제").unwrap();
+    let modified = topic.metadata().unwrap().modified().unwrap();
     let journal = to.home.path().join("rooms.json");
     fs::write(&journal, "[]").unwrap();
     let path = file.at(&to.root).unwrap();
@@ -297,6 +304,7 @@ fn a_restart_before_room_commit_recovers_from_the_preserved_snapshot() {
         .to_string(),
     )
     .unwrap();
+    assert_eq!(topic.metadata().unwrap().modified().unwrap(), modified);
     let rooms = restart();
     let post = rooms.find(ROOM).unwrap().messages.last().unwrap();
     let landed = &post.attachments[0];
