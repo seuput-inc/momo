@@ -51,7 +51,7 @@ import { useToastStore } from "../stores/toast";
 import { selectTodoCardVisible, type TodoStore, useTodoStore } from "../stores/todo";
 import { type ToolsStore, useToolsStore } from "../stores/tools";
 import { resyncPage } from "../web/resync-page";
-import { applyModelInfo, loadOlderTranscript, recoverTabSession } from "./session-hydration";
+import { applyModelInfo, loadOlderTranscript, recoverTabSession, refreshModelState } from "./session-hydration";
 import { attachTabSession, hydrateSession, hydrateTabSession, useRpcEvents } from "./use-rpc-events";
 
 const { document, window, Event, HTMLElement, Node } = parseHTML("<html><body></body></html>");
@@ -1714,6 +1714,89 @@ describe("useRpcEvents snapshot churn", () => {
 		const model = sessionRuntimeStore<ModelStore>(tabId, "model")!;
 		return { ...harness, session, model, state };
 	}
+
+	it.each(["modes", "config", "event", "reconnect", "resync"])(
+		"keeps the other viewer's choice over an older read (%s)",
+		async path => {
+			const { commandForTab, emitTabStatus, emitConfig, emitTabBatch } = installTabRoutedMockOmp();
+			const views = ["desktop", "paired"];
+			seedReadyTab("unrelated");
+			useTabsStore.setState(s => ({
+				tabs: [
+					...s.tabs,
+					...views.map(id => ({
+						id,
+						kind: "chat" as const,
+						cwd: "/same",
+						status: "ready" as const,
+						unreadDone: false,
+						sessionId: "shared",
+						device: id === "paired" ? "host" : undefined,
+					})),
+				],
+			}));
+			for (const id of views) {
+				ensureTabRuntime(id);
+				sessionRuntimeStore<SessionStore>(id, "session")!.setState({ sessionId: "shared", status: "ready" });
+			}
+			await mount(<RpcEventsProbe />);
+			await act(async () => {
+				await attachTabSession("unrelated");
+			});
+			const other = useModelStore.getState();
+			const base = commandForTab.getMockImplementation()!;
+			const live = { model: { provider: "p", id: "old" }, thinkingConfigured: "medium", thinkingLevel: "medium" };
+			commandForTab.mockImplementation(async (id, cmd) => {
+				if (!views.includes(id)) return base(id, cmd);
+				if (cmd.type === "get_state") return settledState({ ...live, sessionId: "shared" });
+				if (cmd.type === "set_model") live.model = { provider: cmd.provider, id: cmd.modelId };
+				else if (cmd.type === "set_thinking_level") {
+					live.thinkingConfigured = cmd.level;
+					live.thinkingLevel = "high";
+				} else return base(id, cmd);
+				return success({ ...live });
+			});
+			for (const [sender, viewer, level] of [
+				["desktop", "paired", "high"],
+				["paired", "desktop", "auto"],
+			] as const) {
+				const parked = Promise.withResolvers<RpcResponse>();
+				const old = settledState({ ...live, sessionId: "shared" });
+				commandForTab.mockImplementationOnce(() => parked.promise);
+				const stale = refreshModelState(viewer);
+				const { command } = ensureTabRuntime(sender);
+				await command({ type: "set_model", provider: "p", modelId: `${level}-model` });
+				await command({ type: "set_thinking_level", level });
+				await refreshModelState(sender);
+				expect(sessionRuntimeStore<ModelStore>(sender, "model")!.getState()).toMatchObject(live);
+				await act(async () => {
+					if (path === "modes") emitConfig({ type: "config_update", modes: true }, viewer);
+					else if (path === "config")
+						emitConfig({ type: "config_update", model: live.model, thinkingLevel: live.thinkingLevel }, viewer);
+					else if (path === "event")
+						emitTabBatch(
+							[
+								{ type: "model_changed" },
+								{ type: "thinking_level_changed", configured: level, thinkingLevel: "high" },
+							],
+							viewer,
+						);
+					else if (path === "resync") await recoverTabSession(viewer);
+					else {
+						emitTabStatus({ status: "starting", reconnecting: true, cwd: "/same" }, viewer);
+						emitTabStatus({ status: "ready", cwd: "/same" }, viewer);
+						await attachTabSession(viewer);
+					}
+				});
+				const store = sessionRuntimeStore<ModelStore>(viewer, "model")!;
+				expect(store.getState()).toMatchObject(live);
+				parked.resolve(old);
+				await stale;
+				expect(store.getState()).toMatchObject(live);
+				expect(useModelStore.getState()).toBe(other);
+			}
+		},
+	);
 
 	it("lands the boot snapshot when the bridge's first token_rate frame arrives mid-fetch", async () => {
 		const { emitTabBatch, session, model, state } = await holdNextState("t-boot");

@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountModelDescriptor, RegisteredAccount } from "../../../shared/accounts";
 import { createOmpApi } from "../../../shared/omp-api";
 import { emptyOrchestrationConfig } from "../../../shared/orchestration";
-import { hydrateTabSession } from "../../hooks/session-hydration";
+import { hydrateTabSession, refreshModelState, refreshSessionState } from "../../hooks/session-hydration";
 import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../lib/i18n";
 import { FocusedRuntimeProvider } from "../../lib/tab-runtime-provider";
 import { accountsOrchestrationEn, accountsOrchestrationKo } from "../../locales/accounts-orchestration";
@@ -315,6 +315,100 @@ describe("CoordinatorModelPicker", () => {
 		} finally {
 			vi.unstubAllGlobals();
 			focus.mockRestore();
+		}
+	});
+
+	it.each(["bot", "session"])("holds an idle %s send through High then Auto and ignores a stale read", async kind => {
+		const tab = "effort-order";
+		const account = ACCOUNTS[0]!;
+		const backend = account.backend;
+		const model = account.cachedModels[0]!;
+		const first = Promise.withResolvers<void>();
+		const read = Promise.withResolvers<void>();
+		const calls: string[] = [];
+		let configured = "low";
+		const { rpc } = createOmpApi({
+			on: () => () => {},
+			send() {},
+			async invoke<T>(channel: string, payload: unknown) {
+				expect(channel).toBe("rpc:command-for-tab");
+				const { tabId, command } = payload as { tabId: string; command: { type: string; level?: string } };
+				expect(tabId).toBe(tab);
+				if (command.type !== "get_settings") calls.push([command.type, command.level].filter(Boolean).join("/"));
+				if (command.type === "set_thinking_level" && command.level) {
+					if (command.level === "high") await first.promise;
+					configured = command.level;
+				}
+				const thinkingConfigured = configured;
+				if (command.type === "get_state") await read.promise;
+				return {
+					success: true,
+					data: {
+						model,
+						backend,
+						accountId: account.id,
+						sessionId: "original",
+						availableThinkingLevels: ["low", "medium", "high"],
+						thinkingConfigured,
+						thinkingLevel: thinkingConfigured === "auto" ? "medium" : thinkingConfigured,
+					},
+				} as T;
+			},
+		});
+		Reflect.set(window, "omp", { accounts: { list: async () => ({ accounts: [account], revision: 1 }) }, rpc });
+		useTabsStore.setState({
+			activeTabId: tab,
+			tabs: [
+				{
+					id: tab,
+					kind: kind === "bot" ? "chat" : "agent",
+					botChatId: kind === "bot" ? "bot" : undefined,
+					status: "ready",
+					unreadDone: false,
+					cwd: "/project",
+					backend,
+				},
+			],
+		});
+		const runtime = ensureTabRuntime(tab);
+		setFocusedSessionRuntime(tab);
+		try {
+			useSessionStore.setState({ sessionId: "original", status: "ready" });
+			useModelStore.setState({
+				model,
+				nativeBackend: true,
+				thinkingConfigured: "auto",
+				availableThinkingLevels: ["medium", "high"],
+			});
+			useUiStore.setState({ modelPickerOpen: true });
+			await mount(tab);
+			const stale = kind === "bot" ? refreshModelState(tab) : refreshSessionState(tab);
+			const choose = async (level: string) =>
+				act(async () => document.querySelector<HTMLElement>(`[data-thinking-option="${level}"]`)!.click());
+			await choose("high");
+			await choose("auto");
+			const sent = runtime.command({ type: "prompt", message: "next" });
+			expect(calls).toEqual(["get_state", "set_thinking_level/high"]);
+			await act(async () => {
+				first.resolve();
+				await sent;
+			});
+			await act(async () => {
+				read.resolve();
+				await stale;
+			});
+			expect(calls).toEqual(["get_state", "set_thinking_level/high", "set_thinking_level/auto", "prompt"]);
+			expect(useModelStore.getState().thinkingConfigured).toBe("auto");
+			await unmountPicker();
+			replaceTabRuntime(tab);
+			setFocusedSessionRuntime(tab);
+			await refreshModelState(tab);
+			expect(useModelStore.getState()).toMatchObject({ thinkingConfigured: "auto", thinkingLevel: "medium" });
+		} finally {
+			first.resolve();
+			read.resolve();
+			await unmountPicker();
+			setFocusedSessionRuntime(null);
 		}
 	});
 

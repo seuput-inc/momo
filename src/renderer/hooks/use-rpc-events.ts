@@ -646,6 +646,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							// level. Treat that omission as data, not as "keep the old selector";
 							// otherwise cycle/hotkey changes leave a stale checked menu item.
 							useModelStore.setState({
+								effortPick: Symbol(),
 								thinkingLevel: event.thinkingLevel,
 								thinkingConfigured: configured,
 								thinkingAutoResolved: configured === "auto" ? resolved : undefined,
@@ -653,6 +654,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							break;
 						}
 						case "model_changed": {
+							useModelStore.setState({ modelPick: Symbol() });
 							void refreshModelState(tabId);
 							break;
 						}
@@ -1063,12 +1065,16 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				return;
 			}
 			withSessionRuntime(tabId, () => {
+				// A shared tab's new selection supersedes reads made before this notification.
+				if (frame.modes === true) useModelStore.setState({ modelPick: Symbol() });
 				applyModelInfo(frame.model, tabId);
 				void useSettingsStore.getState().syncDisplaySettings();
 				void useSettingsStore.getState().syncApproval();
 			});
 			// Another window toggled a composer mode: main says so with `modes: true` (no stock event exists).
 			if (frame.modes === true) void refreshSessionModes(tabId);
+			// Stock reports effective effort here. Only get_state distinguishes Auto from a fixed pick.
+			else if (frame.model && tabId) void refreshModelState(tabId);
 		};
 		const unsubConfig = window.omp.events.onTabConfigUpdate(handleConfig);
 		// Extension slash commands can settle locally after the prompt response

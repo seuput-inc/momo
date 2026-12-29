@@ -19,6 +19,10 @@ import type { TurnSelection } from "./turn-selection";
 
 export interface ModelStore {
 	nextTurn: TurnSelection | null;
+	/** Receipt identities are local to this runtime. A read started before a pick cannot undo it. */
+	modelPick?: symbol;
+	effortPick?: symbol;
+	speedPick?: symbol;
 	nativeBackend: boolean;
 	accountId: string | null;
 	model: ModelInfo | null;
@@ -59,7 +63,7 @@ export interface ModelStore {
 	discoveryStates: ProviderDiscoveryState[];
 	catalogRefreshPending: boolean;
 	catalogGeneration: number;
-	setFromState: (state: RpcSessionState) => void;
+	setFromState: (state: RpcSessionState, before?: ModelStore) => void;
 	/** Fetch the model list from the active sidecar and commit it under its
 	 * catalog generation. Force after any mutation that can change the catalog. */
 	refreshAvailableModels: (forceRefresh?: boolean) => Promise<AvailableModelsResult>;
@@ -151,8 +155,13 @@ export function chosenModelOf(state: Pick<ModelStore, "model" | "chosenModel">):
 }
 
 /** True when nothing wrote the selection between two reads of one store. */
-export function sameModelSelection(before: ModelSelection, after: ModelSelection): boolean {
-	return SELECTION_KEYS.every(key => before[key] === after[key]);
+export function sameModelSelection(before: ModelStore, after: ModelStore): boolean {
+	return (
+		before.modelPick === after.modelPick &&
+		before.effortPick === after.effortPick &&
+		before.speedPick === after.speedPick &&
+		SELECTION_KEYS.every(key => before[key] === after[key])
+	);
 }
 
 interface CatalogSnapshot {
@@ -167,6 +176,9 @@ interface CatalogSnapshot {
 
 const initialState = {
 	nextTurn: null,
+	modelPick: undefined,
+	effortPick: undefined,
+	speedPick: undefined,
 	nativeBackend: false,
 	accountId: null,
 	model: null as ModelInfo | null,
@@ -243,17 +255,32 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 		return {
 			...initialState,
 			// A re-read keeps the classified effort only while auto still runs at that effort.
-			setFromState: state =>
-				set(current => ({
-					...snapshotModelSelection(state),
-					thinkingAutoResolved:
-						state.thinkingConfigured === "auto" &&
-						((state.backend && state.backend.kind !== "omp") ||
-							state.thinkingLevel === current.thinkingAutoResolved)
-							? state.thinkingLevel
-							: undefined,
-					tokensPerSecond: state.tokensPerSecond,
-				})),
+			setFromState: (state, before) =>
+				set(current => {
+					if (before && current.modelPick !== before.modelPick) return current;
+					return {
+						...snapshotModelSelection(state),
+						thinkingAutoResolved:
+							state.thinkingConfigured === "auto" &&
+							((state.backend && state.backend.kind !== "omp") ||
+								state.thinkingLevel === current.thinkingAutoResolved)
+								? state.thinkingLevel
+								: undefined,
+						tokensPerSecond: state.tokensPerSecond,
+						...(before &&
+							current.effortPick !== before.effortPick && {
+								thinkingLevel: current.thinkingLevel,
+								thinkingConfigured: current.thinkingConfigured,
+								thinkingAutoResolved: current.thinkingAutoResolved,
+							}),
+						...(before &&
+							current.speedPick !== before.speedPick && {
+								fastModeEnabled: current.fastModeEnabled,
+								fastModeActive: current.fastModeActive,
+								ultrafastEnabled: current.ultrafastEnabled,
+							}),
+					};
+				}),
 			/** Both catalog reads describe the same generation axis, so they commit
 			 * through one path: whatever a response actually carried is applied, and
 			 * anything older than the applied generation is dropped. */
@@ -309,6 +336,7 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 					const data = res.data as { enabled?: boolean; active?: boolean; ultrafast?: boolean } | undefined;
 					// Stock's `/fast on` is the priority tier and its off clears ultrafast too.
 					set({
+						speedPick: Symbol(),
 						fastModeEnabled: data?.enabled ?? false,
 						fastModeActive: data?.active ?? false,
 						ultrafastEnabled: data?.ultrafast ?? false,

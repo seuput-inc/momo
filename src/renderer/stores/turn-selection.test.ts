@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ipcErrorCode } from "../../shared/ipc-error-codes";
-import type { RpcCommand } from "../../shared/rpc-types";
+import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
+import { applyModelInfo, refreshModelState } from "../hooks/session-hydration";
 import { errorMessage } from "../lib/error-detail";
 import { loadLocale, setLanguageOverride } from "../lib/i18n";
 import type { ModelStore } from "./model";
@@ -14,12 +15,14 @@ const id = "turn-selection";
 const model = { provider: "openai", id: "next" };
 
 function runningTab() {
-	const rpc = vi.fn(async (_tabId: string, command: RpcCommand) => ({
-		type: "response",
-		command: command.type,
-		success: true,
-		data: command.type === "set_thinking_level" ? { thinkingLevel: "high", thinkingConfigured: "high" } : {},
-	}));
+	const rpc = vi.fn(
+		async (_tabId: string, command: RpcCommand): Promise<RpcResponse> => ({
+			type: "response",
+			command: command.type,
+			success: true,
+			data: command.type === "set_thinking_level" ? { thinkingLevel: "high", thinkingConfigured: "high" } : {},
+		}),
+	);
 	vi.stubGlobal("window", { omp: { rpc: { commandForTab: rpc } } });
 	const runtime = createTabRuntime(id);
 	const session = sessionRuntimeStore<SessionStore>(id, "session")!;
@@ -33,6 +36,60 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
+	it("keeps the prompt unsent if the reserved effort is refused", async () => {
+		const { session, runtime, rpc } = runningTab();
+		rpc.mockRejectedValueOnce(new Error("unsupported_level"));
+		queueTurnSelection(id, { effort: "high" });
+		session.setState({ isStreaming: false });
+		await expect(runtime.command({ type: "prompt", message: "next" })).rejects.toThrow("model_selection_unconfirmed");
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level"]);
+	});
+
+	it.each(["model", "speed"])("keeps a confirmed %s pick when an older state arrives", async kind => {
+		const { rpc } = runningTab();
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const finish = Promise.withResolvers<void>();
+		rpc.mockImplementationOnce(async () => {
+			await finish.promise;
+			return {
+				type: "response",
+				command: "get_state",
+				success: true,
+				data: { model: { ...model, id: "old" }, fastModeEnabled: false },
+			};
+		});
+		const read = refreshModelState(id);
+		if (kind === "model") applyModelInfo(model, id, { picked: true });
+		else {
+			rpc.mockResolvedValueOnce({
+				type: "response",
+				command: "set_fast_mode",
+				success: true,
+				data: { enabled: true, active: true },
+			});
+			await store.getState().setSpeedMode("fast");
+		}
+		finish.resolve();
+		await read;
+		if (kind === "model") expect(store.getState().model?.id).toBe("next");
+		else expect(store.getState().fastModeEnabled).toBe(true);
+	});
+
+	it("holds an effort picked while an idle model is switching until it commits", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const finish = Promise.withResolvers<boolean>();
+		const pick = applyModelSelection(id, () => finish.promise).catch(() => false);
+		queueTurnSelection(id, { effort: "high" });
+		const sent = runtime.command({ type: "prompt", message: "next" });
+		await Promise.resolve();
+		expect(rpc).not.toHaveBeenCalled();
+		finish.resolve(true);
+		await sent;
+		expect(await pick).toBe(true);
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level", "prompt"]);
+	});
+
 	it.each([
 		["ko", "모델을 다시 선택해 주세요."],
 		["en", "Select the model again."],

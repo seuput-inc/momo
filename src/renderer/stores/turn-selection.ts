@@ -42,18 +42,13 @@ export const pickerNative = (s: ModelStore) => s.nextTurn?.target?.nativeBackend
 export const pickerEffort = (s: ModelStore) => s.nextTurn?.effort ?? s.thinkingConfigured ?? s.thinkingLevel;
 
 /** Always use the receipt: the destination model may clamp the requested level. */
-export async function applyEffort(
-	tabId: string | null,
-	rpc: TabRpc,
-	level: Effort,
-	signal?: AbortSignal,
-): Promise<void> {
+async function applyEffort(tabId: string | null, rpc: TabRpc, level: Effort, signal?: AbortSignal): Promise<boolean> {
 	const model = sessionRuntimeStore<ModelStore>(tabId, "model");
 	const fallbackId = useTabsStore.getState().activeTabId;
 	const sessionId = useSessionStore.getState().sessionId;
 	try {
 		const res = await rpc.setThinkingLevel(level);
-		if (signal?.aborted) return;
+		if (signal?.aborted) return false;
 		if (!res.success) throw res;
 		const state = res.data as RpcThinkingLevelState | undefined;
 		if (
@@ -61,14 +56,17 @@ export async function applyEffort(
 			(!model &&
 				(useTabsStore.getState().activeTabId !== fallbackId || useSessionStore.getState().sessionId !== sessionId))
 		)
-			return;
+			return false;
 		(model ?? useModelStore).setState({
+			effortPick: Symbol(),
 			thinkingLevel: state.thinkingLevel,
 			thinkingConfigured: state.thinkingConfigured,
 			thinkingAutoResolved: undefined,
 		});
+		return true;
 	} catch (error) {
 		if (!signal?.aborted) toastError({ title: translate("input.thinking.failed"), error });
+		return false;
 	}
 }
 
@@ -131,12 +129,18 @@ function refuseUnsentTurn(): never {
 	throw codedError("model_selection_unconfirmed", "Model selection was not confirmed");
 }
 
+const idlePicks = new Map<string, Promise<boolean | "busy">>();
+
 /** Idle picks have no nextTurn overlay. They still own any send made before the
  * reply, even if the person dismissed the picker and returned to the composer. */
 export function applyModelSelection(tabId: string | null, apply: TurnModel["apply"]) {
 	const deadline = selectionDeadline(tabId);
-	const result = deadline.wait(apply(deadline.signal)).finally(deadline.dispose);
+	const result = deadline.wait(apply(deadline.signal)).finally(() => {
+		deadline.dispose();
+		if (tabId && idlePicks.get(tabId) === result) idlePicks.delete(tabId);
+	});
 	if (tabId) {
+		idlePicks.set(tabId, result);
 		// A transport timeout belongs to the pick. The prompt never left the
 		// page, so sendWithReceipt must not try to recover it as a lost send.
 		holdTurnCommands(
@@ -172,14 +176,19 @@ export function queueTurnSelection(
 	};
 	const before = model.getState();
 	const tooLong = "target" in change && !change.original && outgrows(change.target.model, session.getState());
-	if (!hostBusy && !tooLong && !busy() && !before.nextTurn) return false;
+	if ("target" in change && !hostBusy && !tooLong && !busy() && !before.nextTurn) return false;
 	const next = { ...before.nextTurn };
 	if ("target" in change) {
 		// Returning to the live choice cancels a queued pick only before dispatch.
 		// Once the host can commit it, explicitly switch back before releasing Enter.
 		next.target = change.original && !(tabId && modelSelectionPending(tabId)) ? undefined : change.target;
 	} else next.effort = change.effort;
-	if (!next.target && next.effort === (before.thinkingConfigured ?? before.thinkingLevel)) next.effort = undefined;
+	if (
+		!next.target &&
+		!(tabId && modelSelectionPending(tabId)) &&
+		next.effort === (before.thinkingConfigured ?? before.thinkingLevel)
+	)
+		next.effort = undefined;
 	if (!next.target && !next.effort) {
 		model.setState({ nextTurn: null });
 		return true;
@@ -198,7 +207,6 @@ export function queueTurnSelection(
 	let compactedFor: TurnModel | undefined;
 	let waitForStatus: PromiseWithResolvers<void> | undefined;
 	const flush = async () => {
-		applying = true;
 		let refused = false;
 		let compacted = false;
 		let deadline = selectionDeadline(tabId);
@@ -276,9 +284,10 @@ export function queueTurnSelection(
 					(destination && destination !== runtime && selection && selectionMatches(live, selection))
 				) {
 					const rpc = destination ? createTabRpc(destination.command) : window.omp.rpc;
-					await deadline.wait(applyEffort(tabId, rpc, latest.effort, deadline.signal));
+					const confirmed = await deadline.wait(applyEffort(tabId, rpc, latest.effort, deadline.signal));
 					// A picker can still replace the model or effort during its RPC.
 					if (model.getState().nextTurn !== latest) continue;
+					if (!confirmed) refused = true;
 				}
 				break;
 			}
@@ -305,7 +314,19 @@ export function queueTurnSelection(
 			return;
 		}
 		if (busy()) return;
-		const done = flush();
+		// Changing the effort while an idle model switch is pending must not cancel its deadline.
+		const pending = tabId && idlePicks.get(tabId);
+		applying = true;
+		const done = pending
+			? pending
+					.catch(() => false)
+					.then(result => {
+						if ((result === true || (result === "busy" && model.getState().nextTurn?.target)) && current())
+							return flush();
+						model.setState({ nextTurn: null });
+						refuseUnsentTurn();
+					})
+			: flush();
 		if (tabId) holdTurnCommands(tabId, done);
 	};
 	const off = session.subscribe((state, previous) => {
@@ -322,6 +343,6 @@ export function queueTurnSelection(
 	});
 	// A pick made while the tab looked idle can receive "busy" after the host's
 	// final ready push. Recheck once now, then wait for a new status on refusal.
-	if (hostBusy || tooLong) whenIdle();
+	whenIdle();
 	return true;
 }

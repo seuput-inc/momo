@@ -37,7 +37,6 @@ import {
 } from "../stores/messages";
 import {
 	chosenModelOf,
-	type ModelSelection,
 	type ModelStore,
 	sameModelSelection,
 	snapshotModelSelection,
@@ -179,13 +178,23 @@ function withLatestSnapshot(
 }
 
 /** Apply a get_state snapshot to every state-derived store. */
-export function applySessionState(state: RpcSessionState, fallbackName?: string, turnStartedAt?: number): void {
+export function applySessionState(
+	state: RpcSessionState,
+	fallbackName?: string,
+	turnStartedAt?: number,
+	selection?: ModelStore,
+): void {
 	const runtime = focusedSessionRuntime();
 	if (runtime) runtime.recovering = false;
 	if (useSessionStore.getState().sessionId !== state.sessionId) useSubagentGraphStore.getState().reset();
-	useModelStore.getState().setFromState(sessionModelState(state));
+	useModelStore.getState().setFromState(sessionModelState(state), selection);
 	const chosen = chosenModelOf(useModelStore.getState());
-	if (runtime?.tabId && state.accountId && chosen?.id) {
+	if (
+		runtime?.tabId &&
+		state.accountId &&
+		chosen?.id &&
+		(!selection || selection.modelPick === useModelStore.getState().modelPick)
+	) {
 		useAccountsStore.getState().recordTabSelection(runtime.tabId, {
 			accountId: state.accountId,
 			modelId: chosen.id,
@@ -236,7 +245,7 @@ export async function refreshSessionState(tabId = useTabsStore.getState().active
 					state,
 					selection !== undefined && current !== undefined && sameModelSelection(selection, current),
 				);
-			else applySessionState(state);
+			else applySessionState(state, undefined, undefined, selection);
 		});
 	} catch {
 		// Transient — the next heartbeat or hydration retries.
@@ -265,6 +274,7 @@ export async function refreshModelState(
 	if (!runtime) return;
 	const session = sessionRuntimeStore<SessionStore>(tabId, "session");
 	const before = session?.getState();
+	const selection = sessionRuntimeStore<ModelStore>(tabId, "model")?.getState();
 	const sameProcess = currentSessionProcess(tabId);
 	try {
 		const res = await runtime.command({ type: "get_state", brief: true });
@@ -273,7 +283,7 @@ export async function refreshModelState(
 			return;
 		const state = withLatestUsage(res.data as RpcSessionState, session?.getState(), before?.nativeUsageUpdate);
 		withSessionRuntime(tabId, () => {
-			useModelStore.getState().setFromState(sessionModelState(state));
+			useModelStore.getState().setFromState(sessionModelState(state), selection);
 			// Another model means another context window, so the usage ring has to
 			// follow the switch even though the token count did not change.
 			writeUsage(state);
@@ -304,11 +314,12 @@ export function applyModelInfo(model: unknown, tabId: string | null, options?: {
 		useModelStore.setState(
 			options?.picked
 				? {
+						modelPick: Symbol(),
 						model: info,
 						chosenModel: null,
 						claudeApiRoute: readClaudeApiRoute(Reflect.get(info, "claudeApiRoute")) ?? null,
 					}
-				: { model: info },
+				: { model: info, modelPick: Symbol() },
 		),
 	);
 }
@@ -612,7 +623,7 @@ interface HydrationBaseline {
 	runStatusVersion: number | undefined;
 	nativeUsageUpdate: SessionStore["nativeUsageUpdate"] | undefined;
 	toolsRevision: number | undefined;
-	selection: ModelSelection | undefined;
+	selection: ModelStore | undefined;
 }
 
 function captureHydrationBaseline({ messages, session, tools, model }: HydrationStores): HydrationBaseline {
@@ -894,7 +905,7 @@ export async function hydrateLegacySession(fallbackName?: string, initialState?:
 		messagesResult,
 		focusUnchanged: !originRuntime || focusedSessionRuntime() === originRuntime,
 		command: activeTabCommand,
-		applyState: (wire, startedAt) => applySessionState(wire, fallbackName, startedAt),
+		applyState: (wire, startedAt) => applySessionState(wire, fallbackName, startedAt, before.selection),
 		applyEventlessState: writeEventlessState,
 	});
 	await subagents;
@@ -1215,6 +1226,8 @@ async function loadTabSession(
 	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
 	if (tab) seedFromSnapshot(tab, stores);
 	watchTranscript(tabId, runtime, stores);
+	// Reads from the previous connection can still resolve on this same runtime.
+	if (readOnly || stores.messages?.getState().reattachPending) stores.model?.setState({ modelPick: Symbol() });
 	const before = captureHydrationBaseline(stores);
 	hydrationBaselines.set(runtime, before);
 
@@ -1281,7 +1294,7 @@ async function loadTabSession(
 		subscribe: !readOnly,
 		applyState: (wire, startedAt) => {
 			withSessionRuntime(tabId, () => {
-				applySessionState(wire, fallbackName, startedAt);
+				applySessionState(wire, fallbackName, startedAt, before.selection);
 				// A view that joined after the retry saga started heard no auto_retry_start, and its status may have
 				// come before this runtime existed: main's status for the tab has the saga.
 				const saga = useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.retrySaga;
