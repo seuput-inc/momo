@@ -45,7 +45,14 @@ impl Bots {
         self.bots.append(&mut self.fenced);
         (self.fenced, self.bots) = std::mem::take(&mut self.bots)
             .into_iter()
-            .partition(|b| ledger.as_ref().map_or(true, |l| l.blocked(&b.id)));
+            // Never expose a just-written batch for deletion before its
+            // independent registration receipt survives a restart.
+            .partition(|b| {
+                ledger.as_ref().map_or(true, |l| {
+                    l.blocked(&b.id)
+                        || (b.ownership_receipt.is_some() && l.registration_pending(&b.id))
+                })
+            });
         self.home_gates
             .retain(|id, _| self.bots.iter().any(|b| &b.id == id));
     }
@@ -63,21 +70,21 @@ impl Bots {
         claim: &Claim,
         phase: Phase,
         records: &[BotRecord],
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let profile = self.profile().ok_or_else(conflict)?;
         let ledger = Ledger::load(profile).map_err(|_| conflict())?;
+        let entry = ledger.get(&claim.operation).ok_or_else(conflict)?;
         let ids: BTreeSet<_> = records.iter().map(|b| b.id.clone()).collect();
         if !self.complete
             || self.dirty
             || ids != claim.bots
             || ids.len() != records.len()
-            || !ledger
-                .get(&claim.operation)
-                .is_some_and(|entry| entry.claim == *claim && entry.phase == phase)
+            || entry.claim != *claim
+            || entry.phase != phase
         {
             return Err(conflict());
         }
-        Ok(())
+        Ok(entry.registered == Some(true))
     }
 
     fn check_registry(&self) -> Result<(), String> {
@@ -101,12 +108,16 @@ impl Bots {
         records: &[BotRecord],
         receipt: &str,
     ) -> Result<(), String> {
-        self.ownership_check(claim, Phase::Active, records)?;
+        let registered = self.ownership_check(claim, Phase::Active, records)?;
         self.check_registry()?;
         if claim.bots.iter().all(|id| {
             self.bots
                 .iter()
-                .any(|bot| &bot.id == id && bot.ownership_receipt.as_deref() == Some(receipt))
+                .chain(&self.fenced)
+                .find(|bot| &bot.id == id)
+                .map_or(registered, |bot| {
+                    bot.ownership_receipt.as_deref() == Some(receipt)
+                })
         }) {
             Ok(())
         } else {

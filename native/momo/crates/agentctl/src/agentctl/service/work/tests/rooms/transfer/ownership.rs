@@ -973,3 +973,66 @@ async fn interrupted_move_after_registration_keeps_new_target_edits() {
         }
     }
 }
+
+#[tokio::test]
+async fn interrupted_move_during_restore_keeps_parked_folders() {
+    let mut fixture = Move::new("request").await;
+    let mut request = fixture.confirm().await;
+    let source = &fixture.pair.win.control;
+    let result = source.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "pending");
+    request["step"] = json!("abort");
+    source.bots().fail_writes = true;
+    let result = source.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "pending");
+    fixture.reopen().await;
+    let source = &fixture.pair.win.control;
+    assert!(source.sweep_bot_folders().await);
+    fixture.assert_archived();
+    let result = source.room_transfer(request).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "aborted");
+    fixture.assert_owner(false);
+}
+
+async fn retry_after_removal(count: usize) {
+    let mut fixture = Move::new("").await;
+    let mut request = fixture.interrupt_at("registered").await;
+    fixture.reopen().await;
+    for bot in &fixture.bots[..count] {
+        fixture
+            .pair
+            .mac
+            .control
+            .bots()
+            .remove(&bot.id)
+            .unwrap()
+            .unwrap();
+    }
+    for step in ["resume", "abort"] {
+        fixture.reopen().await;
+        request["step"] = json!(step);
+        let pair = &fixture.pair;
+        let result = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        for (i, bot) in fixture.bots.iter().enumerate() {
+            assert!(pair.win.control.bot_by_id(&bot.id).is_err());
+            assert_eq!(pair.mac.control.bot_by_id(&bot.id).is_ok(), i >= count);
+        }
+        assert_eq!(result["roomTransfer"]["phase"], "moved");
+        fixture.assert_archived();
+    }
+}
+
+#[tokio::test]
+async fn interrupted_move_after_partial_removal() {
+    retry_after_removal(1).await;
+}
+
+#[tokio::test]
+async fn interrupted_move_after_full_removal() {
+    retry_after_removal(MOVING.len()).await;
+}

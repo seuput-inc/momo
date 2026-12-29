@@ -81,6 +81,11 @@ pub enum Phase {
 pub struct Entry {
     pub claim: Claim,
     pub phase: Phase,
+    /// Active opens the installed histories before bots.json is committed.
+    /// Older ledgers lack this field. Keep those bots visible, but require
+    /// their individual receipts before acknowledging a publishing retry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered: Option<bool>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -149,14 +154,34 @@ impl Ledger {
         })
     }
 
+    pub fn registration_pending(&self, bot: &str) -> bool {
+        self.entries().any(|e| {
+            e.phase == Phase::Active && e.registered == Some(false) && e.claim.bots.contains(bot)
+        })
+    }
+
     pub fn decide(profile: &Path, claim: &Claim, phase: Phase) -> io::Result<()> {
+        Self::record(profile, claim, phase, false)
+    }
+
+    pub fn registered(profile: &Path, claim: &Claim) -> io::Result<()> {
+        Self::record(profile, claim, Phase::Active, true)
+    }
+
+    fn record(profile: &Path, claim: &Claim, phase: Phase, registered: bool) -> io::Result<()> {
         use Phase::*;
         let _guard = WRITER.lock().map_err(|_| invalid())?;
         let mut ledger = Self::load(profile)?;
         if !valid(claim) {
             return Err(invalid());
         }
-        match ledger.get(&claim.operation) {
+        let previous = ledger.get(&claim.operation);
+        if registered && previous.is_none_or(|e| e.phase != Active) {
+            return Err(invalid());
+        }
+        let registered = (phase == Active)
+            .then_some(registered || previous.is_some_and(|e| e.registered == Some(true)));
+        match previous {
             Some(old)
                 if old.claim == *claim
                     && (old.phase == phase
@@ -176,6 +201,7 @@ impl Ledger {
             Entry {
                 claim: claim.clone(),
                 phase,
+                registered,
             },
         );
         // Repeat the durable write even on retry: rename may have succeeded

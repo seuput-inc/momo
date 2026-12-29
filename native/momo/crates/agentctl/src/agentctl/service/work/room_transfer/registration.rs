@@ -361,11 +361,31 @@ pub(super) fn publish(
     let receipt = momo_base::sha256_hex(
         &serde_json::to_vec(claim).map_err(|_| Fail::other("Invalid bot transfer."))?,
     );
-    if bots.all().iter().any(|bot| claim.bots.contains(&bot.id)) {
-        return bots
-            .confirm_registration(claim, records, &receipt)
-            .map_err(Fail::other);
+    let ledger = Ledger::load(profile(bots)?).map_err(ledger_error)?;
+    if ledger
+        .get(&claim.operation)
+        .is_some_and(|e| e.registered == Some(true))
+        || bots.all().iter().any(|bot| claim.bots.contains(&bot.id))
+        || !bots.fenced_records(claim).is_empty()
+    {
+        bots.confirm_registration(claim, records, &receipt)
+            .map_err(Fail::other)?;
+    } else {
+        install_registration(bots, claim, records, &receipt, &mut latest)?;
     }
+    // A failed directory sync can still leave the new ledger visible.
+    let decision = Ledger::registered(profile(bots)?, claim);
+    bots.refresh_ownership();
+    decision.map_err(ledger_error)
+}
+
+fn install_registration(
+    bots: &mut Bots,
+    claim: &Claim,
+    records: &[BotRecord],
+    receipt: &str,
+    latest: &mut impl FnMut(&str) -> u64,
+) -> R<()> {
     for bot in records {
         let folder = Path::new(&bot.folder);
         let identity = crate::fs::disk::directory_identity(folder)
@@ -381,7 +401,7 @@ pub(super) fn publish(
     Ledger::decide(profile(bots)?, claim, Ownership::Active).map_err(ledger_error)?;
     let mut incoming = records.to_vec();
     for bot in &mut incoming {
-        bot.ownership_receipt = Some(receipt.clone());
+        bot.ownership_receipt = Some(receipt.to_owned());
         bot.items_seen = latest(&bot.id);
     }
     bots.register_owned(claim, &incoming, Ownership::Active)
@@ -483,7 +503,21 @@ impl AgentControl {
         for entry in ledger.entries() {
             let claim = &entry.claim;
             let records = match entry.phase {
+                Ownership::Restored => {
+                    // Cancellation records Restored before replacing bots.json.
+                    if bots.all().iter().any(|b| claim.bots.contains(&b.id)) {
+                        continue;
+                    }
+                    let outgoing = self.transfers.store.load::<Attempt>(OUTGOING)?;
+                    if !outgoing
+                        .is_some_and(|a| a.phase == Phase::Pending && a.ownership() == *claim)
+                    {
+                        continue;
+                    }
+                    bots.parked_records(claim).map_err(Fail::other)?
+                }
                 Ownership::Sealed => bots.parked_records(claim).map_err(Fail::other)?,
+                Ownership::Active if entry.registered == Some(true) => continue,
                 Ownership::Active
                     if claim
                         .bots
@@ -505,7 +539,7 @@ impl AgentControl {
                         .ok_or_else(|| Fail::other("Cannot verify reserved bot folders."))?;
                     pending.records
                 }
-                Ownership::Restored | Ownership::Cancelled => continue,
+                Ownership::Cancelled => continue,
             };
             paths.extend(records.into_iter().map(|b| b.folder));
         }
