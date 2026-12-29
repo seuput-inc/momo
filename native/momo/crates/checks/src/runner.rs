@@ -321,7 +321,9 @@ fn cargo_split_status<'a>(
 ) -> Option<&'static str> {
     let mut nested = 0;
     let mut status = None;
-    while let Some(&line) = lines.peek() {
+    loop {
+        // At EOF the last marker could be child output with the parent cut off.
+        let &line = lines.peek()?;
         if line.starts_with("Running ") || line.starts_with("Doc-tests ") {
             break;
         }
@@ -336,10 +338,13 @@ fn cargo_split_status<'a>(
             }
         } else if line.starts_with("test ") || line == "failures:" {
             break;
-        } else if line == "FAILED" {
-            status = Some("failed");
-        } else if line == "ok" && status.is_none() {
-            status = Some("passed");
+        } else if matches!(line, "FAILED" | "ok") {
+            let candidate = if line == "FAILED" { "failed" } else { "passed" };
+            // Conflicting bare lines do not identify which one came from the parent.
+            if status.is_some_and(|previous| previous != candidate) {
+                return None;
+            }
+            status = Some(candidate);
         }
         lines.next();
     }
@@ -1209,6 +1214,19 @@ test result: FAILED. 1 passed; 1 failed";
         let (records, complete) = cargo_results(duplicate);
         assert!(!complete);
         assert_eq!(records.len(), 1);
+    }
+
+    #[test]
+    fn cargo_omits_conflicting_or_unterminated_split_outcomes() {
+        for tail in [
+            "FAILED\nok\ntest result: ok. 1 passed",
+            "ok\nFAILED\nfailures:",
+            "ok\n",
+            "FAILED\n",
+        ] {
+            let log = format!("running 1 test\ntest foo ... log\n{tail}");
+            assert_eq!(cargo_results(&log), (vec![], false), "{tail:?}");
+        }
     }
 
     #[test]
