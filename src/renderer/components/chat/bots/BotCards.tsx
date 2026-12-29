@@ -58,7 +58,7 @@ import { A2uiSurface } from "../../common/A2uiSurface";
 import { MailNote } from "../CustomMessageCard";
 import { CardFrame } from "../cards/CardFrame";
 import type { BotCardKind } from "./bot-card-kind";
-import { botTarget, useCardHidden } from "./bot-card-kind";
+import { botTarget, itemAsksOwner, useCardHidden } from "./bot-card-kind";
 import { ensureHiddenCards, hideCardKind } from "./hidden-cards";
 import { withoutNoReplyTail } from "./quiet-turns";
 
@@ -313,7 +313,7 @@ function ItemToolCard({ args, result }: { args: Record<string, unknown>; result:
 	const rawStatus = match?.[3] ?? match?.[4] ?? "";
 	const action = text(args.action);
 	// A `set` with `ask`/`asks` put a question to the owner on the item: "Asked on #3", answered in the panel.
-	const asked = action === "set" && (!!text(args.ask) || (Array.isArray(args.asks) && args.asks.length > 0));
+	const asked = itemAsksOwner(args);
 	const verb = t(
 		action === "add"
 			? "chat.botCards.item.added"

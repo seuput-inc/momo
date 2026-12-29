@@ -15,11 +15,12 @@ import { useT } from "../../lib/i18n";
 import { useNowTick } from "../../lib/now-tick";
 import { selectDesktopSlotPosition, useDesktopSlotStore } from "../../stores/desktop-slot";
 import { useSessionStore } from "../../stores/session";
-import { useRuntimeTabId, useSessionRuntime, useWorkspaceAccess } from "../../stores/session-runtime-context";
+import { useRuntimeTabId, useWorkspaceAccess } from "../../stores/session-runtime-context";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
-import { BotCardsInRun, BotToolCard, botCardOf, useCardHidden } from "../chat/bots/bot-card-kind";
+import { BotCardsInRun, BotToolCard, botCardOf, isRunActivity, useCardHidden } from "../chat/bots/bot-card-kind";
 import { useDisclosure } from "../chat/disclosure-store";
+import { LivePreviewContext } from "../chat/live-preview-context";
 import { stepIntent } from "../chat/work/work-steps";
 import { Badge, Collapse, DisclosureButton } from "../common";
 import { type DiffStats, toolDiffStats } from "./diff-stats";
@@ -391,25 +392,40 @@ export function ToolCard({
 			DIAGNOSTIC_TOOLS[toolName] && !failed && result != null ? resultDiagnostics(resultDetails(result)) : [],
 		[toolName, result, failed],
 	);
-	// A bot's offer, a request to a bot, an item change or a tool it added draws as its card once the call ended; inside
-	// a work run it stays a row, as the run shows its cards under it (`RunBotCards`).
+	// Keep the live preview single-line. In the full timeline an item link sits beside the
+	// disclosure, so opening the item never toggles the tool's result or its thoughts.
 	const inRun = useContext(BotCardsInRun);
-	const readOnly = useSessionRuntime()?.readOnly;
-	const botCard = inRun || readOnly ? null : botCardOf(toolName, args);
-	const botCardHidden = useCardHidden(botCard);
-	if (botCard && !isPartial && !isAborted && (!failed || botCard === "botRequests")) {
-		if (botCardHidden) return null;
-		return <BotToolCard args={args} failed={failed} kind={botCard} result={result} toolName={toolName} />;
-	}
+	const preview = useContext(LivePreviewContext);
+	const botCard = useWorkspaceAccess() ? botCardOf(toolName, args) : null;
+	const hidden = useCardHidden(botCard);
+	const card =
+		botCard && !isPartial && !isAborted && (!failed || botCard === "botRequests") ? (
+			<BotToolCard args={args} failed={failed} kind={botCard} result={result} toolName={toolName} />
+		) : null;
+	if (!inRun && card) return hidden ? null : card;
+	const activity = !hidden && !preview && isRunActivity(botCard, args) ? card : null;
 
 	const state = failed ? "error" : isAborted ? "aborted" : status === "running" ? "running" : "done";
+	const statusIcon = (
+		<ToolStatusIcon
+			kindIcon={inRun ? <CircleCheck /> : <KindIcon />}
+			runningIndicator={runningIndicator}
+			state={state}
+		/>
+	);
 	return (
 		<div
-			className="omp-tool-card min-w-0"
+			className={cx("omp-tool-card min-w-0", activity && "grid grid-cols-[auto_minmax(0,1fr)_auto] items-start")}
 			data-tool-call-id={toolCallId}
 			data-tool-status={status}
 			data-tool-error={isError ? "true" : undefined}
 		>
+			{activity && (
+				<>
+					<div className="flex min-h-8 items-center ps-2">{statusIcon}</div>
+					<div className="min-w-0">{activity}</div>
+				</>
+			)}
 			<DisclosureButton
 				chevron="end"
 				chevronClassName="omp-tool-chevron size-3.5 text-(--sc-text-subtle)"
@@ -418,13 +434,9 @@ export function ToolCard({
 				open={expanded}
 				ref={rowRef}
 			>
-				<ToolStatusIcon
-					kindIcon={inRun ? <CircleCheck /> : <KindIcon />}
-					runningIndicator={runningIndicator}
-					state={state}
-				/>
+				{!activity && statusIcon}
 				{/* Keep status on the timeline and the tool with its target. Metadata stays outside the action. */}
-				<span className={inRun ? "omp-tool-action" : "contents"}>
+				<span className={activity ? "sr-only" : inRun ? "omp-tool-action" : "contents"}>
 					{inRun ? <KindIcon aria-hidden className="size-(--sc-icon-sm) shrink-0" /> : null}
 					{inRun && header.labelKey === "tools.label.mcpTool" && (
 						<Badge size="xs" variant="info">
@@ -508,7 +520,7 @@ export function ToolCard({
 					)}
 				</span>
 			</DisclosureButton>
-			<Collapse className="flow-root" open={expanded}>
+			<Collapse className="flow-root col-span-full" open={expanded}>
 				<div className="omp-tool-body">
 					{thoughts?.body}
 					{/* A specialized renderer would claim "no matches" for a call that never
