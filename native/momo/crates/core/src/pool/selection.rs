@@ -1360,6 +1360,38 @@ impl<'a> Change<'a> {
         let _ = self.ctx.forward_status(self.tab).await;
     }
 
+    async fn candidate_account(&self, preserve: bool) -> R<Value> {
+        let mut account = json!({"accountId":self.target.account, "model":self.target.model, "subProvider":self.target.provider});
+        // Rotation opens a fresh thread with no handle. Keep the user's selector,
+        // never the last level Auto resolved. The destination clamps it to its catalog.
+        if !preserve
+            && self.previous_backend == Some(self.target.backend)
+            && self.target.backend != BackendId::Omp
+        {
+            let source =
+                self.current(|entry| entry.local_lane.clone().filter(|_| entry.status == "ready"))?;
+            let effort = if let Some(source) = source {
+                self.check_source(&source)?;
+                let command = LocalCommand::internal(json!({"type":"get_state","brief":true}));
+                let state = source
+                    .command(command, READ_WAIT)
+                    .await?
+                    .ok_or_else(|| failed(UNREAD))?;
+                self.check_source(&source)?;
+                if state["success"] != true {
+                    return Err(failed(UNREAD));
+                }
+                state["data"]["thinkingConfigured"].clone()
+            } else {
+                json!(self.handle.as_ref().and_then(|h| h.metadata.get("effort")))
+            };
+            if effort.is_string() {
+                account["effort"] = effort;
+            }
+        }
+        Ok(account)
+    }
+
     /// No mirror in a shell-owned pool. Start an unbound candidate, retaining the
     /// original lane and its sequence through startup. Only its ready receipt can
     /// install it in the tab. A failed candidate is disposed by its guard.
@@ -1406,7 +1438,7 @@ impl<'a> Change<'a> {
         let result = self.ctx.desktop_lane(&json!({
             "tab":self.tab, "lane":id, "win":win, "cwd":cwd.ok_or_else(missing)?, "fresh":!preserve,
             "sessionPath":file, "backend":self.target.backend, "resumeHandle":handle, "initialHistory":history,"initialGoal":goal,"botChat":bot,
-            "restoredAccount":{"accountId":self.target.account, "model":self.target.model, "subProvider":self.target.provider},
+            "restoredAccount":self.candidate_account(preserve).await?,
         }))?;
         if result["lane"] != id {
             return Err(failed("Replacement runtime failed to open"));
@@ -3364,6 +3396,37 @@ pub(super) mod tests {
         assert_eq!(kept[38].role, "user");
         assert_eq!(kept[38].content, "question");
         assert_eq!(kept[39].content, "one\ntwo");
+    }
+
+    #[tokio::test]
+    async fn account_rotation_keeps_the_live_selector_even_before_a_resume_handle_exists() {
+        let (profile, ctx) = super::super::desktop_resume::test_desktop();
+        let registry = crate::accounts::registry_for_dir(profile.path());
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let name = "rotating-effort";
+        ctx.with(|pool| {
+            let e = pool.entry_mut("held").unwrap();
+            e.backend = Some(backend);
+            e.account_id = Some("first".into());
+            e.model_id = Some("gpt".into());
+        });
+        for configured in ["xhigh", "auto"] {
+            let _seen = sidecar::register_test_command_lane_with_state(
+                name,
+                Some(json!({
+                    "thinkingConfigured":configured,"thinkingLevel":"xhigh"
+                })),
+            );
+            ctx.name_lane("held", Some(name.into()));
+            let target = Choice::new(backend, "second".into(), Some("gpt".into()), None);
+            let change = Change::reserve(&ctx, 6, "held", target, None).unwrap();
+            let account = change.candidate_account(false).await.unwrap();
+            sidecar::unregister_test_lane(name);
+            let launch =
+                select_launch(&registry, &json!({"fresh":true,"restoredAccount":account})).unwrap();
+            assert_eq!(launch["accountId"], "second");
+            assert_eq!(launch["effort"], configured);
+        }
     }
 
     #[tokio::test]

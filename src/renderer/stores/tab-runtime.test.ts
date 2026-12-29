@@ -59,6 +59,24 @@ function toolMessages(path: string, result: string): AgentMessage[] {
 	];
 }
 
+it("holds an immediate prompt while Run loads the speed controls for the first time", async () => {
+	const runtime = createTabRuntime("tab-a");
+	const sent = vi
+		.mocked(window.omp.rpc.commandForTab)
+		.mockClear()
+		.mockResolvedValueOnce({
+			type: "response",
+			command: "set_fast_mode",
+			success: true,
+			data: { enabled: true, active: true },
+		});
+	const pick = sessionRuntimeStore<ModelStore>("tab-a", "model")!.getState().setSpeedMode("fast");
+	const next = runtime.command({ type: "prompt", message: "next" });
+	expect(sent).not.toHaveBeenCalled();
+	await Promise.all([pick, next]);
+	expect(sent.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_fast_mode", "prompt"]);
+});
+
 describe("tab session runtimes", () => {
 	it("does not request model roles on a native session even when another session is focused", async () => {
 		const native = createTabRuntime("tab-a");

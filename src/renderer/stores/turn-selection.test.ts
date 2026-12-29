@@ -240,6 +240,22 @@ describe("turn selection", () => {
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level", "prompt"]);
 	});
 
+	it("does not carry an idle effort to an unrelated session using the same account and model", async () => {
+		const { session, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const finish = Promise.withResolvers<boolean>();
+		const selection = { accountId: "account", modelId: model.id, subProvider: null };
+		const pick = applyModelSelection(id, () => finish.promise, selection);
+		queueTurnSelection(id, { effort: "high" });
+		const replacement = replaceTabRuntime(id);
+		sessionRuntimeStore<ModelStore>(id, "model")!.setState({ accountId: selection.accountId, model });
+		const held = replacement.command({ type: "prompt", message: "next" });
+		finish.resolve(true);
+		expect(await pick).toBe(true);
+		await expect(held).rejects.toThrow("model_selection_unconfirmed");
+		expect(rpc).not.toHaveBeenCalled();
+	});
+
 	it.each([
 		["ko", "모델을 다시 선택해 주세요."],
 		["en", "Select the model again."],
