@@ -488,6 +488,14 @@ struct PendingPrompt {
     aside_key: Option<String>,
 }
 
+/// The last tail sent by reference. The revision is local to this lane, the
+/// page fingerprint is safe to compare with a copy kept across lane restarts.
+struct PairedTail {
+    revision: u64,
+    limit: usize,
+    version: String,
+}
+
 /// Stateful translator mapping normalized non-OMP [`AgentEvent`]s into the standard stock
 /// `AgentSessionEvent` transcript frames (`sidecar.frame`) consumed by `main` and the renderer,
 /// while maintaining stable per-entry `entryId`s and paginated transcript history for hydration.
@@ -496,6 +504,7 @@ pub(super) struct AgentTranscriptBridge {
     /// The row each picture reference a page handed a paired device was minted from (`image_refs`), so its
     /// `read_image_blob` finds the bytes without hashing every picture of the history.
     image_refs: StdMutex<HashMap<String, String>>,
+    paired_tail: StdMutex<Option<PairedTail>>,
     turn_seq: u64,
     turn_active: bool,
     /// The turn generation (`TurnGenState`) of the running turn: an event of a newer one means the person replaced
@@ -1113,24 +1122,32 @@ impl AgentTranscriptBridge {
             }
         };
 
-        if cursor.is_none()
-            && back
-            && request.get("ifVersion").and_then(Value::as_str) == Some(version.as_str())
-        {
-            return Ok(json!({
+        let refs = request["imageRefs"] == true;
+        let limit = request["limit"].as_u64().unwrap_or(100).clamp(1, 256) as usize;
+        let tail = cursor.is_none() && back;
+        let held = request["ifVersion"].as_str();
+        let unchanged = |version: &str| {
+            Ok(json!({
                 "version": version,
                 "unchanged": true,
                 "totalMessages": total,
                 "messages": [],
-            }));
+            }))
+        };
+        if tail && let Some(held) = held {
+            let matches = if refs {
+                self.paired_tail.relock().as_ref().is_some_and(|saved| {
+                    saved.revision == self.version && saved.limit == limit && saved.version == held
+                })
+            } else {
+                held == version
+            };
+            if matches {
+                return unchanged(held);
+            }
         }
 
         let offset = offset.unwrap_or(if back { total } else { 0 });
-        let limit = request
-            .get("limit")
-            .and_then(Value::as_u64)
-            .unwrap_or(100)
-            .clamp(1, 256) as usize;
         let (start, end) = if back {
             (
                 self.tail_start(offset.saturating_sub(limit), offset),
@@ -1141,11 +1158,9 @@ impl AgentTranscriptBridge {
         };
 
         let mut page = json!({
-            "version": version,
             "totalMessages": total,
             "startIndex": start,
         });
-        let refs = request.get("imageRefs") == Some(&Value::Bool(true));
         page["messages"] = self.display_rows(&self.history[start..end], refs, store)?;
         if back && start > 0 {
             page["prevCursor"] = match self.history[start]["entryId"].as_str() {
@@ -1161,6 +1176,24 @@ impl AgentTranscriptBridge {
         if !back && end < total {
             page["nextCursor"] = json!(format!("{version}:f:{end}"));
         }
+        // A reopened journal starts at revision 1 even if a whole card was added.
+        // Compare the selected page after replacing picture bytes with references.
+        // This also registers the new lane's blob sources before accepting a disk hit.
+        let version = if tail && refs {
+            let version = crate::sha256_hex(&serde_json::to_vec(&page).map_err(Fault::internal)?);
+            *self.paired_tail.relock() = Some(PairedTail {
+                revision: self.version,
+                limit,
+                version: version.clone(),
+            });
+            if held == Some(version.as_str()) {
+                return unchanged(&version);
+            }
+            version
+        } else {
+            version
+        };
+        page["version"] = version.into();
         Ok(page)
     }
 
@@ -12214,6 +12247,56 @@ the task"
     }
 
     #[test]
+    fn a_kept_paired_tail_cannot_hide_a_comparison_after_reopening_the_journal() {
+        let open = |rows| {
+            let mut bridge = AgentTranscriptBridge::default();
+            bridge.hydrate_history("chat", rows);
+            bridge
+        };
+        let prompt = json!({"role":"user","content":"compare"});
+        let reply = json!({"role":"assistant","content":[{"type":"text","text":"See above"}]});
+        let mut read = json!({"fromEnd":true,"imageRefs":true});
+        let old = open(vec![prompt.clone(), reply.clone()]);
+        read["ifVersion"] = old.transcript_page(&read).unwrap()["version"].clone();
+
+        let call = json!({"role":"assistant","content":[{"type":"toolCall","id":"c",
+            "name":"momo_ui","arguments":{"messages":[{"version":"1.0","createSurface":{
+                "surfaceId":"compare","components":[{"id":"root","component":"ImageCompare",
+                    "before":"a.png","after":"b.png"}]}}]}}]});
+        let result = json!({"role":"toolResult","toolCallId":"c","isError":false,
+        "details":{"shown":["compare"],"imageSnapshots":{
+            "/0/createSurface/components/0/before":format!("momo-image:{}", "a".repeat(64)),
+            "/0/createSurface/components/0/after":format!("momo-image:{}", "b".repeat(64))
+        }}});
+        let mut rows = vec![prompt, call, result, reply];
+        let current = open(rows.clone());
+        let local = current.transcript_page(&json!({"fromEnd":true})).unwrap();
+        let paired = current.transcript_page(&read).unwrap();
+        assert_eq!(paired["messages"], local["messages"]);
+        read["ifVersion"] = paired["version"].clone();
+        let mut reopened = open(rows.clone());
+        assert_eq!(reopened.transcript_page(&read).unwrap()["unchanged"], true);
+        let mut shorter = read.clone();
+        shorter["limit"] = json!(1);
+        assert_eq!(reopened.transcript_page(&shorter).unwrap()["startIndex"], 3);
+
+        // Neither a same-length repair nor the next live step can reuse this page.
+        let before = "/content/0/arguments/messages/0/createSurface/components/0/before";
+        *rows[1].pointer_mut(before).unwrap() = json!("c.png");
+        assert_ne!(
+            open(rows).transcript_page(&read).unwrap()["version"],
+            read["ifVersion"]
+        );
+        assert_eq!(reopened.transcript_page(&read).unwrap()["unchanged"], true);
+        reopened.record_user_message("chat", "next", &[], Some(1), 1);
+        assert_eq!(reopened.transcript_page(&read).unwrap()["totalMessages"], 5);
+        assert_ne!(
+            reopened.transcript_page(&read).unwrap()["version"],
+            read["ifVersion"]
+        );
+    }
+
+    #[test]
     fn transcript_pagination_supports_tail_cursors_and_if_version() {
         let mut bridge = AgentTranscriptBridge::default();
         bridge.record_user_message("direct:p1", "one", &[], Some(1), 1);
@@ -12423,7 +12506,7 @@ the task"
         assert_eq!(block["clientMessageId"], "receipt");
 
         tail["imageRefs"] = json!(true);
-        let page = ask(2, tail).unwrap();
+        let page = ask(2, tail.clone()).unwrap();
         let reference = &page["data"]["messages"][1]["content"][0]["data"];
         assert_eq!(
             reference,
@@ -12431,6 +12514,17 @@ the task"
         );
         let read = json!({"type":"read_image_blob","id":"b","ref":reference});
         assert_eq!(ask(3, read.clone()).unwrap()["data"]["data"], data);
+
+        // A paired viewer kept the page but evicted its bytes. A new lane must
+        // be able to serve that page's reference even on an unchanged reply.
+        drop(ask);
+        let rows = agent.transcript.all_messages();
+        agent.transcript = AgentTranscriptBridge::default();
+        agent.transcript.hydrate_history("agy", rows);
+        let mut ask = transcript_reader(&mut agent);
+        tail["ifVersion"] = page["data"]["version"].clone();
+        assert_eq!(ask(6, tail).unwrap()["data"]["unchanged"], true);
+        assert_eq!(ask(7, read.clone()).unwrap()["data"]["data"], data);
 
         std::fs::write(older_path, &older).unwrap();
         let all = ask(4, json!({"type":"get_transcript","id":"m"})).unwrap();
