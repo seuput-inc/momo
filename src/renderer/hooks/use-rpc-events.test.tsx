@@ -1199,6 +1199,80 @@ describe("useRpcEvents context usage sync", () => {
 			expect(messages.getState().restoredAt).toBeNull();
 		});
 
+		it("retries a lost re-attach page even after newer worker mail reaches a previously read chat", async () => {
+			const id = "paired-home";
+			const { emitTabStatus, emitTabBatch, commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab(id);
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			await flush();
+			const store = sessionRuntimeStore<MessagesStore>(id, "messages")!;
+			const prompt: AgentMessage = { role: "user", content: "Compare", timestamp: 1, entryId: "prompt" };
+			const answer: AgentMessage = {
+				role: "assistant",
+				entryId: "answer",
+				timestamp: 4,
+				stopReason: "stop",
+				content: [
+					{ type: "text", text: "Comparison ready" },
+					{ type: "image", mimeType: "image/png", data: "iVBORw0KGgo=" },
+				],
+			};
+			const mail: AgentMessage = {
+				role: "custom",
+				customType: "momo.mail",
+				display: true,
+				entryId: "mail",
+				timestamp: 3,
+				details: { from: "worker", kind: "progress", text: "Checking" },
+				content: "Checking",
+			};
+			store.setState({ messages: [prompt], historyRead: true });
+			const original = commandForTab.getMockImplementation()!;
+			let reads = 0;
+			commandForTab.mockImplementation(async (tab, command) => {
+				if (command.type !== "get_transcript_page") return original(tab, command);
+				if (++reads === 1) throw new Error("link lost");
+				return success({ messages: [prompt, answer, mail], totalMessages: 3 });
+			});
+			emitTabStatus({ status: "starting", reconnecting: true, cwd: "/alpha" }, id);
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, id);
+			await flush();
+			await act(async () => emitTabBatch([{ type: "message_end", message: mail }], id));
+			expect(store.getState().messages).toEqual([prompt]);
+			expect(store.getState().liveMessages).toEqual([mail]);
+			await elapse(30);
+			await flush();
+			expect(store.getState().messages.map(row => row.entryId)).toEqual(["prompt", "answer", "mail"]);
+			expect(store.getState().messages[1]?.content).toEqual(answer.content);
+			expect(store.getState().liveMessages).toEqual([]);
+			await elapse(30);
+			expect(reads).toBe(2);
+		});
+
+		it("stops probing for missing rows when the paired host confirms the held version", async () => {
+			const id = "paired-unchanged";
+			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab(id);
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			await flush();
+			const store = seedSnapshotRows(id);
+			store.setState({ historyRead: true, restoredAt: null, tailVersion: "v1" });
+			const held = store.getState().messages;
+			const original = commandForTab.getMockImplementation()!;
+			const versions: (string | undefined)[] = [];
+			commandForTab.mockImplementation(async (tab, command) => {
+				if (command.type !== "get_transcript_page") return original(tab, command);
+				versions.push(command.ifVersion);
+				return success({ unchanged: true });
+			});
+			emitTabStatus({ status: "starting", reconnecting: true, cwd: "/alpha" }, id);
+			emitTabStatus({ status: "ready", cwd: "/alpha" }, id);
+			await flush();
+			await elapse(60);
+			expect(versions).toEqual(["v1"]);
+			expect(store.getState().messages).toBe(held);
+		});
+
 		it("asks again for rows still waiting on a read that never landed once the tab answers its probe", async () => {
 			const { emitTabStatus, commandForTab } = installTabRoutedMockOmp();
 			seedReadyTab("t-stuck-rows");

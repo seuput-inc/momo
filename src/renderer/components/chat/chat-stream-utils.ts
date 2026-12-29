@@ -414,6 +414,12 @@ export function countThoughts(messages: readonly AgentMessage[]): number {
 		.length;
 }
 
+function isWorkerActivity(message: AgentMessage): boolean {
+	if (message.role !== "custom" || message.customType !== MAIL_CUSTOM_TYPE) return false;
+	const details = asRecord(message.details);
+	return (details?.kind === "progress" || details?.kind === "done") && details.from !== "momo" && !details.fromBot;
+}
+
 function summarizeProcess(messages: AgentMessage[]): ProcessMeta {
 	let failedEvents = 0;
 	const toolCallIds: string[] = [];
@@ -456,6 +462,7 @@ export function buildTranscriptHistory(
 	// Stock's persisted todo reminders, folded into the run they continued once rows exist.
 	const reminders = new Set<AgentMessage>();
 	let processMessages: AgentMessage[] = [];
+	let activityUntil = 0;
 	// The last visible row is a chat row inside the run (a reply's narration, a steer) and the run goes on.
 	let inRun = false;
 	let reactionTargetIndex: number | undefined;
@@ -527,6 +534,27 @@ export function buildTranscriptHistory(
 			rows.push({ kind: "message", message, inRun: true });
 			inRun = true;
 			continue;
+		}
+		// A worker update between a call and its result belongs to the open timeline. A report
+		// after the result can wake a separate run, even if a quiet reply was filtered out.
+		if (detail === "compact" && processMessages.length && isWorkerActivity(message)) {
+			if (index >= activityUntil) {
+				let next = index + 1;
+				while (next < messages.length && isWorkerActivity(messages[next])) next++;
+				const result = messages[next];
+				if (
+					result?.role === "toolResult" &&
+					result.toolCallId &&
+					processMessages.some(entry =>
+						messageContent(entry).some(block => block.type === "toolCall" && block.id === result.toolCallId),
+					)
+				)
+					activityUntil = next;
+			}
+			if (index < activityUntil) {
+				processMessages.push(message);
+				continue;
+			}
 		}
 		// A todo reminder is not a phase boundary: the run it restarted continues the same card.
 		if (detail === "compact" && parseTodoReminder(message)) {

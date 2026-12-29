@@ -267,7 +267,7 @@ export async function syncDesktopVisibility(resync = false): Promise<boolean> {
 /** The tab's rows are still a guess: the live read that replaces them has not landed, or it failed. */
 function awaitsLiveRows(tabId: string): boolean {
 	const messages = sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState();
-	return !!messages && showsUnreadRows(messages);
+	return !!messages && (messages.reattachPending || showsUnreadRows(messages));
 }
 
 /**
@@ -906,6 +906,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 				// The same omp, still running on the host: one merge of what changed meanwhile (state, transcript tail,
 				// queue, subagents, goal), as a web page's resync does; the boot checks below ran when it came up.
 				startHeartbeat();
+				sessionRuntimeStore<MessagesStore>(statusTabId, "messages")?.setState({ reattachPending: true });
 				void hydrateTabSession(statusTabId);
 				return;
 			}

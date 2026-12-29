@@ -48,6 +48,8 @@ export interface MessagesStore {
 	 * messages. Until it did (or `pageError` says it failed), no rows says nothing about a session that has a file.
 	 */
 	historyRead: boolean;
+	/** A paired re-attach still owes a tail read, even if this tab read its history before the link dropped. */
+	reattachPending: boolean;
 	/** Output-token meter for the running (or last) agent run; lib/turn-meter. */
 	turnMeter: TurnMeter;
 	/**
@@ -128,6 +130,7 @@ const initialState = {
 	restoredAt: null as number | null,
 	tailVersion: null as string | null,
 	historyRead: false,
+	reattachPending: false,
 	turnMeter: EMPTY_TURN_METER,
 	ownSends: [] as AgentMessage[],
 	readTargets: new Map() as ReadonlyMap<string, ReadGroupTarget | null>,
