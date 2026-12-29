@@ -704,17 +704,21 @@ fn five_handoffs_to_existing_members_preserve_all_twelve_boards() {
         ..Default::default()
     };
     let before_room = room.clone();
-    let mut plan: BTreeMap<_, _> = room
+    let plan: BTreeMap<_, _> = room
         .members
         .iter()
         .map(|id| (id.clone(), id.clone()))
         .collect();
-    assert!(moved(&room, &plan).unwrap().is_empty());
+    let mut roles = BTreeMap::new();
+    assert!(moved_with_roles(&room, &plan, &roles).unwrap().is_empty());
     for (source, target) in sources.iter().zip(&targets).take(5) {
         assert_eq!(source.name, target.name);
-        plan.insert(source.id.clone(), target.id.clone());
+        roles.insert(source.id.clone(), target.id.clone());
     }
-    let mapping = moved(&room, &plan).unwrap();
+    let mapping = moved_with_roles(&room, &plan, &roles).unwrap();
+    assert_eq!(mapping, roles);
+    assert_eq!(plan.len(), 12);
+    assert!(plan.iter().all(|(id, target)| id == target));
     assert_eq!(mapping.len(), 5);
     let ids = mapping.keys().cloned().collect();
     let snapshot = read(&from, &sources, &ids, |member, path| {
@@ -756,7 +760,20 @@ fn five_handoffs_to_existing_members_preserve_all_twelve_boards() {
         assert_eq!(board["targetBot"], targets[n].id);
         assert_eq!(board["paused"], sources[n].paused);
         assert_eq!(board["targetPaused"], targets[n].paused);
+        assert_eq!(board["items"].as_array().unwrap().len(), 1);
         let old = &board["items"][0];
+        assert_eq!(old["events"].as_array().unwrap().len(), 1);
+        assert_eq!(old["title"], format!("{} history", sources[n].id));
+        assert_eq!(
+            view["questions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|q| q["title"] == format!("{} approval", sources[n].id)
+                    && q["confirmed"] == true)
+                .count(),
+            1
+        );
         let current = to.write_address(&targets[n].id, "#1").unwrap();
         assert_eq!(old["number"], current.number);
         assert_eq!(old["sourceItem"], current.id);

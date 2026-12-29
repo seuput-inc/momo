@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::super::bots::{BotRecord, BotWorker};
+use super::super::rooms::RoomRecord;
 use super::storage::sql;
 use super::{ItemMail, ItemRecord, Items, MemoryChange, QuestionEntry, STATUSES};
 use crate::agentctl::rules::mail::Mail;
@@ -34,6 +35,29 @@ fn worker_busy() -> io::Error {
 
 fn valid(id: &str) -> bool {
     !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
+}
+
+/// Select histories only. Do not replace the identity mapping used for posts
+/// and membership. Both ends of a role handoff must remain distinct members.
+/// The host checks devices, required pauses and owner approval on the plan.
+pub fn moved_with_roles(
+    room: &RoomRecord,
+    mapping: &BTreeMap<String, String>,
+    roles: &BTreeMap<String, String>,
+) -> io::Result<BTreeMap<String, String>> {
+    let mut histories = moved(room, mapping)?;
+    let mut recipients = BTreeSet::new();
+    for (source, target) in roles {
+        if mapping.get(source) != Some(source)
+            || mapping.get(target) != Some(target)
+            || roles.contains_key(target)
+            || !recipients.insert(target)
+        {
+            return Err(invalid());
+        }
+        histories.insert(source.clone(), target.clone());
+    }
+    Ok(histories)
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

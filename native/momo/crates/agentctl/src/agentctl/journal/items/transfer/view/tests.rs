@@ -1,4 +1,4 @@
-use super::super::{Archive, moved, owner_history};
+use super::super::{Archive, moved, moved_with_roles, owner_history};
 use super::transcript;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::transfer::{Binding, Snapshot};
@@ -35,18 +35,8 @@ fn retained_members_on_both_hosts_need_no_copy_or_connection() {
     mapping.insert("local".into(), "local".into());
     assert!(moved(&room, &mapping).unwrap().is_empty());
     mapping.insert("local".into(), "already-there".into());
-    assert_eq!(
-        moved(&room, &mapping).unwrap(),
-        BTreeMap::from([("local".into(), "already-there".into())])
-    );
-    mapping.insert("remote-only".into(), "already-there".into());
     assert!(moved(&room, &mapping).is_err());
-    mapping.insert("remote-only".into(), "remote-only".into());
-    for next in ["remote-only", "local", "replacement"] {
-        mapping.insert("already-there".into(), next.into());
-        assert!(moved(&room, &mapping).is_err());
-    }
-    mapping.insert("already-there".into(), "already-there".into());
+    mapping.insert("local".into(), "local".into());
     mapping.remove("remote-only");
     assert!(moved(&room, &mapping).is_err());
     mapping.insert("unlisted".into(), "unlisted".into());
@@ -147,4 +137,33 @@ fn transcript_omits_private_content_before_transport() {
     assert_eq!(rows.len(), 4);
     assert_eq!(rows[2].text, crate::redact::REDACTED_SECRET);
     assert!(!json!(rows).to_string().contains("private-"));
+}
+
+#[test]
+fn roles_require_two_distinct_retained_members_and_one_source_per_target() {
+    let room = room();
+    let identity = room
+        .members
+        .iter()
+        .map(|id| (id.clone(), id.clone()))
+        .collect();
+    let role = BTreeMap::from([("local".to_owned(), "already-there".to_owned())]);
+    assert_eq!(moved_with_roles(&room, &identity, &role).unwrap(), role);
+    assert!(moved_with_roles(&room, &mapping(), &role).is_err());
+    assert_eq!(
+        moved_with_roles(&room, &mapping(), &BTreeMap::new()).unwrap(),
+        moved(&room, &mapping()).unwrap()
+    );
+    for (source, target) in [
+        ("local", "local"),
+        ("local", "unknown"),
+        ("unknown", "local"),
+        ("remote-only", "already-there"),
+        ("already-there", "remote-only"),
+        ("already-there", "local"),
+    ] {
+        let mut invalid = role.clone();
+        invalid.insert(source.into(), target.into());
+        assert!(moved_with_roles(&room, &identity, &invalid).is_err());
+    }
 }

@@ -17,7 +17,7 @@ mod tests;
 /// Apply the same selection to source capture and destination binding. An
 /// unchanged id is a member staying with its current bot on either computer.
 /// Such a member requires no transcript lookup, even when its host is offline.
-/// One source may hand off to an existing member that explicitly stays put.
+/// A handoff to another existing member requires a separate roles entry.
 /// RoomRecord has no device field. The host verifies device membership and
 /// owner confirmation, and Binding checks the destination's local registry.
 pub fn moved(
@@ -41,7 +41,7 @@ pub fn moved(
         if source == target {
             continue;
         }
-        if !targets.insert(target) || mapping.get(target).is_some_and(|next| next != target) {
+        if !targets.insert(target) || mapping.contains_key(target) {
             return Err(invalid());
         }
         moving.insert(source.clone(), target.clone());
