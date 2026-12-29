@@ -18,7 +18,7 @@ import { awaitedInput, useExtensionUiStore } from "../../stores/extension-ui";
 import { useMessagesStore } from "../../stores/messages";
 import { useSessionStore } from "../../stores/session";
 import { SessionRuntimeProvider, setFocusedSessionRuntime } from "../../stores/session-runtime-context";
-import { ensureTabRuntime } from "../../stores/tab-runtime";
+import { accountHandoffRows, ensureTabRuntime } from "../../stores/tab-runtime";
 import { useTabsStore } from "../../stores/tabs";
 import { selectToolEntry, useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
@@ -525,6 +525,70 @@ describe("a bot chat on this computer or a paired host", () => {
 			});
 			await act(async () => hydrateSession());
 			await check();
+		},
+	);
+
+	it.each([undefined, "paired-host"])(
+		"keeps a handed-off comparison separate from a new call with the same ids (device %s)",
+		async device => {
+			const tabId = botTab(device);
+			await import("../tools/renderers/A2uiRenderer");
+			await open(tabId);
+			const readImage = vi.fn(async () => ({
+				ok: true,
+				dataUrl: "data:image/png;base64,AAAA",
+				size: 4,
+				mime: "image/png",
+			}));
+			Object.assign(window.omp, { fs: { readImage } });
+			const name = "momo_ui";
+			const view = (component: Record<string, unknown>, timestamp: number): AgentMessage => {
+				const createSurface = { surfaceId: "report", components: [{ id: "root", ...component }] };
+				const messages = [{ version: "1.0", createSurface }];
+				return {
+					role: "assistant",
+					timestamp,
+					content: [{ type: "toolCall", id: "view", name, arguments: { messages } }],
+				};
+			};
+			const pictures = ["a", "b"].map(hex => `momo-image:${hex.repeat(64)}`);
+			const handoff: AgentMessage[] = [
+				{ role: "user", content: "Compare", timestamp: 1 },
+				view({ component: "ImageCompare", before: "old.png", after: "new.png" }, 2),
+				{
+					role: "toolResult",
+					toolCallId: "view",
+					toolName: name,
+					timestamp: 3,
+					content: "Shown to the person.",
+					details: {
+						shown: ["report"],
+						imageSnapshots: {
+							"/0/createSurface/components/0/before": pictures[0],
+							"/0/createSurface/components/0/after": pictures[1],
+						},
+					},
+				},
+				{ role: "assistant", content: "See above.", timestamp: 4 },
+			];
+			await act(async () => useMessagesStore.setState({ handoff }));
+			const comparison = () => host.querySelectorAll("[data-a2ui-compare-stage] [role=slider]");
+			expect(comparison()).toHaveLength(1);
+			expect(readImage.mock.calls).toEqual(pictures.map(path => [path, tabId, true]));
+			const previous = accountHandoffRows(handoff, [
+				{ role: "user", content: "Another", timestamp: 5 },
+				view({ component: "Text", text: "Second report" }, 6),
+			]);
+			await act(async () => useMessagesStore.setState({ handoff: previous }));
+			stream.served = [
+				{ role: "user", content: "Next", timestamp: 7 },
+				view({ component: "Text", text: "Current report" }, 8),
+			];
+			await act(async () => hydrateSession());
+			expect(comparison()).toHaveLength(1);
+			expect(host.textContent?.match(/Second report/g)).toHaveLength(1);
+			expect(host.textContent?.match(/Current report/g)).toHaveLength(1);
+			expect(host.querySelectorAll("[data-a2ui-live]")).toHaveLength(0);
 		},
 	);
 

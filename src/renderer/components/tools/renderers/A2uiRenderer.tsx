@@ -25,7 +25,7 @@ import {
 } from "../../../../../resources/gui-bridge/modes/a2ui-contracts";
 import { useExtensionUiResponder } from "../../../hooks/use-extension-ui";
 import { type A2uiSession, a2uiActionOf } from "../../../lib/a2ui/session";
-import { useA2uiSession } from "../../../lib/a2ui/use-session";
+import { useA2uiSession, useHandoffCard } from "../../../lib/a2ui/use-session";
 import { SurfaceView } from "../../../lib/a2ui/views/SurfaceView";
 import { useT } from "../../../lib/i18n";
 import { useExtensionUiStore } from "../../../stores/extension-ui";
@@ -37,6 +37,7 @@ import { requestRevealStep } from "../../chat/work/reveal-step";
 import { Button } from "../../common";
 import { ForeignPrompt } from "../../dialogs/prompt/ask-dock";
 import { PromptCard, TimeoutFooter } from "../../dialogs/prompt/PromptCard";
+import type { A2uiCardProps } from "../A2uiCard";
 
 /** The pending marker form matching call `callId` (or one of the surfaces this call owns) in this tab. */
 function usePendingForm(callId: string, ownedSurfaces: readonly string[]): string | undefined {
@@ -72,8 +73,10 @@ function entryKeyForSurface(entries: Iterable<[string, ToolEntry]>, surfaceId: s
 	return matched;
 }
 
-export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; live?: boolean }) {
+export function A2uiCard({ block, toolCallId, live = false }: A2uiCardProps) {
+	const previous = useHandoffCard(block);
 	const session = useA2uiSession();
+	if (previous) return <CardBody session={previous} live={false} toolCallId={toolCallId} historical />;
 	return <CardBody session={session} live={live} toolCallId={toolCallId} />;
 }
 
@@ -81,10 +84,12 @@ export function A2uiCard({ toolCallId, live = false }: { toolCallId: string; liv
 const CardBody = memo(function CardBody({
 	session,
 	live,
+	historical,
 	toolCallId,
 }: {
 	session: A2uiSession;
 	live: boolean;
+	historical?: boolean;
 	toolCallId: string;
 }) {
 	const t = useT();
@@ -93,7 +98,7 @@ const CardBody = memo(function CardBody({
 	const callId = callIdOfEntryKey(toolCallId);
 	const ownedSurfaces = call ? [...call.surfaces].filter(id => session.owner(id) === toolCallId) : [];
 	const pending = usePendingForm(callId, ownedSurfaces);
-	const entry = useToolsStore(state => selectToolEntry(state, toolCallId));
+	const entry = useToolsStore(state => (historical ? undefined : selectToolEntry(state, toolCallId)));
 	// A call that has its result waits for nobody, whatever request this view still holds.
 	const answering = live && pending !== undefined && (entry?.status === "pending" || entry?.status === "running");
 	const respond = useExtensionUiResponder();

@@ -935,7 +935,12 @@ export const MessageBubble = memo(function MessageBubble({
 			case "toolCall": {
 				blocks.push(
 					a2uiToolArgs(block.name, block.arguments) ? (
-						<A2uiChatCard key={toolEntryKey(block)} live={!readOnly} toolCallId={toolEntryKey(block)} />
+						<A2uiChatCard
+							block={block}
+							key={toolEntryKey(block)}
+							live={!readOnly}
+							toolCallId={toolEntryKey(block)}
+						/>
 					) : (
 						<ToolCardWithResult key={toolEntryKey(block)} call={block} runningIndicator={runningIndicator} />
 					),
