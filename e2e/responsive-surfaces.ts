@@ -3597,6 +3597,15 @@ export const SURFACES: readonly Surface[] = [
 		parity: { session: "cut", inView: "[data-cut-off]" },
 	},
 	{
+		id: "card-codex-approval",
+		area: "A",
+		title: "Codex Full Access approval with the reason above the command",
+		open: page => promptShownTab(page, "fixture codex approval"),
+		ready: "[data-approval-reason]",
+		when: () => false,
+		parity: { session: "work", after: closeOverlay },
+	},
+	{
 		id: "card-approval",
 		area: "A",
 		title: "Tool approval card with a long command, docked above the composer",

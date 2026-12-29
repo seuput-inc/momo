@@ -4265,7 +4265,7 @@ impl AgentBackend {
                 tool_name,
                 summary,
                 kind,
-                ..
+                payload,
             } if self.answers_approvals() => {
                 let allow_session = self.allows_session_grants();
                 let session_option = allow_session
@@ -4277,14 +4277,26 @@ impl AgentBackend {
                 let mut frames = Vec::new();
                 self.transcript
                     .deliver_prompts(session_id, turn_gen, &mut frames);
-                frames.push(self.open_approval(
+                let mut card = self.open_approval(
                     session_id,
                     request_id,
                     tool_name.as_deref(),
                     summary,
                     *kind,
                     session_option,
-                ));
+                );
+                // Keep the full title for older viewers and agents. Codex can omit the reason
+                // even on a mandatory approval. Null distinguishes that from other cards.
+                if self.backend == BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex)
+                    && self.approval_mode == ApprovalMode::FullAccess
+                {
+                    card["codexApprovalReason"] = json!(
+                        payload
+                            .as_deref()
+                            .and_then(|params| params["reason"].as_str())
+                    );
+                }
+                frames.push(card);
                 return frames;
             }
             AgentEvent::TurnFinished { reason, .. } => {
@@ -15258,6 +15270,61 @@ the task"
             )
             .expect("an answer is accepted");
         assert!(matches!(outcome, DispatchOutcome::Immediate(_)));
+    }
+
+    #[tokio::test]
+    async fn full_access_codex_keeps_each_required_card_with_or_without_a_reason() {
+        use crate::agent::parsers::codex_stream::CodexStreamParser;
+
+        let (mut backend, mut log) = approval_backend(true);
+        backend.set_open_approval_mode("yolo").unwrap();
+        let mut parser = CodexStreamParser::new();
+        for (id, method, params) in [
+            (
+                1,
+                "item/commandExecution/requestApproval",
+                json!({"command":"rm -rf fixture"}),
+            ),
+            (
+                2,
+                "item/commandExecution/requestApproval",
+                json!({"command":"printf fixture","reason":"Project rule"}),
+            ),
+            (
+                3,
+                "item/fileChange/requestApproval",
+                json!({"grantRoot":"/repo","reason":"Write a file"}),
+            ),
+            (
+                4,
+                "item/permissions/requestApproval",
+                json!({"permissions":{"network":{"enabled":true}}}),
+            ),
+        ] {
+            let line = json!({"id":id, "method":method, "params":params});
+            let frames: Vec<_> = parser
+                .parse_line(&line.to_string())
+                .unwrap()
+                .iter()
+                .flat_map(|event| backend.translate_current(event, "worker", 0))
+                .filter(|frame| frame["type"] == "extension_ui_request")
+                .collect();
+            assert_eq!(frames.len(), 1);
+            let card = &frames[0];
+            assert_eq!(card.get("codexApprovalReason"), Some(&params["reason"]));
+            if let Some(reason) = params["reason"].as_str() {
+                assert!(card["title"].as_str().unwrap().ends_with(reason));
+            }
+            assert!(log.try_recv().is_err());
+            answer(
+                &mut backend,
+                json!({"type":"extension_ui_response","id":card["id"],"value":"Deny"}),
+            );
+            assert_eq!(log.recv().await.unwrap(), format!("{id}:deny"));
+        }
+        backend.backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::ClaudeCode);
+        let card = backend.translate_current(&approval_requested("other"), "worker", 0);
+        assert!(card[0].get("codexApprovalReason").is_none());
     }
 
     /// A CLI tab's held approval is the approval card every window shows, and its answer goes

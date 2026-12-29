@@ -2146,6 +2146,8 @@ export type ExtensionUIRequest =
 			method: "select";
 			title: string;
 			options: string[];
+			/** Full Access Codex approvals only. Null when Codex supplied no reason. */
+			codexApprovalReason?: string | null;
 			optionDetails?: ExtensionUISelectOptionDetail[];
 			timeout?: number;
 	  }

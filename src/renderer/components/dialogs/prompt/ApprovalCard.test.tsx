@@ -10,7 +10,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { I18nProvider, translate } from "../../../lib/i18n";
+import { I18nProvider, loadLocale, setLanguageOverride, translate } from "../../../lib/i18n";
 import { type ApprovalSelect, isApprovalRequest } from "../../../stores/extension-ui";
 import { ApprovalCard, type ApprovalResponse } from "./ApprovalCard";
 
@@ -32,6 +32,7 @@ const roots: Root[] = [];
 afterEach(async () => {
 	for (const root of roots) await act(async () => root.unmount());
 	roots.length = 0;
+	setLanguageOverride(null);
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 });
 
@@ -135,6 +136,35 @@ const CLI_CARD = JSON.parse(
 ) as ApprovalSelect;
 
 describe("ApprovalCard for a CLI tab's approval", () => {
+	it("shows the Codex reason once outside the collapsed command and preserves the decision", async () => {
+		const reason = "Project rule\nNeeds a review";
+		const command = "printf 'one\ntwo\nthree\nfour'\nin /repo";
+		const onRespond = await mount({
+			...request(["Approve", "Deny"], `Allow tool: command\n${command}\n${reason}`),
+			codexApprovalReason: reason,
+		});
+		expect(document.body.querySelector("[data-approval-reason]")?.textContent).toContain(reason);
+		expect(document.body.querySelector('[data-approval-args="clamped"]')?.textContent).toBe(command);
+		expect(rows().map(row => row.option)).toEqual(["Approve", "Deny"]);
+		expect(onRespond).not.toHaveBeenCalled();
+		await act(async () => (document.body.querySelector('[data-choice="Deny"]') as HTMLButtonElement).click());
+		expect(onRespond).toHaveBeenCalledWith({ value: "Deny" });
+	});
+
+	it.each([
+		["ko", null, "구체적인 사유"],
+		["en", "  ", "no specific reason"],
+	] as const)("explains a missing Codex reason in %s without guessing the rule", async (lang, reason, text) => {
+		await loadLocale(lang);
+		setLanguageOverride(lang);
+		await mount({
+			...request(["Approve", "Deny"], "Allow tool: command\nrm -rf fixture"),
+			codexApprovalReason: reason,
+		});
+		expect(document.body.querySelector("[data-approval-reason]")?.textContent).toContain(text);
+		expect(document.body.querySelector("[data-approval-args]")?.textContent).toBe("rm -rf fixture");
+	});
+
 	it.each(["a2ui", "momo_a2ui", "mcp__momo__momo_a2ui"])(
 		"shows momo_ui for %s and returns the host's original session option",
 		async name => {
@@ -156,6 +186,7 @@ describe("ApprovalCard for a CLI tab's approval", () => {
 		expect(rows().map(row => row.option)).toEqual(["Approve", "Approve command for this session", "Deny"]);
 		expect(rows()[1]?.text).toContain(translate("approval.approveSession", { subject: "command" }));
 		expect(document.body.textContent).toContain("touch outside");
+		expect(document.body.querySelector("[data-approval-reason]")).toBeNull();
 
 		await act(async () => {
 			(document.body.querySelector('[data-choice="Deny"]') as HTMLButtonElement | null)?.click();

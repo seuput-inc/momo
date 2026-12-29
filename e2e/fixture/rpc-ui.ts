@@ -5868,6 +5868,16 @@ T_{\\text{请求}} = T_{\\text{排队等待}} + T_{\\text{网络传输}} + T_{\\
 				}, 80);
 			};
 			step(0);
+		} else if (message === "fixture codex approval") {
+			const reason = "The project requires approval before publishing a package.";
+			write({
+				type: "extension_ui_request",
+				id: `codex-approval-${randomUUID()}`,
+				method: "select",
+				title: `Allow tool: command\nnpm publish\nin /repo\n${reason}`,
+				codexApprovalReason: reason,
+				options: ["Approve", "Deny"],
+			});
 		} else if (message === "fixture approval") {
 			write({
 				type: "extension_ui_request",
