@@ -3,13 +3,14 @@
  * two lines high with Show more at the end of the second; opened, Show less stands under its words. A short one has
  * neither, and a member that had nothing to add is not told under the post, one that failed is. Chromium and WebKit,
  * 1280×860 and 390×844. MOMO_GROUP_FOLD_SHOTS=<dir> writes captures. Also checks Jump to latest beside an
- * expanded post. BotRoom.test.tsx covers scroll tracking and posts arriving while reading.
+ * expanded post and tracks incoming posts across real layout changes. BotRoom.test.tsx covers gestures and send confirmation.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { type Browser, chromium, expect, test, webkit } from "@playwright/test";
 import sharp from "sharp";
 import { createServer, type ViteDevServer } from "vite";
+import { ITEMS_V2_CHANGED, ROOM_LIVE, type RoomMessage } from "../src/shared/bots";
 import { closeBrowser, launchBrowser } from "./harness";
 
 const SHOTS = process.env.MOMO_GROUP_FOLD_SHOTS;
@@ -237,3 +238,290 @@ for (const engine of ["chromium", "webkit"] as const)
 				await context.close();
 			}
 		});
+
+// Play the host's two independent pushes through the real subscriptions, including a paired host's
+// feed. The ended row can already have been laid out when its post arrives, before the next frame.
+async function groupFeed({ changed, live, device }: { changed: string; live: string; device: string | null }) {
+	const host = window.__harness!;
+	const api = window.omp.bots;
+	const read = api.itemsV2;
+	const seed = await api.command({ action: "get" });
+	if (!seed.rooms?.length) throw new Error("missing room");
+	const room = { ...seed.rooms[0], id: "busy", name: "Long room" };
+	const author = room.messages[1];
+	const messages: RoomMessage[] = [];
+
+	const rooms = [room, ...seed.rooms];
+	if (device) {
+		host.bots = async () => ({
+			bots: [],
+			items: [],
+			remote: [{ device, name: "Test host", online: true, bots: seed.bots, items: seed.items }],
+		});
+		// The harness projects legacy peers, which predate shared rooms.
+		api.itemsV2 = async (source, req, notice) => {
+			const reply = await read(source, req, notice);
+			if (source === device && "kind" in reply && reply.kind === "seed") reply.rooms = structuredClone(rooms);
+			return reply;
+		};
+	} else host.bots = async () => ({ ...seed, rooms: structuredClone(rooms) });
+	const post = (lines: number) => {
+		const seq = messages.length + 1;
+		const message = {
+			...author,
+			seq,
+			id: `msg-${seq}`,
+			text: `Post ${seq}\n${"Line of variable height.\n\n".repeat(lines)}`,
+		};
+		messages.push(message);
+		return message;
+	};
+	const publish = (limit = 200) => {
+		room.lastSeq = room.ownerSeen = messages.length;
+		room.messages = messages.slice(-limit);
+		host.emit(changed, { device, reseed: true });
+	};
+	for (let i = 1; i <= 200; i++) post(i % 12);
+	if (device) host.emit(changed, { device: null, reseed: true });
+	publish();
+	const box = () => document.querySelector<HTMLElement>('[data-bot-room="busy"] [data-bot-room-messages]')!;
+	const frame = () => new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
+	const frames = async (n: number) => {
+		for (let i = 0; i < n; i++) await frame();
+	};
+	const event = { room: room.id, device: device ?? undefined };
+	const write = (lines: number) =>
+		host.emit(live, {
+			...event,
+			reset: true,
+			live: [
+				{
+					bot: "ada",
+					tabId: "room-ada",
+					phase: "writing",
+					at: 0,
+					text: "Text in progress.\n\n".repeat(lines),
+				},
+			],
+		});
+	const start = async () => {
+		const turn = { bot: "ada", name: "Ada", state: "asked" as const, at: author.at, delivered: true };
+		const last = post(1);
+		last.turns = [turn];
+		publish();
+		await frame();
+		write(42);
+		await frames(3);
+		return { last, turn };
+	};
+	const finish = async (order: "same frame" | "next frame" | "post first") => {
+		const { last, turn } = await start();
+		const row = box().querySelector<HTMLElement>("[data-bot-room-live]")!;
+		const height = row.offsetHeight;
+		const end = () => host.emit(live, { ...event, ended: ["ada"] });
+		if (order !== "post first") {
+			end();
+			await Promise.resolve();
+			// Force layout between pushes without letting the scroll or resize callbacks run.
+			if (row.offsetHeight >= height) throw new Error("Live answer did not collapse");
+			if (order === "next frame") await frame();
+		}
+		last.turns = [{ ...turn, state: "replied" }];
+		const answer = post(42);
+		answer.author = "ada";
+		answer.name = "Ada";
+		publish();
+		await frame();
+		if (order === "post first") {
+			if (!box().querySelector(`[data-bot-room-post="${answer.seq}"]`)) throw new Error("Missing final post");
+			end();
+		}
+		await frame();
+	};
+	let anchor: { post: string; y: number } | undefined;
+	const samples: { top: number; gap: number; y?: number }[] = [];
+	const sample = () => {
+		const view = box();
+		if (view?.clientHeight) {
+			const row = anchor && view.querySelector(`[data-bot-room-post="${anchor.post}"]`);
+			samples.push({
+				top: view.scrollTop,
+				gap: view.scrollHeight - view.scrollTop - view.clientHeight,
+				y: row?.getBoundingClientRect().top,
+			});
+		}
+		// Sample after the room's ResizeObserver restores late heights, before paint.
+		requestAnimationFrame(() => {
+			const tick = new ResizeObserver(() => {
+				tick.disconnect();
+				sample();
+			});
+			tick.observe(document.documentElement);
+		});
+	};
+
+	const readMiddle = async () => {
+		const view = box();
+		view.scrollTop = Math.floor(view.scrollHeight / 2);
+		await frames(16);
+		const edge = view.getBoundingClientRect().top;
+		const row = [...view.querySelectorAll<HTMLElement>("[data-bot-room-post]")].find(
+			el => el.getBoundingClientRect().bottom > edge,
+		)!;
+		anchor = { post: row.dataset.botRoomPost!, y: row.getBoundingClientRect().top };
+		samples.length = 0;
+	};
+	return { sample, readMiddle, frames, post, publish, start, write, finish, samples, anchor: () => anchor };
+}
+
+for (const [engine, platform] of [
+	["chromium", "win32"],
+	["webkit", "darwin"],
+	["webkit", "mobile"],
+] as const)
+	test(`Incoming group posts keep the reader's place (${engine}, ${platform})`, async () => {
+		browsers[engine] ??= await launchBrowser(ENGINES[engine]);
+		const mobile = platform === "mobile";
+		const page = await browsers[engine].newPage({
+			viewport: mobile ? SIZES.mobile : SIZES.desktop,
+			hasTouch: mobile,
+			isMobile: mobile,
+			reducedMotion: "reduce",
+		});
+		const open = async (id: string) => {
+			if (mobile) await page.evaluate(() => window.__stores?.ui?.setState({ sidebarVisible: true }));
+			await page.locator(`[data-bot-group-row="${id}"]`).click();
+			await expect(page.locator(`[data-bot-room="${id}"]`)).toBeVisible();
+		};
+		try {
+			await page.goto(
+				`${origin}/harness.html?quiet=bot-group&groups=idle&lang=en&${mobile ? "web=1" : `platform=${platform}`}`,
+			);
+			await page.locator("#root > *").first().waitFor();
+			const feed = await page.evaluateHandle(groupFeed, {
+				changed: ITEMS_V2_CHANGED,
+				live: ROOM_LIVE,
+				device: platform === "win32" ? null : "pc-test",
+			});
+			await open("busy");
+			const box = page.locator("[data-bot-room-messages]");
+			await expect(box.locator('[data-bot-room-post="200"]')).toBeAttached();
+			await feed.evaluate(async f => {
+				await f.frames(4);
+				f.sample();
+			});
+			for (let round = 0; round < 3; round++) {
+				for (const order of ["same frame", "next frame", "post first"] as const) {
+					const gap = await feed.evaluate(async (f, order) => {
+						await f.finish(order);
+						return Math.max(...f.samples.map(s => Math.abs(s.gap)));
+					}, order);
+					expect(gap, `${order} in round ${round + 1}`).toBeLessThanOrEqual(1);
+				}
+			}
+			await expect(box.locator('[data-bot-room-post="218"]')).toBeAttached();
+			await feed.evaluate(f => {
+				const aside = f.post(45);
+				aside.hops = 2;
+				aside.turns = [{ bot: "ada", name: "Ada", state: "passed", at: aside.at }];
+				f.publish();
+			});
+			const toggle = box.locator("[data-bot-room-fold]");
+			await toggle.click();
+			await expect(toggle).toHaveAttribute("aria-expanded", "true");
+			await toggle.click();
+			await expect(toggle).toHaveAttribute("aria-expanded", "false");
+			const input = page.locator("[data-bot-room-box] textarea");
+			const originalHeight = await box.evaluate(el => el.clientHeight);
+			await input.fill("Draft\n".repeat(6));
+			await expect.poll(() => box.evaluate(el => el.clientHeight)).toBeLessThan(originalHeight);
+			await feed.evaluate(async f => {
+				const reply = f.post(1);
+				reply.text +=
+					"\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```js\nconst done = true;\n```\n\n![proof](proof.png)";
+				reply.uiMessages = [
+					{
+						version: "1.0",
+						createSurface: {
+							surfaceId: "report",
+							components: [{ id: "root", component: "Text", text: "Ready" }],
+						},
+					},
+				];
+				window.omp.fs.readImage = async () => {
+					await f.frames(4);
+					const canvas = document.createElement("canvas");
+					return { ok: true, dataUrl: canvas.toDataURL(), mime: "image/png", size: 100 };
+				};
+				f.publish();
+			});
+			await expect(box.locator('[data-a2ui-surface="report"]')).toBeVisible();
+			await expect(box.locator('img[alt="proof"]')).toBeVisible();
+			await input.fill("");
+			await feed.evaluate(async f => {
+				for (const lines of [5, 1, 20]) {
+					f.post(lines);
+					f.publish();
+					await f.frames(2);
+				}
+			});
+			await expect(box.locator('[data-bot-room-post="223"]')).toBeAttached();
+			const tail = await feed.evaluate(f => f.samples);
+			expect(tail.length).toBeGreaterThan(5);
+			expect.soft(tail.filter(s => Math.abs(s.gap) > 1)).toEqual([]);
+			await feed.evaluate(async f => {
+				await f.readMiddle();
+				// A paired snapshot can hold fewer posts than the local 200, then refill the prefix.
+				for (const limit of [200, 200, 166, 200]) {
+					f.post(2);
+					f.publish(limit);
+					await f.frames(5);
+				}
+			});
+			await open("room-release");
+			await feed.evaluate(f => {
+				f.post(1);
+				f.publish();
+			});
+			await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+			await open("busy");
+			const reader = await feed.evaluate(async f => {
+				await f.frames(8);
+				return { anchor: f.anchor()!, samples: f.samples };
+			});
+			expect(reader.samples.length).toBeGreaterThan(20);
+			expect(
+				reader.samples.filter(s => s.y === undefined || Math.abs(s.y - reader.anchor.y) > 1),
+				JSON.stringify(reader.anchor),
+			).toEqual([]);
+
+			await page.locator("[data-bot-room] [data-jump-to-latest]").click();
+			await feed.evaluate(f => f.start());
+			const end = await box.evaluate(el => el.scrollHeight - el.clientHeight);
+			await expect.poll(() => box.evaluate(el => el.scrollTop)).toBe(end);
+			if (mobile) {
+				// Playwright cannot swipe the native WebKit scroller.
+				await box.evaluate(el => {
+					const touch = (type: string, y: number) =>
+						el.dispatchEvent(
+							Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 10, clientY: y }] }),
+						);
+					touch("touchstart", 10);
+					touch("touchmove", 12);
+					el.scrollTop -= 2;
+				});
+			} else {
+				await box.hover();
+				await page.mouse.wheel(0, -2);
+			}
+			await expect.poll(() => box.evaluate(el => el.scrollTop)).toBe(end - 2);
+			await feed.evaluate(async f => {
+				f.write(60);
+				await f.frames(5);
+			});
+			expect(await box.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(end);
+			expect(await box.evaluate(el => el.scrollTop)).toBe(end - 2);
+		} finally {
+			await page.close();
+		}
+	});

@@ -261,8 +261,14 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 		const offset = () => Math.max(0, Math.min(box.scrollTop, end));
 		const top = offset();
 		const wasFollowing = !reading.current;
-		const collapsed = top === 0 && wasFollowing && content > last.content && !last.up;
-		const up = top < last.top && end - top >= 1 && !collapsed;
+		// A card can first shrink and then grow before its scroll event. The browser's clamp
+		// then lands above the new end, even when the room never collapsed all the way to zero.
+		const collapsed =
+			wasFollowing &&
+			!last.up &&
+			((top === 0 && content > last.content) || end < previousEnd || viewport > last.viewport);
+		// If the end didn't retreat, even a subpixel move after input belongs to the reader.
+		const up = top < last.top && !collapsed && (end - top >= 1 || (last.up && end >= previousEnd));
 		const down = top > last.top;
 		// A live row or resize can see the reader's move before the scroll event does.
 		const moved = source !== "jump" && last.measured && last.viewport > 0 && (up || down);
@@ -368,6 +374,10 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 	const touch = useRef<{ x: number; y: number } | undefined>(undefined);
 	const scrollEvents: HTMLAttributes<HTMLDivElement> = {
 		onScroll: () => restore("scroll"),
+		onPointerDown(event) {
+			// A scrollbar drag can coincide with the same reflow as a wheel or touch scroll.
+			if (event.target === event.currentTarget && event.pointerType === "mouse") startReading(event);
+		},
 		onWheel(event) {
 			if (event.deltaY < 0 && !event.ctrlKey) startReading(event);
 		},
@@ -389,13 +399,19 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 	};
 	// All live rows share the same frame. A scroll can take ownership before it runs.
 	const frame = useRef<number | null>(null);
-	const grow = useCallback(() => {
-		if (frame.current !== null) return;
-		frame.current = requestAnimationFrame(() => {
-			frame.current = null;
-			if (!reading.current) restore();
-		});
-	}, [restore]);
+	const grow = useCallback(
+		(shrank: boolean) => {
+			// An ended stream can collapse the log before its final post arrives in the same frame.
+			// Record the browser's clamped offset now, before it looks like an upward reader scroll.
+			if (shrank) return restore();
+			if (frame.current !== null) return;
+			frame.current = requestAnimationFrame(() => {
+				frame.current = null;
+				if (!reading.current) restore();
+			});
+		},
+		[restore],
+	);
 	useLayoutEffect(
 		() => () => {
 			if (frame.current !== null) {
@@ -620,6 +636,9 @@ function RoomHistory({
 	const list = useVirtualizer<HTMLDivElement, HTMLDivElement>({
 		count,
 		enabled: virtual,
+		// Keep the same post mounted when the host trims or reseeds the front of the log.
+		// useRoomScroll still owns the DOM write, using the post's actual position.
+		anchorTo: "end",
 		// The parent ref attaches after this child's first layout effect.
 		getScrollElement: () =>
 			scroller.current ?? history.current?.closest<HTMLDivElement>("[data-bot-room-messages]") ?? null,
@@ -908,7 +927,7 @@ function RoomWorking({
 	/** Its words to other bots are shown whole. */
 	open: boolean;
 	/** Follow this answer while the reader is at the end. */
-	onGrow?: () => void;
+	onGrow?: (shrank: boolean) => void;
 	onOpen: (open: boolean) => void;
 	/** Absent while the computer that keeps the group is away. */
 	onStop?: () => void;
@@ -919,8 +938,11 @@ function RoomWorking({
 	const working = !blocked && memberRunning(row, run);
 	const live = working ? row : undefined;
 	// Mounting, thinking and replacing text can all change the row without adding a character.
+	const length = live?.text.length ?? 0;
+	const previousLength = useRef(length);
 	useLayoutEffect(() => {
-		onGrow?.();
+		onGrow?.(length < previousLength.current);
+		previousLength.current = length;
 	});
 	// The next delta's offset counts the original text, including any hidden marker.
 	const text = withoutNoReplyTail(live?.text ?? "", true);
