@@ -156,6 +156,8 @@ impl Close {
         let unless_dirty = agent.as_ref().and_then(|a| a.unless_dirty.clone());
         let only = if agent.as_ref().is_some_and(|a| a.require_unsaved) {
             crate::pool::Only::Unsaved
+        } else if agent.is_none() && expected.is_none() {
+            crate::pool::Only::Person
         } else {
             crate::pool::Only::Any
         };

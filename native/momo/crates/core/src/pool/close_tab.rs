@@ -19,6 +19,8 @@ pub(crate) enum TabClose {
 pub(crate) enum Only {
     /// Whatever the close names.
     Any,
+    /// An unrestricted window close initiated by the person, never agent cleanup.
+    Person,
     /// The window's own local tab, with no session saved and nothing running.
     Unsaved,
     /// A tab no other window and no paired device has open, checked in the step that removes it.
@@ -137,7 +139,7 @@ impl Ctx {
         };
         if self.out.id() == super::DESKTOP
             && lane.is_some()
-            && only == Only::Any
+            && matches!(only, Only::Any | Only::Person)
             && turn.is_none()
             && guard.is_none()
             && !reject_if_busy
@@ -182,12 +184,12 @@ impl Ctx {
         // release_entry enters the router-locked removal before its first await. After an idle host ACK
         // the host's decision stands even if the mirror still reads busy.
         let Some(win) = self
-            .release_entry(
+            .release_checked(
                 tab,
                 turn,
                 guard.as_ref(),
                 reject_if_busy && !host_close,
-                only == Only::Unviewed,
+                only,
                 session,
             )
             .await?

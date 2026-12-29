@@ -5,11 +5,11 @@
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::host::Deadline;
+use super::super::host::{Deadline, SessionPin, for_session};
 use super::super::js::{cut, one_line};
 use super::super::messages::utc_minutes;
 use super::super::text::{is_agent_card, label, saved_id_of_path};
-use super::super::types::{ControlTab, ReleasedSession, SessionStateInfo, TabStatus};
+use super::super::types::{CloseOpener, ControlTab, ReleasedSession, SessionStateInfo, TabStatus};
 use crate::agentctl::rules::child_watch::{Armed, Phase, Tell, WatchFacts, build_or_test};
 use crate::agentctl::rules::mail::{Mail, MailKind, delivery_for, mail_details, mail_text};
 
@@ -489,6 +489,36 @@ impl AgentControl {
             .await;
     }
 
+    fn close_recipient(&self, opener: &CloseOpener) -> Option<SessionPin> {
+        let state = self.host.state();
+        let mut matches = state.tabs.iter().filter(|t| {
+            t.device == opener.device && t.session_path.as_deref() == Some(&opener.path)
+        });
+        let tab = matches.next()?;
+        if !state.enabled
+            || matches.next().is_some()
+            || tab.tab_id != opener.tab
+            || tab.session_generation != Some(opener.generation)
+            || !tab.status.is_up()
+            || tab.viewing
+            || tab.session_moved
+            || tab.hidden
+            || self.stopping(&tab.tab_id)
+            || self.refuse_paused(tab).is_err()
+            || state
+                .deleted_at_path(&opener.path, opener.device.as_deref())
+                .is_some()
+            || opener.device.as_deref().is_some_and(|id| {
+                state
+                    .device(id)
+                    .is_none_or(|d| d.state.as_str() != "online")
+            })
+        {
+            return None;
+        }
+        Some(tab.pin())
+    }
+
     /// The person or its window closed a child an agent opened: one quiet note to its opener, when the opener's tab is
     /// open (`released`).
     pub(in crate::agentctl::service) fn tell_closed(
@@ -496,14 +526,22 @@ impl AgentControl {
         tab_id: &str,
         session: &ReleasedSession,
     ) -> Option<tokio::task::JoinHandle<()>> {
-        let opener_path = session.opened_by_session.as_deref()?;
-        let opener = self
-            .host
-            .state()
-            .tabs
-            .iter()
-            .find(|tab| tab.session_path.as_deref() == Some(opener_path))
-            .map(|tab| tab.tab_id.clone())?;
+        let opener = session.close_opener.clone()?;
+        if opener.tab == tab_id
+            || opener.path.is_empty()
+            || self.mailbox.dispatch_finished(tab_id, &opener.tab)
+            || self
+                .items()
+                .worker_session_finished(session.device.as_deref(), &session.path)
+            || self
+                .host
+                .state()
+                .deleted_at_path(&session.path, session.device.as_deref())
+                .is_some()
+        {
+            return None;
+        }
+        let pin = self.close_recipient(&opener)?;
         let saved = saved_id_of_path(Some(&session.path))
             .map(|id| format!(" (saved id {id})"))
             .unwrap_or_default();
@@ -515,18 +553,27 @@ impl AgentControl {
         let text = format!(
             "Momo: {title} was closed by the user or its window, not by you or Momo. Its session is saved{saved}: momo_session_read reads it, and a message to it (momo_session_send) opens it again."
         );
-        let details = note(
-            &format!("closed:{}", session.path),
-            tab_id,
-            &session.title,
-            &text,
-        );
+        // Preserve local receipts. A separate prefix and a length keep peer identities unambiguous.
+        let id = match session.device.as_deref().filter(|id| !id.is_empty()) {
+            Some(device) => format!("closed-peer:{}:{device}:{}", device.len(), session.path),
+            None => format!("closed:{}", session.path),
+        };
+        let details = note(&id, tab_id, &session.title, &text);
         let control = self.clone();
         Some(tokio::spawn(async move {
-            let _ = control
-                .host
-                .mail(&opener, &text, &details, delivery_for(MailKind::Note))
+            // A quiet close is only for this live holder. Do not enqueue it for a later reopen.
+            if control.close_recipient(&opener).as_ref() == Some(&pin) {
+                let _ = for_session(
+                    pin,
+                    control.host.send_mail(
+                        &opener.tab,
+                        &text,
+                        &details,
+                        delivery_for(MailKind::Note),
+                    ),
+                )
                 .await;
+            }
         }))
     }
 }
