@@ -1588,3 +1588,49 @@ async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
     assert!(!preview.to_string().contains("private-"));
     assert_eq!(pair.win.record(), before);
 }
+
+#[tokio::test]
+async fn cached_home_handle_is_inaccessible_while_reserved_or_sealed() {
+    use crate::agent::{BackendId, ResumeHandle, types::ProviderCliKind};
+    use crate::agentctl::journal::ownership::{Claim, Ledger, Phase};
+    let pair = seven_member_pair().await;
+    for (host, name, phase) in [
+        (&pair.win, "Alpha", Phase::Sealed),
+        (&pair.mac, "Resident", Phase::Reserved),
+    ] {
+        let ctl = &host.control;
+        let id = &host.ids[name];
+        let path = "synthetic-home";
+        let bot = ctl
+            .bots()
+            .change(id, |bot| {
+                bot.sessions = vec![path.into()];
+                bot.home = Some(path.into());
+                bot.home_handle = Some(ResumeHandle {
+                    native_id: path.into(),
+                    backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                    cwd: None,
+                    checkpoint_cursor: None,
+                    metadata: Default::default(),
+                });
+            })
+            .unwrap();
+        assert!(ctl.saved_native_bot_handle(id, path).is_ok());
+        let claim = Claim {
+            operation: "a".repeat(64),
+            digest: "b".repeat(64),
+            bots: [id.clone()].into(),
+            room: pair.win.room.clone(),
+            peer: "peer".into(),
+        };
+        {
+            let mut bots = ctl.bots();
+            Ledger::decide(bots.profile().unwrap(), &claim, phase).unwrap();
+            // Simulate stale registration bytes after a crash, even on the
+            // destination where a reservation normally precedes registration.
+            bots.refresh_ownership();
+            assert_eq!(bots.fenced_records(&claim), [bot]);
+        }
+        assert!(ctl.saved_native_bot_handle(id, path).is_err());
+    }
+}
