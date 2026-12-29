@@ -172,7 +172,16 @@ export function RoomBox({
 		place.current = null;
 	});
 	useEffect(() => {
-		if (at >= 0) document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: "nearest" });
+		if (at < 0) return;
+		const reveal = () => document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: "nearest" });
+		reveal();
+		// Wrapping can move the active row below the fold without changing its index.
+		const list = document.getElementById(listId);
+		if (!list?.parentElement || typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(reveal);
+		observer.observe(list);
+		observer.observe(list.parentElement);
+		return () => observer.disconnect();
 	}, [at, listId]);
 	// A room just shown is there to write in, as a session's composer is; a finger opens its keyboard itself.
 	useEffect(() => {
@@ -238,7 +247,7 @@ export function RoomBox({
 	return (
 		<div className="omp-composer-anchor relative" data-bot-room-box ref={boxRef}>
 			{options.length > 0 && (
-				<PopoverSurface className="absolute inset-x-0 bottom-full z-(--sc-z-popover) mb-1 max-h-64 overflow-y-auto p-1">
+				<PopoverSurface className="absolute inset-x-0 bottom-full z-(--sc-z-popover) mb-1 max-h-[50dvh]! overscroll-contain p-1">
 					<div aria-label={t("bots.groups.mention")} data-bot-room-mentions id={listId} role="listbox">
 						{options.map((option, row) => (
 							<OptionRow
@@ -254,12 +263,15 @@ export function RoomBox({
 								size="sm"
 							>
 								{option.kind === "bot" ? (
-									<BotAvatar bot={option.bot} size={20} />
+									// Mirror the row, keeping the face's SVG layers inside their own box.
+									<BotAvatar bot={option.bot} className="[direction:ltr]" size={20} />
 								) : (
 									<UsersRound aria-hidden className="size-5 shrink-0 p-0.5 text-(--sc-text-muted)" />
 								)}
-								<span className="min-w-0 truncate text-sc-sm">{option.name}</span>
-								<span className="ml-auto min-w-0 truncate text-sc-xs text-(--sc-text-muted)">
+								<span className="min-w-0 text-start wrap-anywhere text-sc-sm" data-room-mention-name>
+									{option.name}
+								</span>
+								<span className="min-w-0 flex-1 truncate text-end text-sc-xs text-(--sc-text-muted)">
 									{option.kind === "bot" ? option.bot.specialty : t("bots.groups.everyone")}
 								</span>
 							</OptionRow>
