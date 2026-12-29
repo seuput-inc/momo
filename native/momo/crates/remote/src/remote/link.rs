@@ -231,10 +231,25 @@ impl Conn {
         liveness: Liveness,
         options: LinkOptions,
     ) -> Link {
-        let (link, receiver) = channel();
-        let (task, writer) = self.task(id, events, liveness, options);
-        task.start(writer, receiver, Some(link.signals.clone()));
+        let (link, start) = self.prepare_link(events, liveness, options);
+        start(id);
         link
+    }
+
+    /// Let the client publish its handle before starting I/O. Keep the handle's
+    /// signals even if a check or shutdown arrives before the task runs.
+    pub(super) fn prepare_link(
+        self,
+        events: Events,
+        liveness: Liveness,
+        options: LinkOptions,
+    ) -> (Link, impl FnOnce(u64)) {
+        let (link, receiver) = channel();
+        let signals = link.signals.clone();
+        (link, move |id| {
+            let (task, writer) = self.task(id, events, liveness, options);
+            task.start(writer, receiver, Some(signals));
+        })
     }
 
     /// Runs the link on commands queued before it ran (a host's link main took before its hello went out).
@@ -1108,6 +1123,31 @@ mod tests {
         assert_eq!(frames.bytes.available_permits(), 0);
         assert_eq!(queue.recv().await.unwrap().0.len(), WRITE_BYTES + 1);
         assert_eq!(frames.bytes.available_permits(), WRITE_BYTES);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prepared_link_keeps_checks_and_destroy_before_start_without_a_registry_entry() {
+        for destroy in [false, true] {
+            let (conn, _silent) = sockets().await;
+            let (events, _keep, mut frames) = Events::capture();
+            let (link, start) =
+                conn.prepare_link(events, Liveness::default(), LinkOptions::default());
+            link.command(Command::Listen);
+            link.command(Command::Check {
+                reply: None,
+                window: Duration::from_secs(3),
+            });
+            if destroy {
+                link.command(Command::Destroy(Reason::Local));
+            }
+            let before = Instant::now();
+            start(crate::remote::next_id());
+            assert_eq!(
+                closed(&mut frames).await,
+                if destroy { "local" } else { "dead" }
+            );
+            assert!(before.elapsed() < Duration::from_secs(4));
+        }
     }
 
     #[tokio::test(start_paused = true)]

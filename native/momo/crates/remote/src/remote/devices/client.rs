@@ -766,22 +766,17 @@ impl Client {
 
     /// An authenticated socket, including the initial native home binding exchange.
     pub(super) fn attach(&self, conn: Conn, hello: Value, address: &str) -> u64 {
-        self.attach_with(hello, address, |id, commands| {
-            conn.run(
-                id,
-                self.events.clone(),
-                self.liveness,
-                LinkOptions::default(),
-                commands,
-            );
-        })
+        let (link, start) =
+            conn.prepare_link(self.events.clone(), self.liveness, LinkOptions::default());
+        self.attach_with(hello, address, link, start)
     }
 
     fn attach_with(
         &self,
         hello: Value,
         address: &str,
-        start: impl FnOnce(u64, tokio::sync::mpsc::UnboundedReceiver<Command>),
+        link: wire::Link,
+        start: impl FnOnce(u64),
     ) -> u64 {
         let id = super::super::next_id();
         let weak = self.me.clone();
@@ -791,7 +786,6 @@ impl Client {
                 client.dropped(id, reason);
             }
         });
-        let (link, commands) = wire::channel();
         super::super::state().links.insert(id, link.clone());
         let now = clock::now_ms();
         let mut inner = self.inner();
@@ -840,7 +834,7 @@ impl Client {
         })));
         // EOF can run dropped immediately. Publish the link and its online state first
         // so the callback recognizes this generation and arms its retry.
-        start(id, commands);
+        start(id);
         if let Some(devices) = self.devices() {
             devices.exchange_home_binding(&self.device_id, id);
         }
@@ -2771,15 +2765,15 @@ mod tests {
             link_ended(id, Reason::Closed);
         };
         // The socket task can read EOF on another thread before its caller resumes.
-        let first = client.attach_with(json!({}), "loopback", |id, _| end(id));
+        let (link, _first_queue) = wire::channel();
+        let first = client.attach_with(json!({}), "loopback", link, end);
         let offline = client.settings_view()["state"] == "offline"
             && client.current_link().is_none()
             && !link_runs(first);
         clock::advance(RECONNECT_MIN_MS).await;
         let retrying = client.settings_view()["state"] == "connecting";
-        let mut queue = None;
-        let second =
-            client.attach_with(json!({}), "loopback", |_, commands| queue = Some(commands));
+        let (link, _second_queue) = wire::channel();
+        let second = client.attach_with(json!({}), "loopback", link, |_| {});
         client.dropped(first, Reason::Closed);
         let recovered = client.current_link() == Some(second) && link_runs(second);
         let states: Vec<_> = told_now(&mut events)
