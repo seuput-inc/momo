@@ -3254,6 +3254,11 @@ impl AgentBackend {
                 self.model = self.accounts().claude_alias_model(account, "default");
             }
         }
+        // A dormant Home can have only a handle. Keep its options until restore_model
+        // reads the journal and can validate them against the actual model.
+        if self.model.is_none() && self.resume_handle.is_some() {
+            return;
+        }
         self.adopt_effort_variant();
         self.judge.cancel();
         let levels = self.effort_levels();
@@ -5318,10 +5323,15 @@ impl AgentBackend {
                     ));
                 }
                 self.set_effort(Some(level.to_owned()));
+                // The response reaches only the picker. Publish the committed selection
+                // to every viewer of this lane, including a reset to unresolved Auto.
+                let mut change = json!({"type":"thinking_level_changed","configured":level});
                 let mut data = json!({"thinkingConfigured":level});
                 if let Some(e) = &self.thinking_level {
                     data["thinkingLevel"] = json!(e);
+                    change["thinkingLevel"] = json!(e);
                 }
+                self.outbox.push(change);
                 Ok(DispatchOutcome::Immediate(
                     json!({"id": req_id, "type":"response","command":command,"success":true,"data":data}),
                 ))
@@ -7718,6 +7728,97 @@ mod tests {
                     | super::super::lane::Msg::AgentPromptUnsent { .. },
                 ) => {}
                 other => return other,
+            }
+        }
+    }
+
+    #[test]
+    fn codex_home_restores_effort_and_speed_when_the_model_is_only_in_the_journal() {
+        use crate::agent::journal::JournalSnapshot;
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = registry_with_models(
+            dir.path(),
+            "codex",
+            "codex",
+            json!([{"id":"gpt-6.3-astra","name":"Astra","provider":"openai",
+                "reasoningEfforts":["low","medium","high","xhigh","max","ultra"],
+                "serviceTiers":["priority","ultrafast"]}]),
+        );
+        let registry = Arc::new(AdapterRegistry::with_local_tools_in(
+            dir.path().join("agent-journals"),
+        ));
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let mut handle = ResumeHandle::new(backend, "home");
+        handle.set_account_id("codex");
+        let mut snapshot = JournalSnapshot::empty(handle.journal_id().unwrap());
+        snapshot.backend = Some(backend);
+        snapshot.model = Some("gpt-6.3-astra".into());
+        snapshot.metadata.insert("accountId".into(), "codex".into());
+        registry
+            .journal_store()
+            .unwrap()
+            .save_snapshot_atomic(&snapshot)
+            .unwrap();
+        let mut chat = AgentBackend::new(backend, None, None, Some(handle));
+        chat.accounts_override = Some(accounts.clone());
+        let mut chat = chat.with_account(Some("codex".into()), None, BTreeMap::new());
+        let (inbox, _rx) = mpsc::unbounded_channel();
+        let mut send = |command: Value| {
+            let Ok(DispatchOutcome::Immediate(reply)) = chat.dispatch_command(
+                &command.to_string(),
+                "home",
+                "/bot",
+                1,
+                1,
+                1000,
+                inbox.clone(),
+                &mut None,
+            ) else {
+                panic!("expected immediate reply to {command}");
+            };
+            assert_eq!(reply["success"], true);
+            reply["data"].clone()
+        };
+        assert_eq!(
+            send(json!({"type":"set_model","modelId":"gpt-6.3-astra"}))["model"]["id"],
+            "gpt-6.3-astra"
+        );
+        send(json!({"type":"set_ultrafast_mode","enabled":true}));
+        assert_eq!(
+            send(json!({"type":"set_thinking_level","level":"max"}))["thinkingConfigured"],
+            "max"
+        );
+        let mut first = TurnInput::text("hello");
+        first.turn_id = Some("first".into());
+        chat.choose_turn_options(&json!({}), &mut first);
+        assert_eq!(first.model_override.as_deref(), Some("gpt-6.3-astra"));
+        assert_eq!(first.effort.as_deref(), Some("max"));
+        assert_eq!(first.speed, Some(SpeedMode::Ultrafast));
+        let mut handle = chat.take_changed_handle().unwrap();
+        assert_eq!(handle.metadata["effort"], "max");
+        for level in ["max", "auto", "unsupported"] {
+            handle.metadata.insert("effort".into(), level.into());
+            let mut lane = AgentBackend::new(backend, None, None, Some(handle.clone()));
+            lane.registry = Some(registry.clone());
+            lane.accounts_override = Some(accounts.clone());
+            let mut lane = lane.with_account(Some("codex".into()), None, BTreeMap::new());
+            lane.restore_model("/bot");
+            let expected = if level == "max" { "max" } else { "auto" };
+            assert_eq!(
+                lane.build_spec("home", "/bot").model.as_deref(),
+                Some("gpt-6.3-astra")
+            );
+            assert_eq!(lane.thinking_configured.as_deref(), Some(expected));
+            let mut input = TurnInput::text("hello");
+            input.turn_id = Some("turn".into());
+            lane.choose_turn_options(&json!({}), &mut input);
+            assert_eq!(input.model_override.as_deref(), Some("gpt-6.3-astra"));
+            assert_eq!(input.speed, Some(SpeedMode::Ultrafast));
+            if expected == "auto" {
+                assert!(input.auto_levels.contains(input.effort.as_ref().unwrap()));
+            } else {
+                assert_eq!(input.effort.as_deref(), Some(level));
+                assert!(input.auto_levels.is_empty());
             }
         }
     }

@@ -1888,6 +1888,15 @@ pub(crate) async fn test_owner(
     events: Events,
     profile: std::path::PathBuf,
 ) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
+    test_owner_state(events, profile, Default::default()).await
+}
+
+#[cfg(test)]
+pub(crate) async fn test_owner_state(
+    events: Events,
+    profile: std::path::PathBuf,
+    state: std::sync::Arc<std::sync::Mutex<Option<Value>>>,
+) -> tokio::sync::mpsc::UnboundedReceiver<Value> {
     on_pool(Some(DESKTOP), move |_| {
         Box::pin(async move {
             let owner = crate::hub::Local {
@@ -1904,10 +1913,9 @@ pub(crate) async fn test_owner(
             let ctx = super::ctx_of(DESKTOP).unwrap();
             let backend =
                 crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
-            let seen = crate::sidecar::register_test_command_lane_with_state(
-                "paired-holder",
-                Some(json!({"sessionFile":"/test/held.jsonl","backend":backend})),
-            );
+            *state.lock().unwrap() =
+                Some(json!({"sessionFile":"/test/held.jsonl","backend":backend}));
+            let seen = crate::sidecar::register_test_command_lane_shared("paired-holder", state);
             ctx.with(|p| {
                 let mut entry = super::state::Entry::new(
                     p.next_seq(),
@@ -2018,6 +2026,17 @@ pub(crate) async fn test_worker_bridge(peer: String, rtab: String) {
                 entry.backend = Some(crate::agent::BackendId::Omp);
                 entry.local_lane = crate::sidecar::local_lane("paired-worker-bridge");
             });
+        })
+    })
+    .await
+    .unwrap();
+}
+
+#[cfg(test)]
+pub(crate) async fn test_owner_events(events: Vec<Value>) {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            batch(&ctx.unwrap(), "paired-holder", events);
         })
     })
     .await
@@ -2221,7 +2240,11 @@ mod tests {
                 book.views.insert((wire.peer.clone(), rtab.into()), view);
             }
         });
-        let update = json!([{"type":"message_update", "message":{"timestamp":1,"content":[]}}]);
+        let update = json!([
+            {"type":"message_update", "message":{"timestamp":1,"content":[]}},
+            {"type":"model_changed"},
+            {"type":"thinking_level_changed","configured":"high","thinkingLevel":"high"}
+        ]);
         emit("a", "events", &update);
         ended("b");
         let mut seen = Vec::new();

@@ -955,7 +955,7 @@ mod peer_tests {
         Rollback
     );
 
-    async fn isolated_managed_peer(test: &str, case: Case) {
+    fn isolated_peer_home(test: &str) -> Option<tempfile::TempDir> {
         // Instance zero lives for the lifetime of the hub. Give this paired
         // desktop its own process, profile and home, including on failure.
         const CHILD: &str = "MOMO_TEST_MANAGED_PEER";
@@ -973,8 +973,15 @@ mod peer_tests {
                 "{out}\n{}",
                 String::from_utf8_lossy(&child.stderr)
             );
-            return;
+            return None;
         }
+        Some(home)
+    }
+
+    async fn isolated_managed_peer(test: &str, case: Case) {
+        let Some(home) = isolated_peer_home(test) else {
+            return;
+        };
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
         let profile = home.path();
@@ -1133,6 +1140,86 @@ mod peer_tests {
             &control.agent,
         ))
         .await;
+    }
+
+    #[tokio::test]
+    async fn paired_picks_reach_both_devices_and_reconnect_reads_the_host_selection() {
+        let Some(home) = isolated_peer_home(std::thread::current().name().unwrap()) else {
+            return;
+        };
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let (events, frames, rx) = Events::capture();
+        let mut left = Loopback::open(home.path(), events.clone(), web::peer_request).await;
+        let mut right = left.second_peer().await;
+        let _fixture = sessions::Fixture::new(home.path(), events.clone(), frames, rx, left.id);
+        let state = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let mut seen = peer::test_owner_state(events, home.path().into(), state.clone()).await;
+        let open =
+            json!({"sessionRef":"/test/held.jsonl","ownerDeviceId":left.host,"rtab":"shared"});
+        for device in [&mut left, &mut right] {
+            let answer = device.request("tab.open", open.clone()).await;
+            assert_eq!(answer["result"]["attached"], true, "{answer}");
+        }
+        let expected = || {
+            let mut snapshot = state.lock().unwrap().clone().unwrap();
+            snapshot["cwd"] = json!(home.path());
+            snapshot
+        };
+        let read = json!({"rtab":"shared","command":{"type":"get_state"}});
+        for (reverse, model, level) in [
+            (false, "gpt-6.3-astra", "max"),
+            (true, "gpt-6.2-sol", "high"),
+        ] {
+            let (sender, observer) = if reverse {
+                (&mut right, &mut left)
+            } else {
+                (&mut left, &mut right)
+            };
+            for command in [
+                json!({"type":"set_model","modelId":model}),
+                json!({"type":"set_thinking_level","level":level}),
+            ] {
+                let result = sender
+                    .request("tab.command", json!({"rtab":"shared","command":command}))
+                    .await;
+                assert_eq!(result["result"]["success"], true, "{result}");
+                let mut delivered = seen.recv().await.unwrap();
+                while delivered["type"] == "next_prompt_shown" {
+                    delivered = seen.recv().await.unwrap();
+                }
+                assert_eq!(delivered, command);
+                // Substitute only the adapter. The paired router, session lookup and fanout are real.
+                let change = {
+                    let mut held = state.lock().unwrap();
+                    let data = held.as_mut().unwrap();
+                    if delivered["type"] == "set_model" {
+                        data["model"] = json!({"id":model});
+                        json!({"type":"model_changed"})
+                    } else {
+                        data["thinkingConfigured"] = json!(level);
+                        data["thinkingLevel"] = json!(level);
+                        json!({"type":"thinking_level_changed","configured":level,"thinkingLevel":level})
+                    }
+                };
+                peer::test_owner_events(vec![change.clone()]).await;
+                for device in [&mut *sender, &mut *observer] {
+                    assert_eq!(device.tab_event("shared", "events").await, json!([change]));
+                    let result = device.request("tab.command", read.clone()).await;
+                    assert_eq!(result["result"]["data"], expected());
+                }
+            }
+            observer.reconnect().await;
+            let answer = observer.request("tab.open", open.clone()).await;
+            assert_eq!(answer["result"]["attached"], true, "{answer}");
+            let result = observer.request("tab.command", read.clone()).await;
+            assert_eq!(result["result"]["data"], expected());
+        }
+        for device in [&mut left, &mut right] {
+            let result = device.request("tab.close", json!({"rtab":"shared"})).await;
+            assert_eq!(result["ok"], true);
+        }
+        peer::test_close().await;
     }
 
     #[tokio::test]
