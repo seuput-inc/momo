@@ -4304,6 +4304,7 @@ async fn reopened_speed_uses_lane_accounts_and_notifies_viewers_on_model_switch(
     let file = reg.accounts_file();
     let mut doc: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     doc["accounts"][0]["cachedModels"][0]["serviceTiers"] = json!(["priority", "ultrafast"]);
+    doc["accounts"][0]["cachedModels"][0]["reasoningEfforts"] = json!(["low", "high"]);
     std::fs::write(file, serde_json::to_vec(&doc).unwrap()).unwrap();
     let mut rig = Rig::new("restored-speed", "ok").await;
     let seq = rig.seq();
@@ -4322,6 +4323,33 @@ async fn reopened_speed_uses_lane_accounts_and_notifies_viewers_on_model_switch(
         .unwrap();
     assert_eq!(state["response"]["data"]["ultrafastSupported"], true);
     assert_eq!(state["response"]["data"]["ultrafastEnabled"], true);
+    for level in ["high", "auto"] {
+        rig.seen.clear();
+        rig.tab_call(
+            "sidecar.command",
+            json!({"command":{"type":"set_thinking_level","level":level}}),
+        )
+        .await
+        .unwrap();
+        rig.drain();
+        let changes: Vec<_> = frames(&rig)
+            .into_iter()
+            .filter(|f| f["type"] == "thinking_level_changed")
+            .collect();
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0]["configured"], level);
+        let state = rig
+            .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+            .await
+            .unwrap();
+        let data = &state["response"]["data"];
+        assert_eq!(data["thinkingConfigured"], level);
+        assert_eq!(data["thinkingLevel"], changes[0]["thinkingLevel"]);
+        assert_eq!(
+            data["thinkingLevel"].as_str(),
+            (level == "high").then_some(level)
+        );
+    }
     rig.tab_call(
         "sidecar.command",
         json!({"command":{"type":"set_model","modelId":"gpt-4.1"}}),
@@ -4330,6 +4358,11 @@ async fn reopened_speed_uses_lane_accounts_and_notifies_viewers_on_model_switch(
     .unwrap();
     rig.drain();
     assert!(frames(&rig).iter().any(|f| f["type"] == "model_changed"));
+    let state = rig
+        .tab_call("sidecar.command", json!({"command":{"type":"get_state"}}))
+        .await
+        .unwrap();
+    assert_eq!(state["response"]["data"]["model"]["id"], "gpt-4.1");
     finish(rig).await;
 }
 

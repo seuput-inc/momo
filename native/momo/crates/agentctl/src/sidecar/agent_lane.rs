@@ -5323,10 +5323,15 @@ impl AgentBackend {
                     ));
                 }
                 self.set_effort(Some(level.to_owned()));
+                // The response reaches only the picker. Publish the committed selection
+                // to every viewer of this lane, including a reset to unresolved Auto.
+                let mut change = json!({"type":"thinking_level_changed","configured":level});
                 let mut data = json!({"thinkingConfigured":level});
                 if let Some(e) = &self.thinking_level {
                     data["thinkingLevel"] = json!(e);
+                    change["thinkingLevel"] = json!(e);
                 }
+                self.outbox.push(change);
                 Ok(DispatchOutcome::Immediate(
                     json!({"id": req_id, "type":"response","command":command,"success":true,"data":data}),
                 ))
