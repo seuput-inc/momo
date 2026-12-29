@@ -232,6 +232,8 @@ async fn paired_selection_waits_for_login_across_restart_and_checks_local_identi
     });
     b.restore().unwrap();
     assert_eq!(b.pending_repository().as_deref(), Some("sample/home"));
+    assert_eq!(b.tool_binding().err(), Some(AgentDenial::SignIn.into()));
+    assert_eq!(b.agent_binding().err(), Some(Error::NotConnected));
     remote.account.store(2, Ordering::Release);
     b.github_authenticated();
     tokio::time::timeout(Duration::from_secs(30), changed.notified())
@@ -1246,4 +1248,34 @@ fn home_learning_retries_a_veto_that_failed_before_the_atomic_write() {
     assert!(open().session_private("fixture", None).unwrap());
     home.session_private("fixture", Some(false)).unwrap();
     assert!(!open().session_private("fixture", None).unwrap());
+}
+
+#[tokio::test]
+async fn home_tool_denials_distinguish_sync_identity_and_index_without_granting_access() {
+    let remote = Remote::new();
+    drop(remote.connected("a").await);
+    let home = remote.restarted("a").await;
+    let denied = |why: AgentDenial| {
+        assert_eq!(home.tool_binding().err(), Some(why.into()));
+        assert_eq!(home.agent_binding().err(), Some(Error::Forbidden));
+        assert_eq!(json!(Error::AgentDenied(why)), "forbidden");
+    };
+    denied(AgentDenial::FirstSync);
+    remote.account.store(0, Ordering::Release);
+    assert_eq!(sync(&home).await, Err(Error::AuthRequired));
+    denied(AgentDenial::SignIn);
+    remote.account.store(2, Ordering::Release);
+    assert_eq!(sync(&home).await, Err(Error::Forbidden));
+    denied(AgentDenial::Repository);
+    remote.account.store(1, Ordering::Release);
+    sync(&home).await.unwrap();
+    let (id, _, access) = home.tool_binding().unwrap();
+    let binding = home.binding().unwrap();
+    binding.local.relock().index_ready = false;
+    assert_eq!(
+        home.tool_revision(&id, &access),
+        Err(Error::IndexRebuilding)
+    );
+    let revoked: Authority = Arc::new(|| false);
+    assert_eq!(home.tool_revision(&id, &revoked), Err(Error::Forbidden));
 }

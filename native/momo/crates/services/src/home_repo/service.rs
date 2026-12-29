@@ -16,7 +16,7 @@ use tokio::sync::Notify;
 use super::curator::{Admission, CuratorPort, Engine, Submission, Unregistered};
 use super::repository::{Binding, SyncState};
 use super::sync::Sync as SyncJob;
-use super::{Error, PipelineEvent, QuorumStatus, Result, storage};
+use super::{AgentDenial, Error, PipelineEvent, QuorumStatus, Result, storage};
 
 mod bindings;
 
@@ -215,7 +215,22 @@ impl HomeRepo {
     /// reconnect to the same repository. Called again on every tool result.
     /// The predicate can run under the local save lock, so it takes no locks.
     pub fn agent_binding(&self) -> Result<(String, u64, Authority)> {
-        let binding = self.binding()?;
+        self.checked_binding(false)
+    }
+
+    /// Only the native tool checks the caller and window before delivering
+    /// a reason. Curator and peer callers retain their original errors.
+    pub fn tool_binding(&self) -> Result<(String, u64, Authority)> {
+        self.checked_binding(true)
+    }
+
+    fn checked_binding(&self, explain: bool) -> Result<(String, u64, Authority)> {
+        let binding = match self.binding() {
+            Err(Error::NotConnected) if explain && self.pending_repository().is_some() => {
+                return Err(AgentDenial::SignIn.into());
+            }
+            other => other?,
+        };
         let epoch = binding.epoch.load(Ordering::SeqCst);
         let weak = Arc::downgrade(&binding);
         let access: Authority = Arc::new(move || {
@@ -227,6 +242,24 @@ impl HomeRepo {
             })
         });
         if !access() {
+            // Never wait on the index lock at turn start. A revoked or
+            // changing grant carries no information about the repository.
+            if explain
+                && let Ok(local) = binding.local.try_lock()
+                && binding.active.load(Ordering::Acquire)
+                && !binding.scope.cancelled()
+                && binding.epoch.load(Ordering::SeqCst) == epoch
+                && !binding.verified.load(Ordering::Acquire)
+            {
+                let reason = match local.blocked.as_ref().or(local.error.as_ref()) {
+                    Some(Error::AuthRequired) => AgentDenial::SignIn,
+                    _ if local.blocked.is_some() || local.sync == SyncState::Blocked => {
+                        AgentDenial::Repository
+                    }
+                    _ => AgentDenial::FirstSync,
+                };
+                return Err(reason.into());
+            }
             return Err(Error::Forbidden);
         }
         Ok((binding.id.clone(), epoch, access))
@@ -264,7 +297,7 @@ impl HomeRepo {
         let binding = self.binding()?;
         let local = Self::agent_local(&binding, id, access)?;
         if !local.index_ready {
-            return Err(Error::Forbidden);
+            return Err(Error::IndexRebuilding);
         }
         let result = run(&local.index, binding.epoch.load(Ordering::SeqCst))?;
         binding.live(access.as_ref())?;
@@ -278,12 +311,15 @@ impl HomeRepo {
     ) -> Result<std::sync::MutexGuard<'a, super::repository::Local>> {
         let local = binding.local.relock();
         binding.live(access.as_ref())?;
-        if binding.id != id
-            || !binding.verified.load(Ordering::Acquire)
-            || local.blocked.is_some()
-            || local.sync == SyncState::Blocked
-        {
+        if binding.id != id || !binding.verified.load(Ordering::Acquire) {
             return Err(Error::Forbidden);
+        }
+        if local.blocked.is_some() || local.sync == SyncState::Blocked {
+            return Err(if local.blocked.is_none() && !local.index_ready {
+                Error::IndexRebuilding
+            } else {
+                AgentDenial::Repository.into()
+            });
         }
         Ok(local)
     }

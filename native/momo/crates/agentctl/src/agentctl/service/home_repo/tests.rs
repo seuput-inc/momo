@@ -381,3 +381,65 @@ async fn home_learning_before_first_connection_survives_restart() {
             .unwrap()
     );
 }
+
+#[tokio::test]
+async fn home_tool_denials_match_recall_without_exposing_private_state() {
+    let fixture = Fixture::new().await;
+    let (ctl, mut tab) = fixture.owner();
+    let check = async |code: &str| {
+        let out = ctl
+            .run("t", "momo_home_search", json!({"insights":true}), None)
+            .await;
+        assert!(out.is_error && out.text.contains(code), "{}", out.text);
+        assert!(!out.text.contains("sample/home") && !out.text.contains("private-folder"));
+        let recalled = ctl
+            .run(
+                "t",
+                "momo_recall",
+                json!({"query":"citrine","include_home":true}),
+                None,
+            )
+            .await;
+        assert!(!recalled.is_error, "{}", recalled.text);
+        let row: Value = serde_json::from_str(&recalled.text).unwrap();
+        assert_eq!(row["hits"], json!([]));
+        assert_eq!(row["notes"], json!([out.text]));
+    };
+    for (name, args) in [
+        ("momo_home_search", json!({"insights":false})),
+        ("momo_home_read", json!({"ref":"private-folder"})),
+        ("momo_home_links", json!({})),
+        ("momo_home_propose", json!({"path":"private-folder"})),
+        ("momo_recall", json!({"include_home":true})),
+    ] {
+        let out = ctl.run("t", name, args, None).await;
+        assert!(
+            out.is_error
+                && out.text.contains("invalid_arguments")
+                && !out.text.contains("private-folder"),
+            "{}",
+            out.text
+        );
+    }
+    tab.cwd = fixture
+        .dir
+        .path()
+        .join("private-folder")
+        .to_str()
+        .unwrap()
+        .into();
+    Fixture::update_tab(&ctl, &tab);
+    check("project_unavailable").await;
+    fixture.public.store(true, Ordering::Release);
+    assert!(fixture.manage(json!({"op":"sync"})).await.is_err());
+    check("repository_unverified").await;
+    for (seq, win, hidden) in [(3, "1", true), (4, "-4", false)] {
+        let state = json!({"enabled":true,"windowOf":{"t":win},"tabs":[{
+            "tabId":"t","laneTab":"lane","status":"ready","sessionPath":"s.jsonl",
+            "sessionGeneration":1,"cwd":tab.cwd,"hidden":hidden
+        }]});
+        crate::ports::apply_state(ctl.host.port(), seq, &state.to_string()).unwrap();
+        check("forbidden").await;
+    }
+    ctl.host.port().close();
+}

@@ -709,6 +709,11 @@ mod tests {
             "momo_report",
             "momo_app",
             "momo_session_stop",
+            "momo_home_search",
+            "momo_home_read",
+            "momo_home_links",
+            "momo_home_propose",
+            "momo_recall",
             "gui_terminal_read",
             "other",
         ] {

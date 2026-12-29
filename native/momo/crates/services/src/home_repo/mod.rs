@@ -16,7 +16,7 @@ mod templates;
 mod watch;
 
 pub use diagnostics::{LearningOutcome, PipelineEvent, QuorumReason, QuorumStatus};
-pub use error::{Error, Result};
+pub use error::{AgentDenial, Error, Result};
 pub use service::{Authority, Changes, Channel, HomeRepo};
 use storage::open_database;
 
