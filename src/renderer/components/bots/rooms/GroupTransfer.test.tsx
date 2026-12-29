@@ -777,3 +777,23 @@ it("shows every blocked file and distinguishes unverified Home from a missing se
 	expect(document.body.textContent).toContain("Select a Home conversation");
 	expect(button("Move group")).toBeUndefined();
 });
+
+it("recognizes a sealed paused member only on a verified same-ID move", async () => {
+	const pending = {
+		...saved,
+		mapping: { a: "a", c: "c" },
+		leader: "a",
+		moveBots: ["a", "c"],
+		paused: ["c"],
+		release: [],
+		sealed: true,
+	};
+	command.mockResolvedValueOnce({ roomTransfers: [pending] });
+	useBotsStore.setState({ state: { ...state, rooms: [], bots: bots.filter(b => b.id !== "c") } });
+	await show();
+	await click("Recover move");
+	expect(document.body.textContent).not.toContain("Check the pause status");
+	await checked(0, true);
+	expect(button("Resume move")?.hasAttribute("disabled")).toBe(false);
+	expect(command).toHaveBeenCalledTimes(1);
+});

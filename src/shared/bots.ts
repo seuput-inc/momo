@@ -477,7 +477,7 @@ export interface BotsState {
 		}[];
 		questions: Record<string, unknown>[];
 	};
-	roomTransfers?: (RoomTransferPlan & { name: string; token: string })[];
+	roomTransfers?: (RoomTransferPlan & { name: string; token: string; sealed?: boolean })[];
 	/** `roomModel`'s reply only: the members that did not take the model, and why. */
 	roomModelNotSet?: { bot: string; name: string; reason: "offline" | "old" | "missing" | "failed" }[];
 	/** The owner's answer named a question the bot has since replaced: nothing was written. */

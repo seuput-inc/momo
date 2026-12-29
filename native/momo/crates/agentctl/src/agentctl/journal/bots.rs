@@ -43,6 +43,9 @@ pub struct BotRecord {
     /// Older versions did not record this distinction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_folder: Option<bool>,
+    /// A paused transfer with no destination project must be explicitly rebound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_project: Option<bool>,
     /// A replacement at the same path is not the directory Momo created.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_identity: Option<String>,

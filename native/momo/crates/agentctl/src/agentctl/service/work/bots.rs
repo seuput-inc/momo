@@ -1033,6 +1033,11 @@ impl AgentControl {
 
     /// Pauses or resumes a bot (durable). A resume hands its held mail over at once, each report once.
     pub async fn set_paused(&self, id: &str, paused: bool) -> R<BotRecord> {
+        if !paused && self.bot_by_id(id)?.needs_project == Some(true) {
+            return fail(
+                "Connect a registered project in the bot’s project skills before resuming.",
+            );
+        }
         let Some(bot) = self.bots().change(id, |bot| bot.paused = paused) else {
             return fail("That bot is gone.");
         };
@@ -3274,6 +3279,18 @@ impl AgentControl {
                         record.chat_approval = approval;
                     }
                     if let Some(folders) = skill_projects {
+                        if owner
+                            && record.needs_project == Some(true)
+                            && folders.iter().any(|path| {
+                                !bot.skill_projects.contains(path)
+                                    && crate::routines::sidebar_projects::listed()
+                                        .project(path)
+                                        .is_some_and(|row| row.folder == *path)
+                                    && super::bot_files::real_bot_folder(Path::new(path))
+                            })
+                        {
+                            record.needs_project = None;
+                        }
                         record.skill_projects = folders;
                     }
                     if let Some(allowed) = host_mcp {

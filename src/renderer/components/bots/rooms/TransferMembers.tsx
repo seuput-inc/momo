@@ -24,11 +24,12 @@ export function matchMembers(
 		const fixed = source?.bot && source.device === destination;
 		const value = fixed ? KEEP : (choices.get(id) ?? "");
 		const moving = value === MOVE && !!source?.bot && !source.device && !!destination;
-		const next = moving
-			? { ...source.bot, device: destination }
-			: value === KEEP
-				? source?.bot
-				: source?.bot && targets.find(bot => mapped(bot.id) === value);
+		const next =
+			moving && source?.bot
+				? { ...source.bot, device: destination }
+				: value === KEEP
+					? source?.bot
+					: source?.bot && targets.find(bot => mapped(bot.id) === value);
 		const role = !!next && !moving && !fixed && next !== source?.bot && holdsBot(room, next);
 		const conflict =
 			next && !moving && !role

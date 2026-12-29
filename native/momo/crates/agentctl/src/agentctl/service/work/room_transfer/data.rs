@@ -8,7 +8,12 @@ use crate::agentctl::journal::items::transfer::{
     Archive, Snapshot as History, Transcripts, moved, owner_history,
 };
 use crate::agentctl::journal::rooms::RoomFile;
+use crate::agentctl::journal::{
+    items::transfer::ownership as boards,
+    ownership::{Bundle, VERSION},
+};
 use crate::relock::Relock;
+use crate::sessions::ownership as chats;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,10 +52,7 @@ fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
                         && map
                             .values()
                             .all(|row| row.home.is_some() && row.home_reason.is_none())
-                }) =>
-        {
-            ()
-        }
+                }) => {}
         _ => return fail("Incomplete or mismatched bot ownership snapshot."),
     }
     Ok(snapshot)
@@ -63,7 +65,79 @@ fn board_error(_: std::io::Error) -> Fail {
 }
 
 impl AgentControl {
+    fn ownership_profile(&self) -> R<PathBuf> {
+        self.bots()
+            .profile()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| Fail::other("Missing local bot profile."))
+    }
+
+    pub(super) fn rollback_owned(&self, pending: &registration::Pending) -> R<()> {
+        let profile = self.ownership_profile()?;
+        let claim = &pending.claim;
+        if crate::agentctl::journal::ownership::Ledger::load(&profile)
+            .map_err(board_error)?
+            .get(&claim.operation)
+            .is_some()
+        {
+            boards::rollback(&profile, &mut self.items(), claim).map_err(board_error)?;
+            chats::rollback(&profile, claim).map_err(board_error)?;
+        }
+        Ok(())
+    }
+
+    fn install_owned(
+        &self,
+        pending: &mut registration::Pending,
+        bundle: &Bundle,
+        room: &RoomRecord,
+    ) -> R<()> {
+        let profile = self.ownership_profile()?;
+        let claim = &pending.claim;
+        let mut records = pending.records.clone();
+        for bot in &mut records {
+            let folder = Path::new(&bot.folder);
+            if bot.managed_folder == Some(true) {
+                crate::disk::tree::make_dirs(folder, 0o700)
+                    .map_err(|_| Fail::other("Could not create the destination bot folder."))?;
+            }
+            room_transfer_files::install_identity(folder, &bundle.bots[&bot.id].files, true)?;
+            bot.superseded_sessions.clear();
+        }
+        let paths =
+            chats::install(&profile, claim, &mut records, &bundle.chats).map_err(board_error)?;
+        for bot in &mut records {
+            if let Some(thread) = room.threads.get(&bot.id) {
+                let mapped = paths
+                    .get(thread)
+                    .filter(|p| bot.is_room_chat(p))
+                    .ok_or_else(|| Fail::other("Missing transferred group conversation."))?;
+                bot.superseded_sessions
+                    .insert(thread.clone(), mapped.clone());
+            }
+        }
+        boards::install_linked(
+            &profile,
+            &mut self.items(),
+            claim,
+            &bundle.boards,
+            Some(&paths),
+        )
+        .map_err(board_error)?;
+        pending.records = records;
+        Ok(())
+    }
+
     pub(super) async fn capture(&self, ctx: &IpcContext, plan: &Plan) -> R<Vec<u8>> {
+        let registrations = if plan.move_bots.is_empty() {
+            None
+        } else {
+            Some(
+                self.registrations(plan)
+                    .await?
+                    .map_err(|issues| Fail::other(issues.join("\n")))?,
+            )
+        };
         let lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
         let roster = self.transfer_roster(plan, None)?;
         let selected = changes(plan, &self.transfer_source(plan)?)?;
@@ -90,6 +164,44 @@ impl AgentControl {
                     .map_err(board_error)?,
             )
         };
+        let ownership = if let Some(bots) = registrations {
+            let mut moving = self
+                .bots()
+                .all()
+                .iter()
+                .filter(|b| plan.move_bots.contains(&b.id))
+                .cloned()
+                .collect::<Vec<_>>();
+            let issues =
+                conversations::include_open(&mut moving, &state, &self.transfer_source(&plan)?);
+            if !issues.is_empty() {
+                return fail(issues.join("\n"));
+            }
+            let chats = chats::capture(ctx, &state, &moving)
+                .await
+                .map_err(board_error)?;
+            if !chats::summary(&chats)
+                .map_err(board_error)?
+                .values()
+                .all(|s| s.home.is_some() && s.home_reason.is_none())
+            {
+                return fail("Verify every moving bot's Home before continuing.");
+            }
+            let boards = boards::capture_for_move(
+                &self.ownership_profile()?,
+                &self.items(),
+                &plan.move_bots,
+            )
+            .map_err(board_error)?;
+            Some(Bundle {
+                version: VERSION,
+                bots,
+                boards,
+                chats,
+            })
+        } else {
+            None
+        };
         drop(lifecycle);
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.try_write().map_err(|_| busy())?;
@@ -100,6 +212,8 @@ impl AgentControl {
             control.check_room_threads(&room)?;
             let root = control.file_root()?;
             control.check_transfer_work(&plan, false)?;
+            let mut selected = selected;
+            selected.extend(plan.move_bots.iter().map(|id| (id.clone(), id.clone())));
             let folders = control.move_folders(selected, false)?;
             let _memory = control.memory_queue.relock();
             let files =
@@ -128,7 +242,7 @@ impl AgentControl {
                 plan,
                 roster,
                 history,
-                ownership: None,
+                ownership,
             })
             .map_err(|_| Fail::other("Cannot serialize this group."))?;
             if bytes.len() > link::MAX_BYTES {
@@ -214,7 +328,13 @@ impl AgentControl {
         Ok(folders)
     }
 
-    pub(super) fn verify(&self, peer: &str, bytes: &[u8], expected: &str) -> R<RoomTransfer> {
+    pub(super) fn verify(
+        &self,
+        peer: &str,
+        bytes: &[u8],
+        expected: &str,
+        pending: Option<&registration::Pending>,
+    ) -> R<RoomTransfer> {
         let snapshot = decode_snapshot(bytes)?;
         let plan = &snapshot.plan;
         plan.check(&snapshot.room.members)?;
@@ -225,7 +345,13 @@ impl AgentControl {
             return fail("The destination changed. Preview the transfer again.");
         }
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
-        self.transfer_files(&snapshot, false)?;
+        if let Some(bundle) = &snapshot.ownership {
+            let profile = self.ownership_profile()?;
+            chats::check(&profile, &plan.move_bots, &bundle.chats).map_err(board_error)?;
+            boards::check(&self.items(), &plan.move_bots, &bundle.boards).map_err(board_error)?;
+        } else {
+            self.transfer_files(&snapshot, false, pending)?;
+        }
         let (room, mapping) = plan.active(&snapshot.room);
         self.check_room_threads(&room)?;
         let rooms = self
@@ -251,10 +377,15 @@ impl AgentControl {
         bytes: &[u8],
     ) -> R<(Option<Binding>, Option<registration::Pending>)> {
         let snapshot = decode_snapshot(bytes)?;
-        if let Some(bundle) = snapshot.ownership {
+        if let Some(bundle) = &snapshot.ownership {
             let claim =
                 registration::claim(&snapshot.plan, peer, token, &momo_base::sha256_hex(bytes));
             let pending = self.prepare_registration(&snapshot.plan, claim, &bundle.bots)?;
+            self.transfer_files(&snapshot, false, Some(&pending))?;
+            // Flush a private reservation before acknowledging staging.
+            self.transfers
+                .store
+                .save(&format!("reserved-{}", pending.claim.operation), &pending)?;
             return Ok((None, Some(pending)));
         }
         let changes = changes(&snapshot.plan, &snapshot.room)?;
@@ -273,9 +404,49 @@ impl AgentControl {
         Ok((Some(binding), None))
     }
 
-    fn transfer_files(&self, snapshot: &Snapshot, commit: bool) -> R<()> {
+    fn transfer_files(
+        &self,
+        snapshot: &Snapshot,
+        commit: bool,
+        pending: Option<&registration::Pending>,
+    ) -> R<()> {
         let root = self.file_root()?;
-        let folders = self.move_folders(changes(&snapshot.plan, &snapshot.room)?, true)?;
+        let mut folders = self.move_folders(changes(&snapshot.plan, &snapshot.room)?, true)?;
+        if let Some(pending) = pending {
+            for bot in &pending.records {
+                folders.insert(bot.id.clone(), PathBuf::from(&bot.folder));
+            }
+        }
+        // New managed folders must not appear until the source is sealed.
+        // Verify every byte using empty destinations for these absent roots.
+        let scratch = if !commit && pending.is_some() {
+            Some(
+                tempfile::tempdir_in(self.ownership_profile()?)
+                    .map_err(|_| Fail::other("Cannot verify incoming files."))?,
+            )
+        } else {
+            None
+        };
+        if let Some(scratch) = scratch {
+            for (index, path) in folders.values_mut().enumerate() {
+                if !path
+                    .try_exists()
+                    .map_err(|_| Fail::other("Cannot inspect destination."))?
+                {
+                    *path = scratch.path().join(index.to_string());
+                    std::fs::create_dir(&*path)
+                        .map_err(|_| Fail::other("Cannot verify incoming files."))?;
+                }
+            }
+            return room_transfer_files::apply(
+                &snapshot.room.id,
+                &root,
+                &attachments(&snapshot.room),
+                &folders,
+                &snapshot.files,
+                false,
+            );
+        }
         let _memory = self.memory_queue.relock();
         room_transfer_files::apply(
             &snapshot.room.id,
@@ -287,15 +458,77 @@ impl AgentControl {
         )
     }
 
+    pub(super) async fn pause_owned_schedules(&self, attempt: &Attempt, bytes: &[u8]) -> R<()> {
+        if attempt.plan.move_bots.is_empty() {
+            return Ok(());
+        }
+        let snapshot = source_snapshot(attempt, bytes)?;
+        let bundle = snapshot
+            .ownership
+            .ok_or_else(|| Fail::other("Incomplete bot transfer."))?;
+        let ids = bundle
+            .bots
+            .values()
+            .flat_map(|bot| bot.schedules.iter().map(|s| s.id.clone()))
+            .collect::<BTreeSet<_>>();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let source = self
+            .schedule_source(None)
+            .ok_or_else(|| Fail::other("Open the local schedules first."))?;
+        let state = source.state().await?;
+        for id in &ids {
+            let row = state
+                .schedules
+                .iter()
+                .find(|s| s.id == *id)
+                .ok_or_else(|| Fail::other("Schedules changed during transfer."))?;
+            if row.draft.enabled && source.set_enabled(id, false).await?.enabled {
+                return fail("Could not pause a schedule.");
+            }
+        }
+        let state = source.state().await?;
+        if state
+            .schedules
+            .iter()
+            .any(|s| ids.contains(&s.id) && s.draft.enabled)
+            || state
+                .runs
+                .iter()
+                .any(|r| ids.contains(&r.schedule_id) && r.status == "running")
+        {
+            return fail("Wait for the moving bots' schedules to stop.");
+        }
+        Ok(())
+    }
+
     pub(super) fn fence(&self, attempt: &Attempt, bytes: &[u8]) -> R<()> {
         let snapshot = source_snapshot(attempt, bytes)?;
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
         self.check_transfer_work(&attempt.plan, false)?;
-        self.rooms()
-            .park_source(&snapshot.room)
-            .map_err(Fail::other)?;
-        if !attempt.plan.move_bots.is_empty() {
-            registration::seal(&mut self.bots(), &attempt.ownership())?;
+        if let Some(bundle) = snapshot.ownership {
+            let profile = self.ownership_profile()?;
+            let mut bots = self.bots();
+            let items = self.items();
+            if bots
+                .all()
+                .iter()
+                .any(|b| attempt.plan.move_bots.contains(&b.id))
+                && boards::capture_for_move(&profile, &items, &attempt.plan.move_bots)
+                    .map_err(board_error)?
+                    != bundle.boards
+            {
+                return fail("The source board changed. Cancel and preview the transfer again.");
+            }
+            self.rooms()
+                .park_source(&snapshot.room)
+                .map_err(Fail::other)?;
+            registration::seal(&mut bots, &attempt.ownership())?;
+        } else {
+            self.rooms()
+                .park_source(&snapshot.room)
+                .map_err(Fail::other)?;
         }
         Ok(())
     }
@@ -395,8 +628,8 @@ impl AgentControl {
         receipt: &mut Receipt,
     ) -> R<()> {
         let snapshot = decode_snapshot(bytes)?;
-        if snapshot.ownership.is_some() {
-            return fail("Finish verifying the Home and board stores before publishing.");
+        if snapshot.ownership.is_some() != receipt.registry.is_some() {
+            return fail("Incomplete ownership receipt.");
         }
         let directory = self.transfers.store.directory(key)?;
         let rooms = RoomTransfer::staged(&directory).map_err(Fail::other)?;
@@ -431,7 +664,10 @@ impl AgentControl {
         }
         #[cfg(all(test, unix))]
         self.before_transfer_write("files");
-        self.transfer_files(&snapshot, true)?;
+        if let (Some(bundle), Some(pending)) = (&snapshot.ownership, &mut receipt.registry) {
+            self.install_owned(pending, bundle, &snapshot.room)?;
+        }
+        self.transfer_files(&snapshot, true, receipt.registry.as_ref())?;
         // File installation can take time. Recheck every displaced room under
         // the same lock that publishes membership and its journal receipt.
         let mut journal = self.rooms();

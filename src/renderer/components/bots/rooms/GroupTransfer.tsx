@@ -396,6 +396,7 @@ export function GroupTransfer({
 	const saved = view.kind === "pending" ? view.saved : undefined;
 	const canResume = saved?.paused?.every(id => {
 		const matches = bots.filter(bot => bot.id === id);
+		if (!matches.length && saved.sealed === true && saved.moveBots?.includes(id)) return true;
 		return matches.length === 1 && matches[0].paused === true;
 	});
 	const canRecover = !busy && saved && devices.some(device => device.value === saved.target && !device.disabled);

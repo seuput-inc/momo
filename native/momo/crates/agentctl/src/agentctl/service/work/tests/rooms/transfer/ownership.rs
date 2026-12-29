@@ -151,6 +151,14 @@ impl Move {
                 }),
                 ..Default::default()
             };
+            let report = format!("report-{id}");
+            crate::agentctl::journal::attachments::AttachmentStore::new(Some(
+                pair.roots[0].0.join("agent-attachments"),
+            ))
+            .put_report(&report, &report, "fixture", None)
+            .unwrap();
+            item.event("2026-01-01T00:00:00Z", "bot", "worker", Some("summary"))
+                .report = Some(report);
             item.event(
                 "2026-01-01T00:00:00Z",
                 "owner",
@@ -202,7 +210,7 @@ impl Move {
             .await
             .unwrap();
         let preview = &reply["roomTransfer"];
-        assert_eq!(preview["blockers"], json!([]));
+        assert_eq!(preview["blockers"], json!([]), "{preview}");
         let rows = preview["conversations"].as_array().unwrap();
         assert_eq!(rows.len(), 5);
         for bot in &self.bots {
@@ -251,14 +259,29 @@ impl Move {
             assert!(other.control.bots().find(id).is_none());
             let bot = owner.control.bot_by_id(id).unwrap();
             assert_eq!(bot.paused, source.paused);
-            assert_eq!(bot.home, source.home);
+            if moved {
+                assert_ne!(bot.home, source.home);
+                let original = source.home_handle.as_ref().unwrap().journal_id().unwrap();
+                let logical = crate::sha256_hex(format!("{id}:{original}").as_bytes());
+                let local = bot.home_handle.as_ref().unwrap().journal_id().unwrap();
+                let header = JournalStore::new(self.pair.roots[1].0.join("agent-journals"))
+                    .header(&local)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    header.metadata[crate::agent::journal::ownership::LOGICAL_CHAT],
+                    logical
+                );
+            } else {
+                assert_eq!(bot.home, source.home);
+            }
             assert_eq!(bot.backend, source.backend);
             assert_eq!(bot.model, source.model);
             assert!(bot.workers.is_empty());
             assert_eq!(bot.sessions.len(), source.sessions.len());
             if let Some(room_chat) = room.threads.get(id) {
                 assert_ne!(Some(room_chat), bot.home.as_ref());
-                assert!(bot.is_room_chat(room_chat));
+                assert!(bot.room_chat(room_chat).is_some());
             }
             let dir = Path::new(&bot.folder);
             assert_eq!(
@@ -272,7 +295,19 @@ impl Move {
             let items = owner.control.items();
             let item = items.find(id, "#1").unwrap().unwrap();
             assert_eq!(item.title, format!("original-{id}"));
+            assert_eq!(Some(&item.session), bot.home.as_ref());
             assert!(item.work.is_none() && item.question.is_none());
+            let report = format!("report-{id}");
+            assert!(
+                item.events
+                    .iter()
+                    .any(|e| e.report.as_ref() == Some(&report))
+            );
+            let bytes = self.pair.roots[usize::from(moved)]
+                .0
+                .join("agent-attachments")
+                .join(crate::sha256_hex(report.as_bytes()));
+            assert_eq!(fs::read_to_string(bytes).unwrap(), report);
             let answers = item
                 .events
                 .iter()
@@ -327,7 +362,11 @@ impl Move {
                 .committed_get(&format!("task-{}", bot.id))
                 .unwrap();
             assert_eq!(source.title, format!("original-{}", bot.id));
-            assert_eq!(source.events.last().unwrap().text.as_deref(), Some("Green"));
+            let events = crate::agentctl::journal::items::ownership::committed_events(
+                &self.pair.win.control.items(),
+                &source.id,
+            );
+            assert_eq!(events.last().unwrap().text.as_deref(), Some("Green"));
             let home = bot.home_handle.as_ref().unwrap().journal_id().unwrap();
             assert_eq!(store.load(&home).unwrap().messages.len(), 2);
             for thread in &bot.room_chats {
@@ -360,7 +399,12 @@ async fn same_ids_continue_after_restart_with_the_source_offline() {
         source.room_transfer(commit.clone())
     );
     assert!(first.is_err() || second.is_err());
-    assert_eq!(first.or(second).unwrap()["roomTransfer"]["phase"], "moved");
+    let result = first.or(second).unwrap();
+    assert_eq!(
+        result["roomTransfer"]["phase"], "moved",
+        "{}",
+        result["roomTransfer"]
+    );
     fixture.reopen().await;
     fixture.assert_owner(true);
     fixture.assert_archived();
@@ -371,7 +415,8 @@ async fn same_ids_continue_after_restart_with_the_source_offline() {
     let journals = JournalStore::new(pair.roots[1].0.join("agent-journals"));
     for original in &fixture.bots {
         let id = &original.id;
-        let home = original.home.as_deref().unwrap();
+        let target = ctl.bot_by_id(id).unwrap();
+        let home = target.home.as_deref().unwrap();
         let handle = ctl.saved_native_bot_handle(id, home).unwrap();
         assert_eq!(handle.backend, original.backend.unwrap());
         let account = format!("to-{}", handle.backend.canonical_name());
@@ -437,11 +482,12 @@ async fn same_ids_continue_after_restart_with_the_source_offline() {
     let retry = pair.win.control.room_transfer(commit).await.unwrap();
     assert_eq!(retry["roomTransfer"]["phase"], "moved");
     assert!(pair.win.control.rooms().find(&after.id).is_none());
-    assert_eq!(pair.mac.record().messages, after.messages);
+    // A reload recomputes transient offline/restored flags, not persisted turns.
+    assert_eq!(json!(pair.mac.record().messages), json!(after.messages));
     for original in &fixture.bots {
         let id = &original.id;
         let bot = pair.mac.control.bot_by_id(id).unwrap();
-        assert_eq!(bot.home, original.home);
+        assert_ne!(bot.home, original.home);
         assert_eq!(bot.paused, original.paused);
         let handle = pair
             .mac
@@ -497,6 +543,14 @@ async fn lost_request_or_reply_recovers_one_owner_after_reopening_both_profiles(
             );
         }
         fixture.reopen().await;
+        let status = fixture
+            .pair
+            .win
+            .control
+            .room_transfer(json!({"step":"status"}))
+            .await
+            .unwrap();
+        assert_eq!(status["roomTransfers"][0]["sealed"], true);
         request["step"] = json!(step);
         for _ in 0..2 {
             let result = fixture

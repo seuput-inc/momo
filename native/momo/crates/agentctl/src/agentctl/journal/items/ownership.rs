@@ -173,7 +173,40 @@ fn decision(profile: &Path, store: &Items, claim: &Claim) -> io::Result<Phase> {
         .ok_or_else(invalid)
 }
 
+#[cfg(test)]
+pub fn committed_events(
+    items: &Items,
+    id: &str,
+) -> Vec<crate::agentctl::journal::items::ItemEvent> {
+    super::rows(
+        &items.db,
+        "SELECT event_json FROM item_event WHERE item=?1 ORDER BY position",
+        id,
+    )
+    .unwrap()
+}
+
+pub fn capture_for_move(
+    profile: &Path,
+    items: &Items,
+    ids: &BTreeSet<String>,
+) -> io::Result<Value> {
+    let mut data = capture_inner(profile, items, ids)?;
+    for board in data.history.boards.values_mut() {
+        for row in &mut board.items {
+            for event in &mut row.item.events {
+                event.request = None;
+            }
+        }
+    }
+    Ok(serde_json::to_value(data)?)
+}
+
 pub fn capture(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Result<Value> {
+    Ok(serde_json::to_value(capture_inner(profile, items, ids)?)?)
+}
+
+fn capture_inner(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Result<Boards> {
     let access = items.access();
     if ids.iter().any(|id| access.blocked(id)) || items.profile().is_some_and(|p| p != profile) {
         return Err(invalid());
@@ -200,10 +233,10 @@ pub fn capture(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Res
         .notices
         .retain(|(_, mail)| mail.attachments.is_some());
     let attachments = files::Files::capture(profile, &history)?;
-    Ok(serde_json::to_value(Boards {
+    Ok(Boards {
         history,
         attachments,
-    })?)
+    })
 }
 
 fn decode(items: &Items, ids: &BTreeSet<String>, boards: &Value) -> io::Result<Boards> {
@@ -304,6 +337,15 @@ fn freeze(item: &mut ItemRecord, base: u64) -> io::Result<()> {
 }
 
 pub fn install(profile: &Path, items: &mut Items, claim: &Claim, boards: &Value) -> io::Result<()> {
+    install_linked(profile, items, claim, boards, None)
+}
+pub fn install_linked(
+    profile: &Path,
+    items: &mut Items,
+    claim: &Claim,
+    boards: &Value,
+    paths: Option<&BTreeMap<String, String>>,
+) -> io::Result<()> {
     if decision(profile, items, claim)? != Phase::Reserved {
         return Err(invalid());
     }
@@ -345,6 +387,9 @@ pub fn install(profile: &Path, items: &mut Items, claim: &Claim, boards: &Value)
             .map_err(sql)?;
         }
         for row in &mut board.items {
+            if let Some(paths) = paths {
+                row.item.session = paths.get(&row.item.session).ok_or_else(invalid)?.clone();
+            }
             freeze(&mut row.item, items.last_event)?;
             last_event = last_event.max(row.item.events.iter().map(|e| e.id).max().unwrap_or(0));
             storage::save_row(&tx, &mut row.item, 0, true)?;
@@ -359,6 +404,9 @@ pub fn install(profile: &Path, items: &mut Items, claim: &Claim, boards: &Value)
     }
     // Do not replace or prune any of the target's existing history at stage.
     for entry in &mut history.questions {
+        if let (Some(paths), Some(path)) = (paths, &mut entry.session) {
+            *path = paths.get(path).ok_or_else(invalid)?.clone();
+        }
         entry.key = format!("move:{}:{}", claim.operation, entry.key);
         tx.execute(
             "INSERT INTO question_history(key,source,bot,at,entry_json) VALUES (?1,?2,?3,?4,?5)",

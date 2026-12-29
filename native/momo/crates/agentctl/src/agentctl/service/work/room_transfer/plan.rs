@@ -136,6 +136,30 @@ impl AgentControl {
                     row["id"] == id && (host != peer || local.iter().any(|bot| bot.id == id))
                 })
             };
+            let conflict = copies.rooms().any(|(device, _, room)| {
+                let allowed = device == peer
+                    && if source.is_some() {
+                        room["id"] == plan.id
+                    } else {
+                        plan.release.iter().any(|id| room["id"] == *id)
+                    };
+                !allowed && members_of(room).any(|id| id == new)
+            });
+            if conflict {
+                return fail("A mapped bot belongs to another paired group.");
+            }
+            // Once sealed, a moving bot disappears from the source's paired feed.
+            // Its identity is bound to the approved snapshot, never to a new local bot.
+            if source.is_some() && plan.move_bots.contains(old) {
+                if ambiguous(old)
+                    || bot.is_some()
+                    || remote.is_some_and(|(_, _, row)| row["paused"] != plan.paused.contains(old))
+                {
+                    return fail("The moving bot's owner or pause state changed.");
+                }
+                rows.push(json!([old, plan.paused.contains(old)]));
+                continue;
+            }
             if ambiguous(old)
                 || ambiguous(new)
                 || (old != new && (bot.is_none() || remote.is_none()))
@@ -209,18 +233,6 @@ impl AgentControl {
                     return fail("Confirm the current pause state of every paired member.");
                 }
                 rows.push(json!([row["id"], row["name"], row["paused"]]));
-            }
-            let conflict = copies.rooms().any(|(device, _, room)| {
-                let allowed = device == peer
-                    && if source.is_some() {
-                        room["id"] == plan.id
-                    } else {
-                        plan.release.iter().any(|id| room["id"] == *id)
-                    };
-                !allowed && members_of(room).any(|id| id == new)
-            });
-            if conflict {
-                return fail("A mapped bot belongs to another paired group.");
             }
         }
         Ok(momo_base::sha256_hex(json!(rows).to_string().as_bytes()))

@@ -150,6 +150,12 @@ impl AgentControl {
                     .filter(|a| a.phase == Phase::Pending)
                     .map(|a| {
                         let mut info = json!(a.plan);
+                        if a.fenced
+                            && !a.plan.move_bots.is_empty()
+                            && registration::sealed(&self.bots(), &a.ownership()).unwrap_or(false)
+                        {
+                            info["sealed"] = json!(true);
+                        }
                         info["name"] = json!(a.name);
                         info["token"] = json!(a.token);
                         info
@@ -204,11 +210,18 @@ impl AgentControl {
                 let mut state = self.bots_state();
                 state["roomTransfer"] = match self.ownership_preview(ctx, &plan).await {
                     Ok(mut report) => {
-                        // No approval token before the board and home stores
-                        // have verified the complete payload.
                         if report["blockers"] == json!([]) {
-                            report["blockers"] =
-                                json!(["This build cannot publish a complete bot transfer."]);
+                            match self.preview_transfer(ctx, plan).await {
+                                Ok((attempt, warnings)) => {
+                                    report["token"] = json!(attempt.token);
+                                    report["warnings"]
+                                        .as_array_mut()
+                                        .unwrap()
+                                        .extend(warnings.into_iter().map(Value::String));
+                                    *preview = Some(attempt);
+                                }
+                                Err(error) => report["blockers"] = json!([error.message()]),
+                            }
                         }
                         report
                     }
@@ -347,6 +360,7 @@ impl AgentControl {
                     };
                 }
             } else {
+                self.pause_owned_schedules(attempt, &bytes).await?;
                 self.fence(attempt, &bytes)?;
             }
             attempt.fenced = true;
@@ -508,9 +522,6 @@ impl AgentControl {
             "requirements" => self.check_requirements(peer, &request)?,
             "preview" => {
                 let plan: Plan = decode(request["plan"].clone())?;
-                if !plan.move_bots.is_empty() {
-                    return fail("Preview the complete bot transfer first.");
-                }
                 let room = self
                     .across()
                     .copies
@@ -570,7 +581,7 @@ impl AgentControl {
                     .ok_or_else(offer)?;
                 let bytes = held.upload.take().ok_or_else(offer)?.finish(&token)?;
                 let expected = held.expected.as_str();
-                let rooms = self.verify(peer, &bytes, expected)?;
+                let rooms = self.verify(peer, &bytes, expected, None)?;
                 #[cfg(all(test, unix))]
                 self.before_transfer_write("snapshot");
                 let digest = store.archive(&bytes)?;
@@ -647,6 +658,7 @@ impl AgentControl {
                     store.save(&key, &receipt)?;
                     if let Some(registry) = &receipt.registry {
                         registry.cancel(&self.bots(), peer, &token, &receipt.digest, &staged)?;
+                        self.rollback_owned(registry)?;
                     }
                     if let Some(binding) = &receipt.binding {
                         #[cfg(all(test, unix))]
@@ -665,7 +677,13 @@ impl AgentControl {
                             return fail("Publication has started. Resume the transfer to finish.");
                         }
                         let bytes = store.snapshot(&receipt.digest)?;
-                        if self.verify(peer, &bytes, &receipt.expected)? != staged {
+                        if self.verify(
+                            peer,
+                            &bytes,
+                            &receipt.expected,
+                            receipt.registry.as_ref(),
+                        )? != staged
+                        {
                             return fail("The destination group changed during staging.");
                         }
                         if receipt.phase == Decision::Staged {

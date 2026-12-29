@@ -233,6 +233,12 @@ pub(super) fn incoming(
             .ok_or_else(|| Fail::other("Invalid destination bot folder."))?
             .into(),
         managed_folder: Some(project.is_none()),
+        needs_project: (registration.project.is_some() && project.is_none()
+            || registration
+                .skill_projects
+                .iter()
+                .any(|p| plan.projects.get(p) == Some(&None)))
+        .then_some(true),
         backend: Some(registration.backend),
         model: registration.model.clone(),
         group_model: registration.group_model.clone(),
