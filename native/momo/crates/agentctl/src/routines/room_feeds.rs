@@ -14,6 +14,9 @@
 //! the whole) and as the link comes back, and ends the watch once a change finds no page left. The requests are
 //! numbered, since a link may run two of them out of order.
 
+mod suggestions;
+pub use suggestions::refresh;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -132,6 +135,7 @@ impl Live {
 #[derive(Default)]
 struct Feeds {
     lives: Vec<Live>,
+    suggestions: HashMap<String, suggestions::Suggestion>,
     /// The room each page shows, a paired computer's by its [`key`].
     watching: HashMap<Viewer, String>,
     /// The rooms each paired computer's link asked about: the newest request's number, and whether it watches.
@@ -179,7 +183,11 @@ impl Feeds {
             .iter()
             .filter(|live| live.room == room && !live.phase.is_empty());
         let rows: Vec<Value> = of_room.map(|live| live.row(true)).collect();
-        json!({ "room": room, "reset": true, "live": rows })
+        let mut data = json!({ "room": room, "reset": true, "live": rows });
+        if let Some(s) = self.suggestions.get(room) {
+            data["suggestion"] = s.frame();
+        }
+        data
     }
 
     /// The changes since the last flush, by room, with who hears them. A room nobody shows is caught up silently.

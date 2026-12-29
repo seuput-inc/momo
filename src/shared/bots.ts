@@ -552,6 +552,8 @@ export interface RoomLiveMember {
 
 /** `bots:roomLive`: what changed of a watched room's working members. */
 export interface RoomLive {
+	/** The host's single result for the completed post, or null when disabled. */
+	suggestion?: { seq: number; candidates: string[] } | null;
 	room: string;
 	/** The paired computer whose group it is; absent: this one's. */
 	device?: string;

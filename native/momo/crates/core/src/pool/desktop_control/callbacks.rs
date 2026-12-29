@@ -73,6 +73,9 @@ pub(crate) fn invoke(method: &str, args: Value) -> desktop::Response {
             Box::pin(async move {
                 let ctx = ctx.ok_or_else(no_desktop)?;
                 let value = dispatch(&ctx, &method, &args).await?;
+                if matches!(method.as_str(), "setOpener" | "rebindOpener") {
+                    pool::session_prefs::groups_changed(&ctx);
+                }
                 if matches!(
                     method.as_str(),
                     "state"
@@ -160,7 +163,14 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
         "bots.release" | "bots.relocate" | "bots.restoreSession" | "bots.restartTabs" => {
             return Box::pin(bot_move::dispatch(ctx, method, args)).await;
         }
+        "groupChatsChanged" => pool::session_prefs::groups_changed(ctx),
         "botsShared" | "botsRoomPostTo" | "botsChanged" | "itemsV2Changed" => {
+            if method == "itemsV2Changed" && args["botHomes"] == true {
+                pool::session_prefs::groups_changed(ctx);
+                if let Ok(control) = service::instance(PORT) {
+                    crate::routines::room_feeds::refresh(&control);
+                }
+            }
             return Ok(crate::hub::desktop::bots::notify(method, args));
         }
         "botsReviewCharge" => return crate::hub::desktop::bots::charge_review(args),

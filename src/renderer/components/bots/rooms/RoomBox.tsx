@@ -30,11 +30,13 @@ import { cx } from "../../../lib/format";
 import { useCurrentLang, useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { textBesideFiles } from "../../../lib/pasted-files";
+import { roomKey } from "../../../lib/rooms";
 import { focusIsAdrift } from "../../../lib/tab-focus";
 import { toast } from "../../../stores/toast";
 import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
+import { chipIndexForCode, NextPromptChips, type NextPromptChipsHandle } from "../../layout/composer/NextPromptChips";
 import { sendSlot } from "../../layout/composer/send-slot";
 import { LONG_DRAFT_CHARS, useDraftValue } from "../../layout/composer/use-draft-value";
 import { useStopHint } from "../../layout/composer/use-stop-hint";
@@ -44,6 +46,7 @@ import { groupRuns, useRunsLabel } from "./bot-runs";
 import { RoomDraftFiles } from "./RoomDraftFiles";
 import { RoomRail } from "./RoomRail";
 import { attachRoomFiles, removeRoomFile, setRoomMention, setRoomText, useRoomDraft } from "./room-drafts";
+import { useRoomLive } from "./room-live";
 import { type MentionOption, mentionAt, mentionOptions, putMention, withMention } from "./room-mentions";
 
 const RoomModelPicker = lazy(() => import("./RoomModelPicker"));
@@ -132,6 +135,11 @@ export function RoomBox({
 	const korean = useCurrentLang() === "ko";
 	const touch = useShellInput() === "touch";
 	const { text, files, posting, mention } = useRoomDraft(room);
+	const key = roomKey(room);
+	const suggestion = useRoomLive(state => (state.room === key ? state.suggestion : undefined));
+	const chips =
+		!onStop && !posting && away === undefined && suggestion?.seq === room.lastSeq ? suggestion.candidates : undefined;
+	const chipsRef = useRef<NextPromptChipsHandle>(null);
 	const [caret, setCaret] = useState(text.length);
 	const [index, setIndex] = useState(0);
 	const [closed, setClosed] = useState<number | null>(null);
@@ -222,6 +230,10 @@ export function RoomBox({
 	};
 	const hasDraft = text.trim() !== "" || files.length > 0;
 	const ready = !posting && away === undefined && hasDraft;
+	const pick = (value: string) => {
+		place.current = value.length;
+		write(value, value.length);
+	};
 	const slot = sendSlot({
 		recording: false,
 		editingQueued: false,
@@ -291,6 +303,16 @@ export function RoomBox({
 					</div>
 				</PopoverSurface>
 			)}
+			{chips && chips.length > 0 && (
+				<NextPromptChips
+					away={!!text || !!files.length}
+					chips={chips}
+					handleRef={chipsRef}
+					onPick={pick}
+					onReturn={focusField}
+					touch={touch}
+				/>
+			)}
 			<div
 				className="omp-composer-box relative flex flex-col rounded-(--sc-radius-xl) border border-(--sc-line) bg-(--sc-surface-elevated) shadow-(--sc-shadow-sm) transition-[border-color,box-shadow] duration-(--sc-duration-fast)" // surface-ok: the session composer's own box
 				data-drag-active={dropping || undefined}
@@ -328,6 +350,27 @@ export function RoomBox({
 						}}
 						onKeyDown={event => {
 							if (isImeKeyEvent(event)) return;
+							if (
+								chips?.length &&
+								!text &&
+								!files.length &&
+								!touch &&
+								!event.ctrlKey &&
+								!event.shiftKey &&
+								!event.metaKey
+							) {
+								const index = event.altKey ? chipIndexForCode(event.code) : undefined;
+								if (index !== undefined && chips[index]) {
+									event.preventDefault();
+									pick(chips[index]);
+									return;
+								}
+								if (!event.altKey && event.key === "ArrowDown") {
+									event.preventDefault();
+									chipsRef.current?.focusFirst();
+									return;
+								}
+							}
 							const option = options[at];
 							if (option && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
 								event.preventDefault();

@@ -87,7 +87,8 @@ impl View {
             worker: None,
             kept_reports: Default::default(),
             scope: Scope::detached(),
-            shown: true,
+            // The owner's first tab.shown follows tab.open, with current group membership.
+            shown: !owner,
             observing: false,
             former: vec![],
             omp: crate::web::uploads::uuid(),
@@ -606,6 +607,15 @@ fn session_path<'a>(p: &'a Value, host: &str) -> R<Option<&'a str>> {
     Ok(file)
 }
 
+/// Re-read on bridge connect too: the peer's first visibility may predate the process.
+pub(super) fn shown(tab: &str) -> bool {
+    TABS.with_borrow(|b| {
+        b.views
+            .values()
+            .any(|v| v.tab == tab && v.link.is_some() && v.shown)
+    })
+}
+
 fn check_deleted(path: Option<&str>) -> R<()> {
     if let Some(reason) = path.and_then(|path| AcquireRefusal::for_file(path, None, None)) {
         return Err(reason.fault());
@@ -883,6 +893,9 @@ async fn open(
         ctx.device_view_added(&tab, id).await?;
         (tab, id, owner)
     };
+    if owner {
+        super::session_prefs::peer_group(ctx, &tab, params["groupWorker"] == true);
+    }
     let (cwd, kind, state, session, active) = ctx
         .with(|p| {
             let e = p.entry(&tab)?;
@@ -1269,28 +1282,16 @@ async fn serve(
         }
         "tab.shown" => {
             let shown = params["shown"].as_bool().ok_or_else(invalid)?;
-            let visible = TABS.with_borrow_mut(|b| {
+            if owner && let Some(grouped) = params["groupWorker"].as_bool() {
+                super::session_prefs::peer_group(&ctx, &tab, grouped);
+            }
+            TABS.with_borrow_mut(|b| {
                 if let Some(view) = b.views.get_mut(&key) {
                     view.shown = shown;
                 }
-                b.views
-                    .values()
-                    .any(|v| v.tab == tab && v.link.is_some() && v.shown)
             });
-            if win == HOST
-                && let Ok(lane) = lane()
-            {
-                let lane = lane.clone();
-                super::spawn(async move {
-                    let _ = lane
-                        .command(
-                            crate::sidecar::LocalCommand::internal(
-                                json!({"type":"next_prompt_shown","shown":visible}),
-                            ),
-                            crate::sidecar::COMMAND_TIMEOUT,
-                        )
-                        .await;
-                });
+            if win == HOST {
+                super::session_prefs::shown_changed(&ctx, &tab);
             }
         }
         "tab.restart" | "tab.adoptCwd" if owner => {

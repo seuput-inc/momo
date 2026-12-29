@@ -115,6 +115,9 @@ async fn a_tool_created_group_with_a_paired_leader_reaches_both_feeds() {
     )
     .await;
     let first = pair.seen().await;
+    assert!(desk.control.group_chats().bots.contains(id));
+    assert!(mini.control.group_chats().local.contains(&rex));
+    assert!(!mini.control.group_chats().bots.contains(&mini.ids["Sol"]));
     assert_eq!(
         roster(&first),
         names([("Rex", Some("Mini")), ("Uma", None)])
@@ -126,6 +129,7 @@ async fn a_tool_created_group_with_a_paired_leader_reaches_both_feeds() {
     )
     .await;
     let second = pair.seen().await;
+    assert!(mini.control.group_chats().bots.contains(&mini.ids["Sol"]));
     assert_eq!(
         roster(&second),
         names([("Rex", Some("Mini")), ("Uma", None), ("Sol", Some("Mini"))])

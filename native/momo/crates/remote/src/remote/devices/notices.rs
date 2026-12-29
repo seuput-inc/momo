@@ -296,6 +296,19 @@ fn room_live(data: &Value) -> Option<Value> {
     if let Some(reset) = data.get("reset") {
         told["reset"] = json!(reset.as_bool()?);
     }
+    if let Some(suggestion) = data.get("suggestion") {
+        told["suggestion"] = if suggestion.is_null() {
+            Value::Null
+        } else {
+            let seq = suggestion["seq"].as_u64()?;
+            let rows = suggestion["candidates"]
+                .as_array()
+                .filter(|rows| rows.len() <= 3)?;
+            // Up to 60 characters, including supplementary Unicode scalars.
+            let candidates: Option<Vec<_>> = rows.iter().map(|row| named(row, 120)).collect();
+            json!({"seq": seq, "candidates": candidates?})
+        };
+    }
     if let Some(live) = data.get("live") {
         let row = |row: &Value| {
             let text = row["text"].as_str().filter(|text| units(text) <= 100_000)?;
@@ -966,6 +979,13 @@ mod tests {
                 json!({"room": "r", "reset": true, "live": [row]})
             ))
         );
+        for suggestion in [
+            json!({"seq":3,"candidates":["Review the result"]}),
+            Value::Null,
+        ] {
+            let data = json!({"room":"r","suggestion":suggestion});
+            assert_eq!(notice(ROOM_LIVE_EVENT, &data), Some(("roomLive", data)));
+        }
         let ended = json!({"room": "r", "ended": ["b"]});
         assert_eq!(
             notice(ROOM_LIVE_EVENT, &ended),
@@ -977,6 +997,11 @@ mod tests {
             ("live", json!([{"bot": "b"}])),
             ("live", json!("x")),
             ("ended", json!([1])),
+            (
+                "suggestion",
+                json!({"seq":1,"candidates":["a","b","c","d"]}),
+            ),
+            ("suggestion", json!({"seq":1,"candidates":[{}]})),
         ] {
             let mut bad = extra.clone();
             bad[key] = value;

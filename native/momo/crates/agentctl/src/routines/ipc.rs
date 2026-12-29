@@ -248,6 +248,9 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
                     let text = |key: &str| request[key].as_str().filter(|id| !id.is_empty());
                     let (device, room) = (text("device"), text("id"));
                     room_feeds::watch(viewer, device, room);
+                    if device.is_none() && room.is_some() {
+                        room_feeds::refresh(&bot_service(&ctx).await?);
+                    }
                     if let (Some(device), Some(room)) = (device, room) {
                         // Its host tells what its members do. Asked again as its link comes back, so a failure is no
                         // answer to the page.

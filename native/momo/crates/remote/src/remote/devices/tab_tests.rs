@@ -686,6 +686,23 @@ async fn forwards_commands_side_channel_frames_and_lifecycle_calls_to_its_rtab()
 }
 
 #[tokio::test]
+async fn a_group_worker_carries_only_the_suppression_bit_and_releases_it_live() {
+    let r = rig();
+    r.tab.set_group_worker(true);
+    r.tab.start();
+    settle().await;
+    let sent = r.link.sent();
+    let open = sent.iter().find(|s| s.method == "tab.open").unwrap();
+    assert_eq!(open.params["groupWorker"], true);
+    r.tab.set_group_worker(false);
+    settle().await;
+    assert_eq!(
+        r.link.sent().last().unwrap().params,
+        json!({"rtab":"tab-1","shown":false,"groupWorker":false})
+    );
+}
+
+#[tokio::test]
 async fn tells_the_host_whether_a_window_here_shows_the_tab() {
     let r = rig();
     // Before the open nothing goes: the open itself is followed by the current answer.
@@ -705,7 +722,7 @@ async fn tells_the_host_whether_a_window_here_shows_the_tab() {
     assert_eq!(
         shown,
         vec![
-            json!({"rtab": "tab-1", "shown": true}),
+            json!({"rtab": "tab-1", "shown": true, "groupWorker": false}),
             json!({"rtab": "tab-1", "shown": false})
         ]
     );

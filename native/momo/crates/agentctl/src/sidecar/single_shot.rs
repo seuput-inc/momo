@@ -216,6 +216,61 @@ pub(crate) async fn finish_check(
     .ok()
 }
 
+/// A room has no lane. Use the host's fast helper or the configured default for its group chats.
+pub(crate) async fn room_suggestions(
+    control: &crate::agentctl::service::AgentControl,
+    profile: &std::path::Path,
+    room: &crate::agentctl::journal::rooms::RoomRecord,
+    cancel: watch::Receiver<bool>,
+) -> Option<Vec<String>> {
+    let accounts = crate::accounts::registry_for_dir(profile);
+    let config = accounts.orchestration_get().ok()?.config;
+    let (role, name) = match config.fast_helper {
+        Some(fast) => (fast, "fastHelper"),
+        None => (
+            control
+                .room_speaker_model(room)
+                .or(config.default_coordinator)?,
+            "session",
+        ),
+    };
+    let helper = configured(
+        crate::agent::ipc::shared_service().registry(),
+        &accounts,
+        role,
+        name,
+        std::env::temp_dir(),
+    )
+    .ok()?;
+    suggest_posts(helper, room, cancel).await
+}
+
+pub(super) async fn suggest_posts(
+    helper: Helper,
+    room: &crate::agentctl::journal::rooms::RoomRecord,
+    cancel: watch::Receiver<bool>,
+) -> Option<Vec<String>> {
+    use super::suggest;
+    let history: Vec<_> = room
+        .messages
+        .iter()
+        .map(|post| crate::agent::types::HistoryMessage {
+            role: if post.author == "owner" {
+                "user"
+            } else {
+                "assistant"
+            }
+            .to_owned(),
+            content: post.text.clone(),
+        })
+        .collect();
+    let prompt = suggest::request(&history, &[])?;
+    let reply = generate(helper, prompt, cancel, suggest::TIMEOUT)
+        .await
+        .ok()?;
+    Some(suggest::candidates(&reply, &history, &[]))
+}
+
 pub(super) fn helper(
     registry: &AdapterRegistry,
     accounts: &AccountRegistry,

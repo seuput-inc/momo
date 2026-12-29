@@ -52,6 +52,7 @@ pub mod room_runs;
 mod room_ui;
 mod rooms;
 mod rooms_shared;
+pub use rooms_shared::GroupChats;
 mod schedule;
 pub(super) mod skills;
 #[cfg(test)]
