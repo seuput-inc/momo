@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { BotsState, Room, RoomTransferPlan, RoomTransferRequest } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
+import { roomByKey, roomKey } from "../../../lib/rooms";
 import { reloadBotFeeds, useBotsStore } from "../../../stores/bots";
 import { useRemoteStore } from "../../../stores/remote";
 import { webRuntime } from "../../../web/runtime";
 import { failureText } from "../bot-kit";
-import type { matchMembers } from "./TransferMembers";
+import { matchMembers } from "./TransferMembers";
 import { type Draft, TransferPlan } from "./TransferPlan";
 import { TransferReview } from "./TransferReview";
 import { TransferStatus } from "./TransferStatus";
@@ -151,13 +152,16 @@ export function GroupTransfer({
 	const busy = task !== undefined;
 	const inFlight = useRef(false);
 	const local = useRemoteStore(s => s.state?.host.name) || t("resources.thisDevice");
-	const { remote, bots } = useBotsStore(s => s.state);
-	const live = useBotsStore(s => s.live);
+	const {
+		state: { remote, bots, rooms },
+		live,
+		hostLive,
+	} = useBotsStore();
 	const deviceName = (id?: string) => (id ? remote?.find(host => host.device === id)?.name || id : local);
 	const devices = (remote ?? []).map(({ device, name, online }) => ({
 		value: device,
 		label: [name, device, !online && t("resources.offline")].filter(Boolean).join(" · "),
-		disabled: !online,
+		disabled: !live || !online || !hostLive(device),
 	}));
 	const unavailable = t("bots.move.old");
 	const run = async (action: NonNullable<typeof task>, work: () => Promise<void>) => {
@@ -182,15 +186,19 @@ export function GroupTransfer({
 			if (answer?.phase !== "preview" || !Array.isArray(answer.warnings) || !Array.isArray(answer.blockers))
 				throw Error(unavailable);
 			const { warnings, blockers, token } = answer;
-			setView({
-				kind: "review",
-				room,
-				rows,
-				plan,
-				warnings,
-				token,
-				blockers: !validId(token) && blockers.length === 0 ? [unavailable] : blockers,
-			});
+			setView(current =>
+				current.kind !== "plan"
+					? current
+					: {
+							kind: "review",
+							room,
+							rows,
+							plan,
+							warnings,
+							token,
+							blockers: !validId(token) && blockers.length === 0 ? [unavailable] : blockers,
+						},
+			);
 		});
 	const submit = (step: "commit" | "resume" | "abort", saved: Pending) =>
 		void run(step, async () => {
@@ -236,33 +244,60 @@ export function GroupTransfer({
 			setView(saved ? { kind: "pending", saved } : { kind: "finished", message: t("bots.move.noPending") });
 		});
 
-	if (view.kind === "plan")
-		return (
-			<TransferPlan
-				room={view.room}
-				draft={draft}
-				change={next => {
-					setDraft(next);
-					setError(undefined);
-				}}
-				devices={devices}
-				deviceName={deviceName}
-				busy={busy}
-				error={error}
-				onBack={onBack}
-				onClose={onClose}
-				onPreview={rows => preview(view.room, rows)}
-			/>
-		);
-	if (view.kind === "review") {
-		const pauseChanged = view.rows.some(({ source, next }) =>
-			[source?.bot, next].some(
-				bot =>
-					!bot ||
-					bots.find(current => current.device === bot.device && current.id === bot.id)?.paused !== bot.paused,
-			),
-		);
-		const online = live && devices.some(device => device.value === view.plan.target && !device.disabled);
+	// Never reuse a token after the source disappears, even if another group later takes its key.
+	if (view.kind === "plan" || view.kind === "review") {
+		const current = roomByKey(rooms, roomKey(view.room));
+		if (!live || !current || current.createdAt !== view.room.createdAt) {
+			setView({ kind: "uncertain", message: !live ? unavailable : t("bots.groups.gone") });
+			return null;
+		}
+		if (view.kind === "plan")
+			return (
+				<TransferPlan
+					room={current}
+					draft={draft}
+					change={next => {
+						setDraft(next);
+						setError(undefined);
+					}}
+					devices={devices}
+					deviceName={deviceName}
+					busy={busy}
+					error={error}
+					onBack={onBack}
+					onClose={onClose}
+					onPreview={rows => preview(current, rows)}
+				/>
+			);
+
+		const online = devices.some(device => device.value === view.plan.target && !device.disabled);
+		const rows = matchMembers(current, draft.device, draft.choices, bots, rooms);
+		const changed =
+			current.name !== view.room.name ||
+			current.lastSeq !== view.room.lastSeq ||
+			current.replyMode !== view.room.replyMode ||
+			rows.length !== view.rows.length ||
+			rows.some(({ id, source, next, role, conflict }, i) => {
+				const before = view.rows[i];
+				return (
+					before.id !== id ||
+					source?.device !== before.source?.device ||
+					source?.name !== before.source?.name ||
+					source?.bot?.paused !== before.source?.bot?.paused ||
+					next?.id !== before.next?.id ||
+					next?.paused !== before.next?.paused ||
+					next?.name !== before.next?.name ||
+					role !== before.role ||
+					conflict?.device !== before.conflict?.device ||
+					conflict?.id !== before.conflict?.id ||
+					conflict?.name !== before.conflict?.name
+				);
+			});
+		if (!online || changed) {
+			setView({ kind: "plan", room: current });
+			setError(t("bots.move.previewAgain"));
+			return null;
+		}
 		return (
 			<TransferReview
 				{...view}
@@ -270,8 +305,6 @@ export function GroupTransfer({
 				target={view.plan.target}
 				deviceName={deviceName}
 				onBack={() => setView({ kind: "plan", room: view.room })}
-				blockers={pauseChanged ? [...view.blockers, t("bots.move.noPause")] : view.blockers}
-				key={`${online}:${pauseChanged}`}
 				online={online}
 				onClose={onClose}
 				onConfirm={() => submit("commit", { ...view.plan, token: view.token, name: view.room.name })}
@@ -283,7 +316,7 @@ export function GroupTransfer({
 		const matches = bots.filter(bot => bot.id === id);
 		return matches.length === 1 && matches[0].paused === true;
 	});
-	const canRecover = live && !busy && saved && remote?.some(host => host.device === saved.target && host.online);
+	const canRecover = !busy && saved && devices.some(device => device.value === saved.target && !device.disabled);
 	return (
 		<TransferStatus
 			key={`${canRecover}:${canResume}`}

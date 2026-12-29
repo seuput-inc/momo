@@ -278,6 +278,7 @@ export const botItemsEn: Record<string, string> = {
 	"bots.move.chooseLeader": "Choose a leader",
 	"bots.move.duplicate": "Choose a different bot for each member.",
 	"bots.move.other": "Already in {room}",
+	"bots.move.previewAgain": "The group or connection changed. Preview the move again.",
 	"bots.move.preview": "Preview move",
 	"bots.move.review": "Review move",
 	"bots.move.confirm": "Move group",

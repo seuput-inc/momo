@@ -276,6 +276,7 @@ export const botItemsKo: Record<string, string> = {
 	"bots.move.chooseLeader": "리더 선택",
 	"bots.move.duplicate": "멤버마다 다른 봇을 선택하세요.",
 	"bots.move.other": "현재 소속 그룹 · {room}",
+	"bots.move.previewAgain": "그룹이나 연결 상태가 바뀌었어요. 이전 내용을 다시 미리 보세요.",
 	"bots.move.preview": "이전 미리보기",
 	"bots.move.review": "이전 내용 확인",
 	"bots.move.confirm": "그룹 이전",
