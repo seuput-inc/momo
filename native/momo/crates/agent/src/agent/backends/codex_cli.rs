@@ -2737,16 +2737,20 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
     runtime.reconnect_momo.store(false, Ordering::SeqCst);
     *runtime.app_server_lease.relock() = Some(lease);
 
-    let runtime_bg = Arc::clone(runtime);
+    // A cancelled start or sandbox probe has no session to call stop on. The
+    // delivery task must not keep its own lease alive while waiting for input.
+    let owner = Arc::downgrade(runtime);
+    let mut parser =
+        CodexStreamParser::from_usage_baseline(runtime.journal.transcript().usage_baseline());
+    let tx_bg = runtime.event_tx.clone();
     let task_handle = tokio::spawn(async move {
         let mut bot_approvals = super::codex_bot::BotApprovals::default();
-        let mut parser = CodexStreamParser::from_usage_baseline(
-            runtime_bg.journal.transcript().usage_baseline(),
-        );
-        let tx_bg = runtime_bg.event_tx.clone();
         let mut synced_resume_id: Option<String> = None;
 
         while let Some(item) = queue.recv().await {
+            let Some(runtime_bg) = owner.upgrade() else {
+                break;
+            };
             match item {
                 CodexLeaseEvent::Line(line) => {
                     if queue.take_overflowed() {
@@ -5010,6 +5014,7 @@ url = "http://127.0.0.1:9/mcp"
     #[derive(Default)]
     struct FakeCodex {
         turns: u64,
+        hold_open: bool,
         /// Approval request id → the turn it holds.
         held: HashMap<String, String>,
         /// Commands Codex ran because the person approved them.
@@ -5055,6 +5060,9 @@ url = "http://127.0.0.1:9/mcp"
                 }
                 Some("config/read") => out.push(json!({"id":id,"result":{"config":{"mcp_servers":{"files":{"disabled_tools":["mine"]}}}}})),
                 Some("thread/start" | "thread/resume") => {
+                    if state.lock().unwrap().hold_open {
+                        continue;
+                    }
                     let thread = params["threadId"].as_str().unwrap_or("thr-ask");
                     let narrow = {
                         let state = state.lock().unwrap();
@@ -5269,6 +5277,44 @@ url = "http://127.0.0.1:9/mcp"
         })
         .await
         .expect("frame never came")
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_codex_open_releases_only_its_server() {
+        let state = Arc::new(StdMutex::new(FakeCodex::default()));
+        let (seen, mut frames) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &seen).with_idle_timeout(Duration::ZERO);
+        let mut live = adapter
+            .start(SessionSpec::new("live", "/repo"))
+            .await
+            .unwrap();
+        next_seen(&mut frames, |f| f["method"] == "thread/start").await;
+        let live_server = adapter.session_server_id(&live).unwrap();
+        state.lock().unwrap().hold_open = true;
+
+        for (name, mode, method) in [
+            ("new", ApprovalMode::Ask, "thread/start"),
+            ("resume", ApprovalMode::Ask, "thread/resume"),
+            ("probe", ApprovalMode::AutoApprove, "thread/start"),
+        ] {
+            let mut spec = SessionSpec::new(name, "/repo");
+            spec.approval_mode = mode;
+            if method == "thread/resume" {
+                spec.resume = Some(ResumeHandle::new(adapter.id(), "existing"));
+            }
+            // Cancel only after the server has the request, before it answers.
+            let mut opening = adapter.start(spec);
+            tokio::select! {
+                result = &mut opening => panic!("unexpected open: {result:?}"),
+                _ = next_seen(&mut frames, |f| f["method"] == method) => {}
+            }
+            assert_eq!(adapter.shared_pool_stats(), (2, 0));
+            drop(opening);
+            assert_eq!(adapter.shared_pool_stats(), (1, 0), "{name}");
+            assert_eq!(adapter.session_server_id(&live), Some(live_server));
+        }
+        adapter.stop(&mut live).await.unwrap();
+        assert_eq!(adapter.shared_pool_stats(), (0, 0));
     }
 
     #[tokio::test]
