@@ -6,6 +6,7 @@
 //! (`specialty`), the open items and the Needs-you count from `items.rs`.
 
 pub(crate) mod avatar;
+mod ownership;
 pub mod peer;
 pub mod receipt;
 
