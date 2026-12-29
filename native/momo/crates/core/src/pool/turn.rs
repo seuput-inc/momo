@@ -710,7 +710,7 @@ fn said_together(ctx: &Ctx, win: i64, tab: &str, mut command: Value) -> Value {
 
 /// Stock tells nobody that a composer mode changed, so the tab's other windows are told to read them again.
 pub(crate) async fn mode_command_done(
-    win: i64,
+    except: Option<i64>,
     tab: &str,
     kind: &str,
     answer: &Value,
@@ -732,7 +732,7 @@ pub(crate) async fn mode_command_done(
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
             if let Some(ctx) = ctx {
-                ctx.note_mode_changed(&tab, win);
+                ctx.note_mode_changed(&tab, except);
             }
         })
     })

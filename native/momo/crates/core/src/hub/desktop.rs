@@ -1209,6 +1209,34 @@ mod peer_tests {
                     assert_eq!(result["result"]["data"], expected());
                 }
             }
+            // Speed has no model or thinking event. The host must prompt the
+            // other computer to reread the same tab even without local viewers.
+            for (kind, enabled) in [
+                ("set_fast_mode", true),
+                ("set_ultrafast_mode", true),
+                ("set_fast_mode", false),
+            ] {
+                let command = json!({"type":kind,"enabled":enabled});
+                let result = sender
+                    .request("tab.command", json!({"rtab":"shared","command":command}))
+                    .await;
+                assert_eq!(result["result"]["success"], true, "{result}");
+                assert_eq!(seen.recv().await.unwrap(), command);
+                {
+                    let mut held = state.lock().unwrap();
+                    let data = held.as_mut().unwrap();
+                    data["fastModeEnabled"] = json!(enabled);
+                    data["ultrafastEnabled"] = json!(kind == "set_ultrafast_mode");
+                }
+                for device in [&mut *observer, &mut *sender] {
+                    assert_eq!(
+                        device.tab_event("shared", "configUpdate").await,
+                        json!({"type":"config_update","modes":true})
+                    );
+                    let result = device.request("tab.command", read.clone()).await;
+                    assert_eq!(result["result"]["data"], expected());
+                }
+            }
             observer.reconnect().await;
             let answer = observer.request("tab.open", open.clone()).await;
             assert_eq!(answer["result"]["attached"], true, "{answer}");
