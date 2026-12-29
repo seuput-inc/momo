@@ -130,23 +130,21 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 	});
 
 	it.each([
-		["native-mac-clippy", "tests", "clippy-lib-test", ""],
-		["native-mac-targets", "targets", "clippy-targets", "mac"],
-	])("requires %s on its own freed macOS runner before publication", (id, name, checks, donor) => {
-		const late = releaseWorkflow.jobs[id];
-		expect(late?.name).toBe(`native (macos arm64 clippy (${name}))`);
-		expect(late?.["runs-on"]).toBe("macos-latest");
-		expect(late?.needs).toEqual(donor ? ["prepare", donor] : "prepare");
-		// The lint waits for a runner, independent of the earlier job's verdict.
-		if (donor) expect(late?.if).not.toContain(`needs.${donor}.`);
+		["native-mac-clippy", "tests", "clippy-lib-test"],
+		["native-mac-targets", "targets", "clippy-targets"],
+	])("starts %s after prepare and requires it before publication", (id, name, checks) => {
+		const lint = releaseWorkflow.jobs[id];
+		expect(lint?.name).toBe(`native (macos arm64 clippy (${name}))`);
+		expect(lint?.["runs-on"]).toBe("macos-latest");
+		expect(lint?.needs).toBe("prepare");
 		for (const condition of [
 			"!cancelled()",
 			"needs.prepare.result == 'success'",
 			"needs.prepare.outputs.release == 'true'",
 			"needs.prepare.outputs.ci_verified != 'true'",
 		])
-			expect(late?.if).toContain(condition);
-		expect(late?.steps?.find(item => item.uses === "./.github/actions/native-check")?.with).toEqual({ checks });
+			expect(lint?.if).toContain(condition);
+		expect(lint?.steps?.find(item => item.uses === "./.github/actions/native-check")?.with).toEqual({ checks });
 		expect(nativeMatrix.some(entry => entry.checks?.startsWith("clippy-"))).toBe(false);
 		const publish = releaseWorkflow.jobs.publish;
 		expect(publish?.needs).toContain(id);

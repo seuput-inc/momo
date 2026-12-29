@@ -733,7 +733,7 @@ describe("release-ci-verify", () => {
 		}
 	});
 
-	it("keeps 65 jobs with 63 on the full release path, including each Windows agentctl group (#1134)", () => {
+	it("keeps 67 jobs with 65 on the full release path, including each Windows agentctl group (#1134)", () => {
 		const { jobs } = yaml("workflows/release.yml");
 		// Without prior CI only readers and the parent-CI Linux producer are inactive.
 		const gates = Object.keys(jobs).filter(id => !["publish", "prune", "readers", "bins-linux"].includes(id));
@@ -760,8 +760,8 @@ describe("release-ci-verify", () => {
 				return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
 			}, 0);
 		expect(jobs.prune.needs).toContain("publish");
-		expect(count([...gates, "publish", "prune"])).toBe(63);
-		expect(count(Object.keys(jobs))).toBe(65);
+		expect(count([...gates, "publish", "prune"])).toBe(65);
+		expect(count(Object.keys(jobs))).toBe(67);
 	});
 
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
@@ -934,6 +934,8 @@ describe("release-ci-verify", () => {
 			"windows-app-set / win-e2e (4)": "21:20:20",
 			"windows-app-set / win-e2e (5)": "21:20:32",
 			"windows-app-set / win-e2e (6)": "21:20:30",
+			"windows-app-set / win-e2e (7)": "21:20:30",
+			"windows-app-set / win-e2e (8)": "21:20:30",
 		};
 		const bundleWait = "Wait for the checked app bundle";
 		function job(name: string, time: string) {
@@ -1011,6 +1013,8 @@ describe("release-ci-verify", () => {
 			["windows-app-set / win-e2e (4)", "21:17:24"],
 			["windows-app-set / win-e2e (5)", "21:17:24"],
 			["windows-app-set / win-e2e (6)", "21:17:24"],
+			["windows-app-set / win-e2e (7)", "21:17:24"],
+			["windows-app-set / win-e2e (8)", "21:17:24"],
 		])("rejects a cloned %s that finished before its producer despite matching run_attempt", (name, time) => {
 			expect(verify(completedAt(name, time))).not.toBe(0);
 		});
@@ -1025,18 +1029,21 @@ describe("release-ci-verify", () => {
 			expect(verify(completedAt("bins-win (windows, test-automation)", "21:20:01"))).not.toBe(0);
 		});
 
-		it.each([1, 2, 3, 4, 5, 6])("requires shard %i to join the latest successful build before taking out", n => {
-			const name = `windows-app-set / win-e2e (${n})`;
-			const check = (steps: (typeof rows)[number]["steps"]) =>
-				verify(rows.map(row => (row.name === name ? { ...row, steps } : row)));
-			// Even a late-finishing shard is stale if it took the bundle before a rebuild.
-			const [wait] = job(name, completed.build).steps;
-			expect(check([wait])).toBe(0);
-			expect(check(job(name, "21:13:58").steps)).not.toBe(0);
-			expect(check([])).not.toBe(0);
-			expect(check([wait, wait])).not.toBe(0);
-			expect(check([{ ...wait, conclusion: "skipped" }])).not.toBe(0);
-		});
+		it.each([1, 2, 3, 4, 5, 6, 7, 8])(
+			"requires shard %i to join the latest successful build before taking out",
+			n => {
+				const name = `windows-app-set / win-e2e (${n})`;
+				const check = (steps: (typeof rows)[number]["steps"]) =>
+					verify(rows.map(row => (row.name === name ? { ...row, steps } : row)));
+				// Even a late-finishing shard is stale if it took the bundle before a rebuild.
+				const [wait] = job(name, completed.build).steps;
+				expect(check([wait])).toBe(0);
+				expect(check(job(name, "21:13:58").steps)).not.toBe(0);
+				expect(check([])).not.toBe(0);
+				expect(check([wait, wait])).not.toBe(0);
+				expect(check([{ ...wait, conclusion: "skipped" }])).not.toBe(0);
+			},
+		);
 
 		it.each(["core", "test-automation", "memory"])(
 			"rejects the app set if only %s was rebuilt after shard 2",

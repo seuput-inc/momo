@@ -28,7 +28,7 @@ const release = workflow("release");
 const windows = workflow("windows-app-set");
 const steps: Step[] = windows["win-e2e"].steps;
 
-it("prepares all six shards with build and requires its success before downloading out (#1124)", () => {
+it("prepares all eight shards with build and requires its success before downloading out (#1124)", () => {
 	const caller = release["windows-app-set"];
 	expect(caller.needs).toBe("prepare");
 	expect(caller.if).toBe("needs.prepare.outputs.release == 'true'");
@@ -292,9 +292,9 @@ it("requires one independent report per release shard before publishing and keep
 // shard 3 (`remote-devices`, `preview`, `split-select`, `interrupted-resume`, `remote-host-family`) ended 2.6 min
 // after the first and held `publish`. The measured costs dealt over the release shards keep every shard near an even
 // split, and an added @smoke spec that outgrows them calls for another shard instead of a longer release.
-it("keeps all measured @smoke files in six balanced shards of at most 75 seconds", () => {
+it("keeps all measured @smoke files in eight balanced shards of at most 50 seconds", () => {
 	const shards = releaseShards();
-	expect(shards).toHaveLength(6);
+	expect(shards).toHaveLength(8);
 	const files = Object.entries(smokeCosts).map(([file, seconds]) => ({ file, seconds: Math.max(1, seconds) }));
 	for (const { file } of files) expect(existsSync(join(import.meta.dirname, "../e2e", file)), file).toBe(true);
 	const weight = new Map(files.map(({ file, seconds }) => [file, seconds]));
@@ -302,6 +302,6 @@ it("keeps all measured @smoke files in six balanced shards of at most 75 seconds
 	expect(bins.flat().sort()).toEqual([...weight.keys()].sort());
 	const totals = bins.map(bin => bin.reduce((sum, file) => sum + (weight.get(file) ?? 0), 0));
 	const even = totals.reduce((sum, seconds) => sum + seconds, 0) / shards.length;
-	expect(Math.max(...totals)).toBeLessThanOrEqual(75);
+	expect(Math.max(...totals)).toBeLessThanOrEqual(50);
 	expect(Math.max(...totals)).toBeLessThanOrEqual(even * 1.1);
 });

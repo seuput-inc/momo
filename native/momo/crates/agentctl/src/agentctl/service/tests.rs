@@ -724,9 +724,20 @@ pub(super) type Away = std::pin::Pin<Box<dyn Future<Output = Result<Value, Strin
 /// another computer works.
 pub(super) fn play_main_of(
     port: Arc<Port<HostState>>,
-    mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
+    lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
     away: impl Fn(&str, &Value) -> Option<Away> + Send + 'static,
+) -> Asked {
+    serve_main((port, lines), Box::new(reply), Box::new(away))
+}
+
+// Keep Tokio's task and its event loop shared across the hundreds of different test closures.
+type Handler<T> = Box<dyn Fn(&str, &Value) -> T + Send>;
+
+fn serve_main(
+    (port, mut lines): MainPort,
+    reply: Handler<Result<Value, String>>,
+    away: Handler<Option<Away>>,
 ) -> Asked {
     fn answer(port: &Port<HostState>, ask: u64, said: &Result<Value, String>) {
         match said {

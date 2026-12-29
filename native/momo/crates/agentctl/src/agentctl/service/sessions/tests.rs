@@ -15,13 +15,14 @@ use crate::agentctl::service::{AgentControl, Files, JournalFile};
 use crate::ports::Port;
 
 type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+type Reply = Box<dyn Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send>;
 
 /// Plays main: answers each ask with `reply(method, args, port)` and records it. `reply` also sees each tell (its
 /// answer is dropped) and may push a snapshot through the port first, as main does before it answers.
 fn play_main(
     port: Arc<Port<HostState>>,
     mut lines: tokio::io::Lines<BufReader<tokio::io::DuplexStream>>,
-    reply: impl Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send + 'static,
+    reply: Reply,
 ) -> Asked {
     let asked: Asked = Arc::default();
     let record = asked.clone();
@@ -113,7 +114,11 @@ fn rig_tuned(
     std::mem::forget(tx);
     let port =
         Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
-    let asked = play_main(port.clone(), BufReader::new(reader).lines(), reply);
+    let asked = play_main(
+        port.clone(),
+        BufReader::new(reader).lines(),
+        Box::new(reply),
+    );
     let tuning = Tuning {
         close_wait_ms,
         abort_before_close_ms: 30,

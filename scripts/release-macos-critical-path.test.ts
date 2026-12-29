@@ -126,12 +126,12 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		});
 	});
 
-	it("starts both Tauri hosts beside the native build without exceeding eight macOS runners (#1074)", () => {
+	it("starts both native lints beside packaging within eight macOS runners (#1162)", () => {
 		let macWave1 = 0;
 		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
 		expect(macWave1).toBe(8);
 		const { jobs } = releaseWorkflow;
-		for (const job of ["mac", "mac-smoke", "bins-mac", "tauri", "memory"]) {
+		for (const job of ["mac", "bins-mac", "tauri", "memory"]) {
 			expect(jobs[job]?.needs, job).toBe("prepare");
 			expect(jobs[job]?.if, job).toBe("needs.prepare.outputs.release == 'true'");
 			expect(jobs.publish.needs, job).toContain(job);
@@ -156,9 +156,19 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(Object.fromEntries(takers)).toEqual({
 			"bins-mac": ["tauri-mac-clippy"],
 			memory: ["tauri-mac-test"],
-			mac: ["native-mac-targets"],
+			"native-mac-targets": ["mac-smoke"],
 			"native-mac-clippy": ["release-update-mac"],
 		});
+	});
+
+	it("requires smoke even when the targets lint fails or verified CI supplied it", () => {
+		const { jobs } = releaseWorkflow;
+		expect(jobs["mac-smoke"].needs).toEqual(["prepare", "native-mac-targets"]);
+		expect(jobs["mac-smoke"].if).toBe(
+			"!cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true'",
+		);
+		expect(jobs.publish.needs).toContain("mac-smoke");
+		expect(jobs.publish.if).toContain("needs.mac-smoke.result == 'success'");
 	});
 
 	it("requires the signed Mac update independently of the lint result and verified CI", () => {

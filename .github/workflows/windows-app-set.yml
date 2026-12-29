@@ -17,9 +17,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Replaying v0.18.47-49's mean @smoke times against the old four shards gave a 122 s
-        # slowest shard. Six with refreshed costs give 64-68 s each, including every test.
-        shard: ${{ fromJSON(inputs.release_set && '[1,2,3,4,5,6]' || '[1]') }}
+        # Replaying runs 179–183 with refreshed weights reduced the longest
+        # test body total by 21–27 s per run. Keep every file together.
+        shard: ${{ fromJSON(inputs.release_set && '[1,2,3,4,5,6,7,8]' || '[1]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -207,5 +207,5 @@ jobs:
         env:
           SHARDS: ${{ needs.win-e2e.result }}
         run: |
-          node scripts/windows-release-reporter.mjs reports 6
+          node scripts/windows-release-reporter.mjs reports 8
           test "$SHARDS" = success
