@@ -174,6 +174,25 @@ export function RoomBox({
 	useEffect(() => {
 		if (at >= 0) document.getElementById(`${listId}-${at}`)?.scrollIntoView?.({ block: "nearest" });
 	}, [at, listId]);
+	const showingMentions = options.length > 0;
+	useLayoutEffect(() => {
+		if (!showingMentions) return;
+		const list = document.getElementById(listId);
+		const menu = list?.parentElement;
+		const messages = boxRef.current?.closest("[data-bot-room]")?.querySelector("[data-bot-room-messages]");
+		if (!list || !menu || !messages) return;
+		// Use the space above the composer, keeping a gap at both ends even when names wrap.
+		const fitMentions = () => {
+			menu.style.maxHeight = `${Math.max(0, messages.clientHeight - 8)}px`;
+			list.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest" });
+		};
+		fitMentions();
+		if (typeof ResizeObserver === "undefined") return;
+		const observer = new ResizeObserver(fitMentions);
+		observer.observe(list);
+		observer.observe(messages);
+		return () => observer.disconnect();
+	}, [showingMentions, listId]);
 	// A room just shown is there to write in, as a session's composer is; a finger opens its keyboard itself.
 	useEffect(() => {
 		if (touch) return;
@@ -237,8 +256,8 @@ export function RoomBox({
 	};
 	return (
 		<div className="omp-composer-anchor relative" data-bot-room-box ref={boxRef}>
-			{options.length > 0 && (
-				<PopoverSurface className="absolute inset-x-0 bottom-full z-(--sc-z-popover) mb-1 max-h-64 overflow-y-auto p-1">
+			{showingMentions && (
+				<PopoverSurface className="absolute inset-x-0 bottom-full z-(--sc-z-popover) mb-1 overscroll-contain p-1">
 					<div aria-label={t("bots.groups.mention")} data-bot-room-mentions id={listId} role="listbox">
 						{options.map((option, row) => (
 							<OptionRow
@@ -254,12 +273,15 @@ export function RoomBox({
 								size="sm"
 							>
 								{option.kind === "bot" ? (
-									<BotAvatar bot={option.bot} size={20} />
+									// Mirror the row, keeping the face's SVG layers inside their own box.
+									<BotAvatar bot={option.bot} className="[direction:ltr]" size={20} />
 								) : (
 									<UsersRound aria-hidden className="size-5 shrink-0 p-0.5 text-(--sc-text-muted)" />
 								)}
-								<span className="min-w-0 truncate text-sc-sm">{option.name}</span>
-								<span className="ml-auto min-w-0 truncate text-sc-xs text-(--sc-text-muted)">
+								<span className="min-w-0 text-start wrap-anywhere text-sc-sm" data-room-mention-name>
+									{option.name}
+								</span>
+								<span className="min-w-0 flex-1 truncate text-end text-sc-xs text-(--sc-text-muted)">
 									{option.kind === "bot" ? option.bot.specialty : t("bots.groups.everyone")}
 								</span>
 							</OptionRow>
@@ -288,8 +310,8 @@ export function RoomBox({
 					<textarea
 						aria-activedescendant={at >= 0 ? `${listId}-${at}` : undefined}
 						aria-autocomplete="list"
-						aria-controls={options.length > 0 ? listId : undefined}
-						aria-expanded={options.length > 0}
+						aria-controls={showingMentions ? listId : undefined}
+						aria-expanded={showingMentions}
 						aria-label={t("bots.groups.postLabel", { name: room.name })}
 						className={cx(
 							"omp-composer-input block w-full resize-none bg-transparent text-sc-lg break-keep text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle) focus-visible:outline-none",

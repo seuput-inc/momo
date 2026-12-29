@@ -525,24 +525,33 @@ fn a_nonwritable_worker_directory_does_not_leave_a_partly_removed_slot() {
     // Aliases go before ordinary files regardless of directory enumeration order.
     let alias = work.join("alias");
     symlink("nested/output", &alias).unwrap();
-    let original = locked.metadata().unwrap().permissions();
-    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
     let retire = |go| {
         scan(profile, profile, later(), false)
             .pop()
             .unwrap()
             .retire_report(&|| go, test_digest)
     };
-    let held = retire(false);
-    let denied = retire(true);
-    let mode = locked.metadata().unwrap().permissions().mode() & 0o777;
-    fs::set_permissions(&locked, original).unwrap();
+    // An exhausted descriptor table can leave scan empty. Restore the fixture
+    // before propagating a panic, without holding it open during the lsof check.
+    let dir = entry::directory(&locked).unwrap();
+    let id = entry::identity(&dir).unwrap();
+    let original = dir.metadata().unwrap().permissions();
+    dir.set_permissions(fs::Permissions::from_mode(0o555))
+        .unwrap();
+    drop(dir);
+    let attempts = std::panic::catch_unwind(|| (retire(false), retire(true)));
+    let dir = entry::directory(&locked).unwrap();
+    assert_eq!(entry::identity(&dir).unwrap(), id);
+    let before_restore = dir.metadata();
+    dir.set_permissions(original).unwrap();
+    drop(dir);
+    let (held, denied) = attempts.unwrap_or_else(|panic| std::panic::resume_unwind(panic));
 
     assert_eq!(held.kept.get("state_changed"), Some(&1));
     assert_eq!(held.failed, 0);
     assert_eq!(denied.failed, 1);
     assert_eq!(denied.totals(), (0, 0));
-    assert_eq!(mode, 0o555);
+    assert_eq!(before_restore.unwrap().permissions().mode() & 0o777, 0o555);
     assert!(file.exists() && alias.is_symlink());
     // Only the parent of an entry needs to be writable.
     let empty = work.join("empty");

@@ -2156,10 +2156,9 @@ html:not([data-input="touch"])
 	> .omp-work-head-side
 	> .omp-work-copy {
 	position: absolute;
-	inset-block-start: 50%;
+	/* Auto block insets keep the flex row’s centering when the counts wrap below the title. */
 	inset-inline-end: calc(var(--sc-space-6) + var(--sc-space-3));
 	margin: 0;
-	translate: 0 -50%;
 	background: var(--sc-surface-canvas);
 }
 
@@ -2559,6 +2558,23 @@ html[data-shell="phone"] .omp-execution-group[data-live-steps] > .omp-live-step 
 	padding-inline: var(--sc-space-2);
 	border-radius: var(--sc-radius-full);
 	transition: background-color var(--sc-duration-instant) var(--sc-ease-standard);
+}
+
+/* At high zoom the icon and name still need room beside an edit's line counts and time. */
+@container omp-workspace (max-width: 15rem) {
+	.omp-execution-group-body .omp-tool-header,
+	.omp-tool-action {
+		gap: var(--sc-space-0-5);
+	}
+
+	.omp-tool-action {
+		padding-inline: var(--sc-space-1);
+	}
+}
+
+/* A target after a tool name uses the same measured cutoff as one after an intent. */
+.omp-tool-action > .omp-tool-name ~ .omp-tool-summary[data-sliver] {
+	opacity: 0;
 }
 
 .omp-tool-action .omp-tool-path-name {

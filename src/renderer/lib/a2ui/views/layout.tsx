@@ -54,8 +54,10 @@ export function RowView({ props }: ViewProps) {
 }
 
 export function ColumnView({ props }: ViewProps) {
+	// Non-stretched children size to their contents. Keep even a nested table's
+	// horizontal scroll inside the column.
 	return (
-		<div className={flexClasses(props, false)}>
+		<div className={cx(flexClasses(props, false), "*:max-w-full")}>
 			{children(props).map(child => (
 				<NodeView key={child.instanceId} node={child} />
 			))}
@@ -126,7 +128,7 @@ export function ModalView({ props }: ViewProps) {
 	const [open, setOpen] = useState(false);
 	return (
 		<>
-			<Button data-a2ui-action className="self-start" onClick={() => setOpen(true)} variant="secondary">
+			<Button data-a2ui-action className="self-start" onClick={() => setOpen(true)} variant="secondary" wrap>
 				{isNode(props.trigger) ? <NodeView inline node={props.trigger} /> : t("a2ui.open")}
 			</Button>
 			<Modal ariaLabel={t("a2ui.dialog")} onClose={() => setOpen(false)} open={open}>

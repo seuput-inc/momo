@@ -300,6 +300,8 @@ export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
 function homeReceipt(name) {
 	return (
 		name.startsWith("agentctl::service::work::tests::home_repo::") ||
+		// Home skill views also resolve the project through Git within 500 ms (52476337420).
+		name.startsWith("agentctl::service::work::skills::home::") ||
 		/^agentctl::service::ptc::tests::(?:private_home_|home_skill_reads_)/.test(name)
 	);
 }

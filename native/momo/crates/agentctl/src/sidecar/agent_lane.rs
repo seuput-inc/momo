@@ -3160,7 +3160,18 @@ impl AgentBackend {
         input.model_override = model.map(str::to_owned);
         input.sub_provider = provider.map(str::to_owned);
         input.sub_provider_override = Some(input.sub_provider.clone());
-        input.speed = self.turn_speed();
+        input.speed = if (model, provider) == (self.model.as_deref(), self.sub_provider.as_deref())
+        {
+            self.turn_speed()
+        } else {
+            // None inherits the session's speed, so even a tierless override needs explicit Standard.
+            let support = self.speed_support_for(
+                self.account_id.as_deref(),
+                model.unwrap_or_default(),
+                provider,
+            );
+            Some(support.clamp(self.speed))
+        };
         let role = self.judge.role.as_deref();
         input.image_session = role == Some("image");
         input.tool_role = crate::agent::effort::Role::for_session(
@@ -14149,6 +14160,29 @@ the task"
                 "assistant:reply: first steer",
             ]
         );
+    }
+
+    #[test]
+    fn one_turn_speed_follows_the_requested_model_and_provider_without_changing_the_tab() {
+        let router = BackendId::DirectApi(DirectApiProvider::OpenRouter);
+        let mut tab = AgentBackend::new(router, Some("openai/gpt-5.4".into()), None, None)
+            .with_speed(SpeedMode::Fast);
+        let session = tab.build_spec("speed", ".");
+        assert_eq!(session.speed, SpeedMode::Fast);
+        for (request, expected) in [
+            (
+                json!({"model":"anthropic/claude-sonnet-4-6"}),
+                SpeedMode::Standard,
+            ),
+            (json!({"subProvider":"anthropic"}), SpeedMode::Standard),
+            (json!({"model":"google/gemini"}), SpeedMode::Fast),
+            (json!({}), SpeedMode::Fast),
+        ] {
+            let mut turn = TurnInput::text("go");
+            tab.choose_turn_options(&request, &mut turn);
+            assert_eq!(session.effective_speed(Some(&turn)), expected, "{request}");
+            assert_eq!(turn.speed, Some(expected));
+        }
     }
 
     #[tokio::test]

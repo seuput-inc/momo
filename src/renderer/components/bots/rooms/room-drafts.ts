@@ -172,11 +172,11 @@ function send(room: RoomRef, { id, name }: RoomDraftFile, file: File, t: Transla
 }
 
 /** Posts what is in the box once its files are here. One that fails comes back to the box, with what was added since. */
-export async function postRoomDraft(to: RoomRef, t: Translate): Promise<void> {
+export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean> {
 	const room = roomKey(to);
 	const { text: written, files, posting } = draftOf(room);
 	const text = written.trim();
-	if (posting || (!text && files.length === 0)) return;
+	if (posting || (!text && files.length === 0)) return false;
 	const content = JSON.stringify([text, files.map(file => file.id)]);
 	const before = returned.get(room);
 	const messageId = before?.content === content ? before.messageId : crypto.randomUUID();
@@ -188,6 +188,7 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<void> {
 		// Neither the words that did not go nor those written meanwhile are lost, in the order they were written.
 		const both = since.trim() ? [text, since].filter(Boolean).join("\n\n") : text;
 		change(room, { text: both, files: [...(left?.files ?? []), ...added], posting: null });
+		return false;
 	};
 	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));
 	if (landed.includes(false)) return back();
@@ -202,8 +203,9 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<void> {
 		});
 		change(room, { posting: null });
 		files.forEach(release);
+		return true;
 	} catch (error) {
 		toastError({ title: t("bots.groups.postFailed"), error });
-		back();
+		return back();
 	}
 }

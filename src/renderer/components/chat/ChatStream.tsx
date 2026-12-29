@@ -256,6 +256,7 @@ function SessionTranscript({
 	useEmptyTranscriptProbe(tabId, displayMessages.length === 0);
 	const savedView = useSessionStore(s => s.transcriptView);
 	const saveView = useSessionStore(s => s.saveTranscriptView);
+	const cancelTranscriptPin = useSessionStore(s => s.cancelTranscriptPin);
 	// A transcript of this tab still on screen (a split re-parents the pane) knows the view better than the save.
 	const [restoreView] = useState(
 		() => liveView(tabId, sessionId) ?? (savedView?.sessionId === sessionId ? savedView : null),
@@ -855,10 +856,11 @@ function SessionTranscript({
 		};
 		const release = registerLiveView(tabId, sessionId, takeView);
 		return () => {
+			cancelTranscriptPin();
 			saveView(takeView());
 			release();
 		};
-	}, [tabId, sessionId, saveView, virtualizer]);
+	}, [tabId, sessionId, saveView, virtualizer, cancelTranscriptPin]);
 	const restoredAnchor = useRef(false);
 	useLayoutEffect(() => {
 		if (restoredAnchor.current || !restoreView || restoreView.pinned) return;
@@ -974,6 +976,7 @@ function SessionTranscript({
 	// can hand it over again.
 	const beginGesture = useCallback(
 		(towardTail: GestureTowardTail) => {
+			cancelTranscriptPin();
 			prependAnchorRef.current = null;
 			contentAnchorRef.current = null;
 			restoredAnchor.current = true;
@@ -981,7 +984,7 @@ function SessionTranscript({
 			gestureAnchorRef.current = null;
 			gestureTowardTailRef.current = towardTail;
 		},
-		[setPinned],
+		[cancelTranscriptPin, setPinned],
 	);
 
 	// The divider marks what arrived while away. It never owns the scroll position.
@@ -1141,9 +1144,10 @@ function SessionTranscript({
 	// historical nonce from yanking a restored mid-transcript view to the bottom.
 	const pinNonce = useSessionStore(s => s.transcriptPinNonce);
 	const lastPinNonce = useRef(pinNonce);
-	useEffect(() => {
-		if (lastPinNonce.current === pinNonce) return;
+	useLayoutEffect(() => {
+		const previous = lastPinNonce.current;
 		lastPinNonce.current = pinNonce;
+		if (pinNonce <= previous) return;
 		setSeenKey(undefined);
 		jumpToLatest();
 	}, [pinNonce, jumpToLatest]);

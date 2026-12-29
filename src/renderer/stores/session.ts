@@ -32,6 +32,8 @@ export interface SessionStore {
 	 * sent a message). Per-tab stores, so a tab switch can't strand another pane. */
 	transcriptPinNonce: number;
 	pinTranscriptToBottom: () => void;
+	prepareTranscriptPin: () => () => void;
+	cancelTranscriptPin: () => void;
 	sessionId: string;
 	sessionName: string | null;
 	/** The automatic title beside a title the person set (`SessionInfo.autoTitle`); null when there is none. */
@@ -176,6 +178,23 @@ export function snapshotModeState(
 	};
 }
 
+// Keep reader gestures off the store's notification path, even during a long touch drag.
+function transcriptPins(pinTranscriptToBottom: () => void) {
+	let revision = 0;
+	return {
+		pinTranscriptToBottom,
+		prepareTranscriptPin: () => {
+			const send = ++revision;
+			return () => {
+				if (send === revision) pinTranscriptToBottom();
+			};
+		},
+		cancelTranscriptPin: () => {
+			revision++;
+		},
+	};
+}
+
 export const createSessionStore = () =>
 	createStore<SessionStore>()((set, get) => ({
 		...initialState,
@@ -200,7 +219,7 @@ export const createSessionStore = () =>
 		dismissSidecarBanner: () => set({ sidecarDismissed: true }),
 		setSwitchPending: switchPending => set({ switchPending }),
 		saveTranscriptView: transcriptView => set({ transcriptView }),
-		pinTranscriptToBottom: () => set(state => ({ transcriptPinNonce: state.transcriptPinNonce + 1 })),
+		...transcriptPins(() => set(state => ({ transcriptPinNonce: state.transcriptPinNonce + 1 }))),
 		setFromState: state =>
 			set({
 				sessionId: state.sessionId,

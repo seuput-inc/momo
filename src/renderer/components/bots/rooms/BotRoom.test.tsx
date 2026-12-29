@@ -203,6 +203,7 @@ async function key(name: string, over: object = {}) {
 	return event;
 }
 const options = () => $$('[data-bot-room-mentions] [role="option"]');
+const optionNames = () => options().map(option => option.querySelector("[data-room-mention-name]")?.textContent);
 
 beforeEach(() => {
 	container = document.createElement("div") as unknown as HTMLElement;
@@ -315,6 +316,24 @@ describe("a room's reading position", () => {
 		vi.unstubAllGlobals();
 	});
 
+	it("keeps the highlighted mention in view when names wrap or the menu shrinks", async () => {
+		await type("@");
+		await key("ArrowUp");
+		const all = options().at(-1);
+		if (!all?.parentElement) throw new Error("Missing everyone option");
+		const list = all.parentElement;
+		expect(list.parentElement?.style.maxHeight).toBe("292px");
+		const reveal = vi.fn();
+		all.scrollIntoView = reveal;
+		await resize(list);
+		height = 448;
+		await resize(scroller());
+		expect(list.parentElement?.style.maxHeight).toBe("440px");
+		expect(reveal.mock.calls).toEqual([[{ block: "nearest" }], [{ block: "nearest" }]]);
+		await key("Escape");
+		expect([...observers.values()].some(targets => targets.has(list))).toBe(false);
+	});
+
 	it.each(["wheel", "touch"])("keeps following after %s input that did not move the view", async input => {
 		await act(async () => {
 			if (input === "wheel") sendInput("wheel", { deltaY: -1 });
@@ -364,6 +383,58 @@ describe("a room's reading position", () => {
 		await paint();
 		expect(writes).toBe(before);
 		expect(scroller().scrollTop).toBe(620);
+	});
+
+	it("keeps the reader on failure and follows each successful send, including a retry", async () => {
+		await scroll(210);
+		await type("Try again");
+		command.mockRejectedValueOnce(new Error("offline"));
+		await key("Enter");
+		expect(scroller().scrollTop).toBe(210);
+		await key("Enter");
+		expect(scroller().scrollTop).toBe(700);
+		await scroll(340);
+		content += 110;
+		const incoming = [...messages, post(3, "owner", "From another tab")];
+		await act(async () =>
+			useBotsStore.setState({ state: { ...answer, rooms: [room({ messages: incoming, lastSeq: 3 })] } }),
+		);
+		expect(scroller().scrollTop).toBe(340);
+		await type("Next");
+		await click(button("Send"));
+		expect(scroller().scrollTop).toBe(810);
+	});
+
+	it("does not jump a reopened room when a previous view's post succeeds", async () => {
+		const sent = Promise.withResolvers<BotsState>();
+		command.mockReturnValueOnce(sent.promise);
+		await scroll(310);
+		await type("Sending");
+		await key("Enter");
+		await leave();
+		await show();
+		await resize(scroller());
+		await act(async () => sent.resolve(answer));
+		expect(scroller().scrollTop).toBe(310);
+	});
+
+	it.each(["wheel", "touch"])("respects a %s scroll while the post is awaiting confirmation", async input => {
+		const sent = Promise.withResolvers<BotsState>();
+		command.mockReturnValueOnce(sent.promise);
+		await type("Wait for confirmation");
+		await key("Enter");
+		if (input === "wheel") sendInput("wheel", { deltaY: -280 });
+		else {
+			sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
+			sendInput("touchmove", { touches: [{ clientX: 10, clientY: 180 }] });
+		}
+		// A live update can arrive before the touch scroll event.
+		if (input === "touch") scroller().scrollTop = 420;
+		else await scroll(420);
+		await act(async () => sent.resolve(answer));
+		content += 120;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(420);
 	});
 
 	it("keeps following a paired group's posts, empty thinking row, stream and late card after sending", async () => {
@@ -1169,12 +1240,7 @@ describe("a room's box", () => {
 	it("picks a member with the arrows and Enter or Tab, then posts", async () => {
 		await draw(<BotRoom room={room()} />);
 		await type("@");
-		expect(options().map(option => option.querySelector("span.truncate")?.textContent)).toEqual([
-			"Ada",
-			"Rex",
-			"Mina",
-			"all",
-		]);
+		expect(optionNames()).toEqual(["Ada", "Rex", "Mina", "all"]);
 		await key("ArrowDown");
 		expect(options()[1].getAttribute("aria-selected")).toBe("true");
 		await key("Enter");
@@ -1193,6 +1259,32 @@ describe("a room's box", () => {
 			[{ action: "roomPost", id: "r1", text: "@Rex @all go", messageId: expect.any(String) }],
 		]);
 		expect(Reflect.get(box() as object, "value")).toBe("");
+	});
+
+	it.each(["수스튜디오", "수뮤직"])("keeps %s distinct and posts the picked name", async name => {
+		const names = ["Studio".repeat(10), "수스튜디오", "수뮤직"];
+		const bots = BOTS.map((member, i) => ({ ...member, name: names[i], specialty: "프로젝트 설명 ".repeat(20) }));
+		useBotsStore.setState({ state: { ...answer, bots } });
+		await draw(<BotRoom room={room()} />);
+		await type("확인 @");
+		expect(optionNames()).toEqual([...names, "all"]);
+		for (const option of options()) {
+			const label = option.querySelector("[data-room-mention-name]");
+			expect(label?.classList.contains("wrap-anywhere")).toBe(true);
+			expect(label?.classList.contains("truncate")).toBe(false);
+			expect(label?.nextElementSibling?.classList.contains("flex-1")).toBe(true);
+			expect(label?.nextElementSibling?.classList.contains("truncate")).toBe(true);
+		}
+		const index = names.indexOf(name);
+		for (let i = 0; i < index; i++) await key("ArrowDown");
+		expect(box()?.getAttribute("aria-activedescendant")).toBe(options()[index].id);
+		await key("Enter");
+		expect(command).not.toHaveBeenCalled();
+		expect(Reflect.get(box() as object, "value")).toBe(`확인 @${name} `);
+		await key("Enter");
+		expect(command.mock.calls).toEqual([
+			[{ action: "roomPost", id: "r1", text: `확인 @${name}`, messageId: expect.any(String) }],
+		]);
 	});
 
 	it("keeps Korean composition and mention selection local to the field", async () => {
@@ -2679,7 +2771,7 @@ describe("a paired computer's group", () => {
 		await click(button("Stop Far"));
 		// A member no list here has can be named all the same.
 		await type("@gh");
-		expect(options().map(option => option.querySelector("span.truncate")?.textContent)).toEqual(["Ghost"]);
+		expect(optionNames()).toEqual(["Ghost"]);
 		await key("Tab");
 		await key("Enter");
 		expect(requests()).toEqual([
