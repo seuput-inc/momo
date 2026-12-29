@@ -1490,13 +1490,15 @@ describe("CoordinatorModelPicker", () => {
 	});
 
 	it.each([
-		{ streaming: false, replacedReply: true },
-		{ streaming: true, replacedReply: true },
-		{ streaming: false, replacedReply: false },
-		{ streaming: true, replacedReply: false },
+		{ streaming: false, replacedReply: true, speed: false },
+		{ streaming: true, replacedReply: true, speed: false },
+		{ streaming: false, replacedReply: false, speed: false },
+		{ streaming: true, replacedReply: false, speed: false },
+		{ streaming: false, replacedReply: false, speed: true },
+		{ streaming: true, replacedReply: false, speed: true },
 	])(
-		"verifies a remote cross-provider handoff before applying effort (streaming=$streaming, replacedReply=$replacedReply)",
-		async ({ streaming, replacedReply }) => {
+		"verifies a remote cross-provider handoff before applying effort (streaming=$streaming, replacedReply=$replacedReply, speed=$speed)",
+		async ({ streaming, replacedReply, speed }) => {
 			const tab = "remote-switch-tab";
 			const account = ACCOUNTS[0];
 			const targetModel = account.cachedModels[0];
@@ -1530,6 +1532,8 @@ describe("CoordinatorModelPicker", () => {
 			});
 			const handoff = Promise.withResolvers<void>();
 			const receipt = Promise.withResolvers<void>();
+			const speedReceipt = Promise.withResolvers<void>();
+			let speedPick: Promise<void> | undefined;
 			const commandForTab = vi.fn(async (id: string, cmd: { type: string }) => {
 				if (id === "other-tab" && cmd.type === "prompt") return { success: true };
 				expect(id).toBe(tab);
@@ -1553,6 +1557,10 @@ describe("CoordinatorModelPicker", () => {
 					});
 					setFocusedSessionRuntime(tab);
 					return { success: true };
+				}
+				if (cmd.type === "set_fast_mode") {
+					await speedReceipt.promise;
+					return { success: true, data: { enabled: true, active: true } };
 				}
 				if (cmd.type === "set_thinking_level") {
 					await receipt.promise;
@@ -1601,6 +1609,13 @@ describe("CoordinatorModelPicker", () => {
 				if (!streaming && !replacedReply) {
 					await act(async () => document.querySelector<HTMLElement>('[data-thinking-option="high"]')!.click());
 					expect(useModelStore.getState().nextTurn?.effort).toBe("high");
+				}
+				if (speed) {
+					await act(async () => {
+						speedPick = useModelStore.getState().setSpeedMode("fast");
+					});
+				}
+				if (!streaming && !replacedReply) {
 					await act(async () => handoff.resolve());
 				}
 				await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
@@ -1636,10 +1651,21 @@ describe("CoordinatorModelPicker", () => {
 					);
 					await act(async () => {
 						receipt.resolve();
-						await sent;
+						if (speed) {
+							await vi.waitFor(() =>
+								expect(commandForTab).toHaveBeenLastCalledWith(
+									tab,
+									{ type: "set_fast_mode", enabled: true },
+									undefined,
+								),
+							);
+							speedReceipt.resolve();
+						}
+						await Promise.all([speedPick, sent]);
 					});
 					expect(commandForTab).toHaveBeenLastCalledWith(tab, { type: "prompt", message: "next" }, undefined);
 					expect(useModelStore.getState().thinkingConfigured).toBe("high");
+					if (speed) expect(useModelStore.getState().fastModeEnabled).toBe(true);
 				}
 				expect(useToastStore.getState().toasts.filter(toast => toast.variant === "error")).toEqual([]);
 				expect(useAccountsStore.getState().selectionByTab[tab]).toEqual({
