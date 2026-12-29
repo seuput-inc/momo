@@ -597,3 +597,89 @@ async fn receiver_write_failures_preserve_all_five_histories_and_allow_retry_or_
         }
     }
 }
+
+#[tokio::test]
+async fn frozen_board_keeps_original_times_and_only_the_selected_item_wakes() {
+    use crate::agentctl::journal::items::ItemWait;
+    let mut fixture = Move::new("").await;
+    let bot = fixture.bots[0].clone();
+    let snooze = "2098-06-01T09:00:00Z";
+    let deadline = "2099-07-02T12:00:00Z";
+    let mut originals = Vec::new();
+    for name in ["ordinary", "later", "waiting"] {
+        let mut item = ItemRecord {
+            bot: bot.id.clone(),
+            session: bot.home.clone().unwrap(),
+            id: format!("fixture-{name}"),
+            title: name.into(),
+            status: if name == "waiting" {
+                "waiting"
+            } else {
+                "planned"
+            }
+            .into(),
+            ..Default::default()
+        };
+        let at = "2026-01-02T00:00:00Z";
+        item.event(at, "bot", "made", None);
+        if name == "later" {
+            item.snoozed_until = Some(snooze.into());
+            item.event(at, "owner", "snoozed", Some(snooze));
+        }
+        if name == "waiting" {
+            item.wait = Some(ItemWait {
+                text: "scheduled review".into(),
+                until: Some(deadline.into()),
+                at: Some(at.into()),
+            });
+        }
+        originals.push(fixture.pair.win.control.items().add(item).unwrap());
+    }
+    let request = fixture.confirm().await;
+    let result = fixture
+        .pair
+        .win
+        .control
+        .room_transfer(request)
+        .await
+        .unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "moved");
+    fixture.reopen().await;
+    let ctl = &fixture.pair.mac.control;
+    let row = |key| ctl.items().find(&bot.id, key).unwrap().unwrap().clone();
+    let ordinary = row("#2");
+    let later = row("#3");
+    let waiting = row("#4");
+    for item in [&ordinary, &later, &waiting] {
+        assert!(item.snoozed(ctl.now()));
+        assert!(item.work.is_none() && item.mail.is_empty());
+    }
+    assert!(
+        later
+            .events
+            .iter()
+            .any(|e| e.kind == "snoozed" && e.text.as_deref() == Some(snooze))
+    );
+    // Use the ordinary owner edit. No status change, answer or assignment.
+    ctl.bots_command(json!({"action":"item","id":ordinary.id,"snoozeUntil":null}))
+        .await
+        .unwrap();
+    fixture.reopen().await;
+    let ctl = &fixture.pair.mac.control;
+    let items = ctl.items();
+    let awake = items.get(&ordinary.id).unwrap();
+    assert_eq!(awake.status, ordinary.status);
+    assert!(awake.snoozed_until.is_none() && awake.work.is_none() && awake.mail.is_empty());
+    assert!(items.first_mail(&awake.session).unwrap().is_none());
+    assert_eq!(items.get(&later.id), Some(&later));
+    assert_eq!(items.get(&waiting.id), Some(&waiting));
+    drop(items);
+    // A freeze must never overwrite the sealed source used to recover the
+    // original snooze and wait deadline, even after edits on the new owner.
+    let source = fixture.pair.win.control.items();
+    for original in originals {
+        let sealed = source.committed_get(&original.id).unwrap();
+        assert_eq!(sealed.snoozed_until, original.snoozed_until);
+        assert_eq!(sealed.wait, original.wait);
+    }
+}
