@@ -474,6 +474,50 @@ fn abandoned_worker_is_disposable_after_two_hours_even_without_workspace_cleanup
 
 #[cfg(target_os = "macos")]
 #[test]
+fn a_nonwritable_worker_directory_does_not_leave_a_partly_removed_slot() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let temp = world();
+    let profile = temp.path();
+    let slot = abandoned_slot(profile);
+    let work = slot.join("work");
+    let locked = work.join("nested");
+    fs::create_dir(&locked).unwrap();
+    let file = locked.join("output");
+    fs::write(&file, b"generated").unwrap();
+    // Aliases go before ordinary files regardless of directory enumeration order.
+    let alias = work.join("alias");
+    symlink("nested/output", &alias).unwrap();
+    let original = locked.metadata().unwrap().permissions();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).unwrap();
+    let retire = |go| {
+        scan(profile, profile, later(), false)
+            .pop()
+            .unwrap()
+            .retire_report(&|| go, test_digest)
+    };
+    let held = retire(false);
+    let denied = retire(true);
+    let mode = locked.metadata().unwrap().permissions().mode() & 0o777;
+    fs::set_permissions(&locked, original).unwrap();
+
+    assert_eq!(held.kept.get("state_changed"), Some(&1));
+    assert_eq!(held.failed, 0);
+    assert_eq!(denied.failed, 1);
+    assert_eq!(denied.totals(), (0, 0));
+    assert_eq!(mode, 0o555);
+    assert!(file.exists() && alias.is_symlink());
+    // Only the parent of an entry needs to be writable.
+    let empty = work.join("empty");
+    fs::create_dir(&empty).unwrap();
+    fs::set_permissions(&empty, fs::Permissions::from_mode(0o555)).unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+    assert_eq!(retire(true).count, 1);
+    assert!(!slot.exists());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn only_a_killed_core_that_owned_the_slot_shortens_the_grace_period() {
     let temp = tempfile::tempdir().unwrap();
     let profile = temp.path();

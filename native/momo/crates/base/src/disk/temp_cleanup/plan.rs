@@ -229,6 +229,8 @@ pub(super) struct Inspection {
     pub(super) fixture: super::test_fixture::Evidence,
     #[cfg(unix)]
     work: PathBuf,
+    #[cfg(target_os = "macos")]
+    pub(super) worker_write_error: Option<std::io::Error>,
 }
 
 impl Inspection {
@@ -343,6 +345,25 @@ impl Inspection {
                 return Err("recent");
             }
             let names = children(&file).ok_or("unreadable")?;
+            // Unlink needs write access to the containing directory, not
+            // the file. Detect blocked worker subtrees before removing any
+            // aliases or siblings. A read-only empty directory can still go.
+            #[cfg(target_os = "macos")]
+            if matches!(layout, Layout::Slot | Layout::Work)
+                && !names.is_empty()
+                && self.worker_write_error.is_none()
+            {
+                use rustix::fs::{Access, AtFlags, accessat};
+                use std::os::unix::fs::MetadataExt;
+                if let Err(error) = accessat(&file, ".", Access::WRITE_OK, AtFlags::empty()) {
+                    let mode = meta.mode() & 0o777;
+                    let error = std::io::Error::from(error);
+                    self.worker_write_error = Some(std::io::Error::new(
+                        error.kind(),
+                        format!("directory write check (depth {depth}, mode {mode:04o}): {error}"),
+                    ));
+                }
+            }
             #[cfg(target_os = "macos")]
             if let Layout::Fixture(part) = layout
                 && names.len() != part.children()
