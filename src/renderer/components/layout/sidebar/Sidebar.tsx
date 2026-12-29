@@ -36,6 +36,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { shallow } from "zustand/vanilla/shallow";
 import { localClosedOpeners, reviewUnmerged } from "../../../../shared/agent-control";
 import { SIDEBAR_WIDTH } from "../../../../shared/boot-shell-geometry";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
@@ -233,6 +234,30 @@ import { activateSessions, SESSION_LIST_ID } from "./sidebar-rail";
 import { useSidebarReviews } from "./sidebar-review";
 import { useSidebarListMotion } from "./use-sidebar-list-motion";
 
+// Only the roster and its statuses affect session rows and chips. SidebarSubagents reads the
+// current details itself, so a token or step update does not rebuild the entire list.
+function sameRowSummary(a: SessionSummary, b: SessionSummary) {
+	return (
+		a === b ||
+		(a.agents.length === b.agents.length &&
+			a.agents.every((agent, i) => agent.id === b.agents[i].id && agent.status === b.agents[i].status) &&
+			shallow({ ...a, agents: b.agents }, b))
+	);
+}
+
+function useRowSummaries(select: (sessions: readonly SessionSummary[]) => SessionSummary[]) {
+	const read = useMemo(() => {
+		let previous: SessionSummary[] = [];
+		return (state: Parameters<typeof summariesOf>[0]) => {
+			const rows = select(summariesOf(state, undefined));
+			if (rows.length !== previous.length || !rows.every((row, i) => sameRowSummary(row, previous[i])))
+				previous = rows;
+			return previous;
+		};
+	}, [select]);
+	return useHostedSessionsStore(read);
+}
+
 /** A catalog row can switch from its tab key to its file before the next listing. Match either identity,
  * plus uncatalogued bot chats and sessions this computer runs for a paired device. */
 function useLocalRowSummaries(
@@ -262,13 +287,14 @@ function useLocalRowSummaries(
 			add(tab.sessionId);
 			add(tab.botChatId);
 		}
-		return (summary: SessionSummary) => {
-			if (summary.openFor !== undefined || owners.has(summary.tabId)) return true;
-			const key = normalizeSessionPathKey(summary.sessionPath);
-			return paths.has(key) || botChats.has(key);
-		};
+		return (rows: readonly SessionSummary[]) =>
+			rows.filter(summary => {
+				if (summary.openFor !== undefined || owners.has(summary.tabId)) return true;
+				const key = normalizeSessionPathKey(summary.sessionPath);
+				return paths.has(key) || botChats.has(key);
+			});
 	}, [sessions, tabs, botChats, menu]);
-	const rows = useHostedSessionsStore(useShallow(s => summariesOf(s, undefined).filter(listed)));
+	const rows = useRowSummaries(listed);
 	return useMemo(() => summaryMap(rows), [rows]);
 }
 
@@ -638,7 +664,7 @@ export const Sidebar = memo(function Sidebar({
 	const portsByTab = useSessionPortsStore(s => s.byTab);
 	const activeTabRemote = activeTab?.device !== undefined;
 	// Sessions paired devices' tabs run on this computer: rows of this device's list, also before the index lists them.
-	const hostedSessions = useHostedSessionsStore(useShallow(s => hostedSummaries(summariesOf(s, undefined))));
+	const hostedSessions = useRowSummaries(hostedSummaries);
 	const hostedByKey = useMemo(() => {
 		const index = new Map<string, SessionSummary>();
 		for (const hosted of hostedSessions) {
@@ -2624,7 +2650,7 @@ export const Sidebar = memo(function Sidebar({
 				</SwipeActions>
 				{(openTabId || opened.length > 0 || (summary?.agents.length ?? 0) > 0) && (
 					<SidebarSubagents
-						agents={summary?.agents}
+						localSummaryPath={summary?.agents.length ? summary.sessionPath : undefined}
 						opened={opened}
 						sessionKey={session.path}
 						tabId={openTabId ?? null}

@@ -2988,6 +2988,45 @@ describe("Sidebar subagents", () => {
 		expect(subagentGroup()).toBeNull();
 	});
 
+	it("updates subagent progress without rendering the session list again (#1267)", async () => {
+		installMockOmp(LIST);
+		seedSubagentTab(false);
+		const agent = { id: "sa", index: 1, agent: "scout", status: "running", startedAt: Date.now() };
+		const progress = (tokens: number) =>
+			setSubagentStatus("running", "running", { agents: [{ ...agent, tokens, step: `Step ${tokens}` }] });
+		progress(1);
+		const renders = vi.spyOn(handoffHooks, "useListFocusHandoff");
+		onTestFinished(() => renders.mockRestore());
+		await mount(<Sidebar />);
+		expect(renders).toHaveBeenCalled();
+		const order = () =>
+			[...container.querySelectorAll("[data-session-path]")].map(row => row.getAttribute("data-session-path"));
+		const initial = order();
+		renders.mockClear();
+		progress(2);
+		expect(renders).toHaveBeenCalledTimes(0);
+		await fire(disclosure(), "onClick");
+		const tooltip = () => subagentGroup()?.querySelector("button")?.getAttribute("title");
+		expect(tooltip()).toContain("Step 2");
+		renders.mockClear();
+		progress(3);
+		expect(tooltip()).toContain("Step 3");
+		expect(tooltip()).toContain("3 tokens");
+		expect(renders).toHaveBeenCalledTimes(0);
+		expect(order()).toEqual(initial);
+		setSubagentStatus("running", "running", { agents: [{ ...agent, status: "failed" }] });
+		expect(disclosure()?.querySelector("[data-family-running]")).toBeNull();
+		setSubagentStatus("aborted", "ready", { title: "Updated title" });
+		expect(disclosure()).toBeNull();
+		expect(rowFor("Updated title").hasAttribute("data-unseen")).toBe(false);
+		act(() => {
+			useTabsStore.setState(s => ({
+				tabs: s.tabs.map(tab => (tab.id === "t1" ? { ...tab, status: "ready", unreadDone: true } : tab)),
+			}));
+		});
+		expect(rowFor("Updated title").hasAttribute("data-unseen")).toBe(true);
+	});
+
 	it("clicking the current session row unfolds and folds its family rows", async () => {
 		installMockOmp(LIST);
 		seedSubagentTab(true);
