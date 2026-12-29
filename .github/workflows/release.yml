@@ -879,38 +879,12 @@ jobs:
         if: matrix.mode == 'test'
         shell: bash
         run: cargo build --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml --bin momo-tauri-shell
-      - name: Test the host identity and page boundaries
-        if: matrix.mode == 'test'
-        shell: bash
-        run: cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml
-        env:
-          MOMO_PROFILE_TEST_ROOT: ${{ runner.temp }}/momo-profile
       # The Clippy cache includes the WebDriver feature graph. On macOS this took 36 s
       # in 52106119083 versus 128 s rebuilding it on the default host test runner in 52148040859.
       - name: Test the WebDriver test build's gate
         if: matrix.mode == 'clippy'
         shell: bash
         run: cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml --features test-automation -- automation::tests
-      - name: Exercise the real preload attachment and migration consumers
-        if: matrix.mode == 'test'
-        shell: bash
-        run: |
-          set -euo pipefail
-          bun native/momo/crates/tauri-shell/tests/preload.ts
-          bun native/momo/crates/tauri-shell/tests/profile-preload.ts
-          bun native/momo/crates/tauri-shell/tests/ipc-post-message.ts
-      - name: Test the original Local Storage exporter without CEF
-        if: matrix.mode == 'test'
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/native/momo/crates/tauri-shell/target
-        run: cargo test --locked --manifest-path native/momo/crates/shell/Cargo.toml --no-default-features --lib migrate::local_storage::tests
-      - name: Test the macOS alert layout
-        if: matrix.mode == 'test' && runner.os == 'macOS'
-        shell: bash
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/native/momo/crates/tauri-shell/target
-        run: cargo test --locked --manifest-path native/momo/crates/shell/Cargo.toml --no-default-features --test mac_alert
       - name: Test the Preview pipe and lifecycle unit
         if: matrix.mode == 'test'
         shell: bash
@@ -931,21 +905,62 @@ jobs:
         with:
           path: ${{ runner.temp }}/pw-browsers
           key: pw-chromium-${{ runner.os }}-${{ runner.arch }}-${{ steps.pw-ver.outputs.version }}
-      - name: Exercise the actual Preview browser consumer
+      # In 52461985989 host tests took 79 s and Preview another 14 s. The two
+      # workspaces have independent targets and use separate runtime profiles.
+      - name: Test host identity, page boundaries and the actual Preview browser consumer
+        if: matrix.mode == 'test'
+        shell: bash
+        env:
+          HOST_TEST_ROOT: ${{ runner.temp }}/momo-profile
+        run: |
+          set -euo pipefail
+          test_host() {
+            MOMO_PROFILE_TEST_ROOT="$HOST_TEST_ROOT" cargo test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml
+          }
+          test_preview() {
+            browser=$(bun -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')
+            if [ ! -x "$browser" ]; then
+              # The Preview driver exercises the full browser at executablePath().
+              bunx --no-install playwright install --no-shell chromium
+              browser=$(bun -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')
+            fi
+            mkdir -p "$RUNNER_TEMP/preview-browser-fixture"
+            MOMO_PREVIEW_TEST_BROWSER="$browser" \
+            MOMO_PREVIEW_TEST_SCRATCH="$RUNNER_TEMP/preview-browser-fixture" \
+              cargo test --locked --manifest-path native/momo/crates/shell-preview/Cargo.toml --test browser -- --ignored --exact real_chromium_preview
+          }
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            test_host &
+            host_pid=$!
+            test_preview &
+            preview_pid=$!
+            status=0
+            wait "$host_pid" || status=$?
+            wait "$preview_pid" || status=$?
+            exit "$status"
+          fi
+          test_host
+          test_preview
+      - name: Exercise the real preload attachment and migration consumers
         if: matrix.mode == 'test'
         shell: bash
         run: |
           set -euo pipefail
-          browser=$(bun -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')
-          if [ ! -x "$browser" ]; then
-            # The Preview driver exercises the full browser at executablePath().
-            bunx --no-install playwright install --no-shell chromium
-            browser=$(bun -e 'import { chromium } from "@playwright/test"; console.log(chromium.executablePath())')
-          fi
-          mkdir -p "$RUNNER_TEMP/preview-browser-fixture"
-          MOMO_PREVIEW_TEST_BROWSER="$browser" \
-          MOMO_PREVIEW_TEST_SCRATCH="$RUNNER_TEMP/preview-browser-fixture" \
-            cargo test --locked --manifest-path native/momo/crates/shell-preview/Cargo.toml --test browser -- --ignored --exact real_chromium_preview
+          bun native/momo/crates/tauri-shell/tests/preload.ts
+          bun native/momo/crates/tauri-shell/tests/profile-preload.ts
+          bun native/momo/crates/tauri-shell/tests/ipc-post-message.ts
+      - name: Test the original Local Storage exporter without CEF
+        if: matrix.mode == 'test'
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/native/momo/crates/tauri-shell/target
+        run: cargo test --locked --manifest-path native/momo/crates/shell/Cargo.toml --no-default-features --lib migrate::local_storage::tests
+      - name: Test the macOS alert layout
+        if: matrix.mode == 'test' && runner.os == 'macOS'
+        shell: bash
+        env:
+          CARGO_TARGET_DIR: ${{ github.workspace }}/native/momo/crates/tauri-shell/target
+        run: cargo test --locked --manifest-path native/momo/crates/shell/Cargo.toml --no-default-features --test mac_alert
       - name: Check the native host
         if: matrix.mode == 'clippy'
         shell: bash
@@ -1030,6 +1045,8 @@ jobs:
   # Windows: run 49394112227 built all ten lib-test binaries twice (423/431 s even on exact cache hits)
   # to split just their execution. Build each once. Base (106/117 s per half) can start early while its group
   # links. Give agentctl its own build below and put core on integration, already building agentctl's lib.
+  # Services took 311/340 s in runs 188/189 alongside agent compilation and tests.
+  # Keep it alone and give agent to the base group, which finished at +338/+302 s.
   # The negated group picks up new crates. All groups keep the workspace feature graph and test cache.
   # macOS arm64 runs momo-core's unit tests on the integration leg, momo-agentctl's on a leg of their own and every
   # other lib crate's on a third (`unit-crates`, together each crate once, one workspace build each): on one 3-vCPU,
@@ -1067,13 +1084,13 @@ jobs:
             name: windows clippy
             checks: clippy
           - os: windows-latest
-            name: windows unit (base and remaining crates)
+            name: windows unit (base, agent and remaining crates)
             checks: unit
-            unit-crates: "!momo_agent,momo_services,momo_agentctl,momo_core"
+            unit-crates: "!momo_services,momo_agentctl,momo_core"
           - os: windows-latest
-            name: windows unit (agent and services)
+            name: windows unit (services)
             checks: unit
-            unit-crates: momo_agent,momo_services
+            unit-crates: momo_services
           - os: windows-latest
             name: windows integration
             checks: integration

@@ -155,7 +155,7 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		}
 	});
 
-	it("leaves each macOS unit leg only the libs its own tests link (the workspace's real crate graph)", () => {
+	it("builds only the libs each Mac and Windows unit group links (the real crate graph)", () => {
 		const graph = workspaceGraph();
 		const plan = (name: string) => {
 			const filter = parseCrateFilter(nativeMatrix.find(entry => entry.name === name)?.["unit-crates"]);
@@ -163,6 +163,12 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 			return standInPlan(graph, filter, { libs: true });
 		};
 		const names = (libs: { name: string }[]) => libs.map(lib => lib.name).sort();
+		const services = plan("windows unit (services)");
+		expect(names(services.run)).toEqual(["momo_services"]);
+		expect(names(services.stubLibs)).toContain("momo_services");
+		const base = plan("windows unit (base, agent and remaining crates)");
+		expect(names(base.run)).toEqual(expect.arrayContaining(["momo_agent", "momo_base"]));
+		expect(names(base.stubLibs)).not.toContain("momo_services");
 		const agentctl = plan("macos arm64 unit (agentctl)");
 		expect(names(agentctl.run)).toEqual(["momo_agentctl"]);
 		expect(names(agentctl.stubLibs)).toEqual(["momo_agentctl"]);

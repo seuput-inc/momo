@@ -251,7 +251,8 @@ describe("the gate's copy of a pushed commit", () => {
 		}
 	});
 
-	it.skipIf(process.platform === "win32")("lints each pushed SHA with its own sources and installed Rust", () => {
+	const rustTest = it.skipIf(process.platform === "win32");
+	const rustFixture = () => {
 		const src = "native/momo/crates/demo/src/lib.rs";
 		const pin = "native/momo/rust-toolchain.toml";
 		const bin = path.join(tree, "bin");
@@ -262,7 +263,7 @@ describe("the gate's copy of a pushed commit", () => {
 			fs.writeFileSync(path.join(dir, name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
 		exe(bin, "rustup", '[ "$*" = "which --toolchain 1.2.3 cargo" ] && printf "%s/cargo\\n" "$INSTALLED"');
 		exe(installed, "cargo-fmt", '[ "$*" = "fmt --all --check" ] && exec "$RUSTFMT"');
-		exe(installed, "rustfmt", "! grep -qx unformatted crates/demo/src/lib.rs");
+		exe(installed, "rustfmt", 'echo fmt >> "$TRACE"\n! grep -qx unformatted crates/demo/src/lib.rs');
 		for (const name of ["cargo", "rustc", "cargo-clippy", "clippy-driver"])
 			exe(bin, name, 'echo "unexpected PATH tool" >&2; exit 42');
 		exe(
@@ -275,8 +276,13 @@ describe("the gate's copy of a pushed commit", () => {
 			installed,
 			"cargo",
 			`case "$1" in
-metadata) printf '{"packages":[{"name":"demo","manifest_path":"%s/crates/demo/Cargo.toml"}]}\\n' "$(pwd -P)";;
-clean) [ "$*" = "clean --locked -p demo" ] && rm -f "$CARGO_BUILD_BUILD_DIR/fingerprint";;
+metadata)
+  extra=''
+  if [ -f crates/second/src/lib.rs ]; then extra=$(printf ',{"name":"second","manifest_path":"%s/crates/second/Cargo.toml"}' "$(pwd -P)"); fi
+  printf '{"packages":[{"name":"demo","manifest_path":"%s/crates/demo/Cargo.toml"}%s]}' "$(pwd -P)" "$extra";;
+clean) echo clean >> "$TRACE"; [ ! -f "$INSTALLED/fail-clean" ] || exit 1; args="clean --locked -p demo"
+  if [ -f crates/second/src/lib.rs ]; then args="$args -p second"; fi
+  [ "$*" = "$args" ] && rm -f "$CARGO_BUILD_BUILD_DIR/fingerprint";;
 --version) echo "cargo 1.2.3";;
 *) exit 42;;
 esac`,
@@ -294,12 +300,16 @@ exec "\${CLIPPY_DRIVER_PATH:-clippy-driver}" "$@"`,
 			installed,
 			"clippy-driver",
 			`${clippyVersion}
+echo "$*" >> "$TRACE"
 src=crates/demo/src/lib.rs
 cache="$CARGO_BUILD_BUILD_DIR/fingerprint"
 mkdir -p "$CARGO_BUILD_BUILD_DIR"
-if [ ! -f "$cache" ] || [ "$src" -nt "$cache" ]; then cp "$src" "$cache"; fi
+if [ ! -f "$cache" ] || [ "$src" -nt "$cache" ]; then cp "$src" "$cache"; touch -t 203001010000 "$cache"; fi
 grep -qx clean "$cache" || { echo "lint in $(cat "$cache")" >&2; exit 1; }`,
 		);
+		write("scripts/lint-fix-tests.mjs", 'console.log("fix rule");');
+		const extra = "native/momo/crates/demo/src/extra.rs";
+		write(extra, "extra");
 		write(pin, '[toolchain]\nchannel = "1.2.3"\n');
 		write(src, "base\n");
 		const base = commit("prepare workspace");
@@ -309,6 +319,10 @@ grep -qx clean "$cache" || { echo "lint in $(cat "$cache")" >&2; exit 1; }`,
 		const unformatted = commit("candidate with a formatting difference");
 		write(src, "clean\n");
 		const clean = commit("second candidate");
+		gitSync(repo, "commit", "--allow-empty", "-qm", "same tree");
+		const sameTree = gitSync(repo, "rev-parse", "HEAD");
+		fs.unlinkSync(path.join(repo, extra));
+		const deleted = commit("delete a Rust module");
 		write(src, "checkout\n");
 		write(pin, '[toolchain]\nchannel = "4.5.6"\n');
 		const checkout = commit("another toolchain");
@@ -316,14 +330,21 @@ grep -qx clean "$cache" || { echo "lint in $(cat "$cache")" >&2; exit 1; }`,
 		const script = `import { gatePush } from ${JSON.stringify(path.resolve("scripts/pre-push-gate.ts"))};
 process.env.PATH = process.env.GATE_PATH;
 process.exit(await gatePush(process.cwd(), process.cwd() + "/.git", process.env.PUSH_REF));`;
-		const push = (sha: string, gatePath = `${bin}${path.delimiter}${process.env.PATH}`) =>
+		const trace = path.join(tree, "trace");
+		const ref = (sha: string, branch: string, from = base) => `HEAD ${sha} refs/heads/${branch} ${from}`;
+		const push = (
+			sha: string,
+			gatePath = `${bin}${path.delimiter}${process.env.PATH}`,
+			refs = ref(sha, "probe/clippy"),
+		) =>
 			spawnSync("bun", ["-e", script], {
 				cwd: repo,
 				env: {
 					...process.env,
 					HOME: tree,
 					GATE_PATH: gatePath,
-					PUSH_REF: `HEAD ${sha} refs/heads/probe/clippy ${base}`,
+					PUSH_REF: refs,
+					TRACE: trace,
 					INSTALLED: installed,
 					MOMO_BUILD_LOCK_HELD: "1",
 					RUSTUP_TOOLCHAIN: "stable",
@@ -334,22 +355,131 @@ process.exit(await gatePush(process.cwd(), process.cwd() + "/.git", process.env.
 				},
 				encoding: "utf8",
 			});
-		const good = push(clean);
+		const lint = "clippy --locked -p demo --all-targets -- -D warnings";
+		const calls = () => {
+			const lines = fs.readFileSync(trace, "utf8").trim().split("\n");
+			fs.writeFileSync(trace, "");
+			return lines;
+		};
+		const both = (sha: string) => [ref(sha, "dev"), ref(sha, "main")].join("\n");
+		return {
+			clean,
+			older,
+			unformatted,
+			sameTree,
+			deleted,
+			checkout,
+			push,
+			ref,
+			calls,
+			lint,
+			both,
+			installed,
+			shared,
+			bin,
+			exe,
+		};
+	};
+
+	rustTest("shares a complete Rust pass only across identical refs of one push", () => {
+		const { clean, sameTree, push, ref, calls, lint, both } = rustFixture();
+		const good = push(clean, undefined, both(clean));
 		expect(good.status, good.stderr).toBe(0);
 		expect(good.stdout).toContain("ok     clippy (demo; Rust 1.2.3)");
+		expect(good.stdout).toContain("reused Rust checks from this push");
+		expect(good.stdout.match(/ok {5}fix commits carry a test/g)).toHaveLength(2);
+		for (const stage of ["lock wait", "sync", "toolchain", "metadata", "clean"])
+			expect(good.stdout).toContain(`Rust ${stage} (`);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+		// Neither a separate push nor a different commit can inherit a passing verdict.
+		expect(push(clean).status).toBe(0);
+		expect(calls()).toEqual(["fmt", lint]);
+		expect(push(sameTree, undefined, [ref(clean, "dev"), ref(sameTree, "main")].join("\n")).status).toBe(0);
+		expect(calls()).toEqual(["fmt", lint, "fmt", lint]);
+	});
+
+	rustTest("keeps the main probe guard after a successful Rust check", () => {
+		const { clean, push, ref, calls, lint } = rustFixture();
+		gitSync(repo, "checkout", "-q", "-b", "probe/red", clean);
+		write("native/momo/crates/demo/src/extra.rs", "probe");
+		const red = commit("test: probe only");
+		const result = push(red, undefined, [ref(red, "probe/red"), ref(red, "main")].join("\n"));
+		expect(result.status).toBe(1);
+		expect(result.stderr).toContain("refused: this push to main");
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+	});
+
+	rustTest("resolves each ref's actual changed packages independently", () => {
+		const { clean, push, ref, calls } = rustFixture();
+		gitSync(repo, "checkout", "-q", clean);
+		write("native/momo/crates/second/src/lib.rs", "second");
+		const tip = commit("add second crate");
+		expect(push(tip, undefined, [ref(tip, "dev", clean), ref(tip, "main")].join("\n")).status).toBe(0);
+		expect(calls()).toEqual([
+			"fmt",
+			"clean",
+			"clippy --locked -p second --all-targets -- -D warnings",
+			"fmt",
+			"clippy --locked -p demo -p second --all-targets -- -D warnings",
+		]);
+	});
+
+	rustTest("invalidates workspace builds on deletion, lost synchronization or tool replacement", () => {
+		const { sameTree, deleted, push, ref, calls, lint, installed } = rustFixture();
+		expect(push(sameTree).status).toBe(0);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+		// A delete-only diff and a wider diff still require independent checks.
+		expect(push(deleted, undefined, [ref(deleted, "dev", sameTree), ref(deleted, "main")].join("\n")).status).toBe(0);
+		expect(calls()).toEqual(["fmt", "clean", lint, "fmt", lint]);
+		const copy = path.join(repo, ".git/momo-gate/tree");
+		fs.unlinkSync(path.join(copy, ".gate-sha"));
+		syncTree(repo, copy, deleted);
+		expect(push(deleted).status).toBe(0);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+		fs.appendFileSync(path.join(installed, "clippy-driver"), "\n# replacement with same version\n");
+		expect(push(deleted).status).toBe(0);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+	});
+
+	rustTest("stops on a failed clean and retries it on the next push", () => {
+		const { clean, installed, both, push, calls, lint } = rustFixture();
+		const flag = path.join(installed, "fail-clean");
+		fs.writeFileSync(flag, "");
+		const failure = push(clean, undefined, both(clean));
+		expect(failure.status).toBe(1);
+		expect(failure.stdout).toContain("FAILED Rust clean");
+		expect(calls()).toEqual(["fmt", "clean"]);
+		fs.unlinkSync(flag);
+		expect(push(clean).status).toBe(0);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+	});
+
+	rustTest("propagates failures even for sources older than Cargo fingerprints", () => {
+		const { clean, older, unformatted, push, calls, lint, both } = rustFixture();
 		const formatting = push(unformatted);
 		expect(formatting.status).toBe(1);
 		expect(formatting.stdout).toContain("FAILED rustfmt (Rust 1.2.3)");
-		const bad = push(older);
+		expect(calls()).toEqual(["fmt"]);
+		expect(push(clean).status).toBe(0);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+		const bad = push(older, undefined, both(older));
 		expect(bad.status, bad.stdout).toBe(1);
 		expect(bad.stderr).toContain("lint in older candidate");
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+		expect(push(older).status).toBe(1);
+		expect(calls()).toEqual(["fmt", "clean", lint]);
+	});
+
+	rustTest("does not reuse incomplete checks when installed Rust tools are missing or mismatched", () => {
+		const { clean, checkout, push, calls, lint, both, installed, shared, bin, exe } = rustFixture();
 		for (const name of ["cargo-fmt", "rustfmt"]) {
 			const binary = path.join(installed, name);
 			fs.renameSync(binary, `${binary}.absent`);
-			const noFmt = push(clean);
+			const noFmt = push(clean, undefined, both(clean));
 			expect(noFmt.status, noFmt.stderr).toBe(0);
 			expect(noFmt.stdout).toContain("SKIPPED rustfmt:");
 			expect(noFmt.stdout).toContain("ok     clippy");
+			expect(calls()).toEqual(["clean", lint, "clean", lint]);
 			fs.renameSync(`${binary}.absent`, binary);
 		}
 		expect(fs.readdirSync(shared)).toEqual([]);
