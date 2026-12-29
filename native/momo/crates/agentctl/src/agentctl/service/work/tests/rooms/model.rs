@@ -485,3 +485,114 @@ async fn a_paired_groups_closed_chat_takes_each_pick_before_its_question() {
     want.extend(["openai/mini".into(), "far-2".into()]);
     assert_eq!(team.got(&tab), want);
 }
+
+#[tokio::test]
+async fn a_refused_level_stays_due_until_the_same_thread_accepts_it_before_mail() {
+    let root = Scratch::new();
+    accounts(&root);
+    let chats = Chats::default();
+    let own = fake(&chats);
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gate = refused.clone();
+    let main = move |method: &str, args: &Value| {
+        if method == "command"
+            && args["command"]["type"] == "set_thinking_level"
+            && gate.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Some(json!({"success":false,"error":"level refused"}));
+        }
+        own(method, args)
+    };
+    let (control, asked) = rig_files(
+        world(&chats),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), main),
+    );
+    let team = Team::over(control, asked, chats, &["Ada"]).await;
+    team.post("First?").await;
+    team.working(&["Ada"], 1).await;
+    let chat = team.thread("Ada");
+    let tab = tab_id(&chat);
+    assert!(team.picks(opus()).await.is_empty());
+    team.says("Ada", "Done.").await;
+    team.post("Again?").await;
+    team.until("level attempted", |team| team.put().len() >= 2)
+        .await;
+    team.settles().await;
+    assert!(team.owes("Ada"));
+    assert_eq!(team.mailed(&tab).len(), 1);
+    let saved = || crate::agentctl::journal::bots::Bots::new(kept_files(&root).bots);
+    let before = saved();
+    let ada = before.find(&team.ids["Ada"]).unwrap();
+    assert!(ada.owes_model(&chat));
+    assert_eq!(
+        ada.group_model.as_ref().unwrap().effort.as_deref(),
+        Some("high")
+    );
+    refused.store(false, std::sync::atomic::Ordering::Relaxed);
+    team.settles().await;
+    team.working(&["Ada"], 2).await;
+    assert_eq!(team.thread("Ada"), chat);
+    assert!(!team.owes("Ada"));
+    assert_eq!(team.put().last(), Some(&format!("{tab} at high")));
+    assert!(!saved().find(&team.ids["Ada"]).unwrap().owes_model(&chat));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_picks_from_either_device_survive_reconnect_and_leave_nonmembers_alone() {
+    let roots = [Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let mut mini = computer(&roots[0], &link, "Mini", &["Rex", "Sol"]).await;
+    let desk = computer(&roots[1], &link, "Desk", &["Uma"]).await;
+    mini.follows("Mini", "Desk", &desk).await;
+    mini.group(&["Rex", "Uma"]).await;
+    desk.follows("Desk", "Mini", &mini).await;
+    let other = mini.home("Sol").await;
+    let mut low = sonnet();
+    low["effort"] = json!("low");
+    for (remote, model) in [(false, opus()), (true, low)] {
+        let mut request = json!({"action":"roomModel","id":mini.room,"model":model});
+        let caller = if remote {
+            request["device"] = json!("Mini");
+            &desk
+        } else {
+            &mini
+        };
+        let reply = caller.control.bots_command(request).await.unwrap();
+        assert_eq!(reply["roomModelNotSet"], json!([]));
+        let expected = format!("anthropic/{}", model["modelId"].as_str().unwrap());
+        for (me, here, away, there, name, root) in [
+            ("Mini", &mini, "Desk", &desk, "Uma", &roots[1]),
+            ("Desk", &desk, "Mini", &mini, "Rex", &roots[0]),
+        ] {
+            let runs = there.runs(name);
+            assert_eq!(runs["modelId"], expected);
+            assert_eq!(runs["effort"], model["effort"]);
+            let saved = crate::agentctl::journal::bots::Bots::new(kept_files(root).bots);
+            let member = saved.find(&there.ids[name]).unwrap();
+            assert_eq!(member.model.as_deref(), Some(expected.as_str()));
+            assert_eq!(
+                json!(member.group_model.as_ref().unwrap().effort),
+                model["effort"]
+            );
+            for reconnect in [false, true] {
+                if reconnect {
+                    here.goes_offline(away);
+                }
+                here.follows(me, away, there).await;
+                let row = here
+                    .control
+                    .across()
+                    .copies
+                    .bot(&there.ids[name])
+                    .unwrap()
+                    .1;
+                assert_eq!(row["runs"], runs);
+            }
+        }
+        assert!(mini.runs("Sol").is_null());
+        assert!(!mini.control.bot_named("Sol").unwrap().owes_model(&other));
+        assert!(mini.put().is_empty());
+    }
+}

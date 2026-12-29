@@ -1151,3 +1151,44 @@ it("follows a moved bot's confirmed closed chats only on their own device", asyn
 		{ ...other, cwd: folder, resumeHandle: { ...handle, cwd: folder } },
 	]);
 });
+
+it.each([undefined, "desk"])(
+	"refreshes every member's own feed after a group pick on %s without waiting for pushes",
+	async device => {
+		const f = fixture();
+		const model = { backend: { kind: "omp" } as const, modelId: "anthropic/opus", effort: "high" };
+		const room: Room = {
+			id: "crew",
+			name: "Crew",
+			createdAt: at,
+			members: ["b", "rex"],
+			replyMode: "all",
+			roster: [
+				{ id: "b", name: bot.name },
+				{ id: "rex", name: "Rex", device: "desk" },
+			],
+			lastSeq: 0,
+			seen: {},
+			threads: {},
+			messages: [],
+		};
+		let picked = false;
+		f.legacy.mockImplementation(async () => {
+			picked = true;
+			return {};
+		});
+		f.itemsV2.mockImplementation(async host => ({
+			...seed([], `${host ?? "local"}.${picked ? 2 : 1}`),
+			rooms: (host ?? undefined) === device ? [room] : [],
+			bots: [{ ...bot, id: host === "desk" ? "rex" : (host ?? "b"), ...(picked && { runs: model }) }],
+			remote: host ? [] : ["desk", "other"].map(device => ({ device, name: device, online: true })),
+		}));
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		f.itemsV2.mockClear();
+		await useBotsStore.getState().command({ action: "roomModel", id: room.id, device, model });
+		expect(useBotsStore.getState().state.bots.map(b => b.runs)).toEqual([model, model, undefined]);
+		expect(f.itemsV2.mock.calls.map(([host]) => host)).not.toContain("other");
+	},
+);

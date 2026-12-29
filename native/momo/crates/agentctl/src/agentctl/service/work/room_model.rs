@@ -503,7 +503,8 @@ impl AgentControl {
     }
 
     /// A successful switch may rename a chat. A newer pick, even for another backend with the same id, still waits.
-    pub async fn bot_model_applied(&self, change: ChatModelChange) -> String {
+    /// None means the level is still unconfirmed. No turn may start on that selection.
+    pub async fn bot_model_applied(&self, change: ChatModelChange) -> Option<String> {
         let ChatModelChange {
             selection,
             effort,
@@ -512,13 +513,16 @@ impl AgentControl {
             due,
         } = change;
         let tab = &selection.tab_id;
-        if let Some(level) = effort {
+        // A model switch alone cannot release room mail when the level was refused or unanswered.
+        let applied = if let Some(level) = effort {
             let set = json!({ "type": "set_thinking_level", "level": level });
-            let _ = self
-                .host
+            self.host
                 .command(tab, &set, Deadline::Ms(self.tuning.state_timeout_ms))
-                .await;
-        }
+                .await
+                .is_ok_and(|reply| reply.success)
+        } else {
+            true
+        };
         let current = || self.bots().find(&bot)?.model_chat(&chat);
         self.host
             .wait_for(Some(NAMED_MS), |state| {
@@ -529,10 +533,13 @@ impl AgentControl {
             })
             .await;
         let now = current().unwrap_or(chat);
+        if !applied {
+            return None;
+        }
         if let Some(due) = due {
             self.finish_model_pick(&bot, &now, &due);
         }
-        now
+        Some(now)
     }
 
     fn finish_model_pick(&self, bot: &str, chat: &str, due: &Pick) {
@@ -663,7 +670,9 @@ impl AgentControl {
             eprintln!("[rooms] selection failed: {}", error.message());
             return Err(needs_account());
         }
-        let now = self.bot_model_applied(change).await;
+        let Some(now) = self.bot_model_applied(change).await else {
+            return Ok(None);
+        };
         let due = self
             .bots()
             .find(bot)
