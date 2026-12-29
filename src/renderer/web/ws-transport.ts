@@ -122,8 +122,6 @@ const VIEW_CALLS = new Set<string>([
 	C.EXTENSION_UI_OPEN,
 	C.EXTENSION_UI_STATE,
 	C.REMOTE_GET_STATE,
-	C.SESSIONS_LIST,
-	C.SESSION_SUMMARIES,
 	C.SESSIONS_HELD,
 	C.REMOTE_OPENED_TABS,
 ]);
@@ -140,6 +138,9 @@ const SESSION_READS = new Set([
 ]);
 
 function readWait(channel: string, payload: unknown, wait: number): number {
+	// A catalog read may wait for a stock scan or a peer page (listing.rs, DEFAULT_REQUEST_TIMEOUT_MS).
+	// Keep the same margin for its companion summaries, which can arrive on the same busy socket.
+	if (channel === C.SESSIONS_LIST || channel === C.SESSION_SUMMARIES) return Math.max(wait, 30_000 + 5000);
 	if (VIEW_CALLS.has(channel)) return wait;
 	if (channel !== C.RPC_COMMAND_FOR_TAB && channel !== C.RPC_COMMAND) return Infinity;
 	const request = payload as IpcRpcCommandForTabPayload | undefined;
