@@ -745,6 +745,10 @@ export const Sidebar = memo(function Sidebar({
 	// A session another session's agent opened (`momo_session_open`, a worktree or not) nests under its opener, one
 	// level in like a subagent, whatever its folder: what main recorded names the opener.
 	const closedChildren = useClosedChildrenStore(s => s.rows);
+	const closedAt = useMemo(
+		() => new Map(closedChildren.filter(row => !row.device).map(row => [row.path, row.closedAt])),
+		[closedChildren],
+	);
 	const closedTitleOf = useMemo(() => new Map(closedChildren.map(row => [row.path, row.title])), [closedChildren]);
 	const childUsage = useAgentReviewStore(s => s.usage);
 	const closedCwdOf = useMemo(
@@ -908,6 +912,9 @@ export const Sidebar = memo(function Sidebar({
 				const review = reviewOfPath.get(reviewKey(undefined, session.path));
 				return {
 					...session,
+					autoClosedChild:
+						session.autoClosedChild ??
+						(closedAt.has(session.path) && Date.parse(session.modified) <= (closedAt.get(session.path) ?? 0)),
 					childProblem: review?.failed ? "failed" : reviewUnmerged(review) ? "unmerged" : session.childProblem,
 					openedBySession:
 						session.openedBySession ??
@@ -921,8 +928,12 @@ export const Sidebar = memo(function Sidebar({
 			// A session this computer runs (a paired device's tab here, another window's tab) is in use, whatever its
 			// state: its summary says so though this window holds no tab of it.
 			usedThere: new Set([...hostedByKey.keys(), ...summaryByPath.keys(), ...heldByOtherWindows]),
-			closed: new Set(closedChildren.filter(row => !row.device).map(row => row.path)),
+			closed: new Set(closedAt.keys()),
 			botWorkers: new Set(workerOpeners.keys()),
+			workerReview: session => {
+				const review = reviewOfPath.get(reviewKey(undefined, session.path));
+				return review?.waiting === true || review?.state === "running";
+			},
 			botRows,
 			botsRoot: projectList.botsRoot,
 			projects: projectList.projects,
@@ -984,7 +995,7 @@ export const Sidebar = memo(function Sidebar({
 			rowTabs,
 			hostedByKey,
 			summaryByPath,
-			closedChildren,
+			closedAt,
 			projectList,
 			goneFolders,
 			projectName,

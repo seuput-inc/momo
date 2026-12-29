@@ -127,6 +127,19 @@ pub(super) struct SavedEnding {
 }
 
 impl SavedEnding {
+    pub(super) fn closed_by(&self, otherwise: &'static str) -> &'static str {
+        if self.ending.stop_reason.as_deref() == Some("stop")
+            && !matches!(
+                parse_worker_result(self.ending.last.as_deref()),
+                Some(WorkerResult::Problem { .. })
+            )
+        {
+            fate_by::WORKER_DONE
+        } else {
+            otherwise
+        }
+    }
+
     pub(super) fn of(messages: &[AgentMessage]) -> SavedEnding {
         SavedEnding {
             empty: messages.is_empty(),
@@ -553,7 +566,22 @@ impl AgentControl {
         }) {
             return;
         }
-        for child in children {
+        self.close_retired(
+            children
+                .into_iter()
+                .map(|id| (id, fate_by::ORPHAN))
+                .collect(),
+            opener,
+        )
+        .await;
+    }
+
+    pub(super) async fn close_retired(
+        &self,
+        children: Vec<(String, &'static str)>,
+        opener: Option<(String, String)>,
+    ) {
+        for (child, by) in children {
             let Some(tab) = self
                 .host
                 .state()
@@ -584,7 +612,7 @@ impl AgentControl {
             if matches!(closed, Ok(TabClose::Closed)) {
                 let fated =
                     self.fated(&tab, opener.as_ref().map(|(p, d)| (p.as_str(), d.as_str())));
-                self.fates().closed(fated, fate_by::ORPHAN);
+                self.fates().closed(fated, by);
                 // Closing the opener bypasses the ordinary retirement pass. Keep
                 // its orphan's saved session, but reclaim a finished checkout.
                 // A worker no opener names (a relaunch's) leaves its folder to the stored pass, which knows
@@ -888,7 +916,17 @@ impl AgentControl {
                     remove_worktree, ..
                 } => {
                     if self.still_opened_by(caller, tab) {
-                        self.auto_close_tab(caller, tab, remove_worktree, cleanup)
+                        let by = if bot
+                            && facts.ended == Ended::Ok
+                            && facts.result != Verdict::Problem
+                            && facts.answered
+                            && (tab.worktree.is_none() || remove_worktree)
+                        {
+                            fate_by::WORKER_DONE
+                        } else {
+                            fate_by::AUTO_CLOSE
+                        };
+                        self.auto_close_tab(caller, tab, remove_worktree, cleanup, by)
                             .await?;
                     }
                 }
@@ -1499,7 +1537,7 @@ impl AgentControl {
 
     /// An unlinked review has no item to bring it to the stored pass.
     /// Use the tab's own checkout binding, never its borrowed working folder.
-    pub(super) async fn retire_unlinked_orphan(&self, tab: &ControlTab) {
+    pub(super) async fn retire_unlinked_orphan(&self, tab: &ControlTab, by: &str) {
         let still_orphan = || {
             self.unlinked_bot_worker(tab)
                 && !self.owed(tab)
@@ -1523,7 +1561,7 @@ impl AgentControl {
             self.close_resting_child(&tab.tab_id, tab).await,
             Ok(TabClose::Closed)
         ) {
-            self.fates().closed(self.fated(tab, None), fate_by::ORPHAN);
+            self.fates().closed(self.fated(tab, None), by);
             if still_orphan() && tab.worktree.is_some() {
                 self.remove_retired_worktree(tab).await;
             }
@@ -1537,6 +1575,7 @@ impl AgentControl {
         tab: &ControlTab,
         remove_worktree: bool,
         cleanup: Option<Cleanup>,
+        by: &str,
     ) -> R<()> {
         // A tab the close would keep (its paired page's unsaved Files edits): not worth reading the child.
         if matches!(
@@ -1548,7 +1587,7 @@ impl AgentControl {
         let Some(_mark) = self.mark_closing(&tab.tab_id) else {
             return Ok(());
         };
-        self.auto_close_tab_closing(caller, tab, remove_worktree, cleanup)
+        self.auto_close_tab_closing(caller, tab, remove_worktree, cleanup, by)
             .await
     }
 
@@ -1601,6 +1640,7 @@ impl AgentControl {
         tab: &ControlTab,
         remove_worktree: bool,
         cleanup: Option<Cleanup>,
+        by: &str,
     ) -> R<()> {
         // A live page can miss a prompt typed before relaunch. Verify the full
         // history before closing, without blocking delivery of a live turn's
@@ -1672,7 +1712,7 @@ impl AgentControl {
         if path.is_empty() {
             return Ok(());
         }
-        self.remember_closed(tab, Some(caller), fate_by::AUTO_CLOSE);
+        self.remember_closed(tab, Some(caller), by);
         let mut tab_ids = vec![tab.tab_id.clone()];
         tab_ids.extend(tab.former_ids.iter().cloned());
         tab_ids.truncate(MAX_CLOSED_TAB_IDS);

@@ -356,7 +356,7 @@ impl AgentControl {
         if children.is_empty() {
             return;
         }
-        self.close_orphans(children, None).await;
+        self.close_retired(children, None).await;
         self.retire_stored_workers().await;
     }
 
@@ -405,7 +405,7 @@ impl AgentControl {
             .retirable(candidates, |now| now.agent_worker && !now.auto_closable)
             .await;
         if !children.is_empty() {
-            self.close_orphans(children, None).await;
+            self.close_retired(children, None).await;
         }
     }
 
@@ -416,7 +416,7 @@ impl AgentControl {
         &self,
         candidates: Vec<ControlTab>,
         standing: impl Fn(&ControlTab) -> bool + Copy,
-    ) -> Vec<String> {
+    ) -> Vec<(String, &'static str)> {
         let now = self.now();
         let mut children = Vec::new();
         let mut receipts = Receipts::new();
@@ -447,21 +447,22 @@ impl AgentControl {
                 continue;
             }
             if self.unlinked_bot_worker(&tab) {
-                if self.transcript_spares(&tab, now, &mut receipts).await {
-                    self.retire_unlinked_orphan(&tab).await;
+                if let Some(by) = self.transcript_spares(&tab, now, &mut receipts).await {
+                    self.retire_unlinked_orphan(&tab, by).await;
                 }
                 continue;
             }
-            if self.worker_item_finished(&tab) != Some(true)
-                || !self.transcript_spares(&tab, now, &mut receipts).await
-            {
+            if self.worker_item_finished(&tab) != Some(true) {
                 continue;
             }
+            let Some(by) = self.transcript_spares(&tab, now, &mut receipts).await else {
+                continue;
+            };
             // Main's state may have moved while the transcript was read: a later pass judges what it shows then.
             if self.moved_from(&tab, standing) {
                 continue;
             }
-            children.push(tab.tab_id);
+            children.push((tab.tab_id, by));
         }
         children
     }
@@ -545,8 +546,10 @@ impl AgentControl {
             self.close_resting_child(&tab.tab_id, tab).await,
             Ok(TabClose::Closed)
         ) {
-            self.fates()
-                .closed(self.fated(tab, Some((opener, ""))), fate_by::AUTO_CLOSE);
+            self.fates().closed(
+                self.fated(tab, Some((opener, ""))),
+                saved.closed_by(fate_by::AUTO_CLOSE),
+            );
         }
     }
 
@@ -751,10 +754,13 @@ impl AgentControl {
 
     /// Whether the saved transcript of a tab a relaunch brought back lets it close: the launch's typing mark did not
     /// survive the relaunch, the transcript did. One that cannot be read waits; the person's prompt in it keeps it.
-    async fn transcript_spares(&self, tab: &ControlTab, now: f64, receipts: &mut Receipts) -> bool {
-        let Some(path) = tab.session_path.clone() else {
-            return false;
-        };
+    async fn transcript_spares(
+        &self,
+        tab: &ControlTab,
+        now: f64,
+        receipts: &mut Receipts,
+    ) -> Option<&'static str> {
+        let path = tab.session_path.clone()?;
         let key = (tab.device.clone(), path);
         if self
             .mem()
@@ -762,7 +768,7 @@ impl AgentControl {
             .get(&key)
             .is_some_and(|at| *at > now)
         {
-            return false;
+            return None;
         }
         let saved = self.saved_ending(tab).await;
         let kept = if saved.empty {
@@ -772,10 +778,10 @@ impl AgentControl {
         } else if !self.retirement_delivery(&key.1, &saved, receipts).await {
             now + STORED_RECHECK_MS
         } else {
-            return true;
+            return Some(saved.closed_by(fate_by::ORPHAN));
         };
         self.mem().stored_judged.insert(key, kept);
-        false
+        None
     }
 
     /// Reclaim eligible checkouts of saved workers that no tab holds, keeping their journals. Run on every sweep and after
@@ -1188,11 +1194,13 @@ mod tests {
             control
                 .transcript_spares(&tab, 1.0, &mut Default::default())
                 .await
+                .is_some()
         );
         assert!(
             control
                 .transcript_spares(&tab, 1.0, &mut Default::default())
                 .await
+                .is_some()
         );
         assert_eq!(saved_reads(&asked), 1, "the same file is not read again");
         append(&file);
@@ -1200,6 +1208,7 @@ mod tests {
             control
                 .transcript_spares(&tab, 1.0, &mut Default::default())
                 .await
+                .is_some()
         );
         assert_eq!(saved_reads(&asked), 2, "a written file is read again");
 

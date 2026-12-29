@@ -649,6 +649,7 @@ function DeviceSessions({
 		[deviceTabs, host.platform, tabFor],
 	);
 	const awakeTabId = hideSleeping ? activeTabId : null;
+	const { reviewOfPath } = useSidebarReviews();
 	const tree = useMemo(() => {
 		const gone = new Set(projectList.gone ?? []);
 		const since = liveSince.current;
@@ -678,6 +679,15 @@ function DeviceSessions({
 					sessions.flatMap(session => (typeof session.openedBySession === "string" ? [session.path] : [])),
 				),
 				botWorkers: new Set(hostBots.flatMap(bot => botWorkersOf(bot).map(worker => worker.session))),
+				workerReview: session => {
+					const review = reviewOfPath.get(reviewKey(host.deviceId, session.path));
+					return (
+						review?.failed === true ||
+						review?.waiting === true ||
+						review?.state === "running" ||
+						reviewUnmerged(review)
+					);
+				},
 				botRows,
 				botsRoot: projectList.botsRoot,
 				projects: projectList.projects,
@@ -726,6 +736,8 @@ function DeviceSessions({
 	}, [
 		sessions,
 		hostBots,
+		host.deviceId,
+		reviewOfPath,
 		botRows,
 		deviceTabs,
 		remoteTabs,
@@ -827,8 +839,6 @@ function DeviceSessions({
 	});
 	const moveSession = (session: DeviceSession, delta: -1 | 1) =>
 		reorder.moveBy(listOf(session), session.path, delta, sessionDisplayLabel(session, ""));
-
-	const { reviewOfPath } = useSidebarReviews();
 
 	const openSession = (session: DeviceSession) => {
 		if (!read) return;

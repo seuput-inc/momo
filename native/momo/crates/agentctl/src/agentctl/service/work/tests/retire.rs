@@ -2337,10 +2337,14 @@ async fn closing_thirteen_finished_workers_preserves_all_743_saved_conversations
         (0..99).map(|i| (format!("tab-{i}"), json!("w"))).collect();
     let state = json!({"enabled":true,"tabs":tabs,"windowOf":windows});
     let catalog: Mutex<Vec<_>> = Mutex::new((0..743).map(|i| row(&path(i), &root.0)).collect());
+    let files = Files {
+        fates: Some(root.0.join("fates.json")),
+        ..retire_files(&root)
+    };
     let (control, asked) = rig_files(
         state.clone(),
         Caps::default(),
-        &retire_files(&root),
+        &files,
         main_of(move |method, args| {
             let session = &args["session"]["path"];
             match method {
@@ -2395,6 +2399,10 @@ async fn closing_thirteen_finished_workers_preserves_all_743_saved_conversations
     assert_eq!(state.tabs.len(), 86);
     assert!((13..99).all(|i| state.tabs.iter().any(|t| t.tab_id == format!("tab-{i}"))));
     drop(state);
+    let restored = crate::agentctl::journal::session_fates::SessionFates::new(files.fates.clone());
+    let closed = restored.worker_closes();
+    assert_eq!(closed.len(), 13);
+    assert!((0..13).all(|i| closed.get(path(i).as_str()).is_some_and(Option::is_some)));
     let rows = control.host.stored(None, None).await.unwrap();
     assert_eq!(rows.len(), 743);
     for i in 0..13 {

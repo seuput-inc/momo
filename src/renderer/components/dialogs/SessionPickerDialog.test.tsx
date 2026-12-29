@@ -211,6 +211,20 @@ describe("SessionPickerDialog automatic titles", () => {
 });
 
 describe("SessionPickerDialog listing", () => {
+	it("finds every auto-closed review among 743 saved conversations", async () => {
+		const catalog = Array.from({ length: 743 }, (_, i) => ({
+			...session(String(i), i < 13 ? `Finished review ${i}` : `Other ${i}`),
+			...(i < 13 ? { autoClosedChild: true, openedBySession: "/s/home.jsonl" } : {}),
+		}));
+		list.mockResolvedValueOnce(catalog);
+		await mount();
+		expect(document.querySelector('[role="option"]')?.getAttribute("aria-setsize")).toBe("743");
+		for (let i = 0; i < 13; i++) {
+			await type(`Finished review ${i}`);
+			expect(rows().some(row => row.includes(`Finished review ${i}`))).toBe(true);
+		}
+	});
+
 	const longList = () =>
 		Array.from({ length: 2500 }, (_, i) => session(String(i), `${i % 2 === 0 ? "Orange" : "Violet"} task ${i}`));
 

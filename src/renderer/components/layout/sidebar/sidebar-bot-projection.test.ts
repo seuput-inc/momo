@@ -1,10 +1,11 @@
 /** A bot worker stays in its own project on the host and paired viewers, even with Home open (#163, #179). */
 import { describe, expect, it } from "vitest";
+import { parseClosedChildren } from "../../../../shared/agent-control";
 import { botRowOwners } from "../../../../shared/bot-row-owners";
 import type { Bot } from "../../../../shared/bots";
 import type { SessionInfo } from "../../../../shared/ipc-types";
 import { sessionPathOptionsForPlatform } from "../../../../shared/session-path-match";
-import { type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
+import { filterSidebarRows, type RowTab, type SidebarFacts, sidebarRows } from "../../../../shared/sidebar-rows";
 import { sessionDisplayTitle, sessionHasContent } from "../../../lib/session-title";
 import { reportLatency } from "../../../test-support/interaction-latency";
 
@@ -125,6 +126,100 @@ function project(viewer: Viewer, overrides: Partial<SidebarFacts> = {}) {
 }
 
 const VIEWERS: Viewer[] = ["local-mac", "remote-mac", "remote-windows"];
+
+describe.each(VIEWERS)("finished workers on %s", viewer => {
+	it("keeps 743 conversations searchable after 13 of 99 tabs close and after reload", () => {
+		const sessions = Array.from({ length: 743 }, (_, i) =>
+			info(`/s/${i}.jsonl`, PROJECT, {
+				title: i < 13 ? `Finished review ${i}` : `Session ${i}`,
+				...(viewer === "local-mac" ? {} : { device: HOST }),
+			}),
+		);
+		const workers = sessions.slice(0, 43);
+		const targets = workers.slice(0, 13);
+		const botWorkers = new Set(workers.map(s => s.path));
+		const tabs: RowTab[] = sessions.slice(0, 99).map((s, i) => ({
+			id: `t${i}`,
+			sessionPath: s.path,
+			sessionId: s.id,
+			cwd: PROJECT,
+			kind: "agent",
+			title: s.title,
+			status: i < 12 ? "asleep" : "ready",
+			seenAt: s.created,
+		}));
+		const records = targets.map(s => ({
+			path: s.path,
+			openedBySession: home.path,
+			closedAt: Date.parse(s.modified) + 1,
+		}));
+		const paths = targets.map(s => s.path).sort();
+		const visible = (rows: ReturnType<typeof project>) => rows.groups.flatMap(g => g.sessions).map(s => s.path);
+		const before = project(viewer, { sessions, tabs, botWorkers });
+		expect(visible(before).filter(path => paths.includes(path))).toHaveLength(13);
+		for (const saved of [records, parseClosedChildren(JSON.parse(JSON.stringify(records)))]) {
+			const closed = new Set(saved.map(r => r.path));
+			const catalog = sessions.map(s => (closed.has(s.path) ? { ...s, autoClosedChild: true } : s));
+			const open = tabs.slice(13);
+			expect(open).toHaveLength(86);
+			const rows = project(viewer, { sessions: catalog, tabs: open, closed, botWorkers });
+			expect(visible(rows)).toHaveLength(730);
+			expect(visible(rows).filter(path => paths.includes(path))).toEqual([]);
+			expect(rows.groups.flatMap(g => g.folded)).toEqual([]);
+			expect(rows.listed).toHaveLength(743);
+			const matches = filterSidebarRows(rows, "finished review", {
+				titleOf: s => s.title ?? "",
+				nameOf: key => key,
+			});
+			expect(visible(matches).sort()).toEqual(paths);
+		}
+	});
+
+	it("requires a clean auto-close and keeps held, resumed, person-closed and problem sessions", () => {
+		const clean = info(worker.path, PROJECT, { autoClosedChild: true });
+		const listed = (fields: Partial<SessionInfo>, overrides: Partial<SidebarFacts> = {}) =>
+			project(viewer, { sessions: [{ ...clean, ...fields }], closed: new Set([clean.path]), ...overrides })
+				.groups.flatMap(group => group.sessions)
+				.map(row => row.path);
+		expect(listed({})).toEqual([]);
+		for (const fields of [
+			{ personClosedChild: true },
+			{ autoClosedChild: false },
+			{ childProblem: "failed" },
+			{ childProblem: "unmerged" },
+			{ status: "error" },
+			{ status: "aborted" },
+			{ status: "interrupted" },
+			{ status: "pending" },
+			{ heldOnHost: true },
+			{ ownerStatus: "running" },
+			{ restoredFamily: null },
+		] as const)
+			expect(listed(fields)).toEqual([clean.path]);
+		expect(listed({}, { usedThere: new Set([clean.path]) })).toEqual([clean.path]);
+		expect(listed({}, { activity: () => "waiting" })).toEqual([clean.path]);
+		expect(
+			listed(
+				{},
+				{
+					tabs: [
+						{
+							id: "reopened",
+							sessionPath: clean.path,
+							sessionId: clean.id,
+							cwd: PROJECT,
+							kind: "agent",
+							title: null,
+							status: "asleep",
+							seenAt: clean.created,
+						},
+					],
+				},
+			),
+		).toEqual([clean.path]);
+		expect(listed({ autoClosedChild: undefined }, { closed: new Set() })).toEqual([clean.path]);
+	});
+});
 
 describe("one projection of a computer's sidebar for every viewer (#163)", () => {
 	it.each(VIEWERS)("keeps the worker visible once in its worktree's project on %s", viewer => {

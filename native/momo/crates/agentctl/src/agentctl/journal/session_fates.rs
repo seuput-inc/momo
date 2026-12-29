@@ -7,7 +7,7 @@
 //!
 //! Seams: the clock. See `journal/mod.rs` for the deferred write that is a plain write here.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use serde_json::{Map, Value};
@@ -188,6 +188,22 @@ impl SessionFates {
                     && fate.session.device.as_deref() == device
             })
             .cloned()
+    }
+
+    /// Last local close per path. A later manual close must supersede an
+    /// older automatic one, including when their native handles differ.
+    pub(crate) fn worker_closes(&self) -> HashMap<&str, Option<f64>> {
+        self.fates
+            .iter()
+            .filter_map(|fate| {
+                let session = &fate.session;
+                if session.device.is_some() || session.hidden {
+                    return None;
+                }
+                let done = fate.state == FateState::Closed && fate.by == fate_by::WORKER_DONE;
+                Some((session.path.as_deref()?, done.then_some(fate.at)))
+            })
+            .collect()
     }
 
     /// Display evidence only. A restored tab may already be detached when main records its close.
@@ -398,6 +414,9 @@ pub mod fate_by {
     pub const PERSON: &str = "the user or its window (its tab was closed in Momo)";
     /// The control tools' own close of a finished child.
     pub const AUTO_CLOSE: &str = "Momo (its result had reached the session that opened it)";
+    /// A delivered worker without an error or problem verdict. Display evidence only.
+    pub const WORKER_DONE: &str =
+        "Momo (the worker finished successfully and delivered its result)";
     /// The control tools' own delete of a throwaway session.
     pub const THROWAWAY: &str =
         "Momo (it was opened as throwaway, and its outcome had reached the session that opened it)";
