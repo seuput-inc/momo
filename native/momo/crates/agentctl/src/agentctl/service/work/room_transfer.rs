@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use crate::agentctl::journal::items::transfer::Binding;
-use crate::agentctl::journal::rooms::{RoomRecord, RoomTransfer};
+use crate::agentctl::journal::rooms::{RoomRecord, RoomTransfer, Rooms};
 use crate::ipc::IpcContext;
 use plan::Plan;
 use store::Store;
@@ -362,6 +362,16 @@ enum Decision {
     Aborted,
 }
 
+// transfer_applied checks the persisted journal against the locked in-memory
+// view. Neither a room alone nor a receipt alone is a publication decision.
+fn publication_applied(rooms: &Rooms, staged: &RoomTransfer) -> R<bool> {
+    let applied = rooms.transfer_applied(staged).map_err(Fail::other)?;
+    if rooms.all().iter().any(|room| room.id == staged.source().id) != applied {
+        return fail("The destination group and publication receipt disagree.");
+    }
+    Ok(applied)
+}
+
 impl AgentControl {
     /// Only bots_from supplies the authenticated peer. No device or file path from
     /// the request can select a different computer's upload or decision.
@@ -533,14 +543,7 @@ impl AgentControl {
                 // The room and its journal receipt are one commit. A newer post
                 // can change the room after this commit but before the reply.
                 let staged = RoomTransfer::staged(&store.directory(&key)?).map_err(Fail::other)?;
-                let applied = {
-                    let rooms = self.rooms();
-                    let receipt = rooms.transfer_applied(&staged).map_err(Fail::other)?;
-                    if rooms.all().iter().any(|room| room.id == staged.source().id) != receipt {
-                        return fail("The destination group and publication receipt disagree.");
-                    }
-                    receipt
-                };
+                let applied = publication_applied(&self.rooms(), &staged)?;
                 match (&receipt.phase, applied) {
                     (Decision::Publishing, true) => {
                         receipt.phase = Decision::Moved;
@@ -563,7 +566,9 @@ impl AgentControl {
                 if step == "published" {
                     return Ok(link::reply(&token, json!({"published":applied})));
                 }
-                if step == "abort" && receipt.phase == Decision::Staged {
+                if step == "abort"
+                    && matches!(receipt.phase, Decision::Staged | Decision::Installing)
+                {
                     receipt.phase = Decision::Aborted;
                 }
                 if receipt.phase == Decision::Aborted {

@@ -638,6 +638,148 @@ async fn a_lost_seal_or_publication_receipt_never_authorizes_recovery() {
 }
 
 #[tokio::test]
+async fn failed_room_journal_write_allows_resume_or_abort_after_restart() {
+    use std::fs;
+
+    for (step, phase) in [("resume", "moved"), ("abort", "aborted")] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source("").await;
+        let before = pair.win.record();
+        let mut request = pair.confirm().await;
+        // The journal is readable, but the atomic writer's sibling temp name
+        // exceeds the filesystem's 255-character component limit. The separate
+        // transaction directory can still record both decisions.
+        let saved = fs::read(pair.roots[1].0.join("rooms.json")).unwrap();
+        let name = "r".repeat(250);
+        let file = pair.roots[1].0.join(&name);
+        fs::write(&file, &saved).unwrap();
+        *pair.mac.control.rooms() = Rooms::new(Some(file.clone()));
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        assert!(
+            reply["roomTransfer"]["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains(name.as_str()),
+            "{}",
+            reply["roomTransfer"]
+        );
+        let receipt = target_receipt(&pair.roots[1], &request["token"]);
+        let read_phase = || {
+            serde_json::from_slice::<Value>(&fs::read(&receipt).unwrap()).unwrap()["phase"].clone()
+        };
+        assert_eq!(read_phase(), "Installing");
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        let staged = RoomTransfer::staged(&receipt.with_extension("stage")).unwrap();
+        assert!(!pair.mac.control.rooms().transfer_applied(&staged).unwrap());
+        assert!(pair.win.control.rooms().find(&before.id).is_none());
+        assert!(pair.mac.control.rooms().find(&before.id).is_none());
+
+        // Reopen the unchanged journal at its normal writable path.
+        pair.reopen_target().await;
+        pair.reopen_source("").await;
+        request["step"] = json!(step);
+        for _ in 0..2 {
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                reply["roomTransfer"]["phase"], phase,
+                "{}",
+                reply["roomTransfer"]
+            );
+            let moved = step == "resume";
+            assert_eq!(read_phase(), if moved { "Moved" } else { "Aborted" });
+            assert_eq!(pair.win.control.rooms().find(&before.id).is_some(), !moved);
+            let target = pair.mac.control.rooms();
+            assert_eq!(target.find(&before.id).is_some(), moved);
+            assert_eq!(target.transfer_applied(&staged).unwrap(), moved);
+        }
+    }
+}
+
+#[tokio::test]
+async fn abort_during_installation_keeps_new_release_posts_and_rejects_late_activation() {
+    use std::fs;
+
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let before = pair.win.record();
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    // Recreate the durable checkpoint left by an interrupted file install.
+    let receipt = target_receipt(&pair.roots[1], &request["token"]);
+    let mut progress: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    assert_eq!(progress["phase"], "Staged");
+    progress["phase"] = json!("Installing");
+    fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+    pair.mac.control.rooms().change("room-two", |room| {
+        room.post(RoomMessage {
+            id: "after-install".into(),
+            author: "owner".into(),
+            text: "keep this post".into(),
+            ..Default::default()
+        });
+    });
+    pair.reopen_target().await;
+    pair.reopen_source("").await;
+    let release = pair.mac.control.rooms().export_room("room-two").unwrap();
+    assert_eq!(release.messages.last().unwrap().id, "after-install");
+    for (step, phase) in [
+        ("resume", "pending"),
+        ("abort", "aborted"),
+        ("abort", "aborted"),
+    ] {
+        request["step"] = json!(step);
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["roomTransfer"]["phase"], phase,
+            "{}",
+            reply["roomTransfer"]
+        );
+        assert_eq!(
+            pair.win.control.rooms().find(&before.id).is_some(),
+            phase == "aborted"
+        );
+        assert!(pair.mac.control.rooms().find(&before.id).is_none());
+    }
+    let late = json!({"action":"roomTransferPeer","version":1,"token":request["token"],
+        "step":"activate","digest":progress["digest"]});
+    assert!(
+        pair.mac
+            .control
+            .bots_from(late, "from", "source", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(pair.win.record(), before);
+    assert_eq!(
+        pair.mac.control.rooms().export_room("room-two").unwrap(),
+        release
+    );
+    assert!(pair.mac.control.rooms().find(&before.id).is_none());
+}
+
+#[tokio::test]
 async fn an_uncertain_publication_without_a_room_or_receipt_cannot_be_replayed() {
     let mut pair = Pair::new().await;
     pair.reopen_source("request").await;

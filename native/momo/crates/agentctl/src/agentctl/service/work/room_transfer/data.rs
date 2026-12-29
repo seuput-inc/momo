@@ -353,7 +353,8 @@ impl AgentControl {
         let snapshot = decode_snapshot(bytes)?;
         let directory = self.transfers.store.directory(key)?;
         let rooms = RoomTransfer::staged(&directory).map_err(Fail::other)?;
-        if rooms.source() != &snapshot.plan.active(&snapshot.room).0 {
+        let (active, mapping) = snapshot.plan.active(&snapshot.room);
+        if rooms.source() != &active {
             return fail("The staged group no longer matches the source.");
         }
         let changes = changes(&snapshot.plan, &snapshot.room)?;
@@ -382,6 +383,16 @@ impl AgentControl {
             return fail("The transfer plan is stale.");
         }
         self.transfer_files(&snapshot, true)?;
+        // File installation can take time. Recheck every displaced room under
+        // the same lock that publishes membership and its journal receipt.
+        let mut journal = self.rooms();
+        if journal
+            .plan_transfer(&active, &mapping, &snapshot.plan.leader)
+            .map_err(Fail::other)?
+            != rooms
+        {
+            return fail("The destination group changed during installation.");
+        }
         let origin = Origin {
             source: peer.into(),
             key: key.into(),
@@ -391,10 +402,18 @@ impl AgentControl {
             .store
             .save(&origin_key(&snapshot.room), &origin)?;
         receipt.phase = Decision::Publishing;
-        self.transfers.store.save(key, receipt)?;
-        self.rooms()
-            .apply_transfer(&rooms, &snapshot.plan.release)
-            .map_err(Fail::other)
+        let result = self.transfers.store.save(key, receipt).and_then(|()| {
+            journal
+                .apply_transfer(&rooms, &snapshot.plan.release)
+                .map_err(Fail::other)
+        });
+        // Only the failing writer can rule out publication. After a crash an
+        // older writer could have dropped both the group and the receipt.
+        if result.is_err() && !publication_applied(&journal, &rooms)? {
+            receipt.phase = Decision::Installing;
+            self.transfers.store.save(key, receipt)?;
+        }
+        result
     }
 
     fn origin(&self, id: &str) -> R<Option<Origin>> {
