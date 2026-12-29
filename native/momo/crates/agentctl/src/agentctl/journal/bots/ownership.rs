@@ -45,7 +45,14 @@ impl Bots {
         self.bots.append(&mut self.fenced);
         (self.fenced, self.bots) = std::mem::take(&mut self.bots)
             .into_iter()
-            .partition(|b| ledger.as_ref().map_or(true, |l| l.blocked(&b.id)));
+            // Never expose a just-written batch for deletion before its
+            // independent registration receipt survives a restart.
+            .partition(|b| {
+                ledger.as_ref().map_or(true, |l| {
+                    l.blocked(&b.id)
+                        || (b.ownership_receipt.is_some() && l.registration_pending(&b.id))
+                })
+            });
         self.home_gates
             .retain(|id, _| self.bots.iter().any(|b| &b.id == id));
     }
@@ -63,21 +70,21 @@ impl Bots {
         claim: &Claim,
         phase: Phase,
         records: &[BotRecord],
-    ) -> Result<(), String> {
+    ) -> Result<bool, String> {
         let profile = self.profile().ok_or_else(conflict)?;
         let ledger = Ledger::load(profile).map_err(|_| conflict())?;
+        let entry = ledger.get(&claim.operation).ok_or_else(conflict)?;
         let ids: BTreeSet<_> = records.iter().map(|b| b.id.clone()).collect();
         if !self.complete
             || self.dirty
             || ids != claim.bots
             || ids.len() != records.len()
-            || !ledger
-                .get(&claim.operation)
-                .is_some_and(|entry| entry.claim == *claim && entry.phase == phase)
+            || entry.claim != *claim
+            || entry.phase != phase
         {
             return Err(conflict());
         }
-        Ok(())
+        Ok(entry.registered == Some(true))
     }
 
     fn check_registry(&self) -> Result<(), String> {
@@ -101,12 +108,16 @@ impl Bots {
         records: &[BotRecord],
         receipt: &str,
     ) -> Result<(), String> {
-        self.ownership_check(claim, Phase::Active, records)?;
+        let registered = self.ownership_check(claim, Phase::Active, records)?;
         self.check_registry()?;
         if claim.bots.iter().all(|id| {
             self.bots
                 .iter()
-                .any(|bot| &bot.id == id && bot.ownership_receipt.as_deref() == Some(receipt))
+                .chain(&self.fenced)
+                .find(|bot| &bot.id == id)
+                .map_or(registered, |bot| {
+                    bot.ownership_receipt.as_deref() == Some(receipt)
+                })
         }) {
             Ok(())
         } else {
@@ -218,11 +229,15 @@ impl Bots {
         records: &[BotRecord],
         phase: Phase,
     ) -> Result<(), String> {
-        if !matches!(phase, Phase::Active | Phase::Restored) {
+        if !matches!(phase, Phase::Active | Phase::Sealed)
+            || self.ownership_check(claim, phase, records)?
+        {
             return Err(conflict());
         }
-        self.ownership_check(claim, phase, records)?;
-        if phase == Phase::Restored && self.parked_records(claim)? != records {
+        // Reinsert the private copy behind the seal until the room is back.
+        if phase == Phase::Sealed
+            && (self.parked_records(claim)? != records || !self.fenced_records(claim).is_empty())
+        {
             return Err(conflict());
         }
         let mut next = self.bots.clone();
@@ -378,17 +393,22 @@ mod tests {
                 .register_owned(&claim, &saved, Phase::Restored)
                 .is_err()
         );
+        assert!(
+            open(p)
+                .register_owned(&claim, &[bot("one")], Phase::Sealed)
+                .is_err()
+        );
+        open(p)
+            .register_owned(&claim, &saved, Phase::Sealed)
+            .unwrap();
+        assert!(open(p).all().is_empty());
+        assert_eq!(open(p).fenced_records(&claim), saved);
         Ledger::decide(p, &claim, Phase::Restored).unwrap();
         assert!(
             open(p)
-                .register_owned(&claim, &[bot("one")], Phase::Restored)
+                .register_owned(&claim, &saved, Phase::Restored)
                 .is_err()
         );
-        for _ in 0..2 {
-            open(p)
-                .register_owned(&claim, &saved, Phase::Restored)
-                .unwrap();
-        }
         assert_eq!(open(p).all(), [original]);
         std::fs::write(open(p).archive_path(&claim).unwrap(), b"{}").unwrap();
         assert!(open(p).parked_records(&claim).is_err());

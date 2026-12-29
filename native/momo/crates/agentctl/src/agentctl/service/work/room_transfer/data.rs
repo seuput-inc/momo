@@ -587,9 +587,18 @@ impl AgentControl {
     pub(super) fn restore(&self, attempt: &Attempt, bytes: &[u8]) -> R<()> {
         let snapshot = source_snapshot(attempt, bytes)?;
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
-        let files = attachments(&snapshot.room);
         let mut restoring = (!attempt.plan.move_bots.is_empty()).then(|| self.bots());
         let mut rooms = self.rooms();
+        if let Some(bots) = restoring.as_mut() {
+            return registration::restore(bots, &attempt.ownership(), || {
+                self.restore_room(&mut rooms, &snapshot)
+            });
+        }
+        self.restore_room(&mut rooms, &snapshot)
+    }
+
+    fn restore_room(&self, rooms: &mut Rooms, snapshot: &Snapshot) -> R<()> {
+        let files = attachments(&snapshot.room);
         if !rooms.all().iter().any(|room| room.id == snapshot.room.id) {
             // Recheck the parked record under the same lock before restoring
             // files. A missing seal cannot be reconstructed from the snapshot.
@@ -624,9 +633,6 @@ impl AgentControl {
                     true,
                 )?;
             }
-        }
-        if let Some(bots) = restoring.as_mut() {
-            registration::restore(bots, &attempt.ownership())?;
         }
         rooms.restore_source(&snapshot.room).map_err(Fail::other)
     }

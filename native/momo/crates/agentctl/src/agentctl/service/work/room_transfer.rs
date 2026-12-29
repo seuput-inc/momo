@@ -402,6 +402,8 @@ impl AgentControl {
             Some("aborted") if abort => {
                 if attempt.fenced || !self.rooms().all().iter().any(|r| r.id == attempt.plan.id) {
                     self.restore(attempt, &bytes)?;
+                    #[cfg(test)]
+                    self.transfers.checkpoint("restored")?;
                 }
                 self.bots_changed();
                 Ok(Phase::Aborted)

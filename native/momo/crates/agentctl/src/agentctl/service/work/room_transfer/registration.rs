@@ -315,36 +315,49 @@ pub(super) fn sealed(bots: &Bots, claim: &Claim) -> R<bool> {
 
 /// Only after the receiver durably acknowledged cancellation. A seal write
 /// can have succeeded just before the local registry write failed.
-pub(super) fn restore(bots: &mut Bots, claim: &Claim) -> R<()> {
+pub(super) fn restore(
+    bots: &mut Bots,
+    claim: &Claim,
+    restore_room: impl FnOnce() -> R<()>,
+) -> R<()> {
     let ledger = Ledger::load(profile(bots)?).map_err(ledger_error)?;
     let present = bots
         .all()
         .iter()
         .filter(|bot| claim.bots.contains(&bot.id))
         .count();
-    if present == claim.bots.len() && ledger.get(&claim.operation).is_none() {
-        return Ok(());
-    }
-    if present != 0 && present != claim.bots.len() {
-        return fail("Incomplete source bot registry.");
-    }
-    let fenced = bots.fenced_records(claim);
-    if !fenced.is_empty() {
-        if present != 0 || fenced.len() != claim.bots.len() {
-            return fail("Incomplete sealed registry.");
+    match ledger.get(&claim.operation) {
+        None if present == claim.bots.len() => return restore_room(),
+        Some(entry) if entry.claim == *claim && entry.phase == Ownership::Restored => {
+            // Outgoing may still say pending after a completed local restore.
+            // Never replay later deletions or edits to either journal.
+            if entry.registered == Some(true) {
+                return Ok(());
+            }
+            // Legacy Restored preceded both writes. A missing bot could have
+            // been deleted while the room was still parked.
+            if present != claim.bots.len() {
+                return fail("Cannot verify the previous source bot restoration.");
+            }
         }
-        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)?;
-        bots.refresh_ownership();
-        return Ok(());
+        Some(entry)
+            if entry.claim == *claim && entry.phase == Ownership::Sealed && present == 0 =>
+        {
+            let fenced = bots.fenced_records(claim);
+            if fenced.is_empty() {
+                let records = bots.parked_records(claim).map_err(Fail::other)?;
+                bots.register_owned(claim, &records, Ownership::Sealed)
+                    .map_err(Fail::other)?;
+            } else if fenced.len() != claim.bots.len() {
+                return fail("Incomplete sealed registry.");
+            }
+        }
+        _ => return fail("Incomplete source bot registry."),
     }
-    if present == 0 {
-        let records = bots.parked_records(claim).map_err(Fail::other)?;
-        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)?;
-        bots.register_owned(claim, &records, Ownership::Restored)
-            .map_err(Fail::other)
-    } else {
-        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)
-    }
+    restore_room()?;
+    let decision = Ledger::decide(profile(bots)?, claim, Ownership::Restored);
+    bots.refresh_ownership();
+    decision.map_err(ledger_error)
 }
 
 pub(super) fn publish(
@@ -361,11 +374,33 @@ pub(super) fn publish(
     let receipt = momo_base::sha256_hex(
         &serde_json::to_vec(claim).map_err(|_| Fail::other("Invalid bot transfer."))?,
     );
-    if bots.all().iter().any(|bot| claim.bots.contains(&bot.id)) {
-        return bots
-            .confirm_registration(claim, records, &receipt)
-            .map_err(Fail::other);
+    let ledger = Ledger::load(profile(bots)?).map_err(ledger_error)?;
+    // Only an explicit pending marker permits a fresh install after Active.
+    // A legacy batch with no remaining rows may have been deleted.
+    if ledger
+        .get(&claim.operation)
+        .is_some_and(|e| e.phase == Ownership::Active && e.registered != Some(false))
+        || bots.all().iter().any(|bot| claim.bots.contains(&bot.id))
+        || !bots.fenced_records(claim).is_empty()
+    {
+        bots.confirm_registration(claim, records, &receipt)
+            .map_err(Fail::other)?;
+    } else {
+        install_registration(bots, claim, records, &receipt, &mut latest)?;
     }
+    // A failed directory sync can still leave the new ledger visible.
+    let decision = Ledger::registered(profile(bots)?, claim);
+    bots.refresh_ownership();
+    decision.map_err(ledger_error)
+}
+
+fn install_registration(
+    bots: &mut Bots,
+    claim: &Claim,
+    records: &[BotRecord],
+    receipt: &str,
+    latest: &mut impl FnMut(&str) -> u64,
+) -> R<()> {
     for bot in records {
         let folder = Path::new(&bot.folder);
         let identity = crate::fs::disk::directory_identity(folder)
@@ -381,7 +416,7 @@ pub(super) fn publish(
     Ledger::decide(profile(bots)?, claim, Ownership::Active).map_err(ledger_error)?;
     let mut incoming = records.to_vec();
     for bot in &mut incoming {
-        bot.ownership_receipt = Some(receipt.clone());
+        bot.ownership_receipt = Some(receipt.to_owned());
         bot.items_seen = latest(&bot.id);
     }
     bots.register_owned(claim, &incoming, Ownership::Active)
@@ -483,7 +518,23 @@ impl AgentControl {
         for entry in ledger.entries() {
             let claim = &entry.claim;
             let records = match entry.phase {
+                Ownership::Restored => {
+                    // Older writers released the seal before replacing bots.json.
+                    if entry.registered == Some(true)
+                        || bots.all().iter().any(|b| claim.bots.contains(&b.id))
+                    {
+                        continue;
+                    }
+                    let outgoing = self.transfers.store.load::<Attempt>(OUTGOING)?;
+                    if !outgoing
+                        .is_some_and(|a| a.phase == Phase::Pending && a.ownership() == *claim)
+                    {
+                        continue;
+                    }
+                    bots.parked_records(claim).map_err(Fail::other)?
+                }
                 Ownership::Sealed => bots.parked_records(claim).map_err(Fail::other)?,
+                Ownership::Active if entry.registered == Some(true) => continue,
                 Ownership::Active
                     if claim
                         .bots
@@ -505,7 +556,7 @@ impl AgentControl {
                         .ok_or_else(|| Fail::other("Cannot verify reserved bot folders."))?;
                     pending.records
                 }
-                Ownership::Restored | Ownership::Cancelled => continue,
+                Ownership::Cancelled => continue,
             };
             paths.extend(records.into_iter().map(|b| b.folder));
         }

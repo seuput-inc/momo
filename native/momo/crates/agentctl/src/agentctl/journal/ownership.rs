@@ -81,6 +81,11 @@ pub enum Phase {
 pub struct Entry {
     pub claim: Claim,
     pub phase: Phase,
+    /// Active opens the installed histories before bots.json is committed.
+    /// Restored now follows both source writes. Older entries lack this
+    /// field and cannot prove whether a missing registration was deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub registered: Option<bool>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -149,14 +154,37 @@ impl Ledger {
         })
     }
 
+    pub fn registration_pending(&self, bot: &str) -> bool {
+        self.entries().any(|e| {
+            e.phase == Phase::Active && e.registered == Some(false) && e.claim.bots.contains(bot)
+        })
+    }
+
     pub fn decide(profile: &Path, claim: &Claim, phase: Phase) -> io::Result<()> {
+        Self::record(profile, claim, phase, false)
+    }
+
+    pub fn registered(profile: &Path, claim: &Claim) -> io::Result<()> {
+        Self::record(profile, claim, Phase::Active, true)
+    }
+
+    fn record(profile: &Path, claim: &Claim, phase: Phase, registered: bool) -> io::Result<()> {
         use Phase::*;
         let _guard = WRITER.lock().map_err(|_| invalid())?;
         let mut ledger = Self::load(profile)?;
         if !valid(claim) {
             return Err(invalid());
         }
-        match ledger.get(&claim.operation) {
+        let previous = ledger.get(&claim.operation);
+        if registered && previous.is_none_or(|e| e.phase != Active) {
+            return Err(invalid());
+        }
+        let registered = match phase {
+            Active => Some(registered || previous.is_some_and(|e| e.registered == Some(true))),
+            Restored => Some(true),
+            _ => None,
+        };
+        match previous {
             Some(old)
                 if old.claim == *claim
                     && (old.phase == phase
@@ -176,6 +204,7 @@ impl Ledger {
             Entry {
                 claim: claim.clone(),
                 phase,
+                registered,
             },
         );
         // Repeat the durable write even on retry: rename may have succeeded

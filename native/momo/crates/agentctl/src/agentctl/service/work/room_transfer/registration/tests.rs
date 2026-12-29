@@ -8,6 +8,17 @@ fn open(dir: &Path) -> Bots {
 fn rooms(dir: &Path) -> Rooms {
     Rooms::new(Some(dir.join("rooms.json")))
 }
+fn legacy_ledger(dir: &Path, claim: &Claim) {
+    let file = dir.join("bot-ownership.json");
+    let mut old: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    old[&claim.operation]
+        .as_object_mut()
+        .unwrap()
+        .remove("registered")
+        .unwrap();
+    std::fs::write(file, serde_json::to_vec(&old).unwrap()).unwrap();
+}
+
 fn bot(id: &str, root: &Path) -> BotRecord {
     let dir = root.join(id);
     std::fs::create_dir(&dir).unwrap();
@@ -136,14 +147,26 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
                     .is_err()
             );
             for _ in 0..2 {
-                restore(&mut open(a), &from).unwrap();
-                rooms(a).restore_source(&room).unwrap();
+                restore(&mut open(a), &from, || {
+                    rooms(a).restore_source(&room).map_err(Fail::other)
+                })
+                .unwrap();
             }
             assert!(Ledger::decide(b, &to, Ownership::Active).is_err());
             assert!(seal(&mut open(a), &from).is_err());
             assert_eq!(rooms(a).export_room(&room.id).unwrap(), room);
             for old in &original {
                 assert_eq!(open(a).find(&old.id), Some(old));
+            }
+            legacy_ledger(a, &from);
+            let edited = open(a).change("lead", |bot| bot.paused = true).unwrap();
+            restore(&mut open(a), &from, || Ok(())).unwrap();
+            assert_eq!(open(a).find("lead"), Some(&edited));
+            legacy_ledger(a, &from);
+            for id in &from.bots {
+                open(a).remove(id).unwrap().unwrap();
+                assert!(restore(&mut open(a), &from, || panic!()).is_err());
+                assert!(open(a).find(id).is_none());
             }
         } else {
             rooms(b).apply_transfer(&staged, &[]).unwrap();
@@ -154,7 +177,17 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
                 std::fs::create_dir(folder).unwrap();
                 bot.folder_identity = Some(crate::fs::disk::directory_identity(folder).unwrap());
             }
-            for event in [17, 22] {
+            // Crash after bots.json but before recording registration. The
+            // entire batch stays hidden and retry must keep its original cursor.
+            let receipt = momo_base::sha256_hex(&serde_json::to_vec(&to).unwrap());
+            install_registration(&mut open(b), &to, &received, &receipt, &mut |_| {
+                assert!(!Ledger::load(b).unwrap().blocked("lead"));
+                17
+            })
+            .unwrap();
+            assert_eq!(open(b).fenced_records(&to).len(), received.len());
+            assert!(open(b).remove("lead").unwrap().is_none());
+            for event in [19, 22] {
                 publish(
                     &mut open(b),
                     &to,
@@ -180,12 +213,21 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
                 assert!(rooms(a).find("room").is_none());
                 assert!(Ledger::decide(b, &to, Ownership::Cancelled).is_err());
             }
+            // Completed moves from before the batch marker stay visible.
+            legacy_ledger(b, &to);
+            assert_eq!(open(b).all().len(), 6);
             // Existing IDs alone cannot attest to registration by this transfer.
             open(b)
                 .change("lead", |bot| bot.ownership_receipt = None)
                 .unwrap();
             assert!(publish(&mut open(b), &to, &received, true, &staged, |_| panic!()).is_err());
             assert!(open(b).find("lead").unwrap().ownership_receipt.is_none());
+            // Legacy Active also cannot distinguish all deleted from never installed.
+            for id in &to.bots {
+                open(b).remove(id).unwrap().unwrap();
+            }
+            assert!(publish(&mut open(b), &to, &received, true, &staged, |_| 23).is_err());
+            assert_eq!(open(b).all().len(), 1);
         }
     }
 }
@@ -237,7 +279,7 @@ fn sealed_source_preserves_history_through_unrelated_saves_retry_and_cancel() {
         }
         Ledger::decide(b, &to, Ownership::Cancelled).unwrap();
         for _ in 0..2 {
-            restore(&mut open(a), &from).unwrap();
+            restore(&mut open(a), &from, || Ok(())).unwrap();
             assert!(Ledger::decide(b, &to, Ownership::Active).is_err());
             let restored = open(a);
             assert_eq!(restored.all().len(), 6);
