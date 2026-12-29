@@ -159,14 +159,20 @@ function Plan() {
 }
 
 it("requires distinct bots and a destination leader, and forgets both on device change", async () => {
+	const leaderOptions = () =>
+		[...document.querySelectorAll("[data-transfer-leader] option")].map(option => option.getAttribute("value"));
 	await mountWithI18n(root, <Plan />);
 	await change("[data-transfer-target]", "studio");
 	expect(get("[data-match=d]")).toBeNull();
 	expect(get("[data-match=a]")?.textContent).toContain("River · f");
 	await change("[data-match=a]", "map:e");
+	await change("[data-match=b]", "map:f");
+	expect(leaderOptions()).toEqual(["", "e", "f", "d"]);
 	await change("[data-match=b]", "map:e");
 	await change("[data-match=c]", "map:g");
 	expect(get("[role=alert]")?.textContent).toContain("different bot");
+	expect(get("[data-transfer-leader]")?.hasAttribute("disabled")).toBe(true);
+	expect(leaderOptions()).toEqual(["", "e", "d"]);
 	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
 	await change("[data-match=b]", "keep");
 	expect(document.body.textContent).toContain("On hold");
