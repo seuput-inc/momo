@@ -947,7 +947,7 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_preserve_jo
     }
 
     // Case 2: asleep `worktree: false` Codex throwaway worker reads transcript via `momo-journal:codex:...`
-    // and falls back to deleting by `momo-journal:codex:...` if deleting by raw native id fails.
+    // and keeps the same saved journal after the tab closes.
     {
         let root = Scratch::new();
         let files = flow_files(&root);
@@ -980,12 +980,8 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_preserve_jo
                 "exited" => Some(json!(null)),
                 "deleteStored" => {
                     let path = args["session"]["path"].as_str().unwrap_or("").to_owned();
-                    del_ref.lock().unwrap().push(path.clone());
-                    if path.starts_with("momo-journal:") {
-                        Some(json!(null))
-                    } else {
-                        Some(json!({ "error": "invalid_session_path", "code": "invalid_session_path", "message": "raw id rejected" }))
-                    }
+                    del_ref.lock().unwrap().push(path);
+                    Some(Value::Null)
                 }
                 _ => opener(method, args),
             }
@@ -1058,9 +1054,10 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_preserve_jo
             "asleep native worker must read storedMessages via journal ref: {:?}",
             *stored_reads.lock().unwrap()
         );
+        assert!(deleted_paths.lock().unwrap().is_empty());
         assert_eq!(
-            *deleted_paths.lock().unwrap(),
-            vec![native_id.to_owned(), expected_ref]
+            control.fates().of(native_id, None).unwrap().state,
+            crate::agentctl::journal::session_fates::FateState::Closed
         );
         receiver.lock().unwrap().take();
     }
@@ -1396,13 +1393,12 @@ async fn delivered_one_off_work_keeps_history_after_a_safe_close() {
             control.auto_close("main0001").await.unwrap();
         }
         let log = asked.lock().unwrap();
-        let deleted: Vec<_> = log
-            .iter()
-            .filter(|(method, _)| method == "deleteStored")
-            .collect();
-        let delete = close && case.starts_with("throwaway");
-        assert_eq!(deleted.len(), usize::from(delete), "{case}: {log:?}");
-        if close && !delete {
+        assert!(
+            !log.iter()
+                .any(|(method, _)| matches!(method.as_str(), "deleteStored" | "deleteSession")),
+            "{case}"
+        );
+        if close {
             let fate = control
                 .fates()
                 .of(&worker.session, worker.device.as_deref())
@@ -1424,11 +1420,6 @@ async fn delivered_one_off_work_keeps_history_after_a_safe_close() {
                 "closed",
                 "{case}"
             );
-        }
-        if delete {
-            assert_eq!(deleted[0].1["session"]["path"], worker.session);
-            assert_eq!(deleted[0].1["onlyIfClosed"], true);
-            assert!(!log.iter().any(|(method, _)| method == "recordClosed"));
         }
         assert_eq!(
             log.iter().any(|(method, _)| method == "removeSafeWorktree"),

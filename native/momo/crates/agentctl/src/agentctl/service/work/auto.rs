@@ -1497,72 +1497,6 @@ impl AgentControl {
         .await
     }
 
-    /// A worker session goes only after the conditional close, on its own
-    /// computer. A reopened tab keeps the session. Only explicit throwaways opt in.
-    async fn delete_throwaway(&self, caller: &ControlTab, tab: &ControlTab, path: &str) -> bool {
-        let held = self.host.state().tabs.iter().any(|open| {
-            open.device == tab.device
-                && open
-                    .session_path
-                    .as_deref()
-                    .is_some_and(|saved| same_worker_session(tab, saved))
-        });
-        if held {
-            return false;
-        }
-        let primary = self.tab_row(tab, path);
-        if let Err(err) = self.host.delete_stored(&primary, true).await {
-            if err.has_code("session_open_in_tab") || err.has_code("session_running") {
-                return false;
-            }
-            let Some(journal_ref) = stored_session_ref(tab, path)
-                .filter(|r| r.starts_with("momo-journal:") && r != path)
-            else {
-                eprintln!(
-                    "[auto-close] could not delete retired session {path}: {}",
-                    err.message()
-                );
-                return false;
-            };
-            let fallback_row = StoredSession {
-                native_handle: None,
-                ..self.tab_row(tab, &journal_ref)
-            };
-            if let Err(fallback_err) = self.host.delete_stored(&fallback_row, true).await {
-                eprintln!(
-                    "[auto-close] could not delete retired session {path} ({journal_ref}): {}",
-                    fallback_err.message()
-                );
-                return false;
-            }
-        }
-        self.fates().deleted(
-            self.fated(tab, caller.saved_identity()),
-            fate_by::THROWAWAY,
-            None,
-        );
-        let text = format!("Deleted {} after its work ended.", label(tab));
-        let id = format!("throwaway:{}:{path}", tab.device.as_deref().unwrap_or(""));
-        let _ = self
-            .host
-            .mail(
-                &caller.tab_id,
-                &text,
-                &json!({
-                    "id": id,
-                    "from": tab.tab_id,
-                    "fromTitle": tab.name(),
-                    "kind": "note",
-                    "label": "note",
-                    "text": text,
-                    "silent": true,
-                }),
-                delivery_for(MailKind::Note),
-            )
-            .await;
-        true
-    }
-
     /// An unlinked review has no item to bring it to the stored pass.
     /// Use the tab's own checkout binding, never its borrowed working folder.
     pub(super) async fn retire_unlinked_orphan(&self, tab: &ControlTab) {
@@ -1736,18 +1670,6 @@ impl AgentControl {
             && self.remove_retired_worktree(tab).await;
         let path = tab.session_path.clone().unwrap_or_default();
         if path.is_empty() {
-            return Ok(());
-        }
-        // An ordinary close keeps its history, even after a successful merge.
-        if let Some(cleanup) = cleanup
-            && matches!(
-                cleanup,
-                Cleanup::Throwaway | Cleanup::WorkingItem { throwaway: true }
-            )
-            && (tab.worktree.is_none() || removed)
-            && self.can_retire(tab, Some(cleanup))
-            && self.delete_throwaway(caller, tab, &path).await
-        {
             return Ok(());
         }
         self.remember_closed(tab, Some(caller), fate_by::AUTO_CLOSE);

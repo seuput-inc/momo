@@ -1,8 +1,8 @@
 //! When a session an agent opened (`momo_session_open`) closes by itself (`auto-close.ts`). Pure rules: the service
 //! gathers the facts (tab state, git, what the person is doing) and applies the decision. No seams.
 //!
-//! A tab closes only once its work has landed and nobody is using it; the session file stays, except for a throwaway
-//! session once its result reached its opener. A child that ended `Result: problem` closes its tab too, once its opener read the
+//! A tab closes only once its work has landed and nobody is using it; the session file always stays.
+//! A child that ended `Result: problem` closes its tab too, once its opener read the
 //! answer. A finished child that needs a look stays a row.
 
 /// What git says about the child's branch (none for a session without a worktree).
@@ -51,7 +51,7 @@ pub struct AutoCloseFacts {
     pub user_touched: bool,
     /// The opener read the answer, or has nothing running that could still read it.
     pub collected: bool,
-    /// Its opener asked for it to be deleted once done.
+    /// Its opener accepts automatic close after delivery even without a verdict.
     pub throwaway: bool,
 }
 
@@ -94,7 +94,7 @@ impl KeepReason {
 pub enum AutoCloseDecision {
     Keep(KeepReason),
     /// Close the tab; `remove_worktree`: its branch landed and the worktree is clean, so it goes too;
-    /// `delete_session`: a throwaway session once its result reached its opener, whose saved session goes with the tab.
+    /// `delete_session` stays false, including for throwaway tabs.
     Close {
         remove_worktree: bool,
         delete_session: bool,
@@ -144,7 +144,7 @@ pub fn auto_close_decision(facts: &AutoCloseFacts) -> AutoCloseDecision {
     let Some(branch) = branch else {
         return Close {
             remove_worktree: false,
-            delete_session: facts.throwaway,
+            delete_session: false,
         };
     };
     if !branch.has_work && !facts.throwaway {
@@ -159,6 +159,6 @@ pub fn auto_close_decision(facts: &AutoCloseFacts) -> AutoCloseDecision {
     }
     Close {
         remove_worktree: true,
-        delete_session: facts.throwaway,
+        delete_session: false,
     }
 }

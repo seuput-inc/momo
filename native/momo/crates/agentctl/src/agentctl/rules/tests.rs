@@ -596,7 +596,7 @@ fn auto_close_replays_the_typescripts() {
                     remove_worktree,
                     delete_session,
                 } => {
-                    assert!(disposable && delete_session, "{facts:?}");
+                    assert!(disposable && !delete_session, "{facts:?}");
                     assert_eq!(remove_worktree, facts.branch.is_some());
                 }
             }
@@ -769,13 +769,13 @@ fn auto_close_ports_the_typescripts_own_cases() {
         throwaway: true,
         ..finished()
     };
-    assert_eq!(got(throwaway), closed(false, true));
+    assert_eq!(got(throwaway), closed(false, false));
     assert_eq!(
         got(AutoCloseFacts {
             branch: Some(LANDED),
             ..throwaway
         }),
-        closed(true, true)
+        closed(true, false)
     );
     assert_eq!(
         got(AutoCloseFacts {
@@ -783,7 +783,7 @@ fn auto_close_ports_the_typescripts_own_cases() {
             branch: Some(LANDED),
             ..throwaway
         }),
-        closed(true, true)
+        closed(true, false)
     );
     assert_eq!(
         got(AutoCloseFacts {
@@ -804,7 +804,7 @@ fn auto_close_ports_the_typescripts_own_cases() {
             result: Verdict::Missing,
             ..throwaway
         }),
-        closed(false, true)
+        closed(false, false)
     );
     // A problem waits for its opener and every guard of an ok one.
     assert_eq!(

@@ -1639,11 +1639,7 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
         if retire {
             let (_, closed) = tokio::join!(sweep, world.close_on_view(&asked));
             assert_eq!(closed.as_deref(), Some("work1"), "{case}");
-            assert_eq!(
-                deletes(&deleted).len(),
-                usize::from(case == "throwaway"),
-                "{case}"
-            );
+            assert!(deletes(&deleted).is_empty(), "{case}");
         } else {
             sweep.await;
             assert!(deletes(&deleted).is_empty(), "{case}");
@@ -2223,5 +2219,103 @@ async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
     assert_eq!(
         control.host.stored_messages(&rows[0]).await.unwrap().len(),
         2
+    );
+}
+
+/// The reported counts with synthetic sessions only. All thirteen untouched workers
+/// have a saved result delivered to the opener. Thirty others contain a human prompt.
+#[tokio::test]
+async fn closing_thirteen_finished_workers_preserves_all_743_saved_conversations() {
+    let root = Scratch::new();
+    let path = |i: usize| format!("/s/session-{i}.jsonl");
+    let tabs: Vec<_> = (0..99)
+        .map(|i| {
+            let id = format!("tab-{i}");
+            if i >= 43 {
+                return tab(&id, json!({"sessionPath":path(i)}));
+            }
+            let mut worker = restored_worker(&id, &path(i), &root.0);
+            if i == 12 {
+                worker["status"] = json!("ready");
+                worker["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Result: ok"});
+                worker["closeTurn"]["turn"] = json!(1);
+            }
+            worker
+        })
+        .collect();
+    let windows: serde_json::Map<_, _> =
+        (0..99).map(|i| (format!("tab-{i}"), json!("w"))).collect();
+    let state = json!({"enabled":true,"tabs":tabs,"windowOf":windows});
+    let catalog: Mutex<Vec<_>> = Mutex::new((0..743).map(|i| row(&path(i), &root.0)).collect());
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, args| {
+            let session = &args["session"]["path"];
+            match method {
+                "stored" => Some(json!(*catalog.lock().unwrap())),
+                "storedMessages"
+                    if (13..43).any(|i| session.as_str() == Some(path(i).as_str())) =>
+                {
+                    Some(typed_run())
+                }
+                "storedMessages" => Some(agent_run("Result: ok")),
+                "deleteStored" => {
+                    catalog.lock().unwrap().retain(|r| r["path"] != *session);
+                    Some(Value::Null)
+                }
+                "exited" => Some(Value::Null),
+                _ => None,
+            }
+        }),
+    );
+    let world = World::new(&control, state);
+    for i in 0..43 {
+        let id = format!("tab-{i}");
+        finished_item(&control, &id, "done", work(&path(i), &id));
+    }
+    assert_eq!(control.host.state().tabs.len(), 99);
+    assert_eq!(control.host.stored(None, None).await.unwrap().len(), 743);
+    let window = async {
+        for index in 0..13 {
+            loop {
+                if let Some(id) = closes_of(&asked).get(index) {
+                    world.change(|state| {
+                        state["tabs"]
+                            .as_array_mut()
+                            .unwrap()
+                            .retain(|t| t["tabId"] != id.as_str());
+                    });
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        }
+    };
+    let sweep = control.retire_leftovers();
+    tokio::pin!(sweep);
+    tokio::select! {
+        () = &mut sweep => panic!("sweep finished before all expected tabs closed"),
+        () = window => sweep.await,
+    }
+    control.retire_leftovers().await;
+    assert_eq!(closes_of(&asked).len(), 13);
+    let state = control.host.state();
+    assert_eq!(state.tabs.len(), 86);
+    assert!((13..99).all(|i| state.tabs.iter().any(|t| t.tab_id == format!("tab-{i}"))));
+    drop(state);
+    let rows = control.host.stored(None, None).await.unwrap();
+    assert_eq!(rows.len(), 743);
+    for i in 0..13 {
+        let row = rows.iter().find(|r| r.path == path(i)).unwrap();
+        assert!(!control.host.stored_messages(row).await.unwrap().is_empty());
+    }
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
     );
 }

@@ -1943,7 +1943,7 @@ impl AgentControl {
             if args.throwaway == Some(true) {
                 self.mem().throwaway.insert(tab_id.to_owned());
                 notes.push(
-                    "throwaway: closed and deleted once its outcome reaches you and its work is safe to remove"
+                    "throwaway: the tab closes after safe delivery. The conversation stays saved."
                         .to_owned(),
                 );
             }
