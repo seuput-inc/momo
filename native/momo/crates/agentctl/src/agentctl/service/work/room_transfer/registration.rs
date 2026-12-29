@@ -274,6 +274,11 @@ pub(super) fn seal(bots: &mut Bots, claim: &Claim) -> R<()> {
         .cloned()
         .collect::<Vec<_>>();
     let records = if records.is_empty() {
+        bots.fenced_records(claim)
+    } else {
+        records
+    };
+    let records = if records.is_empty() {
         bots.parked_records(claim).map_err(Fail::other)?
     } else {
         records
@@ -281,7 +286,9 @@ pub(super) fn seal(bots: &mut Bots, claim: &Claim) -> R<()> {
     if records.len() != claim.bots.len() {
         return fail("The moving bot registry changed.");
     }
-    Ledger::decide(profile(bots)?, claim, Ownership::Sealed).map_err(ledger_error)?;
+    let decision = Ledger::decide(profile(bots)?, claim, Ownership::Sealed);
+    bots.refresh_ownership();
+    decision.map_err(ledger_error)?;
     bots.park_owned(claim, &records).map_err(Fail::other)
 }
 
@@ -290,6 +297,7 @@ pub(super) fn sealed(bots: &Bots, claim: &Claim) -> R<bool> {
     if !ledger
         .get(&claim.operation)
         .is_some_and(|entry| entry.claim == *claim && entry.phase == Ownership::Sealed)
+        || !bots.fenced_records(claim).is_empty()
         || bots.all().iter().any(|bot| claim.bots.contains(&bot.id))
     {
         return Ok(false);
@@ -314,6 +322,15 @@ pub(super) fn restore(bots: &mut Bots, claim: &Claim) -> R<()> {
     if present != 0 && present != claim.bots.len() {
         return fail("Incomplete source bot registry.");
     }
+    let fenced = bots.fenced_records(claim);
+    if !fenced.is_empty() {
+        if present != 0 || fenced.len() != claim.bots.len() {
+            return fail("Incomplete sealed registry.");
+        }
+        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)?;
+        bots.refresh_ownership();
+        return Ok(());
+    }
     if present == 0 {
         let records = bots.parked_records(claim).map_err(Fail::other)?;
         Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)?;
@@ -328,14 +345,24 @@ pub(super) fn publish(
     bots: &mut Bots,
     claim: &Claim,
     records: &[BotRecord],
-    journal: &Rooms,
+    applied: bool,
     staged: &RoomTransfer,
+    mut latest: impl FnMut(&str) -> u64,
 ) -> R<()> {
-    if staged.source().id != claim.room || !publication_applied(journal, staged)? {
+    if staged.source().id != claim.room || !applied {
         return fail("Wait for the destination group receipt before starting the bots.");
     }
     Ledger::decide(profile(bots)?, claim, Ownership::Active).map_err(ledger_error)?;
-    bots.register_owned(claim, records, Ownership::Active)
+    let mut incoming = records.to_vec();
+    for bot in &mut incoming {
+        // A lost acknowledgement may be retried after new local events.
+        // Never mark those as seen on replay.
+        bot.items_seen = match bots.find(&bot.id) {
+            Some(existing) if existing.id == bot.id => existing.items_seen,
+            _ => latest(&bot.id),
+        };
+    }
+    bots.register_owned(claim, &incoming, Ownership::Active)
         .map_err(Fail::other)
 }
 
@@ -478,12 +505,14 @@ impl AgentControl {
         pending.check(peer, token, &receipt.digest, staged)?;
         let _guard = self.bot_moves.try_write().map_err(|_| busy())?;
         let mut bots = self.bots();
+        let applied = publication_applied(&self.rooms(), staged)?;
         publish(
             &mut bots,
             &pending.claim,
             &pending.records,
-            &self.rooms(),
+            applied,
             staged,
+            |id| self.items().latest_event(id),
         )
     }
 }

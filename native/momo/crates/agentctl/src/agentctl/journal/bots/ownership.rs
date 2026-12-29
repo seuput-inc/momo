@@ -30,6 +30,34 @@ fn name(value: &str) -> String {
 }
 
 impl Bots {
+    pub(super) fn ownership_blocked(&self, id: &str) -> bool {
+        self.profile()
+            .is_some_and(|p| Ledger::load(p).map_or(true, |l| l.blocked(id)))
+    }
+
+    // A seal can reach disk before bots.json is replaced. Keep those rows
+    // outside every ordinary lookup, including the cached native Home path.
+    pub fn refresh_ownership(&mut self) {
+        let Some(profile) = self.profile() else {
+            return;
+        };
+        let ledger = Ledger::load(profile);
+        self.bots.append(&mut self.fenced);
+        (self.fenced, self.bots) = std::mem::take(&mut self.bots)
+            .into_iter()
+            .partition(|b| ledger.as_ref().map_or(true, |l| l.blocked(&b.id)));
+        self.home_gates
+            .retain(|id, _| self.bots.iter().any(|b| &b.id == id));
+    }
+
+    pub fn fenced_records(&self, claim: &Claim) -> Vec<BotRecord> {
+        self.fenced
+            .iter()
+            .filter(|b| claim.bots.contains(&b.id))
+            .cloned()
+            .collect()
+    }
+
     fn ownership_check(
         &self,
         claim: &Claim,
@@ -52,11 +80,12 @@ impl Bots {
         Ok(())
     }
 
-    fn replace_registry(&mut self, next: Vec<BotRecord>) -> Result<(), String> {
+    fn replace_registry(&mut self, mut next: Vec<BotRecord>, claim: &Claim) -> Result<(), String> {
         let file = self.file.as_ref().ok_or_else(conflict)?;
         let current = Bots::new(Some(file.clone()));
         if !current.complete
             || current.all() != self.all()
+            || current.fenced != self.fenced
             || crate::disk::saves::SAVES.waiting_for_space(file)
         {
             return Err(conflict());
@@ -65,6 +94,12 @@ impl Bots {
         if self.fail_writes {
             return Err(conflict());
         }
+        next.extend(
+            self.fenced
+                .iter()
+                .filter(|b| !claim.bots.contains(&b.id))
+                .cloned(),
+        );
         let bytes = serde_json::to_vec(&next).map_err(|_| conflict())?;
         crate::disk::saves::SAVES
             .commit(file, &bytes, 0o600)
@@ -72,6 +107,8 @@ impl Bots {
         self.home_gates
             .retain(|id, _| next.iter().any(|bot| &bot.id == id));
         self.bots = next;
+        self.fenced.clear();
+        self.refresh_ownership();
         Ok(())
     }
 
@@ -101,9 +138,10 @@ impl Bots {
     /// and the execution fence has been written. Reopening cannot re-advertise
     /// these IDs, even in an older build that knows nothing about the fence.
     pub fn park_owned(&mut self, claim: &Claim, records: &[BotRecord]) -> Result<(), String> {
+        self.refresh_ownership();
         self.ownership_check(claim, Phase::Sealed, records)?;
         let present: Vec<_> = self
-            .bots
+            .fenced
             .iter()
             .filter(|b| claim.bots.contains(&b.id))
             .cloned()
@@ -142,7 +180,7 @@ impl Bots {
             .filter(|b| !claim.bots.contains(&b.id))
             .cloned()
             .collect();
-        self.replace_registry(next)
+        self.replace_registry(next, claim)
     }
 
     /// First publication or recovery after a lost acknowledgment. A replay
@@ -193,7 +231,7 @@ impl Bots {
         if inserted != 0 && inserted != records.len() {
             return Err(conflict());
         }
-        self.replace_registry(next)
+        self.replace_registry(next, claim)
     }
 }
 
@@ -247,7 +285,13 @@ mod tests {
         Ledger::decide(a, &claim, Phase::Sealed).unwrap();
         original.fail_writes = true;
         assert!(original.park_owned(&claim, &records).is_err());
-        assert_eq!(open(a).all().len(), 6);
+        for mut registry in [original, open(a)] {
+            assert_eq!(registry.all(), [bot("local")]);
+            assert!(registry.find("first").is_none());
+            assert!(registry.home_gate("first").is_none());
+            assert_eq!(registry.fenced_records(&claim), records);
+        }
+        assert!(open(b).add_checked(bot("first")).is_err());
         for _ in 0..2 {
             open(a).park_owned(&claim, &records).unwrap();
         }

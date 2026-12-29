@@ -108,7 +108,17 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
             .reserve(&open(b), "source", &to.operation, &to.digest, &staged)
             .unwrap();
         assert_eq!(pending.records, received);
-        assert!(publish(&mut open(b), &to, &received, &rooms(b), &staged).is_err());
+        assert!(
+            publish(
+                &mut open(b),
+                &to,
+                &received,
+                publication_applied(&rooms(b), &staged).unwrap(),
+                &staged,
+                |_| panic!()
+            )
+            .is_err()
+        );
         rooms(a).park_source(&room).unwrap();
         for _ in 0..2 {
             seal(&mut open(a), &from).unwrap();
@@ -137,8 +147,22 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
             }
         } else {
             rooms(b).apply_transfer(&staged, &[]).unwrap();
-            for _ in 0..2 {
-                publish(&mut open(b), &to, &received, &rooms(b), &staged).unwrap();
+            for event in [17, 22] {
+                publish(
+                    &mut open(b),
+                    &to,
+                    &received,
+                    publication_applied(&rooms(b), &staged).unwrap(),
+                    &staged,
+                    |_| {
+                        assert!(!Ledger::load(b).unwrap().blocked("lead"));
+                        event
+                    },
+                )
+                .unwrap();
+                for id in &to.bots {
+                    assert_eq!(open(b).find(id).unwrap().items_seen, 17);
+                }
                 assert_eq!(
                     rooms(b).export_room(&room.id).unwrap().members,
                     room.members
