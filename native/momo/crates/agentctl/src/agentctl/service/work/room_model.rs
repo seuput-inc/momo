@@ -503,7 +503,8 @@ impl AgentControl {
     }
 
     /// A successful switch may rename a chat. A newer pick, even for another backend with the same id, still waits.
-    pub async fn bot_model_applied(&self, change: ChatModelChange) -> String {
+    /// None means the level is still unconfirmed. No turn may start on that selection.
+    pub async fn bot_model_applied(&self, change: ChatModelChange) -> Option<String> {
         let ChatModelChange {
             selection,
             effort,
@@ -532,10 +533,13 @@ impl AgentControl {
             })
             .await;
         let now = current().unwrap_or(chat);
-        if applied && let Some(due) = due {
+        if !applied {
+            return None;
+        }
+        if let Some(due) = due {
             self.finish_model_pick(&bot, &now, &due);
         }
-        now
+        Some(now)
     }
 
     fn finish_model_pick(&self, bot: &str, chat: &str, due: &Pick) {
@@ -666,7 +670,9 @@ impl AgentControl {
             eprintln!("[rooms] selection failed: {}", error.message());
             return Err(needs_account());
         }
-        let now = self.bot_model_applied(change).await;
+        let Some(now) = self.bot_model_applied(change).await else {
+            return Ok(None);
+        };
         let due = self
             .bots()
             .find(bot)

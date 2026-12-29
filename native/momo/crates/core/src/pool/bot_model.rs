@@ -104,7 +104,13 @@ impl Ctx {
             return Err(super::routes::session_changed());
         }
         super::selection::apply_selection(self, win, &change.selection, Some(token)).await?;
-        control.bot_model_applied(change).await;
+        // Even a level timeout precedes delivery. Refuse this start so the input is safe to retry.
+        if control.bot_model_applied(change).await.is_none() {
+            return Err(Fault::new(
+                "thinking_level_failed",
+                "The selected thinking level could not be confirmed. Your message was not sent.",
+            ));
+        }
         Ok(())
     }
 }
@@ -233,6 +239,130 @@ mod tests {
         sidecar::unregister_test_lane(&group_account.id);
         sidecar::unregister_test_lane(&other.id);
         service::test_unregister(PORT);
+    }
+
+    #[tokio::test]
+    async fn home_retries_the_same_input_once_after_a_refused_group_level() {
+        use crate::agentctl::journal::bots::GroupModel;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        // The desktop hub owns instance zero for the process lifetime.
+        let dir = tempfile::tempdir().unwrap();
+        const CHILD: &str = "MOMO_TEST_HOME_EFFORT";
+        if std::env::var_os(CHILD).is_none() {
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .env("MOMO_TEST_MOMO_HOME", dir.path())
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            assert!(
+                result.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return;
+        }
+        crate::server::registry();
+        const TAB: &str = "paired-holder";
+        let home = "/test/held.jsonl";
+        let (events, _tx, _rx) = crate::server::Events::capture();
+        let mut seen = sidecar::register_test_command_lane_with_state(
+            TAB,
+            Some(json!({"backend":{"kind":"direct_api","provider":"google"}})),
+        );
+        let control = pool::selection::tests::bot_control(&events, PORT, dir.path(), home);
+        static ATTEMPTS: AtomicUsize = AtomicUsize::new(0);
+        control.host.port().test_attach(|method, args| {
+            assert_eq!(method, "command");
+            assert_eq!(
+                args["command"],
+                json!({"type":"set_thinking_level","level":"auto"})
+            );
+            Box::pin(async {
+                match ATTEMPTS.fetch_add(1, Ordering::Relaxed) {
+                    0 => Ok(json!({"success":false,"error":"level refused"})),
+                    1 => Err(crate::server::Fault::new("timeout", "level timed out")),
+                    _ => Ok(json!({"success":true})),
+                }
+            })
+        });
+        service::test_register(PORT, control.clone());
+        let registry = crate::accounts::registry_for_dir(dir.path());
+        let [account, _] = pool::turn::quota_accounts(&registry);
+        control
+            .bots()
+            .pick_group_model(
+                "ada",
+                account.backend,
+                Some(account.cached_models[0].id.clone()),
+                GroupModel {
+                    effort: Some("auto".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let selection = control
+            .bot_model_for_turn(dir.path().to_str().unwrap(), home, TAB, None, None)
+            .unwrap()
+            .unwrap()
+            .selection;
+        let folder = dir.path().display().to_string();
+        pool::on_pool(Some(pool::DESKTOP), move |_| {
+            Box::pin(async move {
+                let owner = crate::hub::Local {
+                    ask: |_, method, _| {
+                        let switched = method == "switchBackend";
+                        Box::pin(async move { Ok(json!({"switched":switched})) })
+                    },
+                    push: |_, _| {},
+                };
+                crate::hub::open_local(&pool::KIND, pool::DESKTOP, &json!({}), owner).unwrap();
+                pool::ctx_of(pool::DESKTOP).unwrap().with(|p| {
+                    p.accounts_override = Some(registry);
+                    let mut entry = Entry::new(1, TAB.into(), 7, "agent".into(), "ready".into());
+                    entry.cwd = Some(folder);
+                    entry.session_file = Some(home.into());
+                    entry.local_lane = sidecar::local_lane(TAB);
+                    entry.backend = Some(account.backend);
+                    entry.account_id = Some(selection.account_id);
+                    entry.model_id = Some(selection.model_id);
+                    p.windows.entry(7).or_default();
+                    p.entries.push(entry);
+                });
+            })
+        })
+        .await
+        .unwrap();
+        let prompt = json!({"type":"prompt","message":"keep this input"});
+        for refused in [true, true, false] {
+            let ticket = pool::turn::reserve_turn(Some(pool::DESKTOP), 7, Some(TAB.into()))
+                .await
+                .unwrap()
+                .unwrap()
+                .with_page_input();
+            let answer = ticket
+                .send(prompt.clone(), sidecar::COMMAND_TIMEOUT, None, None)
+                .await;
+            ticket.finish(answer.is_err()).await.unwrap();
+            if refused {
+                assert_eq!(answer.unwrap_err().code, "thinking_level_failed");
+                assert!(seen.try_recv().is_err());
+            } else {
+                assert_eq!(answer.unwrap()["success"], true);
+                assert_eq!(seen.try_recv().unwrap()["message"], prompt["message"]);
+                assert!(seen.try_recv().is_err());
+            }
+            assert_eq!(
+                control.bots().find("ada").unwrap().owes_model(home),
+                refused
+            );
+        }
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 3);
+        service::test_unregister(PORT);
+        control.host.port().close();
+        pool::peer::test_close().await;
     }
 
     #[test]
