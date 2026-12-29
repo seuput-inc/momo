@@ -50,13 +50,14 @@ export function TransferPlan({
 		new Set(roles.map(row => row.next?.id)).size !== roles.length;
 	const moving = rows.filter(r => r.moving);
 	const mixed = moving.length > 0 && rows.some(r => r.next && r.next.id !== r.id);
-	const leaders = matched.filter(
+	const eligible = matched.filter(
 		bot =>
 			(!moving.length || moving.some(row => row.id === bot.id)) &&
 			bot.device === device &&
 			!bot.paused &&
 			!rows.some(row => row.next === bot && row.source?.bot?.paused),
 	);
+	const leaders = [...new Map(eligible.map(bot => [bot.id, bot])).values()];
 	const target = devices.find(entry => entry.value === device && !entry.disabled);
 	const missing = rows.some(row => !row.source?.bot);
 	const ready =
