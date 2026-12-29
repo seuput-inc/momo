@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.65] - 2026-12-29
+
+휴대폰에서 다시 연결할 때 놓친 답변을 불러오고, 메시지를 보낸 뒤 위로 스크롤하면 읽던 위치를 유지합니다.
+
+- **휴대폰 채팅** — 연결은 살아 있는데 대화 기록을 불러오다 멈추면 Momo가 기록을 다시 요청합니다. 다시 연결하는 도중에 한 번 더 끊겨도 다음 연결에서 놓친 답변을 확인해 채웁니다.
+- **자동 스크롤** — 일반 채팅과 그룹 채팅에서 메시지 전송이 확인되면 보낸 화면만 최신 메시지로 이동합니다. 그사이 위로 스크롤했다면 읽던 위치에 그대로 머뭅니다. 그룹 채팅의 ‘최신으로 이동’ 버튼은 답변을 가리지 않도록 본문 옆으로 옮겼습니다.
+- **작업자 역할** — 이 컴퓨터에서 작업자 역할을 확인할 때 계정의 사용 한도를 다 쓴 경우와 계정 정보를 읽지 못한 경우를 구분합니다.
+- **테스트** — Rust 테스트 결과 중간에 다른 출력이 끼어도 실패를 집계하고, 잘리거나 서로 모순되는 결과는 집계에서 제외합니다. Windows의 Home 스킬 테스트와 macOS의 빌드 파일 정리 테스트가 각각 다른 테스트의 영향을 덜 받도록 분리했습니다.
+
+<!-- en -->
+
+Momo catches up on missed replies when your phone reconnects and keeps your place if you scroll up after sending a message.
+
+- **Phone chat** — If loading chat history stalls while your phone is still connected, Momo requests it again. If the connection drops again during recovery, Momo checks for missed replies the next time it connects.
+- **Auto-scroll** — In regular and group chats, only the view you sent from jumps to the latest message when the send is confirmed. If you’ve scrolled up in the meantime, you keep your place. The “Jump to latest” button now sits beside group replies so it doesn’t cover the text.
+- **Worker roles** — When checking a worker role on this computer, Momo distinguishes an account that has reached its usage limit from a failed account lookup.
+- **Tests** — Momo counts Rust test failures even when other output interrupts a result line and skips incomplete or conflicting results. The Home skill tests on Windows and the build cleanup test on macOS now run separately from tests that could interfere with them.
+
 ## [0.18.64] - 2026-12-29
 
 요청마다 선택한 모델에 맞춰 속도를 적용하고 좁은 창에서도 봇 태그 목록과 인라인 카드, 작업상자를 읽기 쉽게 했습니다.
