@@ -1556,6 +1556,41 @@ fn journal_owner(registry: &AccountRegistry, handle: &ResumeHandle) -> Option<St
         .then_some(id)
 }
 
+/// A role with no eligible account is a successful lookup with no backend.
+/// Never substitute the caller's backend for it or mask a binding error.
+pub(super) fn local_worker_backend(
+    registry: &AccountRegistry,
+    current: BackendId,
+    request: &Value,
+) -> R<Option<BackendId>> {
+    let route = &request["workerRoute"];
+    if route.is_null() || request["requestedModel"].is_string() {
+        return Ok(worker_start(registry, current, request)?.backend);
+    }
+    let (accounts, config) = registry.launch_snapshot().map_err(failed)?;
+    let selected = select_from_accounts(
+        registry,
+        &worker_launch(route),
+        &accounts,
+        &config,
+        None,
+        true,
+    )?;
+    selected_worker_backend(registry, &selected)
+}
+
+fn selected_worker_backend(registry: &AccountRegistry, selected: &Value) -> R<Option<BackendId>> {
+    selected["accountId"]
+        .as_str()
+        .map(|id| {
+            registry
+                .resolve_session(id)
+                .map(|binding| binding.backend)
+                .map_err(|message| Fault::new("needs_account", message))
+        })
+        .transpose()
+}
+
 /// The capability check and the actual spawn both resolve on the execution host.
 /// A named catalog row must start on its owning account. A lane's set_model
 /// cannot change backends. Live-only stock models still need the child's RPC.
@@ -1573,15 +1608,7 @@ pub(super) fn worker_start(
     // Only pin the backend for a role. The actual launch still ranks its
     // eligible siblings by quota and records the assignment exactly once.
     let selected = select_launch(registry, &worker_launch(&request["workerRoute"]))?;
-    let backend = match selected["accountId"].as_str() {
-        Some(id) => {
-            registry
-                .resolve_session(id)
-                .map_err(|message| Fault::new("needs_account", message))?
-                .backend
-        }
-        None => current,
-    };
+    let backend = selected_worker_backend(registry, &selected)?.unwrap_or(current);
     Ok(Acquire {
         backend: Some(backend),
         ..Default::default()
@@ -2010,6 +2037,16 @@ pub(super) mod tests {
                 row["cachedModels"] =
                     json!([{"id":"gpt-test","provider":"openai-codex","name":"Test"}]);
                 match *id {
+                    "claude" => {
+                        row["backend"] = json!(BackendId::ProviderCli(
+                            crate::agent::ProviderCliKind::ClaudeCode
+                        ));
+                        row["label"] = json!("Claude Code");
+                        row["storageSpec"] = json!({"kind":"managed_cli_home","isolated":true,
+                            "relative_dir":"claude_code/fixture","env_var":"CLAUDE_CONFIG_DIR"});
+                        row["cachedModels"] =
+                            json!([{"id":"claude-opus-5-6","name":"Opus","provider":"anthropic"}]);
+                    }
                     "two-models" => {
                         let extra =
                             json!({"id":"gpt-extra","provider":"openai-codex","name":"Extra"});
@@ -2450,6 +2487,41 @@ pub(super) mod tests {
             paired_worker_backend(&registry, &params).unwrap(),
             Value::Null
         );
+    }
+
+    #[test]
+    fn local_review_probe_distinguishes_cooldown_from_lookup_failure() {
+        use crate::agent::ProviderCliKind::{ClaudeCode, Codex};
+        let profile = tempfile::tempdir().unwrap();
+        let registry = explicit_accounts(profile.path(), &["codex", "claude"]);
+        let current = BackendId::ProviderCli(Codex);
+        let review = BackendId::ProviderCli(ClaudeCode);
+        let config = serde_json::from_value(json!({
+            "worker":{"accountId":"codex","modelId":"gpt-test"},
+            "review":{"accountId":"claude","modelId":"claude-opus-5-6"}
+        }))
+        .unwrap();
+        assert!(registry.orchestration_update(config).ok);
+        let request = json!({"workerRoute":{"role":"review","slot":0}});
+        let probe = |request: &Value| local_worker_backend(&registry, current, request);
+        assert_eq!(probe(&request).unwrap(), Some(review));
+        let book = crate::usage::book_for_dir(profile.path());
+        book.cool_down(
+            "claude",
+            review.canonical_name(),
+            crate::clock::now_ms() + 60_000,
+        );
+        assert_eq!(
+            probe(&json!({"workerRoute":{"role":"worker","slot":0}})).unwrap(),
+            Some(current)
+        );
+        assert!(worker_start(&registry, current, &request).is_err());
+        assert_eq!(probe(&request).unwrap(), None);
+        let broken = tempfile::tempdir().unwrap();
+        let unreadable = crate::accounts::registry_for_dir(broken.path());
+        std::fs::create_dir(unreadable.accounts_file()).unwrap();
+        assert!(local_worker_backend(&unreadable, current, &request).is_err());
+        assert!(book.assignments_snapshot().is_empty());
     }
 
     #[test]
