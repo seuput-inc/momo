@@ -17,7 +17,9 @@ mod tests;
 /// Apply the same selection to source capture and destination binding. An
 /// unchanged id is a member staying with its current bot on either computer.
 /// Such a member requires no transcript lookup, even when its host is offline.
-/// A handoff to another existing member requires a separate roles entry.
+/// Pass a private copy of the approved mapping overlaid with validated roles.
+/// This selection is only for board history, never authorship or read cursors.
+/// One handoff can target a member whose own identity stays in the room.
 /// RoomRecord has no device field. The host verifies device membership and
 /// owner confirmation, and Binding checks the destination's local registry.
 pub fn moved(
@@ -41,7 +43,7 @@ pub fn moved(
         if source == target {
             continue;
         }
-        if !targets.insert(target) || mapping.contains_key(target) {
+        if !targets.insert(target) || mapping.get(target).is_some_and(|next| next != target) {
             return Err(invalid());
         }
         moving.insert(source.clone(), target.clone());

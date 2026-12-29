@@ -710,12 +710,20 @@ fn five_handoffs_to_existing_members_preserve_all_twelve_boards() {
         .map(|id| (id.clone(), id.clone()))
         .collect();
     let mut roles = BTreeMap::new();
-    assert!(moved_with_roles(&room, &plan, &roles).unwrap().is_empty());
+    assert!(moved(&room, &plan).unwrap().is_empty());
     for (source, target) in sources.iter().zip(&targets).take(5) {
         assert_eq!(source.name, target.name);
         roles.insert(source.id.clone(), target.id.clone());
     }
-    let mapping = moved_with_roles(&room, &plan, &roles).unwrap();
+    // Only the board selection receives the host's validated role overlay.
+    let mut selection = plan.clone();
+    selection.extend(roles.clone());
+    assert_eq!(selection.len(), 12);
+    assert_eq!(
+        selection.iter().filter(|(id, target)| id == target).count(),
+        7
+    );
+    let mapping = moved(&room, &selection).unwrap();
     assert_eq!(mapping, roles);
     assert_eq!(plan.len(), 12);
     assert!(plan.iter().all(|(id, target)| id == target));
@@ -755,6 +763,10 @@ fn five_handoffs_to_existing_members_preserve_all_twelve_boards() {
     let view = owner_history(&archive).unwrap();
     let boards = view["boards"].as_array().unwrap();
     assert_eq!(boards.len(), 5);
+    for retained in [&sources[5], &targets[5]] {
+        assert!(!view.to_string().contains(&retained.id));
+        assert_eq!(selection[&retained.id], retained.id);
+    }
     for (n, board) in boards.iter().enumerate() {
         assert_eq!(board["sourceBot"], sources[n].id);
         assert_eq!(board["targetBot"], targets[n].id);
