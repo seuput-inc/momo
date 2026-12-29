@@ -1,0 +1,479 @@
+use super::super::{EVENTS_KEPT, ItemLink, ItemMailState, ItemQuestion, ItemWait, MemoryAuthor};
+use super::*;
+use crate::agentctl::rules::mail::MailKind;
+use serde_json::json;
+use tempfile::tempdir;
+
+fn bot(id: &str) -> BotRecord {
+    BotRecord {
+        id: id.into(),
+        name: "Same display name".into(),
+        home: Some(format!("home-{id}")),
+        sessions: vec![format!("home-{id}"), format!("room-{id}")],
+        room_chats: vec![format!("room-{id}")],
+        folder: format!("/bot-{id}"),
+        items_seen: 3,
+        paused: true,
+        reach: vec!["grant-must-stay-local".into()],
+        auto_approve: true,
+        ..Default::default()
+    }
+}
+
+fn item(id: &str, bot: &str) -> ItemRecord {
+    ItemRecord {
+        bot: bot.into(),
+        id: id.into(),
+        title: id.into(),
+        session: format!("room-{bot}"),
+        status: "planned".into(),
+        ..Default::default()
+    }
+}
+
+fn source(store: &mut Items) {
+    store.new_board("a");
+    store.add(item("elsewhere", "remote")).unwrap();
+    let mut row = item("old", "a");
+    row.status = "needs_you".into();
+    row.question = Some(ItemQuestion {
+        text: "choose".into(),
+        ..Default::default()
+    });
+    row.event("then", "bot", "asked", Some("choose"));
+    for _ in 0..EVENTS_KEPT + 8 {
+        row.event("then", "bot", "commented", Some("note"));
+    }
+    let mut row = store.add(row).unwrap();
+    let q = row.question.take().unwrap().id;
+    row.status = "done".into();
+    row.closed = Some(1.);
+    row.version += 1;
+    let answered = row.event("later", "owner", "answered", Some("choice"));
+    answered.question = Some(q);
+    answered.request = Some("receipt".into());
+    let notice = |path: &str| {
+        (
+            path.to_owned(),
+            Mail::new(path, "owner", "Owner", "", MailKind::Question, "choice", 1.),
+        )
+    };
+    store
+        .commit_owner_scoped(
+            vec![row],
+            Some("receipt"),
+            None,
+            &[notice("room-a"), notice("room-remote")],
+            &["old", "elsewhere"],
+            &[("elsewhere", None)],
+        )
+        .unwrap();
+    let mut row = item("waiting", "a");
+    row.status = "waiting".into();
+    row.wait = Some(ItemWait {
+        text: "hold".into(),
+        ..Default::default()
+    });
+    row.after = Some("old".into());
+    for kind in ["schedule", "session", "file"] {
+        row.links.push(ItemLink {
+            kind: kind.into(),
+            target: format!("original-{kind}"),
+            ..Default::default()
+        });
+    }
+    row.work = Some(
+        serde_json::from_value(json!({
+            "generation":3, "requestedBy":"room-a", "released":true,
+            "effectKey":"private-launch", "processTag":"private-tag", "session":"worker"
+        }))
+        .unwrap(),
+    );
+    row.mail.insert(
+        "delivery".into(),
+        ItemMail {
+            generation: 3,
+            sender: "room-a".into(),
+            session: "worker".into(),
+            device: None,
+            input: "prior delivery".into(),
+            at: 4.,
+            state: ItemMailState::Pending("held".into()),
+        },
+    );
+    store.add(row).unwrap();
+    let mut row = item("open", "a");
+    row.status = "needs_you".into();
+    row.question = Some(ItemQuestion {
+        text: "another".into(),
+        ..Default::default()
+    });
+    row.event("today", "bot", "asked", Some("another"));
+    store.add(row).unwrap();
+    for id in ["a", "remote"] {
+        let mut delta = MemoryChange::by(MemoryAuthor {
+            kind: "owner".into(),
+            ..Default::default()
+        });
+        delta.added.push(format!("change-{id}"));
+        store.memory_append(id, &delta, 4.).unwrap();
+        store.record_question(QuestionEntry {
+            key: format!("key-{id}"),
+            source: "approval".into(),
+            outcome: "answered".into(),
+            session: Some(format!("home-{id}")),
+            confirmed: Some(true),
+            at: 9,
+            ..Default::default()
+        });
+    }
+}
+
+fn snapshot(store: &Items) -> Snapshot {
+    read(
+        store,
+        &[bot("a"), bot("remote")],
+        &BTreeSet::from(["a".into()]),
+        |_, path| Ok(vec![json!({"role":"assistant","content":path})]),
+    )
+    .unwrap()
+}
+
+#[test]
+fn captures_retained_history_and_scopes_shared_requests_without_replaying_them() {
+    let root = tempdir().unwrap();
+    let file = root.path().join("items.json");
+    let mut store = Items::new(Some(file.clone())).unwrap();
+    source(&mut store);
+    let snap = snapshot(&store);
+    let board = &snap.boards["a"];
+    assert_eq!(board.items.len(), 3);
+    assert_eq!(board.last_issued, Some(3));
+    assert_eq!(board.items_seen, 3);
+    assert!(board.paused);
+    assert_eq!(board.chats.len(), 2);
+    assert_eq!(board.room_chats, ["room-a"]);
+    let old = &board.items[0].item;
+    assert_eq!(old.events.len(), EVENTS_KEPT + 10);
+    assert_eq!(old.events.last().unwrap().question, Some(old.events[0].id));
+    assert_eq!(store.get("old").unwrap().events.len(), EVENTS_KEPT);
+    assert_eq!(board.items[1].item.after.as_deref(), Some("old"));
+    assert_eq!(board.items[1].item.wait.as_ref().unwrap().text, "hold");
+    assert_eq!(board.items[1].item.links.len(), 3);
+    assert_eq!(board.items[1].assignment.as_ref().unwrap().generation, 3);
+    assert_eq!(board.items[1].deliveries.len(), 1);
+    assert_eq!(
+        board.items[2].item.question.as_ref().unwrap().id,
+        board.items[2].item.events[0].id
+    );
+    assert_eq!(board.changes.len(), 1);
+    assert_eq!(snap.questions.len(), 2);
+    assert_eq!(snap.questions[1].confirmed, Some(true));
+    assert_eq!(snap.notices.len(), 1);
+    assert_eq!(snap.requests["receipt"].ids, ["old"]);
+    let bytes = serde_json::to_string(&snap).unwrap();
+    for excluded in [
+        "elsewhere",
+        "remote",
+        "private-launch",
+        "private-tag",
+        "grant-must-stay-local",
+        "autoApprove",
+    ] {
+        assert!(!bytes.contains(excluded));
+    }
+    assert!(serde_json::from_str::<Snapshot>(&bytes).unwrap() == snap);
+    drop(store);
+    let store = Items::new(Some(file)).unwrap();
+    assert!(snapshot(&store) == snap);
+    assert_eq!(store.pending_mail().unwrap().len(), 2);
+    assert_eq!(store.pending_worker_mail().len(), 1);
+}
+
+#[test]
+fn rejects_ambiguous_bots_missing_transcripts_and_cross_board_references() {
+    let mut store = Items::new(None).unwrap();
+    source(&mut store);
+    let ids = BTreeSet::from(["a".to_owned()]);
+    let attempt = |bots: &[BotRecord]| read(&store, bots, &ids, |_, _| Ok(Vec::new()));
+    assert!(attempt(&[bot("a"), bot("a")]).is_err());
+    assert!(attempt(&[bot("else")]).is_err());
+    let mut other = bot("other");
+    other.sessions.push("room-a".to_owned());
+    assert!(attempt(&[bot("a"), other]).is_err());
+    assert!(read(&store, &[bot("a")], &ids, |_, _| Err(invalid())).is_err());
+    let snap = snapshot(&store);
+    let mut damaged = snap.clone();
+    damaged.boards.get_mut("a").unwrap().items[1].item.after = Some("elsewhere".into());
+    assert!(damaged.validate().is_err());
+    let mut damaged = snap.clone();
+    damaged.boards.get_mut("a").unwrap().items[0].item.after = Some("waiting".into());
+    assert!(damaged.validate().is_err());
+    let mut damaged = snap.clone();
+    damaged.boards.get_mut("a").unwrap().items[1].item.number = 1;
+    assert!(damaged.validate().is_err());
+    let mut damaged = snap.clone();
+    // A retained event of another item cannot identify this question.
+    damaged.boards.get_mut("a").unwrap().items[2]
+        .item
+        .question
+        .as_mut()
+        .unwrap()
+        .id = snap.boards["a"].items[0].item.events[0].id;
+    assert!(damaged.validate().is_err());
+    let mut damaged = snap.clone();
+    damaged.questions[0].bot = Some("other".into());
+    assert!(damaged.validate().is_err());
+    let mut damaged = snap.clone();
+    damaged
+        .requests
+        .get_mut("receipt")
+        .unwrap()
+        .ids
+        .push("elsewhere".into());
+    assert!(damaged.validate().is_err());
+    store.unsaved_questions.push(QuestionEntry::default());
+    assert!(read(&store, &[bot("a")], &ids, |_, _| Ok(Vec::new())).is_err());
+}
+
+#[tokio::test]
+async fn native_chats_preserve_messages_without_account_or_resume_authority() {
+    use crate::agent::journal::{JournalEntry, JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::agentctl::service::host::HostState;
+    let root = tempdir().unwrap();
+    let profile = root.path();
+    let mut owner = bot("a");
+    owner.folder = profile.join("folder").display().to_string();
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let native = "test-native-home";
+    let id = cli_journal_id(backend, native);
+    let store = JournalStore::new(profile.join("agent-journals"));
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = Some(owner.folder.clone().into());
+    header
+        .metadata
+        .insert("accountId".into(), "local-only".into());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), native.into());
+    let path = store.create_new(&header).unwrap();
+    store
+        .append_entry(
+            &id,
+            &JournalEntry::Message {
+                seq: 1,
+                timestamp_ms: 1,
+                message: serde_json::from_value(
+                    json!({"role":"user","content":"retained message"}),
+                )
+                .unwrap(),
+            },
+        )
+        .unwrap();
+    store
+        .append_mail(
+            &id,
+            &crate::agent::journal::SessionMail {
+                key: "momo-mail:notice".into(),
+                details: json!({"kind":"note"}),
+                content: json!("retained report"),
+                wake: false,
+                folded: false,
+                timestamp: 2,
+                accepted: true,
+            },
+        )
+        .unwrap();
+    let state = HostState {
+        prefs_file: Some(profile.join("prefs.json").display().to_string()),
+        ..Default::default()
+    };
+    owner.home = Some(native.into());
+    owner.sessions = vec![native.into()];
+    owner.room_chats.clear();
+    let ctx = crate::ipc::IpcContext {
+        caller: serde_json::from_value(json!({"key":"fixture","window":1})).unwrap(),
+        user_data: Some(profile.to_owned()),
+    };
+    let records = [owner.clone()];
+    let selection = BTreeSet::from([owner.id.clone()]);
+    let store_items = Items::new(None).unwrap();
+    let pending = Transcripts::load(&ctx, &state, &records, &selection)
+        .await
+        .unwrap();
+    let mut changed = owner.clone();
+    changed.paused = false;
+    assert!(pending.capture(&store_items, &[changed], &state).is_err());
+    let captured = Transcripts::load(&ctx, &state, &records, &selection)
+        .await
+        .unwrap()
+        .capture(&store_items, &records, &state)
+        .unwrap();
+    let read =
+        |bot: &BotRecord, hidden: &[String]| chats::native(profile, &state, hidden, bot, native);
+    let rows = read(&owner, &[]).unwrap();
+    assert_eq!(captured.boards["a"].chats[native], rows);
+    assert_eq!(rows[0]["content"][0]["text"], "retained message");
+    assert_eq!(rows[1]["content"], "retained report");
+    assert!(!json!(rows).to_string().contains("local-only"));
+    assert!(read(&bot("other"), &[]).is_err());
+    assert!(read(&owner, &[native.into()]).is_err());
+    assert!(read(&owner, &[crate::sessions::journal_ref(backend, &id)]).is_err());
+    let mut body = std::fs::read(&path).unwrap();
+    body.extend_from_slice(b"{bad");
+    std::fs::write(&path, &body).unwrap();
+    assert!(read(&owner, &[]).is_err());
+    assert_eq!(std::fs::read(path).unwrap(), body);
+}
+
+#[test]
+fn bindings_require_exact_ids_a_distinct_owner_and_stopped_workers() {
+    let mut store = Items::new(None).unwrap();
+    source(&mut store);
+    let snap = snapshot(&store);
+    let mut target = Items::new(None).unwrap();
+    source(&mut target);
+    let map = BTreeMap::from([("a".into(), "target".into())]);
+    let local = bot("target");
+    let bind = |snap: &Snapshot, target: &Items, bots: &[BotRecord], mapping: &_| {
+        Binding::checked("move", target, bots, snap, mapping)
+    };
+    assert!(bind(&snap, &store, std::slice::from_ref(&local), &map).is_err());
+    assert!(bind(&snap, &target, &[bot("other")], &map).is_err());
+    assert!(
+        bind(
+            &snap,
+            &target,
+            std::slice::from_ref(&local),
+            &BTreeMap::new()
+        )
+        .is_err()
+    );
+    let mut active = local.clone();
+    active.paused = false;
+    assert!(bind(&snap, &target, &[active], &map).is_err());
+    let mut working = snap.clone();
+    let work = working.boards.get_mut("a").unwrap().items[1]
+        .assignment
+        .as_mut()
+        .unwrap();
+    work.released = false;
+    work.revoked = true;
+    assert!(bind(&working, &target, std::slice::from_ref(&local), &map).is_err());
+    let mut two = snap.clone();
+    two.boards.insert(
+        "b".into(),
+        read_board(&store.db, &BotRecord::default(), BTreeMap::new()).unwrap(),
+    );
+    let mut both = map.clone();
+    both.insert("b".into(), "target".into());
+    assert!(bind(&two, &target, std::slice::from_ref(&local), &both).is_err());
+    let accepted = bind(&snap, &target, std::slice::from_ref(&local), &map).unwrap();
+    assert!(accepted == bind(&snapshot(&store), &target, &[local], &map).unwrap());
+}
+
+#[test]
+fn collision_retry_restart_and_rollback_never_mutate_or_deliver_on_either_host() {
+    let src = tempdir().unwrap();
+    let dst = tempdir().unwrap();
+    let dir = tempdir().unwrap();
+    let src_file = src.path().join("items.json");
+    let dst_file = dst.path().join("items.json");
+    let mut from = Items::new(Some(src_file.clone())).unwrap();
+    let mut to = Items::new(Some(dst_file.clone())).unwrap();
+    source(&mut from);
+    source(&mut to);
+    let bots = [bot("target"), bot("other")];
+    // Force the same immutable item id, number, question event and request keys
+    // in both databases, and a second number collision on the mapped board.
+    to.new_board("target");
+    to.add(item("existing", "target")).unwrap();
+    let before = snapshot(&to);
+    let snap = snapshot(&from);
+    let mapping = BTreeMap::from([("a".into(), "target".into())]);
+    let proof = Binding::checked("move", &to, &bots, &snap, &mapping).unwrap();
+    let old = Archive::stage(dir.path(), &mut to, &bots, &proof, snap.clone()).unwrap();
+    let retry = Archive::stage(dir.path(), &mut to, &bots, &proof, snap.clone()).unwrap();
+    assert!(old == retry);
+    let path = dir.path().join("board-history.json");
+    let bytes = std::fs::read(&path).unwrap();
+    let other = Binding::checked(
+        "move",
+        &to,
+        &bots,
+        &snap,
+        &BTreeMap::from([("a".into(), "other".into())]),
+    )
+    .unwrap();
+    assert!(Archive::stage(dir.path(), &mut to, &bots, &other, snap.clone()).is_err());
+    assert!(Archive::rollback(dir.path(), &mut to, &other).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    from.add(item("extra", "a")).unwrap();
+    assert!(Archive::stage(dir.path(), &mut to, &bots, &proof, snapshot(&from)).is_err());
+    drop((from, to));
+    let from = Items::new(Some(src_file)).unwrap();
+    let mut to = Items::new(Some(dst_file.clone())).unwrap();
+    let proof: Binding = serde_json::from_slice(&serde_json::to_vec(&proof).unwrap()).unwrap();
+    let recovered = Archive::recover(dir.path(), &to, &proof).unwrap();
+    assert!(recovered.records() == Some(&snap));
+    assert!(Archive::recover(dir.path(), &from, &proof).is_err());
+    assert!(snapshot(&to) == before);
+    assert_eq!(to.write_address("target", "#1").unwrap().id, "existing");
+    assert_eq!(to.next_number("target"), 2);
+    assert_eq!(to.pending_worker_mail().len(), 1);
+    assert_eq!(to.pending_mail().unwrap().len(), 2);
+    assert_eq!(from.pending_mail().unwrap().len(), 2);
+    assert!(from.get("extra").is_some());
+    assert!(!to.mail_wakes_session("room-target").unwrap());
+    Archive::rollback(dir.path(), &mut to, &proof).unwrap();
+    Archive::rollback(dir.path(), &mut to, &proof).unwrap();
+    drop(to);
+    let mut to = Items::new(Some(dst_file)).unwrap();
+    assert!(
+        Archive::recover(dir.path(), &to, &proof)
+            .unwrap()
+            .records()
+            .is_none()
+    );
+    assert!(Archive::stage(dir.path(), &mut to, &bots, &proof, snap).is_err());
+    assert!(snapshot(&to) == before);
+    assert_eq!(to.write_address("target", "#1").unwrap().id, "existing");
+}
+
+#[test]
+fn damaged_stage_is_never_reinterpreted_as_absent() {
+    let dir = tempdir().unwrap();
+    let mut from = Items::new(None).unwrap();
+    source(&mut from);
+    let snap = snapshot(&from);
+    let mut to = Items::new(None).unwrap();
+    let bots = [bot("target")];
+    let proof = Binding::checked(
+        "move",
+        &to,
+        &bots,
+        &snap,
+        &BTreeMap::from([("a".into(), "target".into())]),
+    )
+    .unwrap();
+    Archive::stage(dir.path(), &mut to, &bots, &proof, snap.clone()).unwrap();
+    let path = dir.path().join("board-history.json");
+    let bytes = std::fs::read(&path).unwrap();
+    let mut edited: Value = serde_json::from_slice(&bytes).unwrap();
+    edited["records"]["boards"]["a"]["items"][0]["item"]["title"] = json!("different");
+    for bad in [
+        serde_json::to_vec(&edited).unwrap(),
+        bytes[..bytes.len() / 2].to_vec(),
+    ] {
+        std::fs::write(&path, &bad).unwrap();
+        assert!(Archive::recover(dir.path(), &to, &proof).is_err());
+        assert!(Archive::stage(dir.path(), &mut to, &bots, &proof, snap.clone()).is_err());
+        assert!(Archive::rollback(dir.path(), &mut to, &proof).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), bad);
+    }
+    assert!(to.get("old").is_none());
+    assert!(to.pending_mail().unwrap().is_empty());
+    assert!(to.pending_worker_mail().is_empty());
+    assert!(to.receipt("receipt").unwrap().is_none());
+}
