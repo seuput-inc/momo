@@ -396,6 +396,7 @@ function SessionTranscript({
 
 	const parentRef = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
+	const rowsRef = useRef<HTMLDivElement>(null);
 	// The rows a picture viewer opened over the transcript checks its pictures against (common/gallery-rows.ts).
 	const [galleryRows] = useState(createGalleryRows);
 	useLayoutEffect(() => galleryRows.set(rowKeys), [galleryRows, rowKeys]);
@@ -480,7 +481,13 @@ function SessionTranscript({
 					// growth its room without resizing the canvas's content box: the observer below watches that one, and
 					// a resize it cannot be told of within the frame is reported as an error of the page.
 					const room = instance.getTotalSize() - canvasHeightRef.current;
-					if (room > 0) canvas.style.paddingBottom = `${room}px`;
+					canvas.style.paddingBottom = room > 0 ? `${room}px` : "";
+					// A shorter reply would leave an empty strip at the bottom of the old canvas
+					// for one paint. Offset the rows by the scroll distance the next commit removes.
+					// A transcript that fits in the viewport stays aligned to the top.
+					const shift = room < 0 ? Math.min(-room, canvasHeightRef.current - view.clientHeight) : 0;
+					const layer = rowsRef.current;
+					if (layer) layer.style.transform = shift > 0 ? `translateY(${shift}px)` : "";
 					scrollTranscriptToTail(instance, view);
 				}
 				followTailRef.current = false;
@@ -674,11 +681,13 @@ function SessionTranscript({
 	}
 	const totalSize = virtualizer.getTotalSize();
 	const virtualItems = virtualizer.getVirtualItems();
-	// The rendered height takes over from the padding that stood in for it.
+	// The rendered height takes over from the temporary padding or row shift.
 	useLayoutEffect(() => {
 		canvasHeightRef.current = totalSize;
 		const canvas = canvasRef.current;
 		if (canvas?.style.paddingBottom) canvas.style.paddingBottom = "";
+		const layer = rowsRef.current;
+		if (layer?.style.transform) layer.style.transform = "";
 		// The view goes to the rows it was ranged for in the same commit: the follow below runs in a passive effect,
 		// and a frame painted before that showed an empty pane at the old offset.
 		const view = parentRef.current;
@@ -1320,6 +1329,7 @@ function SessionTranscript({
 					    measurement and page, and as the rows' containing block it laid every mounted
 					    row out again each time. */}
 					<div
+						ref={rowsRef}
 						className="omp-transcript-rows"
 						style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 0 }}
 					>
