@@ -6549,3 +6549,137 @@ async fn ipc_latency_accounts_with_managed_models() {
     assert!(samples[94] <= Duration::from_millis(50));
     assert!(samples[98] <= Duration::from_millis(100));
 }
+
+fn role_fixture(id: &str) -> (tempfile::TempDir, AccountRegistry) {
+    let (profile, _) = managed_codex_fixture();
+    let reg = AccountRegistry::new(profile.path());
+    let mut doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(reg.accounts_file()).unwrap()).unwrap();
+    let account = &mut doc["accounts"][0];
+    account["id"] = json!(id);
+    account["cachedModels"] = json!([{"id":"model-x","provider":"openai","name":"Model X","reasoningEfforts":["low","high"]}]);
+    fs::write(reg.accounts_file(), doc.to_string()).unwrap();
+    (profile, reg)
+}
+
+#[test]
+fn role_sync_persists_a_portable_curator_edit_for_reconnect() {
+    let (_profile, reg) = role_fixture("local-only");
+    let config = serde_json::from_value(
+        json!({"curator":{"accountId":"local-only","modelId":"model-x","effort":"high"}}),
+    )
+    .unwrap();
+    assert!(reg.orchestration_update(config).ok);
+    let doc: serde_json::Value =
+        serde_json::from_slice(&fs::read(reg.orchestration_file()).unwrap()).unwrap();
+    let roles = &doc["roleSync"];
+    assert_eq!(roles["curator"]["models"][0]["effort"], "high");
+    assert!(!roles.to_string().contains("local-only"));
+    // A model outside the portable catalog remains local. The previous
+    // choice returning on reconnect must not silently undo that edit.
+    let mut local = reg.orchestration_get().unwrap().config;
+    local.curator.as_mut().unwrap().model_id = "private-model".into();
+    assert!(reg.orchestration_update(local).ok);
+    let (sent, changed) = reg.exchange_roles(Some(roles.clone()), || true).unwrap();
+    assert!(!changed);
+    assert_eq!(sent, json!({}));
+    assert_eq!(
+        reg.orchestration_get()
+            .unwrap()
+            .config
+            .curator
+            .unwrap()
+            .model_id,
+        "private-model"
+    );
+}
+
+#[test]
+fn role_sync_merges_independent_edits_maps_local_accounts_and_rejects_delayed_replies() {
+    let (dir, a) = role_fixture("a-only");
+    let (_dir, b) = role_fixture("b-only");
+    let save = |reg: &AccountRegistry, value| {
+        let result = reg.orchestration_update(serde_json::from_value(value).unwrap());
+        assert!(result.ok, "{:?}", result.error);
+    };
+    let exchange = |reg: &AccountRegistry, input| reg.exchange_roles(input, || true).unwrap().0;
+    let model =
+        |id: &str, effort: &str| json!({"accountId":id,"modelId":"model-x","effort":effort});
+    save(
+        &a,
+        json!({"curator":model("a-only","high"),"roleAlternates":{"curator":[model("a-only","low")]}}),
+    );
+    save(
+        &b,
+        json!({"worker":model("b-only","low"),"rotationStrategy":"drain","fallback":{"enabled":true,"defaultChain":[model("b-only","low")]}}),
+    );
+    let old = exchange(&a, None);
+    let mut invalid = old.clone();
+    invalid["curator"]["models"][0]["accountId"] = json!("a-only");
+    assert!(b.exchange_roles(Some(invalid), || true).is_err());
+    let mut invalid = old.clone();
+    invalid["fallback"] = old["curator"].clone();
+    assert!(b.exchange_roles(Some(invalid), || true).is_err());
+    assert!(b.exchange_roles(Some(old.clone()), || false).is_err());
+    let mut unavailable = old.clone();
+    unavailable["curator"]["models"][0]["id"] = json!("missing");
+    assert!(!b.exchange_roles(Some(unavailable), || true).unwrap().1);
+    assert!(b.orchestration_get().unwrap().config.curator.is_none());
+    let merged = exchange(&b, Some(old.clone()));
+    let saved = b.orchestration_get().unwrap();
+    let picks = saved.config.role_models("curator").collect::<Vec<_>>();
+    assert_eq!(picks.len(), 2);
+    assert!(picks.iter().all(|m| m.account_id == "b-only"));
+    assert_eq!(picks[0].effort.as_deref(), Some("high"));
+    assert_eq!(picks[1].effort.as_deref(), Some("low"));
+    assert!(saved.config.fallback.enabled);
+    assert_eq!(saved.config.fallback.default_chain.len(), 1);
+    assert_eq!(
+        serde_json::to_value(saved.config.rotation_strategy).unwrap(),
+        "drain"
+    );
+    drop(a);
+    let a = AccountRegistry::new(dir.path());
+    assert_eq!(exchange(&a, Some(merged.clone())), merged);
+    let mut local = a.orchestration_get().unwrap().config;
+    assert_eq!(local.worker.as_ref().unwrap().account_id, "a-only");
+    assert!(!local.fallback.enabled);
+    local.curator = None;
+    local.role_alternates.clear();
+    assert!(a.orchestration_update(local).ok);
+    let cleared = exchange(&a, Some(old));
+    assert!(a.orchestration_get().unwrap().config.curator.is_none());
+    assert!(b.exchange_roles(Some(cleared.clone()), || true).unwrap().1);
+    assert_eq!(exchange(&b, Some(merged)), cleared);
+    assert!(b.orchestration_get().unwrap().config.curator.is_none());
+    assert_eq!(b.orchestration_get().unwrap().revision, saved.revision + 1);
+}
+
+#[test]
+fn role_sync_same_tick_edits_converge_in_either_order_without_echo() {
+    let (_a_dir, a) = role_fixture("a");
+    let (_b_dir, b) = role_fixture("b");
+    let edit = |effort: &str| {
+        json!({"curator":{"time":1,"models":[{
+            "backend":{"kind":"provider_cli","provider":"codex"},"provider":"openai",
+            "id":"model-x","effort":effort,"speed":"standard"
+        }]}})
+    };
+    let merge =
+        |reg: &AccountRegistry, effort| reg.exchange_roles(Some(edit(effort)), || true).unwrap();
+    merge(&a, "high");
+    merge(&b, "low");
+    let (winner, _) = merge(&a, "low");
+    assert_eq!(merge(&b, "high").0, winner);
+    assert!(!a.exchange_roles(Some(winner.clone()), || true).unwrap().1);
+    assert!(!b.exchange_roles(Some(winner), || true).unwrap().1);
+    let read = |reg: &AccountRegistry| {
+        reg.orchestration_get()
+            .unwrap()
+            .config
+            .curator
+            .unwrap()
+            .effort
+    };
+    assert_eq!(read(&a), read(&b));
+}

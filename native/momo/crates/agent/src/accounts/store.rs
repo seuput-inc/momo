@@ -1,6 +1,8 @@
 //! Core account registry, per-account isolation, CLI login/import management,
 //! and orchestration configuration store.
 
+mod role_sync;
+
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -83,6 +85,11 @@ struct OrchestrationDocument {
     version: u32,
     revision: u64,
     config: OrchestrationConfig,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    role_sync: role_sync::Roles,
+    // Local-only edits still supersede a delayed offer of the previous pick.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    local_role_times: BTreeMap<String, u64>,
 }
 
 impl Default for OrchestrationDocument {
@@ -91,6 +98,8 @@ impl Default for OrchestrationDocument {
             version: ORCHESTRATION_SCHEMA_VERSION,
             revision: 0,
             config: OrchestrationConfig::default(),
+            role_sync: BTreeMap::new(),
+            local_role_times: BTreeMap::new(),
         }
     }
 }
@@ -3983,6 +3992,12 @@ impl AccountRegistry {
         config.rotate_on_usage_limit = true;
 
         let mut next_doc = guard.orchestration_doc.clone();
+        role_sync::record_edits(
+            &mut next_doc,
+            &orchestration_snapshot(&guard),
+            &config,
+            &guard.accounts_doc.accounts,
+        );
         next_doc.config = config.clone();
         next_doc.revision = next_doc.revision.saturating_add(1);
         if let Err(err) = self.persist_orchestration(&next_doc) {
@@ -3994,7 +4009,11 @@ impl AccountRegistry {
                 error: Some(redact_secrets(&err)),
             };
         }
+        let changed = guard.orchestration_doc.role_sync != next_doc.role_sync;
         guard.orchestration_doc = next_doc;
+        if changed && let Some(events) = self.desktop_events.relock().as_ref() {
+            events.send("desktop.rolesChanged", &serde_json::Value::Null);
+        }
 
         OrchestrationUpdateResponse {
             ok: true,
