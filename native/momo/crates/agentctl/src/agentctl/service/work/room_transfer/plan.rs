@@ -23,6 +23,10 @@ pub(super) struct Plan {
         skip_serializing_if = "BTreeSet::is_empty"
     )]
     pub move_bots: BTreeSet<String>,
+    /// Source paths are opaque labels on a different OS. Null means an
+    /// explicitly disconnected project, permitted only for a paused bot.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub projects: BTreeMap<String, Option<String>>,
     /// Two existing members keep separate historical identities. Only the
     /// source stops taking new turns once the transfer has been published.
     #[serde(default)]
@@ -65,6 +69,9 @@ impl Plan {
         {
             return fail("Keep existing identities and choose an active moving leader.");
         }
+        if self.move_bots.is_empty() && !self.projects.is_empty() {
+            return fail("Project bindings require a bot transfer.");
+        }
         let mut targets = BTreeSet::new();
         for (old, new) in &self.roles {
             if old == new
@@ -105,9 +112,6 @@ impl AgentControl {
     /// Check both views independently. In particular, a retained source-only bot must
     /// still take questions from the destination. Never broaden reach or unpause a bot.
     pub(super) fn transfer_roster(&self, plan: &Plan, source: Option<&str>) -> R<String> {
-        if !plan.move_bots.is_empty() {
-            return fail("This build cannot publish a complete bot transfer.");
-        }
         let peer = source.unwrap_or(&plan.target);
         let local = self.bots().all().to_vec();
         let across = self.across();

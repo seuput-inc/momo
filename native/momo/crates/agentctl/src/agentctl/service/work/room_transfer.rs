@@ -6,6 +6,7 @@
 mod data;
 mod link;
 mod plan;
+mod preflight;
 mod store;
 
 use crate::relock::Relock;
@@ -31,6 +32,7 @@ pub(in crate::agentctl::service) struct Transfers {
     #[cfg(all(test, unix))]
     pub(super) fail_sync: std::sync::Mutex<Option<&'static str>>,
     owner: Mutex<Option<Attempt>>,
+    inspecting: std::sync::Mutex<Option<preflight::Inspection>>,
     preparing: std::sync::Mutex<Option<Attempt>>,
     incoming: Mutex<HashMap<String, Offer>>,
 }
@@ -42,6 +44,7 @@ impl Transfers {
             #[cfg(all(test, unix))]
             fail_sync: Default::default(),
             owner: Mutex::default(),
+            inspecting: Default::default(),
             preparing: Default::default(),
             incoming: Mutex::default(),
         }
@@ -189,6 +192,24 @@ impl AgentControl {
             }
         }
         if step == "preview" {
+            if !plan.move_bots.is_empty() {
+                let mut state = self.bots_state();
+                state["roomTransfer"] = match self.ownership_preview(&plan).await {
+                    Ok(mut report) => {
+                        // No approval token before the board and home stores
+                        // have verified the complete payload.
+                        if report["blockers"] == json!([]) {
+                            report["blockers"] =
+                                json!(["This build cannot publish a complete bot transfer."]);
+                        }
+                        report
+                    }
+                    Err(error) => {
+                        json!({"phase":"preview","token":"","warnings":[],"blockers":[error.message()]})
+                    }
+                };
+                return Ok(state);
+            }
             let result = self.preview_transfer(ctx, plan).await;
             let mut state = self.bots_state();
             match result {
@@ -381,6 +402,15 @@ impl AgentControl {
     /// the request can select a different computer's upload or decision.
     pub(super) async fn receive_transfer(&self, request: Value, peer: &str) -> R<Value> {
         let token = link::check(&request, peer)?;
+        if request["step"] == "requirements" {
+            let digest = momo_base::sha256_hex(request["payload"].to_string().as_bytes());
+            let proof = self
+                .transfer_rpc(peer, &token, json!({"step":"checking","digest":digest}))
+                .await?;
+            if proof["checking"] != true {
+                return fail("Start the preview on the original computer.");
+            }
+        }
         if request["step"] == "stage" {
             let proof = self
                 .transfer_rpc(
@@ -418,6 +448,15 @@ impl AgentControl {
 
     fn receive_part(&self, request: Value, peer: &str) -> R<Value> {
         let token = link::check(&request, peer)?;
+        if request["step"] == "checking" {
+            let checking = self
+                .transfers
+                .inspecting
+                .relock()
+                .as_ref()
+                .is_some_and(|inspection| inspection.matches(peer, &token, &request["digest"]));
+            return Ok(link::reply(&token, json!({"checking":checking})));
+        }
         if request["step"] == "confirmed" {
             let approved = self.transfers.preparing.relock();
             let confirmed = approved.as_ref().is_some_and(|a| {
@@ -455,8 +494,12 @@ impl AgentControl {
         let step = request["step"].as_str().unwrap_or_default();
         let offer = || Fail::other("Preview the group on both computers again.");
         let result = match step {
+            "requirements" => self.check_requirements(peer, &request)?,
             "preview" => {
                 let plan: Plan = decode(request["plan"].clone())?;
+                if !plan.move_bots.is_empty() {
+                    return fail("Preview the complete bot transfer first.");
+                }
                 let room = self
                     .across()
                     .copies
