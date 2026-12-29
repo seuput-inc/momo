@@ -264,6 +264,9 @@ pub(super) struct Entry {
     /// The bot chat the tab belongs to (main's `botChat.botChatId`, or the one its layout restored): the pages read it
     /// on the tab's status and list rows.
     pub bot_chat_id: Option<String>,
+    /// Only the opening peer can suppress a worker on behalf of its bot.
+    pub peer_group: bool,
+    pub group_suggestions_blocked: bool,
     /// Only a runtime-issued launch carries this selector. Layout labels do not.
     pub bot_chat_port: Option<u64>,
     pub catalog_identity: crate::sessions::ipc::Identity,
@@ -371,6 +374,8 @@ impl Entry {
             seen_at: None,
             settled_at: 0,
             bot_chat_id: None,
+            peer_group: false,
+            group_suggestions_blocked: false,
             bot_chat_port: None,
             catalog_identity: Default::default(),
             page: super::page::PageStream::default(),

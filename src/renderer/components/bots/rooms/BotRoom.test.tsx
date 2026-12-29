@@ -901,6 +901,28 @@ describe("a room's live answers", () => {
 		expect(applyRoomLive(more ?? {}, { room: "r1", reset: true, live: [] })).toEqual({});
 	});
 
+	it("shows only the completed room reply’s suggestions and fills the draft without posting", async () => {
+		const messages = [post(1, "owner", "Plan?", [turn("ada", "replied")]), post(2, "ada", "Ready.")];
+		const completed = room({ messages, lastSeq: 2 });
+		await draw(<BotRoom room={completed} />);
+		const suggestion = { seq: 2, candidates: ["Check edge cases", "Show the diff"] };
+		await live({ room: "r1", device: "another", suggestion });
+		await live({ room: "r1", suggestion: { ...suggestion, seq: 1 } });
+		expect($("[data-next-chip]")).toBeNull();
+		await live({ room: "r1", reset: true, suggestion });
+		expect($$("[data-next-chip]")).toHaveLength(2);
+		await click($("[data-next-chip]"));
+		expect((box() as HTMLTextAreaElement).value).toBe("Check edge cases");
+		expect(command.mock.calls.some(([request]) => request.action === "roomPost")).toBe(false);
+		await type("");
+		await draw(<BotRoom room={{ ...completed, lastSeq: 3 }} />);
+		expect($("[data-next-chip]")).toBeNull();
+		await live({ room: "r1", suggestion: { ...suggestion, seq: 3 } });
+		expect($$("[data-next-chip]")).toHaveLength(2);
+		await live({ room: "r1", suggestion: null });
+		expect($("[data-next-chip]")).toBeNull();
+	});
+
 	it("draws every member at work side by side as it writes", async () => {
 		await draw(
 			<BotRoom room={room({ messages: [post(1, "owner", "go", [turn("ada", "asked"), turn("rex", "asked")])] })} />,

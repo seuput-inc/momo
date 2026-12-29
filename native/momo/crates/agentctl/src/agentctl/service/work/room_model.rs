@@ -350,6 +350,27 @@ impl AgentControl {
         Ok(false)
     }
 
+    /// Without a fast helper, a native room chat can use its own account just like a tab.
+    pub(crate) fn room_speaker_model(
+        &self,
+        room: &crate::agentctl::journal::rooms::RoomRecord,
+    ) -> Option<crate::accounts::AccountModelRef> {
+        let speaker = &room.messages.last()?.author;
+        let bot = self.bot_named(speaker).ok()?;
+        let handle = self.chat_handle(&bot, room.threads.get(speaker)?)?;
+        let profile = self.bots().profile()?.to_path_buf();
+        let model_id = crate::agent::JournalStore::new(profile.join("agent-journals"))
+            .resume_model(&handle, handle.account_id())
+            .or(bot.model)?;
+        Some(crate::accounts::AccountModelRef {
+            account_id: handle.account_id()?.to_owned(),
+            model_id,
+            sub_provider: bot.group_model.and_then(|m| m.sub_provider),
+            speed: Default::default(),
+            effort: None,
+        })
+    }
+
     /// Prefer a verified live owner to old metadata. Never use another conversation in the folder.
     pub(super) fn chat_handle(&self, bot: &BotRecord, chat: &str) -> Option<ResumeHandle> {
         if !crate::schedules::rules::native_session_id(chat) || !bot.has_session(chat) {

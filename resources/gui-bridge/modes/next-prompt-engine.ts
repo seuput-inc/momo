@@ -16,7 +16,7 @@
  * - The renderer reports whether its composer draft is empty (`next_prompt_draft`); typing aborts the pending
  *   or running suggestion, emptying the draft asks again only when the state moved (the person's own deleted draft
  *   brings the suggestion they saw back, never a new one).
- * - Main reports whether a window, phone or paired device shows the tab (`next_prompt_shown`, true until told): a
+ * - Main reports whether a window, phone or paired device shows the tab (`next_prompt_shown`, initially hidden until host preferences arrive): a
  *   hidden tab's turn asks the model nothing, and showing it asks for the moment it skipped (the owner's decision,
  *   25 Nov 2026: a background tab's suggestion was a request nobody might ever see).
  * - The session's last suggestion is kept (and journaled as `NEXT_PROMPT_ENTRY`) and `next_prompt_state` answers
@@ -327,10 +327,8 @@ interface HookContext {
 	agent: { kind: string };
 }
 
-let settings: NextPromptSettings = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
+let { settings, shown } = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
 let draftEmpty = true;
-/** A window, phone or paired device shows the tab (main's `next_prompt_shown`); true for an omp no main tells. */
-let shown = true;
 let latestEnv: EngineEnv | undefined;
 let host: NextPromptHost | undefined;
 let unavailable: { reason: NextPromptUnavailable; detail?: string } | undefined;
@@ -993,9 +991,8 @@ export function resetNextPromptState(): void {
 	scheduler.cancel();
 	inlineAbort?.abort();
 	inlineAbort = undefined;
-	settings = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
+	({ settings, shown } = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT));
 	draftEmpty = true;
-	shown = true;
 	latestEnv = undefined;
 	host = undefined;
 	unavailable = undefined;

@@ -303,7 +303,7 @@ fn session_env(profile: &Path, prefs: &Value, suppressed: bool) -> Env {
     let switched = |on: bool| if on { "1" } else { "0" }.to_owned();
     let path = |file: &str| profile.join(file).to_string_lossy().into_owned();
     let mut vars = Env::from([
-        ("MOMO_NEXT_PROMPT".into(),json!({"suggestions":prefs["nextPromptSuggestions"]!=false,"inline":prefs["nextPromptInline"]!=false}).to_string()),
+        ("MOMO_NEXT_PROMPT".into(),json!({"suggestions":prefs["nextPromptSuggestions"]!=false,"inline":prefs["nextPromptInline"]!=false,"shown":false}).to_string()),
         ("MOMO_AUTO_TITLE".into(),json!({"enabled":prefs["autoTitle"]!=false,"evolve":prefs["autoTitleEvolve"]!=false,"suppressed":suppressed}).to_string()),
         ("MOMO_JUDGE_ASSIST".into(),switched(prefs["judgeAssist"]!=false)),
         ("MOMO_CREDIT_SPEND".into(),switched(prefs["creditSpend"]==true)),
@@ -774,7 +774,7 @@ mod tests {
         );
         assert_eq!(
             serde_json::from_str::<Value>(&env["MOMO_NEXT_PROMPT"]).unwrap(),
-            json!({"suggestions":true,"inline":false})
+            json!({"suggestions":true,"inline":false,"shown":false})
         );
     }
 

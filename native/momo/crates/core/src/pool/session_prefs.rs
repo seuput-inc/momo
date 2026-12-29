@@ -17,8 +17,9 @@ use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use super::peer::HOST;
-use super::state::{Ctx, Entry};
+use super::state::{Ctx, Entry, Pool};
 use crate::accounts::RotationStrategy;
+use crate::agentctl::service::work::GroupChats;
 use crate::sidecar::{self, LocalCommand, LocalLane};
 
 /// A bridge that takes longer gets everything again at its next connect.
@@ -30,7 +31,6 @@ const STREAM_METADATA: &str = "stream_metadata.start";
 const KEYS: &[&str] = &[
     "replyLanguage",
     "userProfile",
-    "nextPromptSuggestions",
     "autoTitle",
     "judgeAssist",
     "creditSpend",
@@ -100,22 +100,135 @@ fn shown(entry: &Entry) -> bool {
     entry.full.is_some() || !entry.device_views.is_empty()
 }
 
+fn groups() -> GroupChats {
+    crate::agentctl::service::instance(super::desktop_control::PORT)
+        .map(|control| control.group_chats())
+        .unwrap_or_default()
+}
+
+fn belongs<'a>(pool: &'a Pool, mut entry: &'a Entry, group: &GroupChats) -> bool {
+    // A worker may itself open workers in unrelated folders. Follow host-owned
+    // links, including restored openers, and bound the walk even for a cycle.
+    for _ in 0..pool.entries.len() {
+        let known = |device: Option<&str>, file: &str| match device {
+            Some(device) => group
+                .workers
+                .contains(&(device.to_owned(), file.to_owned())),
+            None => group.local.contains(file),
+        };
+        let device = entry.device.as_deref();
+        if entry.peer_group
+            || entry
+                .bot_chat_id
+                .as_ref()
+                .is_some_and(|id| group.bots.contains(id))
+            || known(device, &entry.tab_id)
+            || entry
+                .session_file
+                .as_deref()
+                .is_some_and(|file| known(device, file))
+            || entry
+                .opened_by_session
+                .as_deref()
+                .is_some_and(|file| known(entry.opened_by_device.as_deref(), file))
+            || device.is_none()
+                && entry.cwd.as_deref().is_some_and(|cwd| {
+                    group
+                        .folders
+                        .iter()
+                        .any(|folder| crate::agentctl::runtime::same_bot_cwd(cwd, folder))
+                })
+        {
+            return true;
+        }
+        let Some(parent) =
+            super::desktop_control::opener(pool, entry).and_then(|id| pool.entry(id))
+        else {
+            break;
+        };
+        entry = parent;
+    }
+    false
+}
+
+pub(super) fn blocked(ctx: &Ctx, tab: &str) -> bool {
+    let group = groups();
+    ctx.with(|p| {
+        let blocked = p.entry(tab).is_some_and(|e| belongs(p, e, &group));
+        if let Some(e) = p.entry_mut(tab) {
+            e.group_suggestions_blocked = blocked;
+        }
+        blocked
+    })
+}
+
+pub(super) fn peer_group(ctx: &Ctx, tab: &str, grouped: bool) {
+    if ctx.with(|p| {
+        p.entry_mut(tab)
+            .is_some_and(|e| std::mem::replace(&mut e.peer_group, grouped) != grouped)
+    }) {
+        groups_changed(ctx);
+    }
+}
+
+pub(super) fn groups_changed(ctx: &Ctx) {
+    apply_groups(ctx, &groups());
+}
+
+fn apply_groups(ctx: &Ctx, group: &GroupChats) {
+    let tabs = ctx.with(|pool| {
+        let changes: Vec<_> = pool
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, e)| {
+                let blocked = belongs(pool, e, group);
+                (blocked != e.group_suggestions_blocked).then_some((i, blocked))
+            })
+            .collect();
+        changes
+            .into_iter()
+            .filter_map(|(i, blocked)| {
+                let e = &mut pool.entries[i];
+                e.group_suggestions_blocked = blocked;
+                if let Some(peer) = e.remote_tab() {
+                    peer.set_group_worker(blocked);
+                }
+                open(e)
+            })
+            .collect::<Vec<_>>()
+    });
+    if tabs.is_empty() {
+        return;
+    }
+    let Some(prefs) = read(ctx) else { return };
+    for tab in tabs {
+        let prefs = prefs.clone();
+        super::spawn(async move { send(&tab, prefs, vec!["nextPromptSuggestions".into()]).await });
+    }
+}
+
 struct Open {
+    blocked: bool,
     lane: LocalLane,
     omp: bool,
-    /// None for a tab `peer.rs` reports itself.
-    shown: Option<bool>,
+    shown: bool,
 }
 
 fn open(entry: &Entry) -> Option<Open> {
     (entry.device.is_none() && !entry.hosted_view).then_some(())?;
     Some(Open {
+        blocked: entry.group_suggestions_blocked,
         lane: entry.local_lane.clone()?,
         omp: entry
             .backend
             .as_ref()
             .is_none_or(|backend| backend.kind() == crate::agent::BackendKind::Omp),
-        shown: (entry.win_id != HOST).then(|| shown(entry)),
+        shown: if entry.win_id == HOST {
+            super::peer::shown(&entry.tab_id)
+        } else {
+            shown(entry)
+        },
     })
 }
 
@@ -134,7 +247,10 @@ async fn command(lane: &LocalLane, command: Value) {
     }
 }
 
-async fn send(tab: &Open, prefs: Value, keys: Vec<String>) {
+async fn send(tab: &Open, mut prefs: Value, keys: Vec<String>) {
+    if tab.blocked {
+        prefs["nextPromptSuggestions"] = json!(false);
+    }
     if tab.omp {
         // Stock's own switch for automatic titles, as the spawn read it from the person's shell.
         let suppressed = keys.iter().any(|key| key.starts_with("autoTitle"))
@@ -163,7 +279,7 @@ async fn send(tab: &Open, prefs: Value, keys: Vec<String>) {
 }
 
 async fn send_shown(tab: &Open) {
-    let Some(shown) = tab.shown else { return };
+    let shown = tab.shown;
     if tab.omp {
         tell(&tab.lane, "next_prompt_shown", &json!({"shown": shown})).await;
     } else {
@@ -187,6 +303,11 @@ pub(super) fn changed(ctx: &Ctx, file: &str, key: &str) {
         return;
     }
     let Some(prefs) = read(ctx) else { return };
+    if key == "nextPromptSuggestions"
+        && let Ok(control) = crate::agentctl::service::instance(super::desktop_control::PORT)
+    {
+        crate::routines::room_feeds::refresh(&control);
+    }
     let tabs = ctx.with(|pool| {
         let ours = pool
             .desktop
@@ -207,6 +328,8 @@ pub(super) fn changed(ctx: &Ctx, file: &str, key: &str) {
 /// report what its own frames leave out, the token rate and how its `read` calls group (`stream-metadata.ts`).
 pub(super) fn connected(ctx: &Ctx, tab: &str, omp: bool) {
     let Some(prefs) = read(ctx) else { return };
+    blocked(ctx, tab);
+    let (ctx, id) = (ctx.clone(), tab.to_owned());
     let Some(tab) = ctx
         .with(|pool| pool.entry(tab).and_then(open))
         .filter(|tab| tab.omp == omp)
@@ -220,7 +343,14 @@ pub(super) fn connected(ctx: &Ctx, tab: &str, omp: bool) {
         .map(|key| (*key).to_owned())
         .collect();
     super::spawn(async move {
-        tokio::join!(send_shown(&tab), send(&tab, prefs, keys), async {
+        // Gate generation before visibility can trigger a restored reply. Do not
+        // wait for the login shell (used by autoTitle) to send this command.
+        let suggestions = async {
+            send(&tab, prefs.clone(), vec!["nextPromptSuggestions".into()]).await;
+            // Visibility can change while the bridge acknowledges the switch.
+            shown_changed(&ctx, &id);
+        };
+        tokio::join!(suggestions, send(&tab, prefs.clone(), keys), async {
             if tab.omp {
                 tell(&tab.lane, STREAM_METADATA, &json!({})).await;
             }
@@ -271,6 +401,133 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+
+    #[tokio::test]
+    async fn replacement_lanes_get_the_group_switch_before_visibility() {
+        use crate::agent::{BackendId, ProviderCliKind};
+        use crate::pool::selection::tests::switch_candidate;
+
+        async fn check<T>(
+            requests: &mut UnboundedReceiver<T>,
+            decode: impl Fn(T) -> (String, Value),
+            grouped: bool,
+        ) {
+            let mut enabled = None;
+            loop {
+                let (method, params) = decode(next(requests).await);
+                match method.as_str() {
+                    "next_prompt_set" => enabled = params["suggestions"].as_bool(),
+                    "next_prompt_shown" => {
+                        assert_eq!(enabled, Some(!grouped));
+                        assert_eq!(params["shown"], true);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let (profile, ctx, _) = desktop(&json!({}));
+        ctx.with(|pool| {
+            pool.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            pool.entry_mut("held").unwrap().full = Some(vec![6]);
+        });
+        for grouped in [false, true] {
+            // The owning peer identifies a group member, even on a host with no local bots.
+            ctx.with(|p| p.entry_mut("held").unwrap().peer_group = grouped);
+            let omp = format!("replacement-omp-{grouped}");
+            let (_task, mut calls) = sidecar::register_test_bridge_lane(&omp);
+            switch_candidate(&ctx, &omp, BackendId::Omp);
+            check(&mut calls, std::convert::identity, grouped).await;
+            sidecar::unregister_test_lane(&omp);
+
+            let cli = format!("replacement-cli-{grouped}");
+            let mut commands = sidecar::register_test_command_lane_with_state(
+                &cli,
+                Some(json!({"backend":{"kind":"provider_cli"}})),
+            );
+            switch_candidate(&ctx, &cli, BackendId::ProviderCli(ProviderCliKind::Codex));
+            check(
+                &mut commands,
+                |cmd| (cmd["type"].as_str().unwrap().to_owned(), cmd),
+                grouped,
+            )
+            .await;
+            sidecar::unregister_test_lane(&cli);
+        }
+    }
+
+    #[tokio::test]
+    async fn group_policy_follows_live_and_restored_workers_across_devices() {
+        let (_profile, ctx, _) = desktop(&json!({}));
+        ctx.with(|p| {
+            p.entry_mut("held").unwrap().bot_chat_id = Some("ada".into());
+            let mut group = GroupChats::default();
+            group.bots.insert("ada".into());
+            group.local.insert("saved-worker".into());
+            group.workers.insert(("peer".into(), "worker".into()));
+            for (name, opener) in [("child", "held"), ("nested", "child"), ("remote", "nested")] {
+                let mut e = Entry::new(
+                    p.entries.len() as u64 + 1,
+                    name.into(),
+                    6,
+                    "agent".into(),
+                    "ready".into(),
+                );
+                e.opened_by = Some(opener.into());
+                if name == "remote" {
+                    e.device = Some("peer".into())
+                }
+                p.entries.push(e);
+            }
+            for e in &p.entries {
+                assert!(belongs(p, e, &group));
+                assert!(!belongs(p, e, &GroupChats::default()));
+            }
+            p.entry_mut("nested").unwrap().opened_by = None;
+            p.entry_mut("nested").unwrap().opened_by_session = Some("saved-worker".into());
+            assert!(belongs(p, p.entry("nested").unwrap(), &group));
+            let remote = p.entry_mut("remote").unwrap();
+            remote.opened_by = None;
+            remote.session_file = Some("worker".into());
+            assert!(belongs(p, p.entry("remote").unwrap(), &group));
+            p.entry_mut("remote").unwrap().device = Some("other".into());
+            assert!(!belongs(p, p.entry("remote").unwrap(), &group));
+            p.entry_mut("child").unwrap().peer_group = true;
+            assert!(belongs(
+                p,
+                p.entry("child").unwrap(),
+                &GroupChats::default()
+            ));
+        });
+    }
+
+    #[tokio::test]
+    async fn joining_and_leaving_push_the_effective_setting_without_reopening() {
+        let (_profile, ctx, file) = desktop(&json!({}));
+        let name = "room-member-bridge";
+        let (_task, mut calls) = sidecar::register_test_bridge_lane(name);
+        ctx.name_lane("held", Some(name.into()));
+        ctx.with(|pool| pool.entry_mut("held").unwrap().bot_chat_id = Some("ada".into()));
+        while calls.try_recv().is_ok() {}
+        let mut group = GroupChats::default();
+        group.bots.insert("ada".into());
+        apply_groups(&ctx, &group);
+        assert_eq!(
+            next(&mut calls).await,
+            (
+                "next_prompt_set".into(),
+                json!({"suggestions":false,"inline":true})
+            )
+        );
+        changed(&ctx, &file, "nextPromptInline");
+        assert_eq!(next(&mut calls).await.1["suggestions"], false);
+        apply_groups(&ctx, &group);
+        apply_groups(&ctx, &GroupChats::default());
+        assert_eq!(next(&mut calls).await.1["suggestions"], true);
+        assert!(calls.try_recv().is_err());
+        sidecar::unregister_test_lane(name);
     }
 
     #[tokio::test]
@@ -327,7 +584,7 @@ mod tests {
         connected(&ctx, "held", true);
         let mut sent = std::collections::BTreeMap::new();
         // Each setting, whether it is shown, and the start of its stream metadata.
-        for _ in 0..KEYS.len() + 2 {
+        for _ in 0..KEYS.len() + 3 {
             let (method, params) = next(&mut calls).await;
             assert!(
                 sent.insert(method.clone(), params).is_none(),

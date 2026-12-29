@@ -13,7 +13,10 @@ export type LiveMember = Omit<RoomLiveMember, "at" | "bot">;
 type Live = Readonly<Record<string, LiveMember>>;
 
 /** `room`: the watched room's `roomKey`. */
-export const useRoomLive = create<{ room: string | null; live: Live }>()(() => ({ room: null, live: {} }));
+export const useRoomLive = create<{ room: string | null; live: Live; suggestion?: RoomLive["suggestion"] }>()(() => ({
+	room: null,
+	live: {},
+}));
 
 const NOBODY: Live = {};
 
@@ -40,12 +43,16 @@ export function useWatchedRoom({ id, device }: RoomRef): void {
 	useEffect(() => {
 		const api = window.omp.bots;
 		const key = roomKey({ id, device });
-		useRoomLive.setState({ room: key, live: {} });
+		useRoomLive.setState({ room: key, live: {}, suggestion: undefined });
 		const watch = () => void api.watchRoom(id, device).catch(() => {});
 		const off = api.onRoomLive(change => {
 			if (change.room !== id || change.device !== device || useRoomLive.getState().room !== key) return;
 			const live = applyRoomLive(useRoomLive.getState().live, change);
-			if (live) useRoomLive.setState({ live });
+			if (live)
+				useRoomLive.setState({
+					live,
+					...(change.reset || change.suggestion !== undefined ? { suggestion: change.suggestion } : {}),
+				});
 			else watch();
 		});
 		// A page whose link came back is a new viewer to the host.
@@ -56,7 +63,7 @@ export function useWatchedRoom({ id, device }: RoomRef): void {
 		return () => {
 			off();
 			offLink?.();
-			if (useRoomLive.getState().room === key) useRoomLive.setState({ room: null, live: {} });
+			if (useRoomLive.getState().room === key) useRoomLive.setState({ room: null, live: {}, suggestion: undefined });
 			void api.watchRoom(null).catch(() => {});
 		};
 	}, [id, device]);

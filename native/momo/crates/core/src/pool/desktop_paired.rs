@@ -120,6 +120,7 @@ pub(crate) async fn connect_restored_tabs(book: u64) -> R<()> {
                 });
                 match bound {
                     Some(Ok((Some(peer), shown))) => {
+                        peer.set_group_worker(super::session_prefs::blocked(&ctx, &tab));
                         peer.set_shown(shown);
                         if let Some(start) = request.get("start") {
                             start_tab(&peer, "start", start);
@@ -222,6 +223,7 @@ pub(super) async fn ask(ctx: &Ctx, tab: &str, action: &str, item: &Value) -> R<V
     };
     match action {
         "start" | "restart" => {
+            peer.set_group_worker(super::session_prefs::blocked(ctx, tab));
             start_tab(&peer, action, item);
             Ok(Value::Null)
         }

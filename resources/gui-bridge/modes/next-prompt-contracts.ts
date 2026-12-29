@@ -43,13 +43,15 @@ export function normalizeNextPrompt(raw: unknown): NextPromptSettings {
 }
 
 /** `MOMO_NEXT_PROMPT` → settings. */
-export function parseNextPromptEnv(raw: string | undefined): NextPromptSettings {
-	if (!raw) return { ...DEFAULT_NEXT_PROMPT };
+export function parseNextPromptEnv(raw: string | undefined): { settings: NextPromptSettings; shown: boolean } {
+	let value: unknown;
 	try {
-		return normalizeNextPrompt(JSON.parse(raw));
+		if (raw) value = JSON.parse(raw);
 	} catch {
-		return { ...DEFAULT_NEXT_PROMPT };
+		// An older or standalone bridge has no initial visibility.
 	}
+	const shown = !(value && typeof value === "object" && "shown" in value && value.shown === false);
+	return { settings: normalizeNextPrompt(value), shown };
 }
 
 /** Why suggestions are unavailable (the composer footer hint names it). */

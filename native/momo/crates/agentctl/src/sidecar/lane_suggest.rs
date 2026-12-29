@@ -1170,6 +1170,60 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn room_posts_use_one_tool_free_helper_request() {
+        use crate::agentctl::journal::rooms::{RoomMessage, RoomRecord};
+        let rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+            Answer::Lines,
+        );
+        let mut room = RoomRecord::default();
+        for (author, text) in [
+            ("owner", "로그인 고쳐줘"),
+            ("a", "로그인을 수정했습니다."),
+            ("b", "로그인 검증 순서를 고쳤습니다."),
+        ] {
+            room.post(RoomMessage {
+                author: author.into(),
+                text: text.into(),
+                ..Default::default()
+            });
+        }
+        let (_stop, cancel) = tokio::sync::watch::channel(false);
+        let candidates =
+            single_shot::suggest_posts(rig.lane.prompt_helper().unwrap(), &room, cancel)
+                .await
+                .unwrap();
+        assert_eq!(candidates, ["테스트 돌려줘", "PR 열어줘", "로그 보여줘"]);
+        assert_eq!(rig.fake.started(), 1);
+        assert_eq!(rig.fake.stops(), 1);
+        assert!(rig.fake.specs.lock().unwrap()[0].disable_tools);
+    }
+
+    #[tokio::test]
+    async fn joining_a_group_cancels_the_request_and_ignores_a_late_result() {
+        let mut rig = rig(
+            BackendId::ProviderCli(ProviderCliKind::Codex),
+            Answer::Never,
+        );
+        rig.lane.suggest_on_event(&finished());
+        until_sent(&rig.fake).await;
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_set","suggestions":false,"inline":true}"#,
+        );
+        deliver(&mut rig).await;
+        assert_eq!(rig.fake.stops(), 1);
+        assert!(
+            suggest_frames(&mut rig.frames)
+                .iter()
+                .all(|f| f["status"] != "ready")
+        );
+        rig.lane.suggest_on_event(&finished());
+        assert!(rig.lane.suggest.running.is_none());
+        assert_eq!(rig.fake.started(), 1);
+    }
+
+    #[tokio::test]
     async fn the_switch_off_asks_nothing_and_clears_what_was_shown() {
         let mut rig = rig(
             BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
@@ -1188,6 +1242,15 @@ mod tests {
                 .any(|f| f["type"] == "next_prompt_config" && f["suggestions"] == false)
         );
         rig.lane.suggest_on_event(&finished());
+        // A replacement lane for a group member stays disabled across tab changes.
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_shown","shown":false}"#,
+        );
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_shown","shown":true}"#,
+        );
         command(
             &mut rig.lane,
             r#"{"type":"refresh_next_prompt","reason":"refresh"}"#,

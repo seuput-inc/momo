@@ -35,7 +35,6 @@ import {
 	NEXT_PROMPT_ENTRY,
 	type NextPromptLast,
 	type NextPromptModelUsed,
-	type NextPromptSettings,
 	type NextPromptState,
 	type NextPromptTrigger,
 	type NextPromptUnavailable,
@@ -1035,14 +1034,13 @@ export function runRpcUi(): void {
 			return {};
 		}
 	})();
-	let nextPromptSettings: NextPromptSettings = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
+	let { settings: nextPromptSettings, shown: nextPromptShown } = parseNextPromptEnv(process.env.MOMO_NEXT_PROMPT);
 	/** The user's composer draft is empty (`next_prompt_draft`); a suggestion is only made over an empty one. */
 	let nextPromptDraftEmpty = true;
 	/**
 	 * Main says a window, phone or paired device shows the tab (`next_prompt_shown`): a hidden tab's trigger asks
 	 * nothing (`nextPromptSkipped` remembers it) and showing the tab asks then, as the bridge's gate does.
 	 */
-	let nextPromptShown = true;
 	let nextPromptSkipped: NextPromptTrigger | undefined;
 	let nextPromptFailure: { reason: NextPromptUnavailable; detail: string } | undefined;
 	let nextPromptTimer: NodeJS.Timeout | undefined;

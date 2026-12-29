@@ -111,7 +111,10 @@ pub(super) async fn request(
             // What this computer's group members do right now goes to the link that shows the room, not to the device.
             if !compact && request["action"] == "roomWatch" {
                 return crate::routines::room_feeds::watch_link(wire.link, &request)
-                    .then(|| json!({}))
+                    .then(|| {
+                        crate::routines::room_feeds::refresh(&control);
+                        json!({})
+                    })
                     .ok_or_else(invalid);
             }
             let access = !compact && request["action"] == "access";

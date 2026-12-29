@@ -733,6 +733,7 @@ struct State {
     omp: Option<String>,
     reattaching: bool,
     shown: bool,
+    group_worker: bool,
     reattach_run: Option<Value>,
     wanted: bool,
     resume: Option<String>,
@@ -847,6 +848,7 @@ impl RemoteTab {
                 omp: None,
                 reattaching: false,
                 shown: false,
+                group_worker: false,
                 reattach_run: None,
                 wanted: false,
                 resume: None,
@@ -1039,6 +1041,18 @@ impl RemoteTab {
     pub fn sync_image_generation(&self) {
         let st = self.lock();
         self.notify(&st, "tab.syncImageGeneration", json!({"rtab": self.rtab}));
+    }
+
+    pub fn set_group_worker(&self, grouped: bool) {
+        let mut st = self.lock();
+        if st.group_worker != grouped {
+            st.group_worker = grouped;
+            self.notify(
+                &st,
+                "tab.shown",
+                json!({"rtab":self.rtab,"shown":st.shown,"groupWorker":grouped}),
+            );
+        }
     }
 
     pub fn set_shown(&self, shown: bool) {
@@ -1878,8 +1892,9 @@ impl RemoteTab {
                             st.queued_replies.clear();
                         }
                         // An older host answers `unsupported` and suggests as before.
-                        let shown = st.shown;
-                        this.notify(&st, "tab.shown", json!({"rtab": this.rtab, "shown": shown}));
+                        // A worker can leave its group while tab.open is outstanding.
+                        let notice = json!({"rtab": this.rtab, "shown": st.shown, "groupWorker": st.group_worker});
+                        this.notify(&st, "tab.shown", notice);
                     }
                     Err(_) => {
                         if opened_id(&st) == Some(id) {
@@ -1899,6 +1914,9 @@ impl RemoteTab {
         params.insert("cwd".into(), Value::String(st.cwd.clone()));
         params.insert("kind".into(), Value::String(self.kind.clone()));
         params.insert("fresh".into(), Value::Bool(self.fresh));
+        if st.group_worker {
+            params.insert("groupWorker".into(), Value::Bool(true));
+        }
         // The worker command follows tab.start. An explicit model has no workerRoute.
         // Send only the hint, never this computer's path or session identity.
         if self.fresh && self.agent_opened && st.resume.is_none() {

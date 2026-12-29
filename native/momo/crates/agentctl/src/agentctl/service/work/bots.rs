@@ -2917,6 +2917,7 @@ impl AgentControl {
             self.schedule_rooms_settle();
         }
         if applied {
+            self.host.port().tell("groupChatsChanged", &json!({}));
             self.review_questions();
         }
         if applied && self.mem().legacy_bot_audience.0 {

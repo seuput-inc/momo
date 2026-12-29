@@ -1162,6 +1162,7 @@ impl Ctx {
             "resumeHandle":item["resumeHandle"],"sessionTitle":saved["sessionTitle"]["text"],
             "sessionTitleSource":saved["sessionTitle"]["source"],
             "suggestions":settings["nextPromptSuggestions"] != false,
+            "suggestShown":false,
             "replyLanguage":sections["replyLanguage"],"userProfile":sections["userProfile"],
         });
         if win == peer::HOST {

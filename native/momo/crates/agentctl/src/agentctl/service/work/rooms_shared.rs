@@ -12,7 +12,7 @@
 //!
 //! [`room_home`]: AgentControl::room_home
 
-use std::collections::{BinaryHeap, VecDeque};
+use std::collections::{BinaryHeap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::sync::MutexGuard;
 
@@ -179,7 +179,52 @@ pub(super) fn takes_from(bot: &BotRecord, device: &str) -> bool {
     reaches(bot.all_paired == Some(true), &bot.reach, device)
 }
 
+/// A snapshot so the pool can walk openers without holding a journal lock.
+#[derive(Default)]
+pub struct GroupChats {
+    pub bots: HashSet<String>,
+    pub local: HashSet<String>,
+    pub workers: HashSet<(String, String)>,
+    pub folders: Vec<String>,
+}
+
 impl AgentControl {
+    pub fn group_chats(&self) -> GroupChats {
+        let mut group = GroupChats::default();
+        for room in self.rooms().all() {
+            group.bots.extend(room.members.iter().cloned());
+        }
+        for (_, _, room) in self.across().copies.rooms() {
+            group.bots.extend(members_of(room).map(str::to_owned));
+        }
+        if group.bots.is_empty() {
+            return group;
+        }
+        for bot in self
+            .bots()
+            .all()
+            .iter()
+            .filter(|bot| group.bots.contains(&bot.id))
+        {
+            group.folders.push(bot.folder.clone());
+            group.local.extend(
+                bot.home
+                    .iter()
+                    .chain(&bot.sessions)
+                    .chain(&bot.room_chats)
+                    .cloned(),
+            );
+            for w in &bot.workers {
+                if let Some(device) = &w.device {
+                    group.workers.insert((device.clone(), w.session.clone()));
+                } else {
+                    group.local.insert(w.session.clone());
+                }
+            }
+        }
+        group
+    }
+
     #[cfg(test)]
     pub(super) fn rooms_view(&self) -> Value {
         self.rooms_view_for(false)

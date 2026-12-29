@@ -346,3 +346,44 @@ it("coalesces 100 refreshes of the same pending reply, then allows a deliberate 
 	await vi.advanceTimersByTimeAsync(0);
 	expect(updates.at(-1)?.candidates).toEqual(["Show test output"]);
 });
+
+it("cancels an active suggestion on joining a group and skips both generation paths until leaving", async () => {
+	const { run, calls, trigger, updates } = rig();
+	const set = (suggestions: boolean) => run("next_prompt_set", { suggestions, inline: true });
+	const inline = () => run("next_prompt_inline", { requestId: "i", draft: "Please check the next" });
+	trigger("agent_end");
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	expect(calls).toHaveLength(1);
+	await set(false);
+	expect(calls[0].signal.aborted).toBe(true);
+	calls[0].answer("Show me the diff");
+	trigger("agent_end");
+	await run("next_prompt_refresh", { reason: "refresh" });
+	expect(await inline()).toEqual({ requestId: "i", text: null });
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	expect(calls).toHaveLength(1);
+	expect(updates.some(update => update.status === "ready")).toBe(false);
+	await set(true);
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	expect(calls).toHaveLength(2);
+	calls[1].answer("Show me the diff");
+	const pending = inline();
+	await vi.advanceTimersByTimeAsync(0);
+	expect(calls).toHaveLength(3);
+	calls[2].answer(" step");
+	await pending;
+});
+
+it("waits for the host policy before suggesting on an initially hidden bridge", async () => {
+	vi.stubEnv("MOMO_NEXT_PROMPT", JSON.stringify({ suggestions: true, inline: true, shown: false }));
+	resetNextPromptState();
+	const { trigger, calls, run } = rig();
+	trigger("agent_end");
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	await run("next_prompt_set", { suggestions: false, inline: true });
+	await run("next_prompt_shown", { shown: true });
+	await run("next_prompt_shown", { shown: false });
+	await run("next_prompt_shown", { shown: true });
+	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
+	expect(calls).toHaveLength(0);
+});
