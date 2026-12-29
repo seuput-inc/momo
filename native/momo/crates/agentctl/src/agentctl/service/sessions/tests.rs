@@ -5,11 +5,12 @@
 use std::sync::{Arc, Mutex};
 
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::io::BufReader;
 use tokio::sync::Notify;
 
 use crate::agentctl::journal::system_clock;
 use crate::agentctl::service::host::{Caps, HostState};
+use crate::agentctl::service::tests::port_for;
 use crate::agentctl::service::tuning::Tuning;
 use crate::agentctl::service::{AgentControl, Files, JournalFile};
 use crate::ports::Port;
@@ -55,12 +56,11 @@ fn tab(id: &str, path: &str) -> Value {
 const NO_ANSWER: &str = "<no answer>";
 
 fn rig(
-    id: u64,
     tabs: Vec<Value>,
     extra: Value,
     reply: impl Fn(&str, &Value) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    rig_with(id, state_of(tabs, extra), move |method, args, _| {
+    rig_with(state_of(tabs, extra), move |method, args, _| {
         reply(method, args)
     })
 }
@@ -79,28 +79,25 @@ fn state_of(tabs: Vec<Value>, extra: Value) -> Value {
 }
 
 fn rig_with(
-    id: u64,
     state: Value,
     reply: impl Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    rig_files(id, state, Caps::default(), &Files::default(), reply)
+    rig_files(state, Caps::default(), &Files::default(), reply)
 }
 
 /// `rig_with` with the host's optional methods and the journal files the service keeps.
 fn rig_files(
-    id: u64,
     state: Value,
     caps: Caps,
     files: &Files,
     reply: impl Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    rig_tuned(id, state, caps, files, 30, system_clock(), reply)
+    rig_tuned(state, caps, files, 30, system_clock(), reply)
 }
 
 /// `rig_files` whose closes wait `close_wait_ms` for the tab to leave its window.
 /// Pause Tokio time in tests that need main to act within these short waits.
 fn rig_tuned(
-    id: u64,
     state: Value,
     caps: Caps,
     files: &Files,
@@ -108,17 +105,8 @@ fn rig_tuned(
     clock: crate::agentctl::journal::Clock,
     reply: impl Fn(&str, &Value, &Port<HostState>) -> Result<Value, String> + Send + 'static,
 ) -> (AgentControl, Asked) {
-    let (writer, reader) = tokio::io::duplex(1 << 20);
-    let (tx, _task) = crate::wire::spawn_writer(writer);
-    let events = crate::server::test_events(&tx);
-    std::mem::forget(tx);
-    let port =
-        Port::<HostState>::open(&events, id, serde_json::from_value(state).unwrap()).unwrap();
-    let asked = play_main(
-        port.clone(),
-        BufReader::new(reader).lines(),
-        Box::new(reply),
-    );
+    let (port, lines) = port_for(state);
+    let asked = play_main(port.clone(), lines, Box::new(reply));
     let tuning = Tuning {
         close_wait_ms,
         abort_before_close_ms: 30,
@@ -154,10 +142,24 @@ fn names(asked: &Asked, method: &str) -> Vec<Value> {
 }
 
 #[tokio::test]
+async fn session_rigs_can_keep_independent_connections_open_together() {
+    let (first, _) = rig(vec![], json!({}), main_of);
+    let (second, _) = rig_files(
+        state_of(vec![], json!({})),
+        Caps::default(),
+        &Files::default(),
+        |method, args, _| main_of(method, args),
+    );
+    assert_ne!(first.host.port().id(), second.host.port().id());
+    first.host.port().close();
+    assert!(!second.host.port().is_closed());
+    second.host.port().close();
+}
+
+#[tokio::test]
 async fn a_native_worker_and_its_opener_can_sleep_only_after_their_dispatches_finish() {
     use crate::agentctl::rules::mail::{Mail, MailKind};
     let (control, _) = rig(
-        78921,
         vec![tab("a", "/a"), tab("b", "/b"), tab("c", "/c")],
         json!({"parents":{"b":{"callerTabId":"a"},"c":{"callerTabId":"b"}}}),
         main_of,
@@ -188,7 +190,6 @@ async fn a_native_worker_and_its_opener_can_sleep_only_after_their_dispatches_fi
 #[tokio::test]
 async fn a_list_names_each_session_of_the_window_and_the_stored_ones_are_a_scope_away() {
     let (control, _) = rig(
-        7_301,
         vec![
             tab("a", "/s/x_aaaa1111.jsonl"),
             tab("b", "/s/y_bbbb2222.jsonl"),
@@ -225,7 +226,6 @@ async fn a_resuming_worker_is_neither_an_idle_tab_nor_a_finished_result() {
     let mut worker = tab("b", "/s/y_bbbb2222.jsonl");
     worker["resuming"] = json!(true);
     let (control, _) = rig(
-        78_922,
         vec![tab("a", "/s/x_aaaa1111.jsonl"), worker],
         json!({}),
         main_of,
@@ -253,7 +253,6 @@ async fn a_resuming_worker_is_neither_an_idle_tab_nor_a_finished_result() {
 #[tokio::test]
 async fn reopen_reports_partial_catalogs_only_for_missing_ids_and_on_the_right_device() {
     let (control, asked) = rig(
-        75842,
         vec![tab("a", "/s/x_1.jsonl")],
         json!({"devices":[{"id":"d1","name":"Desk","state":"online"}]}),
         |method, args| {
@@ -296,7 +295,6 @@ async fn reopen_reports_partial_catalogs_only_for_missing_ids_and_on_the_right_d
 #[tokio::test]
 async fn reopen_keeps_a_late_holders_ownership() {
     let (control, _) = rig_with(
-        75844,
         state_of(vec![tab("caller", "/s/boss.jsonl")], json!({})),
         |method, args, port| match method {
             "stored" => {
@@ -342,7 +340,6 @@ async fn reopen_reports_closed_tab_ids_and_continues_an_owned_child_by_journal()
     let journal = crate::sessions::journal_ref(backend, &id);
     let listed = journal.clone();
     let (control, asked) = rig(
-        75843,
         vec![
             tab("caller", "/s/boss.jsonl"),
             tab("returned", "/s/live.jsonl"),
@@ -405,7 +402,6 @@ async fn reopen_reports_closed_tab_ids_and_continues_an_owned_child_by_journal()
 #[tokio::test]
 async fn stored_actions_match_the_owner_and_availability_of_each_session() {
     let (control, asked) = rig(
-        75841,
         vec![tab("a", "/s/x_1.jsonl")],
         json!({"devices":[{"id":"d1","name":"Desk","state":"online"}]}),
         |method, args| {
@@ -495,7 +491,6 @@ async fn stored_actions_match_the_owner_and_availability_of_each_session() {
 #[tokio::test]
 async fn stored_on_windows_matches_antigravity_home_and_regular_journals_across_path_spellings() {
     let (control, _) = rig(
-        7584,
         vec![tab("a", "/s/x_1.jsonl")],
         json!({"devices":[{"id":"d1","name":"Desk","state":"online"}]}),
         |method, args| {
@@ -547,7 +542,7 @@ async fn stored_on_windows_matches_antigravity_home_and_regular_journals_across_
 
 #[tokio::test]
 async fn a_stored_list_refuses_a_status_filter() {
-    let (control, _) = rig(7_302, vec![tab("a", "/s/x_1.jsonl")], json!({}), main_of);
+    let (control, _) = rig(vec![tab("a", "/s/x_1.jsonl")], json!({}), main_of);
     let outcome = control
         .run(
             "a",
@@ -580,7 +575,6 @@ fn main_with_saved(method: &str, args: &Value) -> Result<Value, String> {
 async fn mine_lists_the_sessions_the_caller_opened_whose_tabs_closed_and_open_ones_in_any_window() {
     let far = tab("far", "/s/w_far44444.jsonl");
     let (control, _) = rig(
-        7_390,
         vec![tab("boss", "/s/x_boss1111.jsonl"), far],
         json!({
             "windowOf": { "boss": "w", "far": "w2" },
@@ -617,7 +611,6 @@ async fn a_view_joined_only_to_reach_a_session_closes_when_the_call_ends() {
     let attached = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let existing = attached.clone();
     let (control, asked) = rig(
-        7_391,
         vec![tab("boss", "/s/x_boss1111.jsonl"), view],
         // Open here in a tab this computer runs for a paired device: the row says so from this computer's summaries.
         json!({ "summaries": { "": [{ "sessionPath": "/s/far_far55555.jsonl", "status": "ready", "openFor": "d9" }] } }),
@@ -679,7 +672,6 @@ async fn a_view_joined_only_to_reach_a_session_closes_when_the_call_ends() {
 #[tokio::test]
 async fn an_open_marks_the_child_a_worker_and_sends_its_message_wrapped() {
     let (control, asked) = rig(
-        7_303,
         vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_1.jsonl")],
         json!({}),
         |method, args| match method {
@@ -722,7 +714,6 @@ async fn an_open_marks_the_child_a_worker_and_sends_its_message_wrapped() {
 #[tokio::test]
 async fn routing_keeps_the_stock_task_model_and_its_explicit_effort_together() {
     let (control, asked) = rig(
-        79_888,
         vec![tab("a", "/s/a.jsonl"), tab("c1", "/s/c1.jsonl")],
         json!({}),
         |method, args| match method {
@@ -776,7 +767,6 @@ async fn routing_keeps_the_stock_task_model_and_its_explicit_effort_together() {
 #[tokio::test]
 async fn routing_prefers_a_light_model_for_throwaway_checks_but_keeps_the_worker_pool() {
     let (control, asked) = rig(
-        79_889,
         vec![tab("a", "/s/a.jsonl"), tab("c1", "/s/c1.jsonl")],
         json!({}),
         |method, args| match method {
@@ -810,7 +800,6 @@ async fn native_worker_model_roles_are_not_requested_for_a_bare_model_id() {
     let mut child = tab("c1", "/s/c1.jsonl");
     child["backend"] = json!({"kind":"provider_cli", "provider":"codex"});
     let (control, asked) = rig(
-        79_319,
         vec![tab("a", "/s/a.jsonl"), child],
         json!({}),
         |method, args| match method {
@@ -841,7 +830,6 @@ async fn native_worker_model_roles_are_not_requested_for_a_bare_model_id() {
 #[tokio::test]
 async fn orchestration_roles_are_allocated_once_per_child_before_spawn() {
     let (control, asked) = rig(
-        79_312,
         vec![tab("a", "/s/a.jsonl"), tab("c1", "/s/c1.jsonl")],
         json!({}),
         |method, args| {
@@ -895,7 +883,7 @@ async fn an_open_without_a_model_spreads_over_the_worker_pool_round_robin() {
     // `worker` shares the same rotation; a `design` open has its own.
     let mut tabs = vec![tab("a", "/s/a.jsonl")];
     tabs.extend((1..=6).map(|n| tab(&format!("c{n}"), &format!("/s/c{n}.jsonl"))));
-    let (control, asked) = rig(79_314, tabs, json!({}), {
+    let (control, asked) = rig(tabs, json!({}), {
         let spawned = Mutex::new(0);
         move |method, args| match method {
             "spawn" => {
@@ -947,7 +935,6 @@ async fn an_open_naming_a_provider_model_switches_the_child_onto_that_providers_
     // naming the account that serves it. `google/…` must go to the Antigravity account and `openai-codex/…` to the
     // Codex one, never be set on Claude Code as `claude_code/gemini-4-neon`.
     let (control, asked) = rig(
-        79_313,
         vec![
             tab("a", "/s/a.jsonl"),
             tab("c1", "/s/c1.jsonl"),
@@ -1007,7 +994,6 @@ async fn an_open_naming_a_provider_model_switches_the_child_onto_that_providers_
 async fn explicit_provider_model_bypasses_the_codex_worker_at_spawn() {
     let wanted = "anthropic/claude-fable-5-2";
     let (control, asked) = rig(
-        79_315,
         vec![tab("home", "/s/home"), tab("child", "/s/child")],
         json!({}),
         move |method, args| match method {
@@ -1054,7 +1040,7 @@ fn child_commands(asked: &Asked, tab_id: &str) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_removed_mode_refuses_the_whole_batch_before_opening_a_tab() {
-    let (control, asked) = rig(7_323, vec![tab("a", "/s/x_1.jsonl")], json!({}), main_of);
+    let (control, asked) = rig(vec![tab("a", "/s/x_1.jsonl")], json!({}), main_of);
     let outcome = control
         .run(
             "a",
@@ -1102,7 +1088,6 @@ async fn a_backlog_one_short_of_the_old_global_limit_does_not_block_worker_opens
     let spawned = Mutex::new(0);
     let delivered = Mutex::new(std::collections::HashSet::new());
     let (control, asked) = rig_files(
-        78_536,
         state(true),
         Caps {
             sent_marks: true,
@@ -1187,7 +1172,6 @@ async fn worker_setup_returns_the_id_before_the_first_turn_and_preserves_dispatc
         )
     };
     let (control, asked) = rig_files(
-        78_528,
         state(true),
         Caps {
             sent_marks: true,
@@ -1296,7 +1280,6 @@ async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_o
     let prompt_seen = Arc::new(Notify::new());
     let seen = prompt_seen.clone();
     let (before, asked_before) = rig_files(
-        7_320,
         state_of(
             vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_1.jsonl")],
             json!({}),
@@ -1346,7 +1329,6 @@ async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_o
     let journaled = Arc::new(Mutex::new(false));
     let journal = journaled.clone();
     let (after, asked) = rig_files(
-        7_321,
         state_of(
             vec![tab("a", "/s/x_1.jsonl"), tab("c9", "/s/c_1.jsonl")],
             json!({}),
@@ -1410,7 +1392,6 @@ async fn an_open_cut_off_by_a_quit_gives_its_child_the_setup_and_first_message_o
 #[tokio::test]
 async fn an_open_that_cannot_set_the_child_up_names_every_failure() {
     let (control, _) = rig(
-        7_304,
         vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_1.jsonl")],
         json!({}),
         |method, args| match method {
@@ -1433,7 +1414,6 @@ async fn an_open_that_cannot_set_the_child_up_names_every_failure() {
 #[tokio::test]
 async fn a_read_of_an_open_session_renders_its_newest_page() {
     let (control, _) = rig(
-        7_305,
         vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
         json!({}),
         |method, args| match method {
@@ -1462,7 +1442,6 @@ async fn a_saved_session_reads_from_its_file_and_restarts_from_a_cursor_past_its
     let row = json!({ "id": "sid", "path": "/s/z_sid.jsonl", "title": "Old", "cwd": "/w", "modified": "2026-11-01", "messageCount": 2, "status": "idle" });
     let listed = row.clone();
     let (control, _) = rig(
-        7_306,
         vec![tab("a", "/s/x_1.jsonl")],
         json!({}),
         move |method, args| match method {
@@ -1508,7 +1487,6 @@ async fn a_saved_session_reads_from_its_file_and_restarts_from_a_cursor_past_its
 #[tokio::test]
 async fn a_forward_read_of_an_open_session_walks_back_to_its_cursor_and_never_repeats() {
     let (control, _) = rig(
-        7_380,
         vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
         json!({}),
         |method, args| match method {
@@ -1596,7 +1574,6 @@ async fn a_forward_read_of_a_saved_session_says_a_live_cursor_was_released_and_h
     let hidden = json!({ "id": "hid", "path": "/s/h_hid.jsonl", "title": "Secret", "cwd": "/w", "modified": "2026-11-01", "messageCount": 1, "status": "idle", "hidden": true });
     let listed = json!([row, hidden]);
     let (control, _) = rig(
-        7_381,
         vec![tab("a", "/s/x_1.jsonl")],
         json!({}),
         move |method, args| match method {
@@ -1663,7 +1640,6 @@ async fn a_forward_read_of_a_paired_tab_takes_its_hosts_word_that_agents_may_see
     reconnecting["status"] = json!("starting");
     reconnecting["reconnecting"] = json!(true);
     let (control, asked) = rig(
-        7_382,
         vec![
             tab("a", "/s/x_1.jsonl"),
             remote("shown", "/s/s_1.jsonl"),
@@ -1754,7 +1730,6 @@ async fn the_control_sockets_lookup_reads_only_and_refuses_what_agents_may_not_s
         "devices": [{ "id": "d1", "name": "Desk", "state": "online" }],
     });
     let (control, asked) = rig(
-        7_384,
         vec![tab("b", "/s/b_1.jsonl"), hidden, paired],
         outside.clone(),
         |method, args| match method {
@@ -1798,7 +1773,7 @@ async fn the_control_sockets_lookup_reads_only_and_refuses_what_agents_may_not_s
 
     let mut off = state_of(vec![tab("b", "/s/b_1.jsonl")], outside);
     off["enabled"] = json!(false);
-    let (control, _) = rig_with(7_385, off, |method, args, _| main_of(method, args));
+    let (control, _) = rig_with(off, |method, args, _| main_of(method, args));
     for name in [None, Some("b")] {
         let refused = control.lookup_target("outside:cli#1", name).await.unwrap();
         assert_eq!(refused["refused"]["code"], "control_off", "{refused}");
@@ -1816,7 +1791,6 @@ async fn a_session_closed_while_shown_and_hidden_since_is_refused_by_the_lookup(
     let now = Arc::new(Mutex::new(Some(true)));
     let index = Arc::clone(&now);
     let (control, _) = rig(
-        7_386,
         vec![tab("b", "/s/b_1.jsonl")],
         outside,
         move |method, args| match method {
@@ -1873,7 +1847,6 @@ async fn a_forward_read_of_a_tab_on_an_offline_device_answers_disconnected_at_on
     paired["device"] = json!("d1");
     paired["deviceName"] = json!("Desk");
     let (control, asked) = rig(
-        7_387,
         vec![tab("a", "/s/x_1.jsonl"), paired],
         json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "offline" }] }),
         main_of,
@@ -1923,7 +1896,6 @@ async fn a_forward_read_of_a_paired_tab_whose_host_cannot_say_is_refused() {
     let mut paired = tab("r", "/s/r_1.jsonl");
     paired["device"] = json!("d1");
     let (control, _) = rig(
-        7_383,
         vec![tab("a", "/s/x_1.jsonl"), paired],
         json!({ "devices": [{ "id": "d1", "name": "Desk", "state": "online" }] }),
         |method, args| match method {
@@ -1952,7 +1924,6 @@ async fn a_forward_read_of_a_paired_tab_whose_host_cannot_say_is_refused() {
 #[tokio::test]
 async fn a_result_without_wait_answers_at_once_and_marks_what_was_collected() {
     let (control, _) = rig(
-        7_307,
         vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
         json!({}),
         |method, args| match method {
@@ -1985,7 +1956,6 @@ async fn a_stop_of_a_session_the_user_looks_at_waits_for_a_turn_the_user_started
     let mut looked = tab("b", "/s/y_2.jsonl");
     looked["looked"] = json!(true);
     let (control, asked) = rig(
-        7_308,
         vec![tab("a", "/s/x_1.jsonl"), looked],
         json!({}),
         |method, args| match method {
@@ -2014,12 +1984,7 @@ async fn a_stop_of_a_session_the_user_looks_at_waits_for_a_turn_the_user_started
 async fn closing_a_resting_session_needs_no_card_and_a_tab_the_window_keeps_is_reported() {
     let mut child = tab("b", "/s/y_2.jsonl");
     child["closeTurn"] = json!({ "pool": 2, "entry": 3, "turn": 0 });
-    let (control, asked) = rig(
-        7_309,
-        vec![tab("a", "/s/x_1.jsonl"), child],
-        json!({}),
-        main_of,
-    );
+    let (control, asked) = rig(vec![tab("a", "/s/x_1.jsonl"), child], json!({}), main_of);
     let outcome = control
         .run(
             "a",
@@ -2047,12 +2012,11 @@ async fn closing_a_resting_session_needs_no_card_and_a_tab_the_window_keeps_is_r
 #[tokio::test(start_paused = true)]
 async fn a_direct_window_reply_refuses_or_waits_for_release_without_a_snapshot_change() {
     use crate::agentctl::service::types::{CloseAnswer, CloseOutcome};
-    for (id, outcome, reason) in [
-        (73_091, CloseOutcome::UnsavedEdits, "unsaved edits"),
-        (73_092, CloseOutcome::Closing, "the app still holds it"),
+    for (outcome, reason) in [
+        (CloseOutcome::UnsavedEdits, "unsaved edits"),
+        (CloseOutcome::Closing, "the app still holds it"),
     ] {
         let (control, asked) = rig(
-            id,
             vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
             json!({}),
             move |method, args| match method {
@@ -2101,7 +2065,6 @@ async fn only_a_stamped_web_orphan_is_released_and_a_requested_close_carries_no_
     unnumbered["tabId"] = json!("unnumbered");
     unnumbered["lastRun"] = json!({ "stopReason": "stop" });
     let (control, asked) = rig(
-        7_317,
         vec![tab("boss", "/s/boss.jsonl"), child, unstamped, unnumbered],
         json!({ "parents": { "kid": { "callerTabId": "boss" } } }),
         |method, args| match method {
@@ -2141,7 +2104,6 @@ async fn a_caller_that_goes_while_its_close_waits_never_makes_the_open_target_re
     // The caller's own tab leaves (its window closed) right after it asked; the target stays open and its window
     // never answers. Only the target's own row says whether it closed, not the caller's view of the tabs.
     let (control, asked) = rig_with(
-        7_314,
         state_of(
             vec![tab("a", "/s/x_1.jsonl"), tab("b", "/s/y_2.jsonl")],
             json!({}),
@@ -2178,11 +2140,10 @@ async fn a_caller_that_goes_while_its_close_waits_never_makes_the_open_target_re
 
 #[tokio::test]
 async fn agent_control_turn_proof_is_required_to_close_and_delete_a_user_touched_child() {
-    for (id, person) in [(73_095, false), (73_096, true)] {
+    for person in [false, true] {
         let mut child = tab("c1", "/s/c_cccc3333.jsonl");
         child["userTouched"] = json!(true);
         let (control, asked) = rig(
-            id,
             vec![tab("a", "/s/x_1.jsonl"), child],
             json!({ "parents": { "c1": { "callerTabId": "a" } } }),
             move |method, args| match method {
@@ -2216,7 +2177,6 @@ async fn a_delete_of_an_own_idle_child_removes_it_journals_it_and_remembers_the_
     let mut child = tab("c1", "/s/c_01a27200-0000-7000-8000-000000000001.jsonl");
     child["title"] = json!("Child");
     let (control, asked) = rig(
-        7_310,
         vec![tab("a", "/s/x_1.jsonl"), child],
         json!({ "parents": { "c1": { "callerTabId": "a" } } }),
         |method, args| match method {
@@ -2255,7 +2215,7 @@ async fn a_saved_child_delete_requires_the_same_verified_opener_device() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("child.jsonl");
     let parent = "/s/boss.jsonl";
-    for (port, device) in [(18_710, Some("peer")), (18_711, None), (18_712, Some(""))] {
+    for device in [Some("peer"), None, Some("")] {
         std::fs::write(&path, b"synthetic child").unwrap();
         let mut child = json!({ "path": path, "openedBySession": parent, "closedAt": 1 });
         if let Some(device) = device {
@@ -2263,7 +2223,6 @@ async fn a_saved_child_delete_requires_the_same_verified_opener_device() {
         }
         let saved = path.clone();
         let (control, asked) = rig(
-            port,
             vec![tab("parent", parent)],
             json!({ "closedChildren": [child], "fullEnabled": false }),
             move |method, args| match method {
@@ -2370,11 +2329,7 @@ fn desk_main(
 async fn closing_a_saved_session_a_paired_host_still_runs_for_this_computer_closes_that_tab() {
     // 19 Nov 2026: the Mac mini's window lost two children Desk ran for it; the list said "open in a tab Desk runs
     // for Mac mini" and a close answered "not open in any tab: nothing to stop or close" while Desk's omp ran on.
-    let (control, asked) = rig_with(
-        7_311,
-        desk_state(Vec::new()),
-        desk_main(Some("Mini"), false),
-    );
+    let (control, asked) = rig_with(desk_state(Vec::new()), desk_main(Some("Mini"), false));
     let outcome = control
         .run(
             "a",
@@ -2408,7 +2363,7 @@ async fn an_id_the_list_just_printed_names_a_paired_hosts_session_this_apps_own_
     state["summaries"] = json!({ "d1": [
         { "sessionId": DESK_ID, "sessionPath": DESK_PATH, "status": "starting", "openFor": "Mini" }] });
     let play = desk_main(None, false);
-    let (control, asked) = rig_with(7_398, state, move |method, args, port| {
+    let (control, asked) = rig_with(state, move |method, args, port| {
         if method == "stored" && args["forAgents"] != true {
             return Ok(json!([]));
         }
@@ -2440,7 +2395,6 @@ async fn closing_a_view_of_a_tab_another_computer_holds_says_that_tab_stays_open
     // a view of the MacBook window's tab, and closing a view only leaves it.
     let expected = "\"Report gap\" is still open in a tab on Desk (that computer's own window, or a tab it runs for another device): this app only viewed that tab, so the close ended this app's view and left that tab and its omp running. A tab another computer's window holds closes only there: ask the user to close it there; its session is saved either way.";
     let (control, asked) = rig_with(
-        7_312,
         desk_state(vec![desk_tab("v", true)]),
         |method, args, port| match method {
             "view" if args["event"]["how"] == "close" => {
@@ -2467,7 +2421,7 @@ async fn closing_a_view_of_a_tab_another_computer_holds_says_that_tab_stays_open
     control.host.port().close();
 
     // The same session named by its saved id while no tab here holds it: joined as a view, and told the same.
-    let (control, asked) = rig_with(7_313, desk_state(Vec::new()), desk_main(None, true));
+    let (control, asked) = rig_with(desk_state(Vec::new()), desk_main(None, true));
     let outcome = control
         .run(
             "a",
@@ -2497,7 +2451,7 @@ async fn an_asleep_tab_on_a_session_its_host_runs_reads_as_the_host_runs_it() {
     // 20 Nov 2026 (C12): after a relaunch the MacBook's list and result read SeuOffice's main tab, which the Mac mini's
     // window ran (its turn resumed there), as "not started (it starts when shown or messaged)" for 26 minutes: the
     // MacBook's own tab on it was restored asleep, and the line read that tab, never the host's summary every row reads.
-    let (control, _) = rig_with(7_316, asleep_on_desk("running"), desk_main(None, false));
+    let (control, _) = rig_with(asleep_on_desk("running"), desk_main(None, false));
     let list = control
         .run("a", "momo_sessions", json!({ "status": "running" }), None)
         .await;
@@ -2527,15 +2481,16 @@ async fn an_asleep_tab_on_a_session_its_host_runs_reads_as_the_host_runs_it() {
 #[tokio::test]
 async fn an_asleep_tab_whose_host_finished_answers_from_the_saved_file() {
     let desk = desk_main(None, false);
-    let (control, asked) = rig_with(7_315, asleep_on_desk("ready"), move |method, args, port| {
-        match method {
+    let (control, asked) = rig_with(
+        asleep_on_desk("ready"),
+        move |method, args, port| match method {
             "storedMessages" => Ok(json!([
                 { "role": "user", "content": "go", "timestamp": 1 },
                 { "role": "assistant", "content": [{ "type": "text", "text": "done there" }], "stopReason": "stop", "timestamp": 2 }
             ])),
             other => desk(other, args, port),
-        }
-    });
+        },
+    );
     let result = control
         .run(
             "a",
@@ -2566,7 +2521,6 @@ async fn a_child_reads_stopping_on_its_opener_s_board_while_its_stop_waits_and_n
     let close_requested = Arc::new(Notify::new());
     let requested = close_requested.clone();
     let (control, asked) = rig_tuned(
-        7_322,
         state_of(
             vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_1.jsonl")],
             json!({ "parents": { "c1": { "callerTabId": "a" } } }),
@@ -2670,7 +2624,7 @@ fn worktrees_of(text: &str) -> Value {
 
 #[tokio::test]
 async fn worktrees_keep_two_devices_with_the_same_folder_apart_by_address() {
-    let (control, asked) = rig_with(7_402, worktree_state("online"), |method, args, _| {
+    let (control, asked) = rig_with(worktree_state("online"), |method, args, _| {
         worktree_main(method, args)
     });
     let outcome = control
@@ -2738,7 +2692,7 @@ async fn worktrees_keep_two_devices_with_the_same_folder_apart_by_address() {
 
 #[tokio::test]
 async fn worktrees_say_which_device_is_missing_from_a_partial_answer() {
-    let (control, asked) = rig_with(7_403, worktree_state("offline"), |method, args, _| {
+    let (control, asked) = rig_with(worktree_state("offline"), |method, args, _| {
         worktree_main(method, args)
     });
     let outcome = control
@@ -2831,7 +2785,7 @@ async fn worktrees_never_name_a_session_hidden_from_agents_or_one_nothing_can_vo
             },
         }),
     );
-    let (control, _) = rig_with(7_404, state, move |method, args, _| {
+    let (control, _) = rig_with(state, move |method, args, _| {
         match (method, args["device"].as_str()) {
             ("stored", Some("d1")) => Ok(json!([
                 { "id": "hidden1", "path": "/s/h_hidden1.jsonl", "title": "", "firstMessage": "", "cwd": "/repo/app", "modified": recent, "messageCount": 2, "status": "idle", "device": "d1", "hidden": true },
@@ -2894,7 +2848,7 @@ async fn worktrees_tell_no_title_a_paired_host_did_not_vouch_for() {
             },
         }),
     );
-    let (control, _) = rig_with(7_407, state, move |method, args, _| {
+    let (control, _) = rig_with(state, move |method, args, _| {
         match (method, args["device"].as_str()) {
             ("stored", Some("d1")) => Ok(json!([])),
             _ => main_of(method, args),
@@ -2942,7 +2896,6 @@ async fn worktree_select_finds_a_row_past_the_first_page_and_sees_every_name_it_
     let mut here = tab("a", "/s/x_1.jsonl");
     here["hidden"] = json!(true);
     let (control, _) = rig_with(
-        7_405,
         state_of(vec![here], json!({})),
         move |method, args, _| match method {
             "stored" => Ok(json!(rows)),
@@ -2991,7 +2944,6 @@ async fn worktrees_read_one_windows_folder_however_it_is_written_and_keep_a_driv
     let mut open = tab("a", "/s/x_1.jsonl");
     open["cwd"] = json!("C:\\Repo\\App");
     let (control, _) = rig_tuned(
-        7_406,
         state_of(vec![open], json!({})),
         Caps::default(),
         &Files::default(),
@@ -3081,7 +3033,6 @@ async fn a_bot_workers_spawn_does_not_hold_the_bot_lock_other_homes_wait_on() {
         ..Files::default()
     };
     let (control, asked) = rig_files(
-        7_391,
         state_of(vec![caller], json!({})),
         Caps::default(),
         &files,
@@ -3140,14 +3091,10 @@ async fn a_bot_workers_spawn_does_not_hold_the_bot_lock_other_homes_wait_on() {
 
 #[tokio::test]
 async fn paired_answers_require_the_owner_to_verify_the_page_and_ignore_cached_replies() {
-    for (index, mode) in ["hidden", "unknown", "legacy", "switched", "visible"]
-        .into_iter()
-        .enumerate()
-    {
+    for mode in ["hidden", "unknown", "legacy", "switched", "visible"] {
         let mut view = desk_tab("v", false);
         view["lastRun"] = json!({"stopReason":"stop", "reply":"private cache"});
         let (control, asked) = rig_with(
-            82900 + index as u64,
             desk_state(vec![view]),
             move |method, args, _| match method {
                 "stored" if args["device"] == "d1" => {
@@ -3211,7 +3158,7 @@ async fn paired_answers_require_the_owner_to_verify_the_page_and_ignore_cached_r
 async fn a_paired_sleeping_tabs_cached_answer_is_not_in_a_hidden_list_row() {
     let mut state = asleep_on_desk("ready");
     state["tabs"][1]["lastRun"] = json!({"stopReason":"stop","reply":"cached private answer"});
-    let (control, _) = rig_with(82910, state, |method, args, _| main_of(method, args));
+    let (control, _) = rig_with(state, |method, args, _| main_of(method, args));
     let list = control.run("a", "momo_sessions", json!({}), None).await;
     assert!(
         !list.text.contains("cached private answer"),
@@ -3227,16 +3174,10 @@ async fn a_paired_sleeping_tabs_cached_answer_is_not_in_a_hidden_list_row() {
 
 #[tokio::test]
 async fn a_paired_sleeping_tab_needs_the_owner_even_without_a_cached_reply() {
-    let (control, asked) = rig_with(
-        82914,
-        asleep_on_desk("ready"),
-        |method, args, _| match method {
-            "storedMessages" => {
-                Ok(json!([{"role":"assistant","content":"unchecked saved answer"}]))
-            }
-            other => main_of(other, args),
-        },
-    );
+    let (control, asked) = rig_with(asleep_on_desk("ready"), |method, args, _| match method {
+        "storedMessages" => Ok(json!([{"role":"assistant","content":"unchecked saved answer"}])),
+        other => main_of(other, args),
+    });
     let result = control
         .run("a", "momo_session_result", json!({"session":"v"}), None)
         .await;
@@ -3255,7 +3196,6 @@ async fn a_saved_answer_hidden_while_another_result_is_pending_is_never_returned
     use std::sync::atomic::{AtomicBool, Ordering};
     let hidden = AtomicBool::new(false);
     let (control, _) = rig(
-        82911,
         vec![tab("a", "/a"), tab("b", "/b")],
         json!({}),
         move |method, args| match method {
@@ -3295,7 +3235,7 @@ async fn paired_answers_require_visible_rows_for_remote_summaries() {
         {"sessionPath":"/unknown","status":"ready","title":"unlisted summary"},
         {"sessionPath":"/ok","status":"running","title":"visible summary"}
     ]});
-    let (control, _) = rig_with(82912, state, |method, args, _| match method {
+    let (control, _) = rig_with(state, |method, args, _| match method {
         "stored" if args["forAgents"] == true && args["device"] == "d1" => Ok(json!([
             {"id":DESK_ID,"path":DESK_PATH,"hidden":true},
             {"id":"ok","path":"/ok","title":"visible summary"}
@@ -3320,7 +3260,6 @@ async fn paired_answers_require_visible_rows_for_remote_summaries() {
 async fn paired_answers_require_background_work_to_finish_before_collection() {
     let desk = desk_main(None, false);
     let (control, _) = rig_with(
-        82915,
         desk_state(vec![desk_tab("v", false)]),
         move |method, args, port| match args["command"]["type"].as_str() {
             Some("get_state") => Ok(json!({"success":true,"data":{"isSettled":false}})),
@@ -3350,7 +3289,6 @@ async fn paired_answers_require_showing_the_owner_device_without_losing_the_tab(
         {"tabId":"hosted-9","sessionPath":"/w/s.jsonl","status":"ready","openFor":"Laptop"}
     ]}});
     let (control, _) = rig(
-        82913,
         vec![tab("a", "/a"), tab("hosted-9", "/w/s.jsonl")],
         extra,
         |method, args| match method {
@@ -3379,12 +3317,11 @@ async fn paired_answers_require_showing_the_owner_device_without_losing_the_tab(
 #[tokio::test(start_paused = true)]
 async fn paired_wait_retries_an_interrupted_owner_check_and_an_unlisted_first_turn() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    for (index, mode) in ["blip", "indexing", "hidden"].into_iter().enumerate() {
+    for mode in ["blip", "indexing", "hidden"] {
         let attempts = AtomicUsize::new(0);
         let mut view = desk_tab("v", false);
         view["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
         let (control, asked) = rig_with(
-            82920 + index as u64,
             desk_state(vec![view]),
             move |method, args, _| match method {
                 "stored" if args["device"] == "d1" && args["forAgents"] == true => {
@@ -3438,7 +3375,7 @@ async fn paired_wait_does_not_collect_or_disclose_an_unsaved_turn_at_timeout() {
     view["status"] = json!("running");
     view["busy"] = json!(true);
     view["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
-    let (control, asked) = rig_with(82923, desk_state(vec![view]), |method, args, _| {
+    let (control, asked) = rig_with(desk_state(vec![view]), |method, args, _| {
         main_of(method, args)
     });
     let result = control
@@ -3465,7 +3402,7 @@ async fn paired_wait_preserves_only_worker_liveness_before_indexing() {
     let mut view = desk_tab("v", false);
     view["autoClosable"] = json!(true);
     view["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
-    let (control, asked) = rig_with(82924, desk_state(vec![view]), |method, args, _| {
+    let (control, asked) = rig_with(desk_state(vec![view]), |method, args, _| {
         if method == "command" && args["command"]["type"] == "get_state" {
             return Ok(json!({"success":true,"data":{
                 "isStreaming":true,"isSettled":false,"queuedMessageCount":1,
@@ -3502,43 +3439,39 @@ async fn paired_wait_preserves_only_worker_liveness_before_indexing() {
 /// advance even while no agent is allowed to read the running tab.
 #[tokio::test(start_paused = true)]
 async fn paired_wait_collects_the_verified_answer_when_the_running_worker_finishes() {
-    for (index, mode) in ["blip", "fresh", "listed"].into_iter().enumerate() {
+    for mode in ["blip", "fresh", "listed"] {
         let mut view = desk_tab("v", false);
         view["busy"] = json!(true);
         view["status"] = json!("running");
         view["lastRun"] = json!({"stopReason":"stop","reply":"previous answer"});
         let start = tokio::time::Instant::now();
-        let (control, _) = rig_with(
-            982_901 + index as u64,
-            desk_state(vec![view]),
-            move |method, args, _| {
-                let early = start.elapsed().as_secs() < 1;
-                match method {
-                    "stored" if args["device"] == "d1" && args["forAgents"] == true => {
-                        match (early, mode) {
-                            (true, "blip") => Err("[remote_offline] the link dropped".into()),
-                            (true, "fresh") => Ok(json!([])),
-                            _ => Ok(json!([{"id":DESK_ID,"path":DESK_PATH}])),
-                        }
+        let (control, _) = rig_with(desk_state(vec![view]), move |method, args, _| {
+            let early = start.elapsed().as_secs() < 1;
+            match method {
+                "stored" if args["device"] == "d1" && args["forAgents"] == true => {
+                    match (early, mode) {
+                        (true, "blip") => Err("[remote_offline] the link dropped".into()),
+                        (true, "fresh") => Ok(json!([])),
+                        _ => Ok(json!([{"id":DESK_ID,"path":DESK_PATH}])),
                     }
-                    "command" if args["tabId"] == "v" => {
-                        assert!(!early || mode == "listed", "{mode}: premature read");
-                        if args["command"]["type"] == "get_state" {
-                            return Ok(json!({"success":true,"data":{"isSettled":!early}}));
-                        }
-                        assert_eq!(args["command"]["forAgentsSession"], DESK_PATH);
-                        let messages = if early {
-                            json!([])
-                        } else {
-                            json!([{"role":"assistant","content":"the answer"}])
-                        };
-                        Ok(json!({"success":true,"forAgentsVerified":DESK_PATH,
-                            "data":{"messages":messages,"totalMessages":u8::from(!early),"startIndex":0}}))
-                    }
-                    other => main_of(other, args),
                 }
-            },
-        );
+                "command" if args["tabId"] == "v" => {
+                    assert!(!early || mode == "listed", "{mode}: premature read");
+                    if args["command"]["type"] == "get_state" {
+                        return Ok(json!({"success":true,"data":{"isSettled":!early}}));
+                    }
+                    assert_eq!(args["command"]["forAgentsSession"], DESK_PATH);
+                    let messages = if early {
+                        json!([])
+                    } else {
+                        json!([{"role":"assistant","content":"the answer"}])
+                    };
+                    Ok(json!({"success":true,"forAgentsVerified":DESK_PATH,
+                            "data":{"messages":messages,"totalMessages":u8::from(!early),"startIndex":0}}))
+                }
+                other => main_of(other, args),
+            }
+        });
         let finish = async {
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
             let state = desk_state(vec![desk_tab("v", false)]).to_string();
@@ -3565,7 +3498,7 @@ async fn paired_wait_collects_the_verified_answer_when_the_running_worker_finish
     }
 }
 
-fn disconnected_child(id: u64, link: &str) -> (AgentControl, Asked) {
+fn disconnected_child(link: &str) -> (AgentControl, Asked) {
     let mut child = desk_tab("v", false);
     child["status"] = json!("starting");
     child["busySince"] = json!(1_700_000_000_000u64);
@@ -3576,7 +3509,7 @@ fn disconnected_child(id: u64, link: &str) -> (AgentControl, Asked) {
     let mut state = desk_state(vec![child]);
     state["devices"][0]["state"] = json!(link);
     state["parents"] = json!({"v":{"callerTabId":"a"}});
-    rig_with(id, state, |method, args, _| match method {
+    rig_with(state, |method, args, _| match method {
         "stored" if args["device"] == "d1" => Err("[remote_offline] link down".into()),
         other => main_of(other, args),
     })
@@ -3584,11 +3517,11 @@ fn disconnected_child(id: u64, link: &str) -> (AgentControl, Asked) {
 
 #[tokio::test(start_paused = true)]
 async fn open_list_reports_a_down_link_without_waiting_or_showing_private_content() {
-    for (id, link, args) in [
-        (82930, "offline", json!({})),
-        (82931, "connecting", json!({"device":"Desk"})),
+    for (link, args) in [
+        ("offline", json!({})),
+        ("connecting", json!({"device":"Desk"})),
     ] {
-        let (control, asked) = disconnected_child(id, link);
+        let (control, asked) = disconnected_child(link);
         let start = tokio::time::Instant::now();
         let list = control.run("a", "momo_sessions", args, None).await;
         control.host.port().close();
@@ -3613,7 +3546,7 @@ async fn open_list_reports_a_down_link_without_waiting_or_showing_private_conten
 
 #[tokio::test(start_paused = true)]
 async fn board_reports_a_down_link_without_waiting_or_showing_private_content() {
-    let (control, asked) = disconnected_child(82932, "offline");
+    let (control, asked) = disconnected_child("offline");
     let start = tokio::time::Instant::now();
     let board = control.review("a").await.unwrap();
     control.host.port().close();
@@ -3640,7 +3573,7 @@ async fn board_reports_a_down_link_without_waiting_or_showing_private_content() 
 
 #[tokio::test(start_paused = true)]
 async fn open_list_checks_a_dropped_link_only_once() {
-    let (control, asked) = disconnected_child(82933, "online");
+    let (control, asked) = disconnected_child("online");
     let list = control.run("a", "momo_sessions", json!({}), None).await;
     control.host.port().close();
     assert!(
@@ -3654,12 +3587,12 @@ async fn open_list_checks_a_dropped_link_only_once() {
 
 #[tokio::test(start_paused = true)]
 async fn open_list_checks_a_dropped_link_only_once_even_after_owner_confirmation() {
-    for (id, status) in [(82934, "ready"), (82935, "asleep")] {
+    for status in ["ready", "asleep"] {
         let mut child = desk_tab("v", false);
         child["status"] = json!(status);
         child["lastRun"] = json!({"stopReason":"stop","reply":"private cache"});
         let state = desk_state(vec![child]);
-        let (control, asked) = rig_with(id, state.clone(), move |method, args, port| {
+        let (control, asked) = rig_with(state.clone(), move |method, args, port| {
             match method {
                 "stored" if args["device"] == "d1" => {
                     return Ok(json!([{"id":DESK_ID,"path":DESK_PATH}]));
@@ -3717,20 +3650,15 @@ fn main_switching_at_the_card(
 /// session while the card waited, neither that one nor the old one is stopped, closed, deleted or recorded.
 #[tokio::test]
 async fn a_stop_approved_for_one_session_never_reaches_the_one_that_took_its_tab() {
-    for (id, device, args) in [
-        (73_201, None, json!({ "session": "b", "delete": true })),
+    for (device, args) in [
+        (None, json!({ "session": "b", "delete": true })),
         (
-            73_202,
             None,
             json!({ "session": "b", "close": true, "delete": true }),
         ),
-        (73_203, None, json!({ "session": "b", "close": true })),
-        (73_204, None, json!({ "session": "b" })),
-        (
-            73_205,
-            Some("peer"),
-            json!({ "session": "b", "delete": true }),
-        ),
+        (None, json!({ "session": "b", "close": true })),
+        (None, json!({ "session": "b" })),
+        (Some("peer"), json!({ "session": "b", "delete": true })),
     ] {
         let mut busy = tab("b", "/s/y_2.jsonl");
         busy["busy"] = json!(true);
@@ -3738,7 +3666,6 @@ async fn a_stop_approved_for_one_session_never_reaches_the_one_that_took_its_tab
             busy["device"] = json!(device);
         }
         let (control, asked) = rig_with(
-            id,
             state_of(vec![tab("a", "/s/x_1.jsonl"), busy], json!({})),
             move |method, args, port| main_switching_at_the_card(method, args, port, device),
         );
@@ -3773,7 +3700,6 @@ async fn a_stop_approved_for_one_session_never_reaches_the_one_that_took_its_tab
 #[tokio::test]
 async fn a_delete_names_its_session_to_main_and_a_refusal_records_nothing() {
     let (control, asked) = rig(
-        73_206,
         vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_cccc3333.jsonl")],
         json!({ "parents": { "c1": { "callerTabId": "a" } } }),
         |method, args| match method {
@@ -3802,13 +3728,12 @@ async fn a_delete_names_its_session_to_main_and_a_refusal_records_nothing() {
 /// F21: a close under way keeps its mark while another stop of the same tab comes and goes.
 #[tokio::test(start_paused = true)]
 async fn a_second_stop_never_clears_the_mark_of_a_close_under_way() {
-    for (id, args) in [
-        (73_207, json!({ "session": "c1", "close": true })),
-        (73_208, json!({ "session": "c1", "delete": true })),
-        (73_209, json!({ "session": "c1" })),
+    for args in [
+        json!({ "session": "c1", "close": true }),
+        json!({ "session": "c1", "delete": true }),
+        json!({ "session": "c1" }),
     ] {
         let (control, asked) = rig(
-            id,
             vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_cccc3333.jsonl")],
             json!({ "parents": { "c1": { "callerTabId": "a" } } }),
             |method, args| match method {
@@ -3836,7 +3761,6 @@ async fn a_second_stop_never_clears_the_mark_of_a_close_under_way() {
 #[tokio::test]
 async fn a_cancelled_stop_takes_its_closing_mark_along() {
     let (control, asked) = rig(
-        73_210,
         vec![tab("a", "/s/x_1.jsonl"), tab("c1", "/s/c_cccc3333.jsonl")],
         json!({ "parents": { "c1": { "callerTabId": "a" } } }),
         |method, args| match method {
@@ -3872,7 +3796,7 @@ async fn a_cancelled_stop_takes_its_closing_mark_along() {
 /// takes the mark of a later close of the same tab.
 #[tokio::test]
 async fn an_automatic_close_takes_only_its_own_closing_mark_along() {
-    for (id, dropped) in [(73_211, true), (73_212, false)] {
+    for dropped in [true, false] {
         let mut child = tab("c1", "/s/c_cccc3333.jsonl");
         child["autoClosable"] = json!(true);
         child["webEdits"] = json!("unreported");
@@ -3881,7 +3805,6 @@ async fn an_automatic_close_takes_only_its_own_closing_mark_along() {
         let later = Arc::new(std::sync::OnceLock::<AgentControl>::new());
         let other = later.clone();
         let (control, asked) = rig(
-            id,
             vec![tab("a", "/s/x_1.jsonl"), child],
             json!({ "parents": { "c1": { "callerTabId": "a" } } }),
             move |method, args| match method {
@@ -3925,13 +3848,12 @@ async fn an_automatic_close_takes_only_its_own_closing_mark_along() {
 /// was cancelled) closes it all the same, and neither its mark nor its count stays.
 #[tokio::test]
 async fn a_cancelled_app_command_closes_its_background_session_and_leaves_no_mark() {
-    for (id, status) in [(73_213, "ready"), (73_214, "starting")] {
+    for status in ["ready", "starting"] {
         let mut utility = tab("util0001", "/s/u_uuuu4444.jsonl");
         utility["device"] = json!("dev-studio");
         utility["hidden"] = json!(true);
         utility["status"] = json!(status);
         let (control, asked) = rig(
-            id,
             vec![tab("a", "/s/x_1.jsonl"), utility],
             json!({ "devices": [{ "id": "dev-studio", "name": "Studio", "state": "online" }] }),
             |method, args| match method {
@@ -3987,7 +3909,6 @@ async fn an_app_command_right_after_a_cancelled_one_opens_its_own_background_ses
         *count
     };
     let (control, asked) = rig(
-        73_215,
         vec![
             tab("a", "/s/x_1.jsonl"),
             utility("util0001"),
@@ -4051,7 +3972,6 @@ async fn home_learning_new_worker_inherits_a_private_openers_veto() {
     worker["cwd"] = json!(folder);
     worker["laneTab"] = json!("child-lane");
     let (control, _) = rig(
-        87_417,
         vec![parent, worker],
         json!({"windowOf":{"a":"1","c1":"1"}}),
         |method, args| match method {
