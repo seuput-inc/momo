@@ -398,6 +398,64 @@ impl AgentControl {
         }
     }
 
+    /// Stock and mid-turn steers can be ordinary user rows even when the
+    /// outbox confirmed delivery. Each receipt covers at most one row.
+    /// Repeating a dispatch by hand must still protect the conversation.
+    pub(super) fn worker_ending(
+        &self,
+        local: Option<&str>,
+        mut messages: Vec<AgentMessage>,
+    ) -> SavedEnding {
+        use super::super::types::{Block, Content};
+
+        if let (Some(session), Some(outbox)) = (local, &self.send_outbox) {
+            let mut receipts = outbox.delivered_inputs(session);
+            // Native checkpoints already account for their rows, including
+            // a private batch of several asides. Never spend any of those
+            // receipts on a separate, identical paste, in either order.
+            for row in messages
+                .iter()
+                .filter(|m| m.role == "user" && m.attribution.as_deref() == Some("agent"))
+            {
+                if receipts.is_empty() {
+                    break;
+                }
+                let text = super::super::text::content_text(row.content.as_ref());
+                let body = crate::sidecar::routed_assignment(&text).unwrap_or(&text);
+                receipts.remove(&crate::sha256_hex(body.as_bytes()));
+                for part in body.split_inclusive("</momo-agent-message>") {
+                    receipts.remove(&crate::sha256_hex(part.trim_start().as_bytes()));
+                }
+            }
+            for row in &mut messages {
+                if receipts.is_empty() {
+                    break;
+                }
+                if row.role != "user"
+                    || row.synthetic == Some(true)
+                    || !matches!(row.attribution.as_deref(), None | Some("user"))
+                {
+                    continue;
+                }
+                let text = match row.content.as_ref() {
+                    Some(Content::Text(text)) => text,
+                    Some(Content::Blocks(blocks)) => {
+                        let [Block::Text(text)] = blocks.as_slice() else {
+                            continue;
+                        };
+                        text
+                    }
+                    None => continue,
+                };
+                let body = crate::sidecar::routed_assignment(text).unwrap_or(text);
+                if receipts.remove(&crate::sha256_hex(body.as_bytes())) {
+                    row.attribution = Some("agent".to_owned());
+                }
+            }
+        }
+        SavedEnding::of(&messages)
+    }
+
     /// How `tab`'s saved transcript ends, as `transcript(tab, true)` reads it. A file of this computer whose size and
     /// modification time did not move since its last read is not read again.
     pub(super) async fn saved_ending(&self, tab: &ControlTab) -> SavedEnding {
@@ -415,8 +473,14 @@ impl AgentControl {
             return known;
         }
         let (messages, answered) = self.saved_messages(tab, &path).await;
-        let ending = SavedEnding::of(&messages);
-        if answered && let Some(stamp) = stamp {
+        let ending = self.worker_ending(
+            tab.session_path.as_deref().filter(|_| tab.device.is_none()),
+            messages,
+        );
+        if answered
+            && !self.owed(tab)
+            && let Some(stamp) = stamp
+        {
             SAVED_ENDINGS.relock().keep(path, stamp, ending.clone());
         }
         ending
@@ -1375,7 +1439,10 @@ impl AgentControl {
             Some(if asleep || (tab.restored && tab.last_run.is_none()) {
                 self.saved_ending(tab).await
             } else {
-                SavedEnding::of(&self.transcript(tab, false).await)
+                self.worker_ending(
+                    tab.session_path.as_deref().filter(|_| tab.device.is_none()),
+                    self.transcript(tab, false).await,
+                )
             })
         } else {
             None

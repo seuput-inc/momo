@@ -724,7 +724,11 @@ impl AgentControl {
             Some(true)
         } else {
             let messages = messages.await;
-            (!messages.is_empty()).then(|| SavedEnding::of(&messages).ending.person_prompted)
+            (!messages.is_empty()).then(|| {
+                self.worker_ending(Some(session), messages)
+                    .ending
+                    .person_prompted
+            })
         };
         let typed = match typed {
             Some(true) => "the user typed into it",
@@ -950,7 +954,7 @@ impl AgentControl {
         if messages.is_empty() {
             return Judged::Later;
         }
-        let saved = SavedEnding::of(&messages);
+        let saved = self.worker_ending(Some(session), messages);
         if saved.ending.person_prompted {
             return Judged::Settled;
         }

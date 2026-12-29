@@ -1217,8 +1217,13 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
             let dispatch = snapshot.dispatch_inputs.get(&index);
             let delivered = |body: &str| {
                 expected.as_deref() == Some(body)
-                    || dispatch
-                        .is_some_and(|id| *id == crate::agent::journal::dispatch_turn_id(body))
+                    || dispatch.is_some_and(|id| {
+                        let expected = crate::agent::journal::dispatch_turn_id(body);
+                        id == &expected
+                            || id.rsplit_once(':').is_some_and(|(digest, generation)| {
+                                digest == expected && generation.parse::<u64>().is_ok()
+                            })
+                    })
             };
             if row["role"] == "user"
                 && let Some([block]) = row["content"].as_array().map(Vec::as_slice)
@@ -1898,6 +1903,9 @@ mod tests {
         );
         let batched = format!("{assignment}\n\n{assignment}{note}");
         let dispatch = crate::agent::journal::dispatch_turn_id(assignment);
+        let batch_id =
+            crate::agent::journal::dispatch_turn_id(&format!("{assignment}\n\n{assignment}"));
+        let repeated = format!("{dispatch}:2");
         let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
         let ending = |text: &str, turn: Option<&str>, typed_after: bool| {
             let dir = tempfile::tempdir().unwrap();
@@ -1982,6 +1990,8 @@ mod tests {
             (&retry, "momo-retry-turn:18"),
             (&quota, "momo-quota-turn:4"),
             (&routed, dispatch.as_str()),
+            (&routed, repeated.as_str()),
+            (&batched, batch_id.as_str()),
         ] {
             let resumed = ending(text, Some(turn), false);
             assert!(!resumed.person_prompted, "{turn}");

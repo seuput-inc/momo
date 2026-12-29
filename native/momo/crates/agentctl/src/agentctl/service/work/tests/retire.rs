@@ -2585,18 +2585,30 @@ async fn protected_codex_input(content: Value) {
     let root = Scratch::new();
     let sender = "codex-worker";
     let path = codex_ref(sender);
-    let mut worker = restored_worker("restored", &path, &root.0);
-    worker["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::Codex));
-    worker["formerIds"] = json!(["original"]);
-    let state = json!({"enabled":true,"tabs":[worker],"windowOf":{"restored":"w"}});
     let mut run = dispatch_run("Result: ok", "stop");
     run.as_array_mut()
         .unwrap()
         .insert(1, json!({"role":"user","content":content}));
+    let mut worker = restored_worker("restored", &path, &root.0);
+    worker["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::Codex));
+    check_restored_input(&retire_files(&root), sender, worker, run, "d1", true).await;
+}
+
+async fn check_restored_input(
+    files: &Files,
+    sender: &str,
+    mut worker: Value,
+    run: Value,
+    dispatch: &str,
+    typed: bool,
+) {
+    let path = worker["sessionPath"].as_str().unwrap().to_owned();
+    worker["formerIds"] = json!(["original"]);
+    let state = json!({"enabled":true,"tabs":[worker],"windowOf":{"restored":"w"}});
     let (control, asked) = rig_files(
         state.clone(),
         Caps::default(),
-        &retire_files(&root),
+        files,
         main_of(move |method, _| match method {
             "storedMessages" => Some(run.clone()),
             "stored" => Some(json!([])),
@@ -2616,23 +2628,11 @@ async fn protected_codex_input(content: Value) {
                 sender,
                 "/s/bot.jsonl",
                 "done",
-                "d1",
+                dispatch,
                 "Result: ok",
             ]));
         })
         .unwrap();
-    tokio::select! {
-        () = control.retire_leftovers() => {},
-        closed = world.close_on_view(&asked) => panic!("unexpected close: {closed:?}"),
-    }
-    assert!(closes_of(&asked).is_empty());
-    assert!(
-        !asked
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
-    );
     let tab = control.host.state().tabs[0].clone();
     let facts = control
         .work_facts(&path, false, async {
@@ -2640,7 +2640,24 @@ async fn protected_codex_input(content: Value) {
         })
         .await
         .unwrap();
-    assert!(facts.ends_with("the user typed into it"), "{facts}");
+    assert_eq!(facts.ends_with("the user typed into it"), typed, "{facts}");
+    if typed {
+        tokio::select! {
+            () = control.retire_leftovers() => {},
+            closed = world.close_on_view(&asked) => panic!("unexpected close: {closed:?}"),
+        }
+        assert!(closes_of(&asked).is_empty());
+    } else {
+        sweep_closing(&control, &world, &asked, 1).await;
+        assert_eq!(closes_of(&asked), ["restored"]);
+    }
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+    );
 }
 
 #[tokio::test]
@@ -2690,4 +2707,140 @@ async fn native_dispatch_supplies_the_checkpoint_id_for_its_exact_prompt() {
         sent["turnId"],
         crate::agent::journal::dispatch_turn_id(prompt)
     );
+}
+
+/// Exercise actual redelivery, settlement and a fresh service reading the
+/// outbox file. The fake backend echoes the exact prompt with no agent label.
+async fn replay_delivery(backend: BackendId, count: i64, copy: bool) {
+    use crate::agentctl::journal::send_outbox::OutboxSend;
+    use crate::agentctl::service::{
+        text::with_dispatch,
+        wrap::{dispatch_mark, wrap_agent_message},
+    };
+    let root = Scratch::new();
+    let mut files = retire_files(&root);
+    files.send_outbox.as_mut().unwrap().file = Some(root.0.join("outbox.json"));
+    let sender = if backend == BackendId::Omp {
+        "/s/stock.jsonl"
+    } else {
+        "worker-thread"
+    };
+    let mut worker = restored_worker("restored", sender, &root.0);
+    worker["backend"] = json!(backend);
+    let mut live = worker.clone();
+    live["status"] = json!("ready");
+    let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+    let received = delivered.clone();
+    let (sending, _) = rig_files(
+        json!({"enabled":true, "tabs":[live]}),
+        Caps {
+            sent_marks: true,
+            ..Default::default()
+        },
+        &Files {
+            send_outbox: files.send_outbox.clone(),
+            ..Default::default()
+        },
+        main_of(move |method, args| match method {
+            "sentMarks" => {
+                let sent = received.lock().unwrap();
+                let journaled: Vec<_> = args["marks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| sent.iter().any(|s| s.contains(m.as_str().unwrap())))
+                    .collect();
+                Some(json!({"instance":"fixture", "journaled":journaled}))
+            }
+            "command"
+                if args["command"]["type"] == "agent_control_aside"
+                    && received.lock().unwrap().is_empty() =>
+            {
+                Some(json!({"success":true,"data":{"idle":true}}))
+            }
+            "command"
+                if matches!(
+                    args["command"]["type"].as_str(),
+                    Some("prompt" | "agent_control_aside")
+                ) =>
+            {
+                received
+                    .lock()
+                    .unwrap()
+                    .push(args["command"]["message"].as_str().unwrap().into());
+                Some(json!({"success":true}))
+            }
+            _ => None,
+        }),
+    );
+    for n in 1..=count {
+        let d = format!("d{n}");
+        let message = wrap_agent_message(&with_dispatch("Review", Some(&d), None), "Ada", None);
+        sending
+            .send_outbox
+            .as_ref()
+            .unwrap()
+            .try_keep(OutboxSend::new(
+                dispatch_mark(&d),
+                Some(n),
+                sender.into(),
+                None,
+                "/s/bot.jsonl".into(),
+                "Review".into(),
+                message,
+                sending.now(),
+            ))
+            .unwrap();
+        assert!(sending.deliver_to(sender, None).await);
+        assert!(sending.deliver_to(sender, None).await);
+    }
+    assert!(sending.send_outbox.as_ref().unwrap().pending().is_empty());
+    drop(sending);
+    let sent = delivered.lock().unwrap().clone();
+    assert_eq!(sent.len(), count as usize);
+    let mut run = if count == 3 {
+        // A verified native batch already consumed the individual receipts.
+        vec![json!({"role":"user","attribution":"agent","content":sent.join("\n\n")})]
+    } else {
+        sent.iter().map(|text| {
+            json!({"role":"user","attribution":"user","content":[{"type":"text","text":text}]})
+        }).collect()
+    };
+    if copy {
+        run.push(json!({"role":"user","attribution":"user","content":sent.last().unwrap()}));
+    }
+    run.push(json!({"role":"assistant","content":"Result: ok","stopReason":"stop"}));
+    check_restored_input(
+        &files,
+        sender,
+        worker,
+        json!(run),
+        &format!("d{count}"),
+        copy,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stock_first_prompt_and_in_turn_aside_close_only_without_a_persons_copy() {
+    for copy in [false, true] {
+        replay_delivery(BackendId::Omp, 1, copy).await;
+        replay_delivery(BackendId::Omp, 2, copy).await;
+    }
+}
+
+#[tokio::test]
+async fn native_queued_first_prompt_and_steer_close_only_without_a_persons_copy() {
+    for backend in [
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+    ] {
+        for copy in [false, true] {
+            replay_delivery(backend, 1, copy).await;
+            replay_delivery(backend, 2, copy).await;
+            replay_delivery(backend, 3, copy).await;
+        }
+    }
 }

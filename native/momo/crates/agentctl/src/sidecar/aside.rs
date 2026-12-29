@@ -106,7 +106,11 @@ impl Asides {
             images.extend(aside.images);
             self.remember(aside.key);
         }
-        let mut prompt = json!({ "type": "prompt", "message": messages.join("\n\n") });
+        // This private queue contains only agent-control messages. Bind
+        // the accepted checkpoint to the complete batch, including order.
+        let message = messages.join("\n\n");
+        let mut prompt = json!({ "type": "prompt", "message": message,
+            "turnId": crate::agent::journal::dispatch_turn_id(&message) });
         if !images.is_empty() {
             prompt["images"] = Value::Array(images);
         }
@@ -143,6 +147,10 @@ mod tests {
         let prompt = asides.take_prompt().unwrap();
         assert_eq!(prompt["type"], "prompt");
         assert_eq!(prompt["message"], "one\n\ntwo");
+        assert_eq!(
+            prompt["turnId"],
+            crate::agent::journal::dispatch_turn_id("one\n\ntwo")
+        );
         assert_eq!(prompt["images"].as_array().unwrap().len(), 1);
         assert!(asides.is_empty() && asides.take_prompt().is_none());
         // A resend after the handover is still known.

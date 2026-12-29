@@ -2256,7 +2256,13 @@ impl TurnGenState {
         }
         self.turn_gen += 1;
         let turn_gen = self.turn_gen;
-        let turn_id = requested_turn_id.unwrap_or_else(|| format!("turn-{turn_gen}"));
+        let mut turn_id = requested_turn_id.unwrap_or_else(|| format!("turn-{turn_gen}"));
+        // The digest identifies content, not an attempt. Keep a repeated
+        // dispatch's late untagged events bound to its earlier generation.
+        if turn_id.starts_with("momo-dispatch:") && self.turn_id_generations.contains_key(&turn_id)
+        {
+            turn_id = format!("{turn_id}:{turn_gen}");
+        }
         self.active_turn_in_flight = true;
         self.active_turn_id = Some(turn_id.clone());
         self.record_turn_id_gen(turn_id.clone(), turn_gen);
@@ -6657,7 +6663,8 @@ impl AgentBackend {
                     self.asides.admit(key, message.to_owned(), images);
                     return Ok(answer(json!({ "queued": self.asides.len() })));
                 }
-                let mut prompt = json!({ "type": "prompt", "id": req_id, "message": message });
+                let mut prompt = json!({ "type": "prompt", "id": req_id, "message": message,
+                    "turnId": crate::agent::journal::dispatch_turn_id(message) });
                 if !images.is_empty() {
                     prompt["images"] = Value::Array(images);
                 }
@@ -13463,6 +13470,23 @@ the task"
         assert_eq!(outline[2], "agent_end[user:Q1,assistant:R1]");
         assert_eq!(outline.last().unwrap(), "agent_end[user:Q2,assistant:R2]");
         assert!(!serde_json::to_string(&frames).unwrap().contains("stale"));
+    }
+
+    #[test]
+    fn identical_dispatches_do_not_share_a_completion() {
+        let mut turns = super::TurnGenState::default();
+        let id = crate::agent::journal::dispatch_turn_id("again");
+        let (_, first) = turns.begin_turn(Some(id.clone()));
+        let (_, next) = turns.begin_turn(Some(id));
+        assert_ne!(first, next);
+        let done = |id| AgentEvent::TurnFinished {
+            turn_id: Some(id),
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        assert!(!turns.accept_event(None, &done(first)));
+        assert!(turns.active_turn_in_flight);
+        assert!(turns.accept_event(None, &done(next)));
     }
 
     #[test]
