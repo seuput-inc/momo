@@ -1,0 +1,411 @@
+use super::*;
+
+fn source() -> RoomRecord {
+    let mut room = RoomRecord {
+        id: "room-original".into(),
+        name: "Team".into(),
+        members: vec!["old".into(), "resident".into(), "remote".into()],
+        reply_mode: "bot:resident".into(),
+        created_at: "2026-01-01T00:00:00Z".into(),
+        seen: BTreeMap::from([("old".into(), 2), ("resident".into(), 1)]),
+        threads: BTreeMap::from([
+            ("old".into(), "chat-1".into()),
+            ("resident".into(), "chat-2".into()),
+        ]),
+        reviews: BTreeMap::from([(
+            "resident".into(),
+            MemberReviews {
+                lead: "old".into(),
+                items: BTreeMap::from([(
+                    "item-a".into(),
+                    ItemReviews {
+                        last: 4,
+                        sent: vec![3, 4],
+                    },
+                )]),
+            },
+        )]),
+        ..Default::default()
+    };
+    room.post(RoomMessage {
+        id: "original-post".into(),
+        author: "owner".into(),
+        text: "Question".into(),
+        attachments: vec![RoomFile {
+            name: "notes.txt".into(),
+            path: "room-original/upload/notes.txt".into(),
+            ..Default::default()
+        }],
+        turns: vec![RoomTurn {
+            bot: "old".into(),
+            name: "Bot".into(),
+            state: "replied".into(),
+            posted: true,
+            delivered: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    room.post(RoomMessage {
+        id: "answer".into(),
+        author: "old".into(),
+        name: "Bot".into(),
+        text: "Answer".into(),
+        root: 1,
+        hops: 1,
+        ui_messages: vec![serde_json::json!({"id":"card"})],
+        ui_offsets: vec![2],
+        ..Default::default()
+    });
+    room.post(RoomMessage {
+        id: "review".into(),
+        author: "resident".into(),
+        name: "Bot".into(),
+        text: "Review".into(),
+        review: Some(RoomReview {
+            item: "item-a".into(),
+            number: 7,
+            question: 4,
+        }),
+        ..Default::default()
+    });
+    room
+}
+
+fn waiting() -> RoomRecord {
+    let mut room = RoomRecord {
+        id: "room-other".into(),
+        name: "Waiting".into(),
+        members: vec!["new".into(), "stay".into()],
+        reply_mode: "bot:new".into(),
+        threads: BTreeMap::from([("new".into(), "chat-other".into())]),
+        seen: BTreeMap::from([("new".into(), 1)]),
+        reviews: BTreeMap::from([("new".into(), MemberReviews::default())]),
+        ..Default::default()
+    };
+    room.post(RoomMessage {
+        id: "kept".into(),
+        author: "owner".into(),
+        text: "Keep me".into(),
+        ..Default::default()
+    });
+    room
+}
+
+fn mapping() -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("old".into(), "new".into()),
+        ("remote".into(), "remote".into()),
+        ("resident".into(), "resident".into()),
+    ])
+}
+
+#[test]
+fn two_journals_reopen_with_history_and_restore_without_touching_the_source() {
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    let source_file = from.path().join("rooms.json");
+    let target_file = to.path().join("rooms.json");
+    let open = || Rooms::new(Some(target_file.clone()));
+    let mut origin = Rooms::new(Some(source_file.clone()));
+    assert!(origin.add(source()));
+    let mut target = open();
+    assert!(target.add(waiting()));
+    let original = std::fs::read(&source_file).unwrap();
+    let other = std::fs::read(&target_file).unwrap();
+    let record = origin.export_room("room-original").unwrap();
+    assert_eq!(record, source());
+    let plan = target.plan_transfer(&record, &mapping(), "new").unwrap();
+    assert_eq!(plan.conflicts(), &[waiting()]);
+    let stage = tempfile::tempdir_in(to.path()).unwrap();
+    plan.stage(stage.path()).unwrap();
+    plan.stage(stage.path()).unwrap();
+    let plan = RoomTransfer::staged(stage.path()).unwrap();
+    assert_eq!(plan.source(), &source());
+    assert!(target.apply_transfer(&plan, &[]).is_err());
+    assert_eq!(std::fs::read(&target_file).unwrap(), other);
+    let approved = ["room-other".to_owned()];
+    target.apply_transfer(&plan, &approved).unwrap();
+    let mut reopened = open();
+    reopened.apply_transfer(&plan, &approved).unwrap();
+    assert_eq!(reopened.all().len(), 2);
+    let mut expected = source();
+    expected.members[0] = "new".into();
+    expected.reply_mode = "bot:new".into();
+    expected.seen.remove("old");
+    expected.seen.insert("new".into(), 2);
+    expected.threads.remove("old");
+    expected.threads.insert("new".into(), "chat-1".into());
+    expected.reviews.get_mut("resident").unwrap().lead = "new".into();
+    expected.messages[0].turns[0].bot = "new".into();
+    expected.messages[1].author = "new".into();
+    assert_eq!(reopened.export_room("room-original").unwrap(), expected);
+    let mut kept = waiting();
+    kept.members.remove(0);
+    kept.reply_mode = "bot:stay".into();
+    assert_eq!(reopened.export_room("room-other").unwrap(), kept);
+    reopened.rollback_transfer(&plan).unwrap();
+    open().rollback_transfer(&plan).unwrap();
+    assert_eq!(std::fs::read(&target_file).unwrap(), other);
+    assert_eq!(std::fs::read(&source_file).unwrap(), original);
+    assert_eq!(RoomTransfer::staged(stage.path()).unwrap(), plan);
+}
+
+#[test]
+fn a_staged_snapshot_is_not_overwritten_or_followed_through_a_link() {
+    let stage = tempfile::tempdir().unwrap();
+    let target = Rooms::new(None);
+    let plan = target.plan_transfer(&source(), &mapping(), "new").unwrap();
+    plan.stage(stage.path()).unwrap();
+    let other = target
+        .plan_transfer(&source(), &mapping(), "resident")
+        .unwrap();
+    assert!(other.stage(stage.path()).is_err());
+    assert_eq!(RoomTransfer::staged(stage.path()).unwrap(), plan);
+    let dir = tempfile::tempdir().unwrap();
+    if disk::test_symlink(&stage.path().join("room"), &dir.path().join("room")) {
+        assert!(RoomTransfer::staged(dir.path()).is_err());
+        assert!(plan.stage(dir.path()).is_err());
+    }
+    let file = stage.path().join("room/plan.json");
+    std::fs::write(&file, b"{").unwrap();
+    assert!(RoomTransfer::staged(stage.path()).is_err());
+    assert!(plan.stage(stage.path()).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"{");
+}
+
+#[test]
+fn exact_ids_and_complete_one_to_one_mapping_are_required_even_for_identical_names() {
+    let mut origin = Rooms::new(None);
+    origin.add(source());
+    assert!(origin.export_room("Team").is_err());
+    origin.add(source());
+    assert!(origin.export_room("room-original").is_err());
+    let target = Rooms::new(None);
+    let plan = |mapping: &BTreeMap<String, String>| target.plan_transfer(&source(), mapping, "new");
+    let mut missing = mapping();
+    missing.remove("remote");
+    assert!(plan(&missing).is_err());
+    for id in ["new", "owner", "", "../bot"] {
+        let mut invalid = mapping();
+        invalid.insert("resident".into(), id.into());
+        assert!(plan(&invalid).is_err());
+    }
+    let mut extra = mapping();
+    extra.insert("not-member".into(), "extra".into());
+    assert!(plan(&extra).is_err());
+    assert!(target.plan_transfer(&source(), &mapping(), "old").is_err());
+    let mut swapped = mapping();
+    swapped.insert("old".into(), "resident".into());
+    swapped.insert("resident".into(), "old".into());
+    let room = target
+        .plan_transfer(&source(), &swapped, "resident")
+        .unwrap()
+        .incoming()
+        .unwrap();
+    assert_eq!(room.threads["old"], "chat-2");
+    assert_eq!(room.threads["resident"], "chat-1");
+    assert_eq!(room.messages[1].author, "resident");
+    assert_eq!(room.messages[2].author, "old");
+    assert_eq!(room.reviews["old"].lead, "resident");
+    assert_eq!(room.reviews["old"].items["item-a"].sent, [3, 4]);
+}
+
+#[test]
+fn ambiguous_or_active_history_cannot_be_adopted() {
+    let target = Rooms::new(None);
+    let refused = |change: fn(&mut RoomRecord)| {
+        let mut room = source();
+        change(&mut room);
+        assert!(target.plan_transfer(&room, &mapping(), "new").is_err());
+    };
+    refused(|r| r.id = "../untrusted".into());
+    refused(|r| r.messages[1].id = "original-post".into());
+    refused(|r| r.messages[1].seq = 1);
+    refused(|r| r.messages[1].root = 3);
+    refused(|r| r.owner_seen = Some(4));
+    refused(|r| r.messages[0].turns[0].state = "asked".into());
+    refused(|r| r.messages[0].turns[0].awaiting_receipt = true);
+    refused(|r| r.messages[0].attachments[0].path = "room-other/upload/notes.txt".into());
+    refused(|r| r.messages[1].author = "new".into());
+    refused(|r| {
+        r.threads.insert("new".into(), "different".into());
+    });
+    let mut room = source();
+    // A retained reply can outlive its root, and a taken-back review leaves a gap.
+    room.messages.remove(0);
+    room.last_seq = 5;
+    assert_eq!(
+        target
+            .plan_transfer(&room, &mapping(), "new")
+            .unwrap()
+            .incoming()
+            .unwrap()
+            .messages[0]
+            .root,
+        1
+    );
+}
+
+#[test]
+fn name_id_thread_and_open_turn_conflicts_are_never_silent_replacements() {
+    let blocked = |change: fn(&mut RoomRecord)| {
+        let mut room = waiting();
+        change(&mut room);
+        let mut target = Rooms::new(None);
+        target.add(room.clone());
+        assert!(target.plan_transfer(&source(), &mapping(), "new").is_err());
+        assert_eq!(target.all(), &[room]);
+    };
+    blocked(|r| r.name = "TEAM".into());
+    blocked(|r| r.id = "room-original".into());
+    blocked(|r| {
+        r.threads.insert("new".into(), "chat-1".into());
+    });
+    blocked(|r| {
+        r.messages[0].turns.push(RoomTurn {
+            bot: "new".into(),
+            state: "asked".into(),
+            ..Default::default()
+        })
+    });
+}
+
+#[test]
+fn late_posts_and_changes_to_membership_block_the_switch_and_recovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let mut target = Rooms::new(Some(file.clone()));
+    target.add(waiting());
+    let plan = target.plan_transfer(&source(), &mapping(), "new").unwrap();
+    let approved = ["room-other".into()];
+    target
+        .change("room-other", |r| r.messages[0].text.push('!'))
+        .unwrap();
+    let other = std::fs::read(&file).unwrap();
+    assert!(target.apply_transfer(&plan, &approved).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), other);
+    let plan = target.plan_transfer(&source(), &mapping(), "new").unwrap();
+    target.apply_transfer(&plan, &approved).unwrap();
+    target
+        .change("room-original", |r| {
+            r.post(RoomMessage {
+                id: "after".into(),
+                author: "owner".into(),
+                ..Default::default()
+            });
+        })
+        .unwrap();
+    let after = std::fs::read(&file).unwrap();
+    assert!(target.rollback_transfer(&plan).is_err());
+    assert!(target.apply_transfer(&plan, &approved).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), after);
+    assert_eq!(target.all().len(), 2);
+    let mut empty = Rooms::new(None);
+    let plan = empty.plan_transfer(&source(), &mapping(), "new").unwrap();
+    empty.add(waiting());
+    assert!(empty.apply_transfer(&plan, &[]).is_err());
+    assert_eq!(empty.all(), &[waiting()]);
+}
+
+#[test]
+fn a_failed_atomic_commit_and_a_stale_or_unknown_journal_never_publish_the_proposal() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let mut target = Rooms::new(Some(file.clone()));
+    target.add(waiting());
+    let saved = std::fs::read(&file).unwrap();
+    let snapshot = target.snapshots()[0].clone();
+    let plan = target.plan_transfer(&source(), &mapping(), "new").unwrap();
+    let incoming = plan.incoming().unwrap();
+    let next = vec![switched(&waiting(), &incoming), incoming];
+    assert!(
+        target
+            .publish_transfer(next, |path, bytes| {
+                assert_eq!(path, file);
+                assert_ne!(bytes, saved);
+                Err("disk full".into())
+            })
+            .is_err()
+    );
+    assert_eq!(target.all(), &[waiting()]);
+    assert!(Arc::ptr_eq(&snapshot, &target.snapshots()[0]));
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    let mut future = serde_json::to_value([waiting()]).unwrap();
+    future[0]["messages"][0]["future"] = serde_json::json!({"cannot":"discard"});
+    for changed in [
+        serde_json::to_vec(&future).unwrap(),
+        b"[]".to_vec(),
+        b"[{}]".to_vec(),
+        b"broken".to_vec(),
+    ] {
+        std::fs::write(&file, &changed).unwrap();
+        assert!(
+            target
+                .apply_transfer(&plan, &["room-other".into()])
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), changed);
+        assert_eq!(target.all(), &[waiting()]);
+    }
+}
+
+#[test]
+fn every_displaced_room_requires_confirmation_and_only_those_rooms_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let open = || Rooms::new(Some(file.clone()));
+    let mut target = open();
+    let single = RoomRecord {
+        members: vec!["new".into()],
+        owner_seen: None,
+        ..waiting()
+    };
+    target.add(single);
+    target.add(RoomRecord {
+        id: "room-third".into(),
+        name: "Third".into(),
+        members: vec!["resident".into()],
+        reply_mode: "mentions".into(),
+        owner_seen: Some(0),
+        ..Default::default()
+    });
+    let plan = target.plan_transfer(&source(), &mapping(), "new").unwrap();
+    assert_eq!(plan.conflicts().len(), 2);
+    let before = std::fs::read(&file).unwrap();
+    let one = String::from("room-other");
+    let two = String::from("room-third");
+    for ids in [
+        vec![one.clone()],
+        vec![one.clone(), one.clone()],
+        vec![one.clone(), "extra".into()],
+    ] {
+        assert!(target.apply_transfer(&plan, &ids).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), before);
+    }
+    target.add(RoomRecord {
+        id: "unrelated".into(),
+        name: "Unrelated".into(),
+        members: vec!["elsewhere".into()],
+        reply_mode: "all".into(),
+        owner_seen: Some(0),
+        ..Default::default()
+    });
+    let approved = [two, one];
+    target.apply_transfer(&plan, &approved).unwrap();
+    let mut reopened = open();
+    reopened.apply_transfer(&plan, &approved).unwrap();
+    let other = reopened.find("room-other").unwrap();
+    assert!(other.members.is_empty());
+    assert_eq!(other.messages, waiting().messages);
+    assert_eq!(other.threads, waiting().threads);
+    assert_eq!(other.reply_mode, "all");
+    assert!(reopened.find("room-third").unwrap().members.is_empty());
+    reopened
+        .change("unrelated", |room| room.name = "Edited".into())
+        .unwrap();
+    reopened.rollback_transfer(&plan).unwrap();
+    let restored = open();
+    assert_eq!(&restored.all()[..2], plan.conflicts());
+    assert_eq!(restored.find("unrelated").unwrap().name, "Edited");
+}

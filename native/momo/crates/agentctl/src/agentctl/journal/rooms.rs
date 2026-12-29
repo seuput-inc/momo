@@ -25,6 +25,9 @@ use serde_json::value::RawValue;
 use super::write_text;
 use crate::fs::disk;
 
+mod transfer;
+pub use transfer::RoomTransfer;
+
 /// Posts a room keeps.
 pub const MESSAGES_KEPT: usize = 200;
 /// Files one post carries, at most.
@@ -574,7 +577,7 @@ impl RoomRecord {
 
     /// Forgets what the room kept for a member that left; the group's leader falls to the first member left.
     pub fn drop_member(&mut self, bot: &str) {
-        self.members.retain(|member| member != bot);
+        self.detach_member(bot);
         self.seen.remove(bot);
         self.threads.remove(bot);
         self.reviews.remove(bot);
@@ -582,6 +585,11 @@ impl RoomRecord {
             turn.state = "stopped".to_owned();
             turn.clear_pending_ui();
         }
+    }
+
+    /// A reversible transfer changes the roster alone, after checking for open turns.
+    fn detach_member(&mut self, bot: &str) {
+        self.members.retain(|member| member != bot);
         if self.reply_mode == format!("bot:{bot}") {
             self.reply_mode = self
                 .members
