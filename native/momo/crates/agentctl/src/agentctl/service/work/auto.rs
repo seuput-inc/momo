@@ -1097,7 +1097,14 @@ impl AgentControl {
         if self.settle_wake(caller, tab).await? {
             return Ok(true);
         }
-        if (!facts.throwaway && facts.ended != Ended::Ok) || facts.user_touched {
+        // A restored worker can finish a live turn without an attribution
+        // receipt. Only the wake may use the live transcript in that case.
+        // Keep the stricter facts for retirement and always honor direct input.
+        let live_turn = tab.restored && tab.last_run.is_some() && tab.status == TabStatus::Ready;
+        if (!facts.throwaway && facts.ended != Ended::Ok)
+            || tab.user_touched
+            || (facts.user_touched && !live_turn)
+        {
             return Ok(false);
         }
         if tab.restored && tab.last_run.is_none() && !self.mailbox.knows(&tab.tab_id) {
@@ -1113,11 +1120,15 @@ impl AgentControl {
         }
         if tab.restored && tab.last_run.is_some() {
             let live = self.transcript(tab, false).await;
+            let ending = transcript_ending(&live);
+            if facts.user_touched && (live.is_empty() || ending.person_prompted) {
+                return Ok(false);
+            }
             if !self.mailbox.knows(&tab.tab_id) {
                 let marks = self.journal_marks(tab, &live).await;
                 self.mailbox.seed(&tab.tab_id, marks.dispatch);
             }
-            if transcript_ending(&live).delivered {
+            if ending.delivered {
                 return Ok(false);
             }
         }

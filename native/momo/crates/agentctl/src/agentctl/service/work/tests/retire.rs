@@ -2674,6 +2674,12 @@ async fn restored_codex_keeps_a_pasted_agent_envelope_after_a_matching_done_repo
 }
 
 #[tokio::test]
+async fn restored_codex_keeps_a_persons_copy_of_a_report_batch() {
+    let batch = "[momo-mail:two]\nsecond\n[/momo-mail:two]\n\n[momo-mail:one]\nfirst";
+    protected_codex_input(json!(batch)).await;
+}
+
+#[tokio::test]
 async fn restored_codex_keeps_an_attachment_with_no_renderable_blocks() {
     protected_codex_input(json!("")).await;
 }
@@ -2843,4 +2849,67 @@ async fn native_queued_first_prompt_and_steer_close_only_without_a_persons_copy(
             replay_delivery(backend, 3, copy).await;
         }
     }
+}
+
+/// A worker restored without an input receipt can finish a new turn. Its
+/// opener still needs the result, but that result cannot clear the history.
+#[tokio::test]
+async fn restored_live_dispatches_without_attribution_notify_once_and_keep_the_tab() {
+    use crate::agentctl::service::{text::with_dispatch, wrap::wrap_agent_message};
+
+    let brief = |id| wrap_agent_message(&with_dispatch("Review", Some(id), None), "Boss", None);
+    let first = brief("d1");
+    let mut counts = Vec::new();
+    for (device, content, dispatch) in [
+        (None, json!(first), "d1"),
+        (Some("other-host"), json!(first), "d1"),
+        (None, json!(format!("{first}\n\n{}", brief("d2"))), "d2"),
+        (
+            None,
+            json!([
+                {"type":"text","text":first},
+                {"type":"image","mimeType":"image/png","data":"AA=="}
+            ]),
+            "d1",
+        ),
+    ] {
+        let messages = json!([
+            {"role":"user","content":content},
+            {"role":"assistant","content":"Result: ok","stopReason":"stop"}
+        ]);
+        let (control, asked) = rig(
+            silent_family(json!({"restored":true, "device":device, "worktree":null})),
+            Caps::default(),
+            main_of(move |method, args| match method {
+                "command" if args["command"]["type"] == "get_transcript_page" => Some(json!({
+                    "success":true, "data":{"messages":messages,"totalMessages":2}
+                })),
+                "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                    Some(json!({"success":true,"data":{"text":"Result: ok"}}))
+                }
+                "storedMessages" => Some(messages.clone()),
+                "mail" => Some(json!(true)),
+                _ => None,
+            }),
+        );
+        control.auto_close("main0001").await.unwrap();
+        control.auto_close("main0001").await.unwrap();
+        let mails = mails_to(&asked, "main0001");
+        counts.push(mails.len());
+        for mail in mails {
+            assert_eq!(mail["details"]["kind"], "done");
+            assert_eq!(mail["details"]["dispatch"], dispatch);
+            assert!(mail["content"].as_str().unwrap().contains("Result: ok"));
+        }
+        assert!(closes_of(&asked).is_empty());
+        assert!(
+            !asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+        );
+        control.host.port().close();
+    }
+    assert_eq!(counts, [1, 1, 1, 1], "legacy, remote, batch, attachment");
 }
