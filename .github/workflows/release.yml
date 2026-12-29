@@ -751,9 +751,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Prepare smoke after the base tests free a slot. Smoke still runs on failure or verified CI.
+  # In 52419069422 the smoke host was ready 293 s before the DMG upload.
+  # Use that slack for the 162 s targets lint. Still run smoke if lint failed or CI supplied it.
   mac-smoke:
-    needs: [prepare, native-mac-base]
+    needs: [prepare, native-mac-targets]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true'
     runs-on: macos-latest
@@ -1000,10 +1001,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # The shorter Tauri lint takes the packaging slot, leaving the earlier slots for longer checks.
+  # In 52402111304 a cold Tauri cache held native test lint until +417 s.
+  # Start that lint immediately and use the core producer's slot for Tauri lint.
   tauri-mac-clippy:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, mac]
+    needs: [prepare, bins-mac]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1018,10 +1020,10 @@ jobs:
             mode: clippy
     steps: *tauri-checks
 
-  # Reuse the native test lint slot even when verified CI supplied that lint.
+  # Memory took 246–279 s in releases 177–180. Its slot fits the host tests.
   tauri-mac-test:
     name: tauri (${{ matrix.name }})
-    needs: [prepare, native-mac-clippy]
+    needs: [prepare, memory]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1043,11 +1045,18 @@ jobs:
   # Windows: run 49394112227 built all ten lib-test binaries twice (423/431 s even on exact cache hits)
   # to split just their execution. Build each once. Base (106/117 s per half) can start early while its group
   # links. Give agentctl its own build below and put core on integration, already building agentctl's lib.
+  # Services took 311/340 s in runs 188/189 alongside agent compilation and tests.
+  # Keep it alone and give agent to the base group, which finished at +338/+302 s.
   # The negated group picks up new crates. All groups keep the workspace feature graph and test cache.
-  # Run core with integration and agentctl alone. In 52461985989 the remaining unit
-  # build took 508 s, including 141 s of base tests overlapping the downstream builds.
-  # Give base and the small leaf tests their own runner. The complement keeps new crates.
-  # Eight Mac slots start four unit legs, packaging, bins-mac, memory and the tests lint.
+  # macOS arm64 runs momo-core's unit tests on the integration leg, momo-agentctl's on a leg of their own and every
+  # other lib crate's on a third (`unit-crates`, together each crate once, one workspace build each): on one 3-vCPU,
+  # 7 GB runner a single unit leg's 19 units (all ten crates' tests beside nine libs) starved the lib chain they wait
+  # on, 192-811 s of build against 85-208 s for the same chain on the integration leg of the same runs (v0.18.1 run
+  # 49294402528: 718 s vs 153 s). With momo-core's tests moved, momo-agentctl's lib test (209k lines, the workspace's
+  # largest unit, built only after momo-agent's rlib) still linked last beside eight crates' tests, 367-468 s into the
+  # build (v0.18.3-v0.18.6); in run 49635843880 that leg took 9m08s and held publish 67 s. Alone it follows the lib
+  # chain only, and the remaining crates' leg no longer builds momo-agent's lib, which none of its tests links.
+  # Eight macOS slots cover the three native test legs, the shipping host, both native lints, memory and bins-mac.
   native:
     name: native (${{ matrix.name }})
     needs: prepare
@@ -1075,21 +1084,17 @@ jobs:
             name: windows clippy
             checks: clippy
           - os: windows-latest
-            name: windows unit (base and remaining crates)
+            name: windows unit (base, agent and remaining crates)
             checks: unit
-            unit-crates: "!momo_agent,momo_services,momo_agentctl,momo_core"
+            unit-crates: "!momo_services,momo_agentctl,momo_core"
           - os: windows-latest
-            name: windows unit (agent and services)
+            name: windows unit (services)
             checks: unit
-            unit-crates: momo_agent,momo_services
+            unit-crates: momo_services
           - os: windows-latest
             name: windows integration
             checks: integration
             unit-crates: momo_core
-          - os: macos-latest
-            name: macos arm64 unit (remaining crates)
-            checks: unit
-            unit-crates: "!momo_core,momo_agentctl,momo_base,momo_checks,momo_shellenv,momo_sysproxy"
           - os: macos-latest
             name: macos arm64 unit (agentctl)
             checks: unit
@@ -1192,7 +1197,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   # Expose this runner's completion without waiting for all OSes in the native matrix.
-  native-mac-base:
+  native-mac-rest:
     name: native (${{ matrix.name }})
     needs: prepare
     if: needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true'
@@ -1206,12 +1211,12 @@ jobs:
       matrix:
         include:
           - os: macos-latest
-            name: macos arm64 unit (base and helpers)
+            name: macos arm64 unit (remaining crates)
             checks: unit
-            unit-crates: momo_base,momo_checks,momo_shellenv,momo_sysproxy
+            unit-crates: "!momo_core,momo_agentctl"
     steps: *native-checks
 
-  # Start the longer native lint first.
+  # Start both native lints in the first wave.
   native-mac-clippy:
     name: native (macos arm64 clippy (tests))
     needs: prepare
@@ -1234,7 +1239,7 @@ jobs:
 
   native-mac-targets:
     name: native (macos arm64 clippy (targets))
-    needs: [prepare, memory]
+    needs: prepare
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1524,9 +1529,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Even on verified CI or a producer failure, join this run's verified, signed DMG.
+  # Even on verified CI or a lint failure, join this run's verified, signed DMG.
   release-update-mac:
-    needs: [prepare, bins-mac]
+    needs: [prepare, native-mac-clippy]
     if: >-
       !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' &&
       github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'
@@ -1588,7 +1593,7 @@ jobs:
   # run and green for a release-only parent's; the prior-release update gates must succeed whenever a prior
   # GitHub Release exists, and may only be skipped on Momo's bootstrap release (v0.1.0, before any prior release).
   publish:
-    needs: [prepare, build, bins-mac, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-win-agentctl-build, native-win-agentctl, native-mac-base, native-mac-clippy, native-mac-targets, tauri, tauri-mac-clippy, tauri-mac-test, memory, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
+    needs: [prepare, build, bins-mac, bins-win, static, check, tooling, readers, mac, mac-smoke, native, native-win-agentctl-build, native-win-agentctl, native-mac-rest, native-mac-clippy, native-mac-targets, tauri, tauri-mac-clippy, tauri-mac-test, memory, win, win-smoke, release-update-mac, win-update-real, windows-app-set]
     if: >-
       always() &&
       !cancelled() &&
@@ -1607,8 +1612,8 @@ jobs:
       needs.win-smoke.result == 'success' &&
       needs.windows-app-set.result == 'success' &&
       (
-        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped' && needs.native-mac-targets.result == 'skipped' && needs.native-mac-base.result == 'skipped' && needs.native-win-agentctl-build.result == 'skipped' && needs.native-win-agentctl.result == 'skipped') ||
-        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-clippy.result == 'success' && needs.native-mac-targets.result == 'success' && needs.native-mac-base.result == 'success' && needs.native-win-agentctl-build.result == 'success' && needs.native-win-agentctl.result == 'success')
+        (needs.prepare.outputs.ci_verified == 'true' && ((needs.prepare.outputs.ci_verified_via == 'exact' && needs.readers.result == 'skipped') || (needs.prepare.outputs.ci_verified_via == 'parent' && needs.readers.result == 'success')) && needs.static.result == 'skipped' && needs.check.result == 'skipped' && needs.tooling.result == 'skipped' && needs.native.result == 'skipped' && needs.native-mac-clippy.result == 'skipped' && needs.native-mac-targets.result == 'skipped' && needs.native-mac-rest.result == 'skipped' && needs.native-win-agentctl-build.result == 'skipped' && needs.native-win-agentctl.result == 'skipped') ||
+        (needs.readers.result == 'skipped' && needs.static.result == 'success' && needs.check.result == 'success' && needs.tooling.result == 'success' && needs.native.result == 'success' && needs.native-mac-clippy.result == 'success' && needs.native-mac-targets.result == 'success' && needs.native-mac-rest.result == 'success' && needs.native-win-agentctl-build.result == 'success' && needs.native-win-agentctl.result == 'success')
       ) &&
       (
         (needs.prepare.outputs.has_prior_release == 'true' && needs.release-update-mac.result == 'success' && needs.win-update-real.result == 'success') ||

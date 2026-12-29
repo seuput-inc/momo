@@ -162,10 +162,8 @@ it("partitions all Windows lib tests exactly once, including future crates (#656
 	const owners = (name: string) => groups.filter(leg => includesCrate(parseCrateFilter(leg.unitCrates), name));
 	expect(owners("momo_core")).toEqual([expect.objectContaining({ checks: "integration", unitCrates: "momo_core" })]);
 	expect(owners("momo_agentctl")).toEqual([expect.objectContaining({ checks: "unit", unitCrates: "momo_agentctl" })]);
-	expect(owners("momo_agent")).toEqual([
-		expect.objectContaining({ checks: "unit", unitCrates: "momo_agent,momo_services" }),
-	]);
-	expect(owners("momo_services")).toEqual(owners("momo_agent"));
+	expect(owners("momo_services")).toEqual([expect.objectContaining({ checks: "unit", unitCrates: "momo_services" })]);
+	expect(owners("momo_agent")).toEqual(owners("momo_base"));
 	expect(owners("momo_base")).toEqual(owners("momo_future"));
 	expect(owners("momo_base")).toHaveLength(1);
 });
@@ -295,15 +293,15 @@ it("starts Windows release core when linked and still fails on a late integratio
 });
 
 it("starts Windows release services on link and preserves both full suites and their failures (#1136)", async () => {
-	const pair = windowsReleaseLegs().find(leg => leg.unitCrates === "momo_agent,momo_services");
-	expect(pair).toBeDefined();
+	const dedicated = windowsReleaseLegs().find(leg => leg.unitCrates === "momo_services");
+	expect(dedicated).toBeDefined();
 	const plan = (name: string, count: number) => {
 		const tests = Array.from({ length: count }, (_, i) => `case_${i}`);
 		const target = { name, manifestPath: `${name}/Cargo.toml`, executable: name, kinds: ["lib"] };
 		return executionPlans(target, tests, tests, 1, 1)[0];
 	};
-	const services = plan("momo_services", 566);
-	const agent = plan("momo_agent", 1058);
+	const services = plan("momo_services", 577);
+	const agent = plan("momo_agent", 1067);
 	for (const order of [
 		[services, agent],
 		[agent, services],
@@ -313,7 +311,7 @@ it("starts Windows release services on link and preserves both full suites and t
 			yield* order;
 			linked = true;
 		}
-		const scheduled = schedulePlans(artifacts(), "win32", pair?.unitCrates);
+		const scheduled = schedulePlans(artifacts(), "win32", dedicated?.unitCrates);
 		expect((await scheduled.next()).value).toBe(services);
 		expect(linked).toBe(false);
 		expect((await scheduled.next()).value).toBe(agent);
@@ -326,17 +324,21 @@ it("starts Windows release services on link and preserves both full suites and t
 		yield agent;
 	}
 	const run = (fail: boolean) =>
-		runPlans(schedulePlans(artifacts(fail), "win32", pair?.unitCrates), DEFAULT_PARALLEL_BINARIES, async item => {
-			expect(item.batches).toEqual([[]]);
-			expect(item.mine).toBe(item.tests);
-			return item === services;
-		});
+		runPlans(
+			schedulePlans(artifacts(fail), "win32", dedicated?.unitCrates),
+			DEFAULT_PARALLEL_BINARIES,
+			async item => {
+				expect(item.batches).toEqual([[]]);
+				expect(item.mine).toBe(item.tests);
+				return item === services;
+			},
+		);
 	expect(await run(false)).toEqual([true, false]);
 	await expect(run(true)).rejects.toThrow("late Cargo failure");
 	for (const [os, units] of [
 		["win32", undefined],
-		["win32", "momo_services"],
-		["linux", pair?.unitCrates],
+		["win32", "!momo_services,momo_agentctl,momo_core"],
+		["linux", dedicated?.unitCrates],
 	] as const)
 		expect((await schedulePlans(artifacts(), os, units).next()).value).toBe(agent);
 });

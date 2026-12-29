@@ -479,13 +479,13 @@ async function* buildBinaries(selection, env, onExit) {
 // Linux. Hold lighter crates for the existing longest-first queue so they cannot
 // occupy both workers when a heavy crate arrives. macOS streams every crate.
 function startOnLink(name, platform, releaseUnits) {
-	// Services took 280 s in 52258325593. Its dedicated Windows pair never has
+	// Services took 280 s in 52258325593. Its dedicated Windows job never has
 	// base or agentctl competing for the two workers. Integration can also
 	// run core (140 s in 52408962346) while Cargo finishes the remaining targets.
 	return (
 		HEAVY_FIRST_CRATES.includes(name) ||
 		(platform === "win32" && releaseUnits === "momo_core" && name === "momo_core") ||
-		(platform === "win32" && releaseUnits === "momo_agent,momo_services" && name === "momo_services")
+		(platform === "win32" && releaseUnits === "momo_services" && name === "momo_services")
 	);
 }
 

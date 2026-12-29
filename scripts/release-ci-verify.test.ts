@@ -774,7 +774,7 @@ describe("release-ci-verify", () => {
 		}
 	});
 
-	it("keeps 68 jobs with 66 on the full release path, including each Windows agentctl group (#1134)", () => {
+	it("keeps 67 jobs with 65 on the full release path, including each Windows agentctl group (#1134)", () => {
 		const { jobs } = yaml("workflows/release.yml");
 		// Without prior CI only readers and the parent-CI Linux producer are inactive.
 		const gates = Object.keys(jobs).filter(id => !["publish", "prune", "readers", "bins-linux"].includes(id));
@@ -801,8 +801,8 @@ describe("release-ci-verify", () => {
 				return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
 			}, 0);
 		expect(jobs.prune.needs).toContain("publish");
-		expect(count([...gates, "publish", "prune"])).toBe(66);
-		expect(count(Object.keys(jobs))).toBe(68);
+		expect(count([...gates, "publish", "prune"])).toBe(65);
+		expect(count(Object.keys(jobs))).toBe(67);
 	});
 
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
@@ -905,7 +905,7 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			["mac", "release-update-mac", "mac-update-candidate", "bins-mac"],
+			["mac", "release-update-mac", "mac-update-candidate", "native-mac-clippy"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);
