@@ -124,12 +124,17 @@ fn preflight_checks_every_file_before_writing_and_a_retry_keeps_existing_bytes()
     fs::create_dir(to.folder().join("memory")).unwrap();
     let topic = to.folder().join("memory/topic.md");
     fs::write(&topic, "mine").unwrap();
+    let imported = to
+        .folder()
+        .join(transferred_memory(ROOM, "bot-source", "memory/topic.md"));
+    fs::write(&imported, "previous transfer").unwrap();
     for commit in [false, true] {
         let why = to.receive(&file, &pack, commit).unwrap_err().message();
         assert!(why.contains("memory/topic.md") && why.contains("bot-source"));
         assert!(!why.contains("mine") && !why.contains("주제"));
         assert!(!why.contains(to.folder().to_str().unwrap()));
         assert_eq!(fs::read_to_string(&topic).unwrap(), "mine");
+        assert_eq!(fs::read_to_string(&imported).unwrap(), "previous transfer");
         assert!(!to.root.exists());
         assert!(!to.folder().join(MEMORY_FILE).exists());
     }
@@ -390,4 +395,74 @@ fn a_binary_attachment_over_the_old_limit_reopens_after_transfer() {
     let to = Side::new("two");
     to.receive(&file, &bundle, true).unwrap();
     assert_eq!(fs::read(file.at(&to.root).unwrap()).unwrap(), bytes);
+}
+
+#[test]
+fn five_explicit_pairs_in_a_twelve_member_room_keep_both_devices_memories() {
+    let one = tempfile::tempdir().unwrap();
+    let two = tempfile::tempdir().unwrap();
+    let mut source = Folders::new();
+    let mut target = Folders::new();
+    let mut originals = Vec::new();
+    for index in 0..6 {
+        // Same display name on each host, distinct local IDs and individual histories.
+        let name = format!("member-{index}");
+        let a = one.path().join(&name);
+        let b = two.path().join(if index == 5 { "retained" } else { &name });
+        for (device, folder) in [("one", &a), ("two", &b)] {
+            fs::create_dir_all(folder.join("memory/history")).unwrap();
+            for file in [MEMORY_FILE, "memory/topic.md", "memory/history/day.md"] {
+                let text = format!("{device} {name} {file}\r\n");
+                let path = folder.join(file);
+                fs::write(&path, &text).unwrap();
+                originals.push((path, text));
+            }
+        }
+        if index < 5 {
+            let id = format!("bot-a-{index}");
+            source.insert(id.clone(), a);
+            // Deliberately map across names, never by the matching display name.
+            target.insert(id, two.path().join(format!("member-{}", (index + 1) % 5)));
+        }
+    }
+    let pack = export(ROOM, &one.path().join("room-files"), &[], &source).unwrap();
+    assert_eq!(pack.entries.len(), 15);
+    let root = two.path().join("room-files");
+    let mut wrong = target.clone();
+    let folder = wrong.remove("bot-a-0").unwrap();
+    wrong.insert("bot-b-0".into(), folder);
+    assert!(apply(ROOM, &root, &[], &wrong, &pack, false).is_err());
+    apply(ROOM, &root, &[], &target, &pack, false).unwrap();
+    for folder in target.values() {
+        assert_eq!(fs::read_dir(folder.join("memory")).unwrap().count(), 2);
+    }
+    for _ in 0..2 {
+        apply(ROOM, &root, &[], &target, &pack, true).unwrap();
+    }
+    for (id, folder) in &target {
+        let read = bot_files::file_request(folder, &json!({"file": MEMORY_FILE})).unwrap();
+        assert_eq!(read["topics"].as_array().unwrap().len(), 3);
+        assert_eq!(read["history"].as_array().unwrap().len(), 2);
+        for file in [MEMORY_FILE, "memory/topic.md", "memory/history/day.md"] {
+            let rel = transferred_memory(ROOM, id, file);
+            let list = if file.contains("history/") {
+                "history"
+            } else {
+                "topics"
+            };
+            let name = rel.rsplit('/').next().unwrap();
+            assert!(read[list].as_array().unwrap().contains(&json!(name)));
+            let imported = bot_files::file_request(folder, &json!({"file":rel})).unwrap();
+            assert_eq!(
+                imported["content"],
+                fs::read_to_string(source[id].join(file)).unwrap()
+            );
+        }
+    }
+    for (file, text) in originals {
+        assert_eq!(fs::read_to_string(file).unwrap(), text);
+    }
+    for unmapped in [one.path().join("member-5"), two.path().join("retained")] {
+        assert_eq!(fs::read_dir(unmapped.join("memory")).unwrap().count(), 2);
+    }
 }

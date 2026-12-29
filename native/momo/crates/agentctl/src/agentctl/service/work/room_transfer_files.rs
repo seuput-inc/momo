@@ -366,6 +366,24 @@ pub(super) fn export(room: &str, root: &Path, files: &[RoomFile], bots: &Folders
     })
 }
 
+// Bot settings exposes topics directly under memory/. A conflicting main
+// memory or topic stays readable there without changing the receiving bot's
+// own instructions. Keep historical files under history/ as before. The key
+// depends on the source identity and relative path, never the display name
+// or content, so a changed file at the retry destination blocks publication.
+fn transferred_memory(room: &str, id: &str, path: &str) -> String {
+    let key = crate::sha256_hex(format!("{room}\0{id}\0{path}").as_bytes());
+    let dir = if path.starts_with("memory/history/") {
+        "memory/history"
+    } else {
+        "memory"
+    };
+    // The allowlist above restricts topic names to ASCII.
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let suffix = &name[name.len().saturating_sub(80)..];
+    format!("{dir}/transfer-{}-{suffix}", &key[..24])
+}
+
 /// 'bots' maps source bot IDs to **local** destination folders. Validate the
 /// complete set before publishing anything, even during a confirmed retry.
 pub(super) fn apply(
@@ -379,6 +397,7 @@ pub(super) fn apply(
     check_folders(bots)?;
     let mut refs = references(room, files)?;
     let mut seen = BTreeSet::new();
+    let mut destinations = BTreeSet::new();
     let mut pending = Vec::new();
     let mut left = MAX_BYTES;
     if bundle.entries.len() > MAX_FILES {
@@ -423,8 +442,29 @@ pub(super) fn apply(
                 crate::redact::secret_like(&item)
             ))
         };
-        match read(folder, path, limit).map_err(|_| conflict())? {
-            None => pending.push((folder, path, bytes)),
+        let mut destination = path.to_owned();
+        let mut existing = read(
+            folder,
+            path,
+            if entry.bot.is_some() {
+                bot_files::FILE_MAX
+            } else {
+                limit
+            },
+        )
+        .map_err(|_| conflict())?;
+        if let Some(id) = &entry.bot {
+            if existing.as_ref().is_some_and(|old| old != &bytes) {
+                destination = transferred_memory(room, id, path);
+                existing =
+                    read(folder, &destination, bot_files::FILE_MAX).map_err(|_| conflict())?;
+            }
+            if !destinations.insert((id, destination.to_ascii_lowercase())) {
+                return Err(conflict());
+            }
+        }
+        match existing {
+            None => pending.push((folder, destination, bytes)),
             Some(old) if old == bytes => {}
             Some(_) => return Err(conflict()),
         }
@@ -439,7 +479,7 @@ pub(super) fn apply(
         // A topic is available by the time MEMORY.md can refer to it.
         pending.sort_by_key(|(_, path, _)| *path == MEMORY_FILE);
         for (folder, path, bytes) in pending {
-            publish(folder, path, &bytes)?;
+            publish(folder, &path, &bytes)?;
         }
     }
     Ok(())
