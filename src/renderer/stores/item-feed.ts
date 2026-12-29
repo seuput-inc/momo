@@ -86,30 +86,44 @@ export class ItemFeed {
 
 	constructor(readonly device: string | null) {}
 
+	/** A room post also brings a full seed. Keep the existing item indexes and revisions if only rooms changed. */
 	seed(seed: Seed, revision: number, persist: boolean) {
-		this.version = seed.version;
-		this.epoch = seed.version.replace(/\.\d+$/, "");
-		this.base = seed.version;
-		this.counts = Object.assign(Object.create(null), seed.counts);
 		const { device } = this;
-		this.roomSeenDelta = persist && seed.roomSeenDelta === true;
-		const bots = new Map(this.bots.map(bot => [bot.id, bot]));
-		this.bots = seed.bots.map(bot => {
+		const epoch = seed.version.replace(/\.\d+$/, "");
+		const previous = new Map(this.bots.map(bot => [bot.id, bot]));
+		const bots = seed.bots.map(bot => {
 			const next = device ? { ...bot, device } : bot;
-			const old = bots.get(bot.id);
+			const old = previous.get(bot.id);
 			return old && equalWire(old, next) ? old : next;
 		});
+		const rows = device ? seed.open.map(row => ({ ...row, device })) : [...seed.open];
+		const roomsOnly =
+			this.version !== undefined &&
+			this.epoch === epoch &&
+			bots.length === this.bots.length &&
+			bots.every((bot, i) => bot === this.bots[i]) &&
+			equalWire(this.counts, seed.counts) &&
+			equalWire(this.rows, rows);
+		this.version = seed.version;
+		this.epoch = epoch;
+		this.base = seed.version;
+		this.roomSeenDelta = persist && seed.roomSeenDelta === true;
 		const rooms = new Map(this.rooms?.map(room => [room.id, room]));
 		this.rooms = seed.rooms?.map(room => shareRoom(rooms.get(room.id), device ? { ...room, device } : room));
-		this.rows = device ? seed.open.map(row => ({ ...row, device })) : [...seed.open];
-		this.indexRows();
-		this.revisions.clear();
-		this.linkRevisions.clear();
-		for (const bot of this.bots) {
-			this.revisions.set(bot.id, revision);
-			this.linkRevisions.set(bot.id, revision);
+		if (!roomsOnly) {
+			this.counts = Object.assign(Object.create(null), seed.counts);
+			this.bots = bots;
+			this.rows = rows;
+			this.indexRows();
+			this.revisions.clear();
+			this.linkRevisions.clear();
+			for (const bot of this.bots) {
+				this.revisions.set(bot.id, revision);
+				this.linkRevisions.set(bot.id, revision);
+			}
 		}
 		if (persist) this.cacheSeed(seed);
+		return { roomsOnly };
 	}
 
 	// Paint the last seed with its latest row replacements. Never negotiate a delta from an evictable cache.

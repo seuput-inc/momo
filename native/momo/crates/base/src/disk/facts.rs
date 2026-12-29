@@ -622,9 +622,18 @@ pub(super) async fn judge_worker(
 }
 
 fn worker_output(entry: &str) -> bool {
-    if regenerable::momo_cache_entry(entry.trim_end_matches('/')) {
-        return true;
+    regenerable::momo_cache_entry(entry.trim_end_matches('/')) || project_output(entry)
+}
+
+impl Judged {
+    /// An open tab can give back the project's builds. Leave Momo's own
+    /// caches for a later pass and do not mark a partial sweep complete.
+    pub fn only_project_outputs(&mut self) {
+        self.candidates.retain(|c| project_output(&c.entry));
     }
+}
+
+fn project_output(entry: &str) -> bool {
     entry
         .trim_end_matches('/')
         .rsplit('/')
@@ -1551,6 +1560,43 @@ pub(super) mod tests {
         }
         crate::git::sh(tree, &["add", "-A"]);
         crate::git::sh(tree, &["commit", "-qm", "tracked Momo producers"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_open_workers_build_pass_leaves_even_verified_momo_caches() {
+        use super::super::aside::at::generated::tests::{snapshot, staged};
+        let work = Tagged::new();
+        momo_cache_producers(&work.tree);
+        let cache = work.tree.join(".cache");
+        let out = snapshot(&cache.join("out-snapshots"));
+        let bin = staged(&cache.join("momo-bin"));
+        let git = crate::git::run::test_support::git();
+        let scope = Scope::detached();
+        let mut judged = inspect_artifacts(
+            &git,
+            &work.primary,
+            work.tree.to_str().unwrap(),
+            u64::MAX,
+            &scope,
+        )
+        .await
+        .unwrap()
+        .ready()
+        .unwrap();
+        assert_eq!(judged.candidates.len(), 5);
+        judged.only_project_outputs();
+        let moved = judged.set_aside(&|| true).unwrap();
+        let confirmed = moved
+            .settle(&git, &scope)
+            .await
+            .unwrap()
+            .unwrap()
+            .confirm(&|| true)
+            .unwrap();
+        assert!(!confirmed.complete());
+        assert_eq!(confirmed.free(&scope).await.unwrap().1, 3);
+        assert!(out.exists() && bin.exists());
     }
 
     #[cfg(unix)]

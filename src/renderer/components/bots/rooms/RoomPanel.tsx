@@ -230,11 +230,18 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 
 export function RoomPanel({ view }: { view: "room-items" | "room-members" }) {
 	const shown = useInspectorRoom();
-	const room = useBotsStore(s => s.state.rooms?.find(known => pageTabId("room", roomKey(known)) === shown));
-	const bots = useBotsStore(useShallow(s => s.state.bots));
-	const members = useMemo(() => (room ? roomBots(room, bots) : []), [room, bots]);
+	// Only the Members view needs posts and turns. Items follow the roster.
+	const room = useBotsStore(
+		useShallow(s => {
+			const current = s.state.rooms?.find(known => pageTabId("room", roomKey(known)) === shown);
+			if (!current) return undefined;
+			const { id, device, members, roster } = current;
+			return { id, device, members, roster, detail: view === "room-members" ? current : undefined };
+		}),
+	);
+	const members = useBotsStore(useShallow(s => (room ? roomBots(room, s.state.bots) : [])));
 	if (!room) return null;
-	if (view === "room-members") return <RoomMembers key={roomKey(room)} members={members} room={room} />;
+	if (room.detail) return <RoomMembers key={roomKey(room)} members={members} room={room.detail} />;
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col" data-room-items={room.id}>
 			<ItemsPane bots={members} group key={roomKey(room)} owner={roomKey(room)} />

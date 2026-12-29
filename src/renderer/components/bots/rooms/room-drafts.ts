@@ -10,10 +10,14 @@ import { create } from "zustand";
 import { ROOM_FILES_MAX } from "../../../../shared/bots";
 import { roomFilesTab, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import type { useT } from "../../../lib/i18n";
+import { imageReference, removePictureReferences } from "../../../lib/picture-references";
 import { type RoomRef, roomKey, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
+import { offsetPictureReferences, prependToDraft } from "../../../stores/composer";
 import { toast, toastError } from "../../../stores/toast";
 import { webRuntime } from "../../../web/runtime";
+import { insertAtSelection } from "../../layout/composer/input-area-utils";
+import { viewerKind } from "../../panels/viewers/file-kind";
 
 type Translate = ReturnType<typeof useT>;
 
@@ -24,6 +28,8 @@ export interface RoomDraftFile {
 	name: string;
 	/** A picture's own bytes, for its thumbnail. */
 	preview?: string;
+	/** Its optional sheet of moments must follow all numbered pictures in the model input. */
+	video: boolean;
 	/** Where it landed; absent while it is on its way. */
 	path?: string;
 	/** How much of it has landed, 0 to 1; absent for one that goes whole. */
@@ -72,11 +78,25 @@ export function setRoomMention(room: RoomRef, name: string | undefined): void {
 	change(roomKey(room), { mention: name });
 }
 
+export function roomPictures(files: readonly RoomDraftFile[]) {
+	return files.filter(file => file.preview);
+}
+
 /** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */
 function changeFile(room: string, id: string, next: (file: RoomDraftFile) => RoomDraftFile | null): void {
-	const of = (files: readonly RoomDraftFile[]) => files.flatMap(file => (file.id === id ? (next(file) ?? []) : file));
-	const { files, posting } = draftOf(room);
-	change(room, { files: of(files), posting: posting && { ...posting, files: of(posting.files) } });
+	const draft = draftOf(room);
+	const { posting } = draft;
+	const post = posting?.files.some(file => file.id === id) ? posting : null;
+	const { files: held, text } = post ?? draft;
+	const file = held.find(file => file.id === id);
+	if (!file) return;
+	const updated = next(file);
+	const part = { files: held.flatMap(item => (item === file ? (updated ?? []) : item)), text };
+	if (!updated && file.preview) {
+		const pictures = roomPictures(held);
+		part.text = removePictureReferences(part.text, pictures.length, pictures.indexOf(file) + 1);
+	}
+	change(room, post ? { posting: { ...post, ...part } } : part);
 }
 
 function release({ preview }: RoomDraftFile): void {
@@ -123,8 +143,9 @@ export async function attachRoomFiles(
 	picked: readonly File[],
 	t: Translate,
 	directories?: ReadonlySet<File>,
+	selection?: { start: number; end: number; place: (caret: number) => void },
 ): Promise<void> {
-	const held = draftOf(roomKey(room)).files;
+	const { text, files: held } = draftOf(roomKey(room));
 	const keys = new Set(held.map(file => file.key));
 	const added: { entry: RoomDraftFile; file: File }[] = [];
 	let duplicates = 0;
@@ -138,15 +159,24 @@ export async function attachRoomFiles(
 		else if (held.length + added.length >= ROOM_FILES_MAX) over = true;
 		else {
 			keys.add(key);
-			const preview = file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined;
+			const kind =
+				!file.type || file.type === "application/octet-stream" ? viewerKind(name) : file.type.split("/")[0];
+			const preview = kind === "image" ? URL.createObjectURL(file) : undefined;
 			const whole = webRuntime() !== null || file.size <= UPLOAD_PART_BYTES;
-			added.push({ entry: { id: crypto.randomUUID(), key, name, preview, whole }, file });
+			added.push({ entry: { id: crypto.randomUUID(), key, name, preview, video: kind === "video", whole }, file });
 		}
 	}
 	if (duplicates > 0) toast({ variant: "info", message: t("input.files.duplicates", { count: duplicates }) });
 	if (over) toast({ variant: "warning", message: t("bots.groups.files.max", { max: ROOM_FILES_MAX }) });
 	if (added.length === 0) return;
-	change(roomKey(room), { files: [...held, ...added.map(({ entry }) => entry)] });
+	const entries = added.map(({ entry }) => entry);
+	const count = roomPictures(held).length;
+	const refs = roomPictures(entries).map((_, i) => imageReference(count + i + 1));
+	const edit = refs.length
+		? insertAtSelection(text, selection?.start ?? text.length, selection?.end ?? text.length, refs.join(" "))
+		: null;
+	if (edit) selection?.place(edit.caret);
+	change(roomKey(room), { text: edit?.text ?? text, files: [...held, ...entries] });
 	await Promise.all(added.map(({ entry, file }) => send(room, entry, file, t)));
 }
 
@@ -186,14 +216,20 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 		const { text: since, files: added, posting: left } = draftOf(room);
 		returned.set(room, { messageId, content });
 		// Neither the words that did not go nor those written meanwhile are lost, in the order they were written.
-		const both = since.trim() ? [text, since].filter(Boolean).join("\n\n") : text;
-		change(room, { text: both, files: [...(left?.files ?? []), ...added], posting: null });
+		const kept = left?.files ?? [];
+		const next = offsetPictureReferences(since, roomPictures(added).length, roomPictures(kept).length);
+		const both = prependToDraft(left?.text ?? text, next);
+		change(room, { text: both, files: [...kept, ...added], posting: null });
 		return false;
 	};
 	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));
 	if (landed.includes(false)) return back();
 	try {
-		const attachments = (draftOf(room).posting?.files ?? []).flatMap(({ path }) => (path ? [{ path }] : []));
+		const ready = draftOf(room).posting?.files ?? [];
+		// turn_media::of_files can inline a video sheet as a picture. Keep it after the numbered stills.
+		const end = ready.findLastIndex(file => file.preview) + 1;
+		const ordered = ready.slice(0, end).sort((a, b) => Number(a.video) - Number(b.video));
+		const attachments = ordered.concat(ready.slice(end)).flatMap(({ path }) => (path ? [{ path }] : []));
 		await useBotsStore.getState().command({
 			action: "roomPost",
 			...toRoom(to),

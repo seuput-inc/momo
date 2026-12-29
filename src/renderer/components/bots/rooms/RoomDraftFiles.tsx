@@ -11,9 +11,10 @@ import { useT } from "../../../lib/i18n";
 import { activeTabCommand, type SessionRuntime, SessionRuntimeProvider } from "../../../stores/session-runtime-context";
 import { ChatFilePreview } from "../../chat/ChatFilePreview";
 import { Chip, IconButton, Spinner, ZoomableImage } from "../../common";
+import { PictureNumber } from "../../layout/composer/ComposerAttachments";
 import { useRovingStrip } from "../../layout/composer/strip-roving";
 import { FileCard } from "../../tools/media/FileCard";
-import type { RoomDraftFile } from "./room-drafts";
+import { type RoomDraftFile, roomPictures } from "./room-drafts";
 
 /**
  * The files the tab id `tabId` names for the cards, pictures and links inside, with a preview of their own: whatever
@@ -64,6 +65,7 @@ export function RoomDraftFiles({
 	const t = useT();
 	const roving = useRovingStrip<HTMLDivElement>(focusField);
 	if (files.length === 0) return null;
+	const pictures = roomPictures(files);
 	return (
 		<RoomFilesScope device={device}>
 			<div
@@ -79,6 +81,7 @@ export function RoomDraftFiles({
 					<DraftFile
 						file={file}
 						key={file.id}
+						number={file.preview ? pictures.indexOf(file) + 1 : undefined}
 						onRemove={
 							posting && (file.path || file.whole)
 								? undefined
@@ -95,22 +98,23 @@ export function RoomDraftFiles({
 	);
 }
 
-function DraftFile({ file, onRemove }: { file: RoomDraftFile; onRemove?: () => void }) {
+function DraftFile({ file, number, onRemove }: { file: RoomDraftFile; number?: number; onRemove?: () => void }) {
 	const t = useT();
 	const { name, path, preview, share } = file;
 	/** A picture this page cannot draw (HEIC in Chromium) is a chip like any file. */
 	const [undrawn, setUndrawn] = useState(false);
 	const failed = useCallback(() => setUndrawn(true), []);
-	if (preview && !undrawn)
+	if (preview && number && !undrawn)
 		return (
 			<span className="relative shrink-0" data-room-draft-file={path ? "ready" : "sending"} data-strip-item="">
 				<ZoomableImage
-					alt={name}
+					alt={`#${number} ${name}`}
 					className={`size-14 rounded-(--sc-radius-lg) border border-(--sc-line) bg-(--sc-surface-sidebar) object-cover shadow-(--sc-shadow-sm) ${path ? "" : "opacity-60"}`}
 					onError={failed}
 					src={preview}
 					title={name}
 				/>
+				<PictureNumber number={number} />
 				{!path && (
 					<span className="pointer-events-none absolute inset-0 flex items-center justify-center" role="status">
 						<Spinner size="sm" />
@@ -131,12 +135,16 @@ function DraftFile({ file, onRemove }: { file: RoomDraftFile; onRemove?: () => v
 				)}
 			</span>
 		);
-	if (path && onRemove) return <FileCard compact label={name} onRemove={onRemove} path={path} />;
+	const filename = number ? `#${number} ${name}` : name;
+	if (path && onRemove) return <FileCard compact label={filename} onRemove={onRemove} path={path} />;
 	const label = path
-		? name
+		? filename
 		: share === undefined
-			? t("input.files.sending", { name })
-			: t("input.files.sendingShare", { name, share: share.toLocaleString(uiLocale(), { style: "percent" }) });
+			? t("input.files.sending", { name: filename })
+			: t("input.files.sendingShare", {
+					name: filename,
+					share: share.toLocaleString(uiLocale(), { style: "percent" }),
+				});
 	const chip = {
 		"data-room-draft-file": path ? "ready" : "sending",
 		"data-strip-item": "",

@@ -946,6 +946,14 @@ impl Host {
         }
         if answer.ok && issues.is_empty() {
             Ok(answer.args)
+        } else if matches!(
+            tool,
+            Tool::HomeSearch | Tool::HomeRead | Tool::HomeLinks | Tool::HomePropose
+        ) || tool == Tool::Recall && args.get("include_home").is_some()
+        {
+            Err(Fail::Tool(super::home_repo::failure(
+                momo_services::home_repo::AgentDenial::Arguments.into(),
+            )))
         } else if issues.is_empty() {
             Err(Fail::Tool("invalid arguments".to_owned()))
         } else if loose {

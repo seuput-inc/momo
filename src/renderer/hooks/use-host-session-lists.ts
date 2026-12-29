@@ -25,7 +25,7 @@ export function useHostSessionLists(
 	const subscribe = useCallback(
 		(changed: () => void) => {
 			const unsubscribes = key
-				? key.split("\n").map(device => sessionListFeed("global", device).store.subscribe(changed))
+				? key.split("\n").map(device => sessionListFeed("global", device).view.subscribe(changed))
 				: [];
 			return () => {
 				for (const unsubscribe of unsubscribes) unsubscribe();
@@ -37,9 +37,7 @@ export function useHostSessionLists(
 	const snapshot = useCallback(() => {
 		if (!key) return NO_LISTS;
 		const next = new Map(
-			key
-				.split("\n")
-				.map(device => [device, sessionListFeed("global", device).store.getState().sessions ?? NO_ROWS]),
+			key.split("\n").map(device => [device, sessionListFeed("global", device).view.getState().sessions ?? NO_ROWS]),
 		);
 		const held = last.current;
 		if (held.size === next.size && [...next].every(([device, rows]) => held.get(device) === rows)) return held;

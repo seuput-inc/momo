@@ -261,15 +261,10 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 		const offset = () => Math.max(0, Math.min(box.scrollTop, end));
 		const top = offset();
 		const wasFollowing = !reading.current;
-		// A card can first shrink and then grow before its scroll event. The browser's clamp
-		// then lands above the new end, even when the room never collapsed all the way to zero.
-		const collapsed =
-			wasFollowing &&
-			!last.up &&
-			((top === 0 && content > last.content) || end < previousEnd || viewport > last.viewport);
-		// If the end didn't retreat, even a subpixel move after input belongs to the reader.
-		const up = top < last.top && !collapsed && (end - top >= 1 || (last.up && end >= previousEnd));
-		const down = top > last.top;
+		// A replacement can shrink the log and grow it again before the browser reports
+		// the clamped offset. Only reader input can take a following view off the tail.
+		const up = top < last.top && (!wasFollowing || last.up) && (end >= previousEnd || end - top >= 1);
+		const down = top > last.top && !wasFollowing;
 		// A live row or resize can see the reader's move before the scroll event does.
 		const moved = source !== "jump" && last.measured && last.viewport > 0 && (up || down);
 		if (moved) {
@@ -277,7 +272,7 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 			// A post can arrive just as the reader reaches the previous end. AppShell can also shrink
 			// the outgoing view before removing it, so judge that last move in the old viewport.
 			const gap = content - (source === "leave" ? last.viewport : viewport) - top;
-			const follow = down && (wasFollowing || Math.abs(previousEnd - top) < 1 || gap <= END_PX);
+			const follow = down && (Math.abs(previousEnd - top) < 1 || gap <= END_PX);
 			reading.current = follow ? undefined : readingAt(box, posts.current);
 		} else if (top === end && last.top === end && previousEnd > end && reading.current?.top === end) {
 			// The viewport reached the reader without clamping a saved place that's still out of reach.
@@ -291,7 +286,7 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 				restoreReading(box, posts.current, place);
 				if (!place.anchor && place.top === box.scrollTop) reading.current = readingAt(box, posts.current);
 			}
-		} else if (source === "jump" || !last.measured || resized) {
+		} else if (source === "jump" || !last.measured || resized || (wasFollowing && top < last.top)) {
 			// A token that did not move the end must not interrupt a scroll finishing near it.
 			if (box.scrollTop !== end) box.scrollTop = content;
 		}
@@ -399,19 +394,13 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 	};
 	// All live rows share the same frame. A scroll can take ownership before it runs.
 	const frame = useRef<number | null>(null);
-	const grow = useCallback(
-		(shrank: boolean) => {
-			// An ended stream can collapse the log before its final post arrives in the same frame.
-			// Record the browser's clamped offset now, before it looks like an upward reader scroll.
-			if (shrank) return restore();
-			if (frame.current !== null) return;
-			frame.current = requestAnimationFrame(() => {
-				frame.current = null;
-				if (!reading.current) restore();
-			});
-		},
-		[restore],
-	);
+	const grow = useCallback(() => {
+		if (frame.current !== null) return;
+		frame.current = requestAnimationFrame(() => {
+			frame.current = null;
+			if (!reading.current) restore();
+		});
+	}, [restore]);
 	useLayoutEffect(
 		() => () => {
 			if (frame.current !== null) {
@@ -927,7 +916,7 @@ function RoomWorking({
 	/** Its words to other bots are shown whole. */
 	open: boolean;
 	/** Follow this answer while the reader is at the end. */
-	onGrow?: (shrank: boolean) => void;
+	onGrow?: () => void;
 	onOpen: (open: boolean) => void;
 	/** Absent while the computer that keeps the group is away. */
 	onStop?: () => void;
@@ -939,11 +928,8 @@ function RoomWorking({
 	const working = !blocked && memberRunning(row, run);
 	const live = working ? row : undefined;
 	// Mounting, thinking and replacing text can all change the row without adding a character.
-	const length = live?.text.length ?? 0;
-	const previousLength = useRef(length);
 	useLayoutEffect(() => {
-		onGrow?.(length < previousLength.current);
-		previousLength.current = length;
+		onGrow?.();
 	});
 	// The next delta's offset counts the original text, including any hidden marker.
 	const text = withoutNoReplyTail(live?.text ?? "", true);

@@ -7,6 +7,20 @@ use momo_services::home_repo::{Channel, HomeRepo};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[test]
+fn home_tools_never_grant_access_to_a_peer_window_alone() {
+    use momo_services::home_repo::{AgentDenial, Error};
+    let check = callbacks::home_window(Default::default());
+    for write in [false, true] {
+        assert_eq!(
+            check(super::super::peer::HOST, write),
+            Err(Error::AgentDenied(AgentDenial::PeerWindow))
+        );
+        assert_eq!(check(0, write), Err(Error::Forbidden));
+        assert_eq!(check(1, write), Ok("1".into()));
+    }
+}
+
 async fn publish(cli: ProviderCliKind, recover: bool) {
     // The pool is thread-local, but the port registry is shared by all six cases.
     static NEXT_PORT: AtomicU64 = AtomicU64::new(1_128_001);
@@ -68,7 +82,7 @@ async fn publish(cli: ProviderCliKind, recover: bool) {
             })
         })
     });
-    control.set_home_window(|win, _| (win > 0).then(|| win.to_string()));
+    control.set_home_window_check(callbacks::home_window(dir.path().to_owned()));
     home.request(
         Channel::Manage,
         json!({"op":"connect","repository":"sample/home"}),
