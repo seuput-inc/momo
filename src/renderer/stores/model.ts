@@ -82,6 +82,8 @@ export interface ModelStore {
 	toggleUltrafastMode: () => Promise<void>;
 	/** Pick one speed tier: Standard is `/fast off` (it clears Ultrafast too), Fast `/fast on`, Ultrafast `/fast ultra`. */
 	setSpeedMode: (mode: SpeedMode) => Promise<void>;
+	/** Commit the queued tier on the destination runtime, after the model and effort. */
+	applySpeedMode: (mode: SpeedMode, signal?: AbortSignal) => Promise<boolean>;
 	reset: () => void;
 }
 
@@ -205,7 +207,7 @@ const initialState = {
 	catalogGeneration: 0,
 };
 
-export const createModelStore = (command: TabCommand = activeTabCommand) =>
+export const createModelStore = (command: TabCommand = activeTabCommand, selectSpeed?: ModelStore["setSpeedMode"]) =>
 	createStore<ModelStore>()((set, get) => {
 		const changeSpeed = async (cmd: RpcCommand, title: string) => {
 			let failure: unknown;
@@ -325,23 +327,33 @@ export const createModelStore = (command: TabCommand = activeTabCommand) =>
 				}
 			},
 			toggleUltrafastMode: () => get().setSpeedMode(get().ultrafastEnabled ? "standard" : "ultrafast"),
-			setSpeedMode: async mode => {
+			setSpeedMode:
+				selectSpeed ??
+				(async mode => {
+					await get().applySpeedMode(mode);
+				}),
+			applySpeedMode: async (mode, signal) => {
+				const before = get();
 				const res = await changeSpeed(
 					mode === "ultrafast"
 						? { type: "set_ultrafast_mode", enabled: true }
 						: { type: "set_fast_mode", enabled: mode === "fast" },
 					mode === "ultrafast" ? "input.runSettings.ultrafast" : "model.fastMode",
 				);
+				if (signal?.aborted || before.modelPick !== get().modelPick) return false;
 				if (res) {
 					const data = res.data as { enabled?: boolean; active?: boolean; ultrafast?: boolean } | undefined;
+					if (typeof data?.enabled !== "boolean") return false;
 					// Stock's `/fast on` is the priority tier and its off clears ultrafast too.
 					set({
 						speedPick: Symbol(),
-						fastModeEnabled: data?.enabled ?? false,
-						fastModeActive: data?.active ?? false,
-						ultrafastEnabled: data?.ultrafast ?? false,
+						fastModeEnabled: data.enabled,
+						fastModeActive: data.active ?? false,
+						ultrafastEnabled: data.ultrafast ?? false,
 					});
+					return speedModeOf(get()) === mode;
 				}
+				return false;
 			},
 			reset: () => set(initialState),
 		};
