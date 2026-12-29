@@ -260,9 +260,9 @@ fn include_skill_context(
     names
 }
 
-/// The saved form of one or more agent dispatches after `include_skill_context`.
+/// The saved form of verified item mail or agent dispatches after `include_skill_context`.
 /// Don't strip arbitrary notes or rely on a wrapper prefix for retirement.
-pub(crate) fn routed_assignment(text: &str) -> bool {
+pub(crate) fn routed_assignment(text: &str, item_mail: Option<&str>) -> bool {
     use crate::agentctl::service::{
         text::with_dispatch,
         wrap::{message_request, parse_agent_message},
@@ -279,6 +279,9 @@ pub(crate) fn routed_assignment(text: &str) -> bool {
     {
         return false;
     }
+    if let Some(expected) = item_mail {
+        return body == expected;
+    }
     body.split_inclusive("</momo-agent-message>").all(|part| {
         let Some(wrapped) = parse_agent_message(part.trim_start()) else {
             return false;
@@ -286,9 +289,19 @@ pub(crate) fn routed_assignment(text: &str) -> bool {
         let Some(id) = message_request(&wrapped.body) else {
             return false;
         };
+        // with_dispatch may put the sender's request id after its dispatch.
+        let request = wrapped
+            .body
+            .lines()
+            .next_back()
+            .filter(|line| line.starts_with("[momo request "))
+            .and_then(message_request)
+            .filter(|s| !s.is_empty() && !s.contains(['[', ']', '\r']));
         id.strip_prefix('d')
             .is_some_and(|n| n.parse::<u64>().is_ok())
-            && wrapped.body.ends_with(&with_dispatch("", Some(&id), None))
+            && wrapped
+                .body
+                .ends_with(&with_dispatch("", Some(&id), request.as_deref()))
     })
 }
 

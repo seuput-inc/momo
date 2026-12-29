@@ -500,6 +500,9 @@ pub struct JournalSnapshot {
     pub message_timestamps: Vec<u64>,
     /// User rows proven to be Momo's own notices by the input checkpoint, for saved worker history.
     pub continuation_inputs: Vec<usize>,
+    /// Waking mail present before this exact input was accepted. A later receipt or a
+    /// passive note folded into a person's prompt cannot establish its origin.
+    pub mail_inputs: BTreeMap<usize, String>,
     pub usage_records: Vec<TokenUsage>,
     usage_timestamps: Vec<u64>,
     pub total_usage: TokenUsage,
@@ -548,6 +551,7 @@ impl JournalSnapshot {
             messages: Vec::new(),
             message_timestamps: Vec::new(),
             continuation_inputs: Vec::new(),
+            mail_inputs: BTreeMap::new(),
             usage_records: Vec::new(),
             usage_timestamps: Vec::new(),
             total_usage: TokenUsage::default(),
@@ -2589,9 +2593,19 @@ fn apply_entry(
                         && message_count == snapshot.messages.len()
                         && message_index.checked_add(1) == Some(message_count)
                         && let Some(id) = turn_id.as_deref()
-                        && continuation_notice(id, &snapshot.messages[message_index])
                     {
-                        snapshot.continuation_inputs.push(message_index);
+                        let input = &snapshot.messages[message_index];
+                        if continuation_notice(id, input) {
+                            snapshot.continuation_inputs.push(message_index);
+                        } else if input.role == ConversationRole::User
+                            && input.attachments.is_empty()
+                            && snapshot
+                                .mail
+                                .get(id)
+                                .is_some_and(|mail| mail.wakes_turn() && !mail.accepted)
+                        {
+                            snapshot.mail_inputs.insert(message_index, id.to_owned());
+                        }
                     }
                     if let Some(mail) = turn_id.as_ref().and_then(|id| snapshot.mail.get_mut(id)) {
                         mail.accepted = true;
