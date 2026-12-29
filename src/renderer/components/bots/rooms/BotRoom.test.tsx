@@ -405,6 +405,49 @@ describe("a room's reading position", () => {
 		expect(scroller().scrollTop).toBe(810);
 	});
 
+	it.each(["local", "mini", "scroll", "reopen"])("handles a committed post before its reply (%s)", async scenario => {
+		const device = scenario === "mini" ? "mini" : undefined;
+		const publish = (posts: RoomMessage[]) =>
+			draw(<BotRoom room={room({ device, messages: posts, lastSeq: posts.length, ownerSeen: posts.length })} />);
+		await publish(messages);
+		await resize(scroller());
+		await scroll(210);
+		const sent = Promise.withResolvers<BotsState>();
+		command.mockReturnValueOnce(sent.promise);
+		await type("Check");
+		await key("Enter");
+		const request = command.mock.lastCall?.[0];
+		if (request?.action !== "roomPost") throw new Error("Missing post");
+		expect($("[data-bot-room-sending]")).not.toBeNull();
+		expect(scroller().scrollTop).toBe(210);
+		const other = [...messages, post(3, "owner", "Check")];
+		content += 100;
+		await publish(other);
+		expect(scroller().scrollTop).toBe(210);
+		if (scenario === "reopen") {
+			await draw(<BotRoom room={room({ id: "other", messages })} />);
+			await publish(other);
+			await resize(scroller());
+		}
+		const place = scenario === "scroll" ? 180 : 210;
+		// The browser may not have delivered the scroll event yet.
+		if (scenario === "scroll") tops.set(scroller(), 180);
+		const mine = { ...post(4, "owner", "Check", [turn("ada", "asked")]), id: request.messageId };
+		content += 100;
+		await publish([...other, mine]);
+		const follow = scenario === "local" || scenario === "mini";
+		expect($("[data-bot-room-sending]")).toBeNull();
+		expect(scroller().scrollTop).toBe(follow ? 900 : place);
+		content += 100;
+		await publish([...other, mine, post(5, "ada", "Done")]);
+		expect(scroller().scrollTop).toBe(follow ? 1000 : place);
+		if (follow) await scroll(390);
+		const before = writes;
+		await act(async () => sent.resolve(answer));
+		expect(writes).toBe(before);
+		expect(scroller().scrollTop).toBe(follow ? 390 : place);
+	});
+
 	it("does not jump a reopened room when a previous view's post succeeds", async () => {
 		const sent = Promise.withResolvers<BotsState>();
 		command.mockReturnValueOnce(sent.promise);

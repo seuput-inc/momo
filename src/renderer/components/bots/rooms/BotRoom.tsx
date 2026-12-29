@@ -233,7 +233,7 @@ function restoreReading(box: HTMLElement, posts: HTMLElement | null, { anchor, t
 	if (Math.abs(delta) >= 1) box.scrollTop += delta;
 }
 
-function useRoomScroll(key: string, empty: boolean) {
+function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefined) {
 	const tab = usePageTabs(s => s.tabs.find(tab => tab.kind === "room" && tab.key === key));
 	const saved = tab && roomReadings.get(tab);
 	const reading = useRef(saved);
@@ -312,13 +312,32 @@ function useRoomScroll(key: string, empty: boolean) {
 		setView("following");
 		restore("jump");
 	};
-	// A scroll event can trail either the submit or its acknowledgement. Count only actual moves.
+	// The room feed can confirm this send before the command returns. Only the first confirmation
+	// owns the jump, and only in the view that sent it.
+	const waiting = useRef<{ key: string; id: string; finish: (sent: boolean) => void } | null>(null);
+	useLayoutEffect(() => {
+		const request = waiting.current;
+		if (!request) return;
+		if (request.key !== key) waiting.current = null;
+		else if (request.id === confirmedId) request.finish(true);
+	}, [key, confirmedId]);
 	const followPost = async (send: () => Promise<boolean>) => {
+		if (useRoomDrafts.getState()[key]?.posting) return;
 		restore("scroll");
 		const { moves } = layout.current;
-		if (!(await send()) || !scroller.current) return;
-		restore("scroll");
-		if (layout.current.moves === moves) jump();
+		const result = send();
+		// postRoomDraft sets posting synchronously, before waiting for uploads.
+		const id = useRoomDrafts.getState()[key]?.posting?.messageId;
+		if (!id) return;
+		const finish = (sent: boolean) => {
+			if (waiting.current?.finish !== finish) return;
+			waiting.current = null;
+			if (!sent || !scroller.current) return;
+			restore("scroll");
+			if (layout.current.moves === moves) jump();
+		};
+		waiting.current = { key, id, finish };
+		finish(await result);
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the log mounts with the first post
 	useLayoutEffect(() => {
@@ -410,7 +429,13 @@ function RoomChat({
 	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
 	const away = useRoomAway(room);
 	const empty = room.messages.length === 0 && !posting;
-	const { scroller, posts, view, restore, scrollEvents, jump, followPost, grow, saved } = useRoomScroll(key, empty);
+	const confirmed =
+		posting && room.messages.some(message => message.author === "owner" && message.id === posting.messageId);
+	const { scroller, posts, view, restore, scrollEvents, jump, followPost, grow, saved } = useRoomScroll(
+		key,
+		empty,
+		confirmed ? posting.messageId : undefined,
+	);
 	const runs = useMemberRuns(room, members, answering);
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
@@ -422,7 +447,7 @@ function RoomChat({
 	// biome-ignore lint/correctness/useExhaustiveDependencies: each of these grows the room
 	useLayoutEffect(restore, [room.lastSeq, open.size, posting, asking.length, restore]);
 	useSeenRoom(room, view === "following", away !== undefined);
-	const pending = posting && !room.messages.some(message => message.id === posting.messageId) ? posting : null;
+	const pending = confirmed ? null : posting;
 	return (
 		<RoomMention.Provider value={mention}>
 			<RoomActivity room={room} runs={runs} answering={answering} />
