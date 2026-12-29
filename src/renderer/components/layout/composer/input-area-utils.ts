@@ -7,6 +7,14 @@ import { loadChunk } from "../../../lib/chunk-load";
 import { pathMatcher } from "../../../lib/fuzzy-score";
 import type { ComposerImage } from "../../../stores/composer";
 
+/** Replace the selection, separating a reference or command from its neighbours. */
+export function insertAtSelection(text: string, start: number, end: number, insert: string) {
+	const before = text.slice(0, start);
+	const after = text.slice(end);
+	const inserted = `${before && !/\s$/.test(before) ? " " : ""}${insert}${/^\s/.test(after) ? "" : " "}`;
+	return { text: before + inserted + after, caret: start + inserted.length };
+}
+
 /** How deep (the tree's own cap) and how many files (every file one walk returns) one `@` listing asks main for. */
 export const MENTION_FS_DEPTH = 16;
 export const MENTION_FS_MAX_ENTRIES = FS_LIST_MAX_ENTRIES;

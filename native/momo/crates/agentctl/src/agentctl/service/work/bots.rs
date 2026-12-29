@@ -2338,7 +2338,7 @@ impl AgentControl {
     }
 
     /// Refuses for a bot that takes nothing from `device`, or is paused.
-    pub(super) fn takes_messages(
+    pub(in crate::agentctl::service) fn takes_messages(
         bot: &BotRecord,
         device: Option<&str>,
         device_name: Option<&str>,

@@ -3,6 +3,7 @@
 mod curator;
 mod documents;
 mod evidence;
+mod hosted;
 pub(crate) mod jit;
 pub(crate) mod learning;
 mod metrics;
@@ -10,7 +11,7 @@ mod skills;
 mod tools;
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -22,7 +23,7 @@ use momo_base::{
     sha256_hex,
 };
 use momo_remote::remote::devices::Devices;
-use momo_services::home_repo::{Authority, Channel, Error, HomeRepo, Result};
+use momo_services::home_repo::{AgentDenial, Authority, Channel, Error, HomeRepo, Result};
 use serde_json::{Value, json};
 
 pub(crate) use super::work::skills::correction_text;
@@ -33,13 +34,16 @@ use crate::{
 };
 use curator::Curator;
 pub(crate) use evidence::SessionPrivacy;
+pub use hosted::HomePeer;
+pub(super) use tools::failure;
 
-type Window = dyn Fn(i64, bool) -> Option<String> + Send + Sync;
+type Window = dyn Fn(i64, bool) -> Result<String> + Send + Sync;
 
 #[derive(Default)]
 pub(super) struct State {
     connection: OnceLock<Connection>,
     window: OnceLock<Box<Window>>,
+    peers: Mutex<HashMap<String, HomePeer>>,
     references: Mutex<VecDeque<tools::Ticket>>,
 }
 
@@ -87,17 +91,35 @@ fn assignment(control: &AgentControl, caller: &ControlTab) -> Option<(String, u6
 }
 
 fn window(control: &AgentControl, caller: &ControlTab, write: bool) -> Option<String> {
+    checked_window(control, caller, write, true).ok()
+}
+
+fn checked_window(
+    control: &AgentControl,
+    caller: &ControlTab,
+    write: bool,
+    explicit: bool,
+) -> Result<String> {
     let state = control.host.state();
-    let win = if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
+    let win = window_id(&state, caller, write).ok_or(Error::Forbidden)?;
+    match control.home.window.get().ok_or(Error::Forbidden)?(win, write) {
+        Err(Error::AgentDenied(AgentDenial::PeerWindow)) if explicit => {
+            hosted::pin(control, &state, caller, win)
+        }
+        result => result,
+    }
+}
+
+fn window_id(state: &HostState, caller: &ControlTab, write: bool) -> Option<i64> {
+    if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
         let win = state.outside_window.as_ref()?.parse::<i64>().ok()?;
         if write || win <= 0 {
             return None;
         }
-        win
+        Some(win)
     } else {
-        state.window_of.get(&caller.tab_id)?.parse::<i64>().ok()?
-    };
-    control.home.window.get()?(win, write)
+        state.window_of.get(&caller.tab_id)?.parse().ok()
+    }
 }
 
 fn current(control: &AgentControl, caller: &ControlTab, worker: &Option<(String, u64)>) -> bool {
@@ -138,9 +160,17 @@ fn current(control: &AgentControl, caller: &ControlTab, worker: &Option<(String,
 }
 
 impl AgentControl {
-    pub fn set_home_window(
+    #[cfg(test)]
+    pub(crate) fn set_home_window(
         &self,
         check: impl Fn(i64, bool) -> Option<String> + Send + Sync + 'static,
+    ) {
+        self.set_home_window_check(move |win, write| check(win, write).ok_or(Error::Forbidden));
+    }
+
+    pub fn set_home_window_check(
+        &self,
+        check: impl Fn(i64, bool) -> Result<String> + Send + Sync + 'static,
     ) {
         let _ = self.home.window.set(Box::new(check));
     }
@@ -194,27 +224,44 @@ impl AgentControl {
         if caller.tab_id.starts_with(HOME_MCP_PREFIX) {
             return Err(Error::Forbidden);
         }
-        self.pin_home(caller)
+        self.pin_home(caller, false)
     }
 
-    async fn open_home(&self, caller: &ControlTab) -> Result<HomeAccess> {
-        self.pin_home(caller)?.open().await
+    async fn open_home(&self, caller: &ControlTab, external_read: bool) -> Result<HomeAccess> {
+        if !external_read && caller.tab_id.starts_with(HOME_MCP_PREFIX) {
+            return Err(Error::Forbidden);
+        }
+        self.pin_home(caller, true)?.open().await
     }
 
-    fn pin_home(&self, caller: &ControlTab) -> Result<HomeTurn> {
-        let home = self
+    fn pin_home(&self, caller: &ControlTab, explicit: bool) -> Result<HomeTurn> {
+        // Pin before checking the caller as before, but never disclose the
+        // binding state to a hidden session or an ungranted window.
+        let grant = self
             .home
             .connection
             .get()
-            .ok_or(Error::NotConnected)?
-            .home
-            .clone();
-        let (binding, epoch, authorized) = home.agent_binding()?;
+            .ok_or(Error::NotConnected)
+            .and_then(|c| {
+                let grant = if explicit {
+                    c.home.tool_binding()
+                } else {
+                    c.home.agent_binding()
+                };
+                grant.map(|grant| (c.home.clone(), grant))
+            });
+        if !explicit && let Err(error) = grant {
+            return Err(error);
+        }
         let worker = assignment(self, caller);
-        if !current(self, caller, &worker) || !Path::new(&caller.cwd).is_absolute() {
+        if !current(self, caller, &worker) {
             return Err(Error::Forbidden);
         }
-        let page = window(self, caller, false).ok_or(Error::Forbidden)?;
+        let page = checked_window(self, caller, false, explicit)?;
+        if !Path::new(&caller.cwd).is_absolute() {
+            return Err(AgentDenial::Project.into());
+        }
+        let (home, (binding, epoch, authorized)) = grant?;
         Ok(HomeTurn {
             control: self.clone(),
             caller: Arc::new(caller.clone()),
@@ -333,7 +380,9 @@ impl HomeTurn {
         if !(self.authorized)() {
             return Err(Error::Forbidden);
         }
-        let (project, cwd) = project(&self.caller.cwd, self.home.owner_device()).await?;
+        let (project, cwd) = project(&self.caller.cwd, self.home.owner_device())
+            .await
+            .map_err(|_| AgentDenial::Project)?;
         self.grant(project, cwd, Default::default())
     }
 

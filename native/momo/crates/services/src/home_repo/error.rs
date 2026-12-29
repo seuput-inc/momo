@@ -4,6 +4,24 @@ use super::firewall::Blocked;
 
 pub type Result<T> = std::result::Result<T, Error>;
 
+/// Only the native Home tool may explain a refusal. The page, peers and
+/// durable journal still receive the same generic denial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentDenial {
+    PeerWindow,
+    SignIn,
+    Repository,
+    FirstSync,
+    Project,
+    Arguments,
+}
+
+impl From<AgentDenial> for Error {
+    fn from(reason: AgentDenial) -> Self {
+        Self::AgentDenied(reason)
+    }
+}
+
 /// The wire and durable journal use the original code. Only authorized page
 /// mutations and snapshots can additionally receive sanitized diagnostics.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -12,6 +30,8 @@ pub enum Error {
     NotConnected,
     AuthRequired,
     Forbidden,
+    #[serde(skip)]
+    AgentDenied(AgentDenial),
     /// Native tool outcomes. Never misrepresent failed evidence as a denied grant.
     NoVerifiedCheck,
     FailedCheck,
@@ -49,7 +69,7 @@ impl Error {
         match self {
             Self::NotConnected => "not_connected",
             Self::AuthRequired => "auth_required",
-            Self::Forbidden => "forbidden",
+            Self::Forbidden | Self::AgentDenied(_) => "forbidden",
             Self::NoVerifiedCheck => "no_verified_check",
             Self::FailedCheck => "failed_check",
             Self::EvidenceExpired => "evidence_expired",

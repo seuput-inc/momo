@@ -1,11 +1,7 @@
 //! Private Home tools. The index resolves an opaque expiring section token.
 //! This table additionally confines it to the issuing session and project.
-use super::super::{
-    desktop::args::plan_args,
-    fail::{Fail, R},
-    types::Tool,
-};
-use super::{AgentControl, ControlTab, HomeAccess, jit};
+use super::super::{desktop::args::plan_args, types::Tool};
+use super::{AgentControl, AgentDenial, ControlTab, HomeAccess, jit};
 use momo_base::relock::Relock;
 use momo_services::home_repo::{Error, LearningOutcome, Result, curator::Proposal};
 use serde_json::{Value, json};
@@ -16,23 +12,56 @@ pub(super) struct Ticket {
     owner: String,
 }
 
-fn failure(error: Error) -> Fail {
-    let hint = match error {
-        Error::NoVerifiedCheck => " Cite a successful check from this session.",
-        Error::FailedCheck => " Resolve the failed check and run it again.",
-        Error::EvidenceExpired => " Rerun the check against the current inputs.",
-        _ => "",
+/// Keep the same closed set of messages for direct calls and recall notes.
+/// In particular, never distinguish missing, expired and out-of-scope refs.
+pub(in crate::agentctl::service) fn failure(error: Error) -> String {
+    let (code, hint) = match error {
+        Error::AgentDenied(AgentDenial::PeerWindow) => (
+            "peer_window",
+            "Another device owns this window. Open a local session on the computer running it.",
+        ),
+        Error::AgentDenied(AgentDenial::SignIn) | Error::AuthRequired => (
+            "auth_required",
+            "Sign in to GitHub in Momo, then sync Home.",
+        ),
+        Error::AgentDenied(AgentDenial::Repository) => (
+            "repository_unverified",
+            "Check private repository access, then sync Home.",
+        ),
+        Error::AgentDenied(AgentDenial::FirstSync) => (
+            "first_sync_pending",
+            "Complete the first Home sync on this computer.",
+        ),
+        Error::AgentDenied(AgentDenial::Project) => (
+            "project_unavailable",
+            "Reopen the project in an accessible folder.",
+        ),
+        Error::AgentDenied(AgentDenial::Arguments) => {
+            ("invalid_arguments", "Check the tool arguments and retry.")
+        }
+        Error::IndexRebuilding => (
+            error.code(),
+            "Wait for Home indexing to finish, then retry.",
+        ),
+        Error::NotConnected => (error.code(), "Connect Home on this computer."),
+        Error::NoVerifiedCheck => (error.code(), "Cite a successful check from this session."),
+        Error::FailedCheck => (error.code(), "Resolve the failed check and run it again."),
+        Error::EvidenceExpired => (error.code(), "Rerun the check against the current inputs."),
+        Error::Forbidden | Error::InvalidPath | Error::RevisionConflict => {
+            ("forbidden", "Use a session with Home access.")
+        }
+        _ => return format!("Private Home unavailable ({})", error.code()),
     };
-    Fail::Tool(format!("Private Home unavailable ({}){hint}", error.code()))
+    format!("Private Home unavailable ({code}) {hint}")
 }
 
 impl AgentControl {
     pub(in crate::agentctl::service) async fn home_authorized(
         &self,
         caller: &ControlTab,
-    ) -> R<String> {
-        let ctx = self.home_access(caller).await.map_err(failure)?;
-        let revision = ctx.version().await.map_err(failure)?;
+    ) -> Result<String> {
+        let ctx = self.open_home(caller, false).await?;
+        let revision = ctx.version().await?;
         Ok(format!("{}-{revision}", ctx.owner))
     }
 
@@ -41,57 +70,55 @@ impl AgentControl {
         caller: &ControlTab,
         tool: Tool,
         args: &Value,
-    ) -> R<String> {
+    ) -> Result<String> {
         let mut args = args.clone();
         if !plan_args(tool.name(), &mut args, false) {
-            return Err(failure(Error::Forbidden));
+            return Err(AgentDenial::Arguments.into());
         }
-        let ctx = if crate::agent::backends::home_read_tool(tool.name()) {
-            self.open_home(caller).await
-        } else {
-            self.home_access(caller).await
-        }
-        .map_err(|error| {
-            if tool == Tool::HomePropose
-                && error == Error::Forbidden
-                && !caller.hidden
-                && let Some(conn) = self.home.connection.get()
-                && let Some(id) = conn.home.active_binding()
-            {
-                conn.home
-                    .record_learning(&id, LearningOutcome::AccessDenied);
-            }
-            failure(error)
-        })?;
+        let ctx = self
+            .open_home(caller, crate::agent::backends::home_read_tool(tool.name()))
+            .await
+            .inspect_err(|error| {
+                if tool == Tool::HomePropose
+                    && matches!(error, Error::Forbidden | Error::AgentDenied(_))
+                    && !caller.hidden
+                    && let Some(conn) = self.home.connection.get()
+                    && let Some(id) = conn.home.active_binding()
+                {
+                    conn.home
+                        .record_learning(&id, LearningOutcome::AccessDenied);
+                }
+            })?;
         let version = if tool == Tool::HomePropose {
             None
         } else {
-            Some(ctx.version().await.map_err(failure)?)
+            Some(ctx.version().await?)
         };
         let result = ctx
             .execute(tool, args)
             .await
-            .map_err(|error| {
+            .inspect_err(|error| {
                 if tool == Tool::HomePropose {
                     let outcome = match error {
                         Error::NoVerifiedCheck | Error::FailedCheck | Error::EvidenceExpired => {
                             Some(LearningOutcome::NoEvidence)
                         }
-                        Error::Forbidden => Some(LearningOutcome::AccessDenied),
+                        Error::Forbidden | Error::AgentDenied(_) => {
+                            Some(LearningOutcome::AccessDenied)
+                        }
                         _ => None,
                     };
                     if let Some(outcome) = outcome {
                         ctx.home.record_learning(&ctx.binding, outcome);
                     }
                 }
-                failure(error)
             })?
             .to_string();
         // The curator can publish a queued proposal before this call returns.
         // The durable receipt is independent of the index revision. Reads
         // still require the exact revision and all calls need live grants.
         let stale = match version {
-            Some(version) => ctx.version().await.map_err(failure)? != version,
+            Some(version) => ctx.version().await? != version,
             None => false,
         };
         if stale || !(ctx.access)() || tool == Tool::HomePropose && !(ctx.write)() {
@@ -99,7 +126,7 @@ impl AgentControl {
                 ctx.home
                     .record_learning(&ctx.binding, LearningOutcome::AccessDenied);
             }
-            return Err(failure(Error::Forbidden));
+            return Err(Error::Forbidden);
         }
         Ok(result)
     }
@@ -222,7 +249,7 @@ impl HomeAccess {
                 Ok(result)
             }
             Tool::HomeRead | Tool::HomeLinks => {
-                let id = args["ref"].as_str().ok_or(Error::Forbidden)?;
+                let id = args["ref"].as_str().ok_or(AgentDenial::Arguments)?;
                 let section = self.section(id).await?;
                 if tool == Tool::HomeRead {
                     let mut result = json!({"ref":id, "text":section["text"]});
@@ -239,7 +266,7 @@ impl HomeAccess {
                 Ok(json!({"ref":id,"links":links,"backlinks":backlinks}))
             }
             Tool::HomePropose => {
-                let map = args.as_object_mut().ok_or(Error::Forbidden)?;
+                let map = args.as_object_mut().ok_or(AgentDenial::Arguments)?;
                 for (from, to) in [
                     ("applies_to", "appliesTo"),
                     ("suggested_links", "suggestedLinks"),
@@ -249,7 +276,7 @@ impl HomeAccess {
                     }
                 }
                 let mut proposal: Proposal =
-                    serde_json::from_value(args).map_err(|_| Error::Forbidden)?;
+                    serde_json::from_value(args).map_err(|_| AgentDenial::Arguments)?;
                 for link in &mut proposal.suggested_links {
                     let section = self.section(link).await?;
                     *link = section["path"].as_str().ok_or(Error::Forbidden)?.to_owned();

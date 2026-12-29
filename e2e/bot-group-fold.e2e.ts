@@ -140,7 +140,8 @@ test("Jump to latest stays clear of a long expanded group reply", async () => {
 		const post = page.locator('[data-bot-room-post="2"]');
 		await post.locator("[data-bot-room-fold]").click();
 		const messages = page.locator("[data-bot-room-messages]");
-		await messages.evaluate(box => box.scrollTo(0, 0));
+		await messages.hover();
+		await page.mouse.wheel(0, -10000);
 		const jump = page.getByRole("button", { name: "Jump to latest" });
 		await expect(jump).toBeVisible();
 		const arrow = await jump.boundingBox();
@@ -290,7 +291,7 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 		for (let i = 0; i < n; i++) await frame();
 	};
 	const event = { room: room.id, device: device ?? undefined };
-	const write = (lines: number) =>
+	const write = (lines: number, paragraph = "Text in progress.\n\n") =>
 		host.emit(live, {
 			...event,
 			reset: true,
@@ -300,7 +301,7 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 					tabId: "room-ada",
 					phase: "writing",
 					at: 0,
-					text: "Text in progress.\n\n".repeat(lines),
+					text: paragraph.repeat(lines),
 				},
 			],
 		});
@@ -314,13 +315,15 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 		await frames(3);
 		return { last, turn };
 	};
-	const finish = async (order: "same frame" | "next frame" | "post first") => {
+	const finish = async (order: "same frame" | "next frame" | "post first" | "reconnect") => {
 		const { last, turn } = await start();
 		const row = box().querySelector<HTMLElement>("[data-bot-room-live]")!;
 		const height = row.offsetHeight;
 		const end = () => host.emit(live, { ...event, ended: ["ada"] });
 		if (order !== "post first") {
-			end();
+			// A replacement snapshot can contain more characters but take fewer lines.
+			if (order === "reconnect") write(45, "Text in progress.  ");
+			else end();
 			await Promise.resolve();
 			// Force layout between pushes without letting the scroll or resize callbacks run.
 			if (row.offsetHeight >= height) throw new Error("Live answer did not collapse");
@@ -332,7 +335,7 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 		answer.name = "Ada";
 		publish();
 		await frame();
-		if (order === "post first") {
+		if (order === "post first" || order === "reconnect") {
 			if (!box().querySelector(`[data-bot-room-post="${answer.seq}"]`)) throw new Error("Missing final post");
 			end();
 		}
@@ -362,7 +365,9 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 
 	const readMiddle = async () => {
 		const view = box();
-		view.scrollTop = Math.floor(view.scrollHeight / 2);
+		const middle = Math.floor(view.scrollHeight / 2);
+		view.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: middle - view.scrollTop }));
+		view.scrollTop = middle;
 		await frames(16);
 		const edge = view.getBoundingClientRect().top;
 		const row = [...view.querySelectorAll<HTMLElement>("[data-bot-room-post]")].find(
@@ -411,7 +416,7 @@ for (const [engine, platform] of [
 				f.sample();
 			});
 			for (let round = 0; round < 3; round++) {
-				for (const order of ["same frame", "next frame", "post first"] as const) {
+				for (const order of ["reconnect", "same frame", "next frame", "post first"] as const) {
 					const gap = await feed.evaluate(async (f, order) => {
 						await f.finish(order);
 						return Math.max(...f.samples.map(s => Math.abs(s.gap)));
@@ -419,7 +424,7 @@ for (const [engine, platform] of [
 					expect(gap, `${order} in round ${round + 1}`).toBeLessThanOrEqual(1);
 				}
 			}
-			await expect(box.locator('[data-bot-room-post="218"]')).toBeAttached();
+			await expect(box.locator('[data-bot-room-post="224"]')).toBeAttached();
 			await feed.evaluate(f => {
 				const aside = f.post(45);
 				aside.hops = 2;
@@ -465,7 +470,7 @@ for (const [engine, platform] of [
 					await f.frames(2);
 				}
 			});
-			await expect(box.locator('[data-bot-room-post="223"]')).toBeAttached();
+			await expect(box.locator('[data-bot-room-post="229"]')).toBeAttached();
 			const tail = await feed.evaluate(f => f.samples);
 			expect(tail.length).toBeGreaterThan(5);
 			expect.soft(tail.filter(s => Math.abs(s.gap) > 1)).toEqual([]);

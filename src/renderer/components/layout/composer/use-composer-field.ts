@@ -6,7 +6,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import { flushSync } from "react-dom";
 import { continueList } from "../../../lib/list-continue";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight, observeFieldCeiling } from "./field-height";
-import { editFieldText } from "./input-area-utils";
+import { editFieldText, insertAtSelection } from "./input-area-utils";
 
 /** Below this field width the idle hint no longer fits on its line (ko, 14px: ~250px of text plus padding). */
 const NARROW_FIELD_PX = 290;
@@ -95,11 +95,9 @@ export function useComposerField({
 		const current = el?.value ?? text;
 		const start = el?.selectionStart ?? current.length;
 		const end = el?.selectionEnd ?? start;
-		const before = current.slice(0, start);
-		const after = current.slice(end);
-		const inserted = `${before && !/\s$/.test(before) ? " " : ""}${insert}${/^\s/.test(after) ? "" : " "}`;
+		const next = insertAtSelection(current, start, end, insert);
 		el?.focus();
-		placeDraft(`${before}${inserted}${after}`, start + inserted.length);
+		placeDraft(next.text, next.caret);
 	};
 
 	// A pane of a 2x2 split has a field narrower than the idle hint ("Ask anything · @ files · / commands"):

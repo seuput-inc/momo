@@ -1128,6 +1128,9 @@ impl BuildSweep<'_> {
             Reclaim::Keep(reason) => return Ok(Reclaim::Keep(reason)),
             Reclaim::Ready(judged) => judged,
         };
+        if !turns.is_empty() && matches!(kind, BuildKind::Merged { .. }) {
+            judged.only_project_outputs();
+        }
         let mut hook = None;
         if let BuildKind::Merged { branch, tip } = kind
             && judged.has_dependencies()

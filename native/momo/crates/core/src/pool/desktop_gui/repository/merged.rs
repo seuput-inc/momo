@@ -331,6 +331,27 @@ impl Worker {
     }
 }
 
+/// Native journals and unsaved lanes can be listed under a different key
+/// from the pool's session file. A tab id can be reused, so verify the
+/// concrete lane as well, without changing its identity during cleanup.
+fn idle_catalog_owner(
+    entry: &crate::pool::state::Entry,
+    row: &serde_json::Value,
+    path: &str,
+) -> bool {
+    let Some(live) = row["liveRef"].as_str() else {
+        return false;
+    };
+    entry.device.is_none()
+        && matches!(row["ownerStatus"].as_str(), Some("ready" | "asleep"))
+        && super::folders(entry).any(|cwd| crate::disk::cleanup_holds(path, cwd))
+        && crate::sessions::ipc::label_lane(
+            &mut entry.catalog_identity.clone(),
+            entry.session_file.as_deref(),
+        )
+        .0 == live
+}
+
 /// The live pool checks active turns, including reviews. Keep an
 /// unbound host session and any reopen that has not acquired its tab yet.
 pub(super) async fn occupied(users: &BuildSweep<'_>, path: &str) -> R<bool> {
@@ -345,11 +366,16 @@ pub(super) async fn occupied(users: &BuildSweep<'_>, path: &str) -> R<bool> {
     for row in catalog.as_array().ok_or_else(crate::pool::no_desktop)? {
         let id = row["path"].as_str().ok_or_else(crate::pool::no_desktop)?;
         let tab = row["tabId"].as_str();
-        let bound = tab.is_some_and(|tab| {
-            users
-                .ctx
-                .with(|pool| pool.entry(tab).is_some_and(|e| pool.idle_turn(e).is_some()))
-        });
+        let bound = tab
+            .or_else(|| row["ownerTabId"].as_str())
+            .is_some_and(|owner| {
+                users.ctx.with(|pool| {
+                    pool.entry(owner).is_some_and(|entry| {
+                        pool.idle_turn(entry).is_some()
+                            && (tab.is_some() || idle_catalog_owner(entry, row, path))
+                    })
+                })
+            });
         if matches!(
             row["status"].as_str(),
             Some("running" | "starting" | "resuming" | "busy")
@@ -602,16 +628,8 @@ mod tests {
         ])));
     }
 
-    #[tokio::test]
-    async fn merged_worker_builds_survive_conflicts_and_resume_after_restart_and_process_exit() {
-        if !isolated(
-            "merged_worker_builds_survive_conflicts_and_resume_after_restart_and_process_exit",
-        ) {
-            return;
-        }
-        use super::{Git, Pending, Scope, default_git_runner, worktree};
+    fn built_worker() -> (crate::git::branches::WorktreeRef, [std::path::PathBuf; 5]) {
         use crate::git::branches::WorktreeRef;
-        use std::process::{Command, Stdio};
         let home = momo_base::paths::momo_home().canonicalize().unwrap();
         let base = home.join("repo");
         repo_at(&base);
@@ -636,7 +654,7 @@ mod tests {
         };
         fs::write(
             tree.join(".gitignore"),
-            "target/\nnode_modules/\ndist/\nout/\n.next*/\n",
+            "target/\nnode_modules/\ndist/\nout/\n.next*/\n.env\n*.db\n",
         )
         .unwrap();
         fs::create_dir_all(tree.join("native/momo")).unwrap();
@@ -656,7 +674,6 @@ mod tests {
         sh(&tree, &["commit", "-qm", "worker"]);
         fs::write(base.join("README.md"), "parent").unwrap();
         sh(&base, &["commit", "-qam", "parent"]);
-        let target = tree.join("native/momo/target");
         let deps = tree.join("apps/app/node_modules");
         let dist = tree.join("apps/app/dist");
         let out = tree.join("apps/app/out");
@@ -672,6 +689,154 @@ mod tests {
         fs::write(next.join("build-manifest.json"),
             r#"{"pages":{},"devFiles":[],"polyfillFiles":[],"lowPriorityFiles":[],"rootMainFiles":[]}"#,
         ).unwrap();
+        (wt, [tree.join("native/momo/target"), deps, dist, out, next])
+    }
+
+    #[tokio::test]
+    async fn merged_builds_go_beside_the_idle_native_tab_kept_after_user_input() {
+        if !isolated("merged_builds_go_beside_the_idle_native_tab_kept_after_user_input") {
+            return;
+        }
+        use super::{Git, Pending, Scope, default_git_runner, worktree};
+        let (wt, outputs) = built_worker();
+        let tree = Path::new(&wt.path);
+        let home = momo_base::paths::momo_home();
+        sh(
+            Path::new(&wt.base_cwd),
+            &["merge", "--no-edit", "-Xtheirs", &wt.branch],
+        );
+        let (_profile, ctx) = test_desktop_without_omp();
+        let control = build_control(&ctx);
+        // A native worker's catalog path names its journal. The session owner
+        // map is keyed by the provider id, so for_cleanup supplies no tabId.
+        let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let id = crate::agent::AdapterRegistry::journal_id(backend, "provider-id").unwrap();
+        let journal = crate::sessions::journal_ref(backend, &id);
+        let history = home.join("history/worker.jsonl");
+        fs::create_dir(history.parent().unwrap()).unwrap();
+        fs::write(&history, "user prompt").unwrap();
+        ctx.with(|pool| {
+            let tab = pool.entry_mut("held").unwrap();
+            tab.cwd = Some(wt.path.clone());
+            tab.backend = Some(backend);
+            tab.prompted = 1;
+            tab.touched = 1;
+        });
+        ctx.register_session_file("held", "provider-id")
+            .await
+            .unwrap();
+        assert_eq!(ctx.session_owner("provider-id", None)["tabId"], "held");
+        let lane = &ctx.owner_lanes().await.unwrap()[0];
+        control
+            .0
+            .items()
+            .add(crate::agentctl::journal::items::ItemRecord {
+                id: "item".into(),
+                bot: "bot".into(),
+                session: "home".into(),
+                status: "working".into(),
+                work: Some(
+                    serde_json::from_value(json!({
+                        "generation":1, "requestedBy":"home", "acceptedTab":"held",
+                        "session":"provider-id", "effectKey":"held"
+                    }))
+                    .unwrap(),
+                ),
+                ..Default::default()
+            })
+            .unwrap();
+        let row = json!({"cwd":lane["cwd"],"path":journal,"heldOnHost":true,
+            "ownerTabId":lane["tabId"],"liveRef":lane["ownerRef"],"ownerStatus":lane["status"],
+            "viewPath":lane["sessionPath"],"tabId":ctx.session_owner(&journal, None)["tabId"]});
+        assert!(row["tabId"].is_null());
+        assert_eq!(row["cwd"], wt.path);
+        for name in ["README.md", "notes.txt", ".env", "local.db"] {
+            fs::write(tree.join(name), "personal").unwrap();
+        }
+        let scope = Scope::detached();
+        let runner = worktree::local_runner(default_git_runner().await.unwrap());
+        let git = Git::new(runner.clone(), scope.clone());
+        let mut pass = Pending::default();
+        pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+        assert_eq!(pass.remaining.len(), 1);
+        let run = async |pass: &mut Pending, row: serde_json::Value| {
+            desktop_control::LISTED
+                .scope(Box::new(move || json!([row])), pass.run(&ctx, &git, &scope))
+                .await
+                .unwrap();
+        };
+        let cache = outputs[0].join("debug/incremental/unit/query-cache.bin");
+        fs::write(&cache, vec![1u8; 1024 * 1024]).unwrap();
+        let files = [
+            cache.clone(),
+            outputs[0].join("CACHEDIR.TAG"),
+            outputs[1].join("vite/package.json"),
+            outputs[2].join("index.html"),
+            outputs[3].join("index.html"),
+            outputs[4].join("cache/index"),
+            outputs[4].join("build-manifest.json"),
+        ];
+        let bytes = || {
+            files
+                .iter()
+                .filter(|p| p.exists())
+                .map(|p| fs::metadata(p).unwrap().len())
+                .sum::<u64>()
+        };
+        let before = bytes();
+        assert!(before > 1024 * 1024);
+        run(&mut pass, row.clone()).await;
+        assert!(outputs.iter().all(|p| p.exists()), "working item");
+        control
+            .0
+            .items()
+            .change("item", |item| item.status = "done".into())
+            .unwrap();
+        let running =
+            |value| ctx.with(|p| p.entry_mut("held").unwrap().tracking.run.running = value);
+        running(true);
+        run(&mut pass, row.clone()).await;
+        assert!(outputs.iter().all(|p| p.exists()), "running turn");
+        running(false);
+        let mut stale = row.clone();
+        stale["liveRef"] = json!("momo-live:earlier");
+        run(&mut pass, stale).await;
+        assert!(outputs.iter().all(|p| p.exists()), "reused tab id");
+        let link = outputs[0].join("outside");
+        std::os::unix::fs::symlink(history.parent().unwrap(), &link).unwrap();
+        run(&mut pass, row.clone()).await;
+        assert!(link.is_symlink() && cache.exists());
+        assert!(
+            outputs[1..].iter().all(|p| !p.exists()),
+            "idle owner retained verified builds"
+        );
+        fs::remove_file(link).unwrap();
+        pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
+        run(&mut pass, row).await;
+        assert!(outputs.iter().all(|p| !p.exists()));
+        eprintln!("Verified build files: {before} -> {} bytes", bytes());
+        assert_eq!(bytes(), 0);
+        assert_eq!(fs::read_to_string(history).unwrap(), "user prompt");
+        for name in ["README.md", "notes.txt", ".env", "local.db"] {
+            assert_eq!(fs::read_to_string(tree.join(name)).unwrap(), "personal");
+        }
+        assert!(ctx.with(|pool| pool.entry("held").unwrap().touched == 1));
+        assert!(tree.join(".git").is_file());
+    }
+
+    #[tokio::test]
+    async fn merged_worker_builds_survive_conflicts_and_resume_after_restart_and_process_exit() {
+        if !isolated(
+            "merged_worker_builds_survive_conflicts_and_resume_after_restart_and_process_exit",
+        ) {
+            return;
+        }
+        use super::{Git, Pending, Scope, default_git_runner, worktree};
+        use std::process::{Command, Stdio};
+        let (wt, [target, deps, dist, out, next]) = built_worker();
+        let base = Path::new(&wt.base_cwd);
+        let branch = wt.branch.as_str();
+        let tree = Path::new(&wt.path);
         let (_profile, ctx) = test_desktop_without_omp();
         let _control = build_control(&ctx);
         let scope = Scope::detached();
@@ -687,9 +852,9 @@ mod tests {
                 pass.discover(&ctx, &git, &runner, &scope).await.unwrap();
                 assert!(pass.remaining.is_empty());
                 assert!(target.is_dir() && deps.is_dir() && dist.is_dir());
-                sh(&base, &["merge", "--no-edit", "-Xtheirs", branch]);
+                sh(base, &["merge", "--no-edit", "-Xtheirs", branch]);
                 let mut process = Command::new("/bin/cat")
-                    .current_dir(&tree)
+                    .current_dir(tree)
                     .stdin(Stdio::piped())
                     .spawn()
                     .unwrap();

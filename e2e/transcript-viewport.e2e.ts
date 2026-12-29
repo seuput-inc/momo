@@ -39,9 +39,9 @@ const phone = () =>
 		reducedMotion: "reduce",
 	});
 
-async function open(context: BrowserContext, long: number): Promise<Page> {
+async function open(context: BrowserContext, long: number, query = ""): Promise<Page> {
 	const page = await context.newPage();
-	await page.goto(`${origin}/harness.html?theme=light&lang=en&long=${long}`);
+	await page.goto(`${origin}/harness.html?theme=light&lang=en&long=${long}${query}`);
 	await page.waitForFunction(() => window.__stores?.messages !== undefined, undefined, { timeout: 120_000 });
 	await page.waitForFunction(
 		() =>
@@ -210,6 +210,98 @@ test("a resnapshot that replaces the rows under a reader away from the end (a wa
 		await context.close();
 	}
 });
+
+// Read after the virtualizer has measured and positioned its rows, before the browser paints.
+const transcriptProbe = (page: Page) =>
+	page.evaluateHandle(() => {
+		const box = document.querySelector<HTMLElement>(".omp-transcript-scroll")!;
+		const next = (beforeLayout?: () => void) =>
+			new Promise<void>(resolve =>
+				requestAnimationFrame(() => {
+					const afterLayout = new ResizeObserver(() => {
+						afterLayout.disconnect();
+						resolve();
+					});
+					afterLayout.observe(box);
+					beforeLayout?.();
+				}),
+			);
+		return { box, next };
+	});
+
+for (const query of ["&platform=win32", "&quiet=bot-items-remote"]) {
+	test(`a shorter final reply never leaves a frame of empty space at the tail (${query})`, async () => {
+		const context = await desktop();
+		try {
+			const page = await open(context, 500, query);
+			const probe = await transcriptProbe(page);
+			const samples = await probe.evaluate(async ({ box, next }) => {
+				const emit = (...payload: unknown[]) => window.__harness!.emit("rpc:events", { tabId: "tab-1", payload });
+				const text = "Long reply in progress.\n\n".repeat(40);
+				const message = { role: "assistant", timestamp: Date.now(), content: [{ type: "text", text }] };
+				emit(
+					{ type: "agent_start" },
+					{ type: "message_start", message: { ...message, content: [] } },
+					{
+						type: "message_update",
+						message,
+						assistantMessageEvent: { type: "text_delta", contentIndex: 0, delta: text, partial: message },
+					},
+				);
+				for (let i = 0; i < 6; i++) await next();
+				const last = () => box.querySelector<HTMLElement>(".omp-transcript-rows > [data-row-key]:last-child")!;
+				if (last().offsetHeight <= box.clientHeight) throw new Error("Expected a long live row");
+				const final = { ...message, stopReason: "stop", content: [{ type: "text", text: "Short report." }] };
+				const finish = () =>
+					emit({ type: "message_end", message: final }, { type: "agent_end", messages: [final] });
+				const gaps: number[] = [];
+				for (let i = 0; i < 8; i++) {
+					await next(i === 0 ? finish : undefined);
+					gaps.push(box.getBoundingClientRect().bottom - last().getBoundingClientRect().bottom);
+				}
+				if (!last().textContent?.includes("Short report.")) throw new Error("Missing final row");
+				return gaps;
+			});
+			// The canvas has 8px of padding after the last row. Its own scroll gap can be zero
+			// even while the reply is a screen above the bottom of the canvas.
+			expect(samples.filter(gap => Math.abs(gap - 8) > 1)).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+
+	test(`a shorter snapshot and refill keep the visible row (${query})`, async () => {
+		const context = await desktop();
+		try {
+			const page = await open(context, 500, query);
+			await page.locator(".omp-transcript-scroll").hover();
+			await page.mouse.wheel(0, -3600);
+			await frames(page, 25);
+			const held = await topRow(page);
+			if (!held) throw new Error("No row to hold");
+			const probe = await transcriptProbe(page);
+			const offsets = await probe.evaluate(async ({ box, next }, key) => {
+				const store = window.__stores!.messages;
+				const all = (store.getState() as { messages: unknown[] }).messages;
+				const samples: (number | null)[] = [];
+				for (const messages of [all.slice(-100), all]) {
+					const replace = () => store.setState({ messages: structuredClone(messages) });
+					for (let i = 0; i < 6; i++) {
+						await next(i === 0 ? replace : undefined);
+						const row = box.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(key)}"]`);
+						samples.push(
+							row ? Math.round(row.getBoundingClientRect().top - box.getBoundingClientRect().top) : null,
+						);
+					}
+				}
+				return samples;
+			}, held.key);
+			expect(offsets.filter(y => y === null || Math.abs(y - held.offset) > 1)).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+}
 
 test("older pages load at the top and keep the reader's row, up to the first turn", async () => {
 	const context = await desktop();

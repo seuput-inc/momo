@@ -15,7 +15,7 @@ import type { ExtensionUiStore } from "../../../stores/extension-ui";
 const { document, window, Event, CustomEvent, HTMLElement, HTMLTextAreaElement, Node, MouseEvent } =
 	parseHTML("<html><body></body></html>");
 const globals = globalThis as Record<string, unknown>;
-Object.assign(globals, { document, window, Event, CustomEvent, HTMLElement, Node });
+Object.assign(globals, { document, window, Event, CustomEvent, HTMLElement, Element: window.Element, Node });
 globals.MouseEvent = MouseEvent ?? Event;
 globals.IS_REACT_ACT_ENVIRONMENT = true;
 globals.requestAnimationFrame = (callback: () => void) => setTimeout(callback, 0);
@@ -231,13 +231,18 @@ describe("a room's reading position", () => {
 	const sendInput = (type: string, fields: object, target = scroller()) =>
 		target.dispatchEvent(Object.assign(new Event(type, { bubbles: true }), fields) as never);
 	const tops = new WeakMap<HTMLElement, number>();
-	const scroll = (top: number) =>
+	const reportScroll = (top: number) =>
 		act(async () => {
 			const box = scroller();
 			// A touch can overshoot the end even though the browser clamps script writes.
 			tops.set(box, top);
 			handlers(box).onScroll({ currentTarget: box });
 		});
+	// A scroll event by itself can also be a browser clamp. Model the reader's input separately.
+	const scroll = (top: number) => {
+		sendInput("wheel", { deltaY: top - scroller().scrollTop });
+		return reportScroll(top);
+	};
 	const observers = new Map<() => void, Set<Element>>();
 	const resize = (target: Element | null) =>
 		act(async () => {
@@ -252,7 +257,6 @@ describe("a room's reading position", () => {
 		height = 300;
 		content = 1000;
 		writes = 0;
-		vi.stubGlobal("Element", window.Element);
 		Object.defineProperties(elementPrototype, {
 			clientHeight: { configurable: true, get: () => height },
 			offsetHeight: {
@@ -334,7 +338,7 @@ describe("a room's reading position", () => {
 			}
 		});
 		// The last scroll can echo the same offset, or never arrive at all.
-		if (input === "wheel") await scroll(700);
+		if (input === "wheel") await reportScroll(700);
 		expect.soft(jumpHidden()).toBe(true);
 		content += 180;
 		await resize(scroller().querySelector("[role=log]"));
@@ -368,6 +372,7 @@ describe("a room's reading position", () => {
 		expect(scroller().scrollTop).toBe(800);
 		content += 100;
 		await push(2);
+		sendInput("wheel", { deltaY: -180 });
 		scroller().scrollTop = 620;
 		const before = writes;
 		await paint();
@@ -463,7 +468,7 @@ describe("a room's reading position", () => {
 		}
 		// A live update can arrive before the touch scroll event.
 		if (input === "touch") scroller().scrollTop = 420;
-		else await scroll(420);
+		else await reportScroll(420);
 		await act(async () => sent.resolve(answer));
 		content += 120;
 		await resize(scroller().querySelector("[role=log]"));
@@ -529,7 +534,7 @@ describe("a room's reading position", () => {
 		if (source === "scrollbar") sendInput("pointerdown", { pointerType: "mouse" });
 		// A placeholder shrank by 96px, then the image added 31px before the scroll event.
 		content = 935;
-		await scroll(604);
+		await reportScroll(604);
 		await resize(box.querySelector("[role=log]"));
 		expect(box.scrollTop).toBe(source === "layout" ? 635 : 604);
 		content += 120;
@@ -537,9 +542,18 @@ describe("a room's reading position", () => {
 		expect(box.scrollTop).toBe(source === "layout" ? 755 : 604);
 	});
 
+	it.each([1000, 1160])("keeps following when a clamp and a replacement leave %i px of content", async size => {
+		content = size;
+		await reportScroll(604.8);
+		expect(scroller().scrollTop).toBe(size - height);
+		content += 120;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(size + 120 - height);
+	});
+
 	it("ignores elastic overscroll settling back at the bottom before an image loads", async () => {
-		await scroll(716);
-		await scroll(700);
+		await reportScroll(716);
+		await reportScroll(700);
 		content += 230;
 		await resize(scroller().querySelector("[role=log]"));
 		expect(scroller().scrollTop).toBe(930);
@@ -563,7 +577,7 @@ describe("a room's reading position", () => {
 				sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
 				sendInput("touchmove", { touches: [{ clientX: 10, clientY: 21 }] });
 			}
-			await scroll(699.5);
+			await reportScroll(699.5);
 			content += 120;
 			await push(1);
 			await nextFrame();
@@ -605,7 +619,7 @@ describe("a room's reading position", () => {
 		await resize(scroller());
 		expect(jumpHidden()).toBe(true);
 		height = content;
-		await scroll(0);
+		await reportScroll(0);
 		await resize(scroller());
 		expect(jumpHidden()).toBe(true);
 		height = 300;
@@ -622,12 +636,12 @@ describe("a room's reading position", () => {
 		await show();
 		expect(scroller().scrollTop).toBe(900);
 		// The posts collapse and regain the same height before the very first ResizeObserver delivery.
-		await scroll(0);
+		await reportScroll(0);
 		await resize(scroller());
 		expect(scroller().scrollTop).toBe(900);
 		// Layout briefly clamps the view. Its scroll event sees the new card before the resize delivery.
 		content = 1600;
-		await scroll(0);
+		await reportScroll(0);
 		await resize($("[data-bot-room-messages] [role=log]"));
 		expect(scroller().scrollTop).toBe(1300);
 		height = 200;
@@ -673,6 +687,7 @@ describe("a room's reading position", () => {
 		expect(folds[0].size).toBe(rows().length);
 		const move = (top: number) =>
 			act(async () => {
+				sendInput("wheel", { deltaY: top - scroller().scrollTop });
 				tops.set(scroller(), top);
 				scroller().dispatchEvent(new Event("scroll") as never);
 			});
@@ -730,7 +745,7 @@ describe("a room's reading position", () => {
 		await show();
 		expect(scroller().scrollTop).toBe(160);
 		expect(jumpHidden()).toBe(true);
-		await scroll(160); // The browser reports the clamped write as a scroll at the end.
+		await reportScroll(160); // The browser reports the clamped write as a scroll at the end.
 		content = 1200;
 		await resize(scroller().querySelector("[role=log]"));
 		expect(scroller().scrollTop).toBe(510);
@@ -740,7 +755,7 @@ describe("a room's reading position", () => {
 	it("does not confuse the browser clamping a shorter log with the reader returning to the end", async () => {
 		await scroll(420);
 		content = 600;
-		await scroll(300);
+		await reportScroll(300);
 		expect(jumpHidden()).toBe(true);
 		await resize(scroller().querySelector("[role=log]"));
 		content = 1200;
@@ -749,6 +764,7 @@ describe("a room's reading position", () => {
 	});
 
 	it("takes the last movement when the tab switches before its scroll event", async () => {
+		sendInput("wheel", { deltaY: -430 });
 		scroller().scrollTop = 270;
 		// AppShell reveals the session above the room before removing the room.
 		height = 125;
@@ -808,14 +824,15 @@ describe("a room's reading position", () => {
 		const box = scroller();
 		expect(box.scrollTop).toBe(700);
 		content += 140;
+		sendInput("wheel", { deltaY: -95 });
 		box.scrollTop = 605;
 		const before = writes;
-		if (first === "scroll") await scroll(605);
+		if (first === "scroll") await reportScroll(605);
 		await push(0);
 		expect(box.scrollTop).toBe(605);
 		await resize(box.querySelector("[role=log]"));
 		expect(box.scrollTop).toBe(605);
-		if (first === "live answer") await scroll(605);
+		if (first === "live answer") await reportScroll(605);
 		content += 90;
 		await push(1);
 		await resize(box.querySelector("[role=log]"));
@@ -837,9 +854,9 @@ describe("a room's reading position", () => {
 					sendInput("touchmove", { touches: [{ clientX: 10, clientY: 180 }] });
 				}
 			});
-			if (input === "wheel") await scroll(700); // An earlier write's scroll event can arrive first.
+			if (input === "wheel") await reportScroll(700); // An earlier write's scroll event can arrive first.
 			content += 120;
-			await scroll(0);
+			await reportScroll(0);
 			await resize(box.querySelector("[role=log]"));
 			expect(box.scrollTop).toBe(0);
 		},
@@ -894,7 +911,7 @@ describe("a room's reading position", () => {
 		box.hidden = true;
 		height = content = 0;
 		await resize(box);
-		await scroll(0);
+		await reportScroll(0);
 		box.hidden = false;
 		height = 350;
 		content = 1400;
@@ -1184,6 +1201,7 @@ describe("a room's live answers", () => {
 		await push(0);
 		await nextFrame();
 		expect(scroller.scrollTop).toBe(800);
+		handlers(scroller).onWheel({ currentTarget: scroller, target: scroller, deltaY: -380 });
 		scroller.scrollTop = 120;
 		await act(async () => handlers(scroller).onScroll({ currentTarget: scroller }));
 		await push(1);
@@ -1681,6 +1699,27 @@ describe("a room's files", () => {
 			],
 		]);
 		expect(drafted()).toEqual([]);
+	});
+
+	it("keeps the caption, edited tags and picture order across a room switch", async () => {
+		const picture = (name: string) => new File(["chart"], name, { type: "image/png" });
+		const show = (id: string) => draw(<BotRoom key={id} room={room({ id })} />);
+		await show("charts");
+		await paste([picture("a.png"), picture("b.png")], "Compare");
+		expect(Reflect.get(box() as object, "value")).toBe("Compare [Image #1] [Image #2] ");
+		await type("Only [Image #2]");
+		await show("other");
+		expect(drafted()).toEqual([]);
+		await show("charts");
+		expect(Reflect.get(box() as object, "value")).toBe("Only [Image #2]");
+		expect(drafted()).toEqual(["#1", "#2"]);
+		await click(button("Remove a.png"));
+		expect(Reflect.get(box() as object, "value")).toBe("Only [Image #1]");
+		await click(button("Send"));
+		expect(command.mock.lastCall?.[0]).toMatchObject({
+			text: "Only [Image #1]",
+			attachments: [{ path: "/up/b.png" }],
+		});
 	});
 
 	it("come with the caption a paste holds beside them", async () => {

@@ -5,6 +5,7 @@ use crate::agentctl::service::home_repo::{jit, tests::Fixture};
 use momo_checks::check::{Receipts, checks_dir, key_of, run_runner};
 use std::{fs, process::Command};
 
+mod hosted;
 mod shell;
 
 const TAG: &str = "11111111111111111111111111111111";
@@ -75,6 +76,10 @@ fn curator_profile(scenario: Scenario) -> tempfile::TempDir {
 // Seed only the launch record that the CLI hands to its detached process.
 // The real runner executes the suite and computes every verdict and digest.
 fn check(work: &Path, id: &str, pass: bool) {
+    check_for(work, id, pass, TAG)
+}
+
+fn check_for(work: &Path, id: &str, pass: bool, tag: &str) {
     let argv: Vec<_> = CHECK.split_whitespace().map(str::to_owned).collect();
     let run = checks_dir().join("runs").join(id);
     fs::create_dir_all(&run).unwrap();
@@ -83,7 +88,7 @@ fn check(work: &Path, id: &str, pass: bool) {
         run.join("run.json"),
         json!({
             "id": id, "key": key_of(work, work, &argv), "root": work, "cwd": work,
-            "argv": argv, "runner": "cargo test", "state":"starting", "session": TAG,
+            "argv": argv, "runner": "cargo test", "state":"starting", "session": tag,
             "started":momo_base::clock::wall_ms(), "pid":0, "dirty":false, "changed_during":[],
             "plan":{"mode":"full","reason":"","evidence":[]},
             "reused":0, "ran":0, "failed":0, "saved_ms":0, "light":true
@@ -98,7 +103,7 @@ fn check(work: &Path, id: &str, pass: bool) {
         log.contains(if pass { "1 passed" } else { "1 failed" }),
         "{log}"
     );
-    let receipts = Receipts::read().for_session(TAG);
+    let receipts = Receipts::read().for_session(tag);
     let last = receipts.last().unwrap();
     assert_eq!(last.passed, Some(pass), "{log}");
     assert!(!last.stale && last.fingerprint.is_some(), "{log}");

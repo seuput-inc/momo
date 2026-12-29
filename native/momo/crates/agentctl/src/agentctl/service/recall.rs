@@ -3,16 +3,17 @@
 //! comes from the currently authorized journal, never from a cached result.
 use std::{collections::HashSet, path::Path, time::Duration};
 
+use momo_services::home_repo::Error as HomeError;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::AgentControl;
 use super::fail::{Fail, R, fail};
 use super::host::ListedSession;
 use super::js::one_line;
 use super::ptc::{self, RESPONSE_BYTES};
 use super::text::{content_text, saved_id_of_path, utc_date};
 use super::types::{AgentMessage, ControlTab, StoredSession, Tool};
+use super::{AgentControl, home_repo};
 
 mod bot;
 mod offsets;
@@ -305,19 +306,23 @@ impl AgentControl {
             args.include_home && args.project.is_none() && since.is_none() && until.is_none();
         let home = async {
             if !search_home {
-                return None;
+                return Err(HomeError::Forbidden);
             }
-            let scope = self.home_authorized(caller).await.ok()?;
+            let scope = self.home_authorized(caller).await?;
             let raw = self
                 .home_tool(
                     caller,
                     Tool::HomeSearch,
                     &json!({"query":query,"limit":limit.min(5)}),
                 )
-                .await
-                .ok()?;
-            let mut results: Value = serde_json::from_str(&raw).ok()?;
-            Some((scope, results.get_mut("hits")?.take()))
+                .await?;
+            let mut results: Value =
+                serde_json::from_str(&raw).map_err(|_| HomeError::Forbidden)?;
+            let Value::Array(hits) = results.get_mut("hits").ok_or(HomeError::Forbidden)?.take()
+            else {
+                return Err(HomeError::Forbidden);
+            };
+            Ok((scope, hits))
         };
         let (pages, rows, home) = tokio::join!(memory, listed, home);
         let rows = rows?;
@@ -518,20 +523,33 @@ impl AgentControl {
             hits.retain(unique_excerpts());
             hits.truncate(limit);
         }
-        if args.include_home {
-            if !search_home {
-                notes.push("Home search requires the current project without date filters.");
-            } else if let Some((scope, Value::Array(results))) = home
-                && self.home_authorized(caller).await.ok().as_ref() == Some(&scope)
-            {
-                let home_hits = results.into_iter().map(|row| json!({
-                    "source":"home", "ref":row["ref"], "title":row["title"], "excerpt":row["excerpt"]
-                }));
-                hits.splice(0..0, home_hits);
-                hits.truncate(limit);
-            } else {
-                notes.push("Private Home unavailable.");
+        let home_note;
+        if search_home {
+            // Recheck after the journal search. Neither a changed scope nor
+            // a failed recheck may release the prepared hits.
+            let checked = async {
+                let (scope, results) = home?;
+                if self.home_authorized(caller).await? != scope {
+                    return Err(HomeError::Forbidden);
+                }
+                Ok(results)
             }
+            .await;
+            match checked {
+                Ok(results) => {
+                    let home_hits = results.into_iter().map(|row| json!({
+                        "source":"home", "ref":row["ref"], "title":row["title"], "excerpt":row["excerpt"]
+                    }));
+                    hits.splice(0..0, home_hits);
+                    hits.truncate(limit);
+                }
+                Err(error) => {
+                    home_note = home_repo::failure(error);
+                    notes.push(&home_note);
+                }
+            }
+        } else if args.include_home {
+            notes.push("Home search requires the current project without date filters.");
         }
         if !args.include_home {
             let mut bytes = 0;
