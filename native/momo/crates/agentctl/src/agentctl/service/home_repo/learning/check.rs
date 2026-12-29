@@ -154,6 +154,18 @@ fn positive_count(output: &str, label: &str) -> bool {
     })
 }
 
+// libtest prints Rust paths such as `error::cancelled_job` in passing rows.
+// Only the exact success row is exempt from scanning those identifiers.
+fn passed_rust_test(line: &str) -> bool {
+    line.strip_prefix("test ")
+        .and_then(|row| row.strip_suffix(" ... ok"))
+        .is_some_and(|name| {
+            name.split("::").all(|part| {
+                !part.is_empty() && part.chars().all(|c| c.is_alphanumeric() || c == '_')
+            })
+        })
+}
+
 impl Check {
     pub(super) fn passed(&self, text: &str, explicit_zero: bool) -> bool {
         if (!explicit_zero && text.is_empty())
@@ -171,11 +183,8 @@ impl Check {
             || labeled_count(text, "errors:")
             || text.contains("error[")
             || text.contains("error ts")
-            || text.contains("error:")
             || text.contains("timed out")
             || text.contains("permission denied")
-            || text.contains("canceled")
-            || text.contains("cancelled")
             || text.contains("quarantined failed")
             || [
                 " fail",
@@ -192,6 +201,13 @@ impl Check {
                 // A command can print passing counts for earlier suites
                 // before a later one fails without a final totals line.
                 let line = line.trim();
+                if (line.contains("error:")
+                    || line.contains("canceled")
+                    || line.contains("cancelled"))
+                    && !(self.name == "cargo test" && passed_rust_test(line))
+                {
+                    return true;
+                }
                 matches!(
                     line.split_whitespace().next(),
                     Some("fail" | "failed" | "fail:" | "failed:")

@@ -519,7 +519,8 @@ async fn approved_completed_worker_survives_collection_but_not_revocation() {
             "shell",
             "cargo test",
             0,
-            "test result: ok. 4 passed; 0 failed",
+            "test lane::cancelled_prompt ... ok\ntest error::canceled_job ... ok\n\
+             test result: ok. 4 passed; 0 failed",
         );
         if outcome == "approved" {
             let direct = ctl

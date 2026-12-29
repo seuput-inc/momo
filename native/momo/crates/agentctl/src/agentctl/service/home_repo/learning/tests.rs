@@ -142,6 +142,10 @@ fn empty_contradictory_stale_or_unverified_results_never_publish() {
         "test parser ... FAILED\n2 passed",
         "exit_code: 1\n3 passed",
         "cancelled 1 passed",
+        "test lane::cancelled_prompt ... ok\n1 passed\nrun canceled",
+        "test error::cleanup ... ok\n1 passed\nerror: failed to run doctests",
+        "test error: interrupted ... ok\n1 passed",
+        "test cancelled_job ... ok",
     ]
     .into_iter()
     .enumerate()
