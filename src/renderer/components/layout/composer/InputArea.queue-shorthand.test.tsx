@@ -998,6 +998,7 @@ describe("InputArea queue shorthand submit", () => {
 		await flush();
 		await flush();
 
+		expect(useSessionStore.getState().transcriptPinNonce).toBe(1);
 		expect(followUp).toHaveBeenCalledTimes(2);
 		expect(followUp).toHaveBeenNthCalledWith(1, "alpha", []);
 		expect(followUp).toHaveBeenNthCalledWith(2, "beta", undefined);
@@ -1079,6 +1080,7 @@ describe("InputArea queue shorthand submit", () => {
 		await typeInto(findTextarea(), "try again");
 		await pressEnter(findTextarea());
 		await flush();
+		expect(useSessionStore.getState().transcriptPinNonce).toBe(1);
 		expect(useComposerStore.getState().draft).toBe("try again");
 		expect(useMessagesStore.getState().liveMessages).toMatchObject([{ content: [{ text: "already sent" }] }]);
 	});
@@ -1120,11 +1122,14 @@ describe("InputArea queue shorthand submit", () => {
 
 	it("steers consecutive instructions in order and queues only explicit arrows", async () => {
 		await mount();
+		let sent = 0;
 		for (const text of ["first instruction", "-> later", "second instruction", "=> queued"]) {
 			await typeInto(findTextarea(), text);
 			await pressEnter(findTextarea());
 			await flush();
 			await flush();
+			sent += 1;
+			expect(useSessionStore.getState().transcriptPinNonce).toBe(sent);
 		}
 		expect(steer.mock.calls.map(([text]) => text)).toEqual(["first instruction", "second instruction"]);
 		expect(followUp.mock.calls.map(([text]) => text)).toEqual(["later", "queued"]);
@@ -1172,6 +1177,7 @@ describe("InputArea queue shorthand submit", () => {
 		await pressEnter(findTextarea());
 		await flush();
 
+		expect(useSessionStore.getState().transcriptPinNonce).toBe(0);
 		expect(prompt.mock.lastCall?.[0]).toBe("slow network prompt");
 		expect(useMessagesStore.getState().liveMessages).toMatchObject([
 			{
@@ -1201,9 +1207,11 @@ describe("InputArea queue shorthand submit", () => {
 		await act(async () => useMessagesStore.getState().applyEvents([{ type: "agent_end", messages: [delivered] }]));
 		expect(useMessagesStore.getState().messages).toEqual([delivered]);
 		expect(useMessagesStore.getState().liveMessages).toEqual([]);
+		expect(useSessionStore.getState().transcriptPinNonce).toBe(1);
 
 		deferred.resolve(ok());
 		await flush();
+		expect(useSessionStore.getState().transcriptPinNonce).toBe(1);
 	});
 
 	it("steers from Send and each send chord", async () => {

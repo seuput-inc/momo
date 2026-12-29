@@ -156,8 +156,8 @@ export function useComposerSubmit({
 			if (originComposer.getState().sending) return;
 
 			const originMessages = sessionRuntimeStore<MessagesStore>(originTabId, "messages") ?? useMessagesStore;
-			const originSessionId = originSession?.getState().sessionId ?? useSessionStore.getState().sessionId;
-			const originCwd = (originSession?.getState() ?? useSessionStore.getState()).cwd;
+			const session = originSession ?? useSessionStore;
+			const { sessionId: originSessionId, cwd: originCwd } = session.getState();
 			const queue = sessionRuntimeStore<QueueStore>(originTabId, "queue") ?? useQueueStore;
 			// A shared tab, or any tab a phone sends to, can be sent to by another device at the same moment:
 			// whether a message joins the run (steer/follow-up) or starts one is the host's word, not this window's.
@@ -173,6 +173,12 @@ export function useComposerSubmit({
 					? sessionRuntimeStore<ComposerStore>(originTabId, "composer") === originComposer
 					: useTabsStore.getState().activeTabId === originTabId &&
 						useSessionStore.getState().sessionId === originSessionId;
+			// A local echo can still be refused. Only the originating view follows its receipt,
+			// and a newer gesture (or another send) supersedes a slow receipt.
+			const followSend = session.getState().prepareTranscriptPin();
+			const followAccepted = () => {
+				if (originStillActive() && session.getState().sessionId === originSessionId) followSend();
+			};
 			const restoreDraft = (draft: string, pictures: ComposerImage[], restoreFiles = attachments) =>
 				restoreTabComposer(
 					originTabId,
@@ -242,6 +248,7 @@ export function useComposerSubmit({
 					{ text: expandedMessage, images: images.map(image => image.content) },
 					images.map(image => image.original),
 				);
+				followAccepted();
 				clearSentDraft(attachments);
 				dropReferencedPastes(message);
 				return;
@@ -376,6 +383,7 @@ export function useComposerSubmit({
 							});
 							if (!response.success) throw new Error(response.error ?? "queue dispatch failed");
 							pending = undefined;
+							if (sent === 0) followAccepted();
 							sent += 1;
 						}
 						// Only a fully dispatched shorthand enters history. A partial run
@@ -467,9 +475,6 @@ export function useComposerSubmit({
 				released = true;
 				if (originStillActive()) setSending(false);
 			};
-			// Sending owns the live edge: pull the transcript back to the bottom even
-			// when the user had scrolled up through history before pressing Enter.
-			(originSession ?? useSessionStore).getState().pinTranscriptToBottom();
 			clearSentDraft(sentFiles);
 			setSending(true);
 			// Give React a chance to paint the cleared draft before serializing large attachments.
@@ -499,6 +504,7 @@ export function useComposerSubmit({
 						: await submit.request();
 					if (!response.success) throw response;
 					accepted = true;
+					followAccepted();
 					releaseSend();
 					recordHistory(sentFiles);
 					if (!originStillActive()) return;
