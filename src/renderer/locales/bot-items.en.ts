@@ -220,6 +220,8 @@ export const botItemsEn: Record<string, string> = {
 	"bots.groups.stopOne": "Stop {name}",
 	"bots.groups.live.asked": "Starting",
 	"bots.groups.live.thinking": "Thinking",
+	"bots.groups.live.onYours": "On your message",
+	"bots.groups.live.onPost": "On {name}'s message",
 	"bots.groups.live.tool": "Using {tool}",
 	"bots.groups.live.writing": "Writing",
 	"bots.groups.live.waiting": "Waiting for you",

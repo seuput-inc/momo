@@ -256,7 +256,7 @@ fn previous_question(room: &RoomRecord, seq: u64, bot: &str) -> Option<String> {
         .find_map(|m| {
             m.turns
                 .iter()
-                .find(|turn| turn.bot == bot)
+                .find(|turn| turn.bot == bot && turn.carried_by.is_none())
                 .map(|turn| (m.seq, turn))
         })?;
     (turn.delivered
@@ -278,15 +278,27 @@ pub(super) fn ask_text(
 ) -> Option<Question> {
     let post = room.messages.iter().find(|message| message.seq == seq)?;
     let seen = room.seen.get(&bot.id).copied();
-    let earlier = fit(room
+    let along: Vec<&RoomMessage> = room.carried(&bot.id, seq).collect();
+    let last = along.last().map_or(seq, |message| message.seq.max(seq));
+    let before: Vec<&RoomMessage> = room
         .messages
         .iter()
         .filter(|message| {
             message.seq > seen.unwrap_or(0)
-                && message.seq < seq
+                && message.seq < last
+                && message.seq != seq
+                && !along.iter().any(|post| post.seq == message.seq)
                 && (seen.is_none() || message.author != bot.id)
                 && RoomUi::show_post(message)
         })
+        .collect();
+    // An owner's post can overtake others. They are context here, and a question of their own after it.
+    let waits = before.iter().any(|message| {
+        let mut turns = message.turns.iter();
+        turns.any(|turn| turn.bot == bot.id && turn.open())
+    });
+    let earlier = fit(before
+        .into_iter()
         .map(|message| line_of(message, place))
         .collect());
     let mut text = format!(
@@ -327,10 +339,26 @@ pub(super) fn ask_text(
             began.join("\n")
         ));
     }
+    if !along.is_empty() {
+        let lines: Vec<String> = along
+            .into_iter()
+            .map(|message| line_of(message, place))
+            .collect();
+        text.push_str(&format!(
+            "\n\nThese posts wait for you too. This turn answers them together with the one above:\n{}",
+            lines.join("\n")
+        ));
+    }
     if !earlier.is_empty() {
         text.push_str(&format!(
             "\n\nEarlier in the room since you last read it:\n{earlier}"
         ));
+    }
+    if waits {
+        text.push_str(
+            "\n\nEarlier posts that asked you come to you again right after this turn. \
+             Use them as context and answer only the first post now.",
+        );
     }
     Some(Question { text, roster, open })
 }

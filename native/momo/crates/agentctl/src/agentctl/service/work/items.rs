@@ -2146,6 +2146,18 @@ impl AgentControl {
         Ok(())
     }
 
+    /// Whether `worker` worked on items and all of them are closed: its opener has taken the result.
+    pub(super) fn work_closed(&self, worker: &ControlTab) -> bool {
+        let targets = [Some(&worker.tab_id), worker.session_path.as_ref()];
+        let store = self.items();
+        let linked = store.linking(targets.into_iter().flatten(), self.now());
+        !linked.is_empty()
+            && linked.iter().all(|id| {
+                let item = store.get(id);
+                item.is_some_and(|item| matches!(item.status.as_str(), "done" | "canceled"))
+            })
+    }
+
     /// Item numbers (`#N`, sorted ascending) of `working` items currently linked to `caller`, formatted as a board-sync
     /// reminder for a `done` report mail.
     pub fn working_item_done_reminder(&self, caller: &ControlTab) -> Option<String> {

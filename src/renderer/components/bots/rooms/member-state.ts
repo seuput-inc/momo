@@ -9,6 +9,7 @@ import { useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { useTabsStore } from "../../../stores/tabs";
 import { memberChat } from "./room-faces";
 import type { LiveMember } from "./room-live";
+import type { OpenAsk } from "./room-opened";
 
 export interface MemberRun {
 	bot: Bot;
@@ -77,10 +78,22 @@ export function memberRunning(live: LiveMember | undefined, run: MemberRun["run"
 	return run?.running ?? live !== undefined;
 }
 
-/** What a member asked in the room does: waits for the owner, uses a tool, writes, thinks or is about to start. */
-export function memberDoing(t: ReturnType<typeof useT>, live: LiveMember | undefined, run: MemberRun["run"]): string {
+/**
+ * What a member asked in the room does: waits for the owner, uses a tool, writes, works on whose message (`ask`) or is
+ * about to start.
+ */
+export function memberDoing(
+	t: ReturnType<typeof useT>,
+	live: LiveMember | undefined,
+	run: MemberRun["run"],
+	ask?: OpenAsk,
+): string {
 	if (run?.ask) return t("bots.groups.live.waiting");
 	if (live?.phase === "tool") return t("bots.groups.live.tool", { tool: live.tool ?? "" });
 	if (live?.phase === "writing") return t("bots.groups.live.writing");
-	return t(live || run?.running ? "bots.groups.live.thinking" : "bots.groups.live.asked");
+	if (!live && !run?.running) return t("bots.groups.live.asked");
+	// Until the question reached its chat, the member is at something else.
+	const from = ask?.turn.delivered ? ask.message : undefined;
+	if (from?.author === "owner") return t("bots.groups.live.onYours");
+	return from?.name ? t("bots.groups.live.onPost", { name: from.name }) : t("bots.groups.live.thinking");
 }

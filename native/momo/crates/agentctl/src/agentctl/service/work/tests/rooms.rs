@@ -4,6 +4,7 @@ mod continuity;
 mod files;
 mod membership;
 mod model;
+mod order;
 mod paired;
 mod recovery;
 mod reviews;

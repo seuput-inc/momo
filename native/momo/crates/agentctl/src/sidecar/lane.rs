@@ -4396,7 +4396,7 @@ impl Lane {
                 }
             }
         }
-        while let Some(item) = self.agent.judge.queue.pop_front() {
+        while let Some(item) = self.agent.next_queued(&self.tab, now_ms()) {
             if item.queued_at.is_some() {
                 self.agent.queue_changed();
                 let frames = self.agent.take_outbox();

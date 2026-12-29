@@ -1311,6 +1311,12 @@ impl AgentControl {
         };
         mail.dispatch = owed.dispatch.clone();
         mail.instruction = Some(self.auto_guidance(tab, SETTLED));
+        // Nothing is left to do for a closed item: its opener reads this with its next turn.
+        let kind = if !owed.refused && self.work_closed(tab) {
+            MailKind::Note
+        } else {
+            MailKind::Done
+        };
         // Taken before the send: a second pass while it is on its way finds nothing owed.
         self.mem().settle_owed.remove(&tab.tab_id);
         self.host
@@ -1318,7 +1324,7 @@ impl AgentControl {
                 &caller.tab_id,
                 &mail_text(&mail),
                 &mail_details(&mail),
-                delivery_for(MailKind::Done),
+                delivery_for(kind),
             )
             .await?;
         self.host.review_changed(&caller.tab_id);

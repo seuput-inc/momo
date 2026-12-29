@@ -31,8 +31,9 @@ import { DeleteGroup } from "./DeleteGroup";
 import { type MemberRun, memberDoing, memberRunning, useMemberRuns } from "./member-state";
 import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { setRoomMention } from "./room-drafts";
-import { roomAnswering, useRoomAway } from "./room-faces";
+import { openRoomTurns, roomAnswering, useRoomAway } from "./room-faces";
 import { useLiveRoom } from "./room-live";
+import type { OpenAsk } from "./room-opened";
 
 /** A phone's panel is a sheet over the room: it goes away with the room it was opened from. */
 function putSheetAway(): void {
@@ -47,17 +48,19 @@ function MemberRow({
 	room,
 	bot,
 	busy,
+	ask,
 	run,
 }: {
 	room: Room;
 	bot: Bot;
 	/** A question of the room is with it. */
 	busy: boolean;
+	ask: OpenAsk | undefined;
 	run: MemberRun["run"];
 }) {
 	const t = useT();
 	const doing = useLiveRoom(room, live =>
-		(busy && memberRunning(live[bot.id], run)) || run?.ask ? memberDoing(t, live[bot.id], run) : undefined,
+		(busy && memberRunning(live[bot.id], run)) || run?.ask ? memberDoing(t, live[bot.id], run, ask) : undefined,
 	);
 	const work = useBotWork(useMemo(() => [bot], [bot]));
 	const model = useRunsLabel(runsOf(bot), t);
@@ -148,6 +151,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 	const t = useT();
 	const [deleting, setDeleting] = useState(false);
 	const answering = useMemo(() => roomAnswering(room), [room]);
+	const open = useMemo(() => openRoomTurns(room), [room]);
 	const runs = useMemberRuns(room, members, answering);
 	const everyone = useMemo(() => roomMembers(room, members), [room, members]);
 	const modes = useReplyModes(everyone);
@@ -162,6 +166,7 @@ function RoomMembers({ room, members }: { room: Room; members: readonly Bot[] })
 			<PanelSection className="px-2" headless label={t("bots.groups.members")} name="room-members">
 				{runs.map(({ bot, run }) => (
 					<MemberRow
+						ask={open.get(bot.id)}
 						bot={bot}
 						busy={answering.has(bot.id)}
 						key={botPageKey(bot.id, bot.device)}
