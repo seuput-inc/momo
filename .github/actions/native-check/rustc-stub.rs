@@ -42,30 +42,11 @@ fn substitute(args: &mut [OsString]) {
     }
 }
 
-// Keep core's large test executable out of the integration snapshot.
-// In 52402111304 an exact library hit still spent 401 s compiling the
-// agentctl test executable. Its dedicated job now tracks it too.
-fn configure_test_codegen(args: &mut Vec<OsString>) {
-    if env::var_os("NATIVE_MAC_TEST_BUILD").as_deref() != Some("1".as_ref())
-        || !args.iter().any(|arg| arg == "--test")
-        || !args.windows(2).any(|pair| pair[0] == "--crate-name" && pair[1] == "momo_core")
-    {
-        return;
-    }
-    if let Some(i) = args
-        .windows(2)
-        .position(|pair| pair[0] == "-C" && pair[1].as_encoded_bytes().starts_with(b"incremental="))
-    {
-        args.drain(i..i + 2);
-    }
-}
-
 fn main() {
     let mut args = env::args_os().skip(1);
     let mut rustc = Command::new(args.next().expect("missing rustc"));
     let mut args: Vec<_> = args.collect();
     substitute(&mut args);
-    configure_test_codegen(&mut args);
     rustc.args(args);
     #[cfg(unix)]
     {

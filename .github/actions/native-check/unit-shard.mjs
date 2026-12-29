@@ -27,14 +27,13 @@
 // The Windows release exports its one agentctl binary and test groups to dependent runners.
 // Usage (in native/momo): node unit-shard.mjs <index>/<total> | --run-agentctl <group>
 
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { promisify } from "node:util";
 
 /** Stay well under Windows CreateProcessW's 32,767-char command-line limit while keeping batch count small. */
 export const MAX_BATCH_CHARS = 18_000;
@@ -451,28 +450,10 @@ function cargo(args) {
 	return result.stdout;
 }
 
-export function unitBuildCommand(selection, env) {
-	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
-	// Cargo 1.100 defaults build.incremental to false under CI, overriding package profiles
-	// even without CARGO_INCREMENTAL (52258325593). Keep CI for build scripts and rustc
-	// via Cargo's [env]. Only the --no-run driver needs profile defaults.
-	if (env.NATIVE_AGENTCTL_INCREMENTAL === "true") {
-		env = { ...env };
-		delete env.CARGO_INCREMENTAL;
-		delete env.CARGO_BUILD_INCREMENTAL;
-		if (env.CI !== undefined) {
-			args.push("--config", `env.CI=${JSON.stringify(env.CI)}`);
-			delete env.CI;
-		}
-		args.push("--config", "profile.test.incremental=false", "--config", "profile.test.package.momo-agentctl.incremental=true");
-	}
-	return { args, env };
-}
-
 // Cargo emits compiler-artifact only once a test executable is ready. Keep the full
 // workspace feature graph and one compile, without making earlier crates wait for momo-core.
-async function* buildBinaries(selection, environment, onExit) {
-	const { args, env } = unitBuildCommand(selection, environment);
+async function* buildBinaries(selection, env, onExit) {
+	const args = ["test", "--locked", "--workspace", ...selection, "--no-run", "--message-format=json-render-diagnostics"];
 	const child = spawn("cargo", args, { env, stdio: ["ignore", "pipe", "inherit"] });
 	child.once("exit", onExit);
 	const finished = new Promise(resolve => {
@@ -653,22 +634,6 @@ function splitEnvironment(filter, withIntegration, metadataJson, tag) {
 	return { env, dir };
 }
 
-// Cargo no longer writes incremental state after exit. In 52408962346 the
-// dedicated Mac job then ran tests for another 116 s before a 12 s pack.
-// Use background CPU and disk scheduling, leaving libtest the foreground.
-async function packDuringTests() {
-	const started = Date.now();
-	try {
-		const script = fileURLToPath(new URL("../save-compiler-state/pack.sh", import.meta.url));
-		const args = ["bash", script, "debug", "--single-thread"];
-		if (process.platform === "darwin") args.unshift("/usr/sbin/taskpolicy", "-b");
-		await promisify(execFile)(args[0], args.slice(1));
-		console.log(`[native-check] packed compiler state in ${Date.now() - started}ms`);
-	} catch (error) {
-		console.warn(`[native-check] background packing failed, retrying after tests: ${error.message}`);
-	}
-}
-
 async function main() {
 	if (process.argv[2] === "--run-agentctl") {
 		await runAgentctlGroup(agentctlPath(process.env.RUNNER_TEMP), process.env.AGENTCTL_SHA256, process.argv[3]);
@@ -700,7 +665,6 @@ async function main() {
 	const selection = withIntegration ? ["--lib", "--bins", "--test", "*"] : ["--lib"];
 	const targets = [];
 	let staged;
-	let packing;
 	let standIns = 0;
 	let discoveredTotal = 0;
 	let shardTotal = 0;
@@ -708,16 +672,7 @@ async function main() {
 		// All workers can be running tests while this generator is suspended at yield.
 		// Stop the build clock when Cargo exits, before waiting for a free worker.
 		let buildSeconds;
-		const binaries = buildBinaries(selection, env, code => {
-			// Cargo and libtest overlap. A failing test still leaves usable compiler state.
-			if (code === 0 && env.CARGO_INCREMENTAL === "1" && env.GITHUB_OUTPUT) {
-				if (env.NATIVE_MAC_PREPACK === "true") packing = packDuringTests();
-				try {
-					fs.appendFileSync(env.GITHUB_OUTPUT, "compiled=true\n");
-				} catch (error) {
-					console.warn(`${tag}: cannot report successful compilation for snapshot: ${error.message}`);
-				}
-			}
+		const binaries = buildBinaries(selection, env, () => {
 			buildSeconds = Math.round((Date.now() - started) / 1000);
 		});
 		for await (const target of binaries) {
@@ -763,11 +718,6 @@ async function main() {
 			return execute(plan, tag);
 		});
 	} finally {
-		if (packing) {
-			const wait = Date.now();
-			await packing;
-			console.log(`[native-check] waited ${Date.now() - wait}ms for compiler state after libtest`);
-		}
 		// Gone, the stand-in source makes cargo rebuild every stand-in from the crate's own source on its next build.
 		if (dir) fs.rmSync(dir, { recursive: true, force: true });
 	}

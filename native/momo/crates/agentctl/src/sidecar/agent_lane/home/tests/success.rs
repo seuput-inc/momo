@@ -20,17 +20,21 @@ fn tool(memory: &mut Memory, name: &str, args: Value, output: &str) {
 }
 
 fn chat(owner: &(AgentControl, ControlTab)) -> Memory {
+    start_chat(owner).0
+}
+
+fn start_chat(owner: &(AgentControl, ControlTab)) -> (Memory, Request) {
     let mut memory = Memory::default();
     let mut input = TurnInput::text("Reindex documents after restart. private-question");
     input.turn_gen = Some(1);
-    memory
+    let request = memory
         .start(
             Some(owner),
             BackendId::DirectApi(DirectApiProvider::OpenAi),
             &input,
         )
         .unwrap();
-    memory
+    (memory, request)
 }
 
 fn check(memory: &mut Memory) {
@@ -310,7 +314,10 @@ async fn home_learning_never_relabels_failed_stale_private_or_unfinished_work_as
         "private",
         "status",
     ] {
-        let mut memory = chat(&owner);
+        // Resolve the live grant with the fixture clock. An unprepared finish would
+        // race the Windows Git lookup deadline before it could check the evidence.
+        let (mut memory, request) = start_chat(&owner);
+        let _reference = prepare_turn(Some(request)).await.unwrap().inject();
         match scenario {
             "failed" => tool(
                 &mut memory,
@@ -341,7 +348,9 @@ async fn home_learning_never_relabels_failed_stale_private_or_unfinished_work_as
             TurnFinishReason::Completed
         };
         if let Some(finish) = memory.finish(reason) {
-            finish.await.unwrap();
+            finish
+                .await
+                .unwrap_or_else(|error| panic!("{scenario}: {error:?}"));
         }
         assert_eq!(
             fixture.read(json!({"op":"inbox"})).await.unwrap()["receipts"],

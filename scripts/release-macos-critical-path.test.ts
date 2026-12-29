@@ -156,7 +156,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(Object.fromEntries(takers)).toEqual({
 			"bins-mac": ["tauri-mac-clippy"],
 			memory: ["tauri-mac-test"],
-			"native-mac-rest": ["native-mac-targets"],
+			mac: ["native-mac-targets"],
 			"native-mac-clippy": ["release-update-mac"],
 		});
 	});

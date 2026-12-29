@@ -55,10 +55,6 @@ interface TestList {
 }
 export declare function windowsAgentctlGroups(listed: TestList): Map<string, string[]>;
 export declare function stageAgentctl(source: string, listed: TestList, dir: string, output: string): Promise<void>;
-export declare function unitBuildCommand(
-	selection: string[],
-	env: NodeJS.ProcessEnv,
-): { args: string[]; env: NodeJS.ProcessEnv };
 export declare function canSplitAgentctl(
 	platform: NodeJS.Platform,
 	unitCrates: string | undefined,

@@ -549,40 +549,17 @@ describe("release-ci-verify", () => {
 			);
 		});
 
-		it("reuses only Windows compiler state on main, after both finished-build paths miss (#1110)", () => {
-			const cache = find("windows-incremental");
+		it("keeps Windows core on the checked binary and dependency caches without compiler snapshots", () => {
 			const build = find("native-build");
+			const producer = yaml("workflows/release.yml").jobs["bins-win"];
+			expect(JSON.stringify([action, producer])).not.toMatch(
+				/compiler-state|windows-compiler-key|CARGO_INCREMENTAL/,
+			);
 			const toolchain = steps.findIndex(
 				(step: { uses?: string }) => step.uses === "./.github/actions/native-toolchain",
 			);
-			expect(steps.indexOf(cache)).toBeGreaterThan(toolchain);
-			expect(steps.indexOf(build)).toBeGreaterThan(steps.indexOf(cache));
-			expect(cache.if).toBe(
-				"inputs.release-producer == 'true' && runner.os == 'Windows' && github.ref == 'refs/heads/main' && " +
-					build.if,
-			);
-			expect(cache.uses).toBe("./.github/actions/restore-compiler-state");
-			expect(cache.with).toEqual({ name: "windows-core", profile: "release" });
-			const restore = yaml("actions/restore-compiler-state/action.yml");
-			expect(restore.inputs["legacy-key"].default).toBe("");
-			const key = restore.runs.steps.find((step: { id?: string }) => step.id === "snapshot").env.KEY;
-			for (const input of ["rust-toolchain.toml", "Cargo.toml", "Cargo.lock", ".cargo/config.toml"])
-				expect(key).toContain(`'native/momo/${input}'`);
-			expect(key).toContain("runner.arch");
-			expect(key).not.toMatch(/github\.(sha|run)|digest|\.rs/);
-			expect(action.outputs["windows-compiler-key"].value).toBe(expr("steps.windows-incremental.outputs.key"));
-			const producer = yaml("workflows/release.yml").jobs["bins-win"].steps;
-			const upload = producer.findIndex(
-				(step: { name?: string }) => step.name === "Upload checked Windows binaries",
-			);
-			expect(upload).toBeGreaterThan(0);
-			expect(producer[upload + 2]).toMatchObject({
-				if: "matrix.kind == 'core' && steps.core.outputs.windows-compiler-key != ''",
-				uses: "./.github/actions/save-compiler-state",
-				with: { key: expr("steps.core.outputs.windows-compiler-key"), profile: "release" },
-			});
-			expect(build.env.REUSE_COMPILER_WORK).toBe(expr("steps.windows-incremental.outcome == 'success'"));
-			expect(build.run).toContain('if [[ "$REUSE_COMPILER_WORK" == true ]]; then export CARGO_INCREMENTAL=1; fi');
+			expect(toolchain).toBeGreaterThan(-1);
+			expect(steps.indexOf(build)).toBeGreaterThan(toolchain);
 			expect(build.run).toContain(".sourceSha256 == $digest");
 			expect(build.run).not.toMatch(/CARGO_PROFILE_RELEASE|RUSTFLAGS|GITHUB_ENV/);
 		});

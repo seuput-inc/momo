@@ -23,9 +23,6 @@ inputs:
     default: "false"
 
 outputs:
-  windows-compiler-key:
-    description: "Save the Windows release compiler state after uploading the checked core."
-    value: ${{ steps.windows-incremental.outputs.key }}
   native-cache-key:
     description: "Cache key to save after a release producer's artifact upload. Empty on a hit."
     value: ${{ inputs.release-producer == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.native-cache.outputs.cache-primary-key || '' }}
@@ -177,29 +174,14 @@ runs:
         path: ${{ runner.temp }}/shell-policy-bin
         key: ${{ steps.policy-cache.outputs.cache-primary-key }}
 
-    # Releases 177-179 hit the same immutable 1075 MiB snapshot yet compiled
-    # for 314/286/348 seconds. Use a recent main build's rustc state only.
-    # Cargo still compiles and links this checkout before we verify its bytes.
-    - name: Reuse Windows release compiler work
-      id: windows-incremental
-      if: >-
-        inputs.release-producer == 'true' && runner.os == 'Windows' && github.ref == 'refs/heads/main' &&
-        inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success'
-      uses: ./.github/actions/restore-compiler-state
-      with:
-        profile: release
-        name: windows-core
-
     - name: Build Momo's native binaries
       id: native-build
       if: inputs.native == 'true' && steps.native-cache.outputs.cache-hit != 'true' && steps.ci-stage.outcome != 'success'
       shell: bash
       env:
         NATIVE_DIGEST: ${{ steps.native-inputs.outputs.digest }}
-        REUSE_COMPILER_WORK: ${{ steps.windows-incremental.outcome == 'success' }}
       run: |
         if [[ "$RUNNER_OS" == Windows ]]; then
-          if [[ "$REUSE_COMPILER_WORK" == true ]]; then export CARGO_INCREMENTAL=1; fi
           pwsh -NoProfile -File scripts/measure-native-build.ps1
         else
           bun scripts/build-native.ts
