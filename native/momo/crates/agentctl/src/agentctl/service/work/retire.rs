@@ -884,20 +884,20 @@ impl AgentControl {
     ) -> Judged {
         let session_file = file_key(session);
         let isolated;
-        // `read`: the transcript as it was before it is read below.
-        let (row, history, read) = match rows
+        let (row, history) = match rows
             .iter()
             .find(|row| lists(&row.path, session, session_file.as_deref()))
         {
-            Some(row) => (row, None, self.saved_now(&row.path)),
+            Some(row) => (row, None),
             None => {
                 let read = self.saved_now(session);
-                let Some((row, messages)) = crate::sessions::ipc::isolated_worker(session).await
+                let Some((row, messages)) =
+                    crate::sessions::ipc::isolated_worker_row(session).await
                 else {
                     return Judged::Later;
                 };
                 isolated = row;
-                (&isolated, Some(messages), read)
+                (&isolated, Some((messages, read)))
             }
         };
         if self.host.state().deleted_at_path(&row.path, None).is_some()
@@ -914,10 +914,25 @@ impl AgentControl {
         if row.tab_id.is_some() || row.elsewhere.is_some() {
             return Judged::Held;
         }
+        // Only a checkout can be reclaimed. Retained journals outlive the
+        // in-memory verdicts, so rule out other folders before reading them.
+        if row.cwd.is_empty() {
+            return Judged::Settled;
+        }
+        let Some(root) = linked_root(Path::new(&row.cwd)) else {
+            return Judged::Settled;
+        };
+        // Keep the original stamp across the account lookup and checkout checks.
+        let read = history
+            .as_ref()
+            .map_or_else(|| self.saved_now(&row.path), |(_, read)| *read);
+        if !crate::git::momo_made_below(&self.momo_home, &root).await {
+            return Judged::Settled;
+        }
         // The person's own prompt anywhere in it keeps it, as it keeps a tab (`noteUserPrompt`). A transcript that
         // cannot be read proves nothing.
         let messages = match history {
-            Some(messages) => messages,
+            Some((messages, _)) => messages.await.unwrap_or_default(),
             None => self.host.stored_messages(row).await.unwrap_or_default(),
         };
         if messages.is_empty() {
@@ -950,7 +965,7 @@ impl AgentControl {
         if kept() {
             return Judged::Held;
         }
-        let checkout = self.retire_stored_checkout(session, row, read, || !kept());
+        let checkout = self.retire_stored_checkout(session, row, &root, read, || !kept());
         if !checkout.await {
             return Judged::Later;
         }
@@ -980,18 +995,10 @@ impl AgentControl {
         &self,
         session: &str,
         row: &StoredSession,
+        root: &Path,
         read: Option<FileStamp>,
         free: impl Fn() -> bool,
     ) -> bool {
-        if row.cwd.is_empty() {
-            return true;
-        }
-        let Some(root) = linked_root(Path::new(&row.cwd)) else {
-            return true;
-        };
-        if !crate::git::momo_made_below(&self.momo_home, &root).await {
-            return true;
-        }
         // Momo's worktree that git cannot place now (a detached HEAD, a rebase stopped midway, no git) is no proof
         // that nothing in it is unlanded.
         let Some(worktree) = self.host.linked_checkout(&row.cwd, None).await else {

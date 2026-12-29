@@ -332,6 +332,59 @@ fn settled_checkout(control: &AgentControl, path: &str) -> bool {
     control.mem().stored_judged.get(&(None, path.into())) == Some(&f64::INFINITY)
 }
 
+/// Even if every retained conversation is a worker, a fresh process only needs
+/// the catalog to rule out the main checkout. No in-memory verdict survives.
+#[tokio::test]
+async fn restarting_with_743_saved_workers_skips_their_transcripts_without_a_worktree() {
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let files = Files {
+        bots: Some(root.0.join("bots.json")),
+        ..retire_files(&root)
+    };
+    let paths: Vec<_> = (0..743).map(|i| format!("/s/review-{i}.jsonl")).collect();
+    {
+        let (control, _) = rig_files(json!({}), Caps::default(), &files, |_, _| Ok(Value::Null));
+        let workers: Vec<_> = paths
+            .iter()
+            .map(|path| {
+                json!({
+                    "session":path,"origin":"opened","openedBySession":"/s/bot.jsonl","cwd":repo
+                })
+            })
+            .collect();
+        control.bots().add(
+            serde_json::from_value(json!({
+                "id":"ada","name":"Ada","folder":root.0,"home":"/s/bot.jsonl","workers":workers
+            }))
+            .unwrap(),
+        );
+    }
+    for _ in 0..2 {
+        let rows: Vec<_> = paths.iter().map(|path| row(path, &repo)).collect();
+        let (control, asked) = rig_files(
+            json!({"enabled":true}),
+            Caps::default(),
+            &files,
+            main_of(move |method, _| match method {
+                "stored" => Some(json!(rows)),
+                "storedMessages" => Some(agent_run("Result: ok")),
+                _ => None,
+            }),
+        );
+        control.retire_stored_workers().await;
+        control.retire_stored_workers().await;
+        let log = asked.lock().unwrap();
+        let calls = |method: &str| log.iter().filter(|(m, _)| m == method).count();
+        assert_eq!(calls("storedMessages"), 0);
+        assert_eq!(calls("stored"), 1);
+        assert_eq!(calls("deleteStored"), 0);
+        assert_eq!(calls("removeSafeWorktree"), 0);
+        assert!(paths.iter().all(|path| settled_checkout(&control, path)));
+    }
+}
+
 /// A tab closed before its item did. Its stored session stays in the catalog.
 #[tokio::test]
 async fn a_non_git_worker_whose_tab_closed_first_keeps_its_journal_after_item_done() {
@@ -1020,17 +1073,21 @@ async fn a_saved_worker_written_to_while_it_is_judged_is_not_deleted() {
         let file = root.0.join("saved.jsonl");
         std::fs::write(&file, "saved\n").unwrap();
         let path = file.to_string_lossy().into_owned();
-        let (listed, home) = (path.clone(), root.0.clone());
+        let repo = root.0.join("repo");
+        crate::git::repo_at(&repo);
+        let checkout = momo_worktree(&root, &repo, "landed");
+        let listed = path.clone();
         let deleted: Log = Arc::default();
         let log = deleted.clone();
         let reply = main_of(move |method, args| match method {
-            "stored" => Some(json!([row(&listed, &home)])),
+            "stored" => Some(json!([row(&listed, &checkout)])),
             "storedMessages" => {
                 if written {
                     std::fs::write(&file, "saved\ntyped\n").unwrap();
                 }
                 Some(agent_run("Done.\nResult: ok"))
             }
+            "removeSafeWorktree" => Some(json!({"removal":"removed"})),
             "deleteStored" => {
                 log.lock().unwrap().push(args.clone());
                 Some(Value::Null)
@@ -1039,10 +1096,19 @@ async fn a_saved_worker_written_to_while_it_is_judged_is_not_deleted() {
         });
         let world = json!({ "enabled": true, "windowOf": { "main0001": "w" },
                             "tabs": [tab("main0001", json!({ "sessionPath": "/s/boss.jsonl" }))] });
-        let (control, _) = rig_files(world, Caps::default(), &retire_files(&root), reply);
+        let (control, asked) = rig_files(
+            world,
+            Caps {
+                services: super::super::super::host::Services::Desktop,
+                ..Caps::default()
+            },
+            &retire_files(&root),
+            reply,
+        );
         finished_item(&control, "saved", "done", work(&path, "gone"));
         control.retire_stored_workers().await;
         assert!(deletes(&deleted).is_empty());
+        assert_eq!(removals_of(&asked).len(), usize::from(!written));
         assert_eq!(settled_checkout(&control, &path), !written);
     }
 }
@@ -1754,12 +1820,12 @@ async fn sweep_reclaims_multiple_spawned_reviews_but_never_edits_the_shared_chec
             .lock()
             .unwrap()
             .iter()
-            .any(|(name, _)| name == "deleteStored")
+            .any(|(name, _)| matches!(name.as_str(), "storedMessages" | "deleteStored"))
     );
     assert!(settled_checkout(&control, "/s/holder.jsonl"));
     assert!(settled_checkout(&control, "/s/review1.jsonl"));
     assert!(settled_checkout(&control, "/s/review2.jsonl"));
-    assert!(!settled_checkout(&control, "/s/waiting.jsonl"));
+    assert!(settled_checkout(&control, "/s/waiting.jsonl"));
     assert!(!settled_checkout(&control, "/s/handed.jsonl"));
     assert!(!settled_checkout(&control, "/s/active.jsonl"));
 }
@@ -1807,6 +1873,27 @@ async fn automatic_delivery_survives_mailbox_loss_only_for_the_exact_saved_dispa
     assert!(delivered("d1", "Complete.\nResult: ok").await);
     assert!(!delivered("d2", "Complete.\nResult: ok").await);
     assert!(!delivered("d1", "Different.\nResult: ok").await);
+}
+
+/// A main checkout now settles without looking at delivery. Check the
+/// saved evidence independently, as a restored tab still has to do.
+async fn saved_delivery(control: &AgentControl, path: &str) -> bool {
+    let row = control
+        .host
+        .stored(None, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|r| r.path == path)
+        .unwrap();
+    let messages = control.host.stored_messages(&row).await.unwrap();
+    control
+        .retirement_delivery(
+            path,
+            &super::super::auto::SavedEnding::of(&messages),
+            &mut Default::default(),
+        )
+        .await
 }
 
 #[tokio::test]
@@ -1902,8 +1989,8 @@ async fn legacy_boot_uses_the_openers_journal_after_item_and_outbox_expired() {
             .iter()
             .any(|(name, _)| name == "deleteStored")
     );
-    assert!(settled_checkout(&control, "/s/old.jsonl"));
-    assert!(!settled_checkout(&control, "/s/stale.jsonl"));
+    assert!(saved_delivery(&control, "/s/old.jsonl").await);
+    assert!(!saved_delivery(&control, "/s/stale.jsonl").await);
 }
 
 #[tokio::test]
@@ -1954,8 +2041,8 @@ async fn old_closed_items_recover_the_matching_auto_report_after_losing_the_bot_
             .iter()
             .any(|(name, _)| name == "deleteStored")
     );
-    assert!(settled_checkout(&control, "/s/closed.jsonl"));
-    assert!(!settled_checkout(&control, "/s/old.jsonl"));
+    assert!(saved_delivery(&control, "/s/closed.jsonl").await);
+    assert!(!saved_delivery(&control, "/s/old.jsonl").await);
 }
 
 fn dispatch_run(answer: &str, reason: &str) -> Value {
@@ -1983,7 +2070,10 @@ async fn a_delivery_to_another_agent_never_authorizes_a_legacy_reopen_switch_or_
         "/s/handed.jsonl",
         "/s/observed.jsonl",
     ];
-    let rows: Vec<_> = paths.iter().map(|p| row(p, &root.0)).collect();
+    let repo = root.0.join("repo");
+    crate::git::repo_at(&repo);
+    let checkout = momo_worktree(&root, &repo, "review");
+    let rows: Vec<_> = paths.iter().map(|p| row(p, &checkout)).collect();
     let mut journal = String::new();
     let mut workers = Vec::new();
     for path in paths {

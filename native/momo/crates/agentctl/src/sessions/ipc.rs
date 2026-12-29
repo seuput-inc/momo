@@ -660,6 +660,18 @@ pub(crate) async fn isolated_worker(
     crate::agentctl::service::types::StoredSession,
     Vec<crate::agentctl::service::types::AgentMessage>,
 )> {
+    let (row, messages) = isolated_worker_row(path).await?;
+    Some((row, messages.await?))
+}
+
+/// A closed worker may have no checkout to retire. Defer the separate stock
+/// transcript request until the caller has inspected its folder.
+pub(crate) async fn isolated_worker_row(
+    path: &str,
+) -> Option<(
+    crate::agentctl::service::types::StoredSession,
+    impl Future<Output = Option<Vec<crate::agentctl::service::types::AgentMessage>>>,
+)> {
     let path = opening::local_file(path, cfg!(windows))?;
     let index = binding();
     let profile = index.profile.clone()?;
@@ -690,7 +702,7 @@ pub(crate) async fn isolated_worker(
         return None;
     }
     let index = lifecycle::stock_index(index.clone(), index.profile.as_deref(), &path).ok()??;
-    let messages = stock(&index, "sessions.messages", &path, None).await.ok()?;
+    let file = path.clone();
     Some((
         crate::agentctl::service::types::StoredSession {
             id: id.into(),
@@ -699,7 +711,10 @@ pub(crate) async fn isolated_worker(
             title: row["title"].as_str().unwrap_or_default().into(),
             ..Default::default()
         },
-        serde_json::from_value(messages).ok()?,
+        async move {
+            let messages = stock(&index, "sessions.messages", &file, None).await.ok()?;
+            serde_json::from_value(messages).ok()
+        },
     ))
 }
 
