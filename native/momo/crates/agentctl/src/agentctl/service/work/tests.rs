@@ -7460,6 +7460,61 @@ async fn an_opener_resting_on_a_mid_turn_done_is_woken_when_the_worker_goes_idle
     assert!(settle_wakes(&asked).is_empty());
 }
 
+/// #1292: the opener closed the worker's item on its report. That the worker rests now is told, but starts no turn.
+#[tokio::test]
+async fn a_worker_of_a_closed_item_going_idle_starts_no_turn() {
+    use crate::agentctl::journal::items;
+    for (status, wakes) in [("done", false), ("working", true)] {
+        let (control, asked) = settle_rig();
+        control
+            .items()
+            .add(items::ItemRecord {
+                id: "closed-1292".into(),
+                bot: "ada".into(),
+                title: "Finished".into(),
+                status: status.into(),
+                links: vec![items::ItemLink {
+                    kind: "session".into(),
+                    target: "kid00001".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+        let report = control
+            .run(
+                "kid00001",
+                "momo_report",
+                json!({ "kind": "done", "text": "Done; final build running.", "dispatch": "d1" }),
+                None,
+            )
+            .await;
+        assert!(!report.is_error, "{}", report.text);
+        settle_world(1, &control, (false, 2), (false, 2));
+        control.auto_close("main0001").await.unwrap();
+        assert_eq!(settle_wakes(&asked).len(), 1, "{status}");
+        let told = mails_to(&asked, "main0001").pop().unwrap();
+        assert_eq!(told["delivery"]["triggerTurn"], json!(wakes), "{status}");
+    }
+}
+
+/// #1292: what may share the opener's turn is the worker's own last line, not the git and pace Momo adds after it.
+#[tokio::test]
+async fn a_done_report_says_whether_the_worker_closed_it_as_finished() {
+    for (text, result) in [
+        ("Built.\nResult: ok", json!("ok")),
+        ("Built.\nResult: problem \u{2014} no access", Value::Null),
+        ("Built. Merge it?", Value::Null),
+    ] {
+        let (control, asked) = settle_rig();
+        let args = json!({ "kind": "done", "text": text, "dispatch": "d1" });
+        let report = control.run("kid00001", "momo_report", args, None).await;
+        assert!(!report.is_error, "{}", report.text);
+        let mail = mails_to(&asked, "main0001").pop().unwrap();
+        assert_eq!(mail["details"]["result"], result, "{text}");
+    }
+}
+
 /// #168: the opener hands an idle child its next dispatch and ends its own turn; a pass that runs before the child's
 /// turn shows (a CLI backend like Antigravity takes seconds to start) must not spend that dispatch's one fallback
 /// wakeup on the previous turn's ending. The dispatch's own turn ending without `momo_report` wakes the opener.

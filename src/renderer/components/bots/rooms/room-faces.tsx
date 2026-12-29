@@ -105,12 +105,16 @@ export function roomAway(room: RoomRef | undefined, hosts: ListedBotsState["remo
 	return host && !host.online ? host.name : undefined;
 }
 
-/** One row per member: its current question, else the oldest one in its queue. */
+/** One row per member: its current question, else the one it is asked next (core `RoomRecord::next_turn`). */
 export function openRoomTurns(room: Room) {
 	const open = new Map<string, OpenAsk>();
 	for (const message of room.messages)
-		for (const turn of message.turns)
-			if (turn.state === "asked" && (turn.delivered || !open.has(turn.bot))) open.set(turn.bot, { message, turn });
+		for (const turn of message.turns) {
+			if (turn.state !== "asked") continue;
+			const held = open.get(turn.bot);
+			const first = message.author === "owner" && held?.message.author !== "owner" && !held?.turn.delivered;
+			if (!held || turn.delivered || first) open.set(turn.bot, { message, turn });
+		}
 	return open;
 }
 

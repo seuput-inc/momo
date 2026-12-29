@@ -51,7 +51,7 @@ const { useUiStore } = await import("../../../stores/ui");
 const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
-const { roomAnswering, roomPreview, roomWorking } = await import("./room-faces");
+const { openRoomTurns, roomAnswering, roomPreview, roomWorking } = await import("./room-faces");
 await import("../../../lib/a2ui/A2uiSurfaceBody");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
@@ -1149,6 +1149,28 @@ describe("a room's live answers", () => {
 			working.mockRestore();
 			focus.mockRestore();
 		}
+	});
+
+	it("says whose message a member works on, the owner's before reports that still wait", async () => {
+		const report = { ...post(1, "rex", "done", [turn("ada", "asked")]), name: "Rex" };
+		const ask = post(2, "owner", "now?", [turn("ada", "asked")]);
+		const thinking = async (messages: RoomMessage[]) => {
+			await draw(<BotRoom room={room({ messages, lastSeq: 2 })} />);
+			await live({
+				room: "r1",
+				reset: true,
+				live: [{ bot: "ada", tabId: "t", phase: "thinking", at: 0, text: "" }],
+			});
+		};
+		const doing = () => $('[data-bot-room-live="ada"] [data-bot-room-doing]')?.textContent;
+		await thinking([report, ask]);
+		// Neither reached its chat yet: the owner's is the next one.
+		expect(openRoomTurns(room({ messages: [report, ask] })).get("ada")?.message.seq).toBe(2);
+		expect(doing()).toContain("Thinking");
+		await thinking([report, { ...ask, turns: [turn("ada", "asked", { delivered: true })] }]);
+		expect(doing()).toContain("On your message");
+		await thinking([{ ...report, turns: [turn("ada", "asked", { delivered: true })] }, ask]);
+		expect(doing()).toContain("On Rex's message");
 	});
 
 	it("ignores unrelated session updates but follows the member's run and question", async () => {

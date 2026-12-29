@@ -38,6 +38,8 @@ pub const FILES_FOLDER: &str = "room-files";
 pub const MEMBERS_MAX: usize = 32;
 /// Only a recent, explicitly open question may start work after a restart or a lost link.
 const RECOVERY_MS: f64 = 60.0 * 60_000.0;
+/// The reports one question brings along, at most: its mail reaches the chat whole.
+const BUNDLE_BYTES: usize = 16 * 1024;
 pub const TOO_OLD: &str = "This request is too old to resume. Ask again.";
 
 pub(crate) fn recent_request(at: f64, now: f64) -> bool {
@@ -103,6 +105,13 @@ pub struct RoomTurn {
     /// asked only as a post from that computer would be (`asked_admitted`).
     #[serde(skip_serializing_if = "is_false")]
     pub admit: bool,
+    /// A member's post that asked nobody and says it is finished, brought to the leader by itself. Those that pile up go
+    /// in as one question.
+    #[serde(skip_serializing_if = "is_false")]
+    pub report: bool,
+    /// The `seq` of the post whose question brings this report along: it ends with that one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub carried_by: Option<u64>,
     /// Members this turn handed to, in all its posts.
     #[serde(skip_serializing_if = "is_zero")]
     pub handed: u32,
@@ -455,6 +464,10 @@ pub struct RoomRecord {
     pub last_seq: u64,
     /// Per member (bot id): the newest post its chat for this room has been shown.
     pub seen: BTreeMap<String, u64>,
+    /// Per member (bot id): the post it was asked last. An owner's post goes ahead of older ones, so this is not always
+    /// the newest one that reached it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<String, u64>,
     /// The newest post the owner has read, on whichever device; None in a file from before it was kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_seen: Option<u64>,
@@ -529,6 +542,98 @@ impl RoomRecord {
         })
     }
 
+    /// The question `bot` is asked next: the owner's oldest, else the oldest. A report that goes with another open
+    /// question has none of its own.
+    pub fn next_turn<'a>(&'a self, bot: &'a str) -> Option<(&'a RoomMessage, &'a RoomTurn)> {
+        let waiting = || {
+            self.open_turns(Some(bot))
+                .filter(|(_, turn)| self.carrier(turn).is_none())
+        };
+        waiting()
+            .find(|(message, _)| message.author == "owner")
+            .or_else(|| waiting().next())
+    }
+
+    /// The open question that brings the report `turn` along.
+    fn carrier(&self, turn: &RoomTurn) -> Option<u64> {
+        turn.carried_by.filter(|seq| {
+            self.open_turns(Some(&turn.bot))
+                .any(|(message, _)| message.seq == *seq)
+        })
+    }
+
+    /// The reports that wait for `bot` behind the report `seq` and can go in with it, up to the next question that
+    /// needs an answer of its own. The answer hands on in the chain of `seq`, so only reports of that chain go along,
+    /// or, like it, ones that began a chain in which nobody was called yet.
+    pub fn reports_with(&self, bot: &str, seq: u64) -> Vec<u64> {
+        let mut waiting = self
+            .open_turns(Some(bot))
+            .filter(|(message, _)| message.author != "owner");
+        let Some((head, _)) = waiting.find(|(message, turn)| message.seq == seq && turn.report)
+        else {
+            return Vec::new();
+        };
+        let mut size = head.text.len();
+        waiting
+            .take_while(|(_, turn)| turn.report && !turn.with_member() && !turn.awaiting_receipt)
+            .filter(|(message, turn)| {
+                (message.root == head.root || message.hops == 0 && head.hops == 0)
+                    && self.carrier(turn).is_none_or(|by| by == seq)
+            })
+            .map_while(|(message, _)| {
+                size += message.text.len();
+                (size <= BUNDLE_BYTES).then_some(message.seq)
+            })
+            .collect()
+    }
+
+    /// The question of `bot` on the post `seq` brings the reports `along`, and no others.
+    pub fn carry(&mut self, bot: &str, seq: u64, along: &[u64]) {
+        for message in self.messages.iter_mut() {
+            let wanted = along.contains(&message.seq);
+            let changes = |turn: &RoomTurn| {
+                turn.bot == bot && turn.open() && (turn.carried_by == Some(seq)) != wanted
+            };
+            if message.turns.iter().any(changes) {
+                for turn in message.turns.iter_mut().filter(|turn| changes(turn)) {
+                    turn.carried_by = wanted.then_some(seq);
+                }
+            }
+        }
+    }
+
+    /// The posts whose reports the question of `bot` on the post `seq` brings along.
+    pub fn carried<'a>(
+        &'a self,
+        bot: &'a str,
+        seq: u64,
+    ) -> impl DoubleEndedIterator<Item = &'a RoomMessage> {
+        self.messages.iter().filter(move |message| {
+            let mut turns = message.turns.iter();
+            turns.any(|turn| turn.bot == bot && turn.open() && turn.carried_by == Some(seq))
+        })
+    }
+
+    /// The question of `bot` on the post `seq` ended as `state`. The reports it brought end with it once the bot was
+    /// asked; else, or when its turn failed, each waits again for a question of its own.
+    pub fn end_carried(&mut self, bot: &str, seq: u64, state: &str, reached: bool) {
+        let brought =
+            |turn: &RoomTurn| turn.bot == bot && turn.open() && turn.carried_by == Some(seq);
+        for message in self.messages.iter_mut() {
+            if !message.turns.iter().any(brought) {
+                continue;
+            }
+            for turn in message.turns.iter_mut().filter(|turn| brought(turn)) {
+                if reached && state != "failed" {
+                    state.clone_into(&mut turn.state);
+                    turn.delivered = true;
+                } else {
+                    turn.carried_by = None;
+                }
+            }
+        }
+    }
+
     pub fn open_turns_mut<'a>(
         &'a mut self,
         bot: Option<&'a str>,
@@ -579,6 +684,7 @@ impl RoomRecord {
     pub fn drop_member(&mut self, bot: &str) {
         self.detach_member(bot);
         self.seen.remove(bot);
+        self.asked.remove(bot);
         self.threads.remove(bot);
         self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
@@ -802,6 +908,7 @@ impl Rooms {
                         created_at: room.created_at.clone(),
                         last_seq: room.last_seq,
                         seen: room.seen.clone(),
+                        asked: BTreeMap::new(),
                         owner_seen: room.owner_seen,
                         threads: room.threads.clone(),
                         reviews: BTreeMap::new(),

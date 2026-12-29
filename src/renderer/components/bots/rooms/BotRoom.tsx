@@ -72,7 +72,7 @@ import { postRoomDraft, type RoomDraftFile, removeRoomFile, setRoomMention, useR
 import { openRoomTurns, roomAnswering, useRoomAway } from "./room-faces";
 import { useLiveRoom, useWatchedRoom } from "./room-live";
 import { RoomMention, useMentionMarks } from "./room-marks";
-import { useOpened } from "./room-opened";
+import { type OpenAsk, useOpened } from "./room-opened";
 import { roomParts } from "./room-parts";
 import { amongBots, askedBy, type Member, type Recipients, writingTo } from "./room-recipients";
 
@@ -512,7 +512,7 @@ function RoomChat({
 										recipients={writingTo(turn.bot, message, room.messages, everyone, lead)}
 										room={room}
 										run={runs.find(({ bot }) => bot.id === turn.bot)?.run ?? null}
-										turn={turn}
+										ask={{ message, turn }}
 									/>
 								))}
 							</div>
@@ -898,7 +898,7 @@ const RoomPost = memo(
 
 /** A member still answering: its face, what it does, the words so far and its own Stop. */
 function RoomWorking({
-	turn,
+	ask,
 	bot,
 	device,
 	room,
@@ -910,7 +910,7 @@ function RoomWorking({
 	onOpen,
 	onStop,
 }: {
-	turn: RoomTurn;
+	ask: OpenAsk;
 	bot: ReturnType<typeof faceOf>;
 	/** The paired computer the bot is on. */
 	device: string | undefined;
@@ -928,6 +928,7 @@ function RoomWorking({
 	onStop?: () => void;
 }) {
 	const t = useT();
+	const { turn } = ask;
 	const row = useLiveRoom(room, rows => rows[turn.bot]);
 	const blocked = turnError(t, turn, device);
 	const working = !blocked && memberRunning(row, run);
@@ -962,7 +963,7 @@ function RoomWorking({
 							className="min-w-0 max-w-max flex-1 truncate text-sc-xs text-(--sc-text-muted)"
 							data-bot-room-doing
 						>
-							<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run)} />
+							<LiveText state={live && !run?.ask ? "turn" : null} text={memberDoing(t, live, run, ask)} />
 						</span>
 					)}
 					{onStop &&

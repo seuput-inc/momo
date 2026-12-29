@@ -7,11 +7,12 @@
 //! after posting the owner's answer with `momo_room`, only a new task starting with @Name is posted. A quiet result
 //! (`NO_REPLY`) adds nothing.
 //!
-//! One member is asked one question at a time, oldest first (`room_next`, under the room's gate for it): the next goes
-//! in once the turn of the one before it is over, so every run answers exactly one question and hands on in that
-//! question's chain. A question waits in the mail outbox like any mail, and is `delivered`, with the room `seen` up to
-//! it, only once its chat took it (`room_hand`, also for the outbox's own passes). A stop withdraws it from there; one
-//! that was on its way at that moment is stopped as soon as it arrived.
+//! One member is asked one question at a time, the owner's first, then the oldest (`room_next`, under the room's gate
+//! for it): the next goes in once the turn of the one before it is over, so every run answers exactly one question and
+//! hands on in that question's chain. Reports that wait for the leader together go in as one (`room_gather`). A question
+//! waits in the mail outbox like any mail, and is `delivered`, with the room `seen` up to it, only once its chat took it
+//! (`room_hand`, also for the outbox's own passes). A stop withdraws it from there; one that was on its way at that
+//! moment is stopped as soon as it arrived.
 //!
 //! A turn is `asked` until its run ends. The run is known by the tab's last outcome (`ControlTab.last_run`) changing
 //! after the question went in, so a relaunch that finds a delivered question without its run waits `LOST_MS` for it to
@@ -42,7 +43,10 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD};
 use crate::agentctl::rules::mail::mail_text;
-use crate::agentctl::rules::rooms::{Chain, Mentions, handoffs, mentions_with_cards, reports_to};
+use crate::agentctl::rules::pickup::says_finished;
+use crate::agentctl::rules::rooms::{
+    Chain, Mentions, handoffs, leader, mentions_with_cards, reports_to,
+};
 use crate::agentctl::service::host::for_session;
 use crate::aimemory::value::iso;
 use crate::routines::room_feeds;
@@ -235,8 +239,13 @@ pub(super) fn asked_by(room: &RoomRecord, bot: &str, mail: &str) -> Option<u64> 
     asks.find(|ask| ask.mail_id() == mail).map(|ask| ask.seq)
 }
 
-/// The newest question that reached `bot`, whatever became of it.
-fn newest_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
+/// The question that reached `bot` last, whatever became of it: the newest one in a room from before `asked` was kept.
+fn last_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
+    let last = room.asked.get(bot).and_then(|seq| ask_at(room, bot, *seq));
+    let last = last.filter(|base| base.turn.delivered);
+    if last.is_some() {
+        return last;
+    }
     room.messages.iter().rev().find_map(|message| {
         let mut turns = message.turns.iter();
         let turn = turns.find(|turn| turn.bot == bot && turn.delivered)?;
@@ -355,7 +364,7 @@ impl AgentControl {
         tokio::spawn(async move { control.room_next(&room_id, &bot).await });
     }
 
-    /// Hands `bot` its oldest question once nothing of the room is with it. One that cannot be asked ends with why, and
+    /// Hands `bot` its next question once nothing of the room is with it. One that cannot be asked ends with why, and
     /// the next is tried.
     async fn room_next(&self, room_id: &str, bot: &str) {
         let gate = self.room_gate(room_id, bot);
@@ -441,8 +450,8 @@ impl AgentControl {
         true
     }
 
-    /// The question `bot` is asked next: the oldest that did not reach it. None while an earlier one is with the bot, on
-    /// whichever computer, or on its way.
+    /// The question `bot` is asked next (`RoomRecord::next_turn`). None while another one is with the bot, on whichever
+    /// computer, or on its way: an owner's post goes ahead of what waits, never into a turn at work.
     fn room_waiting(&self, room_id: &str, bot: &str) -> Option<(RoomAsk, Member)> {
         let room = self.rooms().find(room_id).cloned()?;
         let member = self
@@ -456,7 +465,7 @@ impl AgentControl {
         {
             return None;
         }
-        let (message, turn) = room.open_turns(Some(bot)).next()?;
+        let (message, turn) = room.next_turn(bot)?;
         // Only an open question's: one that ended, or whose post the room keeps no more, holds nothing back.
         let on_its_way = {
             let mem = self.mem();
@@ -469,7 +478,7 @@ impl AgentControl {
         (!on_its_way).then(|| (RoomAsk::new(room_id, message.seq, turn), member))
     }
 
-    /// The open question of `bot` that is with it or on its way, else the oldest that waits.
+    /// The open question of `bot` that is with it or on its way, else the one it is asked next.
     pub(super) fn room_current(&self, room: &RoomRecord, bot: &str) -> Option<(RoomAsk, bool)> {
         let open: Vec<(RoomAsk, bool)> = room
             .open_turns(Some(bot))
@@ -484,7 +493,58 @@ impl AgentControl {
         let on_its_way = |ask: &RoomAsk| mem.room_runs.runs.contains_key(ask);
         let with_it = open.iter().find(|(_, delivered)| *delivered);
         let with_it = with_it.or_else(|| open.iter().find(|(ask, _)| on_its_way(ask)));
-        with_it.or(open.first()).cloned()
+        with_it.cloned().or_else(|| {
+            let (message, turn) = room.next_turn(bot)?;
+            Some((RoomAsk::new(&room.id, message.seq, turn), false))
+        })
+    }
+
+    /// Whether a post of the owner's waits for `chat`, a member's chat for a room: what else waits there lets it go first.
+    pub(crate) fn owner_waits_in(&self, chat: &str) -> bool {
+        let rooms: Vec<RoomRecord> = self.rooms().all().to_vec();
+        rooms.iter().any(|room| {
+            room.threads.keys().any(|bot| {
+                // The turn before it may have ended in the lane and not in the room yet: any waiting post counts.
+                room.open_turns(Some(bot)).any(|(message, turn)| {
+                    message.author == "owner"
+                        && !turn.with_member()
+                        && !turn.awaiting_receipt
+                        && turn.error.is_none()
+                }) && self.room_chat(room, bot).as_deref() == Some(chat)
+            })
+        })
+    }
+
+    /// Lets the question `ask`, when it is a report, bring the reports waiting behind it: the leader reads them in one
+    /// turn. One that may not be asked waits for its own question, which says why.
+    async fn room_gather(&self, ask: &RoomAsk, member: &Member) {
+        let waiting = self
+            .rooms()
+            .find(&ask.room)
+            .map(|room| room.reports_with(&ask.bot, ask.seq))
+            .unwrap_or_default();
+        let mut along = Vec::new();
+        for seq in waiting {
+            let report = RoomAsk {
+                seq,
+                retry: false,
+                ..ask.clone()
+            };
+            // One from before a relaunch that is too old ends with its own word.
+            let current = self
+                .room_turn(&report)
+                .is_some_and(|turn| !turn.restored || turn.recent(self.now()));
+            if current && self.asked_admitted(&ask.room, seq, member).await.is_ok() {
+                along.push(seq);
+            }
+        }
+        let changes = self.rooms().find(&ask.room).is_some_and(|room| {
+            !along.is_empty() || room.carried(&ask.bot, ask.seq).next().is_some()
+        });
+        if changes {
+            self.rooms()
+                .change(&ask.room, |room| room.carry(&ask.bot, ask.seq, &along));
+        }
     }
 
     fn room_base(&self, ask: &RoomAsk) -> Option<Base> {
@@ -550,8 +610,17 @@ impl AgentControl {
                 turn.awaiting_receipt = false;
                 turn.restored = false;
                 wanted = true;
+                let last = record.carried(&ask.bot, ask.seq).next_back();
+                let shown = last.map_or(ask.seq, |post| post.seq.max(ask.seq));
                 let seen = record.seen.entry(ask.bot.clone()).or_default();
-                *seen = ask.seq.max(*seen);
+                *seen = shown.max(*seen);
+                // A late receipt of a turn that ended is not the last question once the next one went in.
+                let passed = record
+                    .open_turns(Some(&ask.bot))
+                    .any(|(message, turn)| message.seq != ask.seq && turn.delivered);
+                if !passed {
+                    record.asked.insert(ask.bot.clone(), ask.seq);
+                }
             }
         });
         wanted
@@ -574,7 +643,7 @@ impl AgentControl {
         let at = iso(self.now().max(0.0) as u64);
         let mut lead = None;
         self.rooms().change(&ask.room, |record| {
-            let mut posted = false;
+            let (mut posted, mut ended, mut reached) = (false, false, false);
             for turn in record
                 .messages
                 .iter_mut()
@@ -587,6 +656,11 @@ impl AgentControl {
                 turn.awaiting_receipt = false;
                 turn.clear_pending_ui();
                 posted |= turn.posted;
+                ended = true;
+                reached |= turn.delivered || turn.posted;
+            }
+            if ended {
+                record.end_carried(&ask.bot, ask.seq, state, reached);
             }
             if posted {
                 lead = report_turn(record, &members, ask, &at);
@@ -659,6 +733,9 @@ impl AgentControl {
                 return Ok(false);
             }
             return fail(format!("{host} is offline: {} was not asked.", bot.name));
+        }
+        if !turn.awaiting_receipt {
+            self.room_gather(ask, bot).await;
         }
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return Ok(true);
@@ -1075,6 +1152,7 @@ impl AgentControl {
             }
             return Ok(true);
         }
+        self.room_gather(ask, member).await;
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return Ok(true);
         };
@@ -1158,7 +1236,32 @@ impl AgentControl {
         {
             return None;
         }
+        // One kept from before (its account had to sign in) lets the question that went ahead of it end first.
+        if self.room_overtaken(&ask) {
+            return None;
+        }
         self.room_hand(&ask, tab_id, mail).await
+    }
+
+    /// Whether another question of its member is with the member or on its way while `ask` only waits.
+    fn room_overtaken(&self, ask: &RoomAsk) -> bool {
+        let Some(room) = self.rooms().find(&ask.room).cloned() else {
+            return false;
+        };
+        let mem = self.mem();
+        let at_work = |ask: &RoomAsk, turn: &RoomTurn| {
+            turn.with_member() || mem.room_runs.runs.contains_key(ask)
+        };
+        let (mut mine, mut other) = (false, false);
+        for (message, turn) in room.open_turns(Some(&ask.bot)) {
+            let known = RoomAsk::new(&room.id, message.seq, turn);
+            if known == *ask {
+                mine = at_work(&known, turn);
+            } else {
+                other |= at_work(&known, turn);
+            }
+        }
+        other && !mine
     }
 
     /// Hands a kept question to the tab `tab_id` of its chat, under the member's gate. Its answer, when the chat took it:
@@ -1443,15 +1546,12 @@ impl AgentControl {
                 Said::Unasked | Said::Elsewhere => None,
                 Said::Final(seq) => ask_at(record, &bot.id, seq),
                 Said::Answer(seq) => ask_at(record, &bot.id, seq),
-                Said::Remote => open
-                    .first()
-                    .cloned()
-                    .or_else(|| newest_ask(record, &bot.id)),
+                Said::Remote => open.first().cloned().or_else(|| last_ask(record, &bot.id)),
                 Said::During => open
                     .iter()
                     .max_by_key(|base| (base.hops, base.turn.handed))
                     .cloned()
-                    .or_else(|| newest_ask(record, &bot.id)),
+                    .or_else(|| last_ask(record, &bot.id)),
             };
             // In a turn the room asked it for, a member hands on as the room's; else it asks on its own.
             let in_turn = base.as_ref().is_some_and(|base| base.turn.open());
@@ -1503,6 +1603,7 @@ impl AgentControl {
             if matches!(said, Said::Final(_)) && !in_turn {
                 return;
             }
+            let names_lead = names_leader(&record.reply_mode, &members, &called);
             let can_ask = base.is_some() || said == Said::Unasked;
             let mut handed = if can_ask {
                 hand_over(record, &members, author, &called, base.as_ref())
@@ -1561,6 +1662,10 @@ impl AgentControl {
                     }
                 }
             }
+            for ask in &ended {
+                record.asked.insert(bot.id.clone(), ask.seq);
+                record.end_carried(&bot.id, ask.seq, "replied", true);
+            }
             let post = |id, text, turns, ui: RoomUi| RoomMessage {
                 id,
                 at: at.clone(),
@@ -1597,6 +1702,10 @@ impl AgentControl {
                 .iter()
                 .map(|member| RoomTurn {
                     admit,
+                    report: reporting
+                        && !names_lead
+                        && says_finished(text)
+                        && ui.messages.is_empty(),
                     ..turn_of(member, &at)
                 })
                 .collect();
@@ -2047,13 +2156,24 @@ impl AgentControl {
             })
             .await;
         } else {
-            let waiting: HashSet<_> = room
+            // A question that went ahead of a saved one runs, or is about to.
+            let running: HashSet<_> = room
                 .open_turns(bot)
-                .filter(|(_, turn)| turn.error.is_some())
+                .filter(|(_, turn)| turn.error.is_none())
+                .filter(|(message, turn)| {
+                    let ask = RoomAsk::new(&room.id, message.seq, turn);
+                    turn.with_member()
+                        || self.mem().room_runs.runs.contains_key(&ask)
+                        || room
+                            .next_turn(&turn.bot)
+                            .is_some_and(|(next, _)| next.seq == message.seq)
+                })
                 .map(|(_, turn)| turn.bot.as_str())
                 .collect();
-            self.stop_matching(&room, bot, |_, turn| !waiting.contains(turn.bot.as_str()))
-                .await;
+            self.stop_matching(&room, bot, |_, turn| {
+                turn.error.is_none() && running.contains(turn.bot.as_str())
+            })
+            .await;
         }
         Ok(())
     }
@@ -2235,6 +2355,13 @@ fn report(
     Some(members[lead].clone())
 }
 
+/// Whether a post calls the group's leader by name. It then has a question of its own, also when it reaches the leader
+/// only as a report.
+fn names_leader(mode: &str, members: &[Member], called: &Mentions<'_>) -> bool {
+    let ids: Vec<&str> = members.iter().map(|member| member.id.as_str()).collect();
+    leader(mode, &ids).is_some_and(|lead| called.everyone || called.members.contains(&lead))
+}
+
 /// A member has one turn of a room at a time: its newest posts in the chain answer this question.
 fn reply_to(post: &RoomMessage, bot: &str, base: &Base) -> bool {
     post.author == bot
@@ -2314,6 +2441,7 @@ fn report_turn(
     let base = ask_at(record, &ask.bot, ask.seq)?;
     let author = members.iter().position(|member| member.id == ask.bot);
     let lead = report(record, members, author, Some(&base))?;
+    let mode = record.reply_mode.clone();
     let post = record
         .messages
         .iter_mut()
@@ -2322,8 +2450,14 @@ fn report_turn(
     if !post.turns.is_empty() || post.text.is_empty() {
         return None;
     }
+    let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
+    let called = mentions_with_cards(&post.text, &names, &post.ui_offsets);
+    let plain = !names_leader(&mode, members, &called)
+        && says_finished(&post.text)
+        && post.ui_messages.is_empty();
     post.turns.push(RoomTurn {
         admit: author.is_some_and(|at| members[at].device.is_some()),
+        report: plain,
         ..turn_of(&lead, at)
     });
     let mut asked = record

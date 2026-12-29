@@ -311,6 +311,8 @@ export const botItemsKo: Record<string, string> = {
 	"bots.groups.stopOne": "{name} 멈추기",
 	"bots.groups.live.asked": "시작하는 중",
 	"bots.groups.live.thinking": "생각하는 중",
+	"bots.groups.live.onYours": "내 메시지 처리 중",
+	"bots.groups.live.onPost": "{name} 메시지 처리 중",
 	"bots.groups.live.tool": "{tool} 사용 중",
 	"bots.groups.live.writing": "쓰는 중",
 	"bots.groups.live.waiting": "확인을 기다리는 중",

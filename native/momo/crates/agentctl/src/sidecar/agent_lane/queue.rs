@@ -19,6 +19,13 @@ impl QueuedPrompt {
         self.request["streamingBehavior"] == "steer"
     }
 
+    /// Another session's report or a group's question, not a message of the person's.
+    pub(super) fn is_mail(&self) -> bool {
+        self.request["turnId"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("momo-mail:"))
+    }
+
     fn lane(&self) -> &'static str {
         if self.steering() {
             "steering"
