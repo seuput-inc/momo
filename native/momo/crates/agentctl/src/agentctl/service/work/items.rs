@@ -33,7 +33,7 @@ use super::super::util::{Flight, join};
 use super::auto::same_worker_session;
 use super::bots::new_id;
 use super::skills::episode;
-use crate::agentctl::journal::bots::BotRecord;
+use crate::agentctl::journal::bots::{BotRecord, Bots};
 use crate::agentctl::journal::items::{
     DECISIONS_MAX, IMAGES_MAX, ItemDecision, ItemImage, ItemLink, ItemQuestion, ItemRecord,
     ItemWait, ItemWork, STATUSES, is_open, parse_iso,
@@ -916,6 +916,15 @@ impl AgentControl {
         bot: &str,
     ) -> bool {
         let state = self.host.state();
+        Self::item_assigner_in(&self.bots(), &state, caller, bot)
+    }
+
+    pub(in crate::agentctl::service) fn item_assigner_in(
+        bots: &Bots,
+        state: &HostState,
+        caller: &ControlTab,
+        bot: &str,
+    ) -> bool {
         let Some(path) = caller
             .session_path
             .as_deref()
@@ -933,7 +942,7 @@ impl AgentControl {
                     && !tab.viewing
                     && tab.opened_by_session.is_none()
             })
-            && self.bots().of_folder(&caller.cwd).is_some_and(|board| {
+            && bots.of_folder(&caller.cwd).is_some_and(|board| {
                 board.id == bot
                     && !board.paused
                     && board.has_session(path)

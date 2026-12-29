@@ -43,6 +43,74 @@ fn message(address: &str, request: &str) -> Value {
 }
 
 #[tokio::test]
+async fn item_mail_and_a_paired_feed_cannot_wait_on_each_others_journals() {
+    use crate::agentctl::service::{BEFORE_BOTS, BEFORE_ITEMS};
+    let root = Scratch::new();
+    let (ctl, asked, board) = ada_in(&root, &files(&root), Mails::default(), |_, args| {
+        command(args).map(|cmd| json!({"success":true,"data":{"key":cmd["key"],"journaled":false}}))
+    })
+    .await;
+    let id = item(&ctl, &board).await;
+    assign(&ctl, &id, 1, PATH, None);
+    let state = ctl.host.state();
+    let sender = state.tabs.iter().find(|tab| tab.tab_id == "bot1").unwrap();
+    let args = serde_json::from_value(message(&id, "pending")).unwrap();
+    let probe = ctl.clone();
+    BEFORE_ITEMS.set(Some(Box::new(move || {
+        assert!(
+            probe.bots.try_lock().is_err(),
+            "mail commit must take Bots first"
+        );
+    })));
+    ctl.send_item_mail(sender, &id, &args).await.unwrap();
+    assert!(BEFORE_ITEMS.take().is_none());
+    let cmd = asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|(_, args)| command(args).cloned())
+        .unwrap();
+    let key = cmd["key"].as_str().unwrap();
+    let fingerprint = sha256_hex(cmd["message"].as_str().unwrap().as_bytes());
+    let runtime = tokio::runtime::Handle::current();
+    std::thread::scope(|scope| {
+        // Pause the real peer read with Bots held. Probe Items before blocking
+        // so a regression releases Bots on unwind instead of hanging the suite.
+        let (ready, reading) = std::sync::mpsc::channel();
+        let (check, checking) = std::sync::mpsc::channel();
+        let peer = ctl.clone();
+        let feed = scope.spawn(move || {
+            let _entered = runtime.enter();
+            let probe = peer.clone();
+            BEFORE_ITEMS.set(Some(Box::new(move || {
+                assert!(probe.bots.try_lock().is_err());
+                ready.send(()).unwrap();
+                checking
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap();
+                assert!(
+                    probe.items.try_lock().is_ok(),
+                    "mail holds Items while waiting for Bots"
+                );
+            })));
+            peer.items_query_from(&json!({"protocol":2,"action":"itemsFeed"}))
+                .unwrap()
+        });
+        reading
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        BEFORE_BOTS.set(Some(Box::new(move || check.send(()).unwrap())));
+        assert!(ctl.permits_item_mail(&id, 1, PATH, None, key, &fingerprint));
+        assert_eq!(feed.join().unwrap()["kind"], "seed");
+    });
+    assert!(!ctl.permits_item_mail(&id, 2, PATH, None, key, &fingerprint));
+    assert_eq!(
+        ctl.items().get(&id).unwrap().mail[key].state.status(),
+        "accepted_pending_delivery"
+    );
+}
+
+#[tokio::test]
 async fn item_mail_commits_before_delivery_and_replays_the_same_receipt_without_dispatch_or_answer()
 {
     let root = Scratch::new();

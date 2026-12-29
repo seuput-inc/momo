@@ -877,13 +877,17 @@ impl AgentControl {
 
     /// The paused bot `tab` is a chat of, refused by name: a send, a wake or a hand-over to it starts nothing.
     pub fn refuse_paused(&self, tab: &ControlTab) -> R<()> {
+        Self::refuse_paused_in(&self.bots(), tab)
+    }
+
+    pub(in crate::agentctl::service) fn refuse_paused_in(bots: &Bots, tab: &ControlTab) -> R<()> {
         if tab.device.is_some() {
             return Ok(());
         }
         let Some(path) = tab.session_path.as_deref() else {
             return Ok(());
         };
-        match self.paused_bot_of(path) {
+        match Self::paused_name(bots, path) {
             Some(name) => fail(format!("The bot {name} is paused")),
             None => Ok(()),
         }
@@ -891,8 +895,11 @@ impl AgentControl {
 
     /// The name of the paused bot `session_path` is a chat of.
     pub fn paused_bot_of(&self, session_path: &str) -> Option<String> {
-        self.bots()
-            .of_session(session_path)
+        Self::paused_name(&self.bots(), session_path)
+    }
+
+    fn paused_name(bots: &Bots, session_path: &str) -> Option<String> {
+        bots.of_session(session_path)
             .filter(|bot| bot.paused)
             .map(|bot| bot.name.clone())
     }

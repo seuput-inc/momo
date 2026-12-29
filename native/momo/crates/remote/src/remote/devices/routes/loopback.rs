@@ -116,6 +116,10 @@ impl Loopback {
         (self.link, self.client) = Self::connect(self.id, &self.peer).await;
         self.pending.clear();
     }
+    pub async fn heartbeat(&mut self) {
+        self.client.send(&json!({"t":"ping"})).await.unwrap();
+        self.read(|frame| frame["t"] == "pong").await;
+    }
     pub async fn tab_event(&mut self, rtab: &str, name: &str) -> Value {
         self.read(|f| {
             f["event"] == "tab.event" && f["data"]["rtab"] == rtab && f["data"]["name"] == name

@@ -47,24 +47,29 @@ impl AgentControl {
         let Some(outbox) = &self.send_outbox else {
             return fail("Item delivery is unavailable.");
         };
-        let board = self
-            .bots()
-            .of_folder(&caller.cwd)
-            .map(|b| (b.id.clone(), b.name.clone()));
-        let Some((board, name)) = board.filter(|(id, _)| self.item_assigner(caller, id)) else {
-            return fail("Only an authorized chat of the item owner's board can send item mail.");
-        };
-        let from = caller
-            .session_path
-            .as_deref()
-            .ok_or_else(|| Fail::Tool("No saved sender.".into()))?;
-        if self.stopping(&caller.tab_id) {
-            return fail("This session is closing: start nothing new.");
-        }
-        let state = self.host.state();
         let (id, key) = {
+            // The paired feed and Home take Bots before Items. Keep that order
+            // through authorization and commit, and release both before delivery.
+            let bots = self.bots();
+            let state = self.host.state();
+            let Some(bot) = bots
+                .of_folder(&caller.cwd)
+                .filter(|bot| Self::item_assigner_in(&bots, &state, caller, &bot.id))
+            else {
+                return fail(
+                    "Only an authorized chat of the item owner's board can send item mail.",
+                );
+            };
+            let from = caller
+                .session_path
+                .as_deref()
+                .ok_or_else(|| Fail::Tool("No saved sender.".into()))?;
+            if self.stopping(&caller.tab_id) {
+                return fail("This session is closing: start nothing new.");
+            }
+            let board = &bot.id;
             let mut store = self.items();
-            let item = store.write_address(&board, address).map_err(Fail::Tool)?;
+            let item = store.write_address(board, address).map_err(Fail::Tool)?;
             let id = item.id.clone();
             // JSON frames the components: paths and user keys containing delimiters cannot alias another sender.
             let key = sha256_hex(json!([board, id, from, request]).to_string().as_bytes());
@@ -104,7 +109,7 @@ impl AgentControl {
                         if tab.tab_id != caller.tab_id
                             && !tab.hidden
                             && !tab.session_moved
-                            && self.refuse_paused(tab).is_ok() => {}
+                            && Self::refuse_paused_in(&bots, tab).is_ok() => {}
                     // With no live tab, only the recorded assigner can queue for its disconnected child.
                     None if work.requested_by == from
                         && work.accepted_tab.is_some()
@@ -118,7 +123,7 @@ impl AgentControl {
                         }) => {}
                     _ => return fail("The item holder is not available to this sender."),
                 }
-                let wrapped = caller.wrap_message(&args.message, &name, None);
+                let wrapped = caller.wrap_message(&args.message, &bot.name, None);
                 let mail = ItemMail {
                     generation: work.generation,
                     sender: from.to_owned(),
@@ -135,7 +140,13 @@ impl AgentControl {
         self.deliver_worker_item_mail(outbox, &id, &key).await
     }
 
-    fn may_send_item_mail(&self, board: &str, mail: &ItemMail, state: &HostState) -> bool {
+    fn may_send_item_mail(
+        &self,
+        bots: &Bots,
+        board: &str,
+        mail: &ItemMail,
+        state: &HostState,
+    ) -> bool {
         let Some(sender) = at_address(state, &mail.sender, None) else {
             return false;
         };
@@ -145,12 +156,12 @@ impl AgentControl {
         !target.session_moved
             && sender.tab_id != target.tab_id
             && !self.stopping(&sender.tab_id)
-            && self.item_assigner(sender, board)
+            && Self::item_assigner_in(bots, state, sender, board)
             && state
                 .deleted_at_path(&mail.session, mail.device.as_deref())
                 .is_none()
             && self.refuse_hidden(target, sender).is_ok()
-            && self.refuse_paused(target).is_ok()
+            && Self::refuse_paused_in(bots, target).is_ok()
     }
 
     /// Called by the execution lane only after its own live process and assignment were authenticated.
@@ -163,6 +174,7 @@ impl AgentControl {
         key: &str,
         fingerprint: &str,
     ) -> bool {
+        let bots = self.bots();
         let store = self.items();
         let Some(row) = store.get(item) else {
             return false;
@@ -180,7 +192,7 @@ impl AgentControl {
             && mail.session == session
             && mail.device.as_deref() == device
             && sha256_hex(body.as_bytes()) == fingerprint
-            && self.may_send_item_mail(&row.bot, mail, &state)
+            && self.may_send_item_mail(&bots, &row.bot, mail, &state)
             && at_address(&state, session, device).is_some_and(|tab| !tab.drafting)
     }
 
@@ -228,7 +240,7 @@ impl AgentControl {
             if self.now() >= mail.at + SEND_OUTBOX_TTL_MS { return finish(mail, ItemMailState::Expired); }
             let Some(tab) = at_address(&state, &mail.session, mail.device.as_deref()) else { return Ok(receipt(&mail)); };
             if at_address(&state, &mail.sender, None).is_none() { return Ok(receipt(&mail)); }
-            if !self.may_send_item_mail(&board, &mail, &state) { return finish(mail, ItemMailState::AccessRevoked); }
+            if !self.may_send_item_mail(&self.bots(), &board, &mail, &state) { return finish(mail, ItemMailState::AccessRevoked); }
             if mail.device.as_deref().is_some_and(|id| state.device(id).is_none_or(|d| d.state.as_str() != "online")) {
                 return Ok(receipt(&mail));
             }

@@ -1142,6 +1142,152 @@ mod peer_tests {
         .await;
     }
 
+    async fn control_list(profile: &Path) {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let path = &crate::control::spawn_env(String::new())["MOMO_SOCKET"];
+        #[cfg(unix)]
+        let stream = tokio::net::UnixStream::connect(path).await.unwrap();
+        #[cfg(windows)]
+        let stream = tokio::net::windows::named_pipe::ClientOptions::new()
+            .open(path)
+            .unwrap();
+        let mut client = BufReader::new(stream);
+        let token = std::fs::read_to_string(profile.join("control/token")).unwrap();
+        for request in [
+            json!({"id":1,"method":"hello","protocol":1,"token":token.trim()}),
+            json!({"id":2,"method":"tool","tool":"momo_bot","args":{"action":"list"}}),
+        ] {
+            client
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            client.read_line(&mut line).await.unwrap();
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(reply["id"], request["id"]);
+            assert_eq!(reply["ok"], true, "{reply}");
+            if reply["id"] == 2 {
+                assert_eq!(reply["result"]["isError"], false, "{reply}");
+                assert!(reply["result"]["text"].as_str().unwrap().contains("Ada"));
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn paired_heartbeat_reconnect_and_local_control_progress_during_worker_turns() {
+        use crate::agentctl::journal::bots::BotRecord;
+        use crate::agentctl::service::work::items_feed::PEER_QUERY;
+        use crate::stats::bot::{Event, Ledger, Owner};
+        let Some(home) = isolated_peer_home(std::thread::current().name().unwrap()) else {
+            return;
+        };
+        let profile = home.path();
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        let (events, frames, rx) = Events::capture();
+        crate::server::registry().get("prefs.bind").unwrap()(Call {
+            params: to_raw_value(&json!({"prefsFile":profile.join("prefs.json"),"locale":"en"}))
+                .unwrap(),
+            scope: Scope::detached(),
+            bin: None,
+            events: events.clone(),
+        })
+        .await
+        .unwrap();
+        let mut wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(profile, events.clone(), frames, rx, wire.id);
+        let _seen = peer::test_owner(events.clone(), profile.into()).await;
+        let control = managed::tests::control(profile, profile, &events);
+        control.agent.bots().add(BotRecord {
+            id: "ada".into(),
+            name: "Ada".into(),
+            home: Some("home".into()),
+            folder: profile.to_string_lossy().into_owned(),
+            ..Default::default()
+        });
+        // A relative socket fits even a deep macOS runner scratch folder. Only this child changes cwd.
+        let previous = std::env::current_dir().unwrap();
+        std::env::set_current_dir(profile).unwrap();
+        crate::control::desktop::start(&events, Path::new("."), &tokio::runtime::Handle::current())
+            .await;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let folder = profile.to_owned();
+        crate::hub::post(move || {
+            let _ = tx.send(Ledger::open(folder));
+        });
+        let ledger = rx.await.unwrap();
+        let owner = |id: &str| Owner {
+            tab: id.into(),
+            session: id.into(),
+            bot: None,
+            parents: vec![],
+            parent_bot: (id != "home").then(|| "ada".into()),
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            // Complete one round of both transports while both turns are
+            // active, then replace the connection as the turns finish.
+            for running in [true, false] {
+                let turns = async {
+                    for id in ["first", "second"] {
+                        control.agent.note_step(id, running);
+                        if running {
+                            ledger.record(owner(id), Event::Start);
+                            let bill = Event::message(
+                                &json!({"role":"assistant","usage":{"input":7,"output":3}}),
+                            )
+                            .unwrap();
+                            ledger.record(owner(id), bill);
+                        } else {
+                            ledger.record(owner(id), Event::End);
+                        }
+                    }
+                    control.agent.observe_bots();
+                    control.agent.schedule_rooms_settle();
+                    let usage = ledger.read(owner("home")).await.unwrap();
+                    let tokens: u64 = ["today", "yesterday"]
+                        .iter()
+                        .map(|day| usage[day]["workerTokens"].as_u64().unwrap())
+                        .sum();
+                    assert_eq!(tokens, 20, "{usage}");
+                };
+                let remote = async {
+                    if !running {
+                        wire.reconnect().await;
+                    }
+                    wire.heartbeat().await;
+                    let result = wire
+                        .request(PEER_QUERY, json!({"protocol":2,"action":"itemsFeed"}))
+                        .await;
+                    assert_eq!(result["result"]["kind"], "seed", "{result}");
+                    let applied = control.agent.bots_remote(&json!({
+                        "device":"loopback", "online":true, "feed":result["result"]
+                    }));
+                    assert_eq!(applied["applied"], true);
+                };
+                tokio::join!(turns, remote, control_list(profile));
+            }
+            // A read is ordered after the previous record's atomic save.
+            let saved: Value =
+                serde_json::from_slice(&std::fs::read(profile.join("bot-usage.json")).unwrap())
+                    .unwrap();
+            for id in ["first", "second"] {
+                let worker = &saved["bots"]["ada"][id];
+                assert_eq!(worker["worker"], true);
+                let tokens: u64 = worker["live"]
+                    .as_object()
+                    .unwrap()
+                    .values()
+                    .map(|day| day["tokens"].as_u64().unwrap())
+                    .sum();
+                assert_eq!(tokens, 10);
+            }
+        })
+        .await
+        .expect("worker turns stalled the desktop");
+        crate::control::close_all(&events).await;
+        peer::test_close().await;
+        std::env::set_current_dir(previous).unwrap();
+    }
+
     #[tokio::test]
     async fn paired_picks_reach_both_devices_and_reconnect_reads_the_host_selection() {
         let Some(home) = isolated_peer_home(std::thread::current().name().unwrap()) else {
