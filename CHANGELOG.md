@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.18.63] - 2026-12-29
+
+작업 메일 처리와 원격 작업 목록 조회가 겹칠 때 두 작업이 서로를 기다리며 멈출 수 있던 문제를 고쳤습니다.
+
+- **추론 강도와 빠른 모드** — 설정을 바꾸고 바로 메시지를 보내도 새 설정이 적용됐는지 먼저 확인합니다. 같은 대화를 열어 둔 호스트와 페어링한 컴퓨터 양쪽에 새 설정이 표시됩니다.
+- **계정 전환과 봇 Home** — 같은 대화에서 계정이 바뀌어도 선택한 추론 강도는 그대로 유지됩니다. 자동으로 설정한 경우도 마찬가지입니다. 원격 봇 Home에서 직접 바꾼 추론 강도가 적용되면 대기 중이던 그룹 설정이 이를 덮어쓰지 않습니다.
+- **Codex** — 한 요청에만 다른 모델이나 속도를 지정하면 다음 요청부터는 다시 대화에 설정한 모델과 속도를 사용합니다.
+- **원격 첨부 파일** — 열려 있는 원격 탭을 닫힌 것으로 잘못 판단해 파일 전송에 실패하던 문제를 고쳤습니다. 전송 중 봇 Home 탭이 다시 열리면 원래 컴퓨터의 같은 대화인지, 전송 권한이 여전히 있는지 확인한 뒤 전송을 이어갑니다.
+- **원격 작업상자** — 작업 도중 지시를 추가해 대화 기록이 여러 페이지에 걸쳐도 앞선 도구 실행 결과를 다시 불러옵니다. 이미 끝난 도구가 계속 대기 중으로 표시되는 문제를 고쳤습니다.
+- **완료된 답변** — 대화를 새로 고치거나 새 메일로 다음 작업이 시작돼도 이전 답변에 모델명과 추론 강도가 그대로 표시됩니다.
+- **첫 화면** — 처음에 불러오는 코드의 양을 줄였습니다. 모델 설정을 적용하거나 누락된 도구 결과를 복구하는 코드는 필요할 때만 불러옵니다.
+
+<!-- en -->
+
+Fixed a deadlock that could occur when Momo processed worker mail and a remote task list request at the same time.
+
+- **Thinking level and Fast mode** — Even if you send a message right after changing these settings, Momo first confirms that the changes took effect. The host and paired computers viewing the same chat show the updated settings.
+- **Account changes and bot Home** — Momo keeps your chosen thinking level, including Auto, when accounts change in the same chat. In a remote bot’s Home, a pending group setting no longer overrides a thinking level you’ve just applied.
+- **Codex** — If you change the model or speed for a single request, the next request uses the chat’s model and speed again.
+- **Remote attachments** — Fixed an issue where file transfers failed because Momo treated an open remote tab as closed. If a bot’s Home tab reopens during a transfer, Momo continues only after confirming the same chat on the original computer and checking that you still have permission to send files.
+- **Remote Work Card** — If you add instructions mid-task and the chat history spans several pages, Momo retrieves earlier tool results so completed tools no longer appear to be waiting.
+- **Completed replies** — Each reply keeps its model name and thinking level when the chat refreshes or new mail starts another task.
+- **Startup** — Momo loads less code on the first screen. It now loads the code for applying model settings and recovering missing tool results on demand.
+
 ## [0.18.62] - 2026-12-29
 
 업데이트 후 역할별 AI 모델이나 추론 강도를 바꾸면 본인 기기로 페어링한 컴퓨터 중 이 기능을 지원하는 기기에 변경 사항이 동기화됩니다.
