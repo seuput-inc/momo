@@ -473,4 +473,4 @@ fn private_temp(temp: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
