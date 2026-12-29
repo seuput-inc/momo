@@ -1287,8 +1287,18 @@ pub(super) mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn cargo_script_outputs_survive_only_the_idle_grace_after_a_merge() {
+    #[test]
+    fn cargo_script_outputs_survive_only_the_idle_grace_after_a_merge() {
+        // A sibling's fork can inherit the Cargo lock descriptor and appear as a reader.
+        #[cfg(target_os = "macos")]
+        crate::disk::temp_cleanup::tests::isolated_fixture_test(check_merged_cargo_outputs);
+        #[cfg(not(target_os = "macos"))]
+        check_merged_cargo_outputs();
+    }
+
+    #[cfg(unix)]
+    #[tokio::main(flavor = "current_thread")]
+    async fn check_merged_cargo_outputs() {
         use crate::git::{repo_at, run::test_support::git, sh};
         use std::fs;
         let dir = tempfile::tempdir().unwrap();
@@ -1309,7 +1319,15 @@ pub(super) mod tests {
         sh(&main, &["merge", "--ff-only", branch]);
         let git = git();
         let scope = Scope::detached();
-        let merged = || inspect_merged(&git, primary, cwd, branch, &tip, &scope);
+        let merged = || async {
+            match inspect_merged(&git, primary, cwd, branch, &tip, &scope)
+                .await
+                .unwrap()
+            {
+                Reclaim::Ready(judged) => judged,
+                Reclaim::Keep(reason) => panic!("merged checkout kept: {reason}"),
+            }
+        };
         let unit = "release/build/bindings/1234567890abcdef";
         let nested = format!("{unit}/out/generated/out/module.rs");
         let stamp =
@@ -1363,15 +1381,7 @@ pub(super) mod tests {
             .unwrap()
             .set_modified(stamp + std::time::Duration::from_millis(1))
             .unwrap();
-        assert!(
-            merged()
-                .await
-                .unwrap()
-                .ready()
-                .unwrap()
-                .candidates
-                .is_empty()
-        );
+        assert!(merged().await.candidates.is_empty());
         build();
         for name in [
             "notes.rs",
@@ -1390,19 +1400,11 @@ pub(super) mod tests {
                     .set_modified(std::time::SystemTime::UNIX_EPOCH)
                     .unwrap();
             }
-            assert!(
-                merged()
-                    .await
-                    .unwrap()
-                    .ready()
-                    .unwrap()
-                    .candidates
-                    .is_empty()
-            );
+            assert!(merged().await.candidates.is_empty(), "{name}");
             fs::remove_file(path).unwrap();
             build();
         }
-        let judged = merged().await.unwrap().ready().unwrap();
+        let judged = merged().await;
         let aside = judged.set_aside(&|| true).unwrap();
         let confirmed = aside
             .settle(&git, &scope)
