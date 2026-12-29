@@ -202,7 +202,7 @@ impl AgentControl {
         if step == "preview" {
             if !plan.move_bots.is_empty() {
                 let mut state = self.bots_state();
-                state["roomTransfer"] = match self.ownership_preview(&plan).await {
+                state["roomTransfer"] = match self.ownership_preview(ctx, &plan).await {
                     Ok(mut report) => {
                         // No approval token before the board and home stores
                         // have verified the complete payload.

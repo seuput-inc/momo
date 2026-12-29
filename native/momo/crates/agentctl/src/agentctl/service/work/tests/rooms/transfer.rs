@@ -1556,6 +1556,28 @@ async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
         room.threads
             .insert(ids["Alpha"].clone(), "private-room".into());
     });
+    let store = crate::agent::JournalStore::new(pair.roots[0].0.join("agent-journals"));
+    for name in ["Alpha", "Beta", "Gamma", "Idle"] {
+        let bot = ctl.bot_by_id(&ids[name]).unwrap();
+        let backend = bot
+            .home_handle
+            .as_ref()
+            .map(|h| h.backend)
+            .unwrap_or(BackendId::ProviderCli(ProviderCliKind::ClaudeCode));
+        let mut paths = bot.sessions.clone();
+        if name == "Gamma" {
+            paths.push("private-Gamma".into());
+        }
+        for path in paths {
+            let id = ResumeHandle::new(backend, path.clone())
+                .journal_id()
+                .unwrap();
+            let mut header = crate::agent::JournalHeader::new(id, backend);
+            header.cwd = Some(bot.folder.clone().into());
+            header.metadata.insert("catalogNativeId".into(), path);
+            store.create_new(&header).unwrap();
+        }
+    }
     let mut state = world(&pair.win.chats);
     for name in ["Gamma", "Delta"] {
         let bot = ctl.bot_by_id(&ids[name]).unwrap();
@@ -1587,16 +1609,26 @@ async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
             .any(|c| c["kind"] == "home" && c["provider"] == "claude_code")
     );
     assert_eq!(chats("Beta")[0]["provider"], "antigravity");
-    for name in ["Gamma", "Delta"] {
-        assert_eq!(chats(name)[0]["kind"], "other");
-        assert_eq!(chats(name)[0]["open"], true);
-        assert_eq!(chats(name)[0]["unavailable"], name == "Delta");
-        assert!(preview["blockers"].as_array().unwrap().iter().any(|s| {
-            s.as_str()
-                .unwrap()
-                .contains(&format!("{name} · Select and verify"))
-        }));
+    assert_eq!(chats("Gamma")[0]["kind"], "other");
+    assert_eq!(chats("Gamma")[0]["open"], true);
+    assert_eq!(chats("Gamma")[0]["unavailable"], false);
+    assert!(chats("Delta").is_empty());
+    for (name, reason) in [("Gamma", "notSet"), ("Delta", "unverified")] {
+        assert_eq!(
+            rows.iter().find(|r| r["name"] == name).unwrap()["homeReason"],
+            reason
+        );
     }
+    assert!(
+        preview["blockers"]
+            .to_string()
+            .contains("Gamma · Select and verify")
+    );
+    assert!(
+        preview["blockers"]
+            .to_string()
+            .contains("Cannot verify all conversations together")
+    );
     assert!(
         preview["blockers"]
             .to_string()

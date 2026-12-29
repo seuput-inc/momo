@@ -6,6 +6,7 @@ use crate::agentctl::{
     runtime::same_bot_cwd,
     service::{host::HostState, types::TabStatus},
 };
+use crate::sessions::ownership::{self, ChatSummary, HomeReason};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Default)]
@@ -96,40 +97,24 @@ fn review<'a>(
     json!({"bot":bot.id,"name":bot.name,"chats":list,"homeReason":reason})
 }
 
-pub(super) fn inventory(
-    bots: &[BotRecord],
+// Add tagged, open conversations to a temporary registration only. The
+// session store must verify each journal, even if Home is not set.
+pub(super) fn include_open(
+    bots: &mut [BotRecord],
     state: &HostState,
     room: &RoomRecord,
-) -> (Vec<Value>, Vec<String>) {
-    let mut rows = Vec::new();
-    let mut issues = Vec::new();
+) -> Vec<String> {
+    let mut issues = BTreeSet::new();
     for bot in bots {
-        let mut chats = BTreeMap::<&str, Chat>::new();
-        let mut reasons = BTreeSet::new();
-        let home = bot.home.as_deref().and_then(|p| current(bot, p));
-
-        for path in bot
-            .home
-            .iter()
-            .chain(&bot.sessions)
-            .chain(&bot.room_chats)
-            .chain(bot.chat_pins.iter().map(|pin| &pin.path))
+        if room
+            .threads
+            .get(&bot.id)
+            .is_some_and(|path| bot.room_chat(path).is_none())
         {
-            if let Some(path) = current(bot, path) {
-                chats.entry(path).or_default();
-            } else {
-                reasons.insert("Cannot resolve a saved conversation.");
-            }
-        }
-        if let Some(path) = home
-            && let Some(handle) = &bot.home_handle
-        {
-            chats.entry(path).or_default().provider = Some(handle.backend.canonical_name());
-        }
-        if let Some(path) = room.threads.get(&bot.id)
-            && bot.room_chat(path).is_none()
-        {
-            reasons.insert("Cannot verify the group conversation.");
+            issues.insert(format!(
+                "{} · Cannot verify the group conversation.",
+                bot.name
+            ));
         }
         for tab in &state.tabs {
             if tab.device.is_some()
@@ -150,59 +135,148 @@ pub(super) fn inventory(
                 .and_then(|p| current(bot, p));
             if !folder
                 || (!tagged
-                    && (tab.bot_chat_id.is_some() || !path.is_some_and(|p| chats.contains_key(p))))
+                    && (tab.bot_chat_id.is_some() || !path.is_some_and(|p| bot.has_session(p))))
             {
-                reasons.insert("Cannot verify ownership of an open conversation.");
+                issues.insert(format!(
+                    "{} · Cannot verify ownership of an open conversation.",
+                    bot.name
+                ));
                 continue;
             }
-            let Some(path) = path else {
-                reasons.insert("Cannot identify an open conversation.");
+            if tab.failure.is_some()
+                || matches!(tab.status, TabStatus::Error | TabStatus::Exited)
+                || tab.hidden
+                || tab.resuming
+                || tab.busy
+                || !tab.asks.is_empty()
+                || super::super::room_runs::goes_on(tab)
+            {
+                issues.insert(format!(
+                    "{} · Cannot verify a conversation. Finish running turns and pending requests first.",
+                    bot.name
+                ));
+            }
+            match path {
+                None => {
+                    issues.insert(format!(
+                        "{} · Cannot identify an open conversation.",
+                        bot.name
+                    ));
+                }
+                Some(p) if !bot.has_session(p) => bot.sessions.push(p.to_owned()),
+                _ => (),
+            }
+        }
+    }
+    issues.into_iter().collect()
+}
+
+fn project(
+    bot: &BotRecord,
+    state: &HostState,
+    summary: &ChatSummary,
+    captured: &Value,
+    issues: &mut Vec<String>,
+) -> Value {
+    let mut details = BTreeMap::new();
+    for row in captured[&bot.id].as_array().into_iter().flatten() {
+        let Some(key) = row["logicalId"].as_str() else {
+            continue;
+        };
+        let provider = serde_json::from_value::<crate::agent::BackendId>(row["backend"].clone())
+            .ok()
+            .map(|b| b.canonical_name());
+        let mut chat = Chat {
+            provider,
+            ..Default::default()
+        };
+        for tab in &state.tabs {
+            if tab.device.is_some() || tab.agent_worker {
+                continue;
+            }
+            let Some(path) = tab
+                .session_path
+                .as_deref()
+                .or_else(|| tab.native_handle.as_ref().map(|h| h.native_id.as_str()))
+            else {
                 continue;
             };
-            let chat = chats.entry(path).or_default();
+            if row["source"] != path
+                && !row["aliases"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|p| p == path))
+            {
+                continue;
+            }
             chat.open = true;
             chat.unavailable |=
                 tab.failure.is_some() || matches!(tab.status, TabStatus::Error | TabStatus::Exited);
-            if tab.busy || !tab.asks.is_empty() || super::super::room_runs::goes_on(tab) {
-                reasons.insert("Finish the running conversation and pending requests first.");
-            }
-            if let Some(provider) = tab
-                .native_handle
-                .as_ref()
-                .map(|h| h.backend)
-                .or(tab.backend)
-                .map(|b| b.canonical_name())
-            {
-                if chat.provider.is_some_and(|old| old != provider) {
-                    chat.unavailable = true;
-                }
-                chat.provider = Some(provider);
-            }
         }
-        for (path, chat) in &mut chats {
-            chat.unavailable |= state.deleted_at_path(path, None).is_some()
-                || state.deleted_local_id(path).is_some()
-                || crate::agent::journal::is_pending_native_id(path);
-        }
-        issues.extend(
-            reasons
-                .into_iter()
-                .map(|reason| format!("{} · {reason}", bot.name)),
+        details.insert(key, chat);
+    }
+    review(
+        bot,
+        summary.home.as_deref(),
+        summary.rooms.iter().map(String::as_str),
+        summary.other.iter().map(String::as_str),
+        summary.home_reason.map(|r| match r {
+            HomeReason::NotSet => "notSet",
+            HomeReason::Unverified => "unverified",
+        }),
+        &details,
+        issues,
+    )
+}
+
+pub(super) async fn inventory(
+    ctx: &IpcContext,
+    bots: &mut [BotRecord],
+    state: &HostState,
+    room: &RoomRecord,
+) -> (Vec<Value>, Vec<String>) {
+    let mut issues = include_open(bots, state, room);
+    let mut rows = Vec::new();
+    let inspected = ownership::preview(ctx, state, bots);
+    if inspected.is_err() {
+        // A combined failure can be a cross-bot conflict. Individual checks
+        // below are diagnostic only and must never clear this blocker.
+        issues.push(
+            "Cannot verify all conversations together. Check for shared or unavailable histories."
+                .into(),
         );
-        let (rooms, other): (Vec<_>, Vec<_>) = chats
-            .keys()
-            .copied()
-            .filter(|p| Some(*p) != home)
-            .partition(|p| bot.is_room_chat(p));
-        rows.push(review(
-            bot,
-            home,
-            rooms,
-            other,
-            bot.home.is_none().then_some("notSet"),
-            &chats,
-            &mut issues,
-        ));
+    }
+    for bot in bots {
+        let one = std::slice::from_ref(&*bot);
+        let individual;
+        let before = match &inspected {
+            Ok(all) => all.get(&bot.id),
+            Err(_) => {
+                individual = ownership::preview(ctx, state, one).ok();
+                individual.as_ref().and_then(|map| map.get(&bot.id))
+            }
+        };
+        let Some(before) = before else {
+            issues.push(format!(
+                "{} · Cannot verify a conversation. Check the agent, journal and access.",
+                bot.name
+            ));
+            rows.push(json!({"bot":bot.id,"name":bot.name,"homeReason":"unverified","chats":[]}));
+            continue;
+        };
+        let mut captured = Value::Null;
+        if before.home_reason != Some(HomeReason::Unverified) {
+            match ownership::capture(ctx, state, one).await {
+                Ok(data) if ownership::summary(&data)
+                    .is_ok_and(|map| map.get(&bot.id) == Some(before)) => {
+                    captured = data;
+                }
+                _ => issues.push(format!(
+                    "{} · Cannot preserve a conversation. Check for changed history or attachments without embedded data.",
+                    bot.name
+                )),
+            }
+        }
+        rows.push(project(bot, state, before, &captured, &mut issues));
     }
     (rows, issues)
 }

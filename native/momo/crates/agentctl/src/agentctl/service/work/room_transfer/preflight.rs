@@ -82,11 +82,11 @@ impl AgentControl {
             .collect()
     }
 
-    pub(super) async fn ownership_preview(&self, plan: &Plan) -> R<Value> {
+    pub(super) async fn ownership_preview(&self, ctx: &IpcContext, plan: &Plan) -> R<Value> {
         let room = self.transfer_source(plan)?;
         self.transfer_roster(plan, None)?;
         let state = self.host.state();
-        let bots = self
+        let mut bots = self
             .bots()
             .all()
             .iter()
@@ -96,7 +96,17 @@ impl AgentControl {
         if bots.len() != plan.move_bots.len() {
             return fail("A moving bot is missing.");
         }
-        let (conversations, mut blockers) = conversations::inventory(&bots, &state, &room);
+        #[cfg(test)]
+        let mut state = (*state).clone();
+        #[cfg(test)]
+        if state.prefs_file.is_none() {
+            state.prefs_file = ctx
+                .user_data
+                .as_ref()
+                .map(|p| p.join("prefs.json").display().to_string());
+        }
+        let (conversations, mut blockers) =
+            conversations::inventory(ctx, &mut bots, &state, &room).await;
         let registrations = match self.registrations(plan).await? {
             Ok(rows) => rows,
             Err(issues) => {

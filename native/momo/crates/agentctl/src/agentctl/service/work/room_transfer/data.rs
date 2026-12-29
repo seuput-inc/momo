@@ -42,7 +42,12 @@ fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
                 && bundle.bots.keys().eq(snapshot.plan.move_bots.iter())
                 && snapshot.history.is_none()
                 && !bundle.boards.is_null()
-                && !bundle.chats.is_null() =>
+                && crate::sessions::ownership::summary(&bundle.chats).is_ok_and(|map| {
+                    map.keys().eq(bundle.bots.keys())
+                        && map
+                            .values()
+                            .all(|row| row.home.is_some() && row.home_reason.is_none())
+                }) =>
         {
             ()
         }
