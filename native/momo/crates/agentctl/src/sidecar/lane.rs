@@ -3522,6 +3522,13 @@ impl Lane {
         if self.disposed || self.quit {
             return;
         }
+        if let Some(bot) = &self.agent.bot
+            && !crate::agentctl::journal::ownership::Ledger::load(self.agent.accounts().user_data())
+                .is_ok_and(|ledger| !ledger.blocked(&bot.id))
+        {
+            self.set_status("error", Detail::message("Bot ownership unavailable"));
+            return;
+        }
         // Zero-auto-login & explicit-account-binding guard (fail closed BEFORE and AFTER profile init):
         // An unspecified tab (`account_id: None`) MUST NOT auto-spawn stock OMP against host ~/.omp
         // or launch a backend without an explicit registered account binding, even when OMP accounts

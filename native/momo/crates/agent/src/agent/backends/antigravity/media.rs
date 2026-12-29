@@ -9,9 +9,10 @@
 //! - After agy refused a turn for its media: the turn goes on in a new conversation once; refused there too (or when
 //!   the conversation held nothing but this message), it ends with [`REFUSED`].
 
+use super::super::history_window;
 use super::rollover::{self, Reason};
 use crate::agent::attachments::{InlineImageSet, InlineMedia, decoded, decoded_len};
-use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole, excerpt};
+use crate::agent::backends::direct_api::{ConversationMessage, ConversationRole};
 use crate::agent::backends::image_budget::image_reference;
 use crate::agent::journal::{JournalStore, image_reference_len};
 use crate::agent::types::{self, AgentError, HistoryMessage, TurnAttachment, TurnInput};
@@ -430,35 +431,6 @@ fn text_history(
     } else {
         first
     }
-}
-
-/// Take whole lines newest first. Only shorten a line to fit if even the newest one is too large.
-fn history_window(
-    mut texts: impl Iterator<Item = (usize, HistoryMessage)>,
-    mut remaining: usize,
-) -> (Vec<HistoryMessage>, usize, usize) {
-    let mut kept = Vec::new();
-    let mut first = usize::MAX;
-    for (index, mut message) in texts.by_ref() {
-        let framing = message.framing_bytes();
-        let body = message.content.trim();
-        let bytes = framing + body.len();
-        if bytes > remaining {
-            // Leave space for the excerpt marker and readable text on both sides.
-            if kept.is_empty() && remaining >= framing + 64 {
-                message.content = excerpt(body, remaining - framing);
-                kept.push(message);
-                return (kept, texts.count(), index);
-            }
-            kept.reverse();
-            return (kept, 1 + texts.count(), first);
-        }
-        first = index;
-        remaining -= bytes;
-        kept.push(message);
-    }
-    kept.reverse();
-    (kept, 0, first)
 }
 
 fn as_text(

@@ -8,6 +8,7 @@ use crate::agent::journal::{
 use crate::agent::registry::AdapterRegistry;
 use crate::agent::types::{BackendId, ResumeHandle};
 use crate::agentctl::journal::bots::{BotFolders, BotStorage};
+use crate::agentctl::journal::ownership::Ledger;
 use crate::profiles::{Profiles, key};
 use crate::relock::Relock;
 use crate::server::{Fault, Registry, Reply};
@@ -42,6 +43,7 @@ struct Scope {
 }
 
 struct Audience {
+    ledger: Ledger,
     accounts: HashMap<String, BackendId>,
     managed: HashSet<String>,
     /// The journal ids of `managed`, by the backend whose naming made them: every journal of a list asks.
@@ -74,6 +76,8 @@ impl Audience {
             .ok_or_else(|| unavailable("Worker registry unavailable"))?;
         Ok((
             Self {
+                ledger: Ledger::load(&scope.profile)
+                    .map_err(|_| unavailable("Bot ownership unavailable"))?,
                 accounts: enabled_accounts(&scope.profile),
                 bots,
                 foreign,
@@ -144,7 +148,7 @@ impl Audience {
         header: &JournalHeader,
         allow_bot: impl FnOnce(&str, &str) -> bool,
     ) -> bool {
-        if self.manages(header) {
+        if !super::ownership::published(&self.ledger, header) || self.manages(header) {
             return false;
         }
         let native_id = match header.backend {
@@ -178,7 +182,7 @@ impl Audience {
             && self.visible(cwd)
             && match self.bots.owner(cwd, native_id.as_deref(), None) {
                 None => true,
-                Some(Some(id)) => allow_bot(id, cwd),
+                Some(Some(id)) => !self.ledger.blocked(id) && allow_bot(id, cwd),
                 Some(None) => false,
             }
     }
@@ -308,7 +312,7 @@ struct JournalSearch {
     paths: HashSet<String>,
 }
 
-fn journal_match(
+pub(super) fn journal_match(
     store: &JournalStore,
     header: &JournalHeader,
     tokens: &[super::snippet::Token],
@@ -940,6 +944,9 @@ fn header_names(store: &JournalStore, header: &JournalHeader) -> Vec<String> {
 pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<ResumeHandle> {
     let store = JournalStore::new(profile.join("agent-journals"));
     let header = referenced_header(&store, reference)?;
+    if !super::ownership::published(&Ledger::load(profile).ok()?, &header) {
+        return None;
+    }
     resume(&header, &enabled_accounts(profile))
 }
 
@@ -1054,7 +1061,10 @@ pub(crate) fn bot_chat_journals(profile: &Path, folder: &str, id: &str) -> BotCh
         let Ok(Some(header)) = read else {
             continue;
         };
-        if !bot_chat_header_matches(header, backend, id, folder) {
+        if !bot_chat_header_matches(header, backend, id, folder)
+            || !Ledger::load(profile)
+                .is_ok_and(|ledger| super::ownership::published(&ledger, header))
+        {
             continue;
         }
         *verified = true;

@@ -345,7 +345,7 @@ pub(crate) fn report_key(id: &str) -> String {
     sha256_hex(id.as_bytes())[..REPORT_KEY_LEN].to_owned()
 }
 
-fn report_reference<'a>(
+pub(super) fn report_reference<'a>(
     dir: &std::path::Path,
     name: &'a str,
 ) -> Option<(&'a str, &'a str, PathBuf)> {

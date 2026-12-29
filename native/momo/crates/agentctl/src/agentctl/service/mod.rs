@@ -320,6 +320,7 @@ pub struct Inner {
     item_delivery: tokio::sync::Mutex<()>,
     /// The bot groups and their rooms (`rooms.json` beside `items.json`); never held with `bots` or `items`.
     rooms: Mutex<Rooms>,
+    transfers: work::room_transfer::Transfers,
     /// What this computer shares of its bots with paired devices, and its hosts' bots as last heard (`bots_share`);
     /// never held with `bots`, `items` or `rooms`.
     across: Mutex<work::bots_share::Across>,
@@ -552,6 +553,7 @@ impl AgentControl {
             artifacts: Mutex::new(paired_artifacts::Ledger::new(files.items.as_deref())),
             items_feed: Default::default(),
             item_delivery: Default::default(),
+            transfers: work::room_transfer::Transfers::new(files.items.as_deref()),
             rooms: Mutex::new(Rooms::at(
                 files
                     .items

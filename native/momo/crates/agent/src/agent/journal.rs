@@ -7,6 +7,7 @@
 mod blobs;
 mod images;
 mod index;
+pub mod ownership;
 mod reports;
 mod tail;
 
@@ -2320,6 +2321,8 @@ fn read_journal(
     replay: Replay,
     mut read: Indexed,
 ) -> Result<(Indexed, Option<u64>), AgentError> {
+    let portable = replay == Replay::Portable;
+    let replay = if portable { Replay::History } else { replay };
     let mut input = BufReader::with_capacity(64 * 1024, file);
     let snapshot = &mut read.snapshot;
     let mut line = Vec::new();
@@ -2369,7 +2372,15 @@ fn read_journal(
                 if valid_end == 0 && matches!(entry, JournalEntry::Header(_)) {
                     read.progress.header_end = len as u64;
                 }
-                images::replay(root, &mut entry, replay == Replay::History)?;
+                if portable {
+                    // A viewer can omit damaged media. A move must refuse it.
+                    images::entry_images(root, &mut entry, &mut images::load)?;
+                    if matches!(&entry, JournalEntry::Header(_) if line_number != 1) {
+                        return Err(untrusted_journal(root, "duplicate journal header"));
+                    }
+                } else {
+                    images::replay(root, &mut entry, replay == Replay::History)?;
+                }
                 read.progress.observe(valid_end, &entry);
                 apply_entry(snapshot, entry, replay, &mut read.progress);
                 valid_end += len as u64;
@@ -2931,6 +2942,7 @@ impl CliWrites {
 pub struct CliTranscriptJournal {
     // Last completed Codex turn and its standing sections, both hashed.
     codex_delivery: Option<(String, String)>,
+    logical_chat: Option<String>,
     account_id: Option<String>,
     backend: BackendId,
     cwd: PathBuf,
@@ -3010,6 +3022,7 @@ impl CliTranscriptJournal {
     ) -> Result<Self, AgentError> {
         let mut journal = Self {
             codex_delivery: None,
+            logical_chat: None,
             account_id: None,
             backend,
             cwd,
@@ -3081,6 +3094,7 @@ impl CliTranscriptJournal {
                         .get(CODEX_DELIVERY)
                         .and_then(|value| serde_json::from_str(value).ok());
                 }
+                journal.logical_chat = snapshot.metadata.get(ownership::LOGICAL_CHAT).cloned();
                 journal.context_reading = snapshot.context_reading().unwrap_or_default();
                 journal.media_from = snapshot
                     .metadata
@@ -3306,7 +3320,7 @@ impl CliTranscriptJournal {
             return Ok(());
         }
         let jid = cli_journal_id(self.backend, trimmed);
-        let mut mail = BTreeMap::new();
+        let mut mail = None;
         if self.journal_id.as_deref() != Some(jid.as_str()) {
             journal_io(|| self.writes.sync())?;
             // A Momo-named conversation the CLI just named, or one it continues in a new conversation: its journal
@@ -3320,7 +3334,7 @@ impl CliTranscriptJournal {
                 if let (Some(store), Some(old)) = (&self.store, &self.journal_id)
                     && store.exists(old)?
                 {
-                    mail = store.catalog_state(old)?.snapshot.mail.clone();
+                    mail = Some(store.catalog_mail(old)?);
                 }
                 self.retired_native_ids.extend(self.native_id.take());
             }
@@ -3336,17 +3350,7 @@ impl CliTranscriptJournal {
             // The new journal gets the whole conversation and, mid-turn, the open turn's records so far.
             self.pending_checkpoints.clone_from(&self.turn_log);
         }
-        self.flush_to_disk()?;
-        if !mail.is_empty()
-            && let (Some(store), Some(id)) = (&self.store, &self.journal_id)
-        {
-            let entries = mail
-                .values()
-                .map(SessionMail::entry)
-                .collect::<Result<_, _>>()?;
-            self.writes.append(store, id, entries, true)?;
-        }
-        Ok(())
+        self.flush_with_mail(mail)
     }
 
     /// Snapshot the request before the CLI can answer without naming a model.
@@ -3779,6 +3783,17 @@ impl CliTranscriptJournal {
         if self.store.is_none() {
             return;
         }
+        if self.logical_chat.is_some()
+            && self.handoff_pending
+            && matches!(
+                self.backend,
+                BackendId::ProviderCli(ProviderCliKind::Codex | ProviderCliKind::ClaudeCode)
+            )
+            && outcome == TurnCheckpointOutcome::Completed
+        {
+            self.handoff_pending = false;
+            self.handoff_dirty = true;
+        }
         self.pending_checkpoints.push(TurnCheckpoint::Finished {
             outcome,
             recovered: false,
@@ -3902,6 +3917,11 @@ impl CliTranscriptJournal {
         let mut header = JournalHeader::new(id, self.backend);
         header.cwd = Some(self.cwd.clone());
         header.model = self.model.clone();
+        if let Some(chat) = &self.logical_chat {
+            header
+                .metadata
+                .insert(ownership::LOGICAL_CHAT.into(), chat.clone());
+        }
         if let Some(native) = &self.native_id
             && !is_pending_native_id(native)
         {
@@ -3955,10 +3975,15 @@ impl CliTranscriptJournal {
     /// Writes the messages and lifecycle records not on disk yet, messages first: a record never lands before the
     /// messages it follows.
     pub fn flush_to_disk(&mut self) -> Result<(), AgentError> {
+        self.flush_with_mail(None)
+    }
+
+    fn flush_with_mail(&mut self, mail: Option<JournalMail>) -> Result<(), AgentError> {
         let (Some(store), Some(jid)) = (&self.store, &self.journal_id) else {
             return Ok(());
         };
         if self.persisted_count >= self.history.len()
+            && mail.as_ref().is_none_or(|saved| saved.mail.is_empty())
             && self.pending_checkpoints.is_empty()
             && !self.context_dirty
             && !self.baseline_dirty
@@ -3993,6 +4018,9 @@ impl CliTranscriptJournal {
                 message: self.history[index].clone(),
             });
             seq = seq.saturating_add(1);
+        }
+        if let Some(saved) = mail {
+            ownership::interleave(&mut entries, saved)?;
         }
         for (timestamp_ms, usage) in &self.calls[self.persisted_calls..] {
             entries.push(JournalEntry::Usage {

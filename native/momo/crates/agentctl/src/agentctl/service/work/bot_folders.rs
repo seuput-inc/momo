@@ -686,6 +686,7 @@ impl AgentControl {
         let (receipts, mut candidates) = {
             let bots = self.bots();
             let receipts = Receipts::load(&bots)?;
+            let protected = self.transfer_folders(&bots)?;
             let mut candidates = Vec::new();
             for entry in fs::read_dir(root).map_err(problem)? {
                 let path = entry.map_err(problem)?.path();
@@ -693,6 +694,9 @@ impl AgentControl {
                     .symlink_metadata()
                     .is_ok_and(|meta| meta.is_dir() && !linked(&meta))
                     || claimed(&bots, &path.to_string_lossy(), None)
+                    || protected
+                        .iter()
+                        .any(|p| overlaps(p, &path.to_string_lossy()))
                 {
                     continue;
                 }

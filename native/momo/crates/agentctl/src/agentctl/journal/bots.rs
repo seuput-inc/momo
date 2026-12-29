@@ -6,6 +6,7 @@
 //! (`specialty`), the open items and the Needs-you count from `items.rs`.
 
 pub(crate) mod avatar;
+mod ownership;
 pub mod peer;
 pub mod receipt;
 
@@ -42,6 +43,9 @@ pub struct BotRecord {
     /// Older versions did not record this distinction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub managed_folder: Option<bool>,
+    /// A paused transfer with no destination project must be explicitly rebound.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub needs_project: Option<bool>,
     /// A replacement at the same path is not the directory Momo created.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub folder_identity: Option<String>,
@@ -52,6 +56,9 @@ pub struct BotRecord {
     pub home_handle: Option<crate::agent::ResumeHandle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub creation_receipt: Option<receipt::CreationReceipt>,
+    /// Local proof of this registry commit, independent of later bot edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ownership_receipt: Option<String>,
     /// Host-private creation record. Only `peerPending` is included in bot state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_create: Option<peer::PeerCreate>,
@@ -669,6 +676,7 @@ pub struct Bots {
     home_gates: std::collections::HashMap<String, HomeGate>,
     file: Option<PathBuf>,
     bots: Vec<BotRecord>,
+    fenced: Vec<BotRecord>,
 }
 
 impl Bots {
@@ -715,7 +723,8 @@ impl Bots {
             .collect();
         let mut ids = HashSet::new();
         let unique = bots.iter().all(|bot| ids.insert(&bot.id));
-        Bots {
+        let mut registry = Bots {
+            fenced: Vec::new(),
             folders_checked: false,
             dirty: false,
             complete: complete && bots.len() == count && unique,
@@ -725,7 +734,9 @@ impl Bots {
             bots,
             legacy_schedule_ids,
             home_gates: Default::default(),
-        }
+        };
+        registry.refresh_ownership();
+        registry
     }
 
     /// Only the scheduler gets this launch snapshot. It is never saved with the bot.
@@ -751,6 +762,7 @@ impl Bots {
 
     pub fn can_reconcile(&self) -> bool {
         self.complete
+            && self.fenced.is_empty()
             && !self.dirty
             && self.file.as_ref().is_none_or(|file| {
                 file.symlink_metadata()
@@ -819,13 +831,18 @@ impl Bots {
     }
 
     pub fn add(&mut self, bot: BotRecord) {
-        self.push(bot);
-        self.save();
+        if !self.ownership_blocked(&bot.id) {
+            self.push(bot);
+            self.save();
+        }
     }
 
     /// Never acknowledge a new folder until its record is saved. Paired
     /// creation also requires a durable receipt, even on an in-memory host.
     pub fn add_checked(&mut self, bot: BotRecord) -> Result<(), String> {
+        if self.ownership_blocked(&bot.id) {
+            return Err("Bot ownership is pending.".into());
+        }
         let paired = bot.creation_receipt.is_some();
         self.push(bot);
         let saved = if paired {
@@ -1242,7 +1259,8 @@ impl Bots {
         if self.fail_writes {
             return Err("injected bot registry write failure".into());
         }
-        let text = serde_json::to_string(&self.bots).map_err(|error| error.to_string())?;
+        let text = serde_json::to_string(&self.bots.iter().chain(&self.fenced).collect::<Vec<_>>())
+            .map_err(|error| error.to_string())?;
         write_text(file, &text, Some(0o600))
     }
 }

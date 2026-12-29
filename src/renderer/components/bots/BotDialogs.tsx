@@ -7,7 +7,6 @@ import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { type BotDeletePreview, toBot } from "../../../shared/bots";
 import { lazyChunk } from "../../lib/chunk-load";
 import { translate, useT } from "../../lib/i18n";
-import { roomByKey } from "../../lib/rooms";
 import { useBotsStore } from "../../stores/bots";
 import { toastError } from "../../stores/toast";
 import { ConfirmDialog } from "../common";
@@ -22,7 +21,6 @@ const GroupDialog = lazyChunk(() => import("./rooms/GroupDialog").then(module =>
 export function BotDialogs() {
 	const dialog = useBotDialogs(s => s.dialog);
 	const close = useBotDialogs(s => s.close);
-	const rooms = useBotsStore(s => s.state.rooms);
 	if (!dialog) return null;
 	switch (dialog.kind) {
 		case "new":
@@ -52,7 +50,7 @@ export function BotDialogs() {
 				/>
 			);
 		case "group":
-			return <GroupDialog key={`group:${dialog.room ?? ""}`} onClose={close} room={roomByKey(rooms, dialog.room)} />;
+			return <GroupDialog edit={dialog.room} key={`group:${dialog.room ?? ""}`} onClose={close} />;
 	}
 }
 

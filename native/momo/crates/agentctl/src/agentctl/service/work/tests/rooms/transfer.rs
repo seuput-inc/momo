@@ -1,0 +1,1685 @@
+mod ownership;
+
+use super::paired::{Link, computer, configured_computer};
+use super::*;
+use crate::agentctl::journal::rooms::{RoomTransfer, Rooms};
+
+fn target_receipt(root: &Scratch, token: &Value) -> std::path::PathBuf {
+    root.0.join("room-transfers").join(format!(
+        "{}.json",
+        momo_base::sha256_hex(json!(["from", token]).to_string().as_bytes())
+    ))
+}
+
+struct Pair {
+    win: Team,
+    mac: Team,
+    link: Link,
+    roots: [Scratch; 2],
+}
+
+impl Pair {
+    async fn new() -> Self {
+        let roots = [Scratch::new(), Scratch::new()];
+        let link = Link::default();
+        let mut win = computer(&roots[0], &link, "from", &["Ada", "Bo"]).await;
+        let mac = computer(&roots[1], &link, "to", &["Ada", "Cy", "Dee"]).await;
+        win.follows("from", "to", &mac).await;
+        win.group(&[
+            &win.ids["Ada"].clone(),
+            &win.ids["Bo"].clone(),
+            &mac.ids["Cy"],
+        ])
+        .await;
+        win.control.rooms().change(&win.room, |room| {
+            room.post(RoomMessage {
+                id: "p1".into(),
+                text: "retained".into(),
+                author: "owner".into(),
+                ..Default::default()
+            });
+        });
+        mac.second_group(&["Ada", "Dee"]);
+        win.follows("from", "to", &mac).await;
+        mac.follows("to", "from", &win).await;
+        Self {
+            win,
+            mac,
+            link,
+            roots,
+        }
+    }
+
+    fn request(&self) -> Value {
+        json!({"action":"roomTransfer","step":"preview","id":self.win.room,"target":"to",
+            "mapping":{(self.win.ids["Ada"].clone()):self.mac.ids["Ada"],(self.win.ids["Bo"].clone()):self.win.ids["Bo"],
+                (self.mac.ids["Cy"].clone()):self.mac.ids["Cy"]},
+            "leader":self.mac.ids["Ada"],"paused":[],"release":["room-two"]})
+    }
+
+    async fn confirm(&self) -> Value {
+        let mut request = self.request();
+        let preview = self
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(preview["roomTransfer"]["blockers"], json!([]), "{preview}");
+        request["step"] = json!("commit");
+        request["token"] = preview["roomTransfer"]["token"].clone();
+        request
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        self.link.lock().unwrap().clear();
+        self.win.control.host.port().close();
+        self.mac.control.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn transfer_requires_explicit_pause_information_even_when_everyone_is_active() {
+    let pair = Pair::new().await;
+    let ctl = &pair.win.control;
+    let idle = ctl
+        .room_transfer(json!({"action":"roomTransfer","step":"status"}))
+        .await
+        .unwrap();
+    assert_eq!(idle["roomTransfers"], json!([]));
+    for (rows, count) in [(&idle["bots"], 2), (&idle["remote"][0]["bots"], 3)] {
+        let bots = rows.as_array().unwrap();
+        assert_eq!(bots.len(), count);
+        for bot in bots {
+            assert_eq!(bot["paused"], false);
+        }
+    }
+    let confirmed = pair.confirm().await;
+    let mut missing = pair.request();
+    missing.as_object_mut().unwrap().remove("paused");
+    assert!(ctl.room_transfer(missing).await.is_err());
+    assert!(ctl.room_transfer(confirmed).await.is_err());
+
+    // A retained member has no local counterpart to supply a missing pause flag.
+    let mut change = pair.mac.control.bots_share();
+    let retained = change["state"]["bots"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|bot| bot["id"] == pair.mac.ids["Cy"])
+        .unwrap();
+    retained.as_object_mut().unwrap().remove("paused");
+    ctl.bots_remote(&json!({"device":"to","name":"to","online":true,"change":change}));
+    let blocked = ctl.room_transfer(pair.request()).await.unwrap();
+    assert_eq!(blocked["roomTransfer"]["token"], "");
+    assert_eq!(
+        blocked["roomTransfer"]["blockers"][0],
+        "Confirm the current pause state of every paired member."
+    );
+}
+
+#[tokio::test]
+async fn transfer_preview_requires_exact_ids_owner_and_explicit_release() {
+    let pair = Pair::new().await;
+    let before = pair.win.record();
+    let request = pair.request();
+    let ctl = &pair.win.control;
+    assert!(ctl.bots_command(request.clone()).await.is_err());
+    assert!(
+        ctl.bots_from(request.clone(), "to", "Mac", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        ctl.bots_from(
+            json!({"action":"roomTransferPeer","version":0}),
+            "to",
+            "Mac",
+            None
+        )
+        .await
+        .is_err()
+    );
+    for (field, bad) in [
+        ("release", json!([])),
+        ("leader", json!("Ada")),
+        ("mapping", json!({})),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = bad;
+        let answer = ctl.room_transfer(invalid).await.unwrap();
+        assert_eq!(answer["roomTransfer"]["token"], "");
+    }
+    let mut approved = pair.confirm().await;
+    for step in ["stage", "activate"] {
+        let forged = json!({"action":"roomTransferPeer", "version":crate::agentctl::journal::ownership::VERSION, "token":approved["token"],
+            "step":step, "digest":"0".repeat(64), "expected":"0".repeat(64)});
+        assert!(
+            pair.mac
+                .control
+                .bots_from(forged, "from", "source", None)
+                .await
+                .is_err()
+        );
+    }
+    approved["release"] = json!([]);
+    assert!(ctl.room_transfer(approved).await.is_err());
+    let stale = pair.confirm().await;
+    ctl.rooms()
+        .change(&pair.win.room, |room| room.name = "changed".into());
+    assert!(ctl.room_transfer(stale).await.is_err());
+    assert_eq!(pair.win.record().messages, before.messages);
+    assert_eq!(pair.mac.control.rooms().all().len(), 1);
+    for root in &pair.roots {
+        assert!(!root.0.join("room-transfers").exists());
+    }
+}
+
+impl Pair {
+    async fn release(&mut self, source: bool) {
+        let (team, other, id) = if source {
+            (&mut self.win, &self.mac, "from")
+        } else {
+            (&mut self.mac, &self.win, "to")
+        };
+        self.link.lock().unwrap().remove(id);
+        let previous = std::mem::replace(&mut team.control, other.control.clone());
+        let old = Arc::downgrade(&previous.0);
+        previous.host.port().close();
+        drop(previous);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while old.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("release previous bot service");
+    }
+
+    /// Reopen from the original files with a link that can lose a request *or* just its reply.
+    async fn reopen_source(&mut self, cut: &str) {
+        let cut = cut.to_owned();
+        self.release(true).await;
+        let link = self.link.clone();
+        let chats = Chats::default();
+        let away = move |method: &str, args: &Value| -> Option<Away> {
+            if method != "botsCommand" {
+                return None;
+            }
+            let target = link.lock().unwrap().get("to").cloned()?;
+            let request = args["request"].clone();
+            let cut = cut.clone();
+            Some(Box::pin(async move {
+                let activate = request["step"] == "activate";
+                if activate && matches!(cut.as_str(), "request" | "installing") {
+                    return Err("connection lost".into());
+                }
+                let result = target
+                    .bots_from(request, "from", "from", None)
+                    .await
+                    .map_err(|e| e.message())?;
+                if activate && cut == "answer" {
+                    return Err("reply lost".into());
+                }
+                Ok(result)
+            }))
+        };
+        let (control, asked) = rig_away(
+            world(&chats),
+            Caps::default(),
+            &kept_files(&self.roots[0]),
+            system_clock(),
+            bots_main(Mails::default(), fake(&chats)),
+            away,
+        );
+        self.link.lock().unwrap().insert("from", control.clone());
+        self.win.control = control;
+        self.win.asked = asked;
+        self.win.chats = chats;
+        self.win.follows("from", "to", &self.mac).await;
+        self.mac.follows("to", "from", &self.win).await;
+    }
+
+    async fn reopen_target(&mut self) {
+        self.release(false).await;
+        let mut mac = configured_computer(&self.roots[1], &self.link, "to", &[]).await;
+        mac.ids = self.mac.ids.clone();
+        mac.room = self.win.room.clone();
+        self.mac = mac;
+    }
+}
+
+#[tokio::test]
+async fn transfer_refuses_stale_room_chat_links() {
+    let pair = Pair::new().await;
+    pair.win.control.rooms().change(&pair.win.room, |room| {
+        room.threads
+            .insert(pair.win.ids["Ada"].clone(), "unregistered".into());
+    });
+    let preview = pair
+        .win
+        .control
+        .room_transfer(pair.request())
+        .await
+        .unwrap();
+    assert_eq!(preview["roomTransfer"]["token"], "");
+    assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+}
+
+#[tokio::test]
+async fn transfer_rechecks_the_target_after_confirmation() {
+    let pair = Pair::new().await;
+    let before = pair.win.record();
+    let approved = pair.confirm().await;
+    pair.mac.control.rooms().change("room-two", |room| {
+        room.post(RoomMessage {
+            id: "later".into(),
+            text: "kept".into(),
+            author: "owner".into(),
+            ..Default::default()
+        });
+    });
+    let outcome = pair.win.control.room_transfer(approved).await;
+    assert!(outcome.is_err());
+    assert_eq!(pair.win.record(), before);
+    assert_eq!(
+        pair.mac.control.rooms().find("room-two").unwrap().messages[0].text,
+        "kept"
+    );
+    assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+}
+
+#[tokio::test]
+async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
+    for (cut, recovery, phase) in [
+        ("request", "abort", "aborted"),
+        ("request", "resume", "moved"),
+        ("installing", "resume", "moved"),
+        ("answer", "abort", "moved"),
+        ("answer", "resume", "moved"),
+        ("new-work", "abort", "moved"),
+        ("new-work", "resume", "moved"),
+    ] {
+        let mut pair = Pair::new().await;
+        let new_work = cut == "new-work";
+        pair.reopen_source(if new_work { "answer" } else { cut })
+            .await;
+        if new_work {
+            pair.win.control.rooms().change(&pair.win.room, |room| {
+                for i in 2..=160 {
+                    room.post(RoomMessage {
+                        id: format!("p{i}"),
+                        author: "owner".into(),
+                        text: "prior".into(),
+                        ..Default::default()
+                    });
+                }
+            });
+        }
+        let before = pair.win.record();
+        let mut request = pair.confirm().await;
+        let answer = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(answer["roomTransfer"]["phase"], "pending", "{answer}");
+        assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+        assert_eq!(
+            pair.mac.control.rooms().find(&pair.win.room).is_some(),
+            cut == "answer" || new_work
+        );
+        let post = json!({"action":"roomPost","id":pair.win.room,"text":"should not run"});
+        assert!(pair.win.control.bots_command(post).await.is_err());
+        let receipt = target_receipt(&pair.roots[1], &request["token"]);
+        let mut progress: Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        if cut == "installing" {
+            assert_eq!(progress["phase"], "Staged");
+            progress["phase"] = json!("Installing");
+            std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+        }
+        let later = new_work.then(|| open_work(&pair.win, "Ada", "planned", false));
+        if cut == "answer" || new_work {
+            // Recreate a crash between committing the journal and recording
+            // the reply, then let the destination receive another post.
+            assert_eq!(progress["phase"], "Moved");
+            if !new_work {
+                progress["phase"] = json!("Publishing");
+                std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+            }
+            pair.mac.control.rooms().change(&pair.win.room, |room| {
+                room.post(RoomMessage {
+                    id: "after".into(),
+                    author: "owner".into(),
+                    text: "later".into(),
+                    ..Default::default()
+                });
+            });
+        }
+        let expected = pair
+            .mac
+            .control
+            .rooms()
+            .find(&pair.win.room)
+            .map(|r| r.messages.clone())
+            .unwrap_or_else(|| before.messages.clone());
+        pair.reopen_target().await;
+        pair.reopen_source("").await;
+        let status = pair
+            .win
+            .control
+            .room_transfer(json!({"action":"roomTransfer","step":"status"}))
+            .await
+            .unwrap();
+        assert_eq!(status["roomTransfers"][0]["token"], request["token"]);
+        assert_eq!(status["roomTransfers"][0]["roles"], json!({}));
+        assert_eq!(status["roomTransfers"][0]["paused"], json!([]));
+        request["step"] = json!(recovery);
+        for _ in 0..2 {
+            let answer = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                answer["roomTransfer"]["phase"], phase,
+                "{cut} {recovery}: {}",
+                answer["roomTransfer"]
+            );
+            if phase == "moved" {
+                assert_eq!(
+                    answer["madeRoom"],
+                    json!({"id":pair.win.room,"device":"to"})
+                );
+                assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+                let moved = pair.mac.record();
+                assert_eq!(moved.id, before.id);
+                assert_eq!(moved.messages, expected);
+                if let Some(item) = &later {
+                    assert_eq!(moved.last_seq, 161);
+                    assert_eq!(moved.messages.last().unwrap().id, "after");
+                    assert_eq!(pair.win.control.items().get(&item.id), Some(item));
+                    assert!(pair.mac.control.items().get(&item.id).is_none());
+                }
+                assert_eq!(moved.reply_mode, format!("bot:{}", pair.mac.ids["Ada"]));
+                assert_eq!(
+                    moved.members,
+                    vec![
+                        pair.mac.ids["Ada"].clone(),
+                        pair.win.ids["Bo"].clone(),
+                        pair.mac.ids["Cy"].clone()
+                    ]
+                );
+                let rooms = pair.mac.control.rooms();
+                assert_eq!(rooms.all().len(), 2);
+                assert_eq!(
+                    rooms.find("room-two").unwrap().members,
+                    vec![pair.mac.ids["Dee"].clone()]
+                );
+            } else {
+                let late = json!({"action":"roomTransferPeer","version":crate::agentctl::journal::ownership::VERSION,"token":request["token"],
+                    "step":"activate","digest":progress["digest"]});
+                assert!(
+                    pair.mac
+                        .control
+                        .bots_from(late, "from", "source", None)
+                        .await
+                        .is_err()
+                );
+                assert_eq!(pair.win.record(), before);
+                assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+                assert_eq!(
+                    pair.mac
+                        .control
+                        .rooms()
+                        .find("room-two")
+                        .unwrap()
+                        .members
+                        .len(),
+                    2
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn transfer_offline_source_defers_only_its_member_until_reconnection() {
+    let mut pair = Pair::new().await;
+    let approved = pair.confirm().await;
+    let (answer, duplicate) = tokio::join!(
+        pair.win.control.room_transfer(approved.clone()),
+        pair.win.control.room_transfer(approved)
+    );
+    assert!(duplicate.is_err() || answer.is_err());
+    let answer = answer.or(duplicate).unwrap();
+    assert_eq!(answer["roomTransfer"]["phase"], "moved", "{answer}");
+    pair.mac.room = pair.win.room.clone();
+    pair.mac.follows("to", "from", &pair.win).await;
+    pair.mac.goes_offline("from");
+    pair.mac.post("@Ada @Bo begin").await;
+    pair.mac.working(&["Ada"], 1).await;
+    assert_eq!(pair.mac.asked_last().len(), 2);
+    assert!(
+        pair.mac
+            .record()
+            .open_turns(Some(&pair.win.ids["Bo"]))
+            .next()
+            .is_some()
+    );
+    pair.mac.follows("to", "from", &pair.win).await;
+    pair.mac
+        .until("retained member received the question", |team| {
+            team.record().threads.contains_key(&pair.win.ids["Bo"])
+        })
+        .await;
+    let path = pair.mac.record().threads[&pair.win.ids["Bo"]].clone();
+    assert_eq!(pair.win.mailed(&tab_id(&path)).len(), 1);
+}
+
+async fn add_attachment(pair: &Pair) -> (RoomRecord, crate::agentctl::journal::rooms::RoomFile) {
+    attachment_for(pair, "Ada").await
+}
+
+async fn attachment_for(
+    pair: &Pair,
+    leader: &str,
+) -> (RoomRecord, crate::agentctl::journal::rooms::RoomFile) {
+    use momo_remote::web::uploads::LOCAL_DEVICE;
+    let file =
+        super::files::upload(&pair.roots[0].0, LOCAL_DEVICE, "note.txt", b"attachment").await;
+    pair.win.update(json!({"replyMode":"mentions"})).await;
+    pair.win
+        .post_files("file", json!(LOCAL_DEVICE), &[&file])
+        .await
+        .unwrap();
+    let leader = &pair.win.ids[leader];
+    pair.win
+        .update(json!({"replyMode":format!("bot:{leader}")}))
+        .await;
+    let room = pair.win.record();
+    let file = room.messages.last().unwrap().attachments[0].clone();
+    (room, file)
+}
+
+#[tokio::test]
+async fn recovery_restores_swept_attachments_but_keeps_new_local_memory() {
+    use std::fs;
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let (room, file) = add_attachment(&pair).await;
+    let path = file.at(&pair.win.control.rooms().files().unwrap()).unwrap();
+    let memory = std::path::PathBuf::from(pair.win.control.bot_named("Ada").unwrap().folder)
+        .join("MEMORY.md");
+    fs::write(&memory, "original").unwrap();
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    fs::remove_file(&path).unwrap();
+    fs::write(&memory, "new memory").unwrap();
+    pair.reopen_source("").await;
+    request["step"] = json!("abort");
+    let reply = pair.win.control.room_transfer(request).await.unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "aborted", "{reply}");
+    assert_eq!(pair.win.record(), room);
+    assert_eq!(fs::read(path).unwrap(), b"attachment");
+    assert_eq!(fs::read(memory).unwrap(), b"new memory");
+}
+
+#[tokio::test]
+async fn a_pause_change_during_an_outage_prevents_activation() {
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    pair.reopen_source("").await;
+    pair.win
+        .control
+        .bots()
+        .change(&pair.win.ids["Ada"], |bot| bot.paused = true)
+        .unwrap();
+    request["step"] = json!("resume");
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+    request["step"] = json!("abort");
+    let reply = pair.win.control.room_transfer(request).await.unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "aborted");
+    assert!(
+        pair.win
+            .control
+            .bot_by_id(&pair.win.ids["Ada"])
+            .unwrap()
+            .paused
+    );
+}
+
+#[tokio::test]
+async fn a_lost_seal_or_publication_receipt_never_authorizes_recovery() {
+    for (cut, host) in [("request", 0), ("answer", 1)] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source(cut).await;
+        let mut request = pair.confirm().await;
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        let plan = RoomTransfer::staged(
+            &target_receipt(&pair.roots[1], &request["token"]).with_extension("stage"),
+        )
+        .unwrap();
+        let expected = if host == 1 {
+            let mut rooms = pair.mac.control.rooms();
+            assert!(rooms.transfer_applied(&plan).unwrap());
+            rooms.change(&pair.win.room, |room| {
+                room.post(RoomMessage {
+                    id: "after-switch".into(),
+                    author: "owner".into(),
+                    text: "keep even without a receipt".into(),
+                    ..Default::default()
+                });
+            });
+            Some(rooms.find(&pair.win.room).unwrap().clone())
+        } else {
+            None
+        };
+        // v0.18.47 rewrites ordinary rooms but drops the private transfer row.
+        let file = pair.roots[host].0.join("rooms.json");
+        let mut rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(rows.iter().any(|row| row.get("roomReceipts").is_some()));
+        let count = rows.len();
+        rows.retain(|r| r.get("roomReceipts").is_none());
+        assert_eq!(rows.len() + 1, count);
+        std::fs::write(file, serde_json::to_vec(&rows).unwrap()).unwrap();
+        pair.reopen_target().await;
+        pair.reopen_source("").await;
+        assert!(!pair.mac.control.rooms().transfer_applied(&plan).unwrap());
+        assert_eq!(
+            pair.mac.control.rooms().find(&pair.win.room),
+            expected.as_ref()
+        );
+        for step in ["resume", "abort"] {
+            request["step"] = json!(step);
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "pending");
+            assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+            assert_eq!(
+                pair.mac.control.rooms().find(&pair.win.room),
+                expected.as_ref()
+            );
+            let status = pair
+                .win
+                .control
+                .room_transfer(json!({"action":"roomTransfer","step":"status"}))
+                .await
+                .unwrap();
+            assert_eq!(status["roomTransfers"][0]["token"], request["token"]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_room_journal_write_allows_resume_or_abort_after_restart() {
+    use std::fs;
+
+    for (step, phase) in [("resume", "moved"), ("abort", "aborted")] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source("").await;
+        let before = pair.win.record();
+        let mut request = pair.confirm().await;
+        // The journal is readable, but the atomic writer's sibling temp name
+        // exceeds the filesystem's 255-character component limit. The separate
+        // transaction directory can still record both decisions.
+        let saved = fs::read(pair.roots[1].0.join("rooms.json")).unwrap();
+        let name = "r".repeat(250);
+        let file = pair.roots[1].0.join(&name);
+        fs::write(&file, &saved).unwrap();
+        *pair.mac.control.rooms() = Rooms::new(Some(file.clone()));
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        assert!(
+            reply["roomTransfer"]["warnings"][0]
+                .as_str()
+                .unwrap()
+                .contains(name.as_str()),
+            "{}",
+            reply["roomTransfer"]
+        );
+        let receipt = target_receipt(&pair.roots[1], &request["token"]);
+        let read_phase = || {
+            serde_json::from_slice::<Value>(&fs::read(&receipt).unwrap()).unwrap()["phase"].clone()
+        };
+        assert_eq!(read_phase(), "Installing");
+        assert_eq!(fs::read(&file).unwrap(), saved);
+        let staged = RoomTransfer::staged(&receipt.with_extension("stage")).unwrap();
+        assert!(!pair.mac.control.rooms().transfer_applied(&staged).unwrap());
+        assert!(pair.win.control.rooms().find(&before.id).is_none());
+        assert!(pair.mac.control.rooms().find(&before.id).is_none());
+
+        // Reopen the unchanged journal at its normal writable path.
+        pair.reopen_target().await;
+        pair.reopen_source("").await;
+        request["step"] = json!(step);
+        for _ in 0..2 {
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                reply["roomTransfer"]["phase"], phase,
+                "{}",
+                reply["roomTransfer"]
+            );
+            let moved = step == "resume";
+            assert_eq!(read_phase(), if moved { "Moved" } else { "Aborted" });
+            assert_eq!(pair.win.control.rooms().find(&before.id).is_some(), !moved);
+            let target = pair.mac.control.rooms();
+            assert_eq!(target.find(&before.id).is_some(), moved);
+            assert_eq!(target.transfer_applied(&staged).unwrap(), moved);
+        }
+    }
+}
+
+#[tokio::test]
+async fn abort_during_installation_keeps_new_release_posts_and_rejects_late_activation() {
+    use std::fs;
+
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let before = pair.win.record();
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    // Recreate the durable checkpoint left by an interrupted file install.
+    let receipt = target_receipt(&pair.roots[1], &request["token"]);
+    let mut progress: Value = serde_json::from_slice(&fs::read(&receipt).unwrap()).unwrap();
+    assert_eq!(progress["phase"], "Staged");
+    progress["phase"] = json!("Installing");
+    fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+    pair.mac.control.rooms().change("room-two", |room| {
+        room.post(RoomMessage {
+            id: "after-install".into(),
+            author: "owner".into(),
+            text: "keep this post".into(),
+            ..Default::default()
+        });
+    });
+    pair.reopen_target().await;
+    pair.reopen_source("").await;
+    let release = pair.mac.control.rooms().export_room("room-two").unwrap();
+    assert_eq!(release.messages.last().unwrap().id, "after-install");
+    for (step, phase) in [
+        ("resume", "pending"),
+        ("abort", "aborted"),
+        ("abort", "aborted"),
+    ] {
+        request["step"] = json!(step);
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            reply["roomTransfer"]["phase"], phase,
+            "{}",
+            reply["roomTransfer"]
+        );
+        assert_eq!(
+            pair.win.control.rooms().find(&before.id).is_some(),
+            phase == "aborted"
+        );
+        assert!(pair.mac.control.rooms().find(&before.id).is_none());
+    }
+    let late = json!({"action":"roomTransferPeer","version":crate::agentctl::journal::ownership::VERSION,"token":request["token"],
+        "step":"activate","digest":progress["digest"]});
+    assert!(
+        pair.mac
+            .control
+            .bots_from(late, "from", "source", None)
+            .await
+            .is_err()
+    );
+    assert_eq!(pair.win.record(), before);
+    assert_eq!(
+        pair.mac.control.rooms().export_room("room-two").unwrap(),
+        release
+    );
+    assert!(pair.mac.control.rooms().find(&before.id).is_none());
+}
+
+#[tokio::test]
+async fn an_uncertain_publication_without_a_room_or_receipt_cannot_be_replayed() {
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    let receipt = target_receipt(&pair.roots[1], &request["token"]);
+    let mut progress: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    progress["phase"] = json!("Publishing");
+    std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+    pair.reopen_target().await;
+    pair.reopen_source("").await;
+    let before = pair.mac.control.rooms().all().to_vec();
+    for step in ["abort", "resume", "abort"] {
+        request["step"] = json!(step);
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+        assert_eq!(pair.mac.control.rooms().all(), before);
+    }
+}
+
+#[tokio::test]
+async fn transfer_preserves_files_memory_and_other_target_records() {
+    use std::{fs, path::PathBuf};
+
+    let pair = Pair::new().await;
+    let memory = |team: &Team| {
+        PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("MEMORY.md")
+    };
+    let old = memory(&pair.win);
+    let new = memory(&pair.mac);
+    let topic = new.parent().unwrap().join("memory/existing.md");
+    fs::create_dir_all(topic.parent().unwrap()).unwrap();
+    fs::write(&topic, b"keep").unwrap();
+    fs::write(&old, b"persistent").unwrap();
+    fs::create_dir(&new).unwrap();
+    let (room, file) = add_attachment(&pair).await;
+    let request = pair.confirm().await;
+    assert!(pair.win.control.room_transfer(request).await.is_err());
+    assert!(new.is_dir());
+    assert_eq!(pair.win.record(), room);
+    fs::remove_dir(&new).unwrap();
+    fs::write(&new, b"different").unwrap();
+    let request = pair.confirm().await;
+    for _ in 0..2 {
+        let moved = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    }
+    assert_eq!(fs::read(&old).unwrap(), b"persistent");
+    assert_eq!(fs::read(&new).unwrap(), b"different");
+    let preserved = fs::read_dir(topic.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file() && fs::read(path).unwrap() == b"persistent")
+        .count();
+    assert_eq!(preserved, 1);
+    assert_eq!(fs::read(&topic).unwrap(), b"keep");
+    let root = pair.mac.control.rooms().files().unwrap();
+    assert_eq!(fs::read(file.at(&root).unwrap()).unwrap(), b"attachment");
+}
+
+fn synthetic_history(team: &Team, root: &Scratch, bot_id: &str, item_id: &str) {
+    use crate::agent::journal::{JournalEntry, JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::agentctl::journal::items::ItemRecord;
+    let bot = team.control.bot_by_id(bot_id).unwrap();
+    let folder = std::path::Path::new(&bot.folder);
+    std::fs::write(folder.join("MEMORY.md"), format!("memory-{bot_id}")).unwrap();
+    let native = format!("chat-{bot_id}");
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let id = cli_journal_id(backend, &native);
+    let store = JournalStore::new(root.0.join("agent-journals"));
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = Some(bot.folder.into());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), native.clone());
+    store.create_new(&header).unwrap();
+    store
+        .append_entry(
+            &id,
+            &JournalEntry::Message {
+                seq: 1,
+                timestamp_ms: 1,
+                message: serde_json::from_value(
+                    json!({"role":"user","content":format!("chat-{bot_id}")}),
+                )
+                .unwrap(),
+            },
+        )
+        .unwrap();
+    team.control
+        .bots()
+        .change(bot_id, |bot| {
+            bot.sessions.push(native.clone());
+            bot.room_chats.push(native.clone());
+        })
+        .unwrap();
+    team.control
+        .items()
+        .add(ItemRecord {
+            id: item_id.into(),
+            title: format!("board-{bot_id}"),
+            bot: bot_id.into(),
+            session: native,
+            status: "done".into(),
+            closed: Some(1.),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
+    let roots = [Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let names = ["Leader", "Analyst", "Writer", "Artist", "Paused"];
+    let mut win = computer(
+        &roots[0],
+        &link,
+        "from",
+        &["Leader", "Analyst", "Writer", "Artist", "Paused", "Local"],
+    )
+    .await;
+    let mut mac = computer(
+        &roots[1],
+        &link,
+        "to",
+        &[
+            "Leader", "Analyst", "Writer", "Artist", "Paused", "Resident",
+        ],
+    )
+    .await;
+    let members: Vec<_> = win.ids.values().chain(mac.ids.values()).cloned().collect();
+    let mapping: BTreeMap<_, _> = members.iter().map(|id| (id.clone(), id.clone())).collect();
+    let roles: BTreeMap<_, _> = names
+        .iter()
+        .map(|name| (win.ids[*name].clone(), mac.ids[*name].clone()))
+        .collect();
+    win.follows("from", "to", &mac).await;
+    win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    for (i, (old, new)) in roles.iter().enumerate() {
+        let item = format!("same-{i}");
+        synthetic_history(&win, &roots[0], old, &item);
+        synthetic_history(&mac, &roots[1], new, &item);
+    }
+    let pending = [("Writer", "planned"), ("Artist", "waiting")]
+        .map(|(name, status)| open_work(&mac, name, status, false));
+    synthetic_history(&win, &roots[0], &win.ids["Local"], "source-only");
+    synthetic_history(&mac, &roots[1], &mac.ids["Resident"], "target-only");
+    win.control.rooms().change(&win.room, |room| {
+        for id in &members {
+            room.threads.insert(id.clone(), format!("chat-{id}"));
+            room.post(RoomMessage {
+                id: format!("post-{id}"),
+                text: format!("original-{id}"),
+                author: id.clone(),
+                ..Default::default()
+            });
+            room.seen.insert(id.clone(), room.last_seq);
+        }
+    });
+    mac.room = win.room.clone();
+    mac.follows("to", "from", &win).await;
+    let mut request = json!({"action":"roomTransfer","step":"preview","id":win.room,"target":"to","mapping":mapping,
+        "roles":roles,"paused":[win.ids["Paused"],mac.ids["Paused"]],"leader":mac.ids["Leader"],"release":[]});
+    let refused = win.control.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(refused["roomTransfer"]["token"], "");
+    for team in [&win, &mac] {
+        team.command(json!({"action":"update","id":team.ids["Paused"],"paused":true}))
+            .await;
+    }
+    win.follows("from", "to", &mac).await;
+    mac.follows("to", "from", &win).await;
+    let before = win.record();
+    for (src, dst) in [
+        (&win.ids["Writer"], &mac.ids["Leader"]),
+        (&mac.ids["Writer"], &win.ids["Local"]),
+        (&mac.ids["Writer"], &win.ids["Writer"]),
+    ] {
+        let mut invalid = request.clone();
+        invalid["roles"][src.as_str()] = json!(dst);
+        let denied = win.control.room_transfer(invalid).await.unwrap();
+        assert_eq!(denied["roomTransfer"]["token"], "");
+    }
+    let mut omitted = request.clone();
+    omitted.as_object_mut().unwrap().remove("paused");
+    assert!(win.control.room_transfer(omitted.clone()).await.is_err());
+    omitted["paused"] = json!([]);
+    let denied = win.control.room_transfer(omitted).await.unwrap();
+    assert_eq!(denied["roomTransfer"]["token"], "");
+    let preview = win.control.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(
+        preview["roomTransfer"]["blockers"],
+        json!([]),
+        "{}",
+        preview["roomTransfer"]
+    );
+    request["step"] = json!("commit");
+    request["token"] = preview["roomTransfer"]["token"].clone();
+    let answer = win.control.room_transfer(request).await.unwrap();
+    assert_eq!(
+        answer["roomTransfer"]["phase"], "moved",
+        "{}",
+        answer["roomTransfer"]
+    );
+    // Verify selection at the wire boundary too. An owner view filtered
+    // after delivery would still have sent the retained members' data.
+    let saved = roots[0].0.join("room-transfers");
+    let attempt: Value =
+        serde_json::from_slice(&std::fs::read(saved.join("outgoing.json")).unwrap()).unwrap();
+    let digest = attempt["digest"].as_str().unwrap();
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(saved.join(format!("{digest}.snapshot"))).unwrap())
+            .unwrap();
+    assert_eq!(snapshot["plan"]["mapping"], json!(mapping));
+    assert_eq!(snapshot["plan"]["roles"], json!(roles));
+    let parked = Rooms::export_archived(&roots[0].0.join("rooms.json"), &win.room).unwrap();
+    assert_eq!(parked.members, members);
+    assert_eq!(snapshot["room"], json!(parked));
+    let staged =
+        RoomTransfer::staged(&target_receipt(&roots[1], &attempt["token"]).with_extension("stage"))
+            .unwrap();
+    let mut active = parked;
+    active.members.retain(|id| !roles.contains_key(id));
+    let identity: BTreeMap<_, _> = active.members.iter().map(|id| (id, id)).collect();
+    assert_eq!(staged.source(), &active);
+    assert_eq!(json!(staged)["mapping"], json!(identity));
+    assert_eq!(staged.incoming().unwrap(), mac.record());
+    let boards = snapshot["history"]["boards"].as_object().unwrap();
+    let files = snapshot["files"]["entries"].as_array().unwrap();
+    assert_eq!(boards.len(), 5);
+    assert_eq!(files.len(), 5);
+    for id in roles.keys() {
+        assert!(boards.contains_key(id));
+        assert!(files.iter().any(|file| file["bot"] == *id));
+    }
+    for (team, other, id, item) in [
+        (&win, &mac, &win.ids["Local"], "source-only"),
+        (&mac, &win, &mac.ids["Resident"], "target-only"),
+    ] {
+        assert_eq!(&team.control.items().get(item).unwrap().bot, id);
+        assert!(other.control.items().get(item).is_none());
+        let folder = std::path::PathBuf::from(team.control.bot_by_id(id).unwrap().folder);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("MEMORY.md")).unwrap(),
+            format!("memory-{id}")
+        );
+    }
+    let result = mac.record();
+    assert_eq!(result.members.len(), 7);
+    assert!(mac.ids.values().all(|id| result.members.contains(id)));
+    assert!(result.members.contains(&win.ids["Local"]));
+    assert_eq!(result.messages, before.messages);
+    assert_eq!(result.seen, before.seen);
+    assert_eq!(result.reply_mode, format!("bot:{}", mac.ids["Leader"]));
+    assert!(win.control.bot_by_id(&win.ids["Paused"]).unwrap().paused);
+    assert!(mac.control.bot_by_id(&mac.ids["Paused"]).unwrap().paused);
+    // A later pause must not rewrite the transfer's historical state.
+    mac.control
+        .bots()
+        .change(&mac.ids["Writer"], |bot| bot.paused = true)
+        .unwrap();
+    let archive = mac
+        .control
+        .room_transfer(json!({"action":"roomTransfer","step":"archive","id":mac.room}))
+        .await
+        .unwrap();
+    assert_eq!(archive["roomArchive"]["mapping"], json!(roles));
+    assert_eq!(result.threads, before.threads);
+    let boards = archive["roomArchive"]["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 5);
+    for item in pending {
+        assert_eq!(mac.control.items().get(&item.id), Some(&item));
+        assert!(win.control.items().get(&item.id).is_none());
+    }
+    for (i, (old, new)) in roles.iter().enumerate() {
+        let board = boards.iter().find(|b| b["sourceBot"] == *old).unwrap();
+        assert_eq!(board["targetBot"], *new);
+        assert_eq!(board["targetPaused"], *new == mac.ids["Paused"]);
+        assert_eq!(board["items"][0]["title"], format!("board-{old}"));
+        assert_eq!(board["chats"][0]["kind"], "room");
+        assert_eq!(
+            board["chats"][0]["messages"][0]["text"],
+            format!("chat-{old}")
+        );
+        let item = format!("same-{i}");
+        for (team, id) in [(&win, old), (&mac, new)] {
+            assert_eq!(
+                team.control.items().get(&item).unwrap().title,
+                format!("board-{id}")
+            );
+            let folder = std::path::PathBuf::from(team.control.bot_by_id(id).unwrap().folder);
+            assert_eq!(
+                std::fs::read_to_string(folder.join("MEMORY.md")).unwrap(),
+                format!("memory-{id}")
+            );
+            if id == new {
+                assert!(
+                    std::fs::read_dir(folder.join("memory"))
+                        .unwrap()
+                        .flatten()
+                        .any(|entry| std::fs::read_to_string(entry.path()).ok()
+                            == Some(format!("memory-{old}")))
+                );
+            }
+        }
+    }
+    link.lock().unwrap().clear();
+    win.control.host.port().close();
+    mac.control.host.port().close();
+}
+
+fn open_work(
+    team: &Team,
+    name: &str,
+    status: &str,
+    assigned: bool,
+) -> crate::agentctl::journal::items::ItemRecord {
+    use crate::agentctl::journal::items::{ItemQuestion, ItemRecord, ItemWait};
+    let bot = team.ids[name].clone();
+    let mut item = ItemRecord {
+        id: format!("local-open-{name}"),
+        title: "local-only".into(),
+        session: format!("chat-{bot}"),
+        bot,
+        status: status.into(),
+        work: assigned.then(|| {
+            serde_json::from_value(json!({
+                "generation":1,"requestedBy":"owner","effectKey":"local-reservation",
+                "session":"local-worker","acceptedTab":"local-tab","released":false
+            }))
+            .unwrap()
+        }),
+        ..Default::default()
+    };
+    if status == "needs_you" {
+        item.question = Some(ItemQuestion {
+            text: "Approve locally?".into(),
+            options: vec!["yes".into(), "no".into()],
+            ..Default::default()
+        });
+        item.event("then", "bot", "asked", Some("Approve locally?"));
+    }
+    if status == "waiting" {
+        item.wait = Some(ItemWait {
+            text: "waiting locally".into(),
+            ..Default::default()
+        });
+    }
+    team.control.items().add(item).unwrap()
+}
+
+#[tokio::test]
+async fn open_source_work_and_destination_workers_block_preview_and_stage() {
+    for source in [true, false] {
+        for (status, assigned) in [
+            ("planned", false),
+            ("waiting", false),
+            ("needs_you", false),
+            ("working", true),
+            ("working", false),
+            ("waiting", true),
+        ] {
+            if !source && !assigned && matches!(status, "planned" | "waiting") {
+                continue;
+            }
+            let mut pair = Pair::new().await;
+            pair.reopen_source("").await;
+            let confirmed = pair.confirm().await;
+            let team = if source { &pair.win } else { &pair.mac };
+            let item = open_work(team, "Ada", status, assigned);
+            let ctl = &pair.win.control;
+            assert!(ctl.room_transfer(confirmed).await.is_err());
+            assert!(ctl.rooms().find(&pair.win.room).is_some());
+            assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+            let preview = ctl.room_transfer(pair.request()).await.unwrap();
+            assert_eq!(preview["roomTransfer"]["token"], "", "{source} {status}");
+            assert!(
+                preview["roomTransfer"]["blockers"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains(if source {
+                        "source computer"
+                    } else {
+                        "destination computer"
+                    })
+            );
+            assert_eq!(team.control.items().get(&item.id), Some(&item));
+        }
+    }
+}
+
+#[tokio::test]
+async fn staged_restart_keeps_local_queues_and_only_publishes_with_idle_workers() {
+    for source in [true, false] {
+        for (status, assigned) in [
+            ("planned", false),
+            ("waiting", false),
+            ("needs_you", false),
+            ("working", true),
+            ("waiting", true),
+        ] {
+            let mut pair = Pair::new().await;
+            synthetic_history(&pair.win, &pair.roots[0], &pair.win.ids["Ada"], "finished");
+            synthetic_history(&pair.mac, &pair.roots[1], &pair.mac.ids["Ada"], "finished");
+            pair.reopen_source("request").await;
+            let mut request = pair.confirm().await;
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "pending");
+            let team = if source { &pair.win } else { &pair.mac };
+            let item = open_work(team, "Ada", status, assigned);
+            let stored = team.control.items().committed_get(&item.id).unwrap();
+            pair.reopen_target().await;
+            pair.reopen_source("").await;
+            request["step"] = json!("resume");
+            let ctl = &pair.win.control;
+            let reply = ctl.room_transfer(request.clone()).await.unwrap();
+            let target = &pair.mac.control;
+            let published = !source && !assigned && matches!(status, "planned" | "waiting");
+            assert_eq!(
+                reply["roomTransfer"]["phase"],
+                if published { "moved" } else { "pending" },
+                "{source} {status} {assigned} {}",
+                reply["roomTransfer"]["warnings"]
+            );
+            assert!(ctl.rooms().find(&pair.win.room).is_none());
+            assert_eq!(target.rooms().find(&pair.win.room).is_some(), published);
+            if published {
+                let view = target
+                    .room_transfer(
+                        json!({"action":"roomTransfer","step":"archive","id":pair.win.room}),
+                    )
+                    .await
+                    .unwrap();
+                let items = view["roomArchive"]["boards"][0]["items"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0]["status"], "done");
+                assert_eq!(view["roomArchive"]["questions"], json!([]));
+            } else {
+                request["step"] = json!("abort");
+                let reply = ctl.room_transfer(request).await.unwrap();
+                assert_eq!(reply["roomTransfer"]["phase"], "aborted");
+                assert!(ctl.rooms().find(&pair.win.room).is_some());
+            }
+            let (local, other) = if source { (ctl, target) } else { (target, ctl) };
+            assert_eq!(local.items().committed_get(&item.id), Some(stored));
+            assert!(other.items().get(&item.id).is_none());
+        }
+    }
+}
+
+// Fail the real directory flush after rename, on the receiving writer's
+// thread only. No timers, global fault policy or modified peer requests.
+#[cfg(unix)]
+mod sync_failures {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    impl AgentControl {
+        pub(in crate::agentctl::service::work) fn before_transfer_write(
+            &self,
+            point: &'static str,
+        ) {
+            let mut fault = self.transfers.fail_sync.lock().unwrap();
+            if *fault == Some(point) {
+                if matches!(point, "origin" | "publishing") {
+                    assert!(matches!(
+                        self.rooms.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                }
+                *fault = None;
+                crate::disk::tree::FAIL_NEXT_DIR_SYNC.set(true);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn staging_flush_failure_leaves_the_complete_source_active() {
+        for point in ["snapshot", "plan", "board", "staged"] {
+            let mut pair = Pair::new().await;
+            let request = pair.confirm().await;
+            let before = pair
+                .win
+                .control
+                .rooms()
+                .export_room(&pair.win.room)
+                .unwrap();
+            *pair.mac.control.transfers.fail_sync.lock().unwrap() = Some(point);
+            assert!(
+                pair.win.control.room_transfer(request).await.is_err(),
+                "{point}"
+            );
+            assert!(
+                pair.mac
+                    .control
+                    .transfers
+                    .fail_sync
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+            pair.reopen_target().await;
+            pair.reopen_source("").await;
+            assert_eq!(
+                pair.win.control.rooms().export_room(&before.id).unwrap(),
+                before
+            );
+            assert!(pair.mac.control.rooms().find(&before.id).is_none());
+            // A fresh approval can complete without reusing the orphan stage.
+            let next = pair.confirm().await;
+            let reply = pair.win.control.room_transfer(next).await.unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "moved", "{point}");
+            assert!(pair.win.control.rooms().find(&before.id).is_none());
+            assert_eq!(pair.mac.record().messages, before.messages);
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_flush_failure_keeps_a_complete_copy_and_one_recoverable_owner() {
+        for (point, step) in [
+            ("installing", "resume"),
+            ("files", "abort"),
+            ("memory", "resume"),
+            ("origin", "abort"),
+            ("publishing", "resume"),
+            ("publishing", "abort"),
+            ("moved", "abort"),
+            ("aborted", "abort"),
+            ("rollback", "abort"),
+        ] {
+            let mut pair = Pair::new().await;
+            let cancelling = matches!(point, "aborted" | "rollback");
+            pair.reopen_source(if cancelling { "request" } else { "" })
+                .await;
+            let memory = |team: &Team| {
+                PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("MEMORY.md")
+            };
+            fs::write(memory(&pair.win), b"keep memory").unwrap();
+            let attachment = if point == "memory" {
+                None
+            } else {
+                Some(add_attachment(&pair).await.1)
+            };
+            let before = pair
+                .win
+                .control
+                .rooms()
+                .export_room(&pair.win.room)
+                .unwrap();
+            let mut request = pair.confirm().await;
+            let fault = if point == "memory" { "files" } else { point };
+            *pair.mac.control.transfers.fail_sync.lock().unwrap() = Some(fault);
+            if cancelling {
+                let reply = pair
+                    .win
+                    .control
+                    .room_transfer(request.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(reply["roomTransfer"]["phase"], "pending");
+                request["step"] = json!("abort");
+            }
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "pending", "{point}");
+            assert!(
+                pair.mac
+                    .control
+                    .transfers
+                    .fail_sync
+                    .lock()
+                    .unwrap()
+                    .is_none(),
+                "{point}"
+            );
+            assert_eq!(
+                Rooms::export_archived(&pair.roots[0].0.join("rooms.json"), &before.id).unwrap(),
+                before
+            );
+            assert!(pair.win.control.rooms().find(&before.id).is_none());
+            assert_eq!(
+                pair.mac.control.rooms().find(&before.id).is_some(),
+                point == "moved"
+            );
+            pair.reopen_target().await;
+            pair.reopen_source("").await;
+            request["step"] = json!(step);
+            let moved = step == "resume" || point == "moved";
+            for _ in 0..2 {
+                let reply = pair
+                    .win
+                    .control
+                    .room_transfer(request.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    reply["roomTransfer"]["phase"],
+                    if moved { "moved" } else { "aborted" },
+                    "{point}: {}",
+                    reply["roomTransfer"]
+                );
+                assert_eq!(pair.win.control.rooms().find(&before.id).is_some(), !moved);
+                assert_eq!(pair.mac.control.rooms().find(&before.id).is_some(), moved);
+            }
+            let owner = if moved { &pair.mac } else { &pair.win };
+            assert_eq!(owner.record().messages, before.messages);
+            assert_eq!(fs::read(memory(owner)).unwrap(), b"keep memory");
+            if let Some(file) = attachment {
+                let root = owner.control.rooms().files().unwrap();
+                assert_eq!(fs::read(file.at(&root).unwrap()).unwrap(), b"attachment");
+            }
+        }
+    }
+}
+
+async fn seven_member_pair() -> Pair {
+    let roots = [Scratch::new(), Scratch::new()];
+    for root in &roots {
+        accounts(root);
+    }
+    seven_member_profiles(roots).await
+}
+
+async fn seven_member_profiles(roots: [Scratch; 2]) -> Pair {
+    let link = Link::default();
+    let names = ["Alpha", "Beta", "Gamma", "Delta", "Idle", "Local"];
+    let mut win = configured_computer(&roots[0], &link, "from", &names).await;
+    let mac = configured_computer(&roots[1], &link, "to", &["Resident"]).await;
+    let members: Vec<_> = win.ids.values().chain(mac.ids.values()).cloned().collect();
+    win.follows("from", "to", &mac).await;
+    win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    win.control
+        .bots()
+        .change(&win.ids["Idle"], |bot| bot.paused = true);
+    mac.follows("to", "from", &win).await;
+    Pair {
+        roots,
+        win,
+        mac,
+        link,
+    }
+}
+
+#[tokio::test]
+async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receiver() {
+    let pair = seven_member_pair().await;
+    let names = ["Alpha", "Beta", "Gamma", "Delta", "Idle", "Local"];
+    let mapping: BTreeMap<_, _> = pair
+        .win
+        .ids
+        .values()
+        .chain(pair.mac.ids.values())
+        .map(|id| (id, id))
+        .collect();
+    let ids = &pair.win.ids;
+    let ctl = &pair.win.control;
+    let moved: Vec<_> = names[..5].iter().map(|n| ids[*n].clone()).collect();
+    for id in &moved {
+        let bot = ctl.bot_by_id(id).unwrap();
+        let dir = std::path::Path::new(&bot.folder).join("skills/sample");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "valid").unwrap();
+        std::fs::write(dir.join("extra.txt"), "hidden fixture body").unwrap();
+        std::fs::write(dir.join("more.txt"), "hidden fixture body").unwrap();
+    }
+    let before = pair.win.record();
+    pair.link.lock().unwrap().clear();
+    let report=ctl.room_transfer(json!({"step":"preview","id":pair.win.room,"target":"to","mapping":mapping,"moveBots":moved,"leader":ids["Alpha"],"release":[],"paused":[ids["Idle"]]})).await.unwrap();
+    let preview = &report["roomTransfer"];
+    assert_eq!(preview["token"], "");
+    let issues = preview["blockers"].as_array().unwrap();
+    assert_eq!(issues.len(), 15, "{issues:?}");
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|s| s.as_str().unwrap().contains("Home conversation"))
+            .count(),
+        5
+    );
+    assert_eq!(preview["conversations"].as_array().unwrap().len(), 5);
+    for name in &names[..5] {
+        for path in ["skills/sample/extra.txt", "skills/sample/more.txt"] {
+            assert!(
+                issues
+                    .iter()
+                    .any(|s| s.as_str().unwrap().contains(&format!("{name} · {path} · ")))
+            );
+        }
+    }
+    assert!(!preview.to_string().contains("hidden fixture body"));
+    assert_eq!(pair.win.record(), before);
+    assert_eq!(ctl.bots().all().len(), 6);
+    assert_eq!(pair.mac.control.bots().all().len(), 1);
+}
+
+#[tokio::test]
+async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
+    use crate::agent::{BackendId, ResumeHandle, types::ProviderCliKind};
+    let pair = seven_member_pair().await;
+    let ids = &pair.win.ids;
+    let ctl = &pair.win.control;
+    let mapping: BTreeMap<_, _> = ids
+        .values()
+        .chain(pair.mac.ids.values())
+        .map(|id| (id, id))
+        .collect();
+    let moved = ["Alpha", "Beta", "Gamma", "Delta", "Idle"].map(|n| &ids[n]);
+    for name in ["Alpha", "Beta", "Idle"] {
+        ctl.bots()
+            .change(&ids[name], |bot| {
+                let native_id = format!("private-home-{name}");
+                bot.home = Some(native_id.clone());
+                bot.sessions = vec![native_id.clone()];
+                bot.home_handle = Some(ResumeHandle {
+                    native_id,
+                    backend: BackendId::ProviderCli(if name == "Beta" {
+                        ProviderCliKind::Antigravity
+                    } else {
+                        ProviderCliKind::ClaudeCode
+                    }),
+                    cwd: None,
+                    checkpoint_cursor: None,
+                    metadata: Default::default(),
+                });
+                if name == "Alpha" {
+                    bot.sessions.push("private-room".into());
+                    bot.room_chats = vec!["private-room".into()];
+                }
+            })
+            .unwrap();
+    }
+    ctl.rooms().change(&pair.win.room, |room| {
+        room.threads
+            .insert(ids["Alpha"].clone(), "private-room".into());
+    });
+    let store = crate::agent::JournalStore::new(pair.roots[0].0.join("agent-journals"));
+    for name in ["Alpha", "Beta", "Gamma", "Idle"] {
+        let bot = ctl.bot_by_id(&ids[name]).unwrap();
+        let backend = bot
+            .home_handle
+            .as_ref()
+            .map(|h| h.backend)
+            .unwrap_or(BackendId::ProviderCli(ProviderCliKind::ClaudeCode));
+        let mut paths = bot.sessions.clone();
+        if name == "Gamma" {
+            paths.push("private-Gamma".into());
+        }
+        for path in paths {
+            let id = ResumeHandle::new(backend, path.clone())
+                .journal_id()
+                .unwrap();
+            let mut header = crate::agent::JournalHeader::new(id, backend);
+            header.cwd = Some(bot.folder.clone().into());
+            header.metadata.insert("catalogNativeId".into(), path);
+            store.create_new(&header).unwrap();
+        }
+    }
+    let mut state = world(&pair.win.chats);
+    for name in ["Gamma", "Delta"] {
+        let bot = ctl.bot_by_id(&ids[name]).unwrap();
+        state["tabs"].as_array_mut().unwrap().push(tab(name,json!({"botChatId":bot.id,"cwd":bot.folder,"sessionPath":format!("private-{name}"),"failure":(name=="Delta").then_some("private-denial")})));
+    }
+    crate::ports::apply_state(
+        ctl.host.port(),
+        pair.win.version.fetch_add(1, Ordering::Relaxed),
+        &state.to_string(),
+    )
+    .unwrap();
+    let before = pair.win.record();
+    pair.link.lock().unwrap().clear();
+    let report=ctl.room_transfer(json!({"step":"preview","id":pair.win.room,"target":"to","mapping":mapping,"moveBots":moved,"leader":ids["Alpha"],"release":[],"paused":[ids["Idle"]]})).await.unwrap();
+    let preview = &report["roomTransfer"];
+    assert_eq!(preview["token"], "");
+    let rows = preview["conversations"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    let chats = |name: &str| {
+        rows.iter().find(|r| r["name"] == name).unwrap()["chats"]
+            .as_array()
+            .unwrap()
+    };
+    assert_eq!(chats("Alpha").len(), 2);
+    assert!(chats("Alpha").iter().any(|c| c["kind"] == "room"));
+    assert!(
+        chats("Alpha")
+            .iter()
+            .any(|c| c["kind"] == "home" && c["provider"] == "claude_code")
+    );
+    assert_eq!(chats("Beta")[0]["provider"], "antigravity");
+    assert_eq!(chats("Gamma")[0]["kind"], "other");
+    assert_eq!(chats("Gamma")[0]["open"], true);
+    assert_eq!(chats("Gamma")[0]["unavailable"], false);
+    assert!(chats("Delta").is_empty());
+    for (name, reason) in [("Gamma", "notSet"), ("Delta", "unverified")] {
+        assert_eq!(
+            rows.iter().find(|r| r["name"] == name).unwrap()["homeReason"],
+            reason
+        );
+    }
+    assert!(
+        preview["blockers"]
+            .to_string()
+            .contains("Gamma · Select and verify")
+    );
+    assert!(
+        preview["blockers"]
+            .to_string()
+            .contains("Cannot verify all conversations together")
+    );
+    assert!(
+        preview["blockers"]
+            .to_string()
+            .contains("Delta · Cannot verify")
+    );
+    assert!(!preview.to_string().contains("private-"));
+    assert_eq!(pair.win.record(), before);
+}
+
+#[tokio::test]
+async fn cached_home_handle_is_inaccessible_while_reserved_or_sealed() {
+    use crate::agent::{BackendId, ResumeHandle, types::ProviderCliKind};
+    use crate::agentctl::journal::ownership::{Claim, Ledger, Phase};
+    let pair = seven_member_pair().await;
+    for (host, name, phase) in [
+        (&pair.win, "Alpha", Phase::Sealed),
+        (&pair.mac, "Resident", Phase::Reserved),
+    ] {
+        let ctl = &host.control;
+        let id = &host.ids[name];
+        let path = "synthetic-home";
+        let bot = ctl
+            .bots()
+            .change(id, |bot| {
+                bot.sessions = vec![path.into()];
+                bot.home = Some(path.into());
+                bot.home_handle = Some(ResumeHandle {
+                    native_id: path.into(),
+                    backend: BackendId::ProviderCli(ProviderCliKind::Antigravity),
+                    cwd: None,
+                    checkpoint_cursor: None,
+                    metadata: Default::default(),
+                });
+            })
+            .unwrap();
+        assert!(ctl.saved_native_bot_handle(id, path).is_ok());
+        let claim = Claim {
+            operation: "a".repeat(64),
+            digest: "b".repeat(64),
+            bots: [id.clone()].into(),
+            room: pair.win.room.clone(),
+            peer: "peer".into(),
+        };
+        {
+            let mut bots = ctl.bots();
+            Ledger::decide(bots.profile().unwrap(), &claim, phase).unwrap();
+            // Simulate stale registration bytes after a crash, even on the
+            // destination where a reservation normally precedes registration.
+            bots.refresh_ownership();
+            assert_eq!(bots.fenced_records(&claim), [bot]);
+        }
+        assert!(ctl.saved_native_bot_handle(id, path).is_err());
+    }
+}

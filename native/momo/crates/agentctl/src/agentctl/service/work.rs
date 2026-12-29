@@ -49,6 +49,8 @@ mod room_files;
 mod room_model;
 mod room_reviews;
 pub mod room_runs;
+pub(super) mod room_transfer;
+mod room_transfer_files;
 mod room_ui;
 mod rooms;
 mod rooms_shared;

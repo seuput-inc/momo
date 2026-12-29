@@ -270,6 +270,9 @@ impl AgentControl {
                 .collect()
         };
         for room in &rooms {
+            if self.room_writable(&room.id).is_err() {
+                continue;
+            }
             let mut asking: Vec<Asking> = self
                 .room_members_of(room)
                 .into_iter()

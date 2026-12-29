@@ -8,6 +8,7 @@ mod paired;
 mod recovery;
 mod reviews;
 mod shared;
+mod transfer;
 mod ui;
 
 use std::collections::BTreeMap;

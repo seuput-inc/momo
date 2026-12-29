@@ -256,7 +256,7 @@ thread_local! {
     pub static PICTURE_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn load(root: &Path, data: &mut String) -> Result<(), AgentError> {
+pub(super) fn load(root: &Path, data: &mut String) -> Result<(), AgentError> {
     if data.starts_with(PREFIX) {
         #[cfg(any(test, feature = "test-support"))]
         PICTURE_READS.with(|reads| reads.set(reads.get() + 1));
