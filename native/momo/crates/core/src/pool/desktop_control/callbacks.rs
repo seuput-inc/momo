@@ -651,14 +651,11 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             };
         }
         "spawnBackend" => {
-            return Ok(json!(
-                pool::selection::worker_start(
-                    &crate::accounts::shared_registry(),
-                    backend(ctx, caller)?,
-                    args
-                )?
-                .backend
-            ));
+            return Ok(json!(pool::selection::local_worker_backend(
+                &crate::accounts::shared_registry(),
+                backend(ctx, caller)?,
+                args
+            )?));
         }
         "spawn" => return spawn(ctx, caller, &args["request"]).await,
         _ => return Err(unsupported(method)),
