@@ -23,6 +23,21 @@ fn later() -> SystemTime {
     SystemTime::now() + TRANSFER_TTL + Duration::from_secs(120)
 }
 
+// A parallel test's child can inherit the scan's flock until exec, even
+// after the scan closed its own descriptors. Only wait in test setup.
+#[cfg(target_os = "macos")]
+pub(super) fn lock_after_scan(file: &File) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < Duration::from_millis(250) {
+        match file.try_lock() {
+            Ok(()) => return,
+            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
+            Err(error) => panic!("cannot lock fixture after scan: {error}"),
+        }
+    }
+    panic!("fixture lock still busy 250 ms after scan");
+}
+
 #[cfg(target_os = "macos")]
 mod attach {
     use super::*;
@@ -219,8 +234,9 @@ mod attach {
         fs::rename(&other, &png).unwrap();
         let reader = File::open(&png).unwrap();
         kept();
-        reader.try_lock().unwrap();
+        lock_after_scan(&reader);
         kept();
+        reader.unlock().unwrap();
         drop(reader);
         let vetoed = scan(profile, profile, later(), false).pop().unwrap();
         assert_eq!(

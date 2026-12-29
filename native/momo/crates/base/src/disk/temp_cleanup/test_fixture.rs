@@ -242,7 +242,7 @@ impl Evidence {
 mod tests {
     use super::super::{
         private_temp, scan, scan_in,
-        tests::{exited_owner, test_digest},
+        tests::{exited_owner, lock_after_scan, test_digest},
     };
     use std::{
         fs::{self, File},
@@ -430,8 +430,9 @@ mod tests {
         fs::rename(&outside, &file).unwrap();
         let held = File::open(&file).unwrap();
         keep_all(path);
-        held.try_lock().unwrap();
+        lock_after_scan(&held);
         keep_all(path);
+        held.unlock().unwrap();
         drop(held);
         let cutoff = file.metadata().unwrap().modified().unwrap();
         File::open(&file).unwrap().set_modified(now).unwrap();
