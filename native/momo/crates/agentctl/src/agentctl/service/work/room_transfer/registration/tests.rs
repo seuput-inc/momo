@@ -176,3 +176,63 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
         }
     }
 }
+
+#[test]
+fn sealed_source_preserves_history_through_unrelated_saves_retry_and_cancel() {
+    for retry in [false, true] {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let (a, b) = (source.path(), target.path());
+        let mut registry = open(a);
+        let mut originals = Vec::new();
+        for id in ["lead", "idle", "third", "fourth", "fifth"] {
+            let mut record = bot(id, a);
+            let chat = format!("room-{id}");
+            record.room_chats.push(chat.clone());
+            record.sessions.push(chat);
+            record.items_seen = 31;
+            registry.add_checked(record.clone()).unwrap();
+            originals.push(record);
+        }
+        registry.add_checked(bot("desk", a)).unwrap();
+        let from = Claim {
+            operation: "3".repeat(64),
+            digest: "4".repeat(64),
+            peer: "target".into(),
+            bots: originals.iter().map(|r| r.id.clone()).collect(),
+            room: "team".into(),
+        };
+        let to = Claim {
+            peer: "source".into(),
+            ..from.clone()
+        };
+        Ledger::decide(b, &to, Ownership::Reserved).unwrap();
+        registry.fail_writes = true;
+        assert!(seal(&mut registry, &from).is_err());
+        assert!(!sealed(&registry, &from).unwrap());
+        drop(registry);
+        // A save by the sixth bot must not drop the five hidden records.
+        let mut live = open(a);
+        live.change("desk", |bot| bot.items_seen = 73).unwrap();
+        drop(live);
+        assert_eq!(open(a).fenced_records(&from), originals);
+        assert_eq!(open(a).all().len(), 1);
+        assert_eq!(open(a).parked_records(&from).unwrap(), originals);
+        if retry {
+            seal(&mut open(a), &from).unwrap();
+            assert!(sealed(&open(a), &from).unwrap());
+        }
+        Ledger::decide(b, &to, Ownership::Cancelled).unwrap();
+        for _ in 0..2 {
+            restore(&mut open(a), &from).unwrap();
+            assert!(Ledger::decide(b, &to, Ownership::Active).is_err());
+            let restored = open(a);
+            assert_eq!(restored.all().len(), 6);
+            assert_eq!(restored.find("desk").unwrap().items_seen, 73);
+            for old in &originals {
+                assert_eq!(restored.find(&old.id), Some(old));
+                assert!(open(b).find(&old.id).is_none());
+            }
+        }
+    }
+}
