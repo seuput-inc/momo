@@ -353,6 +353,17 @@ async function openTarget(binary: string, output: string): Promise<{ bundle: str
 	return { bundle, binary: executable };
 }
 
+// A losing delay kept Bun alive for another 15 s after both packaged smokes passed.
+export async function requireCleanQuit(code: NativeApp["code"]): Promise<void> {
+	const timeout = Promise.withResolvers<"timeout">();
+	const timer = setTimeout(() => timeout.resolve("timeout"), 15_000);
+	try {
+		assert.equal(await Promise.race([code, timeout.promise]), 0, "The actual native app did not quit cleanly");
+	} finally {
+		clearTimeout(timer);
+	}
+}
+
 async function main(): Promise<void> {
 	console.log("test build: release bytes + feature test-automation (tauri-plugin-wdio-webdriver)");
 	const edit = process.env.MOMO_TEST_EDIT_MENU === "1";
@@ -534,11 +545,7 @@ async function main(): Promise<void> {
 		);
 		await driver.evaluate("(setTimeout(()=>window.omp.app.quit(),0),true)");
 		quitRequested = true;
-		assert.equal(
-			await Promise.race([code, delay(15_000).then(() => "timeout")]),
-			0,
-			"The actual native app did not quit cleanly",
-		);
+		await requireCleanQuit(code);
 		console.log(`Actual native smoke passed; evidence: ${profile}`);
 	} catch (error) {
 		await saveFailure(driver, profile, error);

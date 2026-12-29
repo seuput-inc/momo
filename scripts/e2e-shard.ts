@@ -9,7 +9,7 @@ import { writeFileSync } from "node:fs";
 import type { JSONReport, JSONReportSuite } from "@playwright/test/reporter";
 import costs from "./e2e-shard-costs.json";
 import { deal } from "./shard-deal";
-// @smoke seconds per file, averaged by `bun scripts/e2e-shard-costs.ts --release 52081975914 51992139211 51963892837`.
+// @smoke seconds per file, averaged by `bun scripts/e2e-shard-costs.ts --release 52419069422 52412776064 52408962346 52402111304 52400321937`.
 import smokeCosts from "./windows-release-costs.json";
 
 const TEST_SECONDS = 3;

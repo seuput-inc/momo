@@ -22,7 +22,7 @@
 # on Linux, Windows and macOS arm64; single-producer `bins-linux`, `bins-mac` and
 # `bins-win` stage `momo-bin` once per OS. The packagers download checked
 # binaries from this run, independently of cache retention. `mac-smoke`
-# stages its test host alongside `mac`'s shipping host. `win` and
+# stages its test host while the core builds. `win` and
 # `mac` finish pre-staging before consuming `momo-bin`, package `out/`, upload and
 # verify `momo-mac`/`momo-win`; `mac-smoke` and `win-smoke` then run the
 # packaged Tauri WebDriver smoke in parallel with the prior-release update gates
@@ -751,11 +751,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # Run 51941355142 waited 424 s for the whole tauri matrix before spending 300 s on the WebDriver host.
-  # Build it alongside the shipping host. Only open this run's DMG after mac's last check passes.
+  # In 52419069422 the smoke host was ready 293 s before the DMG upload.
+  # Use that slack for the 162 s targets lint. Still run smoke if lint failed or CI supplied it.
   mac-smoke:
-    needs: prepare
-    if: needs.prepare.outputs.release == 'true'
+    needs: [prepare, native-mac-targets]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true'
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
@@ -1038,7 +1039,7 @@ jobs:
   # largest unit, built only after momo-agent's rlib) still linked last beside eight crates' tests, 367-468 s into the
   # build (v0.18.3-v0.18.6); in run 49635843880 that leg took 9m08s and held publish 67 s. Alone it follows the lib
   # chain only, and the remaining crates' leg no longer builds momo-agent's lib, which none of its tests links.
-  # Eight macOS slots cover the three native test legs, both hosts, native test lint, memory and bins-mac.
+  # Eight macOS slots cover the three native test legs, the shipping host, both native lints, memory and bins-mac.
   native:
     name: native (${{ matrix.name }})
     needs: prepare
@@ -1198,7 +1199,7 @@ jobs:
             unit-crates: "!momo_core,momo_agentctl"
     steps: *native-checks
 
-  # Run the slower of the two native lints in the first wave.
+  # Start both native lints in the first wave.
   native-mac-clippy:
     name: native (macos arm64 clippy (tests))
     needs: prepare
@@ -1219,10 +1220,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # In 52412776064 mac freed a slot at +336 s, the remaining tests at +498 s.
   native-mac-targets:
     name: native (macos arm64 clippy (targets))
-    needs: [prepare, mac]
+    needs: prepare
     if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && needs.prepare.outputs.ci_verified != 'true' }}
     runs-on: macos-latest
     timeout-minutes: 25
@@ -1560,7 +1560,7 @@ jobs:
           expected-version: ${{ needs.prepare.outputs.version }}
 
   # In 52148040859 shard 6 started at +112 s and spent 240 s checking out. Start setup
-  # with build. All six shards require its success before downloading this run's out/.
+  # with build. All eight shards require its success before downloading this run's out/.
   windows-app-set:
     needs: prepare
     permissions:
@@ -1676,7 +1676,9 @@ jobs:
               currentShard("windows-app-set / win-e2e (3)") and
               currentShard("windows-app-set / win-e2e (4)") and
               currentShard("windows-app-set / win-e2e (5)") and
-              currentShard("windows-app-set / win-e2e (6)")'
+              currentShard("windows-app-set / win-e2e (6)") and
+              currentShard("windows-app-set / win-e2e (7)") and
+              currentShard("windows-app-set / win-e2e (8)")'
       - name: Check assets
         run: |
           set -euo pipefail
