@@ -2990,6 +2990,16 @@ describe("a paired computer's group", () => {
 });
 
 describe("making and changing a group", () => {
+	it("never turns an edit into a create when the owner changes mid-edit", async () => {
+		await draw(<BotDialogs />);
+		await act(async () => useBotDialogs.setState({ dialog: { kind: "group", room: "r1" } }));
+		expect($("[data-bot-group-dialog]")).toBeTruthy();
+		await act(async () => useBotsStore.setState({ state: { ...answer, rooms: [room({ device: "mini" })] } }));
+		expect($("[data-bot-group-dialog]")).toBeNull();
+		expect($('[role="alert"]')?.textContent).toBe("This group is gone");
+		expect(command).not.toHaveBeenCalled();
+	});
+
 	const pick = (id: string, checked: boolean) =>
 		act(async () => handlers($(`[data-bot-group-member="${id}"] input`)).onChange({ target: { checked } }));
 

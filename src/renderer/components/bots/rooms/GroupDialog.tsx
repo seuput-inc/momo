@@ -9,9 +9,9 @@
 import { useId, useState } from "react";
 import { ROOM_NAME_MAX, type Room, type RoomReplyMode } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
-import { holdsBot, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
+import { holdsBot, roomByKey, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
-import { Checkbox, Input, Select } from "../../common";
+import { Checkbox, Input, Modal, Select } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { BotOwner } from "../BotOwner";
 import { ChoiceLabel, FormDialog, useFormAction } from "../bot-kit";
@@ -19,7 +19,22 @@ import { openRoomPage } from "../bot-page";
 import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { useRoomAway } from "./room-faces";
 
-export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => void }) {
+export function GroupDialog({ edit, onClose }: { edit?: string; onClose: () => void }) {
+	const t = useT();
+	const room = useBotsStore(s => roomByKey(s.state.rooms, edit));
+	// A move can remove the original key while this dialog is open. Never turn an edit into roomCreate.
+	if (edit !== undefined && !room)
+		return (
+			<Modal open onClose={onClose} size="sm" title={t("bots.groups.section")}>
+				<p role="alert" className="text-sc-sm">
+					{t("bots.groups.gone")}
+				</p>
+			</Modal>
+		);
+	return <GroupForm room={room} onClose={onClose} />;
+}
+
+function GroupForm({ room, onClose }: { room?: Room; onClose: () => void }) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
 	const rooms = useBotsStore(s => s.state.rooms);
@@ -45,7 +60,7 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 	const replyMode = shownReplyMode(picked, known);
 	const modes = useReplyModes(known);
 	const submit = () => {
-		if (!ready) return;
+		if (!ready || away !== undefined) return;
 		void run(async () => {
 			if (room) {
 				await command({ action: "roomUpdate", ...toRoom(room), name: name.trim(), bots: [...members], replyMode });
