@@ -15,6 +15,14 @@ pub(super) struct Plan {
     pub target: String,
     pub mapping: BTreeMap<String, String>,
     pub leader: String,
+    /// IDs that change host without changing identity. Retained local and
+    /// remote members are not a transfer just because they map to themselves.
+    #[serde(
+        default,
+        rename = "moveBots",
+        skip_serializing_if = "BTreeSet::is_empty"
+    )]
+    pub move_bots: BTreeSet<String>,
     /// Two existing members keep separate historical identities. Only the
     /// source stops taking new turns once the transfer has been published.
     #[serde(default)]
@@ -43,6 +51,19 @@ impl Plan {
                 .all(valid)
         {
             return fail("Choose one unique bot for every member and a leader on the destination.");
+        }
+        if !self.move_bots.is_empty()
+            && (!self.roles.is_empty()
+                || !self.release.is_empty()
+                || !self.move_bots.contains(&self.leader)
+                || self.paused.contains(&self.leader)
+                || self.mapping.iter().any(|(a, b)| a != b)
+                || self
+                    .move_bots
+                    .iter()
+                    .any(|id| !self.mapping.contains_key(id)))
+        {
+            return fail("Keep existing identities and choose an active moving leader.");
         }
         let mut targets = BTreeSet::new();
         for (old, new) in &self.roles {
@@ -84,6 +105,9 @@ impl AgentControl {
     /// Check both views independently. In particular, a retained source-only bot must
     /// still take questions from the destination. Never broaden reach or unpause a bot.
     pub(super) fn transfer_roster(&self, plan: &Plan, source: Option<&str>) -> R<String> {
+        if !plan.move_bots.is_empty() {
+            return fail("This build cannot publish a complete bot transfer.");
+        }
         let peer = source.unwrap_or(&plan.target);
         let local = self.bots().all().to_vec();
         let across = self.across();
@@ -129,7 +153,11 @@ impl AgentControl {
                     "Roles must move from a source bot to an existing destination member.",
                 );
             }
-            if new == &plan.leader && !on_target {
+            let moving = plan.move_bots.contains(old);
+            if moving && on_target {
+                return fail("Only the current owner can transfer a bot.");
+            }
+            if new == &plan.leader && !on_target && !moving {
                 return fail("Choose a leader on the destination computer.");
             }
             if let Some(bot) = bot {
@@ -261,5 +289,43 @@ impl AgentControl {
         let bytes = serde_json::to_vec(&(plan, name, roster, releases))
             .map_err(|_| Fail::other("Invalid release plan."))?;
         Ok((momo_base::sha256_hex(&bytes), warnings))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ownership_keeps_seven_ids_and_distinguishes_two_residents() {
+        let members: Vec<String> = (0..7).map(|n| format!("member-{n}")).collect();
+        let mapping: BTreeMap<_, _> = members.iter().map(|id| (id, id)).collect();
+        let mut plan: Plan =
+            serde_json::from_value(json!({"id":"group","target":"mac","leader":members[0],
+            "mapping":mapping,"paused":[members[4]],"release":[],"moveBots":&members[..5]}))
+            .unwrap();
+        plan.check(&members).unwrap();
+        let mut room = RoomRecord {
+            id: plan.id.clone(),
+            members: members.clone(),
+            ..Default::default()
+        };
+        for id in &members {
+            room.threads.insert(id.clone(), format!("chat-{id}"));
+        }
+        assert_eq!(plan.active(&room).0, room);
+        assert!(!plan.move_bots.contains(&members[5]));
+        assert!(!plan.move_bots.contains(&members[6]));
+        for i in [4, 5, 6] {
+            plan.leader = members[i].clone();
+            assert!(plan.check(&members).is_err());
+        }
+        plan.leader = members[0].clone();
+        plan.roles.insert(members[0].clone(), members[1].clone());
+        assert!(plan.check(&members).is_err());
+        plan.roles.clear();
+        plan.mapping
+            .insert(members[1].clone(), "replacement".into());
+        assert!(plan.check(&members).is_err());
     }
 }

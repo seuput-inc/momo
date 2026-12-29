@@ -152,7 +152,7 @@ async fn transfer_preview_requires_exact_ids_owner_and_explicit_release() {
     }
     let mut approved = pair.confirm().await;
     for step in ["stage", "activate"] {
-        let forged = json!({"action":"roomTransferPeer", "version":1, "token":approved["token"],
+        let forged = json!({"action":"roomTransferPeer", "version":crate::agentctl::journal::ownership::VERSION, "token":approved["token"],
             "step":step, "digest":"0".repeat(64), "expected":"0".repeat(64)});
         assert!(
             pair.mac
@@ -420,7 +420,7 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
                     vec![pair.mac.ids["Dee"].clone()]
                 );
             } else {
-                let late = json!({"action":"roomTransferPeer","version":1,"token":request["token"],
+                let late = json!({"action":"roomTransferPeer","version":crate::agentctl::journal::ownership::VERSION,"token":request["token"],
                     "step":"activate","digest":progress["digest"]});
                 assert!(
                     pair.mac
@@ -762,7 +762,7 @@ async fn abort_during_installation_keeps_new_release_posts_and_rejects_late_acti
         );
         assert!(pair.mac.control.rooms().find(&before.id).is_none());
     }
-    let late = json!({"action":"roomTransferPeer","version":1,"token":request["token"],
+    let late = json!({"action":"roomTransferPeer","version":crate::agentctl::journal::ownership::VERSION,"token":request["token"],
         "step":"activate","digest":progress["digest"]});
     assert!(
         pair.mac

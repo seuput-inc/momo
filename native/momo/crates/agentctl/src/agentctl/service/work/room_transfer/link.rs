@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::{AgentControl, Fail, R, fail};
 
-const VERSION: u64 = 1;
+use crate::agentctl::journal::ownership::VERSION;
 const PART: usize = 2 * 1024 * 1024;
 // The room and its associated journals have to be decoded together. Refuse oversized
 // snapshots explicitly, before the source is fenced. Never send a truncated feed.
