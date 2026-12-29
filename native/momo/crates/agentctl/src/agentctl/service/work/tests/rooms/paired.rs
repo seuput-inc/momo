@@ -13,6 +13,17 @@ pub(super) type Link = Arc<Mutex<HashMap<&'static str, AgentControl>>>;
 /// The computer `me` with bots `bots` of its own, paired with every other one of `link`. No group is made.
 pub(super) async fn computer(root: &Scratch, link: &Link, me: &'static str, bots: &[&str]) -> Team {
     accounts(root);
+    configured_computer(root, link, me, bots).await
+}
+
+/// Start with the fixture accounts already on disk. A restart must preserve
+/// the receiving profile's account bindings and the imported conversations.
+pub(super) async fn configured_computer(
+    root: &Scratch,
+    link: &Link,
+    me: &'static str,
+    bots: &[&str],
+) -> Team {
     let chats = Chats::default();
     let peers = link.clone();
     let away = move |method: &str, args: &Value| -> Option<Away> {

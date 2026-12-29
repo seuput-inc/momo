@@ -1,0 +1,599 @@
+//! Two separate disposable profiles. Only the paired transport and provider
+//! replies are simulated. The owner takes the normal preview and commit path.
+use super::*;
+use crate::agent::{
+    BackendId, ProviderCliKind, ResumeHandle,
+    backends::direct_api::ConversationMessage,
+    journal::{JournalEntry, JournalHeader, JournalStore},
+};
+use crate::agentctl::journal::{
+    bots::BotRecord,
+    items::{ItemQuestion, ItemRecord},
+    rooms::RoomFile,
+};
+use std::{fs, path::Path};
+
+const MOVING: [&str; 5] = ["Alpha", "Beta", "Gamma", "Delta", "Idle"];
+
+fn profile(root: &Scratch, host: &str) {
+    accounts(root);
+    let path = root.0.join("accounts.json");
+    let mut data: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    for (provider, env, model, vendor) in [
+        (
+            "antigravity",
+            "ANTIGRAVITY_GEMINI_DIR",
+            "gemini-4-neon",
+            "google",
+        ),
+        (
+            "claude_code",
+            "CLAUDE_CONFIG_DIR",
+            "claude-opus-5-5",
+            "anthropic",
+        ),
+    ] {
+        let dir = format!("{provider}/fixture");
+        fs::create_dir_all(root.0.join("accounts").join(&dir)).unwrap();
+        data["accounts"].as_array_mut().unwrap().push(json!({
+            "id":format!("{host}-{provider}"),"kind":"provider_cli",
+            "backend":{"kind":"provider_cli","provider":provider},
+            "enabled":true,"label":provider,
+            "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":dir,
+                           "env_var":env,"secret_ref":provider},
+            "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+            "cachedModels":[{"id":model,"name":model,"provider":vendor}]
+        }));
+    }
+    fs::write(path, serde_json::to_vec(&data).unwrap()).unwrap();
+}
+
+fn message(store: &JournalStore, id: &str, seq: u64, body: ConversationMessage) {
+    store
+        .append_entry(
+            id,
+            &JournalEntry::Message {
+                seq,
+                timestamp_ms: seq,
+                message: body,
+            },
+        )
+        .unwrap();
+}
+
+fn seed_chat(root: &Scratch, bot: &BotRecord, kind: &str) -> ResumeHandle {
+    let backend = bot.backend.unwrap();
+    let mut handle = ResumeHandle::new(backend, format!("fixture-{kind}-{}", bot.id));
+    handle.cwd = Some(bot.folder.clone().into());
+    handle.set_account_id(format!("from-{}", backend.canonical_name()));
+    let id = handle.journal_id().unwrap();
+    let store = JournalStore::new(root.0.join("agent-journals"));
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = handle.cwd.clone();
+    header.model = bot.model.clone();
+    header.metadata = handle.metadata.clone();
+    header
+        .metadata
+        .insert("catalogNativeId".into(), handle.native_id.clone());
+    store.create_new(&header).unwrap();
+    message(
+        &store,
+        &id,
+        1,
+        ConversationMessage::user(format!("{kind}-{}", bot.id)),
+    );
+    message(
+        &store,
+        &id,
+        2,
+        ConversationMessage::assistant("original answer"),
+    );
+    handle
+}
+
+struct Move {
+    pair: Pair,
+    original: RoomRecord,
+    attachment: RoomFile,
+    bots: Vec<BotRecord>,
+    request: Value,
+}
+
+impl Move {
+    async fn new(cut: &str) -> Self {
+        let roots = [Scratch::new(), Scratch::new()];
+        profile(&roots[0], "from");
+        profile(&roots[1], "to");
+        let mut pair = seven_member_profiles(roots).await;
+        let (_, attachment) = attachment_for(&pair, "Alpha").await;
+        let win = &pair.win;
+        let mut bots = vec![];
+        for name in MOVING {
+            let id = &win.ids[name];
+            let mut bot = win.control.bot_by_id(id).unwrap();
+            let (provider, model) = if name == "Beta" {
+                (ProviderCliKind::Antigravity, "gemini-4-neon")
+            } else {
+                (ProviderCliKind::ClaudeCode, "claude-opus-5-5")
+            };
+            bot.backend = Some(BackendId::ProviderCli(provider));
+            bot.model = Some(model.into());
+            bot.managed_folder = Some(true);
+            bot.all_paired = Some(false);
+            bot.reach = vec!["to".into()];
+            bot.host_mcp = Some(vec![]);
+            let folder = Path::new(&bot.folder);
+            fs::write(folder.join("MEMORY.md"), format!("memory-{id}")).unwrap();
+            fs::write(folder.join("SOUL.md"), format!("identity-{id}")).unwrap();
+            let home = seed_chat(&pair.roots[0], &bot, "home");
+            bot.sessions = vec![home.native_id.clone()];
+            bot.home = Some(home.native_id.clone());
+            bot.home_handle = Some(home.clone());
+            if name == "Alpha" {
+                let room = seed_chat(&pair.roots[0], &bot, "room").native_id;
+                bot.sessions.push(room.clone());
+                bot.room_chats = vec![room.clone()];
+                win.control.rooms().change(&win.room, |r| {
+                    r.threads.insert(id.clone(), room);
+                });
+            }
+            win.control.bots().change(id, |b| *b = bot.clone()).unwrap();
+            let mut item = ItemRecord {
+                id: format!("task-{id}"),
+                bot: id.clone(),
+                title: format!("original-{id}"),
+                session: home.native_id,
+                status: "needs_you".into(),
+                question: Some(ItemQuestion {
+                    text: "Which color?".into(),
+                    options: vec!["Blue".into(), "Green".into()],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            item.event(
+                "2026-01-01T00:00:00Z",
+                "owner",
+                "commented",
+                Some("history"),
+            );
+            item.event("2026-01-01T00:01:00Z", "bot", "asked", Some("Which color?"));
+            let mut items = win.control.items();
+            let added = items.add(item).unwrap();
+            items
+                .change(&added.id, |row| {
+                    let asked = row.question.take().unwrap().id;
+                    let event =
+                        row.event("2026-01-01T00:02:00Z", "owner", "answered", Some("Green"));
+                    event.question = Some(asked);
+                    event.request = Some(format!("past-request-{id}"));
+                    row.status = "done".into();
+                    row.closed = Some(crate::clock::wall_ms() as f64);
+                })
+                .unwrap()
+                .unwrap();
+            bots.push(bot);
+        }
+        let resident = &pair.mac.ids["Resident"];
+        let resident_folder = pair.mac.control.bot_by_id(resident).unwrap().folder;
+        fs::write(Path::new(&resident_folder).join("MEMORY.md"), "resident").unwrap();
+        let original = win.record();
+        let mapping: BTreeMap<_, _> = original.members.iter().map(|id| (id, id)).collect();
+        let request = json!({"action":"roomTransfer","step":"preview","target":"to","id":original.id,
+            "leader":win.ids["Alpha"],"mapping":mapping,"moveBots":MOVING.map(|n|&win.ids[n]),
+            "paused":[win.ids["Idle"]],"roles":{},"release":[],"projects":{}});
+        pair.mac.room = original.id.clone();
+        pair.reopen_source(cut).await;
+        Self {
+            pair,
+            original,
+            attachment,
+            bots,
+            request,
+        }
+    }
+
+    async fn confirm(&self) -> Value {
+        let reply = self
+            .pair
+            .win
+            .control
+            .room_transfer(self.request.clone())
+            .await
+            .unwrap();
+        let preview = &reply["roomTransfer"];
+        assert_eq!(preview["blockers"], json!([]));
+        let rows = preview["conversations"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        for bot in &self.bots {
+            let row = rows.iter().find(|row| row["bot"] == bot.id).unwrap();
+            let chats = row["chats"].as_array().unwrap();
+            assert_eq!(chats.len(), bot.sessions.len());
+            assert_eq!(chats.iter().filter(|c| c["kind"] == "home").count(), 1);
+            assert_eq!(
+                chats.iter().filter(|c| c["kind"] == "room").count(),
+                bot.room_chats.len()
+            );
+        }
+        self.assert_owner(false);
+        let mut commit = self.request.clone();
+        commit["step"] = json!("commit");
+        commit["token"] = preview["token"].clone();
+        assert!(commit["token"].as_str().is_some_and(|id| !id.is_empty()));
+        commit
+    }
+
+    async fn reopen(&mut self) {
+        self.pair.reopen_target().await;
+        self.pair.reopen_source("").await;
+    }
+
+    fn assert_owner(&self, moved: bool) {
+        let (owner, other) = if moved {
+            (&self.pair.mac, &self.pair.win)
+        } else {
+            (&self.pair.win, &self.pair.mac)
+        };
+        let room = owner.record();
+        assert_eq!(room.id, self.original.id);
+        assert_eq!(room.members, self.original.members);
+        assert_eq!(room.seen, self.original.seen);
+        assert_eq!(room.messages, self.original.messages);
+        assert_eq!(room.reply_mode, self.original.reply_mode);
+        assert!(other.control.rooms().find(&room.id).is_none());
+        let root = owner.control.rooms().files().unwrap();
+        assert_eq!(
+            fs::read(self.attachment.at(&root).unwrap()).unwrap(),
+            b"attachment"
+        );
+        for source in &self.bots {
+            let id = &source.id;
+            assert!(other.control.bots().find(id).is_none());
+            let bot = owner.control.bot_by_id(id).unwrap();
+            assert_eq!(bot.paused, source.paused);
+            assert_eq!(bot.home, source.home);
+            assert_eq!(bot.backend, source.backend);
+            assert_eq!(bot.model, source.model);
+            assert!(bot.workers.is_empty());
+            assert_eq!(bot.sessions.len(), source.sessions.len());
+            if let Some(room_chat) = room.threads.get(id) {
+                assert_ne!(Some(room_chat), bot.home.as_ref());
+                assert!(bot.is_room_chat(room_chat));
+            }
+            let dir = Path::new(&bot.folder);
+            assert_eq!(
+                fs::read_to_string(dir.join("MEMORY.md")).unwrap(),
+                format!("memory-{id}")
+            );
+            assert_eq!(
+                fs::read_to_string(dir.join("SOUL.md")).unwrap(),
+                format!("identity-{id}")
+            );
+            let items = owner.control.items();
+            let item = items.find(id, "#1").unwrap().unwrap();
+            assert_eq!(item.title, format!("original-{id}"));
+            assert!(item.work.is_none() && item.question.is_none());
+            let answers = item
+                .events
+                .iter()
+                .filter(|e| e.kind == "answered")
+                .collect::<Vec<_>>();
+            assert_eq!(answers.len(), 1);
+            assert_eq!(answers[0].text.as_deref(), Some("Green"));
+            assert!(
+                items
+                    .first_mail(bot.home.as_deref().unwrap())
+                    .unwrap()
+                    .is_none()
+            );
+            if moved {
+                assert_eq!(bot.reach, ["from"]);
+                assert_eq!(bot.host_mcp, Some(Vec::new()));
+                assert!(answers[0].request.is_none());
+                assert_eq!(bot.items_seen, items.latest_event(id));
+            }
+        }
+        assert_eq!(room.threads.len(), self.original.threads.len());
+        let local = &self.pair.win.ids["Local"];
+        let resident = &self.pair.mac.ids["Resident"];
+        assert!(self.pair.win.control.bots().find(local).is_some());
+        assert!(self.pair.mac.control.bots().find(local).is_none());
+        assert!(self.pair.win.control.bots().find(resident).is_none());
+        let dir = self.pair.mac.control.bot_by_id(resident).unwrap().folder;
+        assert_eq!(
+            fs::read_to_string(Path::new(&dir).join("MEMORY.md")).unwrap(),
+            "resident"
+        );
+    }
+
+    fn assert_archived(&self) {
+        assert_eq!(
+            Rooms::export_archived(&self.pair.roots[0].0.join("rooms.json"), &self.original.id)
+                .unwrap(),
+            self.original
+        );
+        let root = self.pair.win.control.rooms().files().unwrap();
+        assert_eq!(
+            fs::read(self.attachment.at(&root).unwrap()).unwrap(),
+            b"attachment"
+        );
+        let store = JournalStore::new(self.pair.roots[0].0.join("agent-journals"));
+        for bot in &self.bots {
+            let source = self
+                .pair
+                .win
+                .control
+                .items()
+                .committed_get(&format!("task-{}", bot.id))
+                .unwrap();
+            assert_eq!(source.title, format!("original-{}", bot.id));
+            assert_eq!(source.events.last().unwrap().text.as_deref(), Some("Green"));
+            let home = bot.home_handle.as_ref().unwrap().journal_id().unwrap();
+            assert_eq!(store.load(&home).unwrap().messages.len(), 2);
+            for thread in &bot.room_chats {
+                let handle = ResumeHandle::new(bot.backend.unwrap(), thread.clone());
+                let room = handle.journal_id().unwrap();
+                assert_ne!(room, home);
+                let history = store.load(&room).unwrap();
+                assert_eq!(history.messages.len(), 2);
+                assert!(
+                    json!(history.messages)
+                        .to_string()
+                        .contains(&format!("room-{}", bot.id))
+                );
+            }
+            assert_eq!(
+                fs::read_to_string(Path::new(&bot.folder).join("MEMORY.md")).unwrap(),
+                format!("memory-{}", bot.id)
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn same_ids_continue_after_restart_with_the_source_offline() {
+    let mut fixture = Move::new("").await;
+    let commit = fixture.confirm().await;
+    let source = &fixture.pair.win.control;
+    let (first, second) = tokio::join!(
+        source.room_transfer(commit.clone()),
+        source.room_transfer(commit.clone())
+    );
+    assert!(first.is_err() || second.is_err());
+    assert_eq!(first.or(second).unwrap()["roomTransfer"]["phase"], "moved");
+    fixture.reopen().await;
+    fixture.assert_owner(true);
+    fixture.assert_archived();
+    let pair = &fixture.pair;
+    pair.mac.goes_offline("from");
+    let source = pair.link.lock().unwrap().remove("from").unwrap();
+    let ctl = &pair.mac.control;
+    let journals = JournalStore::new(pair.roots[1].0.join("agent-journals"));
+    for original in &fixture.bots {
+        let id = &original.id;
+        let home = original.home.as_deref().unwrap();
+        let handle = ctl.saved_native_bot_handle(id, home).unwrap();
+        assert_eq!(handle.backend, original.backend.unwrap());
+        let account = format!("to-{}", handle.backend.canonical_name());
+        assert_eq!(handle.account_id(), Some(account.as_str()));
+        let journal = handle.journal_id().unwrap();
+        let history = journals.load(&journal).unwrap();
+        assert_eq!(history.messages.len(), 2);
+        assert!(
+            json!(history.messages)
+                .to_string()
+                .contains(&format!("home-{id}"))
+        );
+        assert!(history.mail.is_empty());
+        if original.paused {
+            continue;
+        }
+        // Stand in for the provider only, using the handle returned by the host.
+        message(
+            &journals,
+            &journal,
+            history.last_seq + 1,
+            ConversationMessage::user("next question"),
+        );
+        message(
+            &journals,
+            &journal,
+            history.last_seq + 2,
+            ConversationMessage::assistant("next answer"),
+        );
+        let mut items = ctl.items();
+        let item = items.find(id, "#1").unwrap().unwrap().id.clone();
+        items
+            .change(&item, |row| {
+                row.event(
+                    "2026-01-02T00:00:00Z",
+                    "owner",
+                    "commented",
+                    Some("next note"),
+                );
+            })
+            .unwrap()
+            .unwrap();
+    }
+    pair.mac.update(json!({"replyMode":"mentions"})).await;
+    pair.mac.post("@Local check when connected").await;
+    let local = &pair.win.ids["Local"];
+    assert!(pair.mac.record().open_turns(Some(local)).next().is_some());
+    assert_eq!(pair.mac.asked_last(), ["Local"]);
+    pair.link.lock().unwrap().insert("from", source);
+    pair.mac.follows("to", "from", &pair.win).await;
+    pair.mac
+        .until("retained bot received one request", |team| {
+            team.record().threads.contains_key(local)
+        })
+        .await;
+    let thread = pair.mac.record().threads[local].clone();
+    assert_eq!(pair.win.mailed(&tab_id(&thread)).len(), 1);
+    pair.mac.follows("to", "from", &pair.win).await;
+    assert_eq!(pair.win.mailed(&tab_id(&thread)).len(), 1);
+    let after = pair.mac.record();
+    fixture.reopen().await;
+    let pair = &fixture.pair;
+    let retry = pair.win.control.room_transfer(commit).await.unwrap();
+    assert_eq!(retry["roomTransfer"]["phase"], "moved");
+    assert!(pair.win.control.rooms().find(&after.id).is_none());
+    assert_eq!(pair.mac.record().messages, after.messages);
+    for original in &fixture.bots {
+        let id = &original.id;
+        let bot = pair.mac.control.bot_by_id(id).unwrap();
+        assert_eq!(bot.home, original.home);
+        assert_eq!(bot.paused, original.paused);
+        let handle = pair
+            .mac
+            .control
+            .saved_native_bot_handle(id, bot.home.as_deref().unwrap())
+            .unwrap();
+        let history = journals.load(&handle.journal_id().unwrap()).unwrap();
+        let text = json!(history.messages).to_string();
+        assert_eq!(text.matches("original answer").count(), 1);
+        assert_eq!(
+            text.matches("next answer").count(),
+            usize::from(!original.paused)
+        );
+        let items = pair.mac.control.items();
+        let item = items.find(id, "#1").unwrap().unwrap();
+        let count = |s: &str| {
+            item.events
+                .iter()
+                .filter(|e| e.text.as_deref() == Some(s))
+                .count()
+        };
+        assert_eq!(count("history"), 1);
+        assert_eq!(count("next note"), usize::from(!original.paused));
+        assert!(item.work.is_none());
+    }
+    fixture.assert_archived();
+}
+
+#[tokio::test]
+async fn lost_request_or_reply_recovers_one_owner_after_reopening_both_profiles() {
+    for (cut, step, moved) in [
+        ("request", "abort", false),
+        ("request", "resume", true),
+        ("answer", "abort", true),
+        ("answer", "resume", true),
+    ] {
+        let mut fixture = Move::new(cut).await;
+        let mut request = fixture.confirm().await;
+        let result = fixture
+            .pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(result["roomTransfer"]["phase"], "pending");
+        fixture.assert_archived();
+        for bot in &fixture.bots {
+            assert!(fixture.pair.win.control.bot_by_id(&bot.id).is_err());
+            assert_eq!(
+                fixture.pair.mac.control.bot_by_id(&bot.id).is_ok(),
+                cut == "answer"
+            );
+        }
+        fixture.reopen().await;
+        request["step"] = json!(step);
+        for _ in 0..2 {
+            let result = fixture
+                .pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                result["roomTransfer"]["phase"],
+                if moved { "moved" } else { "aborted" }
+            );
+            fixture.assert_owner(moved);
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn receiver_write_failures_preserve_all_five_histories_and_allow_retry_or_cancel() {
+    for (point, step) in [
+        ("snapshot", "preview"),
+        ("plan", "preview"),
+        ("board", "preview"),
+        ("staged", "preview"),
+        ("installing", "resume"),
+        ("files", "abort"),
+        ("origin", "resume"),
+        ("publishing", "abort"),
+        ("moved", "abort"),
+        ("aborted", "abort"),
+    ] {
+        let cancelling = point == "aborted";
+        let mut fixture = Move::new(if cancelling { "request" } else { "" }).await;
+        let mut request = fixture.confirm().await;
+        if cancelling {
+            let pending = fixture
+                .pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(pending["roomTransfer"]["phase"], "pending");
+            fixture.assert_archived();
+            request["step"] = json!("abort");
+        }
+        *fixture.pair.mac.control.transfers.fail_sync.lock().unwrap() = Some(point);
+        let reply = fixture
+            .pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await;
+        assert!(
+            fixture
+                .pair
+                .mac
+                .control
+                .transfers
+                .fail_sync
+                .lock()
+                .unwrap()
+                .is_none(),
+            "{point}"
+        );
+        if step == "preview" {
+            assert!(reply.is_err(), "{point}");
+            fixture.assert_owner(false);
+            fixture.reopen().await;
+            request = fixture.confirm().await;
+        } else {
+            assert_eq!(
+                reply.unwrap()["roomTransfer"]["phase"],
+                "pending",
+                "{point}"
+            );
+            fixture.assert_archived();
+            fixture.reopen().await;
+            request["step"] = json!(step);
+        }
+        let moved = step != "abort" || point == "moved";
+        for _ in 0..2 {
+            let reply = fixture
+                .pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                reply["roomTransfer"]["phase"],
+                if moved { "moved" } else { "aborted" },
+                "{point}"
+            );
+            fixture.assert_owner(moved);
+        }
+    }
+}

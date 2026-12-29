@@ -1,4 +1,6 @@
-use super::paired::{Link, computer};
+mod ownership;
+
+use super::paired::{Link, computer, configured_computer};
 use super::*;
 use crate::agentctl::journal::rooms::{RoomTransfer, Rooms};
 
@@ -242,7 +244,7 @@ impl Pair {
 
     async fn reopen_target(&mut self) {
         self.release(false).await;
-        let mut mac = computer(&self.roots[1], &self.link, "to", &[]).await;
+        let mut mac = configured_computer(&self.roots[1], &self.link, "to", &[]).await;
         mac.ids = self.mac.ids.clone();
         mac.room = self.win.room.clone();
         self.mac = mac;
@@ -481,6 +483,13 @@ async fn transfer_offline_source_defers_only_its_member_until_reconnection() {
 }
 
 async fn add_attachment(pair: &Pair) -> (RoomRecord, crate::agentctl::journal::rooms::RoomFile) {
+    attachment_for(pair, "Ada").await
+}
+
+async fn attachment_for(
+    pair: &Pair,
+    leader: &str,
+) -> (RoomRecord, crate::agentctl::journal::rooms::RoomFile) {
     use momo_remote::web::uploads::LOCAL_DEVICE;
     let file =
         super::files::upload(&pair.roots[0].0, LOCAL_DEVICE, "note.txt", b"attachment").await;
@@ -489,8 +498,9 @@ async fn add_attachment(pair: &Pair) -> (RoomRecord, crate::agentctl::journal::r
         .post_files("file", json!(LOCAL_DEVICE), &[&file])
         .await
         .unwrap();
+    let leader = &pair.win.ids[leader];
     pair.win
-        .update(json!({"replyMode":format!("bot:{}",pair.win.ids["Ada"])}))
+        .update(json!({"replyMode":format!("bot:{leader}")}))
         .await;
     let room = pair.win.record();
     let file = room.messages.last().unwrap().attachments[0].clone();
@@ -1427,10 +1437,17 @@ mod sync_failures {
 
 async fn seven_member_pair() -> Pair {
     let roots = [Scratch::new(), Scratch::new()];
+    for root in &roots {
+        accounts(root);
+    }
+    seven_member_profiles(roots).await
+}
+
+async fn seven_member_profiles(roots: [Scratch; 2]) -> Pair {
     let link = Link::default();
     let names = ["Alpha", "Beta", "Gamma", "Delta", "Idle", "Local"];
-    let mut win = computer(&roots[0], &link, "from", &names).await;
-    let mac = computer(&roots[1], &link, "to", &["Resident"]).await;
+    let mut win = configured_computer(&roots[0], &link, "from", &names).await;
+    let mac = configured_computer(&roots[1], &link, "to", &["Resident"]).await;
     let members: Vec<_> = win.ids.values().chain(mac.ids.values()).cloned().collect();
     win.follows("from", "to", &mac).await;
     win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
