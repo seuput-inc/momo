@@ -2,7 +2,8 @@
  * A long post between bots in a group's room (#1041, #1044), on the dev harness (`?quiet=bot-group&groups=talk`): folded, it is
  * two lines high with Show more at the end of the second; opened, Show less stands under its words. A short one has
  * neither, and a member that had nothing to add is not told under the post, one that failed is. Chromium and WebKit,
- * 1280×860 and 390×844. MOMO_GROUP_FOLD_SHOTS=<dir> writes captures.
+ * 1280×860 and 390×844. MOMO_GROUP_FOLD_SHOTS=<dir> writes captures. Also checks Jump to latest beside an
+ * expanded post. BotRoom.test.tsx covers scroll tracking and posts arriving while reading.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -123,6 +124,37 @@ for (const engine of ["chromium", "webkit"] as const)
 					await context.close();
 				}
 			});
+
+test("Jump to latest stays clear of a long expanded group reply", async () => {
+	browsers.chromium ??= await launchBrowser(chromium);
+	const page = await browsers.chromium.newPage({
+		viewport: { width: 1452, height: 900 },
+		deviceScaleFactor: 1.25,
+		reducedMotion: "reduce",
+	});
+	try {
+		const words = encodeURIComponent(`@Mina ${"Read this long reply one line at a time. ".repeat(120)}`);
+		await page.goto(`${origin}/harness.html?quiet=bot-group&groups=talk&platform=darwin&lang=en&words=${words}`);
+		await page.locator("[data-bot-group-row]").click();
+		const post = page.locator('[data-bot-room-post="2"]');
+		await post.locator("[data-bot-room-fold]").click();
+		const messages = page.locator("[data-bot-room-messages]");
+		await messages.evaluate(box => box.scrollTo(0, 0));
+		const jump = page.getByRole("button", { name: "Jump to latest" });
+		await expect(jump).toBeVisible();
+		const arrow = await jump.boundingBox();
+		const reply = await post.locator(".omp-room-aside").boundingBox();
+		if (!arrow || !reply) throw new Error("Missing jump button or reply");
+		expect(arrow.y).toBeGreaterThan(reply.y);
+		expect(arrow.y + arrow.height).toBeLessThan(reply.y + reply.height);
+		expect(arrow.x + arrow.width).toBeLessThanOrEqual(reply.x);
+		await jump.press("Enter");
+		await expect(jump).toHaveCount(0);
+		expect(await messages.evaluate(box => box.scrollHeight - box.clientHeight - box.scrollTop)).toBeLessThan(1);
+	} finally {
+		await page.close();
+	}
+});
 
 /** Second lines with words, a code block or a table up to their very end. A folded code block shows no bar. */
 const FULL = {

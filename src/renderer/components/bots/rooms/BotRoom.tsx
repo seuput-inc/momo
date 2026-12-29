@@ -507,7 +507,13 @@ function RoomChat({
 							</div>
 						)}
 					</div>
-					<JumpToLatest className="bottom-3" onClick={jump} pinned={view !== "reading"} />
+					{/* Use the margin beside the reading column, or the avatar gutter in a narrow room. */}
+					<JumpToLatest
+						className="bottom-3 w-9 justify-center [&_.omp-jump-label]:hidden"
+						style={{ left: "max(1.5rem, (100% - var(--sc-column-reading)) / 2 - 1.5rem)", paddingInline: 0 }}
+						onClick={jump}
+						pinned={view !== "reading"}
+					/>
 				</div>
 				<div className="omp-composer-region relative shrink-0 bg-transparent pb-3">
 					<div className="omp-composer-shell relative w-full">
