@@ -303,6 +303,96 @@ mod test_steps {
             .unwrap();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cli_turn_options_reach_fresh_and_resumed_processes() {
+        use crate::agent::backends::direct_api::test_support::finished_turn;
+        use crate::agent::effort::{Role, classify};
+        use crate::agent::speed::SpeedMode;
+        use crate::agent::types::{AgentEvent, ApprovalMode, TurnFinishReason};
+
+        async fn capture(adapter: &impl AgentAdapter, dir: &std::path::Path, model: &str) {
+            let mut spec = SessionSpec::new(model, dir);
+            spec.model = Some(model.into());
+            spec.approval_mode = ApprovalMode::FullAccess;
+            let (mut session, mut events) = start_session(adapter, spec).await;
+            let mut auto = TurnInput::text("ultrathink");
+            auto.auto_levels = vec!["low".into(), "high".into()];
+            auto.effort = classify(&auto.prompt, false, Role::Chat, &auto.auto_levels);
+            auto.speed = Some(SpeedMode::Fast);
+            let mut fixed = TurnInput::text("again");
+            fixed.effort = Some("low".into());
+            fixed.speed = Some(SpeedMode::Standard);
+            for input in [auto, fixed] {
+                adapter.send_turn(&session, input).await.unwrap();
+                let events =
+                    tokio::time::timeout(Duration::from_secs(15), finished_turn(&mut events))
+                        .await
+                        .unwrap();
+                assert!(
+                    matches!(
+                        events.last(),
+                        Some(AgentEvent::TurnFinished {
+                            reason: TurnFinishReason::Completed,
+                            ..
+                        })
+                    ),
+                    "{events:?}"
+                );
+            }
+            adapter.stop(&mut session).await.unwrap();
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let claude = write_fake_cli(
+            dir.path(),
+            "claude",
+            r#"#!/bin/sh
+IFS= read -r input
+printf '%s\n' "$@" >> claude.args
+echo '{"type":"result","subtype":"success","session_id":"cl-options"}'
+"#,
+        );
+        capture(
+            &super::ClaudeCliAdapter::with_binary(claude),
+            dir.path(),
+            "claude-opus-5-5",
+        )
+        .await;
+        let args = std::fs::read_to_string(dir.path().join("claude.args")).unwrap();
+        let (first, second) = args.split_once("--resume\ncl-options\n").unwrap();
+        assert!(first.contains("--effort\nhigh\n--model\nclaude-opus-5-5\n--fast-mode\non\n"));
+        assert!(second.contains("--effort\nlow\n--model\nclaude-opus-5-5\n--fast-mode\noff\n"));
+
+        let codex = write_fake_cli(
+            dir.path(),
+            "codex",
+            r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "codex-cli 0.172.0"; exit 0; fi
+cat >/dev/null
+printf '%s\n' "$@" >> codex.args
+echo '{"type":"thread.started","thread_id":"thr-options"}'
+echo '{"type":"turn.started","turn_id":"turn-options"}'
+echo '{"type":"turn.completed"}'
+"#,
+        );
+        capture(
+            &super::CodexCliAdapter::with_binary(codex),
+            dir.path(),
+            "gpt-6.2-sol",
+        )
+        .await;
+        let args = std::fs::read_to_string(dir.path().join("codex.args")).unwrap();
+        let (first, second) = args.split_once("\n-\n").unwrap();
+        assert!(
+            first.contains("-c\nmodel_reasoning_effort=\"high\"\n-c\nservice_tier=\"priority\"\n")
+        );
+        assert!(second.contains("-c\nmodel_reasoning_effort=\"low\"\nresume\n"));
+        assert!(!second.contains("service_tier"));
+        assert!(second.ends_with("thr-options\n-\n"));
+        assert_eq!(args.matches("--model\ngpt-6.2-sol\n").count(), 2);
+    }
+
     /// Send a hit and a miss through the same CLI session. Only the first
     /// outgoing user message may contain the private reference.
     pub(super) async fn home_reference_turns(
