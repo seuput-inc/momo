@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.58] - 2026-12-29
+
+자동 안내 메시지를 새 요청으로 잘못 인식해 끝난 작업의 탭이 닫히지 않던 문제를 고쳤습니다.
+
+- **디스크 정리** — 자동 정리에 실패하면 어떤 항목을 왜 정리하지 못했는지 표시합니다. 프로젝트를 옮긴 뒤 이전 경로에서 정리가 반복해서 실패하던 문제도 고쳤습니다.
+- **봇 대화** — 비공개 저장소를 쓰거나 로그를 남기지 말라는 지시를 대화 학습 중단 요청으로 잘못 해석해 학습 기록이 저장되지 않던 문제를 고쳤습니다.
+
+<!-- en -->
+
+Tabs for completed tasks can now close even when Momo sends an automatic reminder.
+
+- **Disk cleanup** — When automatic cleanup fails, Momo shows which items it couldn’t clean up and why. Moving a project no longer causes repeated cleanup failures at its old location.
+- **Bot chats** — Fixed a bug that prevented Momo from saving lessons from a chat when it mistook instructions to use a private repository or avoid logging for a request to stop learning.
+
 ## [0.18.57] - 2026-12-29
 
 사이드바에서 한 줄에 두 명씩 봇을 보고, 그룹 채팅에서 지금 누가 답하고 있는지 확인할 수 있습니다.
