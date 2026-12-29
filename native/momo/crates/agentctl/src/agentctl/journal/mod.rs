@@ -26,6 +26,7 @@ pub mod call_journal;
 pub mod connector_replies;
 pub mod items;
 pub mod mail_outbox;
+pub mod ownership;
 pub mod pending_cleanups;
 pub(crate) mod ptc;
 pub mod rooms;
