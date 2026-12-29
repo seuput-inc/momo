@@ -594,3 +594,50 @@ fn restart_at_each_cutover_keeps_one_active_owner_and_the_history_of_inactive_me
     assert_eq!(origin().export_room(&full.id).unwrap(), full);
     assert_eq!(peer().all(), &[waiting()]);
 }
+
+#[test]
+fn an_older_writer_can_append_a_group_after_the_private_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let open = || Rooms::new(Some(file.clone()));
+    let mut host = open();
+    host.add(source());
+    host.park_source(&source()).unwrap();
+    // Since v0.18.48 a pre-transfer writer preserves unreadable rows in
+    // place and inserts a newly created group after them.
+    let mut saved: Vec<Box<RawValue>> =
+        serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    let hidden: RoomRecord = serde_json::from_str(saved[0].get()).unwrap();
+    assert!(hidden.id.is_empty() && hidden.name.is_empty());
+    saved.push(serde_json::value::to_raw_value(&waiting()).unwrap());
+    std::fs::write(&file, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let mut reopened = open();
+    assert_eq!(reopened.all(), &[waiting()]);
+    reopened.restore_source(&source()).unwrap();
+    assert_eq!(open().all(), &[source(), waiting()]);
+}
+
+#[test]
+fn a_downgrade_that_loses_the_private_row_cannot_silently_reactivate_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let mut host = Rooms::new(Some(file.clone()));
+    host.add(source());
+    let original = host.export_room("room-original").unwrap();
+    // The service retains the complete source separately before parking.
+    let archive = tempfile::tempdir().unwrap();
+    let copy = archive.path().join("rooms.json");
+    std::fs::copy(&file, &copy).unwrap();
+    host.park_source(&original).unwrap();
+    // v0.18.47 writes back only the rows it understood.
+    let saved = serde_json::to_vec(&[waiting()]).unwrap();
+    std::fs::write(&file, &saved).unwrap();
+    let mut reopened = Rooms::new(Some(file.clone()));
+    assert!(reopened.park_source(&original).is_err());
+    assert!(reopened.restore_source(&original).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), saved);
+    assert_eq!(
+        Rooms::export_archived(&copy, &original.id).unwrap(),
+        original
+    );
+}

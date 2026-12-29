@@ -7,7 +7,8 @@ use crate::disk::saves::SAVES;
 use std::collections::BTreeSet;
 
 /// One optional private row in the same atomic array. No top-level room id or
-/// name, so even an older reader preserves this row without activating it.
+/// name. Readers since v0.18.48 preserve this row without activating it.
+/// Earlier writers can discard it, so this is never the only archival copy.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct Transfers {
@@ -44,20 +45,23 @@ impl Transfers {
     pub(super) fn extract(rows: &mut Vec<Box<RawValue>>) -> Self {
         // Leave unrecognised or damaged private rows to the normal preserved
         // row path. Neither a sweep nor a transfer can then discard data.
-        if let Some(raw) = rows.last()
-            && let Ok(state) = serde_json::from_str::<Self>(raw.get())
-            && state
-                .parked_rooms
-                .iter()
-                .all(|(id, entry)| *id == entry.room.id && validate(&entry.room).is_ok())
-            && state
-                .encoded()
-                .ok()
-                .flatten()
-                .is_some_and(|row| row.get() == raw.get())
-        {
-            rows.pop();
-            return state;
+        // Older writers keep an unknown row at its old index, even when a
+        // new group is appended after it. Never assume it is still last.
+        for (at, raw) in rows.iter().enumerate().rev() {
+            if let Ok(state) = serde_json::from_str::<Self>(raw.get())
+                && state
+                    .parked_rooms
+                    .iter()
+                    .all(|(id, entry)| *id == entry.room.id && validate(&entry.room).is_ok())
+                && state
+                    .encoded()
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| row.get() == raw.get())
+            {
+                rows.remove(at);
+                return state;
+            }
         }
         Self::default()
     }
@@ -285,6 +289,9 @@ impl Rooms {
 
     /// Under the source journal lock, retain the full approved record outside
     /// the live roster. Never run remove(), which drops its attachments.
+    /// Before parking, the service must durably stage the complete source and
+    /// its files outside rooms.json and room-files. A downgrade to v0.18.47
+    /// can lose this private row on write and sweep the files on next load.
     pub fn park_source(&mut self, expected: &RoomRecord) -> Result<(), String> {
         validate(expected)?;
         let rows = self.transfer_rows()?;
