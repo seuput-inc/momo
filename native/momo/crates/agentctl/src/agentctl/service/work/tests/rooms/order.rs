@@ -166,6 +166,44 @@ async fn reports_of_a_turn_that_failed_are_asked_again_and_a_stop_ends_them_all(
 }
 
 #[tokio::test]
+async fn an_answer_that_was_not_posted_neither_loses_nor_repeats_what_waits() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let unposted =
+        json!({ "stopReason": "stop", "reply": "private", "whole": "private\nNO_REPLY" });
+    team.post("Start").await;
+    team.working(&["Ada"], 1).await;
+    for (name, text) in [("Bo", "B-one"), ("Cy", "C-one")] {
+        team.reports(name, text).await;
+    }
+    team.post("Owner now?").await;
+    team.says("Ada", "Started.").await;
+    team.working(&["Ada"], 2).await;
+    // The owner's answer mixed the marker with words: said on that post alone.
+    team.ends("Ada", unposted.clone()).await;
+    let asked = team.asked_on("Owner now?");
+    assert_eq!(asked.state, "failed");
+    assert!(asked.error.unwrap().contains("No reply was posted"));
+    team.working(&["Ada"], 3).await;
+    let told = team.questions("Ada")[2].clone();
+    assert!(
+        told.contains("Bo: B-one") && told.contains("Cy: C-one"),
+        "{told}"
+    );
+    // The same after reports is quiet, and none of them comes again.
+    team.ends("Ada", unposted).await;
+    team.settles().await;
+    for text in ["B-one", "C-one"] {
+        let turn = team.asked_on(text);
+        assert_eq!((turn.state.as_str(), turn.error), ("passed", None));
+    }
+    assert_eq!(team.sent("Ada"), 3);
+    let kept = serde_json::to_string(&team.record()).unwrap();
+    assert!(!kept.contains("private"));
+    assert!(team.is_quiet());
+}
+
+#[tokio::test]
 async fn a_lane_lets_the_owner_go_first_only_while_the_post_can_go_in() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;
