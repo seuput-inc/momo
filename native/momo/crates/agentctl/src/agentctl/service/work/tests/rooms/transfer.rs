@@ -1255,3 +1255,172 @@ async fn staged_restart_keeps_local_queues_and_only_publishes_with_idle_workers(
         }
     }
 }
+
+// Fail the real directory flush after rename, on the receiving writer's
+// thread only. No timers, global fault policy or modified peer requests.
+#[cfg(unix)]
+mod sync_failures {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    impl AgentControl {
+        pub(in crate::agentctl::service::work) fn before_transfer_write(
+            &self,
+            point: &'static str,
+        ) {
+            let mut fault = self.transfers.fail_sync.lock().unwrap();
+            if *fault == Some(point) {
+                if matches!(point, "origin" | "publishing") {
+                    assert!(matches!(
+                        self.rooms.try_lock(),
+                        Err(std::sync::TryLockError::WouldBlock)
+                    ));
+                }
+                *fault = None;
+                crate::disk::tree::FAIL_NEXT_DIR_SYNC.set(true);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn staging_flush_failure_leaves_the_complete_source_active() {
+        for point in ["snapshot", "plan", "board", "staged"] {
+            let mut pair = Pair::new().await;
+            let request = pair.confirm().await;
+            let before = pair
+                .win
+                .control
+                .rooms()
+                .export_room(&pair.win.room)
+                .unwrap();
+            *pair.mac.control.transfers.fail_sync.lock().unwrap() = Some(point);
+            assert!(
+                pair.win.control.room_transfer(request).await.is_err(),
+                "{point}"
+            );
+            assert!(
+                pair.mac
+                    .control
+                    .transfers
+                    .fail_sync
+                    .lock()
+                    .unwrap()
+                    .is_none()
+            );
+            pair.reopen_target().await;
+            pair.reopen_source("").await;
+            assert_eq!(
+                pair.win.control.rooms().export_room(&before.id).unwrap(),
+                before
+            );
+            assert!(pair.mac.control.rooms().find(&before.id).is_none());
+            // A fresh approval can complete without reusing the orphan stage.
+            let next = pair.confirm().await;
+            let reply = pair.win.control.room_transfer(next).await.unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "moved", "{point}");
+            assert!(pair.win.control.rooms().find(&before.id).is_none());
+            assert_eq!(pair.mac.record().messages, before.messages);
+        }
+    }
+
+    #[tokio::test]
+    async fn receiver_flush_failure_keeps_a_complete_copy_and_one_recoverable_owner() {
+        for (point, step) in [
+            ("installing", "resume"),
+            ("files", "abort"),
+            ("memory", "resume"),
+            ("origin", "abort"),
+            ("publishing", "resume"),
+            ("publishing", "abort"),
+            ("moved", "abort"),
+            ("aborted", "abort"),
+            ("rollback", "abort"),
+        ] {
+            let mut pair = Pair::new().await;
+            let cancelling = matches!(point, "aborted" | "rollback");
+            pair.reopen_source(if cancelling { "request" } else { "" })
+                .await;
+            let memory = |team: &Team| {
+                PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("MEMORY.md")
+            };
+            fs::write(memory(&pair.win), b"keep memory").unwrap();
+            let attachment = if point == "memory" {
+                None
+            } else {
+                Some(add_attachment(&pair).await.1)
+            };
+            let before = pair
+                .win
+                .control
+                .rooms()
+                .export_room(&pair.win.room)
+                .unwrap();
+            let mut request = pair.confirm().await;
+            let fault = if point == "memory" { "files" } else { point };
+            *pair.mac.control.transfers.fail_sync.lock().unwrap() = Some(fault);
+            if cancelling {
+                let reply = pair
+                    .win
+                    .control
+                    .room_transfer(request.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(reply["roomTransfer"]["phase"], "pending");
+                request["step"] = json!("abort");
+            }
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "pending", "{point}");
+            assert!(
+                pair.mac
+                    .control
+                    .transfers
+                    .fail_sync
+                    .lock()
+                    .unwrap()
+                    .is_none(),
+                "{point}"
+            );
+            assert_eq!(
+                Rooms::export_archived(&pair.roots[0].0.join("rooms.json"), &before.id).unwrap(),
+                before
+            );
+            assert!(pair.win.control.rooms().find(&before.id).is_none());
+            assert_eq!(
+                pair.mac.control.rooms().find(&before.id).is_some(),
+                point == "moved"
+            );
+            pair.reopen_target().await;
+            pair.reopen_source("").await;
+            request["step"] = json!(step);
+            let moved = step == "resume" || point == "moved";
+            for _ in 0..2 {
+                let reply = pair
+                    .win
+                    .control
+                    .room_transfer(request.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    reply["roomTransfer"]["phase"],
+                    if moved { "moved" } else { "aborted" },
+                    "{point}: {}",
+                    reply["roomTransfer"]
+                );
+                assert_eq!(pair.win.control.rooms().find(&before.id).is_some(), !moved);
+                assert_eq!(pair.mac.control.rooms().find(&before.id).is_some(), moved);
+            }
+            let owner = if moved { &pair.mac } else { &pair.win };
+            assert_eq!(owner.record().messages, before.messages);
+            assert_eq!(fs::read(memory(owner)).unwrap(), b"keep memory");
+            if let Some(file) = attachment {
+                let root = owner.control.rooms().files().unwrap();
+                assert_eq!(fs::read(file.at(&root).unwrap()).unwrap(), b"attachment");
+            }
+        }
+    }
+}

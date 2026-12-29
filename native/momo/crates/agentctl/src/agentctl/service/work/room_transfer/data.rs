@@ -382,6 +382,8 @@ impl AgentControl {
         {
             return fail("The transfer plan is stale.");
         }
+        #[cfg(all(test, unix))]
+        self.before_transfer_write("files");
         self.transfer_files(&snapshot, true)?;
         // File installation can take time. Recheck every displaced room under
         // the same lock that publishes membership and its journal receipt.
@@ -398,10 +400,14 @@ impl AgentControl {
             key: key.into(),
             mapping: changes,
         };
+        #[cfg(all(test, unix))]
+        self.before_transfer_write("origin");
         self.transfers
             .store
             .save(&origin_key(&snapshot.room), &origin)?;
         receipt.phase = Decision::Publishing;
+        #[cfg(all(test, unix))]
+        self.before_transfer_write("publishing");
         let result = self.transfers.store.save(key, receipt).and_then(|()| {
             journal
                 .apply_transfer(&rooms, &snapshot.plan.release)

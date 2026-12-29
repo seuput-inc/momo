@@ -28,6 +28,8 @@ const OUTGOING: &str = "outgoing.json";
 
 pub(in crate::agentctl::service) struct Transfers {
     store: Store,
+    #[cfg(all(test, unix))]
+    pub(super) fail_sync: std::sync::Mutex<Option<&'static str>>,
     owner: Mutex<Option<Attempt>>,
     preparing: std::sync::Mutex<Option<Attempt>>,
     incoming: Mutex<HashMap<String, Offer>>,
@@ -37,6 +39,8 @@ impl Transfers {
     pub(in crate::agentctl::service) fn new(items: Option<&Path>) -> Self {
         Self {
             store: Store::new(items),
+            #[cfg(all(test, unix))]
+            fail_sync: Default::default(),
             owner: Mutex::default(),
             preparing: Default::default(),
             incoming: Mutex::default(),
@@ -513,10 +517,18 @@ impl AgentControl {
                 let bytes = held.upload.take().ok_or_else(offer)?.finish(&token)?;
                 let expected = held.expected.as_str();
                 let rooms = self.verify(peer, &bytes, expected)?;
+                #[cfg(all(test, unix))]
+                self.before_transfer_write("snapshot");
                 let digest = store.archive(&bytes)?;
                 let directory = store.directory(&key)?;
+                #[cfg(all(test, unix))]
+                self.before_transfer_write("plan");
                 rooms.stage(&directory).map_err(Fail::other)?;
+                #[cfg(all(test, unix))]
+                self.before_transfer_write("board");
                 let binding = self.stage_board(&directory, &token, &bytes)?;
+                #[cfg(all(test, unix))]
+                self.before_transfer_write("staged");
                 match store.load::<Receipt>(&key)? {
                     None => store.save(
                         &key,
@@ -574,8 +586,12 @@ impl AgentControl {
                 if receipt.phase == Decision::Aborted {
                     // A prior directory sync may have failed after the rename. Reconfirm
                     // durability before ever authorizing a source to resume.
+                    #[cfg(all(test, unix))]
+                    self.before_transfer_write("aborted");
                     store.save(&key, &receipt)?;
                     if let Some(binding) = &receipt.binding {
+                        #[cfg(all(test, unix))]
+                        self.before_transfer_write("rollback");
                         crate::agentctl::journal::items::transfer::Archive::rollback(
                             &store.directory(&key)?,
                             &mut self.items(),
@@ -595,10 +611,14 @@ impl AgentControl {
                         }
                         if receipt.phase == Decision::Staged {
                             receipt.phase = Decision::Installing;
+                            #[cfg(all(test, unix))]
+                            self.before_transfer_write("installing");
                             store.save(&key, &receipt)?;
                         }
                         self.install(peer, &key, &token, &bytes, &mut receipt)?;
                         receipt.phase = Decision::Moved;
+                        #[cfg(all(test, unix))]
+                        self.before_transfer_write("moved");
                         store.save(&key, &receipt)?;
                         self.bots_changed();
                     }
