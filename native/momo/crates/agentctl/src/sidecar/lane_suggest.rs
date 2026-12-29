@@ -1242,6 +1242,15 @@ mod tests {
                 .any(|f| f["type"] == "next_prompt_config" && f["suggestions"] == false)
         );
         rig.lane.suggest_on_event(&finished());
+        // A replacement lane for a group member stays disabled across tab changes.
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_shown","shown":false}"#,
+        );
+        command(
+            &mut rig.lane,
+            r#"{"type":"next_prompt_shown","shown":true}"#,
+        );
         command(
             &mut rig.lane,
             r#"{"type":"refresh_next_prompt","reason":"refresh"}"#,

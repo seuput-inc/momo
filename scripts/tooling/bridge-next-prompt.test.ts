@@ -382,6 +382,8 @@ it("waits for the host policy before suggesting on an initially hidden bridge", 
 	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
 	await run("next_prompt_set", { suggestions: false, inline: true });
 	await run("next_prompt_shown", { shown: true });
+	await run("next_prompt_shown", { shown: false });
+	await run("next_prompt_shown", { shown: true });
 	await vi.advanceTimersByTimeAsync(SUGGEST_DEBOUNCE_MS);
 	expect(calls).toHaveLength(0);
 });

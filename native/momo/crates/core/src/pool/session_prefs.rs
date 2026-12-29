@@ -404,6 +404,61 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn replacement_lanes_get_the_group_switch_before_visibility() {
+        use crate::agent::{BackendId, ProviderCliKind};
+        use crate::pool::selection::tests::switch_candidate;
+
+        async fn check<T>(
+            requests: &mut UnboundedReceiver<T>,
+            decode: impl Fn(T) -> (String, Value),
+            grouped: bool,
+        ) {
+            let mut enabled = None;
+            loop {
+                let (method, params) = decode(next(requests).await);
+                match method.as_str() {
+                    "next_prompt_set" => enabled = params["suggestions"].as_bool(),
+                    "next_prompt_shown" => {
+                        assert_eq!(enabled, Some(!grouped));
+                        assert_eq!(params["shown"], true);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let (profile, ctx, _) = desktop(&json!({}));
+        ctx.with(|pool| {
+            pool.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            pool.entry_mut("held").unwrap().full = Some(vec![6]);
+        });
+        for grouped in [false, true] {
+            // The owning peer identifies a group member, even on a host with no local bots.
+            ctx.with(|p| p.entry_mut("held").unwrap().peer_group = grouped);
+            let omp = format!("replacement-omp-{grouped}");
+            let (_task, mut calls) = sidecar::register_test_bridge_lane(&omp);
+            switch_candidate(&ctx, &omp, BackendId::Omp);
+            check(&mut calls, std::convert::identity, grouped).await;
+            sidecar::unregister_test_lane(&omp);
+
+            let cli = format!("replacement-cli-{grouped}");
+            let mut commands = sidecar::register_test_command_lane_with_state(
+                &cli,
+                Some(json!({"backend":{"kind":"provider_cli"}})),
+            );
+            switch_candidate(&ctx, &cli, BackendId::ProviderCli(ProviderCliKind::Codex));
+            check(
+                &mut commands,
+                |cmd| (cmd["type"].as_str().unwrap().to_owned(), cmd),
+                grouped,
+            )
+            .await;
+            sidecar::unregister_test_lane(&cli);
+        }
+    }
+
+    #[tokio::test]
     async fn group_policy_follows_live_and_restored_workers_across_devices() {
         let (_profile, ctx, _) = desktop(&json!({}));
         ctx.with(|p| {

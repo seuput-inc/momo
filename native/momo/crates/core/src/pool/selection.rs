@@ -1271,9 +1271,7 @@ impl<'a> Change<'a> {
                     desktop.next.insert(self.tab.into(), 3);
                 }
             });
-            self.ctx.name_lane(self.tab, Some(candidate.id.clone()));
-            candidate.installed = true;
-            self.ctx.page_status(self.tab, &candidate.status);
+            self.attach_candidate(candidate);
         } else if !self.desktop {
             self.ctx.push(&committed);
         }
@@ -1292,6 +1290,14 @@ impl<'a> Change<'a> {
         self.ctx.forward_status(self.tab).await?;
         self.ctx.notify_window_tabs_changed(owner).await?;
         Ok(())
+    }
+
+    fn attach_candidate(&self, candidate: &mut Candidate) {
+        self.ctx.name_lane(self.tab, Some(candidate.id.clone()));
+        candidate.installed = true;
+        self.ctx.page_status(self.tab, &candidate.status);
+        // Ready and bridge events received before ownership bypass the tab's connection hook.
+        super::session_prefs::connected(self.ctx, self.tab, self.target.backend == BackendId::Omp);
     }
 
     fn install_candidate(&self, entry: &mut Entry, preserve: bool, status: &Value) {
@@ -2027,6 +2033,24 @@ impl Pool {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+
+    pub(in crate::pool) fn switch_candidate(ctx: &Ctx, id: &str, backend: BackendId) {
+        let target = Choice::new(backend, "target".into(), None, None);
+        let change = Change::reserve(ctx, 6, "held", target, None).unwrap();
+        let mut candidate = Candidate {
+            id: id.into(),
+            lane: sidecar::local_lane(id).unwrap(),
+            status: json!({"status":"ready"}),
+            pending: Vec::new(),
+            installed: false,
+        };
+        ctx.with(|pool| {
+            let entry = pool.entry_mut("held").unwrap();
+            entry.backend = Some(backend);
+            change.install_candidate(entry, false, &candidate.status);
+        });
+        change.attach_candidate(&mut candidate);
+    }
 
     #[test]
     fn home_owner_keeps_the_saved_model_before_any_catalog_is_ready() {
