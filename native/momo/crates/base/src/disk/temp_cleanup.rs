@@ -293,6 +293,12 @@ impl Candidate {
         if !inspection.fixture.unchanged() {
             return Err("changed");
         }
+        // A hold takes precedence over a failed removal preflight.
+        #[cfg(target_os = "macos")]
+        if let Some(error) = inspection.worker_write_error {
+            removal_failed(report, self.kind(), &self.path, error);
+            return Ok(());
+        }
         match tree.remove(&dir) {
             Ok(()) => report.add(inspection.bytes, 1),
             Err(error) => removal_failed(report, self.kind(), &self.path, error),
