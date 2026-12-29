@@ -472,6 +472,10 @@ fn explain(code: &str, about: &About) -> (&'static str, Vec<Value>) {
                 "No request of this caller has that id: request ids belong to the --caller name that sent them.",
             )],
         ),
+        "app_not_responding" => (
+            "app_not_responding",
+            vec![next_step(&["momo", "agent-context", "--json"], "Check whether Momo is responding.")],
+        ),
         "disconnected" => (
             "disconnected",
             show("Whether the request ran before the connection dropped (this is no exit and no timeout).")
@@ -645,7 +649,7 @@ fn next_step(argv: &[&str], why: &str) -> Value {
     }
 }
 
-/// Why the socket could not be used: `socket_denied` or `app_not_running`.
+/// Why the socket could not be used.
 pub struct Refused {
     pub reason: &'static str,
     pub message: String,
@@ -653,6 +657,13 @@ pub struct Refused {
 
 impl Refused {
     fn connect(error: std::io::Error) -> Self {
+        #[cfg(windows)]
+        if error.raw_os_error() == Some(231) {
+            return Self {
+                reason: "app_not_responding",
+                message: format!("The Momo control pipe is busy ({error})"),
+            };
+        }
         if error.kind() == std::io::ErrorKind::PermissionDenied {
             Self {
                 reason: "socket_denied",
@@ -679,6 +690,10 @@ impl Refused {
 /// `{ok:false,error}` keeps its `code` and `message` of before (`unavailable`, "Momo is not running"); `reason`,
 /// `detail` and `nextSteps` say which refusal it was and what to do.
 fn not_running(io: &mut Io, json: bool, refused: &Refused) -> i32 {
+    if refused.reason == "app_not_responding" {
+        let error = json!({"code":refused.reason, "message":refused.message});
+        return failure(io, json, Some(&error), &About::default());
+    }
     put(io.stderr, &format!("momo: {}\n", refused.message));
     if json {
         let next = match refused.reason {
@@ -1367,6 +1382,14 @@ fn follow(conn: &mut Conn, body: Frame, command: &RunCommand, io: &mut Io) -> i3
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn busy_control_pipe_is_not_an_offline_app() {
+        let refused = Refused::connect(std::io::Error::from_raw_os_error(231));
+        assert_eq!(refused.reason, "app_not_responding");
+        assert!(refused.message.contains("231"));
+    }
 
     #[test]
     fn socket_permission_denial_does_not_report_a_stopped_app() {

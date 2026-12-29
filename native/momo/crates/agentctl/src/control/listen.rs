@@ -350,12 +350,14 @@ async fn next_pipe<T>(
 
 #[tokio::test(start_paused = true)]
 async fn control_recovers_after_a_transient_pipe_creation_error() {
-    let (_shutdown, mut closed) = watch::channel(false);
+    use tokio::time::{Duration, Instant};
+    let (shutdown, mut closed) = watch::channel(false);
+    let start = Instant::now();
     let mut attempts = 0;
     let pipe = next_pipe(
         || {
             attempts += 1;
-            if attempts == 1 {
+            if attempts <= 2 {
                 Err(std::io::Error::from_raw_os_error(231))
             } else {
                 Ok(42)
@@ -365,5 +367,24 @@ async fn control_recovers_after_a_transient_pipe_creation_error() {
     )
     .await;
     assert_eq!(pipe, Some(42));
-    assert_eq!(attempts, 2);
+    assert_eq!(attempts, 3);
+    assert_eq!(start.elapsed(), Duration::from_millis(20 + 40));
+
+    // Closing while the next creation is backing off must not create a replacement.
+    let closing = Instant::now();
+    let (stopped, _) = tokio::join!(
+        biased;
+        next_pipe(
+            || {
+                attempts += 1;
+                assert_eq!(attempts, 4, "retried after shutdown");
+                Err::<(), _>(std::io::Error::from_raw_os_error(231))
+            },
+            &mut closed,
+        ),
+        async { shutdown.send_replace(true) }
+    );
+    assert_eq!(stopped, None);
+    assert_eq!(attempts, 4);
+    assert_eq!(closing.elapsed(), Duration::ZERO);
 }
