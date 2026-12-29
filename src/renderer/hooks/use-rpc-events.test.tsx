@@ -1277,6 +1277,7 @@ describe("useRpcEvents context usage sync", () => {
 				});
 			});
 			await elapse(30);
+			await vi.dynamicImportSettled();
 			await flush();
 			expect([...tools.getState().finishedTools.values()].map(t => t.status)).toEqual(["done", "done", "done"]);
 			expect([...tools.getState().liveTools.keys()]).toEqual(["call-3", "call-4", "late"]);
