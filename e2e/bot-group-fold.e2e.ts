@@ -290,12 +290,7 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 		for (let i = 0; i < n; i++) await frame();
 	};
 	const event = { room: room.id, device: device ?? undefined };
-	const finish = async () => {
-		const turn = { bot: "ada", name: "Ada", state: "asked" as const, at: author.at, delivered: true };
-		const last = messages.at(-1)!;
-		last.turns = [turn];
-		publish();
-		await frame();
+	const write = (lines: number) =>
 		host.emit(live, {
 			...event,
 			reset: true,
@@ -305,22 +300,43 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 					tabId: "room-ada",
 					phase: "writing",
 					at: 0,
-					text: "Text in progress.\n\n".repeat(42),
+					text: "Text in progress.\n\n".repeat(lines),
 				},
 			],
 		});
+	const start = async () => {
+		const turn = { bot: "ada", name: "Ada", state: "asked" as const, at: author.at, delivered: true };
+		const last = post(1);
+		last.turns = [turn];
+		publish();
+		await frame();
+		write(42);
 		await frames(3);
+		return { last, turn };
+	};
+	const finish = async (order: "same frame" | "next frame" | "post first") => {
+		const { last, turn } = await start();
 		const row = box().querySelector<HTMLElement>("[data-bot-room-live]")!;
 		const height = row.offsetHeight;
-		host.emit(live, { ...event, ended: ["ada"] });
-		await Promise.resolve();
-		// Force layout between pushes without letting the scroll or resize callbacks run.
-		if (row.offsetHeight >= height) throw new Error("Live answer did not collapse");
+		const end = () => host.emit(live, { ...event, ended: ["ada"] });
+		if (order !== "post first") {
+			end();
+			await Promise.resolve();
+			// Force layout between pushes without letting the scroll or resize callbacks run.
+			if (row.offsetHeight >= height) throw new Error("Live answer did not collapse");
+			if (order === "next frame") await frame();
+		}
 		last.turns = [{ ...turn, state: "replied" }];
 		const answer = post(42);
 		answer.author = "ada";
 		answer.name = "Ada";
 		publish();
+		await frame();
+		if (order === "post first") {
+			if (!box().querySelector(`[data-bot-room-post="${answer.seq}"]`)) throw new Error("Missing final post");
+			end();
+		}
+		await frame();
 	};
 	let anchor: { post: string; y: number } | undefined;
 	const samples: { top: number; gap: number; y?: number }[] = [];
@@ -355,13 +371,17 @@ async function groupFeed({ changed, live, device }: { changed: string; live: str
 		anchor = { post: row.dataset.botRoomPost!, y: row.getBoundingClientRect().top };
 		samples.length = 0;
 	};
-	return { sample, readMiddle, frames, post, publish, finish, samples, anchor: () => anchor };
+	return { sample, readMiddle, frames, post, publish, start, write, finish, samples, anchor: () => anchor };
 }
 
-for (const engine of ["chromium", "webkit"] as const)
-	test(`Incoming group posts keep the reader's place (${engine})`, async () => {
+for (const [engine, platform] of [
+	["chromium", "win32"],
+	["webkit", "darwin"],
+	["webkit", "mobile"],
+] as const)
+	test(`Incoming group posts keep the reader's place (${engine}, ${platform})`, async () => {
 		browsers[engine] ??= await launchBrowser(ENGINES[engine]);
-		const mobile = engine === "webkit";
+		const mobile = platform === "mobile";
 		const page = await browsers[engine].newPage({
 			viewport: mobile ? SIZES.mobile : SIZES.desktop,
 			hasTouch: mobile,
@@ -375,13 +395,13 @@ for (const engine of ["chromium", "webkit"] as const)
 		};
 		try {
 			await page.goto(
-				`${origin}/harness.html?quiet=bot-group&groups=idle&lang=en&${mobile ? "web=1" : "platform=win32"}`,
+				`${origin}/harness.html?quiet=bot-group&groups=idle&lang=en&${mobile ? "web=1" : `platform=${platform}`}`,
 			);
 			await page.locator("#root > *").first().waitFor();
 			const feed = await page.evaluateHandle(groupFeed, {
 				changed: ITEMS_V2_CHANGED,
 				live: ROOM_LIVE,
-				device: mobile ? "pc-test" : null,
+				device: platform === "win32" ? null : "pc-test",
 			});
 			await open("busy");
 			const box = page.locator("[data-bot-room-messages]");
@@ -390,10 +410,27 @@ for (const engine of ["chromium", "webkit"] as const)
 				await f.frames(4);
 				f.sample();
 			});
-			await feed.evaluate(f => f.finish());
-			await expect(box.locator('[data-bot-room-post="201"]')).toBeAttached();
-			await feed.evaluate(f => f.frames(2));
-			expect(await feed.evaluate(f => Math.max(...f.samples.map(s => Math.abs(s.gap))))).toBeLessThanOrEqual(1);
+			for (let round = 0; round < 3; round++) {
+				for (const order of ["same frame", "next frame", "post first"] as const) {
+					const gap = await feed.evaluate(async (f, order) => {
+						await f.finish(order);
+						return Math.max(...f.samples.map(s => Math.abs(s.gap)));
+					}, order);
+					expect(gap, `${order} in round ${round + 1}`).toBeLessThanOrEqual(1);
+				}
+			}
+			await expect(box.locator('[data-bot-room-post="218"]')).toBeAttached();
+			await feed.evaluate(f => {
+				const aside = f.post(45);
+				aside.hops = 2;
+				aside.turns = [{ bot: "ada", name: "Ada", state: "passed", at: aside.at }];
+				f.publish();
+			});
+			const toggle = box.locator("[data-bot-room-fold]");
+			await toggle.click();
+			await expect(toggle).toHaveAttribute("aria-expanded", "true");
+			await toggle.click();
+			await expect(toggle).toHaveAttribute("aria-expanded", "false");
 			const input = page.locator("[data-bot-room-box] textarea");
 			const originalHeight = await box.evaluate(el => el.clientHeight);
 			await input.fill("Draft\n".repeat(6));
@@ -428,7 +465,7 @@ for (const engine of ["chromium", "webkit"] as const)
 					await f.frames(2);
 				}
 			});
-			await expect(box.locator('[data-bot-room-post="205"]')).toBeAttached();
+			await expect(box.locator('[data-bot-room-post="223"]')).toBeAttached();
 			const tail = await feed.evaluate(f => f.samples);
 			expect(tail.length).toBeGreaterThan(5);
 			expect.soft(tail.filter(s => Math.abs(s.gap) > 1)).toEqual([]);
@@ -457,6 +494,33 @@ for (const engine of ["chromium", "webkit"] as const)
 				reader.samples.filter(s => s.y === undefined || Math.abs(s.y - reader.anchor.y) > 1),
 				JSON.stringify(reader.anchor),
 			).toEqual([]);
+
+			await page.locator("[data-bot-room] [data-jump-to-latest]").click();
+			await feed.evaluate(f => f.start());
+			const end = await box.evaluate(el => el.scrollHeight - el.clientHeight);
+			await expect.poll(() => box.evaluate(el => el.scrollTop)).toBe(end);
+			if (mobile) {
+				// Playwright cannot swipe the native WebKit scroller.
+				await box.evaluate(el => {
+					const touch = (type: string, y: number) =>
+						el.dispatchEvent(
+							Object.assign(new Event(type, { bubbles: true }), { touches: [{ clientX: 10, clientY: y }] }),
+						);
+					touch("touchstart", 10);
+					touch("touchmove", 12);
+					el.scrollTop -= 2;
+				});
+			} else {
+				await box.hover();
+				await page.mouse.wheel(0, -2);
+			}
+			await expect.poll(() => box.evaluate(el => el.scrollTop)).toBe(end - 2);
+			await feed.evaluate(async f => {
+				f.write(60);
+				await f.frames(5);
+			});
+			expect(await box.evaluate(el => el.scrollHeight - el.clientHeight)).toBeGreaterThan(end);
+			expect(await box.evaluate(el => el.scrollTop)).toBe(end - 2);
 		} finally {
 			await page.close();
 		}

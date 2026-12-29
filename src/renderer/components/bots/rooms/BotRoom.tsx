@@ -267,7 +267,8 @@ function useRoomScroll(key: string, empty: boolean, confirmedId: string | undefi
 			wasFollowing &&
 			!last.up &&
 			((top === 0 && content > last.content) || end < previousEnd || viewport > last.viewport);
-		const up = top < last.top && end - top >= 1 && !collapsed;
+		// If the end didn't retreat, even a subpixel move after input belongs to the reader.
+		const up = top < last.top && !collapsed && (end - top >= 1 || (last.up && end >= previousEnd));
 		const down = top > last.top;
 		// A live row or resize can see the reader's move before the scroll event does.
 		const moved = source !== "jump" && last.measured && last.viewport > 0 && (up || down);

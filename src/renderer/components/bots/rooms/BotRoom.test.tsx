@@ -546,6 +546,32 @@ describe("a room's reading position", () => {
 		expect(jumpHidden()).toBe(true);
 	});
 
+	it.each(["wheel", "touch", "ArrowUp", "scrollbar"])(
+		"yields to half a pixel of %s movement during a reply",
+		async input => {
+			const asked = post(3, "owner", "go", [turn("ada", "asked")]);
+			await draw(<BotRoom room={room({ messages: [...messages, asked], lastSeq: 3 })} />);
+			const push = (at: number) =>
+				live({ room: "r1", live: [{ bot: "ada", tabId: "a", phase: "writing", at, text: "x" }] });
+			await push(0);
+			await nextFrame();
+			await resize(scroller());
+			if (input === "wheel") sendInput("wheel", { deltaY: -0.5 });
+			if (input === "ArrowUp") sendInput("keydown", { key: input });
+			if (input === "scrollbar") sendInput("pointerdown", { pointerType: "mouse" });
+			if (input === "touch") {
+				sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
+				sendInput("touchmove", { touches: [{ clientX: 10, clientY: 21 }] });
+			}
+			await scroll(699.5);
+			content += 120;
+			await push(1);
+			await nextFrame();
+			await resize(scroller().querySelector("[role=log]"));
+			expect(scroller().scrollTop).toBe(699.5);
+		},
+	);
+
 	it("lets a reader move away and return in fractional steps", async () => {
 		await scroll(699.5);
 		await scroll(699);
