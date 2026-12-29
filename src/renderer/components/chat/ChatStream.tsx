@@ -396,6 +396,7 @@ function SessionTranscript({
 
 	const parentRef = useRef<HTMLDivElement>(null);
 	const canvasRef = useRef<HTMLDivElement>(null);
+	const rowsRef = useRef<HTMLDivElement>(null);
 	// The rows a picture viewer opened over the transcript checks its pictures against (common/gallery-rows.ts).
 	const [galleryRows] = useState(createGalleryRows);
 	useLayoutEffect(() => galleryRows.set(rowKeys), [galleryRows, rowKeys]);
@@ -480,7 +481,13 @@ function SessionTranscript({
 					// growth its room without resizing the canvas's content box: the observer below watches that one, and
 					// a resize it cannot be told of within the frame is reported as an error of the page.
 					const room = instance.getTotalSize() - canvasHeightRef.current;
-					if (room > 0) canvas.style.paddingBottom = `${room}px`;
+					canvas.style.paddingBottom = room > 0 ? `${room}px` : "";
+					// A shorter reply would leave an empty strip at the bottom of the old canvas
+					// for one paint. Offset the rows by the scroll distance the next commit removes.
+					// A transcript that fits in the viewport stays aligned to the top.
+					const shift = room < 0 ? Math.min(-room, canvasHeightRef.current - view.clientHeight) : 0;
+					const layer = rowsRef.current;
+					if (layer) layer.style.transform = shift > 0 ? `translateY(${shift}px)` : "";
 					scrollTranscriptToTail(instance, view);
 				}
 				followTailRef.current = false;
@@ -574,6 +581,8 @@ function SessionTranscript({
 	});
 	// A different getItemKey invalidates TanStack's layout from row zero, even on a scroll with unchanged rows.
 	const getItemKey = useCallback((index: number) => rowKeys[index] ?? index, [rowKeys]);
+	const shownKeys = shownRowsRef.current.keys;
+	const prefixChanged = shownKeys.length > 0 && shownKeys[0] !== rowKeys[0];
 	const virtualizer = useVirtualizer({
 		count: rows.length,
 		// Before the scroller attaches a zero-height range skips rangeExtractor entirely, dropping a live reply for
@@ -583,13 +592,10 @@ function SessionTranscript({
 		initialOffset: restoreView?.pinned ? 0 : (restoreView?.scrollOffset ?? 0),
 		initialMeasurementsCache: restoredLayout,
 		getItemKey,
-		// The reader's gesture is the only thing that may move the viewport away from
-		// the tail, so the virtualizer never anchors on its own: an end anchor
-		// reconciles on every measurement, and one of those reconciliations landing in
-		// the same frame as a wheel-up drags the reader back to the live edge. Tail
-		// following is the explicit, gesture-vetoed effect below instead, and the
-		// render that prepends a history page anchors itself (below this hook).
-		anchorTo: "start",
+		// A reconnect may replace the front of the transcript without requesting an older
+		// page. Keep the reader's keyed row in range before the shorter canvas clamps the view.
+		// Leave appends, gestures at the tail and explicit page prepends to their own handlers.
+		anchorTo: prefixChanged && !pinnedRef.current && !prependAnchorRef.current ? "end" : "start",
 		// Appends are followed by the explicit `pinned` effect below. Keeping the
 		// virtualizer's independent append follower enabled made a small manual
 		// scroll-up lose to streaming growth before React could unpin the view.
@@ -666,9 +672,7 @@ function SessionTranscript({
 	// tail and back again two frames later (#1009).
 	const tailStartPendingRef = useRef(pinned);
 	const tailRangedRef = useRef(false);
-	const shownKeys = shownRowsRef.current.keys;
-	const regrown = shownKeys.length > 0 && shownKeys !== rowKeys && shownKeys[0] !== rowKeys[0];
-	if ((tailStartPendingRef.current || regrown) && rows.length > 0) {
+	if ((tailStartPendingRef.current || prefixChanged) && rows.length > 0) {
 		tailStartPendingRef.current = false;
 		if (pinnedRef.current) {
 			virtualizer.scrollOffset = Math.max(0, virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0));
@@ -677,11 +681,13 @@ function SessionTranscript({
 	}
 	const totalSize = virtualizer.getTotalSize();
 	const virtualItems = virtualizer.getVirtualItems();
-	// The rendered height takes over from the padding that stood in for it.
+	// The rendered height takes over from the temporary padding or row shift.
 	useLayoutEffect(() => {
 		canvasHeightRef.current = totalSize;
 		const canvas = canvasRef.current;
 		if (canvas?.style.paddingBottom) canvas.style.paddingBottom = "";
+		const layer = rowsRef.current;
+		if (layer?.style.transform) layer.style.transform = "";
 		// The view goes to the rows it was ranged for in the same commit: the follow below runs in a passive effect,
 		// and a frame painted before that showed an empty pane at the old offset.
 		const view = parentRef.current;
@@ -1323,6 +1329,7 @@ function SessionTranscript({
 					    measurement and page, and as the rows' containing block it laid every mounted
 					    row out again each time. */}
 					<div
+						ref={rowsRef}
 						className="omp-transcript-rows"
 						style={{ position: "absolute", top: 0, left: 0, width: "100%", height: 0 }}
 					>
