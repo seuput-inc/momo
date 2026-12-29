@@ -195,25 +195,44 @@ struct FeedKey {
     timeout: u64,
 }
 
-/// Only callers hold the future alive. The last cancellation stops the wire read.
-struct PendingFeed {
+/// Sending is eager. The returned future owns cleanup even if dropped before its first poll.
+/// For a shared feed only the last caller's cancellation stops the wire read.
+struct PendingRequest {
     client: Arc<Client>,
-    key: FeedKey,
+    feed: Option<FeedKey>,
     id: u64,
+    link_id: u64,
     link: wire::Link,
 }
 
-impl Drop for PendingFeed {
+impl PendingRequest {
+    async fn wait(
+        self,
+        answered: oneshot::Receiver<Answer>,
+        method: String,
+        timeout: u64,
+    ) -> Answer {
+        tokio::select! {
+            answer = answered => answer.unwrap_or_else(|_| Err(LinkError::new("remote_offline", "The link closed"))),
+            () = clock::sleep(Duration::from_millis(timeout)) => {
+                Err(LinkError::new("timeout", &format!("{method} timed out after {timeout} ms")))
+            }
+        }
+    }
+}
+
+impl Drop for PendingRequest {
     fn drop(&mut self) {
         let mut requests = self.client.requests();
-        if requests
-            .feeds
-            .get(&self.key)
-            .is_some_and(|(id, _)| *id == self.id)
+        if let Some(key) = &self.feed
+            && requests
+                .feeds
+                .get(key)
+                .is_some_and(|(id, _)| *id == self.id)
         {
-            requests.feeds.remove(&self.key);
+            requests.feeds.remove(key);
         }
-        requests.expire(self.id, self.key.notice.link, &self.link);
+        requests.expire(self.id, self.link_id, &self.link);
     }
 }
 
@@ -1332,21 +1351,17 @@ impl Client {
             Ok(id) => id,
             Err(error) => return Box::pin(async move { Err(error) }),
         };
-        let guard = PendingFeed {
+        let pending = PendingRequest {
             client: self.clone(),
             id,
+            link_id: notice.link,
             link,
-            key: key.clone(),
+            feed: Some(key.clone()),
         };
-        let read = async move {
-            let _guard = guard;
-            tokio::select! {
-                answer = answered => answer.unwrap_or_else(|_| Err(LinkError::new("remote_offline", "The link closed"))),
-                () = clock::sleep(Duration::from_millis(timeout)) => {
-                    Err(LinkError::new("timeout", &format!("{method} timed out after {timeout} ms")))
-                }
-            }
-        }.boxed().shared();
+        let read = pending
+            .wait(answered, method.to_owned(), timeout)
+            .boxed()
+            .shared();
         requests
             .feeds
             .insert(key, (id, read.downgrade().expect("new feed read")));
@@ -1420,20 +1435,19 @@ impl Client {
         timeout_ms: Option<u64>,
     ) -> BoxFuture<'static, Answer> {
         let (answer, answered) = oneshot::channel();
-        let sent = self.send(method, params, Waiter::Core(answer), link);
-        let client = self.clone();
-        let method = method.to_owned();
+        let (id, link_id, link) = match self.send(method, params, Waiter::Core(answer), link) {
+            Ok(sent) => sent,
+            Err(error) => return Box::pin(async move { Err(error) }),
+        };
+        let pending = PendingRequest {
+            client: self.clone(),
+            id,
+            link_id,
+            link,
+            feed: None,
+        };
         let timeout = timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
-        Box::pin(async move {
-            let (id, link_id, link) = sent?;
-            tokio::select! {
-                answer = answered => answer.unwrap_or_else(|_| Err(LinkError::new("remote_offline", "The link closed"))),
-                () = clock::sleep(Duration::from_millis(timeout)) => {
-                    client.expire(id, link_id, &link);
-                    Err(LinkError::new("timeout", &format!("{method} timed out after {timeout} ms")))
-                }
-            }
-        })
+        pending.wait(answered, method.to_owned(), timeout).boxed()
     }
 
     /// A frame of link `link` before main: a `res` answers its request, a `tab.event` goes to its tab, the host's names
@@ -2722,6 +2736,30 @@ mod tests {
         assert_eq!(refused.code, "too_large");
         assert!(commands.try_recv().is_err());
         assert!(client.requests().pending.is_empty());
+        client.close();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dropping_a_request_cancels_only_its_unanswered_read_even_before_first_poll() {
+        let (client, mut commands, dir) = online_client("cancel-read");
+        let kept = client.request("sessions.list", json!({}), None);
+        let list = sent(&mut commands);
+        for polled in [false, true] {
+            let mut read = client.request("sessions.search", json!({}), None);
+            let search = sent(&mut commands);
+            if polled {
+                assert!(futures_util::poll!(&mut read).is_pending());
+            }
+            drop(read);
+            assert_eq!(client.requests().pending.len(), 1);
+            assert_eq!(sent(&mut commands), json!({"t":"cancel","id":search["id"]}));
+            answer_request(&client, &search, &json!([]));
+        }
+        answer_request(&client, &list, &json!(["kept"]));
+        assert_eq!(kept.await.unwrap(), json!(["kept"]));
+        assert!(client.requests().pending.is_empty());
+        assert!(commands.try_recv().is_err());
         client.close();
         let _ = std::fs::remove_dir_all(&dir);
     }
