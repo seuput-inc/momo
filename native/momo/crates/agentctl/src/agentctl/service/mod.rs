@@ -178,7 +178,7 @@ pub struct Mem {
     pub dispatch_turn: HashMap<String, u64>,
     /// Saved sessions the last stored lists showed, by stock id (`#stored`).
     pub stored: OrderedMap<StoredSession>,
-    /// Opened tabs to delete with their auto-close (`throwaway: true`); this launch only (`#throwaway`).
+    /// Tabs eligible for auto-close without a verdict (`throwaway: true`); this launch only (`#throwaway`).
     pub throwaway: HashSet<String>,
     /// The tab that opened each session closed this launch, by `device\npath` (`#closedOpeners`): the newest
     /// `CLOSED_OPENERS_KEPT`. `fates` answers for an older one.

@@ -109,6 +109,8 @@ export interface SidebarFacts {
 	closed: ReadonlySet<string>;
 	/** Bot workers stay in their projects even when the bot has an open Home tab. */
 	botWorkers?: ReadonlySet<string>;
+	/** A review still waiting, running or needing attention on this viewer. */
+	workerReview?: (session: RowSession) => boolean;
 	/**
 	 * The computer's bots' rows (`botRowOwners`): a listed chat belongs to its bot even when its journal names an earlier
 	 * working folder, and any row in a bot's folder is the bot's, never a project row or a chat.
@@ -139,6 +141,8 @@ export interface SidebarFacts {
 }
 
 export interface RowGroup {
+	/** Automatically closed workers stay searchable without a row in the ordinary list. */
+	searchOnly?: RowSession[];
 	/** The group's key and where "new session here" starts: the folder, or a linked worktree's project. */
 	cwd: string;
 	/** Every folder whose sessions the group holds. */
@@ -763,7 +767,10 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		!(children.get(session.path) ?? []).some(child => activityOf(child) !== null);
 
 	const removed = new Set(facts.removed);
-	const drafts = new Map<string, { members: Set<string>; sessions: RowSession[]; folded: RowSession[] }>();
+	const drafts = new Map<
+		string,
+		{ members: Set<string>; sessions: RowSession[]; folded: RowSession[]; searchOnly?: RowSession[] }
+	>();
 	const draftOf = (key: string, member: string) => {
 		let draft = drafts.get(key);
 		if (!draft) {
@@ -785,7 +792,28 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		const listedUnderOpener =
 			opener !== undefined && (!removed.has(groupOf(opener)) || held(opener)) && !finished(opener);
 		if (removed.has(key) && (listedUnderOpener || !held(session))) continue;
-		draftOf(key, session.cwd).sessions.push(session);
+		const draft = draftOf(key, session.cwd);
+		// An opener on a paired row alone is not proof of automatic closure.
+		// Older local owners also keep the closed-child preference.
+		if (
+			facts.botWorkers?.has(session.path) &&
+			(session.autoClosedChild ?? (!session.device && facts.closed.has(session.path))) &&
+			(session.status === "complete" || (session.autoClosedChild && session.status === "unknown")) &&
+			!session.personClosedChild &&
+			!session.childProblem &&
+			session.restoredFamily === undefined &&
+			!session.ownerStatus &&
+			!session.ownerTabId &&
+			!session.liveRef &&
+			!held(session) &&
+			activityOf(session) === null &&
+			!facts.current?.(session) &&
+			!facts.workerReview?.(session) &&
+			!folderOf(session.cwd).worktree
+		) {
+			draft.searchOnly ??= [];
+			draft.searchOnly.push(session);
+		} else draft.sessions.push(session);
 	}
 	for (const session of code) {
 		const key = foldedRoot.get(session.path);
@@ -823,6 +851,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 				cwd: key,
 				members: [...draft.members],
 				sessions: rows,
+				...(draft.searchOnly ? { searchOnly: draft.searchOnly } : {}),
 				sleeping: rows.filter(asleep).map(session => session.path),
 				folded: draft.folded.toSorted(byCreated),
 				listed: addedAt.has(key),
@@ -919,10 +948,12 @@ export function filterSidebarRows(
 	// A session matches when it does or when something it opened does: its family shows with it.
 	const familyMatches = (session: RowSession) => matches(session) || (children.get(session.path) ?? []).some(matches);
 	const groups = allGroups.flatMap(group => {
-		if (facts.nameOf(group.cwd).toLocaleLowerCase().includes(query)) return [{ ...group, sleeping: [] }];
+		const searchable = group.searchOnly ? [...group.sessions, ...group.searchOnly] : group.sessions;
+		if (facts.nameOf(group.cwd).toLocaleLowerCase().includes(query))
+			return [{ ...group, sessions: searchable, sleeping: [] }];
 		const shown = {
 			...group,
-			sessions: group.sessions.filter(familyMatches),
+			sessions: searchable.filter(familyMatches),
 			folded: group.folded.filter(matches),
 			sleeping: [],
 		};

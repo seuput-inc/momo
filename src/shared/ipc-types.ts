@@ -2421,6 +2421,8 @@ export interface SessionInfo {
 	restoredFamily?: string | null;
 	/** Display evidence only: this saved child was closed by the person, not held or active again since. */
 	personClosedChild?: true;
+	/** Owner's latest close record confirms a delivered, successful worker with no later edits. */
+	autoClosedChild?: boolean;
 	/**
 	 * A paired host's row of a session an agent opened there whose last turn failed, or whose finished work has not
 	 * landed, as that host's review list says (`reviewUnmerged`): a device viewing the host lists it as the host does,

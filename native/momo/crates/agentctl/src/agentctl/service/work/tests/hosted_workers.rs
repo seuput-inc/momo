@@ -165,14 +165,16 @@ async fn a_hosted_bot_chats_finished_one_off_workers_close_and_go_through_core_r
                 .collect::<Vec<_>>()
         };
         let done = of_kind("done");
-        // A retired worker leaves its bot one quiet line saying it was deleted.
+        // Automatic retirement keeps the conversation and sends no deletion notice.
         let notes = of_kind("note");
-        assert_eq!(notes.len(), usize::from(retired), "{case}: {notes:?}");
+        assert!(notes.is_empty(), "{case}: {notes:?}");
         assert_eq!(mails.len(), done.len() + notes.len(), "{case}: {mails:?}");
         let state = control.host.state();
         let row = super::super::bots::worker_json(&seen, &state.tabs, None);
         let released = calls(&asked, "release");
-        let deleted = calls(&asked, "deleteStored");
+        for method in ["deleteStored", "deleteSession"] {
+            assert!(calls(&asked, method).is_empty(), "{case}: {method}");
+        }
         let window_close = calls(&asked, "view")
             .iter()
             .any(|args| args["event"]["how"] == "close");
@@ -195,9 +197,6 @@ async fn a_hosted_bot_chats_finished_one_off_workers_close_and_go_through_core_r
             assert_eq!(released[0]["tabId"], WORKER, "{case}");
             assert_eq!(released[0]["expectedTurn"]["turn"], 1, "{case}");
             assert!(!window_close, "{case}: a window close reaches nobody here");
-            assert_eq!(deleted.len(), 1, "{case}: {deleted:?}");
-            assert_eq!(deleted[0]["session"]["path"], SESSION, "{case}");
-            assert_eq!(deleted[0]["onlyIfClosed"], true, "{case}");
             assert_eq!(
                 calls(&asked, "removeSafeWorktree").len(),
                 usize::from(case == "one-off-landed"),
@@ -206,7 +205,6 @@ async fn a_hosted_bot_chats_finished_one_off_workers_close_and_go_through_core_r
         } else {
             assert_eq!(row["state"], "idle", "{case}: it stays as `✓ 대기`");
             assert!(released.is_empty(), "{case}: {released:?}");
-            assert!(deleted.is_empty(), "{case}: {deleted:?}");
             assert!(calls(&asked, "removeSafeWorktree").is_empty(), "{case}");
             assert_eq!(window_close, case == "window-close", "{case}");
         }

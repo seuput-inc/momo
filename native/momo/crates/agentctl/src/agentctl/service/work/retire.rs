@@ -5,7 +5,7 @@
 //!
 //! The safety rules are the tab path's (`auto.rs`): the person's typing (the whole saved transcript), a view, a draft,
 //! and a Momo worktree that is not landed and clean each keep the session. A folder Momo did not make (a plain one, a
-//! main checkout, the person's own linked worktree) is never touched: the saved session goes alone.
+//! main checkout, the person's own linked worktree) is never touched: the saved session stays readable.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -16,21 +16,19 @@ use crate::relock::Relock;
 
 use super::super::AgentControl;
 use super::super::host::{HostState, canonical_local_path_key};
+use super::super::sessions::TabClose;
 use super::super::text::waits;
 use super::super::types::{AgentMessage, ControlTab, StoredSession, TabStatus, WorktreeRef};
 use super::auto::{
     FileStamp, SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp,
 };
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
-use crate::agentctl::journal::session_fates::{FateState, FatedSession};
+use crate::agentctl::journal::session_fates::{FateState, fate_by};
 use crate::sessions::deleted;
 
 /// How long a session kept for a reason that can change (an unlanded worktree, a transcript that could not be read,
 /// a row the list did not show yet) waits before it is judged again.
 const STORED_RECHECK_MS: f64 = 10.0 * 60_000.0;
-
-/// Who a stored retirement names in the session's fate.
-const RETIRED_BY: &str = "Momo (the worker delivered its result)";
 
 /// A local session file's key that a Windows spelling (case, separators, a verbatim prefix) does not change.
 fn file_key(path: &str) -> Option<String> {
@@ -335,7 +333,7 @@ impl AgentControl {
     }
 
     /// The workers a gone opener left (its tab closed, or not back since a relaunch) whose items are over: nobody else
-    /// would ever close them. Resting ones close as an orphan's children do, and their saved sessions retire with the
+    /// would ever close them. Resting ones close as an orphan's children do, and their checkouts are checked by the
     /// stored pass. `only`: just that worker.
     pub(super) async fn retire_orphaned(&self, opener: &str, only: Option<&str>) {
         let candidates: Vec<ControlTab> = {
@@ -358,7 +356,7 @@ impl AgentControl {
         if children.is_empty() {
             return;
         }
-        self.close_orphans(children, None).await;
+        self.close_retired(children, None).await;
         self.retire_stored_workers().await;
     }
 
@@ -376,7 +374,7 @@ impl AgentControl {
     /// The workers a relaunch brought back without their opener: the pool keeps that an agent's open made the tab
     /// (`agent_worker`) but names no opener until the bot's chat is back, so no opener's pass reaches them, and a bot
     /// whose chat stays closed left them for good. Those whose items are over close here, judged as `retire_orphaned`
-    /// judges a restored one, and their saved sessions retire with the stored pass after.
+    /// judges a restored one, and their checkouts are checked by the stored pass afterwards.
     async fn retire_unparented(&self) {
         let candidates: Vec<ControlTab> = {
             let state = self.host.state();
@@ -387,7 +385,18 @@ impl AgentControl {
                 .tabs
                 .iter()
                 .filter(|tab| {
-                    tab.agent_worker && !tab.auto_closable && state.parent_of(&tab.tab_id).is_none()
+                    !tab.auto_closable
+                        && if tab.agent_worker {
+                            state.parent_of(&tab.tab_id).is_none()
+                        } else {
+                            tab.status == TabStatus::Asleep
+                                && tab.device.is_none()
+                                && tab.bot_chat_id.is_none()
+                                && tab.last_run.is_none()
+                                && tab.close_turn.as_ref().is_some_and(|turn| turn.turn == 0)
+                                && tab.opened_by_session.is_some()
+                                && !tab.former_ids.is_empty()
+                        }
                 })
                 .cloned()
                 .collect()
@@ -396,7 +405,7 @@ impl AgentControl {
             .retirable(candidates, |now| now.agent_worker && !now.auto_closable)
             .await;
         if !children.is_empty() {
-            self.close_orphans(children, None).await;
+            self.close_retired(children, None).await;
         }
     }
 
@@ -407,7 +416,7 @@ impl AgentControl {
         &self,
         candidates: Vec<ControlTab>,
         standing: impl Fn(&ControlTab) -> bool + Copy,
-    ) -> Vec<String> {
+    ) -> Vec<(String, &'static str)> {
         let now = self.now();
         let mut children = Vec::new();
         let mut receipts = Receipts::new();
@@ -433,24 +442,115 @@ impl AgentControl {
             {
                 continue;
             }
+            if !tab.agent_worker && !tab.auto_closable {
+                self.close_legacy_worker(&tab).await;
+                continue;
+            }
             if self.unlinked_bot_worker(&tab) {
-                if self.transcript_spares(&tab, now, &mut receipts).await {
-                    self.retire_unlinked_orphan(&tab).await;
+                if let Some(by) = self.transcript_spares(&tab, now, &mut receipts).await {
+                    self.retire_unlinked_orphan(&tab, by).await;
                 }
                 continue;
             }
-            if self.worker_item_finished(&tab) != Some(true)
-                || !self.transcript_spares(&tab, now, &mut receipts).await
-            {
+            if self.worker_item_finished(&tab) != Some(true) {
                 continue;
             }
+            let Some(by) = self.transcript_spares(&tab, now, &mut receipts).await else {
+                continue;
+            };
             // Main's state may have moved while the transcript was read: a later pass judges what it shows then.
             if self.moved_from(&tab, standing) {
                 continue;
             }
-            children.push(tab.tab_id);
+            children.push((tab.tab_id, by));
         }
         children
+    }
+
+    /// Before agentOpened (v0.12), layouts saved the opener session and the
+    /// original tab id. A manual reopen of the same file lacks that tab id.
+    /// Require the actual assignment and its exact terminal report, never a link.
+    async fn close_legacy_worker(&self, tab: &ControlTab) {
+        let (Some(path), Some(opener)) = (
+            tab.session_path.as_deref(),
+            tab.opened_by_session.as_deref(),
+        ) else {
+            return;
+        };
+        let bound = || {
+            let items = self.items();
+            let mut bindings = items.worked_for(path);
+            let Some((item, true)) = bindings.next() else {
+                return false;
+            };
+            bindings.next().is_none()
+                && item.status == "done"
+                && item.question.is_none()
+                && item.work.as_ref().is_some_and(|work| {
+                    work.device.is_none()
+                        && work.session.as_deref() == Some(path)
+                        && work.requested_by == opener
+                        && work
+                            .accepted_tab
+                            .as_ref()
+                            .is_some_and(|id| tab.former_ids.contains(id))
+                })
+        };
+        if path.is_empty()
+            || opener.is_empty()
+            || opener == path
+            || !bound()
+            || self.mailbox.knows(&tab.tab_id)
+            || self.bots().of_session(path).is_some()
+        {
+            return;
+        }
+        let saved = self.saved_ending(tab).await;
+        if !saved.assigned_first
+            || saved.ending.person_prompted
+            || saved.ending.waiting
+            || !self.items().worker_reported(path, |sender, receiver, id| {
+                automatic_id(sender, receiver, &saved).as_deref() == Some(id)
+            })
+            || !bound()
+            || self.mailbox.knows(&tab.tab_id)
+            || self.owed(tab)
+            || !self.children_of(&tab.tab_id).is_empty()
+            || self.moved_from(tab, |now| {
+                !now.agent_worker
+                    && !now.auto_closable
+                    && !now.looked
+                    && !now.resuming
+                    && now.bot_chat_id.is_none()
+                    && now.former_ids == tab.former_ids
+                    && now.opened_by_session == tab.opened_by_session
+            })
+        {
+            return;
+        }
+        let state = self.host.state();
+        if let Some(parent) = state.parent_of(&tab.tab_id)
+            && !state.tabs.iter().any(|t| {
+                t.tab_id == parent
+                    && t.device.is_none()
+                    && t.session_path.as_deref() == Some(opener)
+            })
+        {
+            return;
+        }
+        drop(state);
+        let Some(_mark) = self.mark_closing(&tab.tab_id) else {
+            return;
+        };
+        if matches!(
+            self.close_resting_child(&tab.tab_id, tab).await,
+            Ok(TabClose::Closed)
+        ) {
+            self.fates().closed(
+                self.fated(tab, Some((opener, ""))),
+                saved.closed_by(fate_by::AUTO_CLOSE),
+            );
+        }
     }
 
     /// The pool's original worker flag survives older bot records. Never treat a hand as a spawn.
@@ -630,7 +730,7 @@ impl AgentControl {
 
     /// What the saved session's transcript is now: any change of it is a turn somebody had there since, the person's
     /// too, though its tab is closed again by now. None: no file of this computer that can be read. Quick, never waits:
-    /// the last word before a deletion asks it.
+    /// the last check before checkout removal.
     fn saved_now(&self, path: &str) -> Option<FileStamp> {
         let file = crate::sessions::transcript_file(self.bots().profile(), path)?;
         let meta = std::fs::metadata(file).ok().filter(|meta| meta.is_file())?;
@@ -654,10 +754,13 @@ impl AgentControl {
 
     /// Whether the saved transcript of a tab a relaunch brought back lets it close: the launch's typing mark did not
     /// survive the relaunch, the transcript did. One that cannot be read waits; the person's prompt in it keeps it.
-    async fn transcript_spares(&self, tab: &ControlTab, now: f64, receipts: &mut Receipts) -> bool {
-        let Some(path) = tab.session_path.clone() else {
-            return false;
-        };
+    async fn transcript_spares(
+        &self,
+        tab: &ControlTab,
+        now: f64,
+        receipts: &mut Receipts,
+    ) -> Option<&'static str> {
+        let path = tab.session_path.clone()?;
         let key = (tab.device.clone(), path);
         if self
             .mem()
@@ -665,7 +768,7 @@ impl AgentControl {
             .get(&key)
             .is_some_and(|at| *at > now)
         {
-            return false;
+            return None;
         }
         let saved = self.saved_ending(tab).await;
         let kept = if saved.empty {
@@ -675,14 +778,13 @@ impl AgentControl {
         } else if !self.retirement_delivery(&key.1, &saved, receipts).await {
             now + STORED_RECHECK_MS
         } else {
-            return true;
+            return Some(saved.closed_by(fate_by::ORPHAN));
         };
         self.mem().stored_judged.insert(key, kept);
-        false
+        None
     }
 
-    /// The saved sessions of finished items' workers that no tab holds go, as the tab path deletes a retired
-    /// worker's: once at launch's first sweep (what earlier launches left), on every sweep after, and after
+    /// Reclaim eligible checkouts of saved workers that no tab holds, keeping their journals. Run on every sweep and after
     /// `momo_item done`/`cancel`. One pass at a time; a call during a pass runs it again after.
     pub async fn retire_stored_workers(&self) {
         {
@@ -788,20 +890,20 @@ impl AgentControl {
     ) -> Judged {
         let session_file = file_key(session);
         let isolated;
-        // `read`: the transcript as it was before it is read below.
-        let (row, history, read) = match rows
+        let (row, history) = match rows
             .iter()
             .find(|row| lists(&row.path, session, session_file.as_deref()))
         {
-            Some(row) => (row, None, self.saved_now(&row.path)),
+            Some(row) => (row, None),
             None => {
                 let read = self.saved_now(session);
-                let Some((row, messages)) = crate::sessions::ipc::isolated_worker(session).await
+                let Some((row, messages)) =
+                    crate::sessions::ipc::isolated_worker_row(session).await
                 else {
                     return Judged::Later;
                 };
                 isolated = row;
-                (&isolated, Some(messages), read)
+                (&isolated, Some((messages, read)))
             }
         };
         if self.host.state().deleted_at_path(&row.path, None).is_some()
@@ -818,10 +920,25 @@ impl AgentControl {
         if row.tab_id.is_some() || row.elsewhere.is_some() {
             return Judged::Held;
         }
+        // Only a checkout can be reclaimed. Retained journals outlive the
+        // in-memory verdicts, so rule out other folders before reading them.
+        if row.cwd.is_empty() {
+            return Judged::Settled;
+        }
+        let Some(root) = linked_root(Path::new(&row.cwd)) else {
+            return Judged::Settled;
+        };
+        // Keep the original stamp across the account lookup and checkout checks.
+        let read = history
+            .as_ref()
+            .map_or_else(|| self.saved_now(&row.path), |(_, read)| *read);
+        if !crate::git::momo_made_below(&self.momo_home, &root).await {
+            return Judged::Settled;
+        }
         // The person's own prompt anywhere in it keeps it, as it keeps a tab (`noteUserPrompt`). A transcript that
         // cannot be read proves nothing.
         let messages = match history {
-            Some(messages) => messages,
+            Some((messages, _)) => messages.await.unwrap_or_default(),
             None => self.host.stored_messages(row).await.unwrap_or_default(),
         };
         if messages.is_empty() {
@@ -854,7 +971,7 @@ impl AgentControl {
         if kept() {
             return Judged::Held;
         }
-        let checkout = self.retire_stored_checkout(session, row, read, || !kept());
+        let checkout = self.retire_stored_checkout(session, row, &root, read, || !kept());
         if !checkout.await {
             return Judged::Later;
         }
@@ -869,65 +986,25 @@ impl AgentControl {
         ) {
             return Judged::Held;
         }
-        let row = StoredSession {
-            native_handle: None,
-            ..row.clone()
-        };
-        if let Err(error) = self.host.delete_stored(&row, true).await {
-            if error.has_code("session_open_in_tab") || error.has_code("session_running") {
-                return Judged::Held;
-            }
-            eprintln!(
-                "[auto-close] could not delete retired session {}: {}",
-                row.path,
-                error.message()
-            );
-            return Judged::Later;
-        }
-        {
-            let mut mem = self.mem();
-            mem.stored.delete(&row.id);
-        }
-        self.fates().deleted(
-            FatedSession {
-                native_handle: None,
-                ids: vec![row.id.clone()],
-                path: Some(row.path.clone()),
-                device: None,
-                title: row.title.clone(),
-                hidden: false,
-                cwd: row.cwd.clone(),
-                opened_by_session: None,
-                opened_by_device: None,
-            },
-            RETIRED_BY,
-            None,
-        );
+        // A settled checkout needs no more work this launch. Its journal
+        // remains readable, including through the opener's closed-child record.
         Judged::Settled
     }
 
     /// Whether the session's folder lets it go. Only a worktree Momo made (`momo_made_below`) goes with it, and only
     /// as git removes a landed and clean one (the tab path's `removeSafeWorktree`, never `--force`); while another
     /// open tab works in it, or git cannot read it now, it stays and so does the session. Any other folder (none, a
-    /// plain one, a main checkout, the person's own linked worktree) is never touched: the session goes alone.
+    /// plain one, a main checkout, the person's own linked worktree) is never touched: the session stays readable.
     /// `free`: whether the item is still over and nobody opens the session, asked again just before git removes anything.
     /// `read`: the transcript as it was judged.
     async fn retire_stored_checkout(
         &self,
         session: &str,
         row: &StoredSession,
+        root: &Path,
         read: Option<FileStamp>,
         free: impl Fn() -> bool,
     ) -> bool {
-        if row.cwd.is_empty() {
-            return true;
-        }
-        let Some(root) = linked_root(Path::new(&row.cwd)) else {
-            return true;
-        };
-        if !crate::git::momo_made_below(&self.momo_home, &root).await {
-            return true;
-        }
         // Momo's worktree that git cannot place now (a detached HEAD, a rebase stopped midway, no git) is no proof
         // that nothing in it is unlanded.
         let Some(worktree) = self.host.linked_checkout(&row.cwd, None).await else {
@@ -1117,11 +1194,13 @@ mod tests {
             control
                 .transcript_spares(&tab, 1.0, &mut Default::default())
                 .await
+                .is_some()
         );
         assert!(
             control
                 .transcript_spares(&tab, 1.0, &mut Default::default())
                 .await
+                .is_some()
         );
         assert_eq!(saved_reads(&asked), 1, "the same file is not read again");
         append(&file);
@@ -1129,6 +1208,7 @@ mod tests {
             control
                 .transcript_spares(&tab, 1.0, &mut Default::default())
                 .await
+                .is_some()
         );
         assert_eq!(saved_reads(&asked), 2, "a written file is read again");
 

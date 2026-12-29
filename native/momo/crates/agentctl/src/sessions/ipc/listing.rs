@@ -854,6 +854,23 @@ pub(super) fn decorate(rows: &mut [Value], facts: &Value) {
     }
 }
 
+/// Use the owner's latest close for both local and paired rows, including
+/// native journals. A later edit or manual close invalidates the old result.
+fn worker_closes(rows: &mut [Value], closes: &HashMap<&str, Option<f64>>) {
+    for row in rows {
+        if let Some(at) = closes.get(session_path(row)) {
+            let finished = at.is_some_and(|at| {
+                at > 0.0
+                    && row["modified"]
+                        .as_str()
+                        .and_then(|s| date_parse(s, &Local))
+                        .is_some_and(|time| time as f64 <= at)
+            });
+            row["autoClosedChild"] = json!(finished);
+        }
+    }
+}
+
 async fn owner_catalog(ctx: IpcContext) -> Result<Value, Fault> {
     let index = binding();
     let stock = stock_rows(&ctx, &index).await;
@@ -916,6 +933,11 @@ async fn owner_catalog_from(
             deleted::retain_visible(rows, |row| row["path"].as_str());
             sort(rows);
             decorate(rows, &facts);
+            if let Some(port) = control_port
+                && let Ok(control) = crate::agentctl::service::instance(port)
+            {
+                worker_closes(rows, &control.fates().worker_closes());
+            }
         }
         Ok(result)
     })
@@ -1010,6 +1032,25 @@ pub async fn summary_facts(ctx: IpcContext) -> Result<Value, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_later_prompt_or_person_close_cancels_the_worker_close() {
+        let mut rows = ["finished", "typed", "manual", "unknown"]
+            .map(|path| json!({"path":path,"modified":"2026-12-26T00:00:00Z"}));
+        let at = date_parse("2026-12-26T00:00:00Z", &Local).unwrap() as f64;
+        worker_closes(
+            &mut rows,
+            &HashMap::from([
+                ("finished", Some(at)),
+                ("typed", Some(at - 1.0)),
+                ("manual", None),
+            ]),
+        );
+        assert_eq!(rows[0]["autoClosedChild"], true);
+        assert_eq!(rows[1]["autoClosedChild"], false);
+        assert_eq!(rows[2]["autoClosedChild"], false);
+        assert!(rows[3].get("autoClosedChild").is_none());
+    }
 
     #[test]
     fn live_identity_follows_a_saved_file_but_never_a_reused_tab_id() {
