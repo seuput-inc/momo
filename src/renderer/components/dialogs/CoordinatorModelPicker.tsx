@@ -208,6 +208,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 				sessionRuntimeStore<ModelStore>(effectiveTabId, "model")?.setState({
 					accountId: selection.accountId,
 					model: confirmed,
+					modelPick: Symbol(),
 					chosenModel: null,
 					nativeBackend: option.account.backend.kind !== "omp",
 				});

@@ -22,18 +22,11 @@ import { Gauge, Zap } from "lucide-react";
 import { type ReactNode, useId, useState } from "react";
 import type { ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
-import { useTabRpc } from "../../../lib/tab-rpc";
 import { effortLabel, heldEffort, modelEffortOptions } from "../../../lib/thinking-label";
 import { type SpeedMode, speedModeOf, speedModeOptions, useModelStore } from "../../../stores/model";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { useTabsStore } from "../../../stores/tabs";
-import {
-	applyEffort,
-	pickerEffort,
-	pickerLevels,
-	pickerNative,
-	queueTurnSelection,
-} from "../../../stores/turn-selection";
+import { pickerEffort, pickerLevels, pickerNative, queueTurnSelection } from "../../../stores/turn-selection";
 import { IconButton, SegmentedChoice, StepSlider } from "../../common";
 import { type ThinkingSelector, useThinkingSelector } from "./use-model-label";
 
@@ -45,7 +38,6 @@ export { type ThinkingSelector, useSpeedState, useThinkingLabel, useThinkingSele
  */
 export function ThinkingLevelField({ levels, end }: { levels?: readonly ThinkingLevel[]; end?: ReactNode }) {
 	const t = useT();
-	const rpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 
 	const reported = useModelStore(pickerLevels);
@@ -67,7 +59,7 @@ export function ThinkingLevelField({ levels, end }: { levels?: readonly Thinking
 
 	const select = (level: ThinkingSelector) => {
 		const id = tabId ?? useTabsStore.getState().activeTabId;
-		if (!queueTurnSelection(id, { effort: level })) void applyEffort(id, rpc, level);
+		queueTurnSelection(id, { effort: level });
 	};
 
 	const selected = nativeBackend && available.length < 2 ? picked : current;
