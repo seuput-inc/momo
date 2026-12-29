@@ -449,8 +449,12 @@ function RequestCard({
 				size={16}
 			/>
 			<A2uiSurface
-				className={cx("font-medium", bot && "max-w-[40%] shrink-0", INLINE_ACTION, PLAIN)}
-				fallback={<span>{bot?.name ?? target.name}</span>}
+				className={cx(
+					"max-w-[40%] shrink-0 font-medium [&_[data-a2ui-row]]:flex-nowrap [&_p]:truncate",
+					INLINE_ACTION,
+					PLAIN,
+				)}
+				fallback={<span className="max-w-[40%] shrink-0 truncate">{bot?.name ?? target.name}</span>}
 				messages={requestSurface(
 					bot?.name ?? target.name,
 					target.device ? t("chat.botCards.request.onDevice", { device: target.device }) : "",

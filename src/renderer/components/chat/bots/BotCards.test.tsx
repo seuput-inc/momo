@@ -140,6 +140,29 @@ describe("bot card surfaces", () => {
 		expect(open).toHaveBeenCalledTimes(2);
 		expect(open).toHaveBeenCalledWith(bot);
 	});
+	it("keeps a remote bot and device on one line while a long request yields space", async () => {
+		const message = "오너가 맥북 유유의 모든 업무를 데스크탑 유유로 이관하도록 요청했습니다. ".repeat(8).trim();
+		await render(
+			<BotToolCard
+				kind="botRequests"
+				toolName="momo_session_send"
+				args={{ session: "bot:유유@데스크탑", message }}
+				failed={false}
+				result={{}}
+			/>,
+		);
+		const target = document.querySelector("[data-a2ui-system-surface]");
+		expect(target?.textContent).toContain("유유");
+		expect(target?.textContent).toContain("데스크탑");
+		expect(target?.classList.contains("shrink-0")).toBe(true);
+		expect(target?.className).toContain("max-w-[40%]");
+		expect(target?.className).toContain("[&_[data-a2ui-row]]:flex-nowrap");
+		expect(target?.className).toContain("[&_p]:truncate");
+		const summary = document.querySelector("[aria-expanded=false]");
+		expect(summary?.querySelector(".truncate")?.textContent).toContain(message);
+		await click(summary);
+		expect(summary?.getAttribute("aria-expanded")).toBe("true");
+	});
 	it("uses the remote name, exposes a failed report and expands its Markdown", async () => {
 		await render(
 			<BotToolCard
