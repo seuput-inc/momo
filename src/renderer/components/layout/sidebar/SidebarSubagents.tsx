@@ -39,6 +39,7 @@ import { cx, formatElapsed, formatTimeAgo, formatTokens } from "../../../lib/for
 import { useT } from "../../../lib/i18n";
 import { useNowTick } from "../../../lib/now-tick";
 import { type TabRpc, useTabRpc } from "../../../lib/tab-rpc";
+import { summariesOf, useHostedSessionsStore } from "../../../stores/hosted-sessions";
 import { useSessionStore } from "../../../stores/session";
 import {
 	SessionRuntimeProvider,
@@ -672,13 +673,21 @@ export const SidebarSubagents = memo(function SidebarSubagents({
 	tabId,
 	sessionKey,
 	opened = NO_OPENED,
-	agents = NO_AGENTS,
+	localSummaryPath,
+	agents: supplied = NO_AGENTS,
 }: {
 	tabId: string | null;
 	sessionKey: string;
 	opened?: readonly FamilyOpened[];
+	/** Exact key from the matched local summary, including a tab's pre-save key. */
+	localSummaryPath?: string;
 	agents?: readonly SummaryAgent[];
 }) {
+	const agents = useHostedSessionsStore(s =>
+		localSummaryPath === undefined
+			? supplied
+			: (summariesOf(s, undefined).find(row => row.sessionPath === localSummaryPath)?.agents ?? NO_AGENTS),
+	);
 	const runtime = useTabSessionRuntime(tabId);
 	if (!runtime) return <DetachedGroup agents={agents} opened={opened} sessionKey={sessionKey} tabId={tabId ?? ""} />;
 	return (
