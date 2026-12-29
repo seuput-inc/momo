@@ -15,7 +15,10 @@ use super::storage::sql;
 use super::{ItemMail, ItemRecord, Items, MemoryChange, QuestionEntry, STATUSES};
 use crate::agentctl::rules::mail::Mail;
 
+// Both forms of transfer use the same full-history reader and validation.
 mod chats;
+#[path = "ownership.rs"]
+pub mod ownership;
 mod view;
 pub use chats::Transcripts;
 pub use view::{moved, owner_history};

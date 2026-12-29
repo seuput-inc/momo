@@ -106,6 +106,7 @@ pub struct MemoryRow {
 impl Items {
     /// Records `change` (masked) as a row of `bot`'s history at `at`, and drops rows past its age and count.
     pub fn memory_append(&mut self, bot: &str, change: &MemoryChange, at: f64) -> io::Result<()> {
+        self.writable(bot)?;
         if change.is_empty() {
             return Ok(());
         }
@@ -121,6 +122,9 @@ impl Items {
 
     /// `bot`'s history as of `now`, newest first: rows past 90 days are dropped from disk first, so none is read.
     pub fn memory_history(&mut self, bot: &str, now: f64) -> io::Result<Vec<MemoryRow>> {
+        if self.access().blocked(bot) {
+            return Ok(Vec::new());
+        }
         let tx = self.db.transaction().map_err(sql)?;
         prune(&tx, bot, now)?;
         let rows = {
@@ -170,6 +174,11 @@ impl Items {
         session: &str,
         after: u64,
     ) -> io::Result<Vec<super::ItemEvent>> {
+        if self.access().blocked(bot) {
+            return Ok(Vec::new());
+        }
+        let baseline = self.moves.baseline(bot);
+        let after = after.max(baseline);
         let mut stmt = self
             .db
             .prepare(
@@ -178,7 +187,7 @@ impl Items {
              JOIN item i ON i.id=c.item JOIN item_event e ON e.item=i.id
              WHERE i.bot=?2 AND json_extract(i.current_json,'$.session')=?3
                AND json_extract(i.current_json,'$.status')='done'
-               AND json_extract(e.event_json,'$.actor')='owner'
+               AND e.id > ?4 AND json_extract(e.event_json,'$.actor')='owner'
                AND json_extract(e.event_json,'$.kind') IN ('answered','commented')
                AND (e.id > ?1 OR (
                  EXISTS (SELECT 1 FROM item_event d WHERE d.item=i.id AND d.id > ?1
@@ -191,9 +200,10 @@ impl Items {
              ORDER BY e.id",
             )
             .map_err(sql)?;
-        stmt.query_map(params![after as i64, bot, session], |row| {
-            row.get::<_, String>(0)
-        })
+        stmt.query_map(
+            params![after as i64, bot, session, baseline as i64],
+            |row| row.get::<_, String>(0),
+        )
         .map_err(sql)?
         .map(|row| Ok(serde_json::from_str(&row.map_err(sql)?)?))
         .collect()

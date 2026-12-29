@@ -324,7 +324,8 @@ fn damaged_or_missing_sqlite_is_never_replaced_with_the_original() {
         "DROP TABLE bot_memory_change",
         "DROP TABLE question_history",
         "DROP INDEX question_history_at",
-        "PRAGMA user_version=5",
+        "DROP TABLE item_move",
+        "PRAGMA user_version=6",
         "PRAGMA application_id=0",
     ] {
         fs::write(&database, &clean).unwrap();
@@ -383,7 +384,7 @@ fn batch_receipts_and_chat_intents_survive_reload_and_removal_keeps_the_high_wat
     Connection::open(path.with_extension("sqlite3"))
         .unwrap()
         .execute_batch(
-            "DROP INDEX item_mail_wake; DROP INDEX item_mail_session; DROP TABLE bot_memory_change;
+            "DROP TABLE item_move; DROP INDEX item_mail_wake; DROP INDEX item_mail_session; DROP TABLE bot_memory_change;
              DROP TABLE question_history; DROP TABLE question_owner;
              PRAGMA user_version=1;",
         )
@@ -1436,7 +1437,7 @@ fn a_store_from_before_the_history_gains_it_once_and_keeps_its_owner_id() {
     Connection::open(file.with_extension("sqlite3"))
         .unwrap()
         .execute_batch(
-            "DROP TABLE question_history; DROP TABLE question_owner; PRAGMA user_version=3;",
+            "DROP TABLE item_move; DROP TABLE question_history; DROP TABLE question_owner; PRAGMA user_version=3;",
         )
         .unwrap();
     let mut items = Items::new(Some(file.clone())).unwrap();

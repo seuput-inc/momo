@@ -67,7 +67,7 @@ fn stamp(item: &mut ItemRecord, start: usize, next: &mut u64) -> io::Result<()> 
 }
 
 /// The current row carries no history. Append only the supplied suffix; restore the v1 tail by move.
-fn save_row(
+pub(super) fn save_row(
     tx: &Transaction<'_>,
     item: &mut ItemRecord,
     start: usize,
@@ -228,6 +228,9 @@ impl Items {
     }
 
     pub fn new_board(&mut self, bot: &str) {
+        if self.access().blocked(bot) {
+            return;
+        }
         // Another call can publish the first item between bot registration and this notification.
         if self.numbers.last_issued.contains_key(bot)
             || self.items.iter().any(|item| item.bot == bot)
@@ -245,6 +248,7 @@ impl Items {
     }
 
     pub fn add(&mut self, mut item: ItemRecord) -> io::Result<ItemRecord> {
+        self.writable(&item.bot)?;
         if item.number == 0 {
             item.number = self
                 .last_number(&item.bot)
@@ -295,6 +299,8 @@ impl Items {
         let Some(&at) = self.by_id.get(id) else {
             return Err("That item is gone.".into());
         };
+        self.writable(&self.items[at].bot)
+            .map_err(|e| e.to_string())?;
         let mut updated = self.items[at].clone();
         let start = updated.events.len();
         mutate(&mut updated);
@@ -339,10 +345,11 @@ impl Items {
     /// host-assigned identity move. Unrelated workers and devices keep their own routing.
     /// Returns whether any item changed.
     pub fn promote_local_session(&mut self, old: &str, new: &str) -> Result<bool, String> {
+        let access = self.access();
         let mut changes: Vec<_> = self
             .items
             .iter()
-            .filter(|row| addresses(row, old))
+            .filter(|row| !access.blocked(&row.bot) && addresses(row, old))
             .cloned()
             .collect();
         if old == new || (changes.is_empty() && !self.queued_for(old).map_err(|e| e.to_string())?) {
@@ -440,6 +447,7 @@ impl Items {
             return Ok(None);
         };
         let old = &self.items[at];
+        self.writable(&old.bot)?;
         let mut item = old.clone();
         change(&mut item);
         let mut next = self.last_event;
@@ -511,6 +519,10 @@ impl Items {
         ids: &[&str],
         refused_items: &[(&str, Option<u64>)],
     ) -> io::Result<()> {
+        let access = self.access();
+        if changes.iter().any(|item| access.blocked(&item.bot)) {
+            return Err(invalid("Board is not active"));
+        }
         let mut next = self.last_event;
         let tx = self.db.transaction().map_err(sql)?;
         let mut seen = HashSet::with_capacity(changes.len());
@@ -579,18 +591,23 @@ impl Items {
 
     /// Seek past a whole chat, not through every intent of a chat that is still offline.
     pub fn next_mail_session(&mut self) -> io::Result<Option<String>> {
-        let session: Option<String> = self
-            .db
-            .prepare("SELECT session FROM item_mail WHERE session>?1 ORDER BY session LIMIT 1")
-            .map_err(sql)?
-            .query_row([&self.mail_cursor], |r| r.get(0))
-            .optional()
-            .map_err(sql)?;
-        self.mail_cursor.clear();
-        if let Some(path) = &session {
-            self.mail_cursor.push_str(path);
+        loop {
+            let session: Option<String> = self
+                .db
+                .prepare("SELECT session FROM item_mail WHERE session>?1 ORDER BY session LIMIT 1")
+                .map_err(sql)?
+                .query_row([&self.mail_cursor], |r| r.get(0))
+                .optional()
+                .map_err(sql)?;
+            self.mail_cursor.clear();
+            if let Some(path) = &session {
+                self.mail_cursor.push_str(path);
+                if self.session_blocked(path) {
+                    continue;
+                }
+            }
+            return Ok(session);
         }
-        Ok(session)
     }
 
     /// A delivered report may have left the in-memory event tail. A review
@@ -632,6 +649,9 @@ impl Items {
     }
 
     pub fn mail_wakes_session(&self, session: &str) -> io::Result<bool> {
+        if self.session_blocked(session) {
+            return Ok(false);
+        }
         self.db
             .prepare(
                 "SELECT EXISTS(SELECT 1 FROM item_mail WHERE session=?1
@@ -643,6 +663,9 @@ impl Items {
     }
 
     pub fn first_mail(&self, session: &str) -> io::Result<Option<Mail>> {
+        if self.session_blocked(session) {
+            return Ok(None);
+        }
         let mut stmt = self
             .db
             .prepare("SELECT mail_json FROM item_mail WHERE session=?1 ORDER BY rowid LIMIT 1")
@@ -682,6 +705,7 @@ impl Items {
     }
 
     pub fn remove_bot(&mut self, bot: &str) -> io::Result<()> {
+        self.writable(bot)?;
         let tx = self.db.transaction().map_err(sql)?;
         let deleted = tx
             .execute("DELETE FROM item WHERE bot=?1", [bot])
@@ -703,20 +727,24 @@ impl Items {
         tx.commit().map_err(sql)?;
         self.numbers.last_issued.remove(bot);
         if deleted != 0 {
-            self.items.retain(|item| {
-                if item.bot == bot {
-                    self.feed.change(Some(item), None);
-                    self.by_id.remove(&item.id);
-                    false
-                } else {
-                    true
-                }
-            });
-            for (at, item) in self.items.iter().enumerate() {
-                *self.by_id.get_mut(&item.id).expect("indexed item") = at;
-            }
-            self.publish_revocations();
+            self.remove_cached(&[bot.to_owned()].into());
         }
         Ok(())
+    }
+
+    pub(super) fn remove_cached(&mut self, bots: &std::collections::BTreeSet<String>) {
+        self.items.retain(|item| {
+            if bots.contains(&item.bot) {
+                self.feed.change(Some(item), None);
+                self.by_id.remove(&item.id);
+                false
+            } else {
+                true
+            }
+        });
+        for (at, item) in self.items.iter().enumerate() {
+            *self.by_id.get_mut(&item.id).expect("indexed item") = at;
+        }
+        self.publish_revocations();
     }
 }

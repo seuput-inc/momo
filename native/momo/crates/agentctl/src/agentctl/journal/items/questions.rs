@@ -234,6 +234,7 @@ fn insert(db: &Connection, entry: &QuestionEntry) -> io::Result<()> {
     db.execute(
         &format!(
             "DELETE FROM question_history WHERE id IN (SELECT id FROM question_history WHERE {class}
+             AND NOT EXISTS(SELECT 1 FROM item_move m WHERE m.pending IS NOT NULL AND question_history.key GLOB 'move:'||m.operation||':*')
              ORDER BY at DESC, id DESC LIMIT -1 OFFSET ?1)"
         ),
         [kept],
@@ -376,6 +377,13 @@ impl Items {
     ) -> io::Result<(Vec<QuestionEntry>, Option<HistoryCursor>)> {
         self.save_questions();
         let (at, id) = before.unwrap_or((i64::MAX, i64::MAX));
+        let access = self.access();
+        let hidden_sessions: std::collections::HashSet<_> = self
+            .items
+            .iter()
+            .filter(|item| access.blocked(&item.bot))
+            .map(|item| item.session.as_str())
+            .collect();
         let mut page = Vec::new();
         let mut cursors = Vec::new();
         let mut dropped = Vec::new();
@@ -394,6 +402,14 @@ impl Items {
                 let (id, at): (i64, i64) = (row.get(0).map_err(sql)?, row.get(1).map_err(sql)?);
                 let text: String = row.get(2).map_err(sql)?;
                 let entry: QuestionEntry = serde_json::from_str(&text)?;
+                if entry.bot.as_deref().is_some_and(|bot| access.blocked(bot))
+                    || entry
+                        .session
+                        .as_deref()
+                        .is_some_and(|session| hidden_sessions.contains(session))
+                {
+                    continue;
+                }
                 if gone(&entry) {
                     dropped.push(id);
                 } else if shows(&entry) {
