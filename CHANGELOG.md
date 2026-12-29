@@ -1,5 +1,33 @@
 # Changelog
 
+## [0.18.67] - 2026-12-30
+
+그룹과 봇을 대화 기록, 첨부 파일, 작업 보드와 함께 다른 기기로 옮길 수 있습니다.
+
+- **그룹 이전** — 옮길 내용을 미리 확인할 수 있습니다. 이전을 막는 문제와 해결 방법을 한국어로도 안내합니다.
+- **그룹 리더** — 여러 글이 대기 중이면 오너의 글을 먼저 처리하고 완료 보고는 묶어서 읽습니다. 각 봇이 누구의 글을 처리 중인지도 표시합니다.
+- **답변 알림** — 봇이 오너에게 쓴 답변이 그룹 채팅에 게시되지 않으면 알려 줍니다.
+- **이미지 번호** — 그룹 채팅에 이미지를 첨부하면 커서 위치에 번호 태그가 붙습니다. 이미지를 빼면 나머지 번호도 맞춰집니다.
+- **채팅 화면** — 새 메시지가 올 때 화면이 위로 밀리던 문제를 추가로 수정했습니다.
+- **메시지 입력** — 입력 지연을 줄이기 위해 그룹 채팅과 작업 보드가 바뀐 부분 위주로 화면을 갱신하도록 했습니다.
+- **홈 레포** — 다른 기기에서 봇을 열어도 봇이 있는 컴퓨터의 홈 레포를 사용합니다.
+- **작업 탭** — 탭을 복원할 때 이미 끝난 봇 작업의 탭을 자동으로 닫도록 했습니다. 직접 글을 쓴 탭은 열어 둡니다. 이전 버전에서 연 탭은 자동으로 닫히지 않을 수 있습니다.
+- **디스크 정리** — 병합을 마친 작업은 탭을 닫지 않아도 탭이 쉬는 동안 빌드 파일을 정리합니다.
+
+<!-- en -->
+
+You can move a group and its bots to another device along with their conversations, attachments and work boards.
+
+- **Group transfers** — Preview what will move. Instructions for resolving transfer issues are now also available in Korean.
+- **Group leaders** — Leaders handle the owner’s queued messages first and read completion reports together. You can see whose message each bot is working on.
+- **Reply notices** — Momo lets you know if a bot writes a reply to the owner but it doesn’t appear in the group chat.
+- **Image numbers** — Attaching images in a group chat adds numbered tags at the cursor. Removing an image renumbers the remaining tags.
+- **Chat scrolling** — Addressed another case where a new message could make the chat jump up.
+- **Typing** — To reduce typing delays, Momo redraws unchanged parts of group chats and work boards less often.
+- **Home repo** — When you open a bot from another device, it uses the Home repo on the computer where it runs.
+- **Work tabs** — When restoring tabs, Momo automatically closes tabs for completed bot tasks. Tabs where you wrote a message stay open. Tabs opened in earlier versions may not close automatically.
+- **Disk cleanup** — Momo can clean up build files after a merge even if the task’s tab is still open and idle.
+
 ## [0.18.66] - 2026-12-30
 
 새 메시지가 올 때 그룹 채팅 화면이 위로 밀리던 문제를 고쳤습니다.
