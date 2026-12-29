@@ -306,34 +306,88 @@ fn cargo_binary(line: &str) -> String {
     }
 }
 
-/// `cargo test`'s per-test lines in a log (`Running …` and `Doc-tests …` name the binary, `test name ... ok` a
-/// result), and whether every binary reported as many results as its `running N tests` line announced.
+fn cargo_count(line: &str) -> Option<usize> {
+    let (n, unit) = line.strip_prefix("running ")?.split_once(' ')?;
+    match unit {
+        "test" | "tests" => n.parse().ok(),
+        _ => None,
+    }
+}
+
+/// A child can print between libtest's `test name ... ` and the outcome, even running its own
+/// libtest. Only the parent reports the result of the announced test.
+fn cargo_split_status<'a>(
+    lines: &mut std::iter::Peekable<impl Iterator<Item = &'a str>>,
+) -> Option<&'static str> {
+    let mut nested = 0;
+    let mut status = None;
+    loop {
+        // At EOF the last marker could be child output with the parent cut off.
+        let &line = lines.peek()?;
+        if line.starts_with("Running ") || line.starts_with("Doc-tests ") {
+            break;
+        }
+        if cargo_count(line).is_some() {
+            if status.is_some() {
+                break;
+            }
+            nested += 1;
+        } else if nested > 0 {
+            if line.starts_with("test result:") {
+                nested -= 1;
+            }
+        } else if line.starts_with("test ") || line == "failures:" {
+            break;
+        } else if matches!(line, "FAILED" | "ok") {
+            let candidate = if line == "FAILED" { "failed" } else { "passed" };
+            // Conflicting bare lines do not identify which one came from the parent.
+            if status.is_some_and(|previous| previous != candidate) {
+                return None;
+            }
+            status = Some(candidate);
+        }
+        lines.next();
+    }
+    status
+}
+
+/// `cargo test`'s per-test results and whether the one-line results alone account for every
+/// announced test. Recovered results are useful for the summary but cannot justify a narrower rerun.
 pub fn cargo_results(log: &str) -> (Vec<Record>, bool) {
     let mut binary = String::new();
-    let mut out = Vec::new();
+    let mut out: Vec<Record> = Vec::new();
+    let mut seen = HashMap::<String, usize>::new();
     let mut announced: Vec<(usize, usize)> = Vec::new();
-    for line in log.lines() {
-        let t = line.trim();
+    let mut in_tests = false;
+    let mut ambiguous = false;
+    let mut lines = log.lines().map(str::trim).peekable();
+    while let Some(t) = lines.next() {
         if let Some(rest) = t.strip_prefix("Running ") {
             binary = cargo_binary(rest);
+            in_tests = false;
             continue;
         }
         if let Some(rest) = t.strip_prefix("Doc-tests ") {
             binary = format!("doc-tests {rest}");
+            in_tests = false;
             continue;
         }
-        if let Some(n) = t
-            .strip_prefix("running ")
-            .and_then(|r| r.split_whitespace().next())
-            .and_then(|n| n.parse::<usize>().ok())
-        {
+        if let Some(n) = cargo_count(t) {
             announced.push((n, 0));
+            in_tests = n > 0;
+            continue;
+        }
+        if t.starts_with("test result:") || t == "failures:" {
+            in_tests = false;
             continue;
         }
         let Some(rest) = t.strip_prefix("test ") else {
             continue;
         };
-        let Some((name, outcome)) = rest.rsplit_once(" ... ") else {
+        let Some((name, outcome)) = rest
+            .rsplit_once(" ... ")
+            .or_else(|| rest.strip_suffix(" ...").map(|name| (name, "")))
+        else {
             continue;
         };
         let status = match outcome
@@ -344,13 +398,30 @@ pub fn cargo_results(log: &str) -> (Vec<Record>, bool) {
             Some("ok") => "passed",
             Some("FAILED") => "failed",
             Some("ignored") => "skipped",
+            _ if in_tests && !name.is_empty() && !name.contains(char::is_whitespace) => {
+                ambiguous = true;
+                let Some(status) = cargo_split_status(&mut lines) else {
+                    continue;
+                };
+                status
+            }
             _ => continue,
         };
+        let key = format!("cargo|{binary}|{name}");
+        if let Some(&i) = seen.get(&key) {
+            ambiguous = true;
+            // A repeated pass must not mask a failure or fill an absent test's slot.
+            if status == "failed" {
+                out[i].status = status.into();
+            }
+            continue;
+        }
+        seen.insert(key.clone(), out.len());
         if let Some(last) = announced.last_mut() {
             last.1 += 1;
         }
         out.push(Record {
-            key: format!("cargo|{binary}|{name}"),
+            key,
             status: status.into(),
             ms: 0,
             file_record: false,
@@ -363,7 +434,8 @@ pub fn cargo_results(log: &str) -> (Vec<Record>, bool) {
             error: String::new(),
         });
     }
-    let complete = !announced.is_empty() && announced.iter().all(|(n, seen)| n == seen);
+    let complete =
+        !ambiguous && !announced.is_empty() && announced.iter().all(|(n, seen)| n == seen);
     (out, complete)
 }
 
@@ -1074,5 +1146,124 @@ mod tests {
         assert_eq!(r[3].key, "cargo|doc-tests x|src/lib.rs - f (line 3)");
         let (_, cut) = cargo_results(&log.replace("test src/lib.rs - f (line 3) ... ok\n", ""));
         assert!(!cut);
+    }
+
+    #[test]
+    fn cargo_reads_split_results_from_the_parent_once() {
+        let log = "Running unittests src/lib.rs (target/debug/deps/lib-1)
+running 4 tests
+test restore ...
+running 1 test
+test restore ... [child] retry
+FAILED
+failures:
+    restore
+test result: FAILED. 0 passed; 1 failed
+
+FAILED
+test cleanup ...
+running 1 test
+test cleanup ... ok
+test result: ok. 1 passed; 0 failed
+
+ok
+test unchanged ... ok
+test ignored ... ignored, slow
+test result: FAILED. 2 passed; 1 failed; 1 ignored
+Running tests/other.rs (target/debug/deps/other-2)
+running 1 test
+test restore ... [shell] message
+another message
+ok
+test result: ok. 1 passed; 0 failed";
+        let (records, complete) = cargo_results(log);
+        assert!(!complete, "split lines cannot justify narrowing a rerun");
+        let results: Vec<_> = records
+            .iter()
+            .map(|r| (r.key.as_str(), r.status.as_str()))
+            .collect();
+        assert_eq!(
+            results,
+            [
+                ("cargo|unittests src/lib.rs (lib)|restore", "failed"),
+                ("cargo|unittests src/lib.rs (lib)|cleanup", "passed"),
+                ("cargo|unittests src/lib.rs (lib)|unchanged", "passed"),
+                ("cargo|unittests src/lib.rs (lib)|ignored", "skipped"),
+                ("cargo|tests/other.rs (other)|restore", "passed"),
+            ]
+        );
+    }
+
+    #[test]
+    fn cargo_does_not_treat_child_success_or_a_duplicate_as_a_parent_pass() {
+        let log = "running 2 tests
+test restore ...
+running 1 test
+test restore ... ok
+test result: ok. 1 passed; 0 failed
+FAILED
+test restore ... ok
+test result: FAILED. 1 passed; 1 failed";
+        let (records, complete) = cargo_results(log);
+        assert!(!complete);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].status, "failed");
+        let cut = log.split_once("\nFAILED").unwrap().0;
+        assert_eq!(cargo_results(cut), (vec![], false));
+        let duplicate = "running 2 tests\ntest a ... ok\ntest a ... ok";
+        let (records, complete) = cargo_results(duplicate);
+        assert!(!complete);
+        assert_eq!(records.len(), 1);
+    }
+
+    #[test]
+    fn cargo_omits_conflicting_or_unterminated_split_outcomes() {
+        for tail in [
+            "FAILED\nok\ntest result: ok. 1 passed",
+            "ok\nFAILED\nfailures:",
+            "ok\n",
+            "FAILED\n",
+        ] {
+            let log = format!("running 1 test\ntest foo ... log\n{tail}");
+            assert_eq!(cargo_results(&log), (vec![], false), "{tail:?}");
+        }
+    }
+
+    #[test]
+    fn cargo_split_pass_cannot_hide_the_next_failure_or_prove_completeness() {
+        let log = "running 1 test\ntest a ... [log]\nok\nrunning 1 test\ntest b ... FAILED";
+        let (records, complete) = cargo_results(log);
+        assert!(!complete);
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].status, "passed");
+        assert_eq!(records[1].status, "failed");
+    }
+
+    #[test]
+    fn cargo_split_results_stop_at_test_and_report_boundaries() {
+        let log = "test setup ... log
+ok
+running 5 tests
+ok
+FAILED
+test interrupted ... logging
+ok then
+FAILED to open
+test actual ... ok
+test cut ...
+failures:
+FAILED
+test result: FAILED. 1 passed; 4 failed
+test stray ... logging
+ok
+Doc-tests example
+running 1 test
+test missing ... logging
+Running tests/other.rs (other-1)
+ok";
+        let (records, complete) = cargo_results(log);
+        assert!(!complete);
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].titles, ["actual"]);
     }
 }
