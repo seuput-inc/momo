@@ -547,3 +547,50 @@ fn an_identical_room_without_the_matching_receipt_is_never_rolled_back() {
     assert!(target.apply_transfer(&plan, &[]).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), unchanged);
 }
+
+#[test]
+fn restart_at_each_cutover_keeps_one_active_owner_and_the_history_of_inactive_members() {
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let origin = || Rooms::new(Some(from.path().join("rooms.json")));
+    let peer = || Rooms::new(Some(to.path().join("rooms.json")));
+    let mut full = source();
+    // Both bots already participated. Retiring the former leader must not
+    // reattribute their answers, chats or reviews to the successor.
+    full.members.push("new".into());
+    full.threads.insert("new".into(), "successor".into());
+    full.reply_mode = "bot:old".into();
+    origin().add(full.clone());
+    peer().add(waiting());
+    let mut active = full.clone();
+    active.members.retain(|id| id != "old");
+    let identity = active
+        .members
+        .iter()
+        .map(|id| (id.clone(), id.clone()))
+        .collect();
+    let plan = peer().plan_transfer(&active, &identity, "new").unwrap();
+    plan.stage(stage.path()).unwrap();
+    let owners = || [origin(), peer()].map(|journal| journal.find(&full.id).is_some());
+    assert_eq!(owners(), [true, false]);
+    origin().park_source(&full).unwrap();
+    assert_eq!(owners(), [false, false]);
+    let staged = RoomTransfer::staged(stage.path()).unwrap();
+    assert!(!peer().transfer_applied(&staged).unwrap());
+    assert!(peer().apply_transfer(&staged, &[]).is_err());
+    assert_eq!(owners(), [false, false]);
+    peer()
+        .apply_transfer(&staged, &["room-other".into()])
+        .unwrap();
+    assert_eq!(owners(), [false, true]);
+    assert!(peer().transfer_applied(&staged).unwrap());
+    active.reply_mode = "bot:new".into();
+    assert_eq!(peer().export_room(&full.id).unwrap(), active);
+    peer().rollback_transfer(&staged).unwrap();
+    assert_eq!(owners(), [false, false]);
+    origin().restore_source(&full).unwrap();
+    assert_eq!(owners(), [true, false]);
+    assert_eq!(origin().export_room(&full.id).unwrap(), full);
+    assert_eq!(peer().all(), &[waiting()]);
+}
