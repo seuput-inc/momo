@@ -403,6 +403,92 @@ describe("a bot chat on this computer or a paired host", () => {
 		return tabId;
 	}
 
+	it.each(["local", "paired-host", "reconnect", "restore"])("reconciles missed waits and prompts (%s)", async view => {
+		vi.useFakeTimers();
+		try {
+			const tab = botTab(view === "local" ? undefined : "paired-host");
+			const now = 1_800_000_000_000;
+			const rows: AgentMessage[] = [];
+			const frames: AgentSessionEvent[] = [];
+			const send = (message: AgentMessage, lost = false) => {
+				rows.push(message);
+				if (!lost || view === "local") frames.push({ type: "message_end", message });
+			};
+			const wait = "mcp__momo__momo_session_result";
+			for (const [index, seconds] of [1300, 1094, 647, 369, 30].entries()) {
+				const timestamp = now - seconds * 1000;
+				const missed = index > 0 && index < 4;
+				send({ role: "user", content: `Check ${index}`, timestamp, entryId: `prompt-${index}` }, index === 2);
+				const names =
+					index === 1
+						? [wait, wait, wait]
+						: index === 2
+							? [wait, wait]
+							: [index === 3 ? "mcp__momo__momo_skill" : wait];
+				const calls = names.map((name, n) => ({
+					type: "toolCall" as const,
+					name,
+					id: `call-${index}-${n}`,
+					arguments: {},
+				}));
+				send({
+					role: "assistant",
+					entryId: `step-${index}`,
+					timestamp: timestamp + 1,
+					stopReason: "toolUse",
+					content: calls,
+				});
+				for (const { name, id } of calls)
+					frames.push({ type: "tool_execution_start", toolCallId: id, toolName: name, args: {} });
+				if (index === 4) break;
+				for (const { name, id } of calls)
+					send(
+						{
+							role: "toolResult",
+							toolCallId: id,
+							toolName: name,
+							entryId: `result-${id}`,
+							timestamp: timestamp + 5000,
+							content: "Done",
+						},
+						missed,
+					);
+				send({
+					role: "assistant",
+					entryId: `answer-${index}`,
+					timestamp: timestamp + 6000,
+					content: `Checked ${index}`,
+					stopReason: "stop",
+				});
+			}
+			await open(tab);
+			await act(async () => hydrateSession());
+			stream.streaming = true;
+			stream.runningIds = ["call-4-0"];
+			stream.served = rows;
+			if (view !== "restore") {
+				await play([{ type: "agent_start" }]);
+				for (const event of frames) {
+					if (event.type === "message_end") vi.setSystemTime(Number(event.message.timestamp));
+					await play([event]);
+				}
+			}
+			vi.setSystemTime(now - 15_000);
+			if (view === "restore" || view === "reconnect") await act(async () => hydrateSession());
+			await advance(15_300);
+			expect([...useToolsStore.getState().finishedTools.values()].map(entry => entry.status)).toEqual(
+				Array(7).fill("done"),
+			);
+			expect(host.querySelectorAll('section.omp-execution-group[data-state="running"]')).toHaveLength(1);
+			expect([...useToolsStore.getState().liveTools.keys()]).toEqual(["call-4-0"]);
+			expect(host.textContent?.match(/Check 2/g)).toHaveLength(1);
+			const { messages, liveMessages } = useMessagesStore.getState();
+			expect([...messages, ...liveMessages].map(row => row.entryId)).toEqual(rows.map(row => row.entryId));
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it.each(["ordinary", "local", "paired-host"])(
 		"folds item activity once in call order, live and restored (%s)",
 		async view => {
