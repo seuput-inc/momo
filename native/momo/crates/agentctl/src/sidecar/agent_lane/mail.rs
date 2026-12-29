@@ -44,6 +44,8 @@ const HOLD_MAIL_MS: u64 = 30_000;
 
 /// What a queued mail is to the queue (`request["mail"]`): a finished worker's report, or a group's question.
 const REPORT: &str = "report";
+/// What a report's receipt adds before and after it, at most.
+const RECEIPT: usize = 256;
 const ROOM: &str = "room";
 
 fn queued_as(details: &Value) -> Option<&'static str> {
@@ -359,6 +361,7 @@ impl AgentBackend {
         {
             self.turn_mail.1.push(id.clone());
         }
+        self.fold_reports(input);
         if self.mail_notes.is_empty() {
             return;
         }
@@ -786,9 +789,10 @@ impl AgentBackend {
         }
         self.held_mail = None;
         let item = self.judge.queue.pop_front()?;
-        if item.request["mail"] == REPORT {
-            self.fold_reports(&item, now_ms);
-        }
+        self.report_head = (item.request["mail"] == REPORT)
+            .then(|| item.request["turnId"].as_str())
+            .flatten()
+            .map(|id| (id.to_owned(), now_ms));
         Some(item)
     }
 
@@ -800,21 +804,35 @@ impl AgentBackend {
         })
     }
 
-    /// The reports queued behind `head` ride on its turn, as many as fit whole. The journal keeps them until then.
-    fn fold_reports(&mut self, head: &super::QueuedPrompt, now_ms: u64) {
-        let size = |item: &super::QueuedPrompt| {
-            let text = item.request["message"].as_str().map_or(0, str::len);
-            // Its receipt is written before and after it.
-            text + 128
+    /// The reports queued behind a report ride on its turn, as many as fit whole beside everything else that turn
+    /// brings. The rest stay queued, each for a turn of its own.
+    fn fold_reports(&mut self, input: &TurnInput) {
+        let Some((head, now_ms)) = self.report_head.take() else {
+            return;
         };
-        let mut room = MAIL_BYTES.saturating_sub(size(head));
+        if input.turn_id.as_ref() != Some(&head) {
+            return;
+        }
+        let texts = |note: &SessionMail| match &note.content {
+            Value::String(text) => text.len(),
+            // A picture may become a line with its path.
+            blocks => blocks.as_array().map_or(0, |blocks| {
+                let sizes = blocks
+                    .iter()
+                    .map(|b| b["text"].as_str().map_or(512, str::len));
+                sizes.sum()
+            }),
+        };
+        let notes = self.mail_notes.iter().map(|note| texts(note) + RECEIPT);
+        let mut room = MAIL_BYTES.saturating_sub(input.full_prompt_len() + notes.sum::<usize>());
         let keys: Vec<String> = self
             .judge
             .queue
             .iter()
             .filter(|item| item.request["mail"] == REPORT)
             .map_while(|item| {
-                room = room.checked_sub(size(item))?;
+                let text = item.request["message"].as_str().map_or(0, str::len);
+                room = room.checked_sub(text + RECEIPT)?;
                 item.request["turnId"].as_str().map(str::to_owned)
             })
             .collect();
@@ -1056,14 +1074,18 @@ impl AgentBackend {
                 // Bound even a wake replayed by an older sender before prompt validation.
                 let (inline, refs) =
                     self.limit_pictures(pictures, &mut PictureBudget::default())?;
+                let mut whole = refs.is_empty();
                 text.push_str(&refs);
                 let budget = MAIL_BYTES - key.len() - 3;
                 if text.starts_with("<momo-mail ") && text.len() > budget {
                     text = self.oversized_report(&text, mail, Some(budget))?;
+                    whole = false;
                 }
                 let images: Vec<_> = inline.iter().map(attachments::image_block).collect();
                 let mut prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
-                let queued_as = queued_as(details);
+                // One with a picture, or cut to fit, takes other room as a note: it keeps a turn of its own.
+                let queued_as =
+                    queued_as(details).filter(|kind| *kind != REPORT || whole && images.is_empty());
                 if let Some(kind) = queued_as {
                     prompt["mail"] = json!(kind);
                 }
@@ -2459,8 +2481,8 @@ mod tests {
             queue_mail(&mut lane, id, json!({ "kind": kind }), n as u64 + 1);
         }
         let head = lane.next_queued("hold1292", 10).unwrap();
-        assert_eq!(queued(&lane), ["stuck"]);
         let (prompt, _) = report_turn(&mut lane, &head.request, None, false);
+        assert_eq!(queued(&lane), ["stuck"]);
         for id in ["done-a", "done-b", "done-c"] {
             assert_eq!(
                 prompt.matches(&format!("says {id}\n")).count(),
@@ -2482,6 +2504,45 @@ mod tests {
         assert_eq!(held, ["done-a", "done-b", "done-c", "stuck"]);
     }
 
+    /// #1301: a verdict that came later has first claim on the turn's room.
+    #[test]
+    fn a_report_the_turn_has_no_room_for_keeps_a_turn_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        lane.turn_state.relock().active_turn_in_flight = true;
+        for (id, wakes, size) in [
+            ("one", true, 15_600),
+            ("two", true, 15_600),
+            ("memo", false, 1_600),
+        ] {
+            let kind = if wakes { "done" } else { "note" };
+            let end = "\n</momo-mail>";
+            let mut content = format!("<momo-mail from=\"{id}\">\nAPPROVE says {id}\n");
+            content.push_str(&"x".repeat(size - content.len() - end.len()));
+            content.push_str(end);
+            let request = json!({
+                "type":"agent_control_mail", "triggerTurn":wakes, "content":content,
+                "details":{"id":id, "from":id, "kind":kind},
+            });
+            let inbox = mpsc::unbounded_channel().0;
+            lane.receive_mail(&request, "hold1292", "/ada", 1, 1, 1, inbox)
+                .unwrap();
+        }
+        lane.turn_state.relock().active_turn_in_flight = false;
+        let mut prompts = Vec::new();
+        while let Some(item) = lane.next_queued("hold1292", 2) {
+            prompts.push(report_turn(&mut lane, &item.request, None, false).0);
+        }
+        for id in ["one", "two", "memo"] {
+            let told = prompts
+                .iter()
+                .map(|text| text.matches(&format!("says {id}\n")).count());
+            assert_eq!(told.sum::<usize>(), 1, "{id} in {} turns", prompts.len());
+        }
+        assert!(prompts.iter().all(|text| text.len() <= MAIL_BYTES));
+        assert!(lane.mail_notes.is_empty());
+    }
+
     #[test]
     fn reports_too_long_for_one_turn_keep_their_own() {
         let dir = tempfile::tempdir().unwrap();
@@ -2493,7 +2554,8 @@ mod tests {
             let text = format!("{}{long}", last.request["message"].as_str().unwrap());
             last.request["message"] = json!(text);
         }
-        lane.next_queued("hold1292", 2).unwrap();
+        let head = lane.next_queued("hold1292", 2).unwrap();
+        report_turn(&mut lane, &head.request, None, false);
         assert_eq!(queued(&lane), ["b", "c"]);
     }
 
@@ -2508,7 +2570,8 @@ mod tests {
         queue_mail(&mut lane, "ask-2", asks, 4);
         assert_eq!(queued(&lane), ["ask-1", "ask-2", "done-a", "done-b"]);
         // The question's turn answers it alone.
-        lane.next_queued("hold1292", 5).unwrap();
+        let head = lane.next_queued("hold1292", 5).unwrap();
+        report_turn(&mut lane, &head.request, None, false);
         assert_eq!(queued(&lane), ["ask-2", "done-a", "done-b"]);
     }
 

@@ -460,6 +460,10 @@ pub struct RoomRecord {
     pub last_seq: u64,
     /// Per member (bot id): the newest post its chat for this room has been shown.
     pub seen: BTreeMap<String, u64>,
+    /// Per member (bot id): the post it was asked last. An owner's post goes ahead of older ones, so this is not always
+    /// the newest one that reached it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub asked: BTreeMap<String, u64>,
     /// The newest post the owner has read, on whichever device; None in a file from before it was kept.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub owner_seen: Option<u64>,
@@ -676,6 +680,7 @@ impl RoomRecord {
     pub fn drop_member(&mut self, bot: &str) {
         self.members.retain(|member| member != bot);
         self.seen.remove(bot);
+        self.asked.remove(bot);
         self.threads.remove(bot);
         self.reviews.remove(bot);
         for turn in self.open_turns_mut(Some(bot)) {
@@ -887,6 +892,7 @@ impl Rooms {
                         created_at: room.created_at.clone(),
                         last_seq: room.last_seq,
                         seen: room.seen.clone(),
+                        asked: BTreeMap::new(),
                         owner_seen: room.owner_seen,
                         threads: room.threads.clone(),
                         reviews: BTreeMap::new(),

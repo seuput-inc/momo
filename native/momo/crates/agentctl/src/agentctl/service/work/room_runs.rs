@@ -238,8 +238,13 @@ pub(super) fn asked_by(room: &RoomRecord, bot: &str, mail: &str) -> Option<u64> 
     asks.find(|ask| ask.mail_id() == mail).map(|ask| ask.seq)
 }
 
-/// The newest question that reached `bot`, whatever became of it.
-fn newest_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
+/// The question that reached `bot` last, whatever became of it: the newest one in a room from before `asked` was kept.
+fn last_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
+    let last = room.asked.get(bot).and_then(|seq| ask_at(room, bot, *seq));
+    let last = last.filter(|base| base.turn.delivered);
+    if last.is_some() {
+        return last;
+    }
     room.messages.iter().rev().find_map(|message| {
         let mut turns = message.turns.iter();
         let turn = turns.find(|turn| turn.bot == bot && turn.delivered)?;
@@ -607,6 +612,13 @@ impl AgentControl {
                 let shown = last.map_or(ask.seq, |post| post.seq.max(ask.seq));
                 let seen = record.seen.entry(ask.bot.clone()).or_default();
                 *seen = shown.max(*seen);
+                // A late receipt of a turn that ended is not the last question once the next one went in.
+                let passed = record
+                    .open_turns(Some(&ask.bot))
+                    .any(|(message, turn)| message.seq != ask.seq && turn.delivered);
+                if !passed {
+                    record.asked.insert(ask.bot.clone(), ask.seq);
+                }
             }
         });
         wanted
@@ -1530,15 +1542,12 @@ impl AgentControl {
                 Said::Unasked | Said::Elsewhere => None,
                 Said::Final(seq) => ask_at(record, &bot.id, seq),
                 Said::Answer(seq) => ask_at(record, &bot.id, seq),
-                Said::Remote => open
-                    .first()
-                    .cloned()
-                    .or_else(|| newest_ask(record, &bot.id)),
+                Said::Remote => open.first().cloned().or_else(|| last_ask(record, &bot.id)),
                 Said::During => open
                     .iter()
                     .max_by_key(|base| (base.hops, base.turn.handed))
                     .cloned()
-                    .or_else(|| newest_ask(record, &bot.id)),
+                    .or_else(|| last_ask(record, &bot.id)),
             };
             // In a turn the room asked it for, a member hands on as the room's; else it asks on its own.
             let in_turn = base.as_ref().is_some_and(|base| base.turn.open());
@@ -1650,6 +1659,7 @@ impl AgentControl {
                 }
             }
             for ask in &ended {
+                record.asked.insert(bot.id.clone(), ask.seq);
                 record.end_carried(&bot.id, ask.seq, "replied", true);
             }
             let post = |id, text, turns, ui: RoomUi| RoomMessage {
@@ -2139,13 +2149,24 @@ impl AgentControl {
             })
             .await;
         } else {
-            let waiting: HashSet<_> = room
+            // A question that went ahead of a saved one runs, or is about to.
+            let running: HashSet<_> = room
                 .open_turns(bot)
-                .filter(|(_, turn)| turn.error.is_some())
+                .filter(|(_, turn)| turn.error.is_none())
+                .filter(|(message, turn)| {
+                    let ask = RoomAsk::new(&room.id, message.seq, turn);
+                    turn.with_member()
+                        || self.mem().room_runs.runs.contains_key(&ask)
+                        || room
+                            .next_turn(&turn.bot)
+                            .is_some_and(|(next, _)| next.seq == message.seq)
+                })
                 .map(|(_, turn)| turn.bot.as_str())
                 .collect();
-            self.stop_matching(&room, bot, |_, turn| !waiting.contains(turn.bot.as_str()))
-                .await;
+            self.stop_matching(&room, bot, |_, turn| {
+                turn.error.is_none() && running.contains(turn.bot.as_str())
+            })
+            .await;
         }
         Ok(())
     }

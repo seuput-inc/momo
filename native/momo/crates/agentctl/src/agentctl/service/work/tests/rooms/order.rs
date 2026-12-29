@@ -203,6 +203,61 @@ async fn an_answer_that_was_not_posted_neither_loses_nor_repeats_what_waits() {
     assert!(team.is_quiet());
 }
 
+/// #1301: the newest post is not the last one a member was asked.
+#[tokio::test]
+async fn a_late_result_goes_on_in_the_chain_of_the_question_asked_last() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    team.post("Start").await;
+    team.working(&["Ada"], 1).await;
+    team.reports("Cy", "C-one").await;
+    team.post("Owner now?").await;
+    team.says("Ada", "Started.").await;
+    team.working(&["Ada"], 2).await;
+    team.says("Ada", "@Bo do two").await;
+    assert_eq!(team.asked_last(), ["Bo"]);
+    team.working(&["Ada"], 3).await;
+    assert!(team.questions("Ada")[2].contains("Cy: C-one"));
+    team.says("Ada", "NO_REPLY").await;
+    // What the turn on the report began ends after it, and calls Bo for the first time in that chain.
+    let ada = team.thread("Ada");
+    let args = json!({ "action": "post", "room": "Team", "text": "@Bo check C-one" });
+    team.tool(&ada, args).await;
+    assert_eq!(team.last().text, "@Bo check C-one");
+    assert_eq!(team.asked_last(), ["Bo"]);
+    assert_eq!(team.last().root, team.record().messages[1].root);
+}
+
+/// #1301: a question saved until its account signs in keeps nobody from stopping the one that went ahead of it.
+#[tokio::test]
+async fn an_owners_post_that_passed_a_saved_report_can_be_stopped() {
+    for one in [true, false] {
+        let root = Scratch::new();
+        let team = Team::new(&root, &["Ada", "Bo"]).await;
+        team.post("Start").await;
+        team.working(&["Ada"], 1).await;
+        team.reports("Bo", "B-one").await;
+        team.control.rooms().change(&team.room, |room| {
+            let post = room.messages.iter_mut().last().unwrap();
+            post.turns[0].error = Some("[needs_auth]".into());
+        });
+        team.post("Owner now?").await;
+        team.says("Ada", "Started.").await;
+        team.working(&["Ada"], 2).await;
+        team.until("taken", |team| team.asked_on("Owner now?").delivered)
+            .await;
+        let mut stop = json!({ "action": "roomStop", "id": team.room });
+        if one {
+            stop["bot"] = json!(team.ids["Ada"]);
+        }
+        team.command(stop).await;
+        assert_eq!(team.asked_on("Owner now?").state, "stopped", "{one}");
+        assert_eq!(team.aborted().len(), 1);
+        // The saved one is withdrawn only by its own row.
+        assert_eq!(team.asked_on("B-one").state, "asked");
+    }
+}
+
 #[tokio::test]
 async fn a_lane_lets_the_owner_go_first_only_while_the_post_can_go_in() {
     let root = Scratch::new();
