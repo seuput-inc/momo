@@ -602,3 +602,37 @@ fn a_secret_answer_stays_local_even_when_pending_mail_and_transcript_repeat_it()
         Some(reply)
     );
 }
+
+#[test]
+fn inbox_retention_does_not_erase_safe_board_answers_or_expose_private_ones() {
+    let mut from = Items::new(None).unwrap();
+    source(&mut from);
+    // Simulate a retained event pair after question_history aged out.
+    from.db
+        .execute("DELETE FROM question_history WHERE source='item'", [])
+        .unwrap();
+    let snap = snapshot(&from);
+    let old = &snap.boards["a"].items[0].item;
+    assert_eq!(old.events.last().unwrap().text.as_deref(), Some("choice"));
+    let mut private = snap.clone();
+    private.boards.get_mut("a").unwrap().items[0].item.events[0].text = Some("Password?".into());
+    view::protect(&mut private);
+    assert!(
+        private.boards["a"].items[0]
+            .item
+            .events
+            .last()
+            .unwrap()
+            .text
+            .is_none()
+    );
+    assert!(!json!(private).to_string().contains("choice"));
+    let target = [bot("target")];
+    let mut to = Items::new(None).unwrap();
+    let mapping = BTreeMap::from([("a".into(), "target".into())]);
+    let proof = Binding::checked("move", &to, &target, &snap, &mapping).unwrap();
+    let dir = tempdir().unwrap();
+    let archive = Archive::stage(dir.path(), &mut to, &target, &proof, snap).unwrap();
+    let events = &owner_history(&archive).unwrap()["boards"][0]["items"][0]["events"];
+    assert_eq!(events.as_array().unwrap().last().unwrap()["text"], "choice");
+}

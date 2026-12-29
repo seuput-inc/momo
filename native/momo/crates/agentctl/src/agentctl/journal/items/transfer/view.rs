@@ -49,9 +49,26 @@ fn secret(question: &ItemQuestion) -> bool {
     names_secret(&question.text) || question.decisions.iter().any(|d| names_secret(&d.question))
 }
 
+// Unlike the bounded question inbox, item_event retains the original ask
+// (including all the decisions). Only its own earlier ask can clear a legacy
+// answer for display. A missing or secret prompt never does.
+fn public_ask_ids(item: &ItemRecord) -> BTreeSet<u64> {
+    item.events
+        .iter()
+        .filter(|event| {
+            event.kind == "asked"
+                && event
+                    .text
+                    .as_deref()
+                    .is_some_and(|text| !text.trim().is_empty() && !names_secret(text))
+        })
+        .map(|event| event.id)
+        .collect()
+}
+
 // The board event and its pending notice may still hold the original free
-// text after question_history withheld it. Never reconstruct a missing answer
-// from a less restricted copy. Preserve the event, its references and order.
+// text after question_history withheld it. Prefer the stored answer when
+// available, including an explicit withholding of that answer.
 pub(super) fn protect(snapshot: &mut super::Snapshot) {
     let mut answers = BTreeMap::new();
     for entry in &mut snapshot.questions {
@@ -70,6 +87,7 @@ pub(super) fn protect(snapshot: &mut super::Snapshot) {
         let mut withheld = BTreeSet::new();
         for history in &mut board.items {
             let item = &mut history.item;
+            let public = public_ask_ids(item);
             for event in &mut item.events {
                 if event.kind == "answered"
                     && let Some(text) = event.text.take()
@@ -77,8 +95,12 @@ pub(super) fn protect(snapshot: &mut super::Snapshot) {
                     let kept = event
                         .question
                         .and_then(|id| answers.get(&(item.id.as_str(), id)))
-                        .copied()
-                        .flatten();
+                        .copied();
+                    if kept.is_none() && event.question.is_some_and(|id| public.contains(&id)) {
+                        event.text = Some(text);
+                        continue;
+                    }
+                    let kept = kept.flatten();
                     if kept != Some(text.as_str()) && !text.is_empty() {
                         withheld.insert(text);
                     }
@@ -247,12 +269,11 @@ fn item_view(item: &ItemRecord, paused: bool, done: &BTreeSet<&str>) -> Value {
         .iter()
         .map(|link| json!({"kind":link.kind,"title":link.title.as_deref().map(masked)}))
         .collect();
+    let public = public_ask_ids(item);
     let events: Vec<_> = item.events.iter().map(|event| {
-        // Raw answers can include free text an inbox deliberately did not keep.
-        // Display the masked question history's answer only, never recover it
-        // from the event or the corresponding pending notice.
         let text = match event.kind.as_str() {
-            "answered" | "linked" => None,
+            "answered" if !event.question.is_some_and(|id| public.contains(&id)) => None,
+            "linked" => None,
             _ => event.text.as_deref().map(masked),
         };
         json!({
