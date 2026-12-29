@@ -27,6 +27,9 @@ use tokio::sync::{mpsc, oneshot};
 use crate::server::{Answer, Call, Events, Fault, Registry, Reply, Scope};
 
 mod agent_lane;
+pub(crate) use agent_lane::mail::accepted_report;
+#[cfg(test)]
+pub(crate) use agent_lane::mail::test_report_batch;
 pub(crate) use agent_lane::{routed_assignment, stored_rows};
 mod aside;
 mod auto_title;

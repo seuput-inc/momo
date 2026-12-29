@@ -12,7 +12,7 @@ pub(super) mod goal;
 mod home;
 pub(super) use home::StockTurn;
 mod image_refs;
-mod mail;
+pub(super) mod mail;
 mod memory;
 mod queue;
 pub(super) mod stall;

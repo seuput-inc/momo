@@ -113,6 +113,50 @@ fn prefix(key: &str, body: &str, references: &str) -> String {
     format!("[{key}]\n{body}{references}\n[/{key}]\n\n")
 }
 
+/// Only an accepted wake can identify a report turn. Match every folded
+/// receipt before it in full. A prefix on a person's turn is never enough.
+pub(crate) fn accepted_report(
+    text: &str,
+    head: &str,
+    mail: &BTreeMap<String, SessionMail>,
+) -> bool {
+    let mut rest = text;
+    let mut seen = HashSet::new();
+    while let Some((key, body)) = rest.strip_prefix('[').and_then(|s| s.split_once("]\n")) {
+        let Some(note) = mail.get(key) else {
+            return false;
+        };
+        let Some(id) = note.details["id"].as_str() else {
+            return false;
+        };
+        if !note.wake
+            || !note.accepted
+            || queued_as(&note.details) != Some(REPORT)
+            || key.strip_prefix("momo-mail:") != Some(crate::sha256_hex(id.as_bytes()).as_str())
+            || !seen.insert(key)
+        {
+            return false;
+        }
+        let Ok((original, images)) = parts(&note.content) else {
+            return false;
+        };
+        if !images.is_empty() {
+            return false;
+        }
+        if key == head {
+            return note.wakes_turn() && body == original;
+        }
+        let Some(next) = rest.strip_prefix(&prefix(key, &original, "")) else {
+            return false;
+        };
+        if !note.folded {
+            return false;
+        }
+        rest = next;
+    }
+    false
+}
+
 // Roll both back together if a report cannot fit its receipt in the text budget.
 #[derive(Clone, Default)]
 struct PictureBudget {
@@ -1166,6 +1210,9 @@ pub(super) fn has_marker(history: &[Value], marker: &str) -> bool {
             }
         })
 }
+
+#[cfg(test)]
+pub(crate) use tests::test_report_batch;
 
 #[cfg(test)]
 mod tests {
@@ -2457,6 +2504,34 @@ mod tests {
         lane.receive_mail(&request, "hold1292", "/ada", 1, 1, now_ms, inbox)
             .unwrap();
         lane.turn_state.relock().active_turn_in_flight = running;
+    }
+
+    pub(crate) fn test_report_batch(root: &std::path::Path, copy: bool) -> String {
+        let mut lane = lane(&root.join("agent-journals"));
+        for (i, id) in ["one", "two", "three"].into_iter().enumerate() {
+            queue_mail(&mut lane, id, finished(), i as u64 + 1);
+        }
+        let head = lane.next_queued("hold1292", 10).unwrap();
+        let (batch, _) = report_turn(&mut lane, &head.request, None, false);
+        assert_eq!(batch.matches("says ").count(), 3);
+        assert!(lane.next_queued("hold1292", 11).is_none());
+        let (store, id) = lane.mail_store().unwrap();
+        let saved = store.catalog_history(&id).unwrap();
+        let key = head.request["turnId"].as_str().unwrap();
+        assert!(!accepted_report(
+            &batch.replace("says two", "edited"),
+            key,
+            &saved.mail
+        ));
+        assert!(!accepted_report(
+            &format!("{batch} extra"),
+            key,
+            &saved.mail
+        ));
+        if copy {
+            report_turn(&mut lane, &json!({"message":batch}), None, false);
+        }
+        crate::sessions::journal_ref(lane.backend, &id)
     }
 
     fn finished() -> Value {

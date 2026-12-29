@@ -1217,6 +1217,9 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
             let dispatch = snapshot.dispatch_inputs.get(&index);
             let delivered = |body: &str| {
                 expected.as_deref() == Some(body)
+                    || snapshot.mail_inputs.get(&index).is_some_and(|head| {
+                        crate::sidecar::accepted_report(body, head, &snapshot.mail)
+                    })
                     || dispatch.is_some_and(|id| {
                         let expected = crate::agent::journal::dispatch_turn_id(body);
                         id == &expected
@@ -1791,6 +1794,21 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn worker_history_trusts_the_accepted_report_batch_but_not_a_persons_copy() {
+        use crate::agentctl::service::{text::saved_transcript_ending, types::AgentMessage};
+
+        for copy in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut query = scope(dir.path());
+            query["sessionRef"] = json!(crate::sidecar::test_report_batch(dir.path(), copy));
+            let rows = history(serde_json::from_value(query).unwrap()).unwrap();
+            let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
+            assert_eq!(messages[0].attribution.as_deref(), Some("agent"));
+            assert_eq!(saved_transcript_ending(&messages).person_prompted, copy);
+        }
     }
 
     #[test]
