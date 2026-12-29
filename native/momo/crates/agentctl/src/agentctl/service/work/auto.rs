@@ -155,16 +155,12 @@ impl SavedEnding {
                 })
                 .is_some_and(|m| {
                     m.role == "user"
-                        && (m.attribution.as_deref() == Some("agent")
-                            || super::super::wrap::parse_agent_message(
-                                &super::super::text::content_text(m.content.as_ref()),
-                            )
-                            .is_some())
+                        && m.attribution.as_deref() == Some("agent")
                         && super::super::text::journal_marks(std::slice::from_ref(m)).dispatch == 1
                 }),
             dispatch: super::super::text::journal_marks(messages).dispatch,
             assistant: messages.iter().any(|message| message.role == "assistant"),
-            ending: transcript_ending(messages),
+            ending: super::super::text::saved_transcript_ending(messages),
         }
     }
 }

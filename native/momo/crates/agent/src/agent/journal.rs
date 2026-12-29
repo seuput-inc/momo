@@ -501,6 +501,8 @@ pub struct JournalSnapshot {
     pub message_timestamps: Vec<u64>,
     /// User rows proven to be Momo's own notices by the input checkpoint, for saved worker history.
     pub continuation_inputs: Vec<usize>,
+    /// Native worker dispatch receipts, keyed by the input accepted at this checkpoint.
+    pub dispatch_inputs: BTreeMap<usize, String>,
     /// Waking mail present before this exact input was accepted. A later receipt or a
     /// passive note folded into a person's prompt cannot establish its origin.
     pub mail_inputs: BTreeMap<usize, String>,
@@ -552,6 +554,7 @@ impl JournalSnapshot {
             messages: Vec::new(),
             message_timestamps: Vec::new(),
             continuation_inputs: Vec::new(),
+            dispatch_inputs: BTreeMap::new(),
             mail_inputs: BTreeMap::new(),
             usage_records: Vec::new(),
             usage_timestamps: Vec::new(),
@@ -2429,6 +2432,13 @@ fn trim_ascii_bytes(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
+const DISPATCH_TURN: &str = "momo-dispatch:";
+
+/// Bind the lane's existing input checkpoint to the exact prompt sent by agent control.
+pub fn dispatch_turn_id(prompt: &str) -> String {
+    format!("{DISPATCH_TURN}{}", crate::sha256_hex(prompt.as_bytes()))
+}
+
 // A marker pasted by the person, or a pending prompt replayed with its original
 // words after a restart, must never be enough to retire the conversation.
 fn continuation_notice(id: &str, message: &ConversationMessage) -> bool {
@@ -2608,6 +2618,13 @@ fn apply_entry(
                         let input = &snapshot.messages[message_index];
                         if continuation_notice(id, input) {
                             snapshot.continuation_inputs.push(message_index);
+                        } else if id.starts_with(DISPATCH_TURN)
+                            && input.role == ConversationRole::User
+                            && input.attachments.is_empty()
+                        {
+                            snapshot
+                                .dispatch_inputs
+                                .insert(message_index, id.to_owned());
                         } else if input.role == ConversationRole::User
                             && input.attachments.is_empty()
                             && snapshot

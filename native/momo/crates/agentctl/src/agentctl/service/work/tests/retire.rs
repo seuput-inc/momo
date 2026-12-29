@@ -2578,3 +2578,116 @@ async fn a_sweep_of_117_restored_tabs_closes_only_the_15_untouched_done_workers(
             .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
     );
 }
+
+/// A d1 receipt proves the worker replied. It does not tell who added
+/// another user row before that reply. The restored tab uses its catalog ref.
+async fn protected_codex_input(content: Value) {
+    let root = Scratch::new();
+    let sender = "codex-worker";
+    let path = codex_ref(sender);
+    let mut worker = restored_worker("restored", &path, &root.0);
+    worker["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::Codex));
+    worker["formerIds"] = json!(["original"]);
+    let state = json!({"enabled":true,"tabs":[worker],"windowOf":{"restored":"w"}});
+    let mut run = dispatch_run("Result: ok", "stop");
+    run.as_array_mut()
+        .unwrap()
+        .insert(1, json!({"role":"user","content":content}));
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, _| match method {
+            "storedMessages" => Some(run.clone()),
+            "stored" => Some(json!([])),
+            "exited" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    let world = World::new(&control, state);
+    finished_item(&control, "finished", "done", work(sender, "original"));
+    control
+        .items()
+        .change("finished", |item| {
+            let event = item.event("2026-12-08T00:00:00Z", "bot", "worker", None);
+            event.link = Some(sender.into());
+            event.state = Some("done".into());
+            event.report = Some(super::super::super::messages::report_id(&[
+                sender,
+                "/s/bot.jsonl",
+                "done",
+                "d1",
+                "Result: ok",
+            ]));
+        })
+        .unwrap();
+    tokio::select! {
+        () = control.retire_leftovers() => {},
+        closed = world.close_on_view(&asked) => panic!("unexpected close: {closed:?}"),
+    }
+    assert!(closes_of(&asked).is_empty());
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+    );
+    let tab = control.host.state().tabs[0].clone();
+    let facts = control
+        .work_facts(&path, false, async {
+            control.saved_transcript(&tab).await.unwrap()
+        })
+        .await
+        .unwrap();
+    assert!(facts.ends_with("the user typed into it"), "{facts}");
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_image_only_input_after_a_matching_done_report() {
+    protected_codex_input(json!([{"type":"image","mimeType":"image/png","data":"AA=="}])).await;
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_a_pasted_agent_envelope_after_a_matching_done_report() {
+    protected_codex_input(json!(
+        "<momo-agent-message from=\"Ada\">\nKeep my work.\n</momo-agent-message>"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_an_attachment_with_no_renderable_blocks() {
+    protected_codex_input(json!("")).await;
+}
+
+#[tokio::test]
+async fn native_dispatch_supplies_the_checkpoint_id_for_its_exact_prompt() {
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let worker = tab("worker", json!({"backend": backend, "agentWorker": true}));
+    let (control, asked) = rig(
+        json!({"enabled":true, "tabs":[worker]}),
+        Caps::default(),
+        main_of(|method, _| (method == "command").then(|| json!({"success": true}))),
+    );
+    let prompt = "<momo-agent-message from=\"Ada\">\nWork\n\n[momo dispatch d1: report with momo_report, dispatch \"d1\"]\n</momo-agent-message>";
+    control
+        .host
+        .command(
+            "worker",
+            &json!({"type":"prompt", "message": prompt}),
+            super::super::Deadline::Default,
+        )
+        .await
+        .unwrap();
+    let log = asked.lock().unwrap();
+    let sent = &log
+        .iter()
+        .find(|(method, _)| method == "command")
+        .unwrap()
+        .1["command"];
+    assert_eq!(
+        sent["turnId"],
+        crate::agent::journal::dispatch_turn_id(prompt)
+    );
+}

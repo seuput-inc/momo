@@ -260,39 +260,16 @@ fn include_skill_context(
     names
 }
 
-/// The saved form of verified item mail or agent dispatches after `include_skill_context`.
-/// Don't strip arbitrary notes or rely on a wrapper prefix for retirement.
-pub(crate) fn routed_assignment(text: &str, item_mail: Option<&str>) -> bool {
-    use crate::agentctl::service::{
-        text::with_dispatch,
-        wrap::{message_request, parse_agent_message},
-    };
-    let (body, Some(note)) = super::bot_rules::split_note(text) else {
-        return false;
-    };
-    let Some(marker) = note.strip_suffix('\n') else {
-        return false;
-    };
-    if marker.contains('\n')
-        || AgentControl::routed_skill_names(marker).is_none()
-        || body.is_empty()
-    {
-        return false;
-    }
-    if let Some(expected) = item_mail {
-        return body == expected && text.ends_with("</momo-bot-note>");
-    }
-    body.split_inclusive("</momo-agent-message>").all(|part| {
-        let Some(wrapped) = parse_agent_message(part.trim_start()) else {
-            return false;
-        };
-        let Some(id) = message_request(&wrapped.body) else {
-            return false;
-        };
-        id.strip_prefix('d')
-            .is_some_and(|n| n.parse::<u64>().is_ok())
-            && wrapped.body.ends_with(&with_dispatch("", Some(&id), None))
-    })
+/// Undo only the exact skill marker added by include_skill_context. The
+/// caller must still match the original input against a delivery receipt.
+pub(crate) fn routed_assignment(text: &str) -> Option<&str> {
+    let (body, note) = super::bot_rules::split_note(text);
+    let marker = note?.strip_suffix('\n')?;
+    (!marker.contains('\n')
+        && AgentControl::routed_skill_names(marker).is_some()
+        && !body.is_empty()
+        && text.ends_with("</momo-bot-note>"))
+    .then_some(body)
 }
 
 /// The prefix of a backward transcript cursor that names the row its page began with (`transcript_page`).

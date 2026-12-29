@@ -1309,6 +1309,16 @@ pub(super) fn done_to_opener(args: &Value) -> bool {
 }
 
 pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
+    read_ending(messages, false)
+}
+
+/// A saved worker has no live sender. Only the input's recorded attribution
+/// can distinguish a dispatch from a person pasting the very same envelope.
+pub(crate) fn saved_transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
+    read_ending(messages, true)
+}
+
+fn read_ending(messages: &[AgentMessage], saved: bool) -> TranscriptEnding {
     let mut last = None;
     let mut stop_reason = None;
     let mut person_prompted = false;
@@ -1328,7 +1338,9 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                 }
                 let text = content_text(message.content.as_ref());
                 let text = trim(&text);
-                if text.is_empty() {
+                // A file-only prompt can project to an empty string when
+                // the transcript doesn't render that kind of attachment.
+                if !saved && text.is_empty() {
                     continue;
                 }
                 replied = false;
@@ -1342,7 +1354,7 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                 if !matches!(
                     message.attribution.as_deref(),
                     Some("agent" | "continuation")
-                ) && parse_agent_message(text).is_none()
+                ) && (saved || parse_agent_message(text).is_none())
                 {
                     person_prompted = true;
                 }
