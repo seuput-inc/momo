@@ -1350,6 +1350,23 @@ impl Host {
             });
         }
         let mut args = expecting(tab_id, json!({ "tabId": tab_id, "command": command }));
+        // Stamp only native dispatches sent through agent control. A pasted
+        // envelope in a page prompt never passes through this sender.
+        if command["type"] == "prompt"
+            && command.get("turnId").is_none()
+            && let Some(prompt) = command["message"].as_str()
+            && let Some(wrapped) = super::wrap::parse_agent_message(prompt)
+            && super::wrap::message_request(&wrapped.body).is_some()
+            && self.state().tabs.iter().any(|tab| {
+                tab.tab_id == tab_id
+                    && tab.device.is_none()
+                    && tab
+                        .backend
+                        .is_some_and(|b| b != crate::agent::BackendId::Omp)
+            })
+        {
+            args["command"]["turnId"] = crate::agent::journal::dispatch_turn_id(prompt).into();
+        }
         match deadline {
             Deadline::Default => {}
             Deadline::Ms(ms) => args["timeoutMs"] = json!(ms),

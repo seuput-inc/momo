@@ -14,7 +14,7 @@
 //! work for one receiver at a time (a `tokio` mutex per key, first come first served).
 
 use crate::relock::Relock;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -219,7 +219,19 @@ pub fn parse_entry(value: &Value) -> Option<OutboxSend> {
     })
 }
 
+/// Stock prompts and in-turn instructions have no native input checkpoint.
+/// Retain only the receiver and digest after both handoff and journal confirmation.
+/// These rows have no send marker or body and cannot be replayed as commands.
+const RECEIPTS_MAX: usize = 1000;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Receipt {
+    receiver: String,
+    delivered: String,
+}
+
 struct State {
+    receipts: VecDeque<Receipt>,
     file: Option<PathBuf>,
     now: Clock,
     /// Oldest first.
@@ -262,6 +274,7 @@ impl State {
                 .filter(|entry| keep(entry))
                 .chain(additional)
                 .map(OutboxSend::to_json)
+                .chain(self.receipts.iter().map(|r| serde_json::json!(r)))
                 .collect(),
         )
     }
@@ -290,6 +303,7 @@ impl SendOutbox {
 
     pub fn with_clock(file: Option<PathBuf>, now: Clock) -> SendOutbox {
         let mut state = State {
+            receipts: VecDeque::new(),
             file,
             now,
             entries: Vec::new(),
@@ -301,6 +315,11 @@ impl SendOutbox {
                     match state.position(&key) {
                         Some(at) => state.entries[at].1 = entry,
                         None => state.entries.push((key, entry)),
+                    }
+                } else if let Ok(receipt) = serde_json::from_value::<Receipt>(item) {
+                    state.receipts.push_back(receipt);
+                    if state.receipts.len() > RECEIPTS_MAX {
+                        state.receipts.pop_front();
                     }
                 }
             }
@@ -370,6 +389,12 @@ impl SendOutbox {
         }
         let mut state = self.state();
         let mut changed = false;
+        for receipt in &mut state.receipts {
+            if receipt.receiver == old {
+                receipt.receiver = new.to_owned();
+                changed = true;
+            }
+        }
         for (key, entry) in &mut state.entries {
             if entry.from_device.is_none() && entry.from == old {
                 entry.from = new.to_owned();
@@ -422,18 +447,59 @@ impl SendOutbox {
 
     /// The receiver's journal holds it (or it will never be owed again): nothing more to do.
     pub fn settle(&self, session_path: &str, device: Option<&str>, mark: &str) {
-        self.settle_matching(session_path, device, |held| held == mark);
+        self.settle_matching(session_path, device, false, |held| held == mark);
     }
 
-    fn settle_matching(&self, path: &str, device: Option<&str>, matches: impl Fn(&str) -> bool) {
+    fn settle_matching(
+        &self,
+        path: &str,
+        device: Option<&str>,
+        received: bool,
+        matches: impl Fn(&str) -> bool,
+    ) {
         let mut state = self.state();
         let before = state.entries.len();
-        state
-            .entries
-            .retain(|(_, entry)| !entry.addressed_to(path, device) || !matches(&entry.mark));
+        let State {
+            entries, receipts, ..
+        } = &mut *state;
+        entries.retain(|(_, entry)| {
+            if !entry.addressed_to(path, device) || !matches(&entry.mark) {
+                return true;
+            }
+            if received
+                && entry.device.is_none()
+                && entry.instance.is_some()
+                && entry.dispatch.is_some()
+                && entry.attachments.is_none()
+                && !entry.attachments_corrupt
+                && !entry.goal
+                && crate::agentctl::service::wrap::parse_agent_message(&entry.message).is_some()
+            {
+                receipts.push_back(Receipt {
+                    receiver: entry.session_path.clone(),
+                    delivered: crate::sha256_hex(entry.message.as_bytes()),
+                });
+                if receipts.len() > RECEIPTS_MAX {
+                    receipts.pop_front();
+                }
+            }
+            false
+        });
         if state.entries.len() != before {
             state.save();
         }
+    }
+
+    pub(crate) fn delivered_inputs(&self, session: &str) -> HashSet<String> {
+        self.state()
+            .receipts
+            .iter()
+            .filter(|r| {
+                super::items::same_local_worker(&r.receiver, session)
+                    || super::items::lists_conversation(session, &r.receiver)
+            })
+            .map(|r| r.delivered.clone())
+            .collect()
     }
 
     /// Every message still owed, oldest first.
@@ -595,7 +661,7 @@ pub async fn deliver_owed<D: OwedDeps>(
         }
     }
     if !received.is_empty() {
-        outbox.settle_matching(session_path, device, |mark| received.contains(mark));
+        outbox.settle_matching(session_path, device, true, |mark| received.contains(mark));
     }
     let same_tab = format!("tab:{tab_id}");
     let mut drained: Option<bool> = None;

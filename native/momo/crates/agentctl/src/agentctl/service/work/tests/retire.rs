@@ -2578,3 +2578,338 @@ async fn a_sweep_of_117_restored_tabs_closes_only_the_15_untouched_done_workers(
             .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
     );
 }
+
+/// A d1 receipt proves the worker replied. It does not tell who added
+/// another user row before that reply. The restored tab uses its catalog ref.
+async fn protected_codex_input(content: Value) {
+    let root = Scratch::new();
+    let sender = "codex-worker";
+    let path = codex_ref(sender);
+    let mut run = dispatch_run("Result: ok", "stop");
+    run.as_array_mut()
+        .unwrap()
+        .insert(1, json!({"role":"user","content":content}));
+    let mut worker = restored_worker("restored", &path, &root.0);
+    worker["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::Codex));
+    check_restored_input(&retire_files(&root), sender, worker, run, "d1", true).await;
+}
+
+async fn check_restored_input(
+    files: &Files,
+    sender: &str,
+    mut worker: Value,
+    run: Value,
+    dispatch: &str,
+    typed: bool,
+) {
+    let path = worker["sessionPath"].as_str().unwrap().to_owned();
+    worker["formerIds"] = json!(["original"]);
+    let state = json!({"enabled":true,"tabs":[worker],"windowOf":{"restored":"w"}});
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        files,
+        main_of(move |method, _| match method {
+            "storedMessages" => Some(run.clone()),
+            "stored" => Some(json!([])),
+            "exited" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    let world = World::new(&control, state);
+    finished_item(&control, "finished", "done", work(sender, "original"));
+    control
+        .items()
+        .change("finished", |item| {
+            let event = item.event("2026-12-08T00:00:00Z", "bot", "worker", None);
+            event.link = Some(sender.into());
+            event.state = Some("done".into());
+            event.report = Some(super::super::super::messages::report_id(&[
+                sender,
+                "/s/bot.jsonl",
+                "done",
+                dispatch,
+                "Result: ok",
+            ]));
+        })
+        .unwrap();
+    let tab = control.host.state().tabs[0].clone();
+    let facts = control
+        .work_facts(&path, false, async {
+            control.saved_transcript(&tab).await.unwrap()
+        })
+        .await
+        .unwrap();
+    assert_eq!(facts.ends_with("the user typed into it"), typed, "{facts}");
+    if typed {
+        tokio::select! {
+            () = control.retire_leftovers() => {},
+            closed = world.close_on_view(&asked) => panic!("unexpected close: {closed:?}"),
+        }
+        assert!(closes_of(&asked).is_empty());
+    } else {
+        sweep_closing(&control, &world, &asked, 1).await;
+        assert_eq!(closes_of(&asked), ["restored"]);
+    }
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+    );
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_image_only_input_after_a_matching_done_report() {
+    protected_codex_input(json!([{"type":"image","mimeType":"image/png","data":"AA=="}])).await;
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_a_pasted_agent_envelope_after_a_matching_done_report() {
+    protected_codex_input(json!(
+        "<momo-agent-message from=\"Ada\">\nKeep my work.\n</momo-agent-message>"
+    ))
+    .await;
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_a_persons_copy_of_a_report_batch() {
+    let batch = "[momo-mail:two]\nsecond\n[/momo-mail:two]\n\n[momo-mail:one]\nfirst";
+    protected_codex_input(json!(batch)).await;
+}
+
+#[tokio::test]
+async fn restored_codex_keeps_an_attachment_with_no_renderable_blocks() {
+    protected_codex_input(json!("")).await;
+}
+
+#[tokio::test]
+async fn native_dispatch_supplies_the_checkpoint_id_for_its_exact_prompt() {
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let worker = tab("worker", json!({"backend": backend, "agentWorker": true}));
+    let (control, asked) = rig(
+        json!({"enabled":true, "tabs":[worker]}),
+        Caps::default(),
+        main_of(|method, _| (method == "command").then(|| json!({"success": true}))),
+    );
+    let prompt = "<momo-agent-message from=\"Ada\">\nWork\n\n[momo dispatch d1: report with momo_report, dispatch \"d1\"]\n</momo-agent-message>";
+    control
+        .host
+        .command(
+            "worker",
+            &json!({"type":"prompt", "message": prompt}),
+            super::super::Deadline::Default,
+        )
+        .await
+        .unwrap();
+    let log = asked.lock().unwrap();
+    let sent = &log
+        .iter()
+        .find(|(method, _)| method == "command")
+        .unwrap()
+        .1["command"];
+    assert_eq!(
+        sent["turnId"],
+        crate::agent::journal::dispatch_turn_id(prompt)
+    );
+}
+
+/// Exercise actual redelivery, settlement and a fresh service reading the
+/// outbox file. The fake backend echoes the exact prompt with no agent label.
+async fn replay_delivery(backend: BackendId, count: i64, copy: bool) {
+    use crate::agentctl::journal::send_outbox::OutboxSend;
+    use crate::agentctl::service::{
+        text::with_dispatch,
+        wrap::{dispatch_mark, wrap_agent_message},
+    };
+    let root = Scratch::new();
+    let mut files = retire_files(&root);
+    files.send_outbox.as_mut().unwrap().file = Some(root.0.join("outbox.json"));
+    let sender = if backend == BackendId::Omp {
+        "/s/stock.jsonl"
+    } else {
+        "worker-thread"
+    };
+    let mut worker = restored_worker("restored", sender, &root.0);
+    worker["backend"] = json!(backend);
+    let mut live = worker.clone();
+    live["status"] = json!("ready");
+    let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
+    let received = delivered.clone();
+    let (sending, _) = rig_files(
+        json!({"enabled":true, "tabs":[live]}),
+        Caps {
+            sent_marks: true,
+            ..Default::default()
+        },
+        &Files {
+            send_outbox: files.send_outbox.clone(),
+            ..Default::default()
+        },
+        main_of(move |method, args| match method {
+            "sentMarks" => {
+                let sent = received.lock().unwrap();
+                let journaled: Vec<_> = args["marks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|m| sent.iter().any(|s| s.contains(m.as_str().unwrap())))
+                    .collect();
+                Some(json!({"instance":"fixture", "journaled":journaled}))
+            }
+            "command"
+                if args["command"]["type"] == "agent_control_aside"
+                    && received.lock().unwrap().is_empty() =>
+            {
+                Some(json!({"success":true,"data":{"idle":true}}))
+            }
+            "command"
+                if matches!(
+                    args["command"]["type"].as_str(),
+                    Some("prompt" | "agent_control_aside")
+                ) =>
+            {
+                received
+                    .lock()
+                    .unwrap()
+                    .push(args["command"]["message"].as_str().unwrap().into());
+                Some(json!({"success":true}))
+            }
+            _ => None,
+        }),
+    );
+    for n in 1..=count {
+        let d = format!("d{n}");
+        let message = wrap_agent_message(&with_dispatch("Review", Some(&d), None), "Ada", None);
+        sending
+            .send_outbox
+            .as_ref()
+            .unwrap()
+            .try_keep(OutboxSend::new(
+                dispatch_mark(&d),
+                Some(n),
+                sender.into(),
+                None,
+                "/s/bot.jsonl".into(),
+                "Review".into(),
+                message,
+                sending.now(),
+            ))
+            .unwrap();
+        assert!(sending.deliver_to(sender, None).await);
+        assert!(sending.deliver_to(sender, None).await);
+    }
+    assert!(sending.send_outbox.as_ref().unwrap().pending().is_empty());
+    drop(sending);
+    let sent = delivered.lock().unwrap().clone();
+    assert_eq!(sent.len(), count as usize);
+    let mut run = if count == 3 {
+        // A verified native batch already consumed the individual receipts.
+        vec![json!({"role":"user","attribution":"agent","content":sent.join("\n\n")})]
+    } else {
+        sent.iter().map(|text| {
+            json!({"role":"user","attribution":"user","content":[{"type":"text","text":text}]})
+        }).collect()
+    };
+    if copy {
+        run.push(json!({"role":"user","attribution":"user","content":sent.last().unwrap()}));
+    }
+    run.push(json!({"role":"assistant","content":"Result: ok","stopReason":"stop"}));
+    check_restored_input(
+        &files,
+        sender,
+        worker,
+        json!(run),
+        &format!("d{count}"),
+        copy,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn stock_first_prompt_and_in_turn_aside_close_only_without_a_persons_copy() {
+    for copy in [false, true] {
+        replay_delivery(BackendId::Omp, 1, copy).await;
+        replay_delivery(BackendId::Omp, 2, copy).await;
+    }
+}
+
+#[tokio::test]
+async fn native_queued_first_prompt_and_steer_close_only_without_a_persons_copy() {
+    for backend in [
+        BackendId::ProviderCli(ProviderCliKind::ClaudeCode),
+        BackendId::ProviderCli(ProviderCliKind::Codex),
+        BackendId::ProviderCli(ProviderCliKind::Antigravity),
+        BackendId::DirectApi(crate::agent::DirectApiProvider::Anthropic),
+    ] {
+        for copy in [false, true] {
+            replay_delivery(backend, 1, copy).await;
+            replay_delivery(backend, 2, copy).await;
+            replay_delivery(backend, 3, copy).await;
+        }
+    }
+}
+
+/// A worker restored without an input receipt can finish a new turn. Its
+/// opener still needs the result, but that result cannot clear the history.
+#[tokio::test]
+async fn restored_live_dispatches_without_attribution_notify_once_and_keep_the_tab() {
+    use crate::agentctl::service::{text::with_dispatch, wrap::wrap_agent_message};
+
+    let brief = |id| wrap_agent_message(&with_dispatch("Review", Some(id), None), "Boss", None);
+    let first = brief("d1");
+    let mut counts = Vec::new();
+    for (device, content, dispatch) in [
+        (None, json!(first), "d1"),
+        (Some("other-host"), json!(first), "d1"),
+        (None, json!(format!("{first}\n\n{}", brief("d2"))), "d2"),
+        (
+            None,
+            json!([
+                {"type":"text","text":first},
+                {"type":"image","mimeType":"image/png","data":"AA=="}
+            ]),
+            "d1",
+        ),
+    ] {
+        let messages = json!([
+            {"role":"user","content":content},
+            {"role":"assistant","content":"Result: ok","stopReason":"stop"}
+        ]);
+        let (control, asked) = rig(
+            silent_family(json!({"restored":true, "device":device, "worktree":null})),
+            Caps::default(),
+            main_of(move |method, args| match method {
+                "command" if args["command"]["type"] == "get_transcript_page" => Some(json!({
+                    "success":true, "data":{"messages":messages,"totalMessages":2}
+                })),
+                "command" if args["command"]["type"] == "get_last_assistant_text" => {
+                    Some(json!({"success":true,"data":{"text":"Result: ok"}}))
+                }
+                "storedMessages" => Some(messages.clone()),
+                "mail" => Some(json!(true)),
+                _ => None,
+            }),
+        );
+        control.auto_close("main0001").await.unwrap();
+        control.auto_close("main0001").await.unwrap();
+        let mails = mails_to(&asked, "main0001");
+        counts.push(mails.len());
+        for mail in mails {
+            assert_eq!(mail["details"]["kind"], "done");
+            assert_eq!(mail["details"]["dispatch"], dispatch);
+            assert!(mail["content"].as_str().unwrap().contains("Result: ok"));
+        }
+        assert!(closes_of(&asked).is_empty());
+        assert!(
+            !asked
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+        );
+        control.host.port().close();
+    }
+    assert_eq!(counts, [1, 1, 1, 1], "legacy, remote, batch, attachment");
+}

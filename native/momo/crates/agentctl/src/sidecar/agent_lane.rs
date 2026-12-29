@@ -12,7 +12,7 @@ pub(super) mod goal;
 mod home;
 pub(super) use home::StockTurn;
 mod image_refs;
-mod mail;
+pub(super) mod mail;
 mod memory;
 mod queue;
 pub(super) mod stall;
@@ -260,39 +260,16 @@ fn include_skill_context(
     names
 }
 
-/// The saved form of verified item mail or agent dispatches after `include_skill_context`.
-/// Don't strip arbitrary notes or rely on a wrapper prefix for retirement.
-pub(crate) fn routed_assignment(text: &str, item_mail: Option<&str>) -> bool {
-    use crate::agentctl::service::{
-        text::with_dispatch,
-        wrap::{message_request, parse_agent_message},
-    };
-    let (body, Some(note)) = super::bot_rules::split_note(text) else {
-        return false;
-    };
-    let Some(marker) = note.strip_suffix('\n') else {
-        return false;
-    };
-    if marker.contains('\n')
-        || AgentControl::routed_skill_names(marker).is_none()
-        || body.is_empty()
-    {
-        return false;
-    }
-    if let Some(expected) = item_mail {
-        return body == expected && text.ends_with("</momo-bot-note>");
-    }
-    body.split_inclusive("</momo-agent-message>").all(|part| {
-        let Some(wrapped) = parse_agent_message(part.trim_start()) else {
-            return false;
-        };
-        let Some(id) = message_request(&wrapped.body) else {
-            return false;
-        };
-        id.strip_prefix('d')
-            .is_some_and(|n| n.parse::<u64>().is_ok())
-            && wrapped.body.ends_with(&with_dispatch("", Some(&id), None))
-    })
+/// Undo only the exact skill marker added by include_skill_context. The
+/// caller must still match the original input against a delivery receipt.
+pub(crate) fn routed_assignment(text: &str) -> Option<&str> {
+    let (body, note) = super::bot_rules::split_note(text);
+    let marker = note?.strip_suffix('\n')?;
+    (!marker.contains('\n')
+        && AgentControl::routed_skill_names(marker).is_some()
+        && !body.is_empty()
+        && text.ends_with("</momo-bot-note>"))
+    .then_some(body)
 }
 
 /// The prefix of a backward transcript cursor that names the row its page began with (`transcript_page`).
@@ -2279,7 +2256,13 @@ impl TurnGenState {
         }
         self.turn_gen += 1;
         let turn_gen = self.turn_gen;
-        let turn_id = requested_turn_id.unwrap_or_else(|| format!("turn-{turn_gen}"));
+        let mut turn_id = requested_turn_id.unwrap_or_else(|| format!("turn-{turn_gen}"));
+        // The digest identifies content, not an attempt. Keep a repeated
+        // dispatch's late untagged events bound to its earlier generation.
+        if turn_id.starts_with("momo-dispatch:") && self.turn_id_generations.contains_key(&turn_id)
+        {
+            turn_id = format!("{turn_id}:{turn_gen}");
+        }
         self.active_turn_in_flight = true;
         self.active_turn_id = Some(turn_id.clone());
         self.record_turn_id_gen(turn_id.clone(), turn_gen);
@@ -6686,7 +6669,8 @@ impl AgentBackend {
                     self.asides.admit(key, message.to_owned(), images);
                     return Ok(answer(json!({ "queued": self.asides.len() })));
                 }
-                let mut prompt = json!({ "type": "prompt", "id": req_id, "message": message });
+                let mut prompt = json!({ "type": "prompt", "id": req_id, "message": message,
+                    "turnId": crate::agent::journal::dispatch_turn_id(message) });
                 if !images.is_empty() {
                     prompt["images"] = Value::Array(images);
                 }
@@ -13492,6 +13476,23 @@ the task"
         assert_eq!(outline[2], "agent_end[user:Q1,assistant:R1]");
         assert_eq!(outline.last().unwrap(), "agent_end[user:Q2,assistant:R2]");
         assert!(!serde_json::to_string(&frames).unwrap().contains("stale"));
+    }
+
+    #[test]
+    fn identical_dispatches_do_not_share_a_completion() {
+        let mut turns = super::TurnGenState::default();
+        let id = crate::agent::journal::dispatch_turn_id("again");
+        let (_, first) = turns.begin_turn(Some(id.clone()));
+        let (_, next) = turns.begin_turn(Some(id));
+        assert_ne!(first, next);
+        let done = |id| AgentEvent::TurnFinished {
+            turn_id: Some(id),
+            reason: TurnFinishReason::Completed,
+            resume_handle: None,
+        };
+        assert!(!turns.accept_event(None, &done(first)));
+        assert!(turns.active_turn_in_flight);
+        assert!(turns.accept_event(None, &done(next)));
     }
 
     #[test]

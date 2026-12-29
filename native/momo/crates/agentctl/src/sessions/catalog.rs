@@ -1214,11 +1214,25 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
                     && crate::agentctl::service::wrap::parse_agent_message(body).is_some())
                 .then(|| format!("[{key}]\n{body}"))
             });
+            let dispatch = snapshot.dispatch_inputs.get(&index);
+            let delivered = |body: &str| {
+                expected.as_deref() == Some(body)
+                    || snapshot.mail_inputs.get(&index).is_some_and(|head| {
+                        crate::sidecar::accepted_report(body, head, &snapshot.mail)
+                    })
+                    || dispatch.is_some_and(|id| {
+                        let expected = crate::agent::journal::dispatch_turn_id(body);
+                        id == &expected
+                            || id.rsplit_once(':').is_some_and(|(digest, generation)| {
+                                digest == expected && generation.parse::<u64>().is_ok()
+                            })
+                    })
+            };
             if row["role"] == "user"
                 && let Some([block]) = row["content"].as_array().map(Vec::as_slice)
                 && let Some(text) = block["text"].as_str()
-                && (expected.as_deref() == Some(text)
-                    || crate::sidecar::routed_assignment(text, expected.as_deref()))
+                && (delivered(text)
+                    || crate::sidecar::routed_assignment(text).is_some_and(delivered))
             {
                 row["attribution"] = json!("agent");
             }
@@ -1783,10 +1797,25 @@ mod tests {
     }
 
     #[test]
+    fn worker_history_trusts_the_accepted_report_batch_but_not_a_persons_copy() {
+        use crate::agentctl::service::{text::saved_transcript_ending, types::AgentMessage};
+
+        for copy in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut query = scope(dir.path());
+            query["sessionRef"] = json!(crate::sidecar::test_report_batch(dir.path(), copy));
+            let rows = history(serde_json::from_value(query).unwrap()).unwrap();
+            let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
+            assert_eq!(messages[0].attribution.as_deref(), Some("agent"));
+            assert_eq!(saved_transcript_ending(&messages).person_prompted, copy);
+        }
+    }
+
+    #[test]
     fn worker_history_requires_the_exact_accepted_item_mail_before_retirement() {
         use crate::agent::journal::{SessionMail, TurnCheckpoint};
         use crate::agentctl::service::{
-            text::transcript_ending, types::AgentMessage, wrap::wrap_agent_message,
+            text::saved_transcript_ending, types::AgentMessage, wrap::wrap_agent_message,
         };
 
         let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
@@ -1838,7 +1867,7 @@ mod tests {
             query["sessionRef"] = json!(journal_ref(backend, &journal_id));
             let rows = history(serde_json::from_value(query).unwrap()).unwrap();
             let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
-            transcript_ending(&messages)
+            saved_transcript_ending(&messages)
         };
         let done = ending(Some(&mail), &key, &prompt, false);
         assert!(done.replied);
@@ -1878,7 +1907,7 @@ mod tests {
             QUOTA_TURN_PROMPT, RESTART_TURN_MARKER, RESTART_TURN_PROMPT, RETRY_TURN_MARKER,
             RETRY_TURN_PROMPT, TurnCheckpoint,
         };
-        use crate::agentctl::service::{text::transcript_ending, types::AgentMessage};
+        use crate::agentctl::service::{text::saved_transcript_ending, types::AgentMessage};
 
         let restart = format!("{RESTART_TURN_MARKER}{RESTART_TURN_PROMPT}");
         let retry = format!("{RETRY_TURN_MARKER}{RETRY_TURN_PROMPT}");
@@ -1891,6 +1920,10 @@ mod tests {
             "\n[momo request follow-up]\n</momo-agent-message>",
         );
         let batched = format!("{assignment}\n\n{assignment}{note}");
+        let dispatch = crate::agent::journal::dispatch_turn_id(assignment);
+        let batch_id =
+            crate::agent::journal::dispatch_turn_id(&format!("{assignment}\n\n{assignment}"));
+        let repeated = format!("{dispatch}:2");
         let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
         let ending = |text: &str, turn: Option<&str>, typed_after: bool| {
             let dir = tempfile::tempdir().unwrap();
@@ -1905,8 +1938,19 @@ mod tests {
                 })
             };
             message(1, ConversationMessage::user(assignment));
+            append(JournalEntry::Checkpoint {
+                seq: 2,
+                timestamp_ms: 2,
+                message_count: 1,
+                total_usage: Default::default(),
+                turn: Some(TurnCheckpoint::InputAccepted {
+                    message_index: 0,
+                    turn_id: Some(dispatch.clone()),
+                    turn_gen: Some(1),
+                }),
+            });
             message(
-                2,
+                3,
                 ConversationMessage::assistant_with_tools(
                     "",
                     vec![RecordedToolCall {
@@ -1917,15 +1961,15 @@ mod tests {
                 ),
             );
             message(
-                3,
+                4,
                 ConversationMessage::tool_result("call", "read", "done", false),
             );
-            message(4, ConversationMessage::assistant(""));
-            message(5, ConversationMessage::user(text));
+            message(5, ConversationMessage::assistant(""));
+            message(6, ConversationMessage::user(text));
             if let Some(id) = turn {
                 append(JournalEntry::Checkpoint {
-                    seq: 6,
-                    timestamp_ms: 6,
+                    seq: 7,
+                    timestamp_ms: 7,
                     message_count: 5,
                     total_usage: Default::default(),
                     turn: Some(TurnCheckpoint::InputAccepted {
@@ -1936,13 +1980,14 @@ mod tests {
                 });
             }
             if typed_after {
-                message(7, ConversationMessage::user("Please keep my work."));
+                message(8, ConversationMessage::user("Please keep my work."));
             }
             let mut query = scope(root);
             query["sessionRef"] = json!(journal_ref(backend, "worker"));
             let rows = history(serde_json::from_value(query).unwrap()).unwrap();
             if turn == Some("momo-restart-turn:19") && text == restart && typed_after {
                 assert_eq!(rows.len(), 6);
+                assert_eq!(rows[0]["attribution"], "agent");
                 assert_eq!(rows[1]["content"][0]["type"], "toolCall");
                 assert_eq!(rows[2]["role"], "toolResult");
                 assert_eq!(rows[3]["content"], json!([]));
@@ -1952,18 +1997,19 @@ mod tests {
                 assert!(
                     rows.iter()
                         .enumerate()
-                        .all(|(i, row)| i == 4 || row.get("attribution").is_none())
+                        .all(|(i, row)| matches!(i, 0 | 4) || row.get("attribution").is_none())
                 );
             }
             let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
-            transcript_ending(&messages)
+            saved_transcript_ending(&messages)
         };
         for (text, turn) in [
             (&restart, "momo-restart-turn:19"),
             (&retry, "momo-retry-turn:18"),
             (&quota, "momo-quota-turn:4"),
-            (&routed, "turn-2"),
-            (&batched, "turn-2"),
+            (&routed, dispatch.as_str()),
+            (&routed, repeated.as_str()),
+            (&batched, batch_id.as_str()),
         ] {
             let resumed = ending(text, Some(turn), false);
             assert!(!resumed.person_prompted, "{turn}");
@@ -1971,6 +2017,10 @@ mod tests {
             assert!(ending(text, Some(turn), true).person_prompted);
         }
         for (text, turn) in [
+            (assignment, Some("turn-2")),
+            (&routed, Some("turn-2")),
+            (&batched, Some("turn-2")),
+            (&requested, Some(dispatch.as_str())),
             (restart.as_str(), None),
             (&restart, Some("turn-2")),
             (&restart, Some("momo-retry-turn:2")),
