@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.61] - 2026-12-29
+
+원격 컴퓨터에 다시 연결한 직후 대화 기록을 불러오지 못하면 Momo가 자동으로 다시 시도해 놓친 답변을 가져옵니다.
+
+- **작업상자** — 작업 보드의 변경 내역과 작업자의 진행 보고를 작업상자에 모아 표시합니다. 대화를 다시 열어도 작업상자를 펼치면 각 내역을 순서대로 한 번씩 볼 수 있습니다. 답변이 필요한 질문은 작업상자를 접어도 대화에 그대로 보입니다.
+- **Mac 테스트** — 임시 폴더 정리 테스트에서 다른 프로세스가 테스트 파일을 읽어도 검사 결과에 영향을 주지 않도록 했습니다.
+
+<!-- en -->
+
+If Momo can’t load your chat history just after reconnecting to a remote computer, it automatically tries again to retrieve missed replies.
+
+- **Work Card** — Momo groups Work Board changes and worker updates in the Work Card. Expand it to see each entry once, in order, even after reopening the chat. Questions that need your answer stay visible in the chat when the card is collapsed.
+- **Mac tests** — Other processes reading test files no longer affect the results of temporary folder cleanup tests.
+
 ## [0.18.60] - 2026-12-29
 
 이제 Codex 작업을 열거나 이어가는 도중에 취소하면 Momo가 해당 작업의 서버 점유를 해제합니다.
