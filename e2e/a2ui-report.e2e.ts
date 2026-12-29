@@ -9,6 +9,7 @@ import * as path from "node:path";
 import { type Browser, chromium, expect, type Page, test } from "@playwright/test";
 import sharp from "sharp";
 import { createServer, type ViteDevServer } from "vite";
+import type { AgentMessage, AgentSessionEvent } from "../src/shared/rpc-types";
 import { captureTo } from "./harness";
 
 const SHOTS = process.env.MOMO_A2UI_REPORT_SHOTS;
@@ -158,8 +159,8 @@ const REPORT = [
 	{ id: "why", component: "Text", text: "Each row holds a control, which a table cell cannot say." },
 ];
 
-async function openReport(page: Page, theme: string, web: boolean): Promise<void> {
-	await page.goto(`${origin}/harness.html?theme=${theme}&lang=ko${web ? "&web=1" : "&platform=darwin"}`);
+async function openHarness(page: Page, theme: string, web: boolean, language: string): Promise<void> {
+	await page.goto(`${origin}/harness.html?theme=${theme}&lang=${language}${web ? "&web=1" : "&platform=darwin"}`);
 	await page.waitForFunction(() => window.__stores?.messages !== undefined, undefined, { timeout: 90_000 });
 	await page.locator(".omp-transcript-editorial").first().waitFor({ timeout: 90_000 });
 	const pictures = {
@@ -168,49 +169,52 @@ async function openReport(page: Page, theme: string, web: boolean): Promise<void
 		"/shots/dark.png": await screenshot({ ...DARK, row: 40 }),
 		"/shots/phone.png": await screenshot({ ...NEW, row: 40, width: 390, height: 844 }),
 	};
-	await page.evaluate(
-		({ files, components }) => {
-			window.__stores?.session.setState({ status: "ready", isStreaming: false });
-			window.omp.fs.readImage = async file => {
-				const dataUrl = (files as Record<string, string>)[file];
-				return dataUrl
-					? { ok: true, dataUrl, mime: "image/png", size: 1 }
-					: { ok: false, dataUrl: null, mime: null, size: 0, error: "ENOENT" };
-			};
-			const at = Date.now() - 60_000;
-			const messages = [{ version: "1.0", createSurface: { surfaceId: "report", components } }];
-			const said = { provider: "anthropic", model: "claude-opus-4-5" };
-			window.__stores?.messages.setState({
-				messages: [
-					{ role: "user", content: [{ type: "text", text: "설정 화면 바뀐 모습 보여 줘" }], timestamp: at },
-					{
-						role: "assistant",
-						content: [{ type: "toolCall", id: "report", name: "momo_a2ui", arguments: { messages } }],
-						stopReason: "toolUse",
-						timestamp: at + 1_000,
-						...said,
-					},
-					{
-						role: "toolResult",
-						toolCallId: "report",
-						toolName: "momo_a2ui",
-						content: [{ type: "text", text: "Shown to the person: report." }],
-						details: { shown: ["report"] },
-						isError: false,
-						timestamp: at + 2_000,
-					},
-					{
-						role: "assistant",
-						content: [{ type: "text", text: "행 간격을 줄였어요." }],
-						stopReason: "stop",
-						timestamp: at + 3_000,
-						...said,
-					},
-				],
-			});
-		},
-		{ files: pictures, components: REPORT },
-	);
+	await page.evaluate(files => {
+		window.omp.fs.readImage = async file => {
+			const dataUrl = (files as Record<string, string>)[file];
+			return dataUrl
+				? { ok: true, dataUrl, mime: "image/png", size: 1 }
+				: { ok: false, dataUrl: null, mime: null, size: 0, error: "ENOENT" };
+		};
+	}, pictures);
+}
+
+async function openReport(page: Page, theme: string, web: boolean): Promise<void> {
+	await openHarness(page, theme, web, "ko");
+	await page.evaluate(components => {
+		window.__stores?.session.setState({ status: "ready", isStreaming: false });
+		const at = Date.now() - 60_000;
+		const messages = [{ version: "1.0", createSurface: { surfaceId: "report", components } }];
+		const said = { provider: "anthropic", model: "claude-opus-4-5" };
+		window.__stores?.messages.setState({
+			messages: [
+				{ role: "user", content: [{ type: "text", text: "설정 화면 바뀐 모습 보여 줘" }], timestamp: at },
+				{
+					role: "assistant",
+					content: [{ type: "toolCall", id: "report", name: "momo_a2ui", arguments: { messages } }],
+					stopReason: "toolUse",
+					timestamp: at + 1_000,
+					...said,
+				},
+				{
+					role: "toolResult",
+					toolCallId: "report",
+					toolName: "momo_a2ui",
+					content: [{ type: "text", text: "Shown to the person: report." }],
+					details: { shown: ["report"] },
+					isError: false,
+					timestamp: at + 2_000,
+				},
+				{
+					role: "assistant",
+					content: [{ type: "text", text: "행 간격을 줄였어요." }],
+					stopReason: "stop",
+					timestamp: at + 3_000,
+					...said,
+				},
+			],
+		});
+	}, REPORT);
 	// The chat holds its end until the person scrolls away: a wheel does, a script's scroll is taken back. The
 	// comparison reads its pictures once it is near the screen.
 	await page.locator("[data-a2ui-compare]").waitFor({ state: "attached", timeout: 60_000 });
@@ -386,3 +390,122 @@ for (const [size, theme] of [
 			await context.close();
 		}
 	});
+
+// The component tests cover bindings and actions. Only a layout engine can check that changing
+// the image's size leaves room for the meter and that only the table scrolls sideways.
+test("a streaming report keeps its weighted progress, table and dialog button inside the reply", async () => {
+	if (!browser) throw new Error("no browser");
+	const page = await browser.newPage({ viewport: { width: 320, height: 900 }, reducedMotion: "reduce" });
+	try {
+		await openHarness(page, "light", true, "en");
+		const surfaceId = "layout";
+		const surface = page.locator('[data-a2ui-surface="layout"]');
+		const at = Date.now();
+		const text = "ReleaseCandidate_20261229_".repeat(5);
+		const messages: unknown[] = [];
+		async function stream(body: Record<string, unknown>, finish = false) {
+			const envelope = { version: "1.0", ...body };
+			messages.push(envelope);
+			const message: AgentMessage = {
+				role: "assistant",
+				timestamp: at,
+				content: [{ type: "toolCall", id: "layout", name: "momo_ui", arguments: { messages } }],
+			};
+			const events: AgentSessionEvent[] = [];
+			if (messages.length === 1) events.push({ type: "message_start", message });
+			// Leave the next envelope open, as a real argument delta does.
+			const delta =
+				(messages.length === 1 ? '{"messages":[{' : "") +
+				JSON.stringify(envelope).slice(1) +
+				(finish ? "]}" : ",{");
+			events.push({
+				type: "message_update",
+				message,
+				assistantMessageEvent: { type: "toolcall_delta", contentIndex: 0, delta, partial: message },
+			});
+			if (finish) events.push({ type: "message_end", message });
+			await page.evaluate(frames => {
+				const stores = window.__stores;
+				if (!stores) throw new Error("No harness stores");
+				if (frames[0]?.type === "message_start") {
+					stores.session.setState({ status: "ready", isStreaming: true });
+					stores.messages.setState({
+						messages: [
+							{ role: "user", content: [{ type: "text", text: "Report" }], timestamp: Date.now() - 1000 },
+						],
+						liveMessages: [],
+					});
+				}
+				for (const store of [stores.tools, stores.messages]) {
+					const state = store.getState() as { applyEvents(events: AgentSessionEvent[]): void };
+					state.applyEvents(frames);
+				}
+			}, events);
+		}
+		await stream({
+			createSurface: {
+				surfaceId,
+				components: [
+					{ id: "root", component: "Row", children: ["image", "progress"] },
+					{ id: "image", component: "Image", variant: "avatar", url: "/shots/before.png", description: "Before" },
+					{ id: "progress", component: "Progress", label: "검증 중", value: 12, weight: 1 },
+				],
+			},
+		});
+		await page.locator(".omp-tool-card[data-tool-call-id] button[aria-expanded=false]").first().click();
+		const meter = surface.getByRole("progressbar");
+		await expect(meter).toHaveAttribute("aria-valuetext", "12%");
+		await stream({
+			updateComponents: {
+				surfaceId,
+				components: [
+					{ id: "image", component: "Image", variant: "header", url: "/shots/after.png", description: "After" },
+					{ id: "progress", component: "Progress", label: text, value: 64, weight: 1 },
+				],
+			},
+		});
+		await expect(meter).toHaveAttribute("aria-valuetext", "64%");
+		await expect(surface.locator("img")).toHaveAttribute("alt", "After");
+		expect
+			.soft(await surface.locator("[data-a2ui-progress]").evaluate(e => e.scrollWidth - e.clientWidth))
+			.toBeLessThanOrEqual(1);
+		await stream(
+			{
+				updateComponents: {
+					surfaceId,
+					components: [
+						{ id: "root", component: "Column", align: "start", children: ["card", "dialog"] },
+						{ id: "card", component: "Card", child: "table" },
+						{
+							id: "table",
+							component: "Table",
+							columns: [{ key: "task", label: "Task" }],
+							rows: [{ task: text }],
+						},
+						{ id: "dialog", component: "Modal", trigger: "open", content: "content" },
+						{ id: "open", component: "Text", text: `검토 결과 확인 ${text}` },
+						{ id: "content", component: "Text", text: "Ready" },
+					],
+				},
+			},
+			true,
+		);
+		const table = surface.locator("[data-a2ui-table]");
+		const button = surface.locator("[data-a2ui-action]");
+		await expect(table).toBeVisible();
+		for (const width of [320, 900, 320]) {
+			await page.setViewportSize({ width, height: 900 });
+			const scrolled = await table.evaluate(e => {
+				e.scrollLeft = e.scrollWidth;
+				return e.scrollLeft;
+			});
+			expect.soft(scrolled).toBeGreaterThan(0);
+			expect.soft(await button.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+			expect.soft(await surface.evaluate(e => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(1);
+		}
+		await button.click();
+		await expect(page.getByRole("dialog")).toContainText("Ready");
+	} finally {
+		await page.close();
+	}
+});

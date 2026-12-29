@@ -103,7 +103,9 @@ export function NodeView({ node, inline, inRow }: { node: ComponentNode; inline?
 	}
 	const weight = typeof props.weight === "number" && props.weight > 0 ? props.weight : undefined;
 	const view = <View inline={inline} node={node} props={props} />;
-	if (inRow && isRowBlock(node.type, props.variant)) {
+	// A weighted meter needs the row's wrap threshold. A zero basis alone can leave
+	// less room than the percentage when the image beside it grows.
+	if (inRow && (isRowBlock(node.type, props.variant) || (node.type === "Progress" && weight))) {
 		return (
 			<div data-a2ui-block={node.type} style={{ flexGrow: weight }}>
 				{view}
