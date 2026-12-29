@@ -553,12 +553,12 @@ impl AgentControl {
         let text = format!(
             "Momo: {title} was closed by the user or its window, not by you or Momo. Its session is saved{saved}: momo_session_read reads it, and a message to it (momo_session_send) opens it again."
         );
-        let details = note(
-            &format!("closed:{}", session.path),
-            tab_id,
-            &session.title,
-            &text,
-        );
+        // Preserve local receipts. A separate prefix and a length keep peer identities unambiguous.
+        let id = match session.device.as_deref().filter(|id| !id.is_empty()) {
+            Some(device) => format!("closed-peer:{}:{device}:{}", device.len(), session.path),
+            None => format!("closed:{}", session.path),
+        };
+        let details = note(&id, tab_id, &session.title, &text);
         let control = self.clone();
         Some(tokio::spawn(async move {
             // A quiet close is only for this live holder. Do not enqueue it for a later reopen.

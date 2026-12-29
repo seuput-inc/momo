@@ -1699,3 +1699,57 @@ async fn manual_child_release_pins_the_registered_parent_before_spawning() {
     assert_eq!(args["delivery"]["triggerTurn"], false);
     control.host.port().close();
 }
+
+#[tokio::test]
+async fn manual_child_release_receipts_are_per_device_and_path() {
+    use crate::agent::journal::{JournalHeader, JournalStore, SessionMail};
+    use crate::agent::{BackendId, ProviderCliKind};
+
+    let mut parent = session_tab("parent", "saved");
+    parent["sessionGeneration"] = json!(7);
+    let (control, asked) = rig(message_state(vec![parent]), Files::default(), |_, _| {
+        Ok(json!(true))
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let store = JournalStore::new(dir.path());
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    store
+        .create_if_absent(&JournalHeader::new("parent", backend))
+        .unwrap();
+    for (tab, device) in [("one", Some("A")), ("two", Some("B")), ("local", None)] {
+        let session: ReleasedSession = from(&json!({
+            "path":"child", "device":device, "tellOpener":true,
+            "closeOpener":{"tab":"parent","path":"saved","generation":7}
+        }));
+        for duplicate in [false, true] {
+            control
+                .released(tab, Some(&session))
+                .unwrap()
+                .await
+                .unwrap();
+            let (method, args) = asked.lock().unwrap().pop().unwrap();
+            assert_eq!(method, "mail");
+            assert_eq!(args["tabId"], "parent");
+            let id = args["details"]["id"].as_str().unwrap();
+            if device.is_none() {
+                assert_eq!(id, "closed:child");
+            }
+            // Use receive_mail's journal key and the actual delivery receipt lookup.
+            let mail = SessionMail {
+                key: format!("momo-mail:{}", crate::sha256_hex(id.as_bytes())),
+                details: args["details"].clone(),
+                content: args["content"].clone(),
+                wake: args["delivery"]["triggerTurn"].as_bool().unwrap(),
+                folded: false,
+                timestamp: 1,
+                accepted: false,
+            };
+            let prior = store.delivery_receipt("parent", &mail).unwrap();
+            assert_eq!(prior.is_some(), duplicate, "{tab}: {id}");
+            if prior.is_none() {
+                store.append_mail("parent", &mail).unwrap();
+            }
+        }
+    }
+    control.host.port().close();
+}
