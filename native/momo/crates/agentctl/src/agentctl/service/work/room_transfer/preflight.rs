@@ -97,6 +97,22 @@ impl AgentControl {
                 registry.schedules_file(),
             )
         };
+        let (bots, issues) = tokio::task::spawn_blocking(move || {
+            let mut issues = Vec::new();
+            for bot in &bots {
+                super::super::room_transfer_files::inspect_files(
+                    Path::new(&bot.folder),
+                    &bot.name,
+                    &mut issues,
+                );
+            }
+            (bots, issues)
+        })
+        .await
+        .map_err(|_| Fail::other("Bot file inspection interrupted."))?;
+        if !issues.is_empty() {
+            return Ok(json!({"phase":"preview","token":"","warnings":[],"blockers":issues}));
+        }
         let state = match self.schedule_source(None) {
             Some(source) => source.state().await?,
             None if file.is_ok_and(|file| file.try_exists().ok() == Some(false)) => {

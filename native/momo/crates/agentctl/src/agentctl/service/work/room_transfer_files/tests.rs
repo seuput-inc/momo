@@ -505,3 +505,50 @@ fn ownership_keeps_every_skill_and_soul_or_blocks_before_overwrite() {
         );
     }
 }
+
+#[test]
+fn ownership_preview_reports_all_bots_and_all_unsupported_files_without_contents() {
+    let mut issues = Vec::new();
+    let private = format!("ghp_{}", "z".repeat(30));
+    for index in 0..5 {
+        let name = format!("fixture-{index}");
+        let bot = Side::new(&name);
+        let dir = bot.folder();
+        fs::create_dir_all(dir.join("skills/example/docs")).unwrap();
+        fs::create_dir_all(dir.join("memory/history")).unwrap();
+        for path in [
+            "skills/example/SKILL.md",
+            "skills/example/docs/a.txt",
+            "skills/example/docs/b.txt",
+            "memory/history/extra.json",
+        ] {
+            fs::write(dir.join(path), "private fixture text").unwrap();
+        }
+        fs::write(dir.join("SOUL.md"), &private).unwrap();
+        fs::write(dir.join("MEMORY.md"), &private).unwrap();
+        fs::write(dir.join("memory/topic.md"), [255]).unwrap();
+        let files = inspect_files(dir, &name, &mut issues);
+        assert_eq!(files.len(), 1);
+        assert_eq!(fs::read_to_string(dir.join("SOUL.md")).unwrap(), private);
+        for path in [
+            "SOUL.md",
+            "MEMORY.md",
+            "skills/example/docs/a.txt",
+            "skills/example/docs/b.txt",
+            "memory/history/extra.json",
+            "memory/topic.md",
+        ] {
+            assert!(
+                issues
+                    .iter()
+                    .any(|s| s.contains(&format!("{name} · {path} · ")))
+            );
+        }
+    }
+    assert_eq!(issues.len(), 30);
+    assert!(
+        issues
+            .iter()
+            .all(|s| !s.contains(&private) && !s.contains("private fixture text"))
+    );
+}
