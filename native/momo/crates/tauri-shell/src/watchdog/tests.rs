@@ -280,3 +280,16 @@ fn keeps_the_first_twelve_primitive_machine_entries_in_js_key_order() {
     marker["machine"] = json!("not an object");
     assert_eq!(consume_json(&marker), Some(old_marker()));
 }
+
+#[test]
+fn a_missed_timer_and_a_queued_ui_callback_are_distinguishable() {
+    let start = Instant::now();
+    assert_eq!(
+        heartbeat_wait(None, start),
+        json!({"waitingFor":"timer","uiWaitMs":null})
+    );
+    assert_eq!(
+        heartbeat_wait(Some(start), start + Duration::from_millis(5564)),
+        json!({"waitingFor":"ui","uiWaitMs":5564})
+    );
+}

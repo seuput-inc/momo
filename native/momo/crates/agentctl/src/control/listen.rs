@@ -98,6 +98,7 @@ pub async fn listen(
     path: &str,
     serving: Serving,
     max_connections: usize,
+    runtime: &tokio::runtime::Handle,
 ) -> Result<Listening, Fault> {
     let (shutdown, closed) = watch::channel(false);
     let serve = Serve {
@@ -110,8 +111,8 @@ pub async fn listen(
     };
     #[cfg(unix)]
     {
-        let (listener, made) = unix::bind(path).await?;
-        let accepting = tokio::spawn(unix::accept(listener, serve, closed));
+        let (listener, made) = unix::bind(path, runtime).await?;
+        let accepting = runtime.spawn(unix::accept(listener, serve, closed));
         Ok(Listening {
             shutdown,
             accepting,
@@ -120,8 +121,9 @@ pub async fn listen(
     }
     #[cfg(windows)]
     {
+        let _entered = runtime.enter();
         let first = windows::first_instance(path)?;
-        let accepting = tokio::spawn(windows::accept(path.to_owned(), first, serve, closed));
+        let accepting = runtime.spawn(windows::accept(path.to_owned(), first, serve, closed));
         Ok(Listening {
             shutdown,
             accepting,
@@ -198,7 +200,10 @@ mod unix {
         }
     }
 
-    pub async fn bind(path: &str) -> Result<(UnixListener, Made), Fault> {
+    pub async fn bind(
+        path: &str,
+        runtime: &tokio::runtime::Handle,
+    ) -> Result<(UnixListener, Made), Fault> {
         let checked = path.to_owned();
         tokio::task::spawn_blocking(move || clear_stale(&checked))
             .await
@@ -206,6 +211,7 @@ mod unix {
         // No process-wide umask here (the TypeScript set one around its listen): other requests write files and start
         // git on other threads meanwhile. The folder is this user's alone (`endpoint::prepare_dir`), so nobody else
         // reaches the file in the moment before it is 0600.
+        let _entered = runtime.enter();
         let listener = UnixListener::bind(path).map_err(|error| fault(&error, "listen", path))?;
         std::fs::set_permissions(Path::new(path), PermissionsExt::from_mode(OWNER_ONLY_FILE))
             .map_err(|error| fault(&error, "chmod", path))?;
@@ -283,15 +289,18 @@ mod windows {
             };
             // The next instance exists before this one is served, so a client rarely finds none to connect to (one
             // that does gets "pipe busy" and tries again, as the CLI and node both do).
-            let next = match ServerOptions::new()
-                .reject_remote_clients(true)
-                .create(&path)
-            {
-                Ok(next) => next,
-                Err(error) => {
-                    eprintln!("momo-core: control socket stopped accepting: {error}");
-                    break;
-                }
+            // Keep the current handle (and ownership of the name) while resource pressure clears.
+            let Some(next) = super::next_pipe(
+                || {
+                    ServerOptions::new()
+                        .reject_remote_clients(true)
+                        .create(&path)
+                },
+                &mut closed,
+            )
+            .await
+            else {
+                break;
             };
             let pipe = std::mem::replace(&mut listening, next);
             match connected {
@@ -315,4 +324,46 @@ mod windows {
         };
         let _ = tokio::time::timeout(super::conn::LINGER, gone).await;
     }
+}
+
+#[cfg(any(windows, test))]
+async fn next_pipe<T>(
+    mut create: impl FnMut() -> std::io::Result<T>,
+    closed: &mut watch::Receiver<bool>,
+) -> Option<T> {
+    let mut delay = 20;
+    loop {
+        match create() {
+            Ok(pipe) => return Some(pipe),
+            Err(error) if delay == 20 => {
+                eprintln!("momo-core: control socket retrying pipe creation: {error}")
+            }
+            Err(_) => {}
+        }
+        tokio::select! {
+            () = until_closed(closed) => return None,
+            () = tokio::time::sleep(std::time::Duration::from_millis(delay)) => {}
+        }
+        delay = (delay * 2).min(1000);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn control_recovers_after_a_transient_pipe_creation_error() {
+    let (_shutdown, mut closed) = watch::channel(false);
+    let mut attempts = 0;
+    let pipe = next_pipe(
+        || {
+            attempts += 1;
+            if attempts == 1 {
+                Err(std::io::Error::from_raw_os_error(231))
+            } else {
+                Ok(42)
+            }
+        },
+        &mut closed,
+    )
+    .await;
+    assert_eq!(pipe, Some(42));
+    assert_eq!(attempts, 2);
 }

@@ -1375,7 +1375,7 @@ async fn open_desktop_pool(
             error.code
         );
     }
-    desktop_control::open(&events, &profile, builtin).await?;
+    desktop_control::open(&events, &profile, builtin, &lane_runtime).await?;
     desktop_gui::mcp::start_refresh();
     crate::routines::sidebar_projects::start_desktop(
         events.clone(),
