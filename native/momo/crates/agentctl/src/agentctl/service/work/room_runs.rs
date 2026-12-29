@@ -48,8 +48,7 @@ use crate::aimemory::value::iso;
 use crate::routines::room_feeds;
 use crate::schedules::engine::{quiet_result, without_no_reply_tail};
 
-pub(super) const UNPOSTED: &str =
-    "No reply was posted. Ask the bot to send its answer again without NO_REPLY.";
+pub(super) const UNPOSTED: &str = "No reply was posted. Ask the bot to resend just the answer.";
 pub(super) const QUIET_INSTRUCTION: &str =
     "Never append NO_REPLY to a message. If you have nothing to add, reply with NO_REPLY alone.";
 

@@ -1079,12 +1079,9 @@ async fn a_turn_ends_as_its_run_did() {
         ["Ada:failed", "Bo:failed", "Cy:stopped", "Di:replied"]
     );
     let room = team.record();
-    assert!(
-        room.messages[0].turns[0]
-            .error
-            .as_deref()
-            .unwrap()
-            .contains("NO_REPLY")
+    assert_eq!(
+        room.messages[0].turns[0].error.as_deref(),
+        Some("No reply was posted. Ask the bot to resend just the answer.")
     );
     assert_eq!(
         room.messages[0].turns[1].error.as_deref(),
