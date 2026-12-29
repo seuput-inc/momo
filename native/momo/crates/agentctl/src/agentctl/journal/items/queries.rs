@@ -296,18 +296,29 @@ impl Items {
 
     /// Bot prompts list only this bot's open rows, in their original insertion order.
     pub fn bot_open(&self, bot: &str) -> impl Iterator<Item = &ItemRecord> {
-        self.open_in_order(self.feed.bots.get(bot).into_iter())
+        self.open_in_order(
+            self.feed
+                .bots
+                .get(bot)
+                .filter(|_| !self.access().blocked(bot))
+                .into_iter(),
+        )
     }
 
     /// Every currently open item across all bots, read from the feed's open index without a full table scan.
     pub fn all_open(&self) -> impl Iterator<Item = &ItemRecord> {
+        let access = self.access();
         self.feed
             .bots
-            .values()
+            .iter()
+            .filter_map(move |(bot, index)| (!access.blocked(bot)).then_some(index))
             .flat_map(|idx| idx.open.iter().map(|id| &self.items[self.by_id[id]]))
     }
 
     pub fn latest_event(&self, bot: &str) -> u64 {
+        if self.access().blocked(bot) {
+            return 0;
+        }
         self.feed.bots.get(bot).map_or(0, |idx| idx.latest_event)
     }
 
@@ -333,16 +344,22 @@ impl Items {
         targets: impl IntoIterator<Item = impl AsRef<str>>,
         now: f64,
     ) -> Vec<String> {
+        let access = self.access();
         self.linked_rows(self.feed.bots.values(), targets)
             .into_iter()
             .map(|at| &self.items[at])
-            .filter(|item| item.visible_at(now))
+            .filter(|item| item.visible_at(now) && !access.blocked(&item.bot))
             .map(|item| item.id.clone())
             .collect()
     }
 
     pub fn items_linked(&self, bot: &str, sessions: &[&str]) -> Value {
-        let Some(index) = self.feed.bots.get(bot) else {
+        let Some(index) = self
+            .feed
+            .bots
+            .get(bot)
+            .filter(|_| !self.access().blocked(bot))
+        else {
             return json!({"links":[]});
         };
         let wanted: HashSet<_> = sessions.iter().copied().collect();
@@ -375,7 +392,12 @@ impl Items {
     /// others' name nobody (`linkedWorkerIndex` in `src/shared/bots.ts` reads a link the same way).
     pub fn bot_session_items(&self, bot: &str, holders: &Holders<'_>) -> SessionItems {
         let mut map = SessionItems::new();
-        let Some(index) = self.feed.bots.get(bot) else {
+        let Some(index) = self
+            .feed
+            .bots
+            .get(bot)
+            .filter(|_| !self.access().blocked(bot))
+        else {
             return map;
         };
         let mut record = |device: Option<&str>, key: &str, item: &ItemRecord| {
@@ -432,7 +454,16 @@ impl Items {
     }
 
     pub fn feed_revision(&self) -> u64 {
+        let access = self.access();
         self.feed.revision
+            + self.moves.offset(
+                self.feed
+                    .bots
+                    .keys()
+                    .filter(|bot| access.blocked(bot))
+                    .cloned()
+                    .collect(),
+            )
     }
 
     pub fn refresh_archive_clock(&mut self, now: f64) -> bool {
@@ -466,18 +497,25 @@ impl Items {
     }
 
     pub fn feed_rows(&self, since: Option<u64>) -> Value {
+        let access = self.access();
         let feed = &self.feed;
+        let revision = self.feed_revision();
         let changes = since
-            .and_then(|base| feed.revision.checked_sub(base))
+            .and_then(|base| revision.checked_sub(base))
             .filter(|n| *n <= feed.changes.len() as u64);
         let Some(n) = changes else {
             let open: Vec<_> = self
-                .open_in_order(feed.bots.values())
+                .open_in_order(
+                    feed.bots
+                        .iter()
+                        .filter_map(|(bot, idx)| (!access.blocked(bot)).then_some(idx)),
+                )
                 .map(|item| summary(item, self.after_number(item)))
                 .collect();
             let counts: Map<_, _> = feed
                 .bots
                 .iter()
+                .filter(|(b, _)| !access.blocked(b))
                 .map(|(b, idx)| (b.clone(), idx.counts()))
                 .collect();
             let mut seed = json!({});
@@ -491,6 +529,7 @@ impl Items {
         let mut remove = Vec::new();
         for (offset, change) in feed.changes.iter().rev().take(n as usize).enumerate() {
             if let Some(b) = &change.counts_for
+                && !access.blocked(b)
                 && !counts.contains_key(b)
             {
                 let absolute = feed.bots.get(b).map_or_else(
@@ -503,6 +542,7 @@ impl Items {
                 && ids.insert(id)
             {
                 match self.by_id.get(id) {
+                    Some(&at) if access.blocked(&self.items[at].bot) => continue,
                     Some(&at) if self.items[at].is_open() => set.push(at),
                     _ => remove.push(Value::String(id.clone())),
                 }
@@ -531,7 +571,12 @@ impl Items {
         if unread_since.is_some() {
             page["unreadTotal"] = json!(0);
         }
-        let Some(index) = self.feed.bots.get(bot) else {
+        let Some(index) = self
+            .feed
+            .bots
+            .get(bot)
+            .filter(|_| !self.access().blocked(bot))
+        else {
             return page;
         };
         page["closedTotal"] = json!(index.closed.len());
@@ -624,6 +669,9 @@ impl Items {
 
     /// Bot tools resolve a number (`3`, `#3`) first and then a literal item id.
     pub fn find(&self, bot: &str, key: &str) -> io::Result<Option<&ItemRecord>> {
+        if self.access().blocked(bot) {
+            return Ok(None);
+        }
         let key = key.trim();
         if let Ok(number) = key.trim_start_matches('#').parse::<u32>()
             && let Some(item) = self.numbered(bot, number)?
@@ -634,6 +682,7 @@ impl Items {
     }
 
     fn scoped_item(&self, bot: &str, key: &Value) -> io::Result<&ItemRecord> {
+        self.writable(bot)?;
         let row = if let Some(id) = key.as_str() {
             self.get(id).filter(|i| i.bot == bot)
         } else if let Some(number) = key.as_u64().and_then(|n| u32::try_from(n).ok()) {

@@ -20,7 +20,7 @@ fn bot(id: &str) -> BotRecord {
     }
 }
 
-fn item(id: &str, bot: &str) -> ItemRecord {
+pub(super) fn item(id: &str, bot: &str) -> ItemRecord {
     ItemRecord {
         bot: bot.into(),
         id: id.into(),
@@ -31,7 +31,7 @@ fn item(id: &str, bot: &str) -> ItemRecord {
     }
 }
 
-fn source(store: &mut Items) {
+pub(super) fn source(store: &mut Items) {
     store.new_board("a");
     store.add(item("elsewhere", "remote")).unwrap();
     let mut row = item("old", "a");
