@@ -409,3 +409,36 @@ fn every_displaced_room_requires_confirmation_and_only_those_rooms_change() {
     assert_eq!(&restored.all()[..2], plan.conflicts());
     assert_eq!(restored.find("unrelated").unwrap().name, "Edited");
 }
+
+#[test]
+fn inspecting_an_archived_journal_never_resumes_requests_or_sweeps_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let mut pending = waiting();
+    pending.messages[0].turns.push(RoomTurn {
+        bot: "new".into(),
+        state: "asked".into(),
+        ..Default::default()
+    });
+    let mut legacy = serde_json::to_value(source()).unwrap();
+    legacy["maxHandoffDepth"] = 3.into();
+    legacy.as_object_mut().unwrap().remove("ownerSeen");
+    let bytes = serde_json::to_vec(&serde_json::json!([legacy, pending])).unwrap();
+    std::fs::write(&file, &bytes).unwrap();
+    let attachment = dir
+        .path()
+        .join(FILES_FOLDER)
+        .join("room-other/unlisted/kept.txt");
+    std::fs::create_dir_all(attachment.parent().unwrap()).unwrap();
+    std::fs::write(&attachment, b"kept").unwrap();
+    let mut expected = source();
+    expected.owner_seen = Some(expected.last_seq);
+    assert_eq!(
+        Rooms::export_archived(&file, "room-original").unwrap(),
+        expected
+    );
+    assert!(Rooms::export_archived(&file, "Team").is_err());
+    assert!(Rooms::export_archived(&file, "room-other").is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert_eq!(std::fs::read(attachment).unwrap(), b"kept");
+}

@@ -206,13 +206,14 @@ impl Rooms {
     /// Only the exact id from the owning host is meaningful here. A name or
     /// the first of several rows with that id is never sufficient.
     pub fn export_room(&self, id: &str) -> Result<RoomRecord, String> {
-        let room = self
-            .transfer_rows()?
-            .into_iter()
-            .find(|r| r.id == id)
-            .ok_or("Group id not found.")?;
-        validate(&room)?;
-        Ok(room)
+        exact_room(self.transfer_rows()?, id)
+    }
+
+    /// Read an isolated copy of rooms.json. Opening it via Rooms::new would
+    /// resume or expire requests and sweep files in the archive.
+    pub fn export_archived(file: &Path, id: &str) -> Result<RoomRecord, String> {
+        let bytes = read_journal(file)?.ok_or("Missing archived journal.")?;
+        exact_room(records(&bytes, true)?, id)
     }
 
     pub fn plan_transfer(
@@ -319,58 +320,68 @@ impl Rooms {
             return Err("The group journal could not be read completely.".into());
         }
         let encoded = self.encoded()?;
-        let mut rows: Vec<RoomRecord> =
-            serde_json::from_str(&encoded).map_err(|e| e.to_string())?;
-        // Match Rooms::at even for a journal saved by an older writer.
-        for room in &mut rows {
-            room.owner_seen.get_or_insert(room.last_seq);
-        }
+        let rows = records(encoded.as_bytes(), false)?;
         if let Some(file) = &self.file {
-            if SAVES.waiting_for_space(file) {
-                return Err("The group journal is waiting for disk space.".into());
+            match read_journal(file)? {
+                Some(bytes) if bytes == encoded.as_bytes() || records(&bytes, true)? == rows => {}
+                None if rows.is_empty() => {}
+                _ => return Err("The group journal changed on disk.".into()),
             }
-            let bytes = match file.symlink_metadata() {
-                Ok(meta) if meta.is_file() && !disk::linked(&meta) => {
-                    std::fs::read(file).map_err(|e| e.to_string())?
-                }
-                Ok(_) => return Err("The group journal is not a regular file.".into()),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound && rows.is_empty() => {
-                    b"[]".to_vec()
-                }
-                Err(e) => return Err(e.to_string()),
-            };
-            if bytes != encoded.as_bytes() {
-                let mut saved: Vec<RoomRecord> =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                for room in &mut saved {
-                    room.owner_seen.get_or_insert(room.last_seq);
-                }
-                if saved != rows {
-                    return Err("The group journal changed on disk.".into());
-                }
-                // Serde accepts future fields. Refuse to silently discard them.
-                let mut raw: Vec<Value> =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                for (record, fields) in rows.iter().zip(&mut raw) {
-                    if let Some(obj) = fields.as_object_mut() {
-                        obj.remove("maxHandoffDepth");
-                        obj.remove("maxHandoffsPerTurn");
-                    }
-                    if !covered(
-                        fields,
-                        &serde_json::to_value(record).map_err(|e| e.to_string())?,
-                    ) {
-                        return Err("The group journal contains unsupported fields.".into());
-                    }
-                }
-            }
-        }
-        let mut ids = HashSet::new();
-        if rows.iter().any(|room| !ids.insert(&room.id)) {
-            return Err("Duplicate group id in the journal.".into());
         }
         Ok(rows)
     }
+}
+
+fn exact_room(rows: Vec<RoomRecord>, id: &str) -> Result<RoomRecord, String> {
+    let room = rows
+        .into_iter()
+        .find(|room| room.id == id)
+        .ok_or("Group id not found.")?;
+    validate(&room)?;
+    Ok(room)
+}
+
+fn read_journal(file: &Path) -> Result<Option<Vec<u8>>, String> {
+    if SAVES.waiting_for_space(file) {
+        return Err("The group journal is waiting for disk space.".into());
+    }
+    match file.symlink_metadata() {
+        Ok(meta) if meta.is_file() && !disk::linked(&meta) => {
+            std::fs::read(file).map(Some).map_err(|e| e.to_string())
+        }
+        Ok(_) => Err("The group journal is not a regular file.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn records(bytes: &[u8], from_disk: bool) -> Result<Vec<RoomRecord>, String> {
+    let mut rows: Vec<RoomRecord> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut ids = HashSet::new();
+    for room in &mut rows {
+        if room.id.is_empty() || room.name.is_empty() || !ids.insert(&room.id) {
+            return Err("Incomplete or duplicate group in the journal.".into());
+        }
+        // Match Rooms::at even for a journal saved by an older writer.
+        room.owner_seen.get_or_insert(room.last_seq);
+    }
+    if from_disk {
+        // Serde accepts future fields. Refuse to silently discard them.
+        let mut raw: Vec<Value> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        for (record, fields) in rows.iter().zip(&mut raw) {
+            if let Some(obj) = fields.as_object_mut() {
+                obj.remove("maxHandoffDepth");
+                obj.remove("maxHandoffsPerTurn");
+            }
+            if !covered(
+                fields,
+                &serde_json::to_value(record).map_err(|e| e.to_string())?,
+            ) {
+                return Err("The group journal contains unsupported fields.".into());
+            }
+        }
+    }
+    Ok(rows)
 }
 
 fn covered(saved: &Value, current: &Value) -> bool {
