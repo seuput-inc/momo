@@ -6,6 +6,7 @@ import { isNativeSessionId } from "../../shared/native-session";
 import { type SessionPathMatchOptions, sameSessionPath } from "../../shared/session-path-match";
 import { registeredBotPath } from "../lib/bot-session";
 import { translate } from "../lib/i18n";
+import { roomBots, roomByKey, roomKey } from "../lib/rooms";
 import { webRuntime } from "../web/runtime";
 import { cachedHosts, cacheHosts, type HostInfo, ItemFeed } from "./item-feed";
 import { sessionPathOptionsForDevice, useRemoteStore } from "./remote";
@@ -204,7 +205,19 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
 		// A lost follow-up read does not undo the owner's confirmed write; it is read again later.
 		// A new group is on the computer its reply names.
 		const changed = reply.madeRoom ? reply.madeRoom.device : device;
-		await readFeed(changed ?? null, true).catch(() => retryLater(changed ?? null));
+		const refresh = (host: string | null) => readFeed(host, true).catch(() => retryLater(host));
+		if (request.action === "roomModel") {
+			// Each member's own feed carries its accepted model and level. A push may arrive after this reply.
+			const { rooms, bots } = get().state;
+			const room = roomByKey(rooms, roomKey(request));
+			const targets = new Set([changed ?? null]);
+			if (room) {
+				for (const member of roomBots(room, bots)) {
+					if (!member.device || hosts.get(member.device)?.online) targets.add(member.device ?? null);
+				}
+			}
+			await Promise.all(Array.from(targets, refresh));
+		} else await refresh(changed ?? null);
 		return reply;
 	},
 	reset: () => set({ state: EMPTY, live: false, known: false }),

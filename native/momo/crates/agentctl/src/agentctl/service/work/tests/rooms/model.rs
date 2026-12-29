@@ -538,3 +538,61 @@ async fn a_refused_level_stays_due_until_the_same_thread_accepts_it_before_mail(
     assert_eq!(team.put().last(), Some(&format!("{tab} at high")));
     assert!(!saved().find(&team.ids["Ada"]).unwrap().owes_model(&chat));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn group_picks_from_either_device_survive_reconnect_and_leave_nonmembers_alone() {
+    let roots = [Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let mut mini = computer(&roots[0], &link, "Mini", &["Rex", "Sol"]).await;
+    let desk = computer(&roots[1], &link, "Desk", &["Uma"]).await;
+    mini.follows("Mini", "Desk", &desk).await;
+    mini.group(&["Rex", "Uma"]).await;
+    desk.follows("Desk", "Mini", &mini).await;
+    let other = mini.home("Sol").await;
+    let mut low = sonnet();
+    low["effort"] = json!("low");
+    for (remote, model) in [(false, opus()), (true, low)] {
+        let mut request = json!({"action":"roomModel","id":mini.room,"model":model});
+        let caller = if remote {
+            request["device"] = json!("Mini");
+            &desk
+        } else {
+            &mini
+        };
+        let reply = caller.control.bots_command(request).await.unwrap();
+        assert_eq!(reply["roomModelNotSet"], json!([]));
+        let expected = format!("anthropic/{}", model["modelId"].as_str().unwrap());
+        for (me, here, away, there, name, root) in [
+            ("Mini", &mini, "Desk", &desk, "Uma", &roots[1]),
+            ("Desk", &desk, "Mini", &mini, "Rex", &roots[0]),
+        ] {
+            let runs = there.runs(name);
+            assert_eq!(runs["modelId"], expected);
+            assert_eq!(runs["effort"], model["effort"]);
+            let saved = crate::agentctl::journal::bots::Bots::new(kept_files(root).bots);
+            let member = saved.find(&there.ids[name]).unwrap();
+            assert_eq!(member.model.as_deref(), Some(expected.as_str()));
+            assert_eq!(
+                json!(member.group_model.as_ref().unwrap().effort),
+                model["effort"]
+            );
+            for reconnect in [false, true] {
+                if reconnect {
+                    here.goes_offline(away);
+                }
+                here.follows(me, away, there).await;
+                let row = here
+                    .control
+                    .across()
+                    .copies
+                    .bot(&there.ids[name])
+                    .unwrap()
+                    .1;
+                assert_eq!(row["runs"], runs);
+            }
+        }
+        assert!(mini.runs("Sol").is_null());
+        assert!(!mini.control.bot_named("Sol").unwrap().owes_model(&other));
+        assert!(mini.put().is_empty());
+    }
+}
