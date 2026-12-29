@@ -377,6 +377,9 @@ impl AgentControl {
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
+    // Local records produced by the receiving stores, never supplied by a peer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    registry: Option<registration::Pending>,
     binding: Option<Binding>,
     digest: String,
     expected: String,
@@ -576,13 +579,14 @@ impl AgentControl {
                 rooms.stage(&directory).map_err(Fail::other)?;
                 #[cfg(all(test, unix))]
                 self.before_transfer_write("board");
-                let binding = self.stage_board(&directory, &token, &bytes)?;
+                let (binding, registry) = self.stage_records(&directory, peer, &token, &bytes)?;
                 #[cfg(all(test, unix))]
                 self.before_transfer_write("staged");
                 match store.load::<Receipt>(&key)? {
                     None => store.save(
                         &key,
                         &Receipt {
+                            registry,
                             binding,
                             digest: digest.clone(),
                             expected: expected.into(),
@@ -608,6 +612,7 @@ impl AgentControl {
                 let applied = publication_applied(&self.rooms(), &staged)?;
                 match (&receipt.phase, applied) {
                     (Decision::Publishing, true) => {
+                        self.finish_registration(&receipt, peer, &token, &staged)?;
                         receipt.phase = Decision::Moved;
                         store.save(&key, &receipt)?;
                         self.bots_changed();
@@ -639,6 +644,9 @@ impl AgentControl {
                     #[cfg(all(test, unix))]
                     self.before_transfer_write("aborted");
                     store.save(&key, &receipt)?;
+                    if let Some(registry) = &receipt.registry {
+                        registry.cancel(&self.bots(), peer, &token, &receipt.digest, &staged)?;
+                    }
                     if let Some(binding) = &receipt.binding {
                         #[cfg(all(test, unix))]
                         self.before_transfer_write("rollback");
@@ -665,7 +673,17 @@ impl AgentControl {
                             self.before_transfer_write("installing");
                             store.save(&key, &receipt)?;
                         }
+                        if let Some(registry) = &receipt.registry {
+                            registry.reserve(
+                                &self.bots(),
+                                peer,
+                                &token,
+                                &receipt.digest,
+                                &staged,
+                            )?;
+                        }
                         self.install(peer, &key, &token, &bytes, &mut receipt)?;
+                        self.finish_registration(&receipt, peer, &token, &staged)?;
                         receipt.phase = Decision::Moved;
                         #[cfg(all(test, unix))]
                         self.before_transfer_write("moved");

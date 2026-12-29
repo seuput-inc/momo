@@ -3,8 +3,8 @@
 use super::super::{bot_move, items_feed, room_model, room_transfer_files};
 use super::*;
 use crate::agentctl::journal::{
-    bots::{BotRecord, GroupModel},
-    ownership::{Registration, ScheduleNotice},
+    bots::{BotRecord, Bots, GroupModel},
+    ownership::{Claim, Ledger, Phase as Ownership, Registration, ScheduleNotice},
 };
 use crate::agentctl::service::types::{Schedule, ScheduleResultsTo, SchedulesState};
 use std::collections::{BTreeMap, BTreeSet};
@@ -247,11 +247,6 @@ pub(super) fn incoming(
     })
 }
 
-use crate::agentctl::journal::{
-    bots::Bots,
-    ownership::{Claim, Ledger, Phase as Ownership},
-};
-
 fn ledger_error(_: std::io::Error) -> Fail {
     Fail::other("Cannot verify the durable bot ownership decision.")
 }
@@ -342,6 +337,155 @@ pub(super) fn publish(
     Ledger::decide(profile(bots)?, claim, Ownership::Active).map_err(ledger_error)?;
     bots.register_owned(claim, records, Ownership::Active)
         .map_err(Fail::other)
+}
+
+/// A private part of the destination receipt. This survives a crash between
+/// publishing the room and atomically registering its new local bots.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Pending {
+    pub claim: Claim,
+    pub records: Vec<BotRecord>,
+}
+
+impl Pending {
+    fn check(&self, peer: &str, token: &str, digest: &str, staged: &RoomTransfer) -> R<()> {
+        let claim = &self.claim;
+        if claim.peer != peer
+            || claim.operation != token
+            || claim.digest != digest
+            || claim.room != staged.source().id
+            || self.records.len() != claim.bots.len()
+            || self
+                .records
+                .iter()
+                .map(|bot| &bot.id)
+                .collect::<BTreeSet<_>>()
+                != claim.bots.iter().collect()
+            || !claim
+                .bots
+                .iter()
+                .all(|id| staged.source().members.contains(id))
+        {
+            return fail("The bot reservation does not match this transfer.");
+        }
+        Ok(())
+    }
+
+    pub(super) fn reserve(
+        &self,
+        bots: &Bots,
+        peer: &str,
+        token: &str,
+        digest: &str,
+        staged: &RoomTransfer,
+    ) -> R<()> {
+        self.check(peer, token, digest, staged)?;
+        if self.records.iter().any(|bot| {
+            bots.find(&bot.id).is_some()
+                || bots.find(&bot.name).is_some()
+                || super::super::bot_folders::claimed(bots, &bot.folder, None)
+        }) {
+            return fail("A reserved destination bot or folder is already in use.");
+        }
+        Ledger::decide(profile(bots)?, &self.claim, Ownership::Reserved).map_err(ledger_error)
+    }
+
+    pub(super) fn cancel(
+        &self,
+        bots: &Bots,
+        peer: &str,
+        token: &str,
+        digest: &str,
+        staged: &RoomTransfer,
+    ) -> R<()> {
+        self.check(peer, token, digest, staged)?;
+        if bots
+            .all()
+            .iter()
+            .any(|bot| self.claim.bots.contains(&bot.id))
+        {
+            return fail("A reserved bot is already registered.");
+        }
+        let profile = profile(bots)?;
+        if Ledger::load(profile)
+            .map_err(ledger_error)?
+            .get(token)
+            .is_some()
+        {
+            Ledger::decide(profile, &self.claim, Ownership::Cancelled).map_err(ledger_error)?;
+        }
+        Ok(())
+    }
+}
+
+impl AgentControl {
+    pub(super) fn prepare_registration(
+        &self,
+        plan: &Plan,
+        claim: Claim,
+        registrations: &Registrations,
+    ) -> R<Pending> {
+        let shown = crate::routines::sidebar_projects::listed();
+        let root = self
+            .bots_root
+            .as_deref()
+            .ok_or_else(|| Fail::other("No destination bots folder."))?;
+        let mut records = Vec::new();
+        let mut folders = BTreeSet::new();
+        for (id, entry) in registrations {
+            let folder = {
+                let bots = self.bots();
+                if bots.find(id).is_some() || bots.find(&entry.name).is_some() {
+                    return fail("A destination bot already uses the selected name or ID.");
+                }
+                super::super::bot_folders::available(root, &bots, &entry.name, None)?
+            };
+            let bot = incoming(id, entry, plan, &claim.peer, &folder, &shown)?;
+            if !folders.insert(crate::paths::nfc(&bot.folder).to_lowercase())
+                || super::super::bot_folders::claimed(&self.bots(), &bot.folder, None)
+            {
+                return fail("Choose distinct unclaimed destination bot folders.");
+            }
+            let cwd = Path::new(&bot.folder);
+            room_transfer_files::install_identity(cwd, &entry.files, false)?;
+            let model = room_model::runs_on(&bot, None)
+                .ok_or_else(|| Fail::other("Missing destination model."))?;
+            if !self.transfer_model_available(&model)
+                || self.transfer_servers(cwd, bot.host_mcp.clone())
+                    != *entry
+                        .host_mcp
+                        .as_ref()
+                        .ok_or_else(|| Fail::other("Missing source MCP scope."))?
+            {
+                return fail("The destination account, model or MCP scope changed.");
+            }
+            records.push(bot);
+        }
+        Ok(Pending { claim, records })
+    }
+
+    pub(super) fn finish_registration(
+        &self,
+        receipt: &Receipt,
+        peer: &str,
+        token: &str,
+        staged: &RoomTransfer,
+    ) -> R<()> {
+        let Some(pending) = &receipt.registry else {
+            return Ok(());
+        };
+        pending.check(peer, token, &receipt.digest, staged)?;
+        let _guard = self.bot_moves.try_write().map_err(|_| busy())?;
+        let mut bots = self.bots();
+        publish(
+            &mut bots,
+            &pending.claim,
+            &pending.records,
+            &self.rooms(),
+            staged,
+        )
+    }
 }
 
 #[cfg(test)]

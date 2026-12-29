@@ -80,7 +80,34 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
         let staged = rooms(b)
             .plan_transfer(&room, &plan.mapping, &plan.leader)
             .unwrap();
-        Ledger::decide(b, &to, Ownership::Reserved).unwrap();
+        let store = Store::new(Some(&b.join("test.db")));
+        let saved = Receipt {
+            binding: None,
+            digest: to.digest.clone(),
+            expected: "expected".into(),
+            phase: Decision::Installing,
+            registry: Some(Pending {
+                claim: to.clone(),
+                records: received.clone(),
+            }),
+        };
+        store.save("move.json", &saved).unwrap();
+        let restored: Receipt = store.load("move.json").unwrap().unwrap();
+        let pending = restored.registry.unwrap();
+        assert!(
+            pending
+                .reserve(&open(b), "unrelated", &to.operation, &to.digest, &staged)
+                .is_err()
+        );
+        assert!(
+            pending
+                .reserve(&open(b), "source", &to.operation, &"9".repeat(64), &staged)
+                .is_err()
+        );
+        pending
+            .reserve(&open(b), "source", &to.operation, &to.digest, &staged)
+            .unwrap();
+        assert_eq!(pending.records, received);
         assert!(publish(&mut open(b), &to, &received, &rooms(b), &staged).is_err());
         rooms(a).park_source(&room).unwrap();
         for _ in 0..2 {
@@ -90,7 +117,14 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
             assert_eq!(open(b).all().len(), 1);
         }
         if abort {
-            Ledger::decide(b, &to, Ownership::Cancelled).unwrap();
+            pending
+                .cancel(&open(b), "source", &to.operation, &to.digest, &staged)
+                .unwrap();
+            assert!(
+                pending
+                    .reserve(&open(b), "source", &to.operation, &to.digest, &staged)
+                    .is_err()
+            );
             for _ in 0..2 {
                 restore(&mut open(a), &from).unwrap();
                 rooms(a).restore_source(&room).unwrap();

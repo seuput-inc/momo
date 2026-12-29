@@ -18,6 +18,8 @@ struct Snapshot {
     roster: String,
     files: room_transfer_files::Bundle,
     history: Option<History>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ownership: Option<crate::agentctl::journal::ownership::Bundle>,
 }
 
 // Only the board and memory copies follow the handoff. Never rewrite the
@@ -30,7 +32,23 @@ fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
 }
 
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
-    serde_json::from_slice(bytes).map_err(|_| Fail::other("Cannot read the staged group snapshot."))
+    let snapshot: Snapshot = serde_json::from_slice(bytes)
+        .map_err(|_| Fail::other("Cannot read the staged group snapshot."))?;
+    match &snapshot.ownership {
+        None if snapshot.plan.move_bots.is_empty() => (),
+        Some(bundle)
+            if bundle.version == crate::agentctl::journal::ownership::VERSION
+                && !bundle.bots.is_empty()
+                && bundle.bots.keys().eq(snapshot.plan.move_bots.iter())
+                && snapshot.history.is_none()
+                && !bundle.boards.is_null()
+                && !bundle.chats.is_null() =>
+        {
+            ()
+        }
+        _ => return fail("Incomplete or mismatched bot ownership snapshot."),
+    }
+    Ok(snapshot)
 }
 
 fn board_error(_: std::io::Error) -> Fail {
@@ -105,6 +123,7 @@ impl AgentControl {
                 plan,
                 roster,
                 history,
+                ownership: None,
             })
             .map_err(|_| Fail::other("Cannot serialize this group."))?;
             if bytes.len() > link::MAX_BYTES {
@@ -219,17 +238,24 @@ impl AgentControl {
         Ok(rooms)
     }
 
-    pub(super) fn stage_board(
+    pub(super) fn stage_records(
         &self,
         directory: &Path,
+        peer: &str,
         token: &str,
         bytes: &[u8],
-    ) -> R<Option<Binding>> {
+    ) -> R<(Option<Binding>, Option<registration::Pending>)> {
         let snapshot = decode_snapshot(bytes)?;
+        if let Some(bundle) = snapshot.ownership {
+            let claim =
+                registration::claim(&snapshot.plan, peer, token, &momo_base::sha256_hex(bytes));
+            let pending = self.prepare_registration(&snapshot.plan, claim, &bundle.bots)?;
+            return Ok((None, Some(pending)));
+        }
         let changes = changes(&snapshot.plan, &snapshot.room)?;
         let Some(history) = snapshot.history else {
             if changes.is_empty() {
-                return Ok(None);
+                return Ok((None, None));
             }
             return fail("Missing bot history.");
         };
@@ -239,7 +265,7 @@ impl AgentControl {
             Binding::checked(token, &items, bots.all(), &history, &changes).map_err(board_error)?;
         Archive::stage(directory, &mut items, bots.all(), &binding, history)
             .map_err(board_error)?;
-        Ok(Some(binding))
+        Ok((Some(binding), None))
     }
 
     fn transfer_files(&self, snapshot: &Snapshot, commit: bool) -> R<()> {
@@ -364,6 +390,9 @@ impl AgentControl {
         receipt: &mut Receipt,
     ) -> R<()> {
         let snapshot = decode_snapshot(bytes)?;
+        if snapshot.ownership.is_some() {
+            return fail("Finish verifying the Home and board stores before publishing.");
+        }
         let directory = self.transfers.store.directory(key)?;
         let rooms = RoomTransfer::staged(&directory).map_err(Fail::other)?;
         let (active, mapping) = snapshot.plan.active(&snapshot.room);
