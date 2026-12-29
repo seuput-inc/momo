@@ -395,6 +395,27 @@ export interface Item {
 	device?: string;
 }
 
+/** A native owner's exact choice. Keys and values are bot ids, never display names. */
+export interface RoomTransferPlan {
+	id: string;
+	target: string;
+	mapping: Record<string, string>;
+	leader: string;
+	/** Destination groups allowed to release just the mapped members. */
+	release: string[];
+}
+
+export type RoomTransferRequest =
+	| { action: "roomTransfer"; step: "status" }
+	| ({ action: "roomTransfer"; step: "preview" | "commit" | "resume" | "abort"; token?: string } & RoomTransferPlan);
+
+export interface RoomTransferResult {
+	phase: "preview" | "pending" | "moved" | "aborted";
+	token: string;
+	warnings: string[];
+	blockers: string[];
+}
+
 export interface BotsState {
 	bots: Bot[];
 	/** Open items, and closed ones for `ITEM_CLOSED_KEPT_DAYS`. */
@@ -403,6 +424,9 @@ export interface BotsState {
 	rooms?: Room[];
 	/** `roomCreate`'s reply only: the group made, on whichever computer it was. */
 	madeRoom?: Pick<Room, "id" | "device">;
+	/** Only present on a reply to the native owner's transfer command. */
+	roomTransfer?: RoomTransferResult;
+	roomTransfers?: (RoomTransferPlan & { name: string; token: string })[];
 	/** `roomModel`'s reply only: the members that did not take the model, and why. */
 	roomModelNotSet?: { bot: string; name: string; reason: "offline" | "old" | "missing" | "failed" }[];
 	/** The owner's answer named a question the bot has since replaced: nothing was written. */
@@ -607,6 +631,7 @@ type BotTarget = { id: string; device?: string | null };
 export const toBot = (bot: Pick<Bot, "id" | "device">) => ({ id: bot.id, device: bot.device ?? null });
 
 export type BotsRequest =
+	| RoomTransferRequest
 	| { action: "get" }
 	| { action: "allowLegacyPeers"; ids: string[]; allow?: boolean }
 	| ({
