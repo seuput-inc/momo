@@ -955,6 +955,107 @@ async fn a_turns_own_posts_share_its_hand_offs_and_its_last_words_are_not_posted
 }
 
 #[tokio::test]
+async fn a_withheld_owner_answer_is_flagged_once_without_sharing_the_draft() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("Status?").await;
+    team.working(&["Ada"], 1).await;
+    assert!(team.questions("Ada")[0].contains("Never append NO_REPLY"));
+    team.change("Ada", |chat| {
+        chat.question(&team.mail(1, &team.ids["Ada"]));
+        chat.shows(ui::card("draft"));
+        chat.writes("private @Bo\nNO_REPLY");
+    });
+    team.ends(
+        "Ada",
+        json!({"stopReason":"stop","reply":"private","whole":"private @Bo\nNO_REPLY"}),
+    )
+    .await;
+    team.settles().await;
+    assert_eq!(team.turns()[0], ["Ada:failed"]);
+    assert!(
+        team.turn_of(1)
+            .error
+            .unwrap()
+            .contains("No reply was posted")
+    );
+    assert!(
+        !serde_json::to_string(&team.record())
+            .unwrap()
+            .contains("private")
+    );
+    assert_eq!(team.record().messages.len(), 1);
+    assert!(team.is_quiet() && team.questions("Bo").is_empty());
+
+    let notice = "previous answer to the owner was not posted";
+    team.post("Please send it again").await;
+    team.working(&["Ada"], 2).await;
+    assert!(team.questions("Ada")[1].contains(notice));
+    team.says("Ada", "Public progress").await;
+    assert_eq!(team.last().text, "Public progress");
+    assert_eq!(team.turn_of(2).state, "replied");
+    team.post("Anything else?").await;
+    team.working(&["Ada"], 3).await;
+    assert!(!team.questions("Ada")[2].contains(notice));
+    team.says("Ada", "NO_REPLY").await;
+    assert_eq!(team.turn_of(4).state, "passed");
+    assert_eq!(team.record().messages.len(), 4);
+    assert!(team.is_quiet());
+}
+
+#[tokio::test]
+async fn a_quiet_response_to_a_member_report_never_reopens_the_chain() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("@Bo check").await;
+    team.working(&["Bo"], 1).await;
+    team.says("Bo", "Done").await;
+    team.working(&["Ada"], 1).await;
+    team.says("Ada", "@Bo private\nNO_REPLY").await;
+    team.settles().await;
+    assert_eq!(team.turn_of(2).state, "passed");
+    assert!(team.turn_of(2).error.is_none());
+    assert_eq!(team.record().messages.len(), 2);
+    assert!(team.is_quiet());
+    assert_eq!(team.questions("Bo").len(), 1);
+    team.post("Status?").await;
+    team.working(&["Ada"], 2).await;
+    assert!(!team.questions("Ada")[1].contains("was not posted"));
+    team.says("Ada", "NO_REPLY").await;
+}
+
+#[tokio::test]
+async fn a_paired_member_must_post_its_answer_but_can_pass_in_silence() {
+    let mut three = paired::Three::new().await;
+    three.mac.group(&["Rex", "Uma"]).await;
+    for (seq, words, state) in [
+        (1, "private", "failed"),
+        (2, "private\nNO_REPLY", "failed"),
+        (3, "NO_REPLY", "passed"),
+    ] {
+        three.mac.post("Status?").await;
+        let (chat, prompt) = three.asked("Rex").await;
+        assert!(prompt.contains("Never append NO_REPLY"));
+        three.mini.change_chat(&chat, |chat| {
+            chat.last = json!({"id":seq, "stopReason":"stop", "reply":words});
+        });
+        three
+            .mac
+            .until("final receipt", |team| !team.turn_of(seq).open())
+            .await;
+        let turn = three.mac.turn_of(seq);
+        assert_eq!(turn.state, state);
+        assert_eq!(turn.error.is_some(), state == "failed");
+        assert_eq!(three.mac.last().seq, seq);
+        assert!(
+            !serde_json::to_string(&three.mac.record())
+                .unwrap()
+                .contains("private")
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_turn_ends_as_its_run_did() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo", "Cy", "Di"]).await;
@@ -975,9 +1076,16 @@ async fn a_turn_ends_as_its_run_did() {
     .await;
     assert_eq!(
         team.turns()[0],
-        ["Ada:passed", "Bo:failed", "Cy:stopped", "Di:replied"]
+        ["Ada:failed", "Bo:failed", "Cy:stopped", "Di:replied"]
     );
     let room = team.record();
+    assert!(
+        room.messages[0].turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("NO_REPLY")
+    );
     assert_eq!(
         room.messages[0].turns[1].error.as_deref(),
         Some("Out of credits")
