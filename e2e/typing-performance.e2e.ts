@@ -4,6 +4,9 @@
  * After bun run build:
  * NODE_ENV=production MOMO_TYPING=1 bunx playwright test typing-performance --trace off --output <private-dir>
  * MOMO_TYPING_CASES=idle,combined selects cases. MOMO_TYPING_CPU=4 stresses the renderer.
+ * MOMO_TYPING_BASE=<commit> MOMO_TYPING_ROUNDS=4 compares a renderer-only base in AB/BA order.
+ * MOMO_TYPING_HIDE=1 keeps the progress pushes but closes the sidebar after verifying the rows.
+ * MOMO_TYPING_FOLD=1 keeps the sidebar visible but folds the fixture projects.
  * Time CDP dispatch to the first animation frame with the updated value, before raster/display.
  * Each Korean syllable has three composition updates and one commit. One foreground stream,
  * any others in background tabs. setInterval rates are targets, see actual ticks and updates.
@@ -12,11 +15,10 @@
 import { writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect, type Page, test } from "@playwright/test";
-import { createServer } from "vite";
 import { ROOM_LIVE } from "../src/shared/bots";
 import { IPC_EVENTS } from "../src/shared/ipc-types";
-import { freePort } from "./fixture/test-ports";
 import { closeBrowser } from "./harness";
+import { observeMachine, withSubjects } from "./typing-subjects";
 
 const cases = [
 	{ name: "idle", sessions: 13, running: 0, streams: 0, sidebar: false },
@@ -127,6 +129,17 @@ async function startLoad(page: Page, load: Load, group: boolean) {
 			"sample",
 		);
 	if (load.sidebar) await expect(page.locator("[data-sidebar-subagents-toggle]").first()).toBeVisible();
+	await expect(page.locator(".omp-session-sidebar [data-session-path]")).toHaveCount(load.sessions);
+	if (process.env.MOMO_TYPING_HIDE === "1") {
+		await page.evaluate(() => window.__stores?.ui.setState({ sidebarVisible: false }));
+		await expect(page.locator(".omp-session-sidebar")).toHaveCount(0);
+	} else if (process.env.MOMO_TYPING_FOLD === "1") {
+		for (const header of await page.locator("[data-workspace-group] > button[data-roving-item]").all()) {
+			if ((await header.getAttribute("aria-expanded")) === "true") await header.click();
+		}
+		await expect(page.locator(".omp-session-sidebar [data-session-path]")).toHaveCount(0);
+		await expect(page.locator(".omp-session-sidebar").first()).toBeVisible();
+	}
 	await field.focus();
 	await expect(field).toHaveValue("");
 	return field;
@@ -217,6 +230,7 @@ async function measure(page: Page, load: Load, group: boolean, language: Languag
 	});
 	const steps = inputs(language);
 	// Schedule from outside the renderer. Never wait for the previous key to be processed.
+	const machine = observeMachine();
 	const start = performance.now();
 	const sent = await Promise.all(
 		steps.map(async ({ text, compose }, index) => {
@@ -235,6 +249,7 @@ async function measure(page: Page, load: Load, group: boolean, language: Languag
 		}),
 	);
 	const result = await finish.evaluate(done => done());
+	const host = machine();
 	const label = [group ? "group" : "chat", load.name, language].join("/");
 	expect(
 		result.edits.map(edit => edit.value),
@@ -253,6 +268,7 @@ async function measure(page: Page, load: Load, group: boolean, language: Languag
 	const frame = distribution(samples.map(s => s.frameMs));
 	const row = {
 		label,
+		host,
 		frame,
 		input: distribution(samples.map(s => s.inputMs)),
 		ticks: result.ticks,
@@ -274,37 +290,41 @@ test("typing during concurrent replies and sidebar updates", async () => {
 	const wanted = process.env.MOMO_TYPING_CASES?.split(",");
 	const selected = cases.filter(row => !wanted || wanted.includes(row.name));
 	expect(selected.length).toBeGreaterThan(0);
-	const server = await createServer({
-		configFile: "vite.harness.config.ts",
-		mode: "production",
-		server: { host: "127.0.0.1", port: await freePort(), strictPort: true, hmr: false, watch: null },
-		logLevel: "error",
-	});
-	const rows: Awaited<ReturnType<typeof measure>>[] = [];
+	const rows: (Awaited<ReturnType<typeof measure>> & { subject: string; round: number })[] = [];
 	const browser = await chromium.launch();
 	try {
-		await server.listen();
-		for (const load of selected)
-			for (const group of [false, true])
-				for (const language of ["en", "ko"] as const) {
-					const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-					const errors: string[] = [];
-					page.on("pageerror", e => errors.push(e.message));
-					try {
-						await page.goto(
-							`${server.resolvedUrls?.local[0]}harness.html?platform=win32&lang=ko&quiet=bot-group&switch=${load.sessions - 3}&turns=1`,
-						);
-						rows.push(await measure(page, load, group, language, cpu));
-						expect(errors).toEqual([]);
-					} finally {
-						await page.context().close();
+		await withSubjects(async (origin, subject, round) => {
+			console.log({ subject, round });
+			for (const load of selected)
+				for (const group of [false, true])
+					for (const language of ["en", "ko"] as const) {
+						const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+						const errors: string[] = [];
+						page.on("pageerror", e => errors.push(e.message));
+						try {
+							await page.goto(
+								`${origin}harness.html?platform=win32&lang=ko&quiet=bot-group&switch=${load.sessions - 3}&turns=1`,
+							);
+							rows.push({ subject, round, ...(await measure(page, load, group, language, cpu)) });
+							expect(errors).toEqual([]);
+						} finally {
+							await page.context().close();
+						}
 					}
-				}
+		});
 	} finally {
 		await closeBrowser(browser);
-		await server.close();
 		const path = test.info().outputPath("typing.json");
-		await writeFile(path, JSON.stringify({ chromium: browser.version(), cpu, rows }));
+		await writeFile(
+			path,
+			JSON.stringify({
+				chromium: browser.version(),
+				cpu,
+				hidden: process.env.MOMO_TYPING_HIDE === "1",
+				folded: process.env.MOMO_TYPING_FOLD === "1",
+				rows,
+			}),
+		);
 		await test.info().attach("typing.json", { path, contentType: "application/json" });
 	}
 });
