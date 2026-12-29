@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.18.66] - 2026-12-30
+
+새 메시지가 올 때 그룹 채팅 화면이 위로 밀리던 문제를 고쳤습니다.
+
+- **그룹 채팅 스크롤** — 그룹 채팅 맨 아래를 보고 있으면 새 메시지가 오거나 답변이 끝나도 최신 메시지가 계속 보입니다. 위로 스크롤해 이전 메시지를 읽고 있었다면 보던 위치에 그대로 머뭅니다.
+- **봇 작업 세션** — 봇 작업이 끝나면 세션을 자동으로 닫고 저장된 대화는 그대로 둡니다. 정상적으로 끝나 더 이상 확인할 일이 없는 세션은 프로젝트 목록에서 빠지지만 검색이나 세션 선택기에서 다시 열 수 있습니다.
+- **그룹 채팅 추천** — ‘다음 메시지 제안’을 켜면 그룹 채팅에서 봇들이 모두 답변을 마친 뒤 다음에 보낼 메시지를 추천합니다. 그룹에 속한 봇의 개별 세션과 작업 세션에서는 추천을 만들지 않습니다.
+
+<!-- en -->
+
+Fixed an issue that made group chats jump up when a new message arrived.
+
+- **Group chat scrolling** — If you’re at the bottom of a group chat, the latest message stays in view when a new message arrives or a reply finishes. If you’ve scrolled up to read earlier messages, you keep your place.
+- **Bot work sessions** — Momo automatically closes sessions when a bot finishes its work and keeps saved conversations. Sessions that finish successfully and need no further attention leave the project list. You can reopen them through search or the session picker.
+- **Group chat suggestions** — With “Suggest my next message” on, Momo suggests what to send next once all the bots in a group chat finish replying. Momo skips suggestions in those bots’ individual chats and work sessions.
+
 ## [0.18.65] - 2026-12-30
 
 메시지 입력 지연을 줄이고, 휴대폰에서 다시 연결할 때 놓친 답변을 불러오며, 메시지를 보낸 뒤 위로 스크롤하면 읽던 위치를 유지합니다.
