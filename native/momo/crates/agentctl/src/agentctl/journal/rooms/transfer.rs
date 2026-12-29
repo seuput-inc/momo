@@ -1,8 +1,67 @@
 //! A transfer uses the private journal, never a possibly truncated paired view.
 //! The owner service keeps this plan outside room-files before switching either
 //! host. Only that trusted copy may be used for a commit or recovery.
+use super::super::attachments::sha256_hex;
 use super::*;
 use crate::disk::saves::SAVES;
+use std::collections::BTreeSet;
+
+/// One optional private row in the same atomic array. No top-level room id or
+/// name, so even an older reader preserves this row without activating it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct Transfers {
+    parked_rooms: BTreeMap<String, Parked>,
+    room_receipts: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Parked {
+    position: usize,
+    room: RoomRecord,
+}
+
+impl Transfers {
+    pub(super) fn parked(&self) -> impl Iterator<Item = &RoomRecord> {
+        self.parked_rooms.values().map(|entry| &entry.room)
+    }
+
+    pub(super) fn reserved(&self, id: &str) -> bool {
+        self.parked_rooms
+            .keys()
+            .any(|key| key.eq_ignore_ascii_case(id))
+    }
+
+    pub(super) fn encoded(&self) -> Result<Option<Box<RawValue>>, String> {
+        if self.parked_rooms.is_empty() && self.room_receipts.is_empty() {
+            return Ok(None);
+        }
+        serde_json::value::to_raw_value(self)
+            .map(Some)
+            .map_err(|e| e.to_string())
+    }
+
+    pub(super) fn extract(rows: &mut Vec<Box<RawValue>>) -> Self {
+        // Leave unrecognised or damaged private rows to the normal preserved
+        // row path. Neither a sweep nor a transfer can then discard data.
+        if let Some(raw) = rows.last()
+            && let Ok(state) = serde_json::from_str::<Self>(raw.get())
+            && state
+                .parked_rooms
+                .iter()
+                .all(|(id, entry)| *id == entry.room.id && validate(&entry.room).is_ok())
+            && state
+                .encoded()
+                .ok()
+                .flatten()
+                .is_some_and(|row| row.get() == raw.get())
+        {
+            rows.pop();
+            return state;
+        }
+        Self::default()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -14,6 +73,12 @@ pub struct RoomTransfer {
 }
 
 impl RoomTransfer {
+    fn receipt(&self) -> Result<String, String> {
+        Ok(sha256_hex(
+            &serde_json::to_vec(self).map_err(|e| e.to_string())?,
+        ))
+    }
+
     pub fn source(&self) -> &RoomRecord {
         &self.source
     }
@@ -213,7 +278,66 @@ impl Rooms {
     /// resume or expire requests and sweep files in the archive.
     pub fn export_archived(file: &Path, id: &str) -> Result<RoomRecord, String> {
         let bytes = read_journal(file)?.ok_or("Missing archived journal.")?;
-        exact_room(records(&bytes, true)?, id)
+        let (mut rows, transfers) = records(&bytes, true)?;
+        rows.extend(transfers.parked().cloned());
+        exact_room(rows, id)
+    }
+
+    /// Under the source journal lock, retain the full approved record outside
+    /// the live roster. Never run remove(), which drops its attachments.
+    pub fn park_source(&mut self, expected: &RoomRecord) -> Result<(), String> {
+        validate(expected)?;
+        let rows = self.transfer_rows()?;
+        if let Some(parked) = self.transfers.parked_rooms.get(&expected.id) {
+            return if parked.room == *expected {
+                Ok(())
+            } else {
+                Err("A different source group is already parked.".into())
+            };
+        }
+        let position = rows
+            .iter()
+            .position(|room| room == expected)
+            .ok_or("The source group changed or is missing.")?;
+        let mut transfers = self.transfers.clone();
+        transfers.parked_rooms.insert(
+            expected.id.clone(),
+            Parked {
+                position,
+                room: expected.clone(),
+            },
+        );
+        let mut next = self.rooms.clone();
+        next.remove(position);
+        self.commit_transfer(next, transfers)
+    }
+
+    /// Only the owner service may call this after the peer is fenced.
+    pub fn restore_source(&mut self, expected: &RoomRecord) -> Result<(), String> {
+        validate(expected)?;
+        let rows = self.transfer_rows()?;
+        if rows.contains(expected) {
+            return Ok(());
+        }
+        let mut transfers = self.transfers.clone();
+        let parked = transfers
+            .parked_rooms
+            .remove(&expected.id)
+            .filter(|entry| entry.room == *expected)
+            .ok_or("The parked source group changed or is missing.")?;
+        if !conflicts(&rows, expected)?.is_empty() {
+            return Err("A source member has joined another group.".into());
+        }
+        let mut next = self.rooms.clone();
+        next.insert(parked.position.min(next.len()), parked.room);
+        self.commit_transfer(next, transfers)
+    }
+
+    /// A post made after activation changes the record but does not undo the
+    /// commit. Only the stored receipt proves which plan actually ran.
+    pub fn transfer_applied(&self, plan: &RoomTransfer) -> Result<bool, String> {
+        self.transfer_rows()?;
+        Ok(self.transfers.room_receipts.contains(&plan.receipt()?))
     }
 
     pub fn plan_transfer(
@@ -224,6 +348,9 @@ impl Rooms {
     ) -> Result<RoomTransfer, String> {
         let incoming = mapped(source, mapping, lead)?;
         let rows = self.transfer_rows()?;
+        if self.transfers.reserved(&incoming.id) {
+            return Err("This group is parked on the target.".into());
+        }
         let displaced = conflicts(&rows, &incoming)?;
         Ok(RoomTransfer {
             source: source.clone(),
@@ -256,6 +383,12 @@ impl Rooms {
         let incoming = plan.incoming()?;
         let mut before = self.transfer_rows()?;
         let applied = before.iter().position(|r| r.id == incoming.id);
+        let receipt = plan.receipt()?;
+        if self.transfers.reserved(&incoming.id)
+            || applied.is_some() != self.transfers.room_receipts.contains(&receipt)
+        {
+            return Err("The group and transfer receipt do not match.".into());
+        }
         if let Some(at) = applied {
             if before.remove(at) != incoming {
                 return Err("The transferred group changed.".into());
@@ -291,10 +424,22 @@ impl Rooms {
                 };
             }
         }
-        if !rollback {
+        let mut transfers = self.transfers.clone();
+        if rollback {
+            transfers.room_receipts.remove(&receipt);
+        } else {
+            transfers.room_receipts.insert(receipt);
             next.push(incoming);
         }
-        self.publish_transfer(next, |file, bytes| {
+        self.commit_transfer(next, transfers)
+    }
+
+    fn commit_transfer(
+        &mut self,
+        next: Vec<RoomRecord>,
+        transfers: Transfers,
+    ) -> Result<(), String> {
+        self.publish_transfer(next, transfers, |file, bytes| {
             SAVES.commit(file, bytes, 0o600).map_err(|e| e.message)
         })
     }
@@ -302,14 +447,21 @@ impl Rooms {
     fn publish_transfer(
         &mut self,
         next: Vec<RoomRecord>,
+        transfers: Transfers,
         commit: impl FnOnce(&Path, &[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
+        let proposal = Rooms {
+            file: self.file.clone(),
+            cache: next.iter().map(|_| RoomCache::default()).collect(),
+            rooms: next,
+            transfers,
+            preserved: Vec::new(),
+            unreadable: false,
+        };
         if let Some(file) = &self.file {
-            let bytes = serde_json::to_vec(&next).map_err(|e| e.to_string())?;
-            commit(file, &bytes)?;
+            commit(file, proposal.encoded()?.as_bytes())?;
         }
-        self.cache = next.iter().map(|_| RoomCache::default()).collect();
-        self.rooms = next;
+        *self = proposal;
         Ok(())
     }
 
@@ -320,11 +472,17 @@ impl Rooms {
             return Err("The group journal could not be read completely.".into());
         }
         let encoded = self.encoded()?;
-        let rows = records(encoded.as_bytes(), false)?;
+        let (rows, transfers) = records(encoded.as_bytes(), false)?;
         if let Some(file) = &self.file {
             match read_journal(file)? {
-                Some(bytes) if bytes == encoded.as_bytes() || records(&bytes, true)? == rows => {}
-                None if rows.is_empty() => {}
+                Some(bytes) if bytes == encoded.as_bytes() => {}
+                Some(bytes) => {
+                    let (saved, state) = records(&bytes, true)?;
+                    if saved != rows || state != transfers {
+                        return Err("The group journal changed on disk.".into());
+                    }
+                }
+                None if rows.is_empty() && transfers == Transfers::default() => {}
                 _ => return Err("The group journal changed on disk.".into()),
             }
         }
@@ -355,33 +513,39 @@ fn read_journal(file: &Path) -> Result<Option<Vec<u8>>, String> {
     }
 }
 
-fn records(bytes: &[u8], from_disk: bool) -> Result<Vec<RoomRecord>, String> {
-    let mut rows: Vec<RoomRecord> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+fn records(bytes: &[u8], from_disk: bool) -> Result<(Vec<RoomRecord>, Transfers), String> {
+    let mut raw: Vec<Box<RawValue>> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+    let transfers = Transfers::extract(&mut raw);
+    let mut rows = Vec::with_capacity(raw.len());
     let mut ids = HashSet::new();
-    for room in &mut rows {
-        if room.id.is_empty() || room.name.is_empty() || !ids.insert(&room.id) {
+    for entry in raw {
+        let mut room: RoomRecord = serde_json::from_str(entry.get()).map_err(|e| e.to_string())?;
+        if room.id.is_empty()
+            || room.name.is_empty()
+            || transfers.reserved(&room.id)
+            || !ids.insert(room.id.clone())
+        {
             return Err("Incomplete or duplicate group in the journal.".into());
         }
         // Match Rooms::at even for a journal saved by an older writer.
         room.owner_seen.get_or_insert(room.last_seq);
-    }
-    if from_disk {
-        // Serde accepts future fields. Refuse to silently discard them.
-        let mut raw: Vec<Value> = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
-        for (record, fields) in rows.iter().zip(&mut raw) {
+        if from_disk {
+            // Serde accepts future fields. Refuse to silently discard them.
+            let mut fields: Value = serde_json::from_str(entry.get()).map_err(|e| e.to_string())?;
             if let Some(obj) = fields.as_object_mut() {
                 obj.remove("maxHandoffDepth");
                 obj.remove("maxHandoffsPerTurn");
             }
             if !covered(
-                fields,
-                &serde_json::to_value(record).map_err(|e| e.to_string())?,
+                &fields,
+                &serde_json::to_value(&room).map_err(|e| e.to_string())?,
             ) {
                 return Err("The group journal contains unsupported fields.".into());
             }
         }
+        rows.push(room);
     }
-    Ok(rows)
+    Ok((rows, transfers))
 }
 
 fn covered(saved: &Value, current: &Value) -> bool {

@@ -617,6 +617,7 @@ struct RoomCache {
 pub struct Rooms {
     file: Option<PathBuf>,
     rooms: Vec<RoomRecord>,
+    transfers: transfer::Transfers,
     /// One per record, in journal order. Room ids from disk need not be unique.
     cache: Vec<RoomCache>,
     /// Rows we cannot interpret, at their original positions among the readable rooms.
@@ -649,8 +650,9 @@ impl Rooms {
         let loaded = rows.is_some();
         let mut preserved = Vec::new();
         let mut closed = false;
+        let mut rows = rows.unwrap_or_default();
+        let transfers = transfer::Transfers::extract(&mut rows);
         let rooms: Vec<_> = rows
-            .unwrap_or_default()
             .into_iter()
             .enumerate()
             .filter_map(|(index, raw)| {
@@ -692,6 +694,7 @@ impl Rooms {
             .collect();
         let rooms = Rooms {
             file,
+            transfers,
             cache: rooms.iter().map(|_| RoomCache::default()).collect(),
             rooms,
             preserved,
@@ -728,7 +731,11 @@ impl Rooms {
         if folders.is_empty() {
             return;
         }
-        let named = self.rooms.iter().flat_map(|room| room.messages.iter());
+        let named = self
+            .rooms
+            .iter()
+            .chain(self.transfers.parked())
+            .flat_map(|room| room.messages.iter());
         let kept: HashSet<PathBuf> = named
             .flat_map(|message| &message.attachments)
             .filter_map(|file| Some(file.at(&root)?.parent()?.to_owned()))
@@ -822,7 +829,7 @@ impl Rooms {
     }
 
     pub fn add(&mut self, room: RoomRecord) -> bool {
-        if self.unreadable {
+        if self.unreadable || self.transfers.reserved(&room.id) {
             return false;
         }
         self.rooms.push(room);
@@ -946,6 +953,10 @@ impl Rooms {
         }
         for (index, raw) in &self.preserved {
             rows.insert(*index, raw);
+        }
+        let private = self.transfers.encoded()?;
+        if let Some(row) = private.as_deref() {
+            rows.push(row);
         }
         serde_json::to_string(&rows).map_err(|e| e.to_string())
     }

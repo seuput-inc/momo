@@ -297,6 +297,11 @@ fn late_posts_and_changes_to_membership_block_the_switch_and_recovery() {
         })
         .unwrap();
     let after = std::fs::read(&file).unwrap();
+    assert!(
+        Rooms::new(Some(file.clone()))
+            .transfer_applied(&plan)
+            .unwrap()
+    );
     assert!(target.rollback_transfer(&plan).is_err());
     assert!(target.apply_transfer(&plan, &approved).is_err());
     assert_eq!(std::fs::read(&file).unwrap(), after);
@@ -321,14 +326,22 @@ fn a_failed_atomic_commit_and_a_stale_or_unknown_journal_never_publish_the_propo
     let next = vec![switched(&waiting(), &incoming), incoming];
     assert!(
         target
-            .publish_transfer(next, |path, bytes| {
-                assert_eq!(path, file);
-                assert_ne!(bytes, saved);
-                Err("disk full".into())
-            })
+            .publish_transfer(
+                next,
+                Transfers {
+                    room_receipts: BTreeSet::from([plan.receipt().unwrap()]),
+                    ..Default::default()
+                },
+                |path, bytes| {
+                    assert_eq!(path, file);
+                    assert_ne!(bytes, saved);
+                    Err("disk full".into())
+                }
+            )
             .is_err()
     );
     assert_eq!(target.all(), &[waiting()]);
+    assert!(!target.transfer_applied(&plan).unwrap());
     assert!(Arc::ptr_eq(&snapshot, &target.snapshots()[0]));
     assert_eq!(std::fs::read(&file).unwrap(), saved);
     let mut future = serde_json::to_value([waiting()]).unwrap();
@@ -441,4 +454,96 @@ fn inspecting_an_archived_journal_never_resumes_requests_or_sweeps_files() {
     assert!(Rooms::export_archived(&file, "room-other").is_err());
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
     assert_eq!(std::fs::read(attachment).unwrap(), b"kept");
+}
+
+#[test]
+fn a_parked_source_is_inactive_after_restart_and_keeps_the_room_and_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let open = || Rooms::new(Some(file.clone()));
+    let mut host = open();
+    host.add(source());
+    host.add(waiting());
+    let expected = host.export_room("room-original").unwrap();
+    let before = std::fs::read(&file).unwrap();
+    let path = dir
+        .path()
+        .join(FILES_FOLDER)
+        .join("room-original/upload/notes.txt");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, b"notes").unwrap();
+    let mut stale = expected.clone();
+    stale.messages[1].text.push('!');
+    assert!(host.park_source(&stale).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    host.park_source(&expected).unwrap();
+    let mut host = open();
+    assert_eq!(host.all(), &[waiting()]);
+    assert_eq!(host.snapshots().len(), 1);
+    assert!(host.find(&expected.id).is_none());
+    assert!(host.export_room(&expected.id).is_err());
+    assert_eq!(
+        Rooms::export_archived(&file, &expected.id).unwrap(),
+        expected
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"notes");
+    host.park_source(&expected).unwrap();
+    assert!(host.park_source(&stale).is_err());
+    assert!(host.restore_source(&stale).is_err());
+    assert!(!host.add(expected.clone()));
+    host.restore_source(&expected).unwrap();
+    open().restore_source(&expected).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), before);
+    assert_eq!(std::fs::read(&path).unwrap(), b"notes");
+}
+
+#[test]
+fn restore_cannot_displace_a_new_membership_or_a_name_taken_while_parked() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let mut host = Rooms::new(Some(file.clone()));
+    host.add(source());
+    host.park_source(&source()).unwrap();
+    let mut conflicting = waiting();
+    conflicting.members.push("resident".into());
+    host.add(conflicting);
+    assert!(host.restore_source(&source()).is_err());
+    host.change("room-other", |room| {
+        room.members.pop();
+        room.name = "TEAM".into();
+    })
+    .unwrap();
+    let bytes = std::fs::read(&file).unwrap();
+    let mut reopened = Rooms::new(Some(file.clone()));
+    assert!(reopened.restore_source(&source()).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    assert_eq!(
+        Rooms::export_archived(&file, "room-original").unwrap(),
+        source()
+    );
+}
+
+#[test]
+fn an_identical_room_without_the_matching_receipt_is_never_rolled_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("rooms.json");
+    let open = || Rooms::new(Some(file.clone()));
+    let mut target = open();
+    let plan = target.plan_transfer(&source(), &mapping(), "new").unwrap();
+    let different = target
+        .plan_transfer(&source(), &mapping(), "resident")
+        .unwrap();
+    assert!(!target.transfer_applied(&plan).unwrap());
+    target.apply_transfer(&plan, &[]).unwrap();
+    assert!(open().transfer_applied(&plan).unwrap());
+    assert!(!open().transfer_applied(&different).unwrap());
+    assert!(target.rollback_transfer(&different).is_err());
+    target.rollback_transfer(&plan).unwrap();
+    assert!(!open().transfer_applied(&plan).unwrap());
+    target.add(plan.incoming().unwrap());
+    let unchanged = std::fs::read(&file).unwrap();
+    assert!(!target.transfer_applied(&plan).unwrap());
+    assert!(target.rollback_transfer(&plan).is_err());
+    assert!(target.apply_transfer(&plan, &[]).is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), unchanged);
 }
