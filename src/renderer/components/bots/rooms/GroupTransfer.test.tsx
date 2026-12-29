@@ -18,6 +18,7 @@ Object.assign(globalThis, {
 	cancelAnimationFrame: clearTimeout,
 });
 const { createRoot } = await import("react-dom/client");
+const { loadLocale, setLanguageOverride } = await import("../../../lib/i18n");
 const { createDomRoot, mountWithI18n } = await import("../../../test-support/dom-fixture");
 const { useBotsStore, resetBotsForTest } = await import("../../../stores/bots");
 const { GroupDialog } = await import("./GroupDialog");
@@ -86,6 +87,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	act(() => root.unmount());
+	setLanguageOverride(null);
 	container.remove();
 	resetBotsForTest();
 	expect(command.mock.calls.every(([req]) => req.action === "roomTransfer")).toBe(true);
@@ -754,6 +756,36 @@ it("keeps project choices and the moving IDs for the exact reviewed plan", async
 	command.mockResolvedValueOnce(reply("moved", "fresh"));
 	await click("Move group");
 	expect(command.mock.calls.at(-1)?.[0]).toEqual({ ...plan, step: "commit", token: "fresh" });
+});
+
+it("localizes each board blocker on the open preview without changing names, limits or unrelated errors", async () => {
+	await start();
+	await change("[data-match=a]", "move");
+	await change("[data-match=c]", "move");
+	await change("[data-transfer-leader]", "a");
+	const issues = [
+		"River: West: a board attachment is missing or unavailable.",
+		"Cloud: a board attachment exceeds 10 MiB.",
+		"River: West, Cloud: combined board attachments exceed 32 MiB.",
+	];
+	const other = "Cloud: a board attachment exceeds 5 MiB. More details.";
+	command.mockResolvedValueOnce(reply("preview", "", [issues.join("\n"), other]));
+	await click("Preview move");
+	const output = () => get("[role=alert]")?.textContent;
+	expect(output()).toContain([...issues, other].join("\n"));
+	expect(button("Move group")).toBeUndefined();
+	await loadLocale("ko");
+	await act(async () => setLanguageOverride("ko"));
+	expect(output()).toContain(
+		[
+			"River: West · 보드 첨부 파일이 없거나 열 수 없어요.",
+			"Cloud · 보드 첨부 파일 하나의 크기가 10 MiB를 넘어요.",
+			"River: West, Cloud · 보드 첨부 파일의 전체 크기가 32 MiB를 넘어요.",
+			other,
+		].join("\n"),
+	);
+	expect(button("그룹 이전")).toBeUndefined();
+	expect(get("input[type=checkbox]")).toBeNull();
 });
 
 it("shows every blocked file and distinguishes unverified Home from a missing selection", async () => {

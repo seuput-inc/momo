@@ -31,7 +31,7 @@ Object.assign(HTMLTextAreaElement.prototype, { setSelectionRange() {} });
 Object.defineProperty(document, "oninput", { value: null, writable: true, configurable: true });
 
 const { createRoot } = await import("react-dom/client");
-const { I18nProvider, translate } = await import("../../../lib/i18n");
+const { I18nProvider, loadLocale, setLanguageOverride, translate } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { resetBotsForTest, useBotsStore } = await import("../../../stores/bots");
 const { useBotQuestionsUi } = await import("../../../stores/bot-questions");
@@ -51,7 +51,7 @@ const { useUiStore } = await import("../../../stores/ui");
 const { useItemsUi } = await import("../items/item-store");
 const { BotRoom } = await import("./BotRoom");
 const { RoomPanel } = await import("./RoomPanel");
-const { roomAnswering, roomPreview, roomWorking } = await import("./room-faces");
+const { openRoomTurns, roomAnswering, roomPreview, roomWorking } = await import("./room-faces");
 await import("../../../lib/a2ui/A2uiSurfaceBody");
 const { flush } = await import("../../../test-support/clock");
 const { applyRoomLive, useLiveRoom, useRoomLive } = await import("./room-live");
@@ -205,6 +205,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await act(async () => root.unmount());
+	setLanguageOverride(null);
 	for (const node of [...document.body.childNodes]) node.remove();
 	resetBotsForTest();
 	useBotDialogs.getState().close();
@@ -1150,6 +1151,28 @@ describe("a room's live answers", () => {
 		}
 	});
 
+	it("says whose message a member works on, the owner's before reports that still wait", async () => {
+		const report = { ...post(1, "rex", "done", [turn("ada", "asked")]), name: "Rex" };
+		const ask = post(2, "owner", "now?", [turn("ada", "asked")]);
+		const thinking = async (messages: RoomMessage[]) => {
+			await draw(<BotRoom room={room({ messages, lastSeq: 2 })} />);
+			await live({
+				room: "r1",
+				reset: true,
+				live: [{ bot: "ada", tabId: "t", phase: "thinking", at: 0, text: "" }],
+			});
+		};
+		const doing = () => $('[data-bot-room-live="ada"] [data-bot-room-doing]')?.textContent;
+		await thinking([report, ask]);
+		// Neither reached its chat yet: the owner's is the next one.
+		expect(openRoomTurns(room({ messages: [report, ask] })).get("ada")?.message.seq).toBe(2);
+		expect(doing()).toContain("Thinking");
+		await thinking([report, { ...ask, turns: [turn("ada", "asked", { delivered: true })] }]);
+		expect(doing()).toContain("On your message");
+		await thinking([{ ...report, turns: [turn("ada", "asked", { delivered: true })] }, ask]);
+		expect(doing()).toContain("On Rex's message");
+	});
+
 	it("ignores unrelated session updates but follows the member's run and question", async () => {
 		const asked = post(1, "owner", "go", [turn("rex", "asked")]);
 		const shown = room({ messages: [asked], lastSeq: 1 });
@@ -1255,6 +1278,30 @@ describe("a room's live answers", () => {
 			{ action: "roomStop", id: "r1", bot: "rex" },
 			{ action: "roomStop", id: "r1", bot: undefined },
 		]);
+	});
+
+	it("shows only the localized notice for current and older unpublished answers", async () => {
+		const notice = "No reply was posted. Ask the bot to resend just the answer.";
+		const legacy = "No reply was posted. Ask the bot to send its answer again without NO_REPLY.";
+		const turns = [
+			turn("ada", "failed", { error: notice }),
+			turn("rex", "failed", { error: legacy }),
+			turn("mina", "failed", { error: "No reply was posted. Connection lost." }),
+		];
+		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", turns)] })} />);
+		// A late draft from the member's tab must stay out of the failed turn in both languages.
+		await live({
+			room: "r1",
+			live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text: "Private draft NO_REPLY" }],
+		});
+		const output = () => $("[data-bot-room-turns]")?.textContent;
+		expect(output()).toBe(`Ada ${notice}Rex ${notice}Mina No reply was posted. Connection lost.`);
+		expect(container.innerHTML).not.toMatch(/Private draft|NO_REPLY/);
+		await loadLocale("ko");
+		await act(async () => setLanguageOverride("ko"));
+		const ko = "답변이 게시되지 않았어요. 봇에게 답변만 다시 보내 달라고 요청하세요.";
+		expect(output()).toBe(`Ada ${ko}Rex ${ko}Mina No reply was posted. Connection lost.`);
+		expect(container.innerHTML).not.toMatch(/Private draft|NO_REPLY/);
 	});
 
 	it("says why a turn left no post, never that a bot had nothing to add, and offers no Stop once nobody answers", async () => {

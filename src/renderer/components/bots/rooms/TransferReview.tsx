@@ -5,6 +5,23 @@ import { useT } from "../../../lib/i18n";
 import { Button, Checkbox, InlineNotice, Modal, SectionLabel } from "../../common";
 import { type matchMembers, ReviewedMembers } from "./TransferMembers";
 
+/** The host can send several attachment failures as lines of one blocker. */
+function blockerText(t: ReturnType<typeof useT>, blockers: string[]) {
+	return blockers
+		.join("\n")
+		.split("\n")
+		.map(line => {
+			const missing = /^(.+): a board attachment is missing or unavailable\.$/.exec(line);
+			if (missing) return t("bots.move.attachmentMissing", { bot: missing[1] });
+			const single = /^(.+): a board attachment exceeds (\d+) MiB\.$/.exec(line);
+			if (single) return t("bots.move.attachmentTooLarge", { bot: single[1], limit: single[2] });
+			const total = /^(.+): combined board attachments exceed (\d+) MiB\.$/.exec(line);
+			if (total) return t("bots.move.attachmentsTooLarge", { bots: total[1], limit: total[2] });
+			return line;
+		})
+		.join("\n");
+}
+
 /** Mounted for one preview only. Going back or getting a new plan discards every acknowledgement. */
 export function TransferReview({
 	room,
@@ -81,7 +98,7 @@ export function TransferReview({
 						live
 						tone="danger"
 						title={t("bots.move.blocked")}
-						output={online ? blockers.join("\n") : t("bots.move.unavailable")}
+						output={online ? blockerText(t, blockers) : t("bots.move.unavailable")}
 					/>
 				)}
 				{warnings.length > 0 && <InlineNotice tone="warning" title={warnings.join(" ")} />}

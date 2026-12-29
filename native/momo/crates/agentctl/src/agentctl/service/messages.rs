@@ -1476,6 +1476,8 @@ impl AgentControl {
             let (title, bot) = sender(&bots, caller);
             let mut mail = Mail::new(&id, &caller.tab_id, title, &to, kind, &text, self.now());
             mail.from_bot = bot.map(str::to_owned);
+            mail.finished =
+                kind == MailKind::Done && crate::agentctl::rules::pickup::says_finished(&args.text);
             mail
         };
         mail.files = args.files.clone();

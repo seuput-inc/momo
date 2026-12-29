@@ -1282,6 +1282,7 @@ impl AgentControl {
             mail
         };
         mail.dispatch = dispatch;
+        mail.finished = crate::agentctl::rules::pickup::says_finished(answer);
         mail.instruction = Some(self.auto_guidance(tab, SILENT));
         self.host
             .mail(
@@ -1370,7 +1371,15 @@ impl AgentControl {
             mail
         };
         mail.dispatch = owed.dispatch.clone();
+        // Momo's own word that the worker rests: it asks nothing, unless a merge was refused.
+        mail.finished = !owed.refused;
         mail.instruction = Some(self.auto_guidance(tab, SETTLED));
+        // Nothing is left to do for a closed item: its opener reads this with its next turn.
+        let kind = if !owed.refused && self.work_closed(tab) {
+            MailKind::Note
+        } else {
+            MailKind::Done
+        };
         // Taken before the send: a second pass while it is on its way finds nothing owed.
         self.mem().settle_owed.remove(&tab.tab_id);
         self.host
@@ -1378,7 +1387,7 @@ impl AgentControl {
                 &caller.tab_id,
                 &mail_text(&mail),
                 &mail_details(&mail),
-                delivery_for(MailKind::Done),
+                delivery_for(kind),
             )
             .await?;
         self.host.review_changed(&caller.tab_id);

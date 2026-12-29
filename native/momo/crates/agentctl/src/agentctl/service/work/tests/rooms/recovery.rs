@@ -879,3 +879,57 @@ async fn an_answer_already_running_after_a_relaunch_is_observed_without_waking_i
     assert_eq!(team.turn_of(1).state, "replied");
     assert_eq!(team.last().text, "All done");
 }
+
+#[tokio::test]
+async fn a_relaunch_keeps_the_owners_place_and_the_reports_that_went_in_together() {
+    let launch = Launch::new();
+    let team = launch.open(&["Ada", "Bo"], Chats::default()).await;
+    team.post("Start").await;
+    team.working(&["Ada"], 1).await;
+    let home = team.home("Bo").await;
+    for text in ["B-one", "B-two", "B-three"] {
+        let text = format!("{text}\nResult: ok");
+        let args = json!({ "action": "post", "room": "Team", "text": text });
+        team.tool(&home, args).await;
+    }
+    team.says("Ada", "Started.").await;
+    team.working(&["Ada"], 2).await;
+    team.until("taken", |team| team.record().messages[1].turns[0].delivered)
+        .await;
+    // The owner posts while the leader reads them, and Momo restarts.
+    team.post("Owner now?").await;
+    let head = team.record().messages[1].seq;
+    let chats = team.chats.clone();
+    let team = launch.restart(team, chats).await;
+    let brought = |team: &Team| -> Vec<Option<u64>> {
+        let room = team.record();
+        let turns = room.messages.iter().skip(1).take(3);
+        turns.map(|post| post.turns[0].carried_by).collect()
+    };
+    assert_eq!(brought(&team), [None, Some(head), Some(head)]);
+    team.settles().await;
+    assert!(
+        team.questions("Ada")
+            .iter()
+            .all(|told| !told.contains("Owner now?"))
+    );
+    team.says("Ada", "Noted, all three.").await;
+    assert_eq!(
+        team.turns()[1..4],
+        [["Ada:replied"], ["Ada:replied"], ["Ada:replied"]]
+    );
+    team.until("the owner's", |team| {
+        team.questions("Ada")
+            .iter()
+            .any(|told| told.contains("Owner now?"))
+    })
+    .await;
+    team.change("Ada", |chat| chat.busy = true);
+    team.show();
+    team.says("Ada", "Here.").await;
+    team.settles().await;
+    assert!(team.is_quiet());
+    let asked = team.questions("Ada");
+    let told: Vec<_> = asked.iter().filter(|told| told.contains("B-two")).collect();
+    assert!(told.len() <= 1, "{told:?}");
+}

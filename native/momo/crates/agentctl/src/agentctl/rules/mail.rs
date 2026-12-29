@@ -104,6 +104,10 @@ pub struct Mail {
     pub attachments: Option<AttachedSet>,
     /// The sending bot's stable id; `from_title` holds its name when it sent the message.
     pub from_bot: Option<String>,
+    /// The sender said so in the words it wrote (`Result: ok`), before Momo added git and pace. Only then can a waiting
+    /// report share its receiver's turn with others.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub finished: bool,
     pub at: f64,
 }
 
@@ -134,6 +138,7 @@ impl Mail {
             instruction: None,
             attachments: None,
             from_bot: None,
+            finished: false,
             at,
         }
     }
@@ -269,6 +274,9 @@ pub fn mail_details(mail: &Mail) -> Value {
         .filter(|dispatch| !dispatch.is_empty())
     {
         map.insert("dispatch".into(), dispatch.clone().into());
+    }
+    if mail.finished {
+        map.insert("result".into(), "ok".into());
     }
     if let Some(bot) = &mail.from_bot {
         map.insert("fromBot".into(), bot.clone().into());

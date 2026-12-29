@@ -38,6 +38,32 @@ fn parts(content: &Value) -> Result<(String, Vec<Value>), Fault> {
 /// The waking message has first claim. Never shorten the person's own words.
 const MAIL_BYTES: usize = 32 * 1024;
 
+/// How long queued mail waits at most for a post of the owner's that should go first. One that cannot go in (its
+/// account must sign in) never keeps the reports from the chat.
+const HOLD_MAIL_MS: u64 = 30_000;
+
+/// What a queued mail is to the queue (`request["mail"]`): a finished worker's report, or a group's question.
+const REPORT: &str = "report";
+/// What a report's receipt adds before and after it, at most.
+const RECEIPT: usize = 256;
+const ROOM: &str = "room";
+
+fn queued_as(details: &Value) -> Option<&'static str> {
+    if ["roomAsk", "roomAway"]
+        .iter()
+        .any(|field| details.get(field).is_some())
+    {
+        Some(ROOM)
+    } else {
+        // Only what its sender marked as finished: any other report may need an answer of its own.
+        let failed = |checks: &Vec<Value>| checks.iter().any(|check| check["passed"] == false);
+        (details["kind"] == "done"
+            && details["result"] == "ok"
+            && !details["checks"].as_array().is_some_and(failed))
+        .then_some(REPORT)
+    }
+}
+
 pub(super) struct RosterReceipt {
     mail: String,
     version: String,
@@ -340,6 +366,7 @@ impl AgentBackend {
         {
             self.turn_mail.1.push(id.clone());
         }
+        self.fold_reports(input);
         if self.mail_notes.is_empty() {
             return;
         }
@@ -748,10 +775,89 @@ impl AgentBackend {
         }
     }
 
-    pub(super) fn settle_stopped_mail(&mut self, now_ms: u64) -> Result<(), Fault> {
-        if self.stopped_mail.is_empty() {
-            return Ok(());
+    /// The next message for a turn. Mail lets a post of the owner's that waits for this chat's group go first: the lane
+    /// stays idle, so the room hands it over. Reports of finished workers that wait together are read in one turn.
+    pub(in crate::sidecar) fn next_queued(
+        &mut self,
+        tab: &str,
+        now_ms: u64,
+    ) -> Option<super::QueuedPrompt> {
+        let Some(front) = self.judge.queue.front() else {
+            self.held_mail = None;
+            return None;
+        };
+        if front.is_mail() && self.owner_waits(tab) {
+            let since = *self.held_mail.get_or_insert(now_ms);
+            if now_ms.saturating_sub(since) < HOLD_MAIL_MS {
+                return None;
+            }
         }
+        self.held_mail = None;
+        let item = self.judge.queue.pop_front()?;
+        self.report_head = (item.request["mail"] == REPORT)
+            .then(|| item.request["turnId"].as_str())
+            .flatten()
+            .map(|id| (id.to_owned(), now_ms));
+        Some(item)
+    }
+
+    fn owner_waits(&self, tab: &str) -> bool {
+        let session = self.resume_handle.as_ref().map(|h| h.native_id.as_str());
+        session.is_some_and(|session| {
+            crate::agentctl::service::native_lane(tab, self.backend, Some(session))
+                .is_some_and(|(control, _)| control.owner_waits_in(session))
+        })
+    }
+
+    /// The reports queued behind a report ride on its turn, as many as fit whole beside everything else that turn
+    /// brings. The rest stay queued, each for a turn of its own.
+    fn fold_reports(&mut self, input: &TurnInput) {
+        let Some((head, now_ms)) = self.report_head.take() else {
+            return;
+        };
+        if input.turn_id.as_ref() != Some(&head) {
+            return;
+        }
+        let texts = |note: &SessionMail| match &note.content {
+            Value::String(text) => text.len(),
+            // A picture may become a line with its path.
+            blocks => blocks.as_array().map_or(0, |blocks| {
+                let sizes = blocks
+                    .iter()
+                    .map(|b| b["text"].as_str().map_or(512, str::len));
+                sizes.sum()
+            }),
+        };
+        let notes = self.mail_notes.iter().map(|note| texts(note) + RECEIPT);
+        let mut room = MAIL_BYTES.saturating_sub(input.full_prompt_len() + notes.sum::<usize>());
+        let keys: Vec<String> = self
+            .judge
+            .queue
+            .iter()
+            .filter(|item| item.request["mail"] == REPORT)
+            .map_while(|item| {
+                let text = item.request["message"].as_str().map_or(0, str::len);
+                room = room.checked_sub(text + RECEIPT)?;
+                item.request["turnId"].as_str().map(str::to_owned)
+            })
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
+        match self.fold_mail(&keys, now_ms) {
+            Ok(()) => self.judge.queue.retain(|item| {
+                let id = item.request["turnId"].as_str();
+                !id.is_some_and(|id| keys.iter().any(|key| key == id))
+            }),
+            // Each keeps a turn of its own.
+            Err(error) => self.outbox.push(
+                json!({"type":"notice","level":"error","code":error.code,"message":error.message}),
+            ),
+        }
+    }
+
+    /// These reports start no turn any more: they enter context with the next one.
+    fn fold_mail(&mut self, keys: &[String], now_ms: u64) -> Result<(), Fault> {
         let (store, journal) = self.mail_store()?;
         store
             .append_entry(
@@ -760,13 +866,23 @@ impl AgentBackend {
                     seq: 0,
                     timestamp_ms: now_ms,
                     key: "momo-folded-mail".into(),
-                    value: serde_json::to_string(&self.stopped_mail).map_err(fault)?,
+                    value: serde_json::to_string(keys).map_err(fault)?,
                 },
             )
             .map_err(fault)?;
-        self.restore_mail(false)?;
-        self.stopped_mail.clear();
-        Ok(())
+        self.restore_mail(false)
+    }
+
+    pub(super) fn settle_stopped_mail(&mut self, now_ms: u64) -> Result<(), Fault> {
+        if self.stopped_mail.is_empty() {
+            return Ok(());
+        }
+        let keys = std::mem::take(&mut self.stopped_mail);
+        let settled = self.fold_mail(&keys, now_ms);
+        if settled.is_err() {
+            self.stopped_mail = keys;
+        }
+        settled
     }
 
     /// The report ids this session's journal answers for (`get_journaled_mail`): what a switch to another account or
@@ -963,25 +1079,63 @@ impl AgentBackend {
                 // Bound even a wake replayed by an older sender before prompt validation.
                 let (inline, refs) =
                     self.limit_pictures(pictures, &mut PictureBudget::default())?;
+                let mut whole = refs.is_empty();
                 text.push_str(&refs);
                 let budget = MAIL_BYTES - key.len() - 3;
                 if text.starts_with("<momo-mail ") && text.len() > budget {
                     text = self.oversized_report(&text, mail, Some(budget))?;
+                    whole = false;
                 }
                 let images: Vec<_> = inline.iter().map(attachments::image_block).collect();
-                let prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
+                let mut prompt = json!({"type":"prompt", "turnId":key, "message":format!("[{key}]\n{text}"), "images":images});
+                // One with a picture, or cut to fit, takes other room as a note: it keeps a turn of its own.
+                let queued_as =
+                    queued_as(details).filter(|kind| *kind != REPORT || whole && images.is_empty());
+                if let Some(kind) = queued_as {
+                    prompt["mail"] = json!(kind);
+                }
                 if self.active_turn_in_flight() || self.is_streaming() || self.judge.waiting() {
-                    self.judge.queue.push_back(super::QueuedPrompt {
+                    // A paired computer's group cannot wait for an idle chat. Its question passes the reports, never
+                    // another question or a message of the person's.
+                    let at = (queued_as == Some(ROOM))
+                        .then(|| {
+                            let mut queue = self.judge.queue.iter();
+                            queue.position(|item| item.is_mail() && item.request["mail"] != ROOM)
+                        })
+                        .flatten()
+                        .unwrap_or(self.judge.queue.len());
+                    let item = super::QueuedPrompt {
                         seq,
                         request: prompt,
                         queued_at: None,
-                    });
+                    };
+                    self.judge.queue.insert(at, item);
                 } else {
                     self.dispatch_request(
                         &prompt, tab, cwd, seq, generation, now_ms, inbox, &mut None, true,
                     )?;
                 }
                 duplicate = false;
+            } else if queued
+                && self.held_mail.is_some()
+                && !self.active_turn_in_flight()
+                && !self.is_streaming()
+                && !self.judge.waiting()
+                && let Some(next) = self.next_queued(tab, now_ms)
+            {
+                // The owner's post went elsewhere (it was stopped, or cannot go in): the sender's next pass finds the
+                // queue still waiting.
+                self.dispatch_request(
+                    &next.request,
+                    tab,
+                    cwd,
+                    next.seq,
+                    generation,
+                    now_ms,
+                    inbox,
+                    &mut None,
+                    true,
+                )?;
             }
         }
         let mut result = json!({"duplicate":duplicate,"journaled":journaled});
@@ -2286,6 +2440,255 @@ mod tests {
             assert_eq!(queues.lock().unwrap().len(), 1);
             sender.host.port().close();
         }
+    }
+
+    /// Queues a mail while a turn runs.
+    fn queue_mail(lane: &mut AgentBackend, id: &str, details: Value, now_ms: u64) {
+        let mut details = details;
+        details["id"] = json!(id);
+        details["from"] = json!(id);
+        let request = json!({
+            "type":"agent_control_mail", "triggerTurn":true, "details":details,
+            "content":format!("<momo-mail from=\"{id}\">\nsays {id}\n</momo-mail>"),
+        });
+        let running = lane.turn_state.relock().active_turn_in_flight;
+        lane.turn_state.relock().active_turn_in_flight = true;
+        let inbox = mpsc::unbounded_channel().0;
+        lane.receive_mail(&request, "hold1292", "/ada", 1, 1, now_ms, inbox)
+            .unwrap();
+        lane.turn_state.relock().active_turn_in_flight = running;
+    }
+
+    fn finished() -> Value {
+        json!({ "kind": "done", "result": "ok" })
+    }
+
+    #[test]
+    fn a_report_that_does_not_say_it_went_well_keeps_a_turn_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let failed = json!([{ "command": "cargo test", "passed": false }]);
+        for (n, (id, details)) in [
+            ("ok-a", finished()),
+            ("no-verdict", json!({ "kind": "done" })),
+            (
+                "red",
+                json!({ "kind": "done", "result": "ok", "checks": failed }),
+            ),
+            ("review", json!({ "kind": "review", "result": "ok" })),
+            ("blocked", json!({ "kind": "blocked", "result": "ok" })),
+            ("asks", json!({ "kind": "question" })),
+            ("ok-b", finished()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            queue_mail(&mut lane, id, details, n as u64 + 1);
+        }
+        let mut turns = Vec::new();
+        while let Some(item) = lane.next_queued("hold1292", 10) {
+            let (prompt, _) = report_turn(&mut lane, &item.request, None, false);
+            let says = prompt.lines().filter_map(|line| line.strip_prefix("says "));
+            turns.push(says.map(str::to_owned).collect::<Vec<_>>());
+        }
+        turns[0].sort();
+        assert_eq!(turns[0], ["ok-a", "ok-b"]);
+        let alone: Vec<_> = turns[1..].concat();
+        assert_eq!(alone, ["no-verdict", "red", "review", "blocked", "asks"]);
+        assert_eq!(turns.len(), 6);
+    }
+
+    fn queued(lane: &AgentBackend) -> Vec<String> {
+        let messages = lane.judge.queue.iter();
+        messages
+            .map(|item| {
+                let text = item.request["message"].as_str().unwrap();
+                let said = text.split_once("says ").unwrap().1;
+                said.lines().next().unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn finished_reports_that_wait_are_read_in_one_turn_and_a_question_keeps_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        for (n, id) in ["done-a", "done-b", "stuck", "done-c"]
+            .into_iter()
+            .enumerate()
+        {
+            let details = match id {
+                "stuck" => json!({ "kind": "blocked" }),
+                _ => finished(),
+            };
+            queue_mail(&mut lane, id, details, n as u64 + 1);
+        }
+        let head = lane.next_queued("hold1292", 10).unwrap();
+        let (prompt, _) = report_turn(&mut lane, &head.request, None, false);
+        assert_eq!(queued(&lane), ["stuck"]);
+        for id in ["done-a", "done-b", "done-c"] {
+            assert_eq!(
+                prompt.matches(&format!("says {id}\n")).count(),
+                1,
+                "{prompt}"
+            );
+        }
+        assert!(!prompt.contains("says stuck"));
+        // Nothing of them is read again, also after a restart.
+        let next = lane.next_queued("hold1292", 11).unwrap();
+        let (prompt, _) = report_turn(&mut lane, &next.request, None, false);
+        assert!(prompt.contains("says stuck") && !prompt.contains("says done"));
+        assert!(lane.next_queued("hold1292", 12).is_none());
+        let mut restored = lane_with_id(dir.path(), "ag-mail-batch");
+        restored.restore_mail(true).unwrap();
+        assert!(restored.mail_notes.is_empty());
+        let mut held = restored.journaled_mail().unwrap();
+        held.sort();
+        assert_eq!(held, ["done-a", "done-b", "done-c", "stuck"]);
+    }
+
+    /// #1301: a verdict that came later has first claim on the turn's room.
+    #[test]
+    fn a_report_the_turn_has_no_room_for_keeps_a_turn_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        lane.turn_state.relock().active_turn_in_flight = true;
+        for (id, wakes, size) in [
+            ("one", true, 15_600),
+            ("two", true, 15_600),
+            ("memo", false, 1_600),
+        ] {
+            let kind = if wakes { "done" } else { "note" };
+            let end = "\n</momo-mail>";
+            let mut content = format!("<momo-mail from=\"{id}\">\nAPPROVE says {id}\n");
+            content.push_str(&"x".repeat(size - content.len() - end.len()));
+            content.push_str(end);
+            let request = json!({
+                "type":"agent_control_mail", "triggerTurn":wakes, "content":content,
+                "details":{"id":id, "from":id, "kind":kind, "result":"ok"},
+            });
+            let inbox = mpsc::unbounded_channel().0;
+            lane.receive_mail(&request, "hold1292", "/ada", 1, 1, 1, inbox)
+                .unwrap();
+        }
+        lane.turn_state.relock().active_turn_in_flight = false;
+        let mut prompts = Vec::new();
+        while let Some(item) = lane.next_queued("hold1292", 2) {
+            prompts.push(report_turn(&mut lane, &item.request, None, false).0);
+        }
+        for id in ["one", "two", "memo"] {
+            let told = prompts
+                .iter()
+                .map(|text| text.matches(&format!("says {id}\n")).count());
+            assert_eq!(told.sum::<usize>(), 1, "{id} in {} turns", prompts.len());
+        }
+        assert!(prompts.iter().all(|text| text.len() <= MAIL_BYTES));
+        assert!(lane.mail_notes.is_empty());
+    }
+
+    #[test]
+    fn reports_too_long_for_one_turn_keep_their_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let long = "x".repeat(MAIL_BYTES / 2);
+        for id in ["a", "b", "c"] {
+            queue_mail(&mut lane, id, finished(), 1);
+            let last = lane.judge.queue.back_mut().unwrap();
+            let text = format!("{}{long}", last.request["message"].as_str().unwrap());
+            last.request["message"] = json!(text);
+        }
+        let head = lane.next_queued("hold1292", 2).unwrap();
+        report_turn(&mut lane, &head.request, None, false);
+        assert_eq!(queued(&lane), ["b", "c"]);
+    }
+
+    #[test]
+    fn a_paired_groups_question_passes_the_reports_and_no_other_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let asks = json!({ "kind": "question", "roomAway": { "room": "r", "bot": "b" } });
+        queue_mail(&mut lane, "done-a", finished(), 1);
+        queue_mail(&mut lane, "ask-1", asks.clone(), 2);
+        queue_mail(&mut lane, "done-b", finished(), 3);
+        queue_mail(&mut lane, "ask-2", asks, 4);
+        assert_eq!(queued(&lane), ["ask-1", "ask-2", "done-a", "done-b"]);
+        // The question's turn answers it alone.
+        let head = lane.next_queued("hold1292", 5).unwrap();
+        report_turn(&mut lane, &head.request, None, false);
+        assert_eq!(queued(&lane), ["ask-2", "done-a", "done-b"]);
+    }
+
+    #[tokio::test]
+    async fn queued_mail_lets_the_owners_post_go_first_but_never_waits_for_good() {
+        use crate::agentctl::journal::bots::BotRecord;
+        use crate::agentctl::journal::rooms::{RoomMessage, RoomRecord, RoomTurn};
+        use crate::agentctl::service::{self, Files, host::Caps, tuning::Tuning};
+        use crate::ports::{Port, apply_state};
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let session = lane.resume_handle.as_ref().unwrap().native_id.clone();
+        let id = 0x1292_0000_0000;
+        let (frames, _rx) = mpsc::unbounded_channel();
+        let events = crate::server::test_events(&frames);
+        let port = Port::open(&events, id, Default::default()).unwrap();
+        let control = AgentControl::new(
+            port.clone(),
+            Caps::default(),
+            &Files::default(),
+            Tuning::default(),
+            crate::agentctl::journal::system_clock(),
+        )
+        .unwrap();
+        control.bots().add(BotRecord {
+            id: "ada1292".into(),
+            folder: "/ada1292".into(),
+            room_chats: vec![session.clone()],
+            ..Default::default()
+        });
+        let mut room = RoomRecord {
+            id: "r1292".into(),
+            name: "Team".into(),
+            members: vec!["ada1292".into()],
+            reply_mode: "bot:ada1292".into(),
+            threads: [("ada1292".to_owned(), session.clone())].into(),
+            ..Default::default()
+        };
+        room.post(RoomMessage {
+            author: "owner".into(),
+            text: "Now?".into(),
+            turns: vec![RoomTurn {
+                bot: "ada1292".into(),
+                state: "asked".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        control.rooms().add(room);
+        let state = json!({"enabled":true,"tabs":[{"status":"ready","tabId":"t","laneTab":"hold1292","sessionPath":session,"cwd":"/ada1292","backend":lane.backend}]});
+        apply_state(&port, 1, &state.to_string()).unwrap();
+        service::test_register(id, control.clone());
+
+        queue_mail(&mut lane, "done-a", finished(), 1);
+        queue_mail(&mut lane, "stuck", json!({ "kind": "blocked" }), 2);
+        assert!(lane.next_queued("hold1292", 1_000).is_none());
+        assert!(lane.next_queued("hold1292", 2_000).is_none());
+        assert_eq!(queued(&lane), ["done-a", "stuck"]);
+        // It went in: the reports follow.
+        let taken = |delivered: bool| {
+            control.rooms().change("r1292", |room| {
+                room.open_turns_mut(Some("ada1292"))
+                    .for_each(|turn| turn.delivered = delivered);
+            });
+        };
+        taken(true);
+        assert!(lane.next_queued("hold1292", 3_000).is_some());
+        // One that never goes in holds them for a while only.
+        taken(false);
+        assert!(lane.next_queued("hold1292", 4_000).is_none());
+        let late = 4_000 + HOLD_MAIL_MS;
+        assert!(lane.next_queued("hold1292", late).is_some());
+        service::test_unregister(id);
+        port.close();
     }
 
     #[test]

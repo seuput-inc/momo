@@ -55,6 +55,7 @@ fn mail_of(value: &Value) -> Mail {
         instruction: value["instruction"].as_str().map(str::to_owned),
         from_bot: None,
         at: value["at"].as_f64().unwrap(),
+        finished: false,
     }
 }
 

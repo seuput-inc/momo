@@ -2429,6 +2429,10 @@ pub(super) struct AgentBackend {
     mail_notes: Vec<crate::agent::journal::SessionMail>,
     turn_mail: (Option<u64>, Vec<String>),
     stopped_mail: Vec<String>,
+    /// Since when queued mail lets a post of the owner's in the chat's group go first (`next_queued`).
+    held_mail: Option<u64>,
+    /// The report whose turn starts next, and when it was taken: others that wait can go in with it (`fold_reports`).
+    report_head: Option<(String, u64)>,
     pub(super) accounts_override: Option<Arc<crate::accounts::AccountRegistry>>,
     pub backend: BackendId,
     pub account_id: Option<String>,
@@ -2717,6 +2721,8 @@ impl AgentBackend {
             mail_notes: Vec::new(),
             turn_mail: Default::default(),
             stopped_mail: Vec::new(),
+            held_mail: None,
+            report_head: None,
             accounts_override: None,
             backend,
             account_id: None,
