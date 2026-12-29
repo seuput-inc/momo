@@ -2,7 +2,7 @@
 //! Neither side resolves a path supplied by the other as a local authority.
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{bot_files, bot_folders, items_feed, room_model};
+use super::super::{bot_files, bot_folders};
 use super::*;
 use crate::agent::user_mcp::{UserMcp, UserMcpSource};
 use crate::routines::sidebar_projects::{Listed, listed};
@@ -42,7 +42,7 @@ impl Needs {
     }
 }
 
-fn project<'a>(
+pub(super) fn project<'a>(
     shown: &Listed,
     bindings: &'a BTreeMap<String, Option<String>>,
     source: &str,
@@ -66,7 +66,11 @@ fn project<'a>(
 }
 
 impl AgentControl {
-    fn transfer_servers(&self, cwd: &Path, allowed: Option<Vec<String>>) -> BTreeSet<String> {
+    pub(super) fn transfer_servers(
+        &self,
+        cwd: &Path,
+        allowed: Option<Vec<String>>,
+    ) -> BTreeSet<String> {
         let source = UserMcpSource {
             root: self.momo_home.join(".momo"),
             allowed,
@@ -81,75 +85,30 @@ impl AgentControl {
     pub(super) async fn ownership_preview(&self, plan: &Plan) -> R<Value> {
         let room = self.transfer_source(plan)?;
         self.transfer_roster(plan, None)?;
-        let (profile, bots, file) = {
-            let registry = self.bots();
-            (
-                registry
-                    .profile()
-                    .ok_or_else(|| Fail::other("Open the local profile first."))?
-                    .to_owned(),
-                registry
-                    .all()
-                    .iter()
-                    .filter(|bot| plan.move_bots.contains(&bot.id))
-                    .cloned()
-                    .collect::<Vec<_>>(),
-                registry.schedules_file(),
-            )
-        };
-        let (bots, issues) = tokio::task::spawn_blocking(move || {
-            let mut issues = Vec::new();
-            for bot in &bots {
-                super::super::room_transfer_files::inspect_files(
-                    Path::new(&bot.folder),
-                    &bot.name,
-                    &mut issues,
-                );
+        let registrations = match self.registrations(plan).await? {
+            Ok(rows) => rows,
+            Err(issues) => {
+                return Ok(json!({"phase":"preview","token":"","warnings":[],"blockers":issues}));
             }
-            (bots, issues)
-        })
-        .await
-        .map_err(|_| Fail::other("Bot file inspection interrupted."))?;
-        if !issues.is_empty() {
-            return Ok(json!({"phase":"preview","token":"","warnings":[],"blockers":issues}));
-        }
-        let state = match self.schedule_source(None) {
-            Some(source) => source.state().await?,
-            None if file.is_ok_and(|file| file.try_exists().ok() == Some(false)) => {
-                Default::default()
-            }
-            None => return fail("This computer's schedules are still opening."),
         };
-        let coordinator = room_model::own_coordinator(&profile);
         let mut needs = BTreeMap::new();
         let mut schedules = Vec::new();
-        for bot in bots {
-            for schedule in state
-                .schedules
-                .iter()
-                .filter(|s| items_feed::is_bot_schedule(&bot, s))
-            {
-                schedules.push(
-                    json!({"bot":bot.id,"id":schedule.id,"next":state.next_runs.get(&schedule.id)}),
-                );
+        for (id, bot) in registrations {
+            for notice in bot.schedules {
+                schedules.push(json!({"bot":id,"id":notice.id,"nextMs":notice.next_ms}));
             }
-            let folder = Path::new(&bot.folder);
-            let managed = bot
-                .managed_folder
-                .unwrap_or_else(|| self.bots_root.as_deref() == folder.parent());
-            let servers = match &bot.host_mcp {
-                Some(names) => names.iter().cloned().collect(),
-                None => self.transfer_servers(folder, None),
-            };
-            let model = room_model::runs_on(&bot, coordinator.as_ref()).unwrap_or(Value::Null);
+            let group = bot.group_model.unwrap_or_default();
+            let model = json!({"backend":bot.backend,"modelId":bot.model,"effort":group.effort,"subProvider":group.sub_provider});
             needs.insert(
-                bot.id,
+                id,
                 Needs {
                     name: bot.name,
                     model,
-                    project: (!managed).then_some(bot.folder),
-                    skill_projects: bot.skill_projects.into_iter().collect(),
-                    servers,
+                    project: bot.project,
+                    skill_projects: bot.skill_projects,
+                    servers: bot
+                        .host_mcp
+                        .ok_or_else(|| Fail::other("Verify the bot's MCP scope."))?,
                 },
             );
         }

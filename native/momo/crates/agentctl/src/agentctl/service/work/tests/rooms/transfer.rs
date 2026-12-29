@@ -1424,3 +1424,58 @@ mod sync_failures {
         }
     }
 }
+
+#[tokio::test]
+async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receiver() {
+    let roots = [Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let names = ["Alpha", "Beta", "Gamma", "Delta", "Idle", "Local"];
+    let mut win = computer(&roots[0], &link, "from", &names).await;
+    let mac = computer(&roots[1], &link, "to", &["Resident"]).await;
+    let members: Vec<_> = win.ids.values().chain(mac.ids.values()).cloned().collect();
+    let mapping: BTreeMap<_, _> = members.iter().map(|id| (id, id)).collect();
+    win.follows("from", "to", &mac).await;
+    win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    win.control
+        .bots()
+        .change(&win.ids["Idle"], |bot| bot.paused = true);
+    mac.follows("to", "from", &win).await;
+    let pair = Pair {
+        roots,
+        win,
+        mac,
+        link,
+    };
+    let ids = &pair.win.ids;
+    let ctl = &pair.win.control;
+    let moved: Vec<_> = names[..5].iter().map(|n| ids[*n].clone()).collect();
+    for id in &moved {
+        let bot = ctl.bot_by_id(id).unwrap();
+        let dir = std::path::Path::new(&bot.folder).join("skills/sample");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), "valid").unwrap();
+        std::fs::write(dir.join("extra.txt"), "hidden fixture body").unwrap();
+        std::fs::write(dir.join("more.txt"), "hidden fixture body").unwrap();
+    }
+    let before = pair.win.record();
+    pair.link.lock().unwrap().clear();
+    let report=ctl.room_transfer(json!({"step":"preview","id":pair.win.room,"target":"to","mapping":mapping,"moveBots":moved,"leader":ids["Alpha"],"release":[],"paused":[ids["Idle"]]})).await.unwrap();
+    let preview = &report["roomTransfer"];
+    assert_eq!(preview["token"], "");
+    let issues = preview["blockers"].as_array().unwrap();
+    assert_eq!(issues.len(), 10, "{issues:?}");
+    for name in &names[..5] {
+        for path in ["skills/sample/extra.txt", "skills/sample/more.txt"] {
+            assert!(
+                issues
+                    .iter()
+                    .any(|s| s.as_str().unwrap().contains(&format!("{name} · {path} · ")))
+            );
+        }
+    }
+    assert!(!preview.to_string().contains("hidden fixture body"));
+    assert_eq!(pair.win.record(), before);
+    assert_eq!(ctl.bots().all().len(), 6);
+    assert_eq!(pair.mac.control.bots().all().len(), 1);
+}

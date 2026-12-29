@@ -262,7 +262,11 @@ impl AgentControl {
         self.check_transfer_work(&attempt.plan, false)?;
         self.rooms()
             .park_source(&snapshot.room)
-            .map_err(Fail::other)
+            .map_err(Fail::other)?;
+        if !attempt.plan.move_bots.is_empty() {
+            registration::seal(&mut self.bots(), &attempt.ownership())?;
+        }
+        Ok(())
     }
 
     pub(super) fn confirm_parked(&self, attempt: &Attempt, bytes: &[u8]) -> R<bool> {
@@ -270,6 +274,10 @@ impl AgentControl {
         // The destination may still have an old paired feed after reconnect.
         // Recheck local grants and pauses before attesting to a pending activation.
         let plan = &attempt.plan;
+        if !plan.move_bots.is_empty() && !registration::sealed(&self.bots(), &attempt.ownership())?
+        {
+            return fail("Cannot verify the source bot seal.");
+        }
         let local = self.bots().all().to_vec();
         let moved = changes(plan, &snapshot.room)?;
         for id in plan.mapping.keys() {
@@ -304,6 +312,7 @@ impl AgentControl {
         let snapshot = source_snapshot(attempt, bytes)?;
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
         let files = attachments(&snapshot.room);
+        let mut restoring = (!attempt.plan.move_bots.is_empty()).then(|| self.bots());
         let mut rooms = self.rooms();
         if !rooms.all().iter().any(|room| room.id == snapshot.room.id) {
             // Recheck the parked record under the same lock before restoring
@@ -322,6 +331,7 @@ impl AgentControl {
                 let mut folders = BTreeMap::new();
                 for (index, bot) in changes(&snapshot.plan, &snapshot.room)?
                     .into_keys()
+                    .chain(snapshot.plan.move_bots.iter().cloned())
                     .enumerate()
                 {
                     let dir = scratch.path().join(index.to_string());
@@ -338,6 +348,9 @@ impl AgentControl {
                     true,
                 )?;
             }
+        }
+        if let Some(bots) = restoring.as_mut() {
+            registration::restore(bots, &attempt.ownership())?;
         }
         rooms.restore_source(&snapshot.room).map_err(Fail::other)
     }

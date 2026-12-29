@@ -7,6 +7,7 @@ mod data;
 mod link;
 mod plan;
 mod preflight;
+mod registration;
 mod store;
 
 use crate::relock::Relock;
@@ -70,6 +71,12 @@ struct Attempt {
     expected: String,
     phase: Phase,
     fenced: bool,
+}
+
+impl Attempt {
+    fn ownership(&self) -> crate::agentctl::journal::ownership::Claim {
+        registration::claim(&self.plan, &self.plan.target, &self.token, &self.digest)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
