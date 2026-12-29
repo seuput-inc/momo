@@ -770,11 +770,25 @@ pub(crate) async fn page_service(
                 return Err(disconnected());
             }
             let service = if turn { "hostedTurn" } else { "pageGui" };
+            // The slider sends an effort alone, bypassing tabs:set-selection.
+            // Group changes and account rotation never go through this page path.
+            let home_pick = if command["type"] == "set_thinking_level"
+                && let Some(tab) = tab.as_deref()
+            {
+                ctx.manual_home_pick(tab).await?
+            } else {
+                None
+            };
             let request = json!({
                 "win":win, "tab":tab, "command":command,
                 "timeoutMs":timeout.as_millis(), "forTab":for_tab
             });
             let answer = ctx.out.ask_later(service, &request).await?;
+            if answer["success"] == true
+                && let Some(done) = home_pick
+            {
+                done();
+            }
             if answer.is_null() {
                 Err(unavailable())
             } else {

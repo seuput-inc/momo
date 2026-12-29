@@ -12,31 +12,49 @@ impl Ctx {
         win: i64,
         request: &crate::accounts::SetTabSelectionRequest,
     ) -> Result<(), Fault> {
-        let control = (self.out.id() == super::DESKTOP)
-            .then(|| service::instance(super::desktop_control::PORT).ok())
-            .flatten();
-        self.pick_home_model(control.as_ref(), win, request).await
-    }
-
-    async fn pick_home_model(
-        &self,
-        control: Option<&AgentControl>,
-        win: i64,
-        request: &crate::accounts::SetTabSelectionRequest,
-    ) -> Result<(), Fault> {
-        let home = self.with(|pool| {
-            let e = pool.entry(&request.tab_id)?;
-            Some((e.cwd.clone()?, e.session_file.clone()?))
-        });
-        let done = match (control, home) {
-            (Some(control), Some((cwd, chat))) => control.manual_home_pick(&cwd, &chat).await,
-            _ => None,
-        };
+        let done = self.manual_home_pick(&request.tab_id).await?;
         super::selection::apply_selection(self, win, request, None).await?;
         if let Some(done) = done {
             done();
         }
         Ok(())
+    }
+
+    /// Serialize a direct model or effort pick with an idle Home switch. Only
+    /// the caller's successful receipt can retire the previous group choice.
+    pub(super) async fn manual_home_pick(
+        &self,
+        tab: &str,
+    ) -> Result<Option<impl FnOnce() + use<>>, Fault> {
+        if self.out.id() != super::DESKTOP {
+            return Ok(None);
+        }
+        let Ok(control) = service::instance(super::desktop_control::PORT) else {
+            return Ok(None);
+        };
+        let Some((cwd, chat, session)) = self.with(|pool| {
+            let e = pool
+                .entry(tab)
+                .filter(|e| e.device.is_none() && !e.hosted_view)?;
+            Some((
+                e.cwd.clone()?,
+                e.session_file.clone()?,
+                e.session_generation,
+            ))
+        }) else {
+            return Ok(None);
+        };
+        let done = control.manual_home_pick(&cwd, &chat).await;
+        if done.is_some()
+            && !self.with(|p| {
+                p.entry(tab).is_some_and(|e| {
+                    e.session_generation == session && e.session_file.as_deref() == Some(&chat)
+                })
+            })
+        {
+            return Err(super::routes::session_changed());
+        }
+        Ok(done)
     }
 
     pub(super) async fn apply_bot_model(
@@ -243,6 +261,15 @@ mod tests {
 
     #[tokio::test]
     async fn home_retries_the_same_input_once_after_a_refused_group_level() {
+        home_turn(false).await;
+    }
+
+    #[tokio::test]
+    async fn paired_home_effort_alone_supersedes_a_pending_group_pick_on_success() {
+        home_turn(true).await;
+    }
+
+    async fn home_turn(manual: bool) {
         use crate::agentctl::journal::bots::GroupModel;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -312,7 +339,10 @@ mod tests {
         pool::on_pool(Some(pool::DESKTOP), move |_| {
             Box::pin(async move {
                 let owner = crate::hub::Local {
-                    ask: |_, method, _| {
+                    ask: |id, method, item| {
+                        if method == "pageGui" {
+                            return pool::desktop_ask(id, method, item);
+                        }
                         let switched = method == "switchBackend";
                         Box::pin(async move { Ok(json!({"switched":switched})) })
                     },
@@ -324,7 +354,9 @@ mod tests {
                     let mut entry = Entry::new(1, TAB.into(), 7, "agent".into(), "ready".into());
                     entry.cwd = Some(folder);
                     entry.session_file = Some(home.into());
-                    entry.local_lane = sidecar::local_lane(TAB);
+                    if !manual {
+                        entry.local_lane = sidecar::local_lane(TAB);
+                    }
                     entry.backend = Some(account.backend);
                     entry.account_id = Some(selection.account_id);
                     entry.model_id = Some(selection.model_id);
@@ -336,7 +368,43 @@ mod tests {
         .await
         .unwrap();
         let prompt = json!({"type":"prompt","message":"keep this input"});
-        for refused in [true, true, false] {
+        let attempts = if manual {
+            // The prior group pick is due, but the paired owner adjusts only Home's effort.
+            let host = crate::ipc::IpcContext {
+                caller: serde_json::from_value(json!({"key":"peer","deviceId":"paired"})).unwrap(),
+                user_data: Some(dir.path().to_owned()),
+            };
+            let command = json!({"type":"set_thinking_level","level":"high"});
+            let pick = |id: &str| {
+                crate::ipc::rpc::from_peer(
+                    host.clone(),
+                    7,
+                    json!({"tabId":TAB,"command":command}),
+                    id.to_owned(),
+                )
+            };
+            // The unavailable lane cannot confirm the change. The group is still due.
+            assert_eq!(pick("unavailable").await.unwrap()["success"], false);
+            assert!(control.bots().find("ada").unwrap().owes_model(home));
+            pool::on_pool(Some(pool::DESKTOP), move |ctx| {
+                Box::pin(async move {
+                    ctx.unwrap().with(|p| {
+                        p.entry_mut(TAB).unwrap().local_lane = sidecar::local_lane(TAB);
+                    });
+                })
+            })
+            .await
+            .unwrap();
+            let answer = pick("home-effort").await.unwrap();
+            assert_eq!(answer["success"], true, "{answer}");
+            let delivered = seen.try_recv().unwrap();
+            assert_eq!(delivered["type"], command["type"]);
+            assert_eq!(delivered["level"], command["level"]);
+            &[false][..]
+        } else {
+            &[true, true, false][..]
+        };
+        for &refused in attempts {
             let ticket = pool::turn::reserve_turn(Some(pool::DESKTOP), 7, Some(TAB.into()))
                 .await
                 .unwrap()
@@ -359,7 +427,8 @@ mod tests {
                 refused
             );
         }
-        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), 3);
+        assert_eq!(ATTEMPTS.load(Ordering::Relaxed), if manual { 0 } else { 3 });
+
         service::test_unregister(PORT);
         control.host.port().close();
         pool::peer::test_close().await;
