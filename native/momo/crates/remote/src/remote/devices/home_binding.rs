@@ -12,6 +12,26 @@ use serde_json::Value;
 
 use super::{Devices, client::Client, notices::HOME_BINDING_CHANGED};
 use crate::server::Fault;
+use crate::web::devices::Blocks;
+
+pub(super) const ROLE_EXCHANGE: &str = "orchestration.roles.exchange";
+pub(super) const ROLE_CHANGED: &str = "orchestration.roles.changed";
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Exchange {
+    Home,
+    Roles,
+}
+use Exchange::{Home, Roles};
+
+impl Exchange {
+    fn state(self, devices: &Devices) -> &State {
+        match self {
+            Home => &devices.home_binding,
+            Roles => &devices.roles,
+        }
+    }
+}
 
 pub(super) const HOME_BINDING_EXCHANGE: &str = "homeRepo.binding.exchange";
 
@@ -35,13 +55,66 @@ pub(super) struct State {
 }
 
 pub(super) fn refused() -> Fault {
-    Fault::new(
-        "remote_blocked",
-        "This device cannot exchange home repositories",
-    )
+    Fault::new("remote_blocked", "This device cannot exchange settings")
 }
 
 impl Devices {
+    // Only nodes identified as our own by Tailscale may exchange roles.
+    // A shared computer can be allowed to connect without being ours.
+    pub(super) fn update_owner_nodes(&self, status: Option<&Value>) {
+        let mut nodes = HashMap::new();
+        if let Some(status) = status
+            && let Some(login) = status["login"].as_str().filter(|s| !s.trim().is_empty())
+            && let Some(peers) = status["peers"].as_array()
+        {
+            for peer in peers {
+                if let Some(node) = peer["nodeId"].as_str().filter(|s| !s.is_empty())
+                    && peer["login"]
+                        .as_str()
+                        .is_some_and(|other| other.eq_ignore_ascii_case(login))
+                {
+                    nodes.insert(node.to_owned(), login.to_owned());
+                }
+            }
+        }
+        let mut old = self.owner_nodes.relock();
+        if *old != nodes {
+            *old = nodes;
+            drop(old);
+            self.roles_changed();
+        }
+    }
+
+    fn own_node(&self, device: &str, inbound: bool) -> bool {
+        let store = if inbound { &self.peers } else { &self.hosts };
+        let Some(row) = store.relock().get(device) else {
+            return false;
+        };
+        let Some(node) = super::text(&row, "nodeId") else {
+            return false;
+        };
+        let Some(login) = self.owner_nodes.relock().get(&node).cloned() else {
+            return false;
+        };
+        if inbound {
+            return super::text(&row, "login").is_some_and(|s| s.eq_ignore_ascii_case(&login));
+        }
+        crate::web::store::stores(&self.user_data)
+            .blocks
+            .check(Some(&node), Some(&login))
+            .is_none()
+    }
+
+    pub fn bind_roles(&self, handler: Handler) {
+        if self.roles.handler.set(handler).is_ok() {
+            self.roles_changed();
+        }
+    }
+
+    pub fn roles_changed(&self) {
+        self.spread(Roles, None);
+    }
+
     /// A link may have come up before the profile finished opening.
     pub fn bind_home_binding(&self, handler: Handler) {
         if self.home_binding.handler.set(handler).is_ok() {
@@ -52,13 +125,13 @@ impl Devices {
     /// Only owner edits call this. Received records retain their original
     /// version and are forwarded below only when they advanced this device.
     pub fn home_binding_changed(&self) {
-        self.spread_home_binding(None);
+        self.spread(Home, None);
     }
 
-    fn spread_home_binding(&self, except: Option<&str>) {
+    fn spread(&self, kind: Exchange, except: Option<&str>) {
         let (peers, hosts) = {
             let inner = self.inner();
-            if inner.disposed || self.home_binding.handler.get().is_none() {
+            if inner.disposed || kind.state(self).handler.get().is_none() {
                 return;
             }
             let peers = inner
@@ -77,17 +150,24 @@ impl Devices {
             (peers, hosts)
         };
         for (peer, link) in peers {
-            self.send_pinned_notice(&peer, link, HOME_BINDING_CHANGED, &Value::Null);
+            if kind == Home || self.own_node(&peer, true) {
+                let event = match kind {
+                    Home => HOME_BINDING_CHANGED,
+                    Roles => ROLE_CHANGED,
+                };
+                self.send_pinned_notice(&peer, link, event, &Value::Null);
+            }
         }
         for client in hosts {
             if let Some(link) = client.current_link() {
-                self.exchange_home_binding(&client.device_id, link);
+                self.exchange(kind, &client.device_id, link);
             }
         }
     }
 
-    async fn merge_home_binding(
+    async fn merge_record(
         &self,
+        kind: Exchange,
         from: &str,
         record: &Value,
         check: &Check,
@@ -95,7 +175,7 @@ impl Devices {
         if !check() || !(record.is_null() || record.is_object()) {
             return Err(refused());
         }
-        let handler = self.home_binding.handler.get().ok_or_else(refused)?;
+        let handler = kind.state(self).handler.get().ok_or_else(refused)?;
         let incoming = (!record.is_null()).then(|| record.clone());
         let (winner, advanced) = handler(incoming, check.clone())
             .await
@@ -104,13 +184,14 @@ impl Devices {
             return Err(refused());
         }
         if advanced {
-            self.spread_home_binding(Some(from));
+            self.spread(kind, Some(from));
         }
         Ok(winner)
     }
 
-    pub(super) async fn serve_home_binding(
+    pub(super) async fn serve_record(
         &self,
+        kind: Exchange,
         link: u64,
         record: &Value,
     ) -> Result<Value, Fault> {
@@ -118,23 +199,23 @@ impl Devices {
         let devices = self.me.clone();
         let from = peer.clone();
         let check: Check = Arc::new(move || {
-            devices
-                .upgrade()
-                .is_some_and(|d| d.allows_home_link(&from, link))
+            devices.upgrade().is_some_and(|d| {
+                d.allows_home_link(&from, link) && (kind == Home || d.own_node(&from, true))
+            })
         });
-        self.merge_home_binding(&peer, record, &check).await
+        self.merge_record(kind, &peer, record, &check).await
     }
 
     /// The initial exchange and later notices are both tied to the socket
     /// that delivered them. A replacement connection starts its own round.
-    pub(super) fn exchange_home_binding(&self, host: &str, link: u64) {
-        if self.home_binding.handler.get().is_none() || self.home_repo_link(host) != Some(link) {
+    pub(super) fn exchange(&self, kind: Exchange, host: &str, link: u64) {
+        if kind.state(self).handler.get().is_none() || self.home_repo_link(host) != Some(link) {
             return;
         }
         let Some(client) = self.inner().clients.get(host).cloned() else {
             return;
         };
-        let mut active = self.home_binding.active.relock();
+        let mut active = kind.state(self).active.relock();
         if let Some(again) = active.get_mut(&link) {
             *again = true;
             return;
@@ -144,15 +225,14 @@ impl Devices {
         tokio::spawn(async move {
             loop {
                 #[cfg(any(test, feature = "test-support"))]
-                devices
-                    .home_binding
+                kind.state(&devices)
                     .rounds
                     .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                devices.exchange_once(&client, link).await;
-                let mut active = devices.home_binding.active.relock();
+                devices.exchange_once(kind, &client, link).await;
+                let mut active = kind.state(&devices).active.relock();
                 if active.remove(&link) != Some(true) {
                     #[cfg(any(test, feature = "test-support"))]
-                    devices.home_binding.finished.notify_waiters();
+                    kind.state(&devices).finished.notify_waiters();
                     return;
                 }
                 active.insert(link, false);
@@ -160,24 +240,27 @@ impl Devices {
         });
     }
 
-    async fn exchange_once(&self, client: &Arc<Client>, link: u64) {
+    async fn exchange_once(&self, kind: Exchange, client: &Arc<Client>, link: u64) {
         let devices = self.me.clone();
         let host = client.device_id.clone();
         let check: Check = Arc::new(move || {
-            devices
-                .upgrade()
-                .is_some_and(|d| d.home_repo_link(&host) == Some(link))
-                && super::super::has_link(link)
+            devices.upgrade().is_some_and(|d| {
+                d.home_repo_link(&host) == Some(link) && (kind == Home || d.own_node(&host, false))
+            }) && super::super::has_link(link)
         });
         if !check() {
             return;
         }
-        let ask = |params| client.request_on(Some(link), HOME_BINDING_EXCHANGE, params, None);
+        let method = match kind {
+            Home => HOME_BINDING_EXCHANGE,
+            Roles => ROLE_EXCHANGE,
+        };
+        let ask = |params| client.request_on(Some(link), method, params, None);
         let Ok(theirs) = ask(Value::Null).await else {
             return;
         };
         let Ok(ours) = self
-            .merge_home_binding(&client.device_id, &theirs, &check)
+            .merge_record(kind, &client.device_id, &theirs, &check)
             .await
         else {
             return;
@@ -191,7 +274,7 @@ impl Devices {
         {
             // The host changed between the read and our offer.
             let _ = self
-                .merge_home_binding(&client.device_id, &winner, &check)
+                .merge_record(kind, &client.device_id, &winner, &check)
                 .await;
         }
     }
@@ -352,5 +435,60 @@ mod tests {
         net.wait_idle().await;
         assert_eq!(net.exchanges(), 3);
         assert_eq!(local.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn role_sync_requires_owner_nodes_and_rechecks_the_pin_on_reconnect() {
+        let _serial = crate::clock::TEST_CLOCK.lock().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut net = LoopbackNetwork::open(dir.path()).await;
+        let records = [1, 2, 3].map(|v| Arc::new(AtomicU64::new(v)));
+        for (device, record) in net.devices.iter().zip(records.iter().cloned()) {
+            device.bind_roles(Arc::new(move |incoming, check| {
+                assert!(check());
+                let offered = incoming
+                    .and_then(|v| v["time"].as_u64())
+                    .unwrap_or_default();
+                let old = record.fetch_max(offered, Ordering::Relaxed);
+                Box::pin(async move { Ok((json!({"time":old.max(offered)}), old < offered)) })
+            }));
+        }
+        let status = json!({"login":"owner","peers":[
+            {"nodeId":net.ids[0],"login":"owner"},
+            {"nodeId":net.ids[1],"login":"owner"},
+            {"nodeId":net.ids[2],"login":"someone-else"}]});
+        for device in &net.devices {
+            device.update_owner_nodes(Some(&status));
+        }
+        net.connect(1).await;
+        net.connect(2).await;
+        net.wait_idle().await;
+        let values = || records.each_ref().map(|r| r.load(Ordering::Relaxed));
+        assert_eq!(values(), [2, 2, 3]);
+        records[0].store(4, Ordering::Relaxed);
+        net.devices[0].roles_changed();
+        net.wait_idle().await;
+        assert_eq!(values(), [4, 4, 3]);
+        net.disconnect(1);
+        records[1].store(5, Ordering::Relaxed);
+        *net.devices[0].item_policy.relock() = Some((vec!["owner".into()], true));
+        net.connect(1).await;
+        net.wait_idle().await;
+        assert_eq!(values(), [4, 5, 3]);
+        *net.devices[0].item_policy.relock() = Some((vec!["owner".into()], false));
+        net.disconnect(1);
+        net.connect(1).await;
+        net.wait_idle().await;
+        assert_eq!(values(), [5, 5, 3]);
+        net.devices[1].update_owner_nodes(None);
+        records[0].store(6, Ordering::Relaxed);
+        net.devices[0].roles_changed();
+        net.wait_idle().await;
+        assert_eq!(values(), [6, 5, 3]);
+        assert!(
+            host_call::request_in(&net.devices[1], &net.ids[0], ROLE_EXCHANGE, json!({}), None)
+                .await
+                .is_err()
+        );
     }
 }

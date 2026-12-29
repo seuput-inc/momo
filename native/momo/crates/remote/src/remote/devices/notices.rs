@@ -71,10 +71,11 @@ pub const SESSIONS_DELETED_METHOD: &str = "sessions.deleted";
 pub const SESSIONS_DELETED_MAX_PATHS: usize = 2000;
 
 /// The host's plain notices, which the client takes off the link whether or not they read well.
-pub const NOTICES: [&str; 16] = [
+pub const NOTICES: [&str; 17] = [
     ACCOUNTS_EVENT,
     HOME_REPO_EVENT,
     HOME_BINDING_CHANGED,
+    super::home_binding::ROLE_CHANGED,
     MODEL_WAIT_EVENT,
     SESSION_LINKS_EVENT,
     PROJECTS_EVENT,
@@ -102,6 +103,7 @@ pub fn notice(event: &str, data: &Value) -> Option<(&'static str, Value)> {
         MODEL_WAIT_EVENT => model_wait(data).map(|counts| ("modelWait", json!({"counts": counts}))),
         ACCOUNTS_EVENT if data.is_null() => Some(("accounts", Value::Null)),
         HOME_REPO_EVENT if home_repo_change(data) => Some(("homeRepo", data.clone())),
+        super::home_binding::ROLE_CHANGED if data.is_null() => Some(("roles", Value::Null)),
         HOME_BINDING_CHANGED if data.is_null() => Some(("homeBinding", Value::Null)),
         SESSION_LINKS_EVENT => Some(("sessionLinks", Value::Null)),
         PROJECTS_EVENT => data.is_object().then(|| ("projects", data.clone())),

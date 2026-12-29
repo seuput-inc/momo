@@ -160,6 +160,8 @@ struct Inner {
 pub struct Devices {
     desktop: std::sync::OnceLock<routes::Desktop>,
     home_binding: home_binding::State,
+    roles: home_binding::State,
+    owner_nodes: Mutex<HashMap<String, String>>,
     pub id: u64,
     events: Events,
     identity: Arc<Identity>,
@@ -471,6 +473,7 @@ impl Devices {
         } else {
             None
         };
+        self.update_owner_nodes(status.as_ref());
         if let Some(status) = &status {
             if let Some(login) = status.get("login").and_then(Value::as_str) {
                 self.events.send(
@@ -1398,6 +1401,8 @@ async fn open(call: Call) -> Result<Reply, Fault> {
     let devices = Arc::new_cyclic(|me| Devices {
         desktop: Default::default(),
         home_binding: Default::default(),
+        roles: Default::default(),
+        owner_nodes: Default::default(),
         id,
         events: call.events.clone(),
         identity,

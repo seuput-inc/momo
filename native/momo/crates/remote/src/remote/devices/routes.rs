@@ -24,6 +24,7 @@ use serde_json::{Value, json};
 
 use super::super::codec::{CodecError, MAX_FRAME_BYTES, scan};
 use super::super::link::{Command, Router};
+use super::home_binding::{self, Exchange};
 use super::host_machine;
 use super::schedules::Method as ScheduleMethod;
 use super::section_order::EXCHANGE;
@@ -196,7 +197,7 @@ enum Route {
     Unsupported,
     Desktop(&'static str),
     Exchange,
-    HomeBinding,
+    Record(Exchange),
     PeerName,
     HostRename,
     Machine(&'static host_machine::Binding),
@@ -206,7 +207,8 @@ impl Route {
     fn of(method: &str) -> Option<Self> {
         match method {
             EXCHANGE => Some(Self::Exchange),
-            super::home_binding::HOME_BINDING_EXCHANGE => Some(Self::HomeBinding),
+            home_binding::HOME_BINDING_EXCHANGE => Some(Self::Record(Exchange::Home)),
+            home_binding::ROLE_EXCHANGE => Some(Self::Record(Exchange::Roles)),
             PEER_NAME => Some(Self::PeerName),
             HOST_RENAME => Some(Self::HostRename),
             _ => host_machine::lookup(method).map(Self::Machine),
@@ -239,7 +241,7 @@ impl Route {
             }
             Self::Machine(service) => host_machine::serve(devices, link, service, params).await,
             Self::Exchange => devices.serve_exchange(link, params).await,
-            Self::HomeBinding => devices.serve_home_binding(link, params).await,
+            Self::Record(kind) => devices.serve_record(kind, link, params).await,
             Self::PeerName => devices.serve_peer_name(link, params).map(|()| Value::Null),
             Self::HostRename => devices
                 .serve_host_rename(link, params)
@@ -253,7 +255,7 @@ impl Route {
     fn unavailable(self) -> Fault {
         match self {
             Self::Exchange => super::section_order::refused(),
-            Self::HomeBinding => super::home_binding::refused(),
+            Self::Record(_) => home_binding::refused(),
             Self::Unsupported
             | Self::Desktop(_)
             | Self::PeerName

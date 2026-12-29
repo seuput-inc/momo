@@ -273,7 +273,10 @@ impl LoopbackNetwork {
     /// Count complete exchange rounds, including initial reads and any
     /// unexpected echoes. The offer after a read is part of the same round.
     pub fn exchanges(&self) -> u64 {
-        self.devices.iter().map(|d| d.home_binding.rounds()).sum()
+        self.devices
+            .iter()
+            .map(|d| d.home_binding.rounds() + d.roles.rounds())
+            .sum()
     }
 
     /// Drain active work, then traverse each ordered socket. A harmless
@@ -285,6 +288,7 @@ impl LoopbackNetwork {
                 let before = self.exchanges();
                 for device in &self.devices {
                     device.home_binding.wait_idle().await;
+                    device.roles.wait_idle().await;
                 }
                 for (peer, link) in self.devices.iter().zip(&self.links) {
                     if let Some((_, link)) = link {
@@ -296,14 +300,18 @@ impl LoopbackNetwork {
                         assert_eq!(error.code, "invalid_name");
                     }
                 }
-                if before == self.exchanges() && self.devices.iter().all(|d| d.home_binding.idle())
+                if before == self.exchanges()
+                    && self
+                        .devices
+                        .iter()
+                        .all(|d| d.home_binding.idle() && d.roles.idle())
                 {
                     break;
                 }
             }
         })
         .await
-        .expect("home binding exchange did not settle");
+        .expect("record exchange did not settle");
     }
 }
 

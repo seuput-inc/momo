@@ -39,6 +39,7 @@ use super::super::identity::Identity;
 use super::super::link::{self as wire, Command, Conn, LinkOptions, Liveness, Reason};
 use super::super::store::Store;
 use super::Devices;
+use super::home_binding::{self, Exchange};
 use super::host_view::{HostView, Part};
 use super::naming::{DEVICE_RENAME_EVENT, HOST_NAME_EVENT};
 use super::notices::{
@@ -836,7 +837,8 @@ impl Client {
         // so the callback recognizes this generation and arms its retry.
         start(id);
         if let Some(devices) = self.devices() {
-            devices.exchange_home_binding(&self.device_id, id);
+            devices.exchange(Exchange::Home, &self.device_id, id);
+            devices.exchange(Exchange::Roles, &self.device_id, id);
         }
         id
     }
@@ -1177,7 +1179,11 @@ impl Client {
     ) -> Result<(u64, u64, wire::Link), LinkError> {
         // The binding exchange originates only on a pinned native link.
         // Neither main's generic request nor a page's host call may start it.
-        if method == super::home_binding::HOME_BINDING_EXCHANGE && expected.is_none() {
+        if matches!(
+            method,
+            home_binding::HOME_BINDING_EXCHANGE | home_binding::ROLE_EXCHANGE
+        ) && expected.is_none()
+        {
             return Err(LinkError::new("forbidden", "forbidden"));
         }
         // A tunnel is pinned to a specific link. It holds the tunnel table here and must not
@@ -1510,9 +1516,17 @@ impl Client {
                         && let Some((kind, data)) = notices::notice(&head.event, &frame["data"])
                     {
                         match kind {
-                            "homeBinding" => {
+                            "homeBinding" | "roles" => {
                                 if let Some(devices) = self.devices() {
-                                    devices.exchange_home_binding(&self.device_id, link);
+                                    devices.exchange(
+                                        if kind == "roles" {
+                                            Exchange::Roles
+                                        } else {
+                                            Exchange::Home
+                                        },
+                                        &self.device_id,
+                                        link,
+                                    );
                                 }
                             }
                             "itemsV2" => {

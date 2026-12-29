@@ -285,8 +285,19 @@ impl Services {
             json!({"userData":self.profile,"scheduled":self.opts["scheduled"]["cliTools"] == true}),
         )
         .await?;
-        crate::accounts::registry_for_dir(&self.profile)
-            .watch_desktop_catalogs(self.events.clone());
+        let registry = crate::accounts::registry_for_dir(&self.profile);
+        registry.watch_desktop_catalogs(self.events.clone());
+        if let Some(links) = self.links() {
+            links.bind_roles(Arc::new(move |record, check| {
+                let registry = registry.clone();
+                Box::pin(async move {
+                    tokio::task::spawn_blocking(move || registry.exchange_roles(record, || check()))
+                        .await
+                        .map_err(|_| Fault::cancelled())?
+                        .map_err(|_| Fault::cancelled())
+                })
+            }));
+        }
         let devices = self.devices.get().expect("opened devices");
         self.call("remote.devices.start", json!({"devices":devices}))
             .await?;
@@ -388,13 +399,16 @@ impl Services {
                     }
                 }
                 "updateFeed.downloadProgress" => crate::app_update::desktop_progress(data),
-                "desktop.accountsChanged" => {
+                "desktop.rolesChanged" | "desktop.accountsChanged" => {
                     if let Some(owner) = self.links() {
-                        owner.announce(
-                            |_| true,
-                            crate::remote::devices::notices::ACCOUNTS_EVENT,
-                            Value::Null,
-                        );
+                        owner.roles_changed();
+                        if name == "desktop.accountsChanged" {
+                            owner.announce(
+                                |_| true,
+                                crate::remote::devices::notices::ACCOUNTS_EVENT,
+                                Value::Null,
+                            );
+                        }
                     }
                 }
                 "cliTools.state" => broadcast("cli-tools:state", data),
