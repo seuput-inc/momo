@@ -102,7 +102,8 @@ pub struct RoomTurn {
     /// asked only as a post from that computer would be (`asked_admitted`).
     #[serde(skip_serializing_if = "is_false")]
     pub admit: bool,
-    /// A member's post that asked nobody, brought to the leader by itself. Those that pile up go in as one question.
+    /// A member's post that asked nobody and says it is finished, brought to the leader by itself. Those that pile up go
+    /// in as one question.
     #[serde(skip_serializing_if = "is_false")]
     pub report: bool,
     /// The `seq` of the post whose question brings this report along: it ends with that one.

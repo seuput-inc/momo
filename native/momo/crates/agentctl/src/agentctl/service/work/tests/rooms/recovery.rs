@@ -888,6 +888,7 @@ async fn a_relaunch_keeps_the_owners_place_and_the_reports_that_went_in_together
     team.working(&["Ada"], 1).await;
     let home = team.home("Bo").await;
     for text in ["B-one", "B-two", "B-three"] {
+        let text = format!("{text}\nResult: ok");
         let args = json!({ "action": "post", "room": "Team", "text": text });
         team.tool(&home, args).await;
     }

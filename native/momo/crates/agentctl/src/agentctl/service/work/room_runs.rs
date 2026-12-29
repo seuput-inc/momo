@@ -43,6 +43,7 @@ use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
 use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD};
 use crate::agentctl::rules::mail::mail_text;
+use crate::agentctl::rules::pickup::says_finished;
 use crate::agentctl::rules::rooms::{
     Chain, Mentions, handoffs, leader, mentions_with_cards, reports_to,
 };
@@ -1698,7 +1699,10 @@ impl AgentControl {
                 .iter()
                 .map(|member| RoomTurn {
                     admit,
-                    report: reporting && !names_lead,
+                    report: reporting
+                        && !names_lead
+                        && says_finished(text)
+                        && ui.messages.is_empty(),
                     ..turn_of(member, &at)
                 })
                 .collect();
@@ -2445,10 +2449,12 @@ fn report_turn(
     }
     let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
     let called = mentions_with_cards(&post.text, &names, &post.ui_offsets);
-    let names_lead = names_leader(&mode, members, &called);
+    let plain = !names_leader(&mode, members, &called)
+        && says_finished(&post.text)
+        && post.ui_messages.is_empty();
     post.turns.push(RoomTurn {
         admit: author.is_some_and(|at| members[at].device.is_some()),
-        report: !names_lead,
+        report: plain,
         ..turn_of(&lead, at)
     });
     let mut asked = record

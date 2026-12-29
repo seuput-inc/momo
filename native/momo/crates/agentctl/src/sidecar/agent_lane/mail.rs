@@ -55,7 +55,12 @@ fn queued_as(details: &Value) -> Option<&'static str> {
     {
         Some(ROOM)
     } else {
-        matches!(details["kind"].as_str(), Some("done" | "review")).then_some(REPORT)
+        // Only what its sender marked as finished: any other report may need an answer of its own.
+        let failed = |checks: &Vec<Value>| checks.iter().any(|check| check["passed"] == false);
+        (details["kind"] == "done"
+            && details["result"] == "ok"
+            && !details["checks"].as_array().is_some_and(failed))
+        .then_some(REPORT)
     }
 }
 
@@ -2454,6 +2459,45 @@ mod tests {
         lane.turn_state.relock().active_turn_in_flight = running;
     }
 
+    fn finished() -> Value {
+        json!({ "kind": "done", "result": "ok" })
+    }
+
+    #[test]
+    fn a_report_that_does_not_say_it_went_well_keeps_a_turn_of_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut lane = lane(dir.path());
+        let failed = json!([{ "command": "cargo test", "passed": false }]);
+        for (n, (id, details)) in [
+            ("ok-a", finished()),
+            ("no-verdict", json!({ "kind": "done" })),
+            (
+                "red",
+                json!({ "kind": "done", "result": "ok", "checks": failed }),
+            ),
+            ("review", json!({ "kind": "review", "result": "ok" })),
+            ("blocked", json!({ "kind": "blocked", "result": "ok" })),
+            ("asks", json!({ "kind": "question" })),
+            ("ok-b", finished()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            queue_mail(&mut lane, id, details, n as u64 + 1);
+        }
+        let mut turns = Vec::new();
+        while let Some(item) = lane.next_queued("hold1292", 10) {
+            let (prompt, _) = report_turn(&mut lane, &item.request, None, false);
+            let says = prompt.lines().filter_map(|line| line.strip_prefix("says "));
+            turns.push(says.map(str::to_owned).collect::<Vec<_>>());
+        }
+        turns[0].sort();
+        assert_eq!(turns[0], ["ok-a", "ok-b"]);
+        let alone: Vec<_> = turns[1..].concat();
+        assert_eq!(alone, ["no-verdict", "red", "review", "blocked", "asks"]);
+        assert_eq!(turns.len(), 6);
+    }
+
     fn queued(lane: &AgentBackend) -> Vec<String> {
         let messages = lane.judge.queue.iter();
         messages
@@ -2469,16 +2513,15 @@ mod tests {
     fn finished_reports_that_wait_are_read_in_one_turn_and_a_question_keeps_its_own() {
         let dir = tempfile::tempdir().unwrap();
         let mut lane = lane(dir.path());
-        for (n, (id, kind)) in [
-            ("done-a", "done"),
-            ("done-b", "done"),
-            ("stuck", "blocked"),
-            ("done-c", "review"),
-        ]
-        .into_iter()
-        .enumerate()
+        for (n, id) in ["done-a", "done-b", "stuck", "done-c"]
+            .into_iter()
+            .enumerate()
         {
-            queue_mail(&mut lane, id, json!({ "kind": kind }), n as u64 + 1);
+            let details = match id {
+                "stuck" => json!({ "kind": "blocked" }),
+                _ => finished(),
+            };
+            queue_mail(&mut lane, id, details, n as u64 + 1);
         }
         let head = lane.next_queued("hold1292", 10).unwrap();
         let (prompt, _) = report_turn(&mut lane, &head.request, None, false);
@@ -2522,7 +2565,7 @@ mod tests {
             content.push_str(end);
             let request = json!({
                 "type":"agent_control_mail", "triggerTurn":wakes, "content":content,
-                "details":{"id":id, "from":id, "kind":kind},
+                "details":{"id":id, "from":id, "kind":kind, "result":"ok"},
             });
             let inbox = mpsc::unbounded_channel().0;
             lane.receive_mail(&request, "hold1292", "/ada", 1, 1, 1, inbox)
@@ -2549,7 +2592,7 @@ mod tests {
         let mut lane = lane(dir.path());
         let long = "x".repeat(MAIL_BYTES / 2);
         for id in ["a", "b", "c"] {
-            queue_mail(&mut lane, id, json!({ "kind": "done" }), 1);
+            queue_mail(&mut lane, id, finished(), 1);
             let last = lane.judge.queue.back_mut().unwrap();
             let text = format!("{}{long}", last.request["message"].as_str().unwrap());
             last.request["message"] = json!(text);
@@ -2564,9 +2607,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut lane = lane(dir.path());
         let asks = json!({ "kind": "question", "roomAway": { "room": "r", "bot": "b" } });
-        queue_mail(&mut lane, "done-a", json!({ "kind": "done" }), 1);
+        queue_mail(&mut lane, "done-a", finished(), 1);
         queue_mail(&mut lane, "ask-1", asks.clone(), 2);
-        queue_mail(&mut lane, "done-b", json!({ "kind": "done" }), 3);
+        queue_mail(&mut lane, "done-b", finished(), 3);
         queue_mail(&mut lane, "ask-2", asks, 4);
         assert_eq!(queued(&lane), ["ask-1", "ask-2", "done-a", "done-b"]);
         // The question's turn answers it alone.
@@ -2625,7 +2668,7 @@ mod tests {
         apply_state(&port, 1, &state.to_string()).unwrap();
         service::test_register(id, control.clone());
 
-        queue_mail(&mut lane, "done-a", json!({ "kind": "done" }), 1);
+        queue_mail(&mut lane, "done-a", finished(), 1);
         queue_mail(&mut lane, "stuck", json!({ "kind": "blocked" }), 2);
         assert!(lane.next_queued("hold1292", 1_000).is_none());
         assert!(lane.next_queued("hold1292", 2_000).is_none());

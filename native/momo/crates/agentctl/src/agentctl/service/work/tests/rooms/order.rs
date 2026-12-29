@@ -4,7 +4,12 @@
 use super::*;
 
 impl Team {
+    /// A post of finished work, as its last line says.
     async fn reports(&self, name: &str, text: &str) {
+        self.writes(name, &format!("{text}\nResult: ok")).await;
+    }
+
+    async fn writes(&self, name: &str, text: &str) {
         let home = self.home(name).await;
         let args = json!({ "action": "post", "room": "Team", "text": text });
         self.tool(&home, args).await;
@@ -98,6 +103,50 @@ async fn a_post_that_names_the_leader_keeps_a_turn_of_its_own() {
         assert!(!not.iter().any(|text| told.contains(text)), "{told}");
         team.says("Ada", "NO_REPLY").await;
     }
+    assert!(team.is_quiet());
+}
+
+/// Nobody guesses what a post without @name means: only one that says it is finished shares a turn.
+#[tokio::test]
+async fn a_question_a_failure_and_a_blocker_without_a_name_keep_a_turn_of_their_own() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    team.post("Start").await;
+    team.working(&["Ada"], 1).await;
+    let alone = [
+        "Should this go to main?",
+        "\u{bc30}\u{d3ec}\u{b97c} \u{c2b9}\u{c778}\u{d574} \u{c8fc}\u{c138}\u{c694}",
+        "The build broke.",
+        "Half is done.\nResult: problem \u{2014} no access",
+        "Result: ok\nBut which branch?",
+    ];
+    team.reports("Bo", "B-one").await;
+    team.reports("Cy", "C-one").await;
+    for text in alone {
+        team.writes("Bo", text).await;
+    }
+    team.reports("Bo", "B-two").await;
+    team.reports("Cy", "C-two").await;
+    team.post("Owner now?").await;
+    team.says("Ada", "Started.").await;
+    let mut turns = vec![vec!["Owner now?"], vec!["B-one", "C-one"]];
+    turns.extend(alone.map(|text| vec![text]));
+    turns.push(vec!["B-two", "C-two"]);
+    for (n, wanted) in turns.iter().enumerate() {
+        team.working(&["Ada"], n + 2).await;
+        let told = team.questions("Ada")[n + 1].clone();
+        let asked = told.split("Earlier in the room").next().unwrap();
+        for text in turns.iter().flatten() {
+            assert_eq!(
+                asked.contains(text),
+                wanted.contains(text),
+                "{text}: {told}"
+            );
+        }
+        team.says("Ada", "NO_REPLY").await;
+    }
+    team.settles().await;
+    assert_eq!(team.sent("Ada"), turns.len() + 1);
     assert!(team.is_quiet());
 }
 

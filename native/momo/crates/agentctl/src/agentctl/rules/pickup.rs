@@ -88,6 +88,11 @@ pub fn parse_worker_result(answer: Option<&str>) -> Option<WorkerResult> {
     })
 }
 
+/// Whether its writer closed `text` with `Result: ok`. Anything else may ask for something, so nobody guesses.
+pub fn says_finished(text: &str) -> bool {
+    parse_worker_result(Some(text)) == Some(WorkerResult::Ok)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickupReport {
     pub kind: MailKind,
