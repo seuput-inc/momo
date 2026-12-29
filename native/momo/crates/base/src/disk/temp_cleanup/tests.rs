@@ -27,7 +27,7 @@ fn later() -> SystemTime {
 // its flock or making lsof see another reader. Run each case in its own
 // process so other tests cannot inherit its descriptors.
 #[cfg(target_os = "macos")]
-pub(super) fn isolated_fixture_test(check: fn()) {
+pub(in crate::disk) fn isolated_fixture_test(check: fn()) {
     const CHILD: &str = "MOMO_TEST_TEMP_FIXTURE";
     let thread = std::thread::current();
     let name = thread.name().unwrap();
