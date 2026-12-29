@@ -319,7 +319,7 @@ export function applyModelInfo(model: unknown, tabId: string | null, options?: {
 						chosenModel: null,
 						claudeApiRoute: readClaudeApiRoute(Reflect.get(info, "claudeApiRoute")) ?? null,
 					}
-				: { model: info },
+				: { model: info, modelPick: Symbol() },
 		),
 	);
 }
@@ -1226,6 +1226,8 @@ async function loadTabSession(
 	const tab = useTabsStore.getState().tabs.find(entry => entry.id === tabId);
 	if (tab) seedFromSnapshot(tab, stores);
 	watchTranscript(tabId, runtime, stores);
+	// Reads from the previous connection can still resolve on this same runtime.
+	if (readOnly || stores.messages?.getState().reattachPending) stores.model?.setState({ modelPick: Symbol() });
 	const before = captureHydrationBaseline(stores);
 	hydrationBaselines.set(runtime, before);
 
