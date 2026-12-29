@@ -13,6 +13,7 @@ const file = (name: string, type = "", size = 3) => {
 	return made;
 };
 const R = { id: "r" };
+const picture = (name: string) => file(name, "image/png");
 const draft = () => useRoomDrafts.getState().r;
 const toasts = () => useToastStore.getState().toasts.map(({ message, title }) => `${title ?? ""}${message ?? ""}`);
 
@@ -46,12 +47,63 @@ describe("a group's draft", () => {
 		expect(command).toHaveBeenCalledWith({
 			action: "roomPost",
 			id: "r",
-			text: "look",
+			text: "look [Image #1]",
 			messageId: expect.any(String),
 			attachments: [{ path: "/up/a.png" }, { path: "/up/part.glb" }],
 		});
 		expect(draft()).toBeUndefined();
 		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+	});
+
+	it("numbers accepted pictures in delivery order even with files, a video sheet and a deleted tag", async () => {
+		const a = picture("a.png");
+		await attachRoomFiles(
+			R,
+			[a, file("notes.txt"), a, file("clip.webm", "video/webm"), picture("b.png"), picture("c.png")],
+			t,
+		);
+		expect(draft().text).toBe("[Image #1] [Image #2] [Image #3] ");
+		setRoomText(R, "compare [Image #2] [Image #3] with [Image #3] and [Image #9]");
+		removeRoomFile(R, draft().files.find(f => f.name === "b.png")!.id);
+		expect(draft().text).toBe("compare [Image #2] with [Image #2] and [Image #9]");
+		await postRoomDraft(R, t);
+		expect(command.mock.calls[0][0]).toMatchObject({
+			text: "compare [Image #2] with [Image #2] and [Image #9]",
+			attachments: [
+				{ path: "/up/a.png" },
+				{ path: "/up/notes.txt" },
+				{ path: "/up/c.png" },
+				{ path: "/up/clip.webm" },
+			],
+		});
+	});
+
+	it("restores only surviving pictures before a new draft when an upload fails during a post", async () => {
+		const upload = Promise.withResolvers<{ ok: false }>();
+		uploadToHost.mockImplementationOnce(() => upload.promise);
+		const attached = attachRoomFiles(R, [picture("lost.png"), picture("kept.png")], t);
+		const posted = postRoomDraft(R, t);
+		setRoomText(R, "next");
+		await attachRoomFiles(R, [file("notes.txt"), picture("next.png")], t);
+		upload.resolve({ ok: false });
+		await attached;
+		expect(await posted).toBe(false);
+		expect(draft().text).toBe("[Image #1]\n\nnext [Image #2] ");
+		expect(draft().files.map(f => f.name)).toEqual(["kept.png", "notes.txt", "next.png"]);
+		expect(command).not.toHaveBeenCalled();
+	});
+
+	it("offsets the next draft's own pictures when the post comes back", async () => {
+		await attachRoomFiles(R, [picture("one.png"), file("notes.txt")], t);
+		const post = Promise.withResolvers<void>();
+		command.mockReturnValueOnce(post.promise);
+		const posted = postRoomDraft(R, t);
+		await attachRoomFiles(R, [picture("two.png")], t);
+		post.reject(new Error("link lost"));
+		expect(await posted).toBe(false);
+		expect(draft().text).toBe("[Image #1]\n\n[Image #2] ");
+		await postRoomDraft(R, t);
+		expect(command.mock.calls[1][0].text).toBe("[Image #1]\n\n[Image #2]");
 	});
 
 	it("waits for a file still arriving, and comes back to the box when it does not land", async () => {
@@ -183,7 +235,14 @@ describe("a group's draft", () => {
 		expect(uploadToHost.mock.calls.map(call => call[0])).toEqual(["~rooms:mini"]);
 		await postRoomDraft(far, t);
 		expect(command.mock.calls).toEqual([
-			[expect.objectContaining({ id: "r", device: "mini", text: "there", attachments: [{ path: "/up/a.png" }] })],
+			[
+				expect.objectContaining({
+					id: "r",
+					device: "mini",
+					text: "there [Image #1]",
+					attachments: [{ path: "/up/a.png" }],
+				}),
+			],
 		]);
 		expect(draft()).toMatchObject({ text: "here", files: [] });
 		uploadToHost.mockResolvedValue({ ok: false, code: "disk_full" });

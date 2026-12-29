@@ -2,7 +2,8 @@
  * Files in a bot group's room (#1021), on the dev harness (`?quiet=bot-group`, whose files stay in the page:
  * `dev-harness/harness-files.ts`): a picture, a video, a 3D model and an ordinary file are picked, pasted or dropped,
  * shown above the field, taken out, posted, and drawn in the post as a prompt's are. 1280×860 and 390×844.
- * MOMO_GROUP_FILES_SHOTS=<dir> writes captures. What the core does with them: `service/work/tests/rooms/files.rs`.
+ * MOMO_GROUP_FILES_SHOTS=<dir> writes captures. Failed sends and numbering: `room-drafts.test.ts`.
+ * What the core does with them: `service/work/tests/rooms/files.rs`.
  */
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
@@ -36,11 +37,11 @@ test.afterAll(async () => {
 });
 
 /** A screen with a chart on it. */
-function screen(): Promise<Buffer> {
+function screen(color = "#7c6cf0"): Promise<Buffer> {
 	const bars = [70, 120, 95, 160, 210, 180, 240];
 	const drawn = bars.map(
 		(height, at) =>
-			`<rect x="${90 + at * 90}" y="${360 - height}" width="54" height="${height}" rx="8" fill="#7c6cf0"/>`,
+			`<rect x="${90 + at * 90}" y="${360 - height}" width="54" height="${height}" rx="8" fill="${color}"/>`,
 	);
 	return sharp(
 		Buffer.from(
@@ -101,6 +102,36 @@ for (const [size, theme] of [
 			const box = room.locator("[data-bot-room-box]");
 			const drafts = box.locator("[data-bot-room-draft-files] [data-strip-item]");
 			await box.waitFor();
+
+			// Keep the following words after the caret across all three ways of attaching a picture.
+			const field = box.locator("textarea");
+			await field.fill("그래프 여기에 비교해 줘");
+			await field.evaluate((el: HTMLTextAreaElement) => el.setSelectionRange(4, 7));
+			await hand(page, "paste", "first.png", "image/png", await screen());
+			await expect(field).toHaveValue("그래프 [Image #1] 비교해 줘");
+			await box.locator('input[type="file"]').setInputFiles({
+				name: "middle.png",
+				mimeType: "image/png",
+				buffer: await screen("#ee8336"),
+			});
+			await expect(field).toHaveValue("그래프 [Image #1] [Image #2] 비교해 줘");
+			await hand(page, "drop", "last.png", "image/png", await screen("#118b79"));
+			await expect(field).toHaveValue("그래프 [Image #1] [Image #2] [Image #3] 비교해 줘");
+			await expect(drafts).toHaveText(["#1", "#2", "#3"]);
+			await expect(box.locator(".omp-composer-drop")).toHaveCount(0);
+			await drafts
+				.locator("img")
+				.evaluateAll((images: HTMLImageElement[]) => Promise.all(images.map(image => image.decode())));
+			await captureTo(SHOTS, page, `group-pictures-three-${size}`);
+			await box.getByRole("button", { name: "middle.png 빼기" }).click();
+			await expect(field).toHaveValue("그래프 [Image #1] [Image #2] 비교해 줘");
+			await expect(drafts).toHaveText(["#1", "#2"]);
+			await expect(drafts.nth(1).locator("img")).toHaveAttribute("alt", "#2 last.png");
+			await captureTo(SHOTS, page, `group-pictures-two-${size}`);
+			await box.getByRole("button", { name: "보내기" }).click();
+			const sent = room.locator("[data-bot-room-post]").last();
+			await expect(sent).toContainText("그래프 [Image #1] [Image #2] 비교해 줘");
+			await expect(sent.locator('[data-file-card="image"]')).toHaveCount(2);
 
 			// Each way in.
 			await box.locator('input[type="file"]').setInputFiles([

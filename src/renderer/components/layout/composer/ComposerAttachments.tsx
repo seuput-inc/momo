@@ -277,7 +277,7 @@ const ImageStrip = memo(function ImageStrip({
 	);
 });
 
-function PictureNumber({ number }: { number: number }) {
+export function PictureNumber({ number }: { number: number }) {
 	return (
 		<span
 			aria-hidden
