@@ -428,6 +428,11 @@ describe("versioned group read receipts (#1098)", () => {
 			hops: 0,
 		})),
 	};
+	const posted = {
+		...group,
+		lastSeq: 201,
+		messages: [...group.messages.slice(1), { ...group.messages[0], id: "m201", seq: 201 }],
+	};
 	const other = { ...group, id: "r2", messages: [], lastSeq: 0 };
 	const request = { action: "roomSeen", id: group.id, seq: group.lastSeq } as const;
 	const original = { ...seed([row(1)]), rooms: [group, other], roomSeenDelta: true } as const;
@@ -444,8 +449,7 @@ describe("versioned group read receipts (#1098)", () => {
 
 	it("keeps item subscriptions and the other 199 posts stable when a new post replaces the oldest", async () => {
 		const f = fixture();
-		const messages = [...group.messages.slice(1), { ...group.messages[0], id: "m201", seq: 201 }];
-		const next = { ...original, version: "local.2", rooms: [{ ...group, messages, lastSeq: 201 }, other] };
+		const next = { ...original, version: "local.2", rooms: [posted, other] };
 		f.itemsV2.mockResolvedValueOnce(structuredClone(original)).mockResolvedValueOnce(structuredClone(next));
 		const { ensureBots, useBotsStore } = await import("./bots");
 		ensureBots();
@@ -474,6 +478,25 @@ describe("versioned group read receipts (#1098)", () => {
 		f.change(null, true);
 		await settleFeed();
 		expect(revisions()).not.toEqual(first);
+	});
+
+	it("publishes an edited item alongside a room post even when counts stay equal (#1267)", async () => {
+		const f = fixture();
+		const edited = { ...row(1), title: "New assignment", version: 2 };
+		f.itemsV2
+			.mockResolvedValueOnce(structuredClone(original))
+			.mockResolvedValueOnce({ ...seed([edited], "local.2"), rooms: [posted, other] });
+		const { ensureBots, useBotsStore, listedItemByNumber } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		const before = useBotsStore.getState().itemRevision(undefined, bot.id);
+		f.change(null, true);
+		await settleFeed();
+		const after = useBotsStore.getState();
+		expect(after.itemRevision(undefined, bot.id)).toBeGreaterThan(before);
+		expect(after.state.rooms?.[0].lastSeq).toBe(201);
+		expect(after.state.items[0]).toEqual(edited);
+		expect(listedItemByNumber(after.state, undefined, bot.id, 1)).toBe(after.state.items[0]);
 	});
 
 	it("reads a 200-post room with a single versioned change and reuses every post", async () => {

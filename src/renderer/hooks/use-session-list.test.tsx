@@ -9,6 +9,7 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { useStore } from "zustand";
 import type { SessionInfo } from "../../shared/ipc-types";
 import { resetSessionListFeeds, sessionListFeed } from "../stores/session-list";
 import { advance } from "../test-support/clock";
@@ -108,6 +109,42 @@ afterEach(async () => {
 });
 
 describe("useSessionList silent refresh", () => {
+	it("shows the latest byte count to a size subscriber without rendering the list (#1267)", async () => {
+		listResult = [session("/s/one.jsonl")];
+		installMockOmp();
+		const renders = vi.fn();
+		function List() {
+			const { sessions } = useSessionList("global");
+			renders();
+			return <span>{sessions[0]?.title}</span>;
+		}
+		function Bytes() {
+			const size = useStore(sessionListFeed("global").store, state => state.sessions[0]?.size);
+			return <span data-testid="bytes">{size}</span>;
+		}
+		container = document.createElement("div") as never;
+		document.body.appendChild(container as never);
+		root = createRoot(container as unknown as Element);
+		await act(async () => {
+			root.render(
+				<>
+					<List />
+					<Bytes />
+				</>,
+			);
+		});
+		await advance(0);
+		expect(probeText('[data-testid="bytes"]')).toBe("10");
+		renders.mockClear();
+		for (const size of [99, 120]) {
+			listResult = [{ ...listResult[0], size }];
+			onSessionsChanged?.({});
+			await advance(400);
+			expect(probeText('[data-testid="bytes"]')).toBe(String(size));
+		}
+		expect(renders).not.toHaveBeenCalled();
+	});
+
 	it("shows loading on first load, then refreshes in place without flickering it", async () => {
 		listResult = [session("/s/one.jsonl")];
 		installMockOmp();
