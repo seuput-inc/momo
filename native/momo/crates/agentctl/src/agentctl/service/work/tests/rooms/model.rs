@@ -485,3 +485,56 @@ async fn a_paired_groups_closed_chat_takes_each_pick_before_its_question() {
     want.extend(["openai/mini".into(), "far-2".into()]);
     assert_eq!(team.got(&tab), want);
 }
+
+#[tokio::test]
+async fn a_refused_level_stays_due_until_the_same_thread_accepts_it_before_mail() {
+    let root = Scratch::new();
+    accounts(&root);
+    let chats = Chats::default();
+    let own = fake(&chats);
+    let refused = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let gate = refused.clone();
+    let main = move |method: &str, args: &Value| {
+        if method == "command"
+            && args["command"]["type"] == "set_thinking_level"
+            && gate.load(std::sync::atomic::Ordering::Relaxed)
+        {
+            return Some(json!({"success":false,"error":"level refused"}));
+        }
+        own(method, args)
+    };
+    let (control, asked) = rig_files(
+        world(&chats),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), main),
+    );
+    let team = Team::over(control, asked, chats, &["Ada"]).await;
+    team.post("First?").await;
+    team.working(&["Ada"], 1).await;
+    let chat = team.thread("Ada");
+    let tab = tab_id(&chat);
+    assert!(team.picks(opus()).await.is_empty());
+    team.says("Ada", "Done.").await;
+    team.post("Again?").await;
+    team.until("level attempted", |team| team.put().len() >= 2)
+        .await;
+    team.settles().await;
+    assert!(team.owes("Ada"));
+    assert_eq!(team.mailed(&tab).len(), 1);
+    let saved = || crate::agentctl::journal::bots::Bots::new(kept_files(&root).bots);
+    let before = saved();
+    let ada = before.find(&team.ids["Ada"]).unwrap();
+    assert!(ada.owes_model(&chat));
+    assert_eq!(
+        ada.group_model.as_ref().unwrap().effort.as_deref(),
+        Some("high")
+    );
+    refused.store(false, std::sync::atomic::Ordering::Relaxed);
+    team.settles().await;
+    team.working(&["Ada"], 2).await;
+    assert_eq!(team.thread("Ada"), chat);
+    assert!(!team.owes("Ada"));
+    assert_eq!(team.put().last(), Some(&format!("{tab} at high")));
+    assert!(!saved().find(&team.ids["Ada"]).unwrap().owes_model(&chat));
+}

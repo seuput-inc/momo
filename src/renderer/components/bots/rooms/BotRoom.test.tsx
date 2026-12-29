@@ -2586,6 +2586,22 @@ describe("the model of a group", () => {
 		expect(chip()?.textContent).toBe("Opus 5.6· High");
 	});
 
+	it("sends a level-only pick for the leader's model when members differ", async () => {
+		const [ada, rex] = BOTS;
+		await show([
+			{ ...ada, ...onModel("claude-opus-5-6", "low") },
+			{ ...rex, ...onModel("claude-haiku-5-5", "medium") },
+		]);
+		await click(chip());
+		await act(async () => void (await import("./RoomModelPicker")));
+		await flush();
+		await click($('[data-thinking-option="high"]'));
+		await flush();
+		expect(command.mock.calls.map(([request]) => request)).toEqual([
+			{ action: "roomModel", id: "r1", model: { backend: claude, modelId: "claude-opus-5-6", effort: "high" } },
+		]);
+	});
+
 	it("goes to every member with the level kept, and says who did not take it", async () => {
 		await show(BOTS.map(entry => ({ ...entry, ...onModel("claude-opus-5-6", "low") })));
 		answer = {

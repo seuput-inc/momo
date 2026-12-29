@@ -512,13 +512,16 @@ impl AgentControl {
             due,
         } = change;
         let tab = &selection.tab_id;
-        if let Some(level) = effort {
+        // A model switch alone cannot release room mail when the level was refused or unanswered.
+        let applied = if let Some(level) = effort {
             let set = json!({ "type": "set_thinking_level", "level": level });
-            let _ = self
-                .host
+            self.host
                 .command(tab, &set, Deadline::Ms(self.tuning.state_timeout_ms))
-                .await;
-        }
+                .await
+                .is_ok_and(|reply| reply.success)
+        } else {
+            true
+        };
         let current = || self.bots().find(&bot)?.model_chat(&chat);
         self.host
             .wait_for(Some(NAMED_MS), |state| {
@@ -529,7 +532,7 @@ impl AgentControl {
             })
             .await;
         let now = current().unwrap_or(chat);
-        if let Some(due) = due {
+        if applied && let Some(due) = due {
             self.finish_model_pick(&bot, &now, &due);
         }
         now
