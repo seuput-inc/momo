@@ -400,11 +400,7 @@ impl AgentControl {
                         && request["digest"] == a.digest
                 })
                 .ok_or_else(|| Fail::other("No owner confirmation for this group."))?;
-            let fenced = !self
-                .rooms()
-                .all()
-                .iter()
-                .any(|room| room.id == approved.plan.id);
+            let fenced = self.confirm_parked(&approved)?;
             return Ok(link::reply(&token, json!({"fenced":fenced})));
         }
         let mut uploads = self.transfers.incoming.try_lock().map_err(|_| busy())?;
@@ -505,20 +501,23 @@ impl AgentControl {
                     .load(&key)?
                     .filter(|r: &Receipt| request["digest"] == r.digest)
                     .ok_or_else(|| Fail::other("No matching staged transfer."))?;
-                if receipt.phase == Decision::Publishing {
-                    // A crash can leave the publication receipt behind the room journal.
-                    // A new post must never be mistaken for a failed publication.
-                    let staged =
-                        RoomTransfer::staged(&store.directory(&key)?).map_err(Fail::other)?;
-                    if self
-                        .rooms()
-                        .transfer_applied(&staged)
-                        .map_err(Fail::other)?
-                    {
+                // The room and its journal receipt are one commit. A newer post
+                // can change the room after this commit but before the reply.
+                let staged = RoomTransfer::staged(&store.directory(&key)?).map_err(Fail::other)?;
+                let applied = self
+                    .rooms()
+                    .transfer_applied(&staged)
+                    .map_err(Fail::other)?;
+                match (&receipt.phase, applied) {
+                    (Decision::Publishing, true) => {
                         receipt.phase = Decision::Moved;
                         store.save(&key, &receipt)?;
                         self.bots_changed();
                     }
+                    (Decision::Staged | Decision::Aborted, true) | (Decision::Moved, false) => {
+                        return fail("The group and the transfer receipts disagree.");
+                    }
+                    _ => {}
                 }
                 if step == "abort" && receipt.phase == Decision::Staged {
                     receipt.phase = Decision::Aborted;
@@ -543,10 +542,7 @@ impl AgentControl {
                         }
                         let bytes = store.snapshot(&receipt.digest)?;
                         if receipt.phase == Decision::Staged {
-                            if self.verify(peer, &bytes, &receipt.expected)?
-                                != RoomTransfer::staged(&store.directory(&key)?)
-                                    .map_err(Fail::other)?
-                            {
+                            if self.verify(peer, &bytes, &receipt.expected)? != staged {
                                 return fail("The destination group changed during staging.");
                             }
                             receipt.phase = Decision::Publishing;

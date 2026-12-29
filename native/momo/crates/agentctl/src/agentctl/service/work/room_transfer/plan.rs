@@ -143,8 +143,8 @@ impl AgentControl {
                 return fail("Choose a leader on the destination computer.");
             }
             if let Some(bot) = bot {
-                if plan.paused.contains(here) && !bot.paused {
-                    return fail("A required paused member is running.");
+                if plan.paused.contains(here) != bot.paused {
+                    return fail("Confirm the current pause state of every member.");
                 }
                 if let Some(other) = plan.roles.iter().find_map(|(a, b)| {
                     if source.is_some() {

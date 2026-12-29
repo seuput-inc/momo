@@ -228,6 +228,19 @@ impl AgentControl {
             .map_err(Fail::other)
     }
 
+    pub(super) fn confirm_parked(&self, attempt: &Attempt) -> R<bool> {
+        let bytes = self.transfers.store.snapshot(&attempt.digest)?;
+        let snapshot = source_snapshot(attempt, &bytes)?;
+        let mut rooms = self.rooms();
+        if rooms.all().iter().any(|room| room.id == attempt.plan.id) {
+            return Ok(false);
+        }
+        // With no live row and the journal still locked, park_source can
+        // only confirm the exact durable parked copy. Missing rows fail.
+        rooms.park_source(&snapshot.room).map_err(Fail::other)?;
+        Ok(true)
+    }
+
     pub(super) fn restore(&self, attempt: &Attempt, bytes: &[u8]) -> R<()> {
         let snapshot = source_snapshot(attempt, bytes)?;
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
@@ -263,9 +276,7 @@ impl AgentControl {
                 if &current != binding {
                     return fail("The staged board no longer matches the source.");
                 }
-                let archive = Archive::recover(&directory, &items, binding).map_err(board_error)?;
-                drop(items);
-                owner_history(&archive).map_err(board_error)?;
+                Archive::recover(&directory, &items, binding).map_err(board_error)?;
             }
             (None, None) if snapshot.plan.changes().is_empty() => {}
             _ => return fail("Missing staged board history."),
@@ -316,8 +327,18 @@ impl AgentControl {
             .load(&origin.key)?
             .ok_or_else(|| Fail::other("Missing group receipt."))?;
         if let (Decision::Moved, Some(binding)) = (receipt.phase, receipt.binding) {
-            let archive = Archive::recover(&store.directory(&origin.key)?, &self.items(), &binding)
-                .map_err(board_error)?;
+            let directory = store.directory(&origin.key)?;
+            let staged = RoomTransfer::staged(&directory).map_err(Fail::other)?;
+            if staged.source().id != id
+                || !self
+                    .rooms()
+                    .transfer_applied(&staged)
+                    .map_err(Fail::other)?
+            {
+                return fail("Missing group publication receipt.");
+            }
+            let archive =
+                Archive::recover(&directory, &self.items(), &binding).map_err(board_error)?;
             let mut history = owner_history(&archive).map_err(board_error)?;
             history["source"] = json!(origin.source);
             history["mapping"] = json!(origin.mapping);

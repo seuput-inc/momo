@@ -267,6 +267,34 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
         );
         let post = json!({"action":"roomPost","id":pair.win.room,"text":"should not run"});
         assert!(pair.win.control.bots_command(post).await.is_err());
+        let receipt = pair.roots[1].0.join("room-transfers").join(format!(
+            "{}.json",
+            momo_base::sha256_hex(json!(["from", request["token"]]).to_string().as_bytes())
+        ));
+        let mut progress: Value =
+            serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        if cut == "answer" {
+            // Recreate a crash between committing the journal and recording
+            // the reply, then let the destination receive another post.
+            assert_eq!(progress["phase"], "Moved");
+            progress["phase"] = json!("Publishing");
+            std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+            pair.mac.control.rooms().change(&pair.win.room, |room| {
+                room.post(RoomMessage {
+                    id: "after".into(),
+                    author: "owner".into(),
+                    text: "later".into(),
+                    ..Default::default()
+                });
+            });
+        }
+        let expected = pair
+            .mac
+            .control
+            .rooms()
+            .find(&pair.win.room)
+            .map(|r| r.messages.clone())
+            .unwrap_or_else(|| before.messages.clone());
         pair.reopen_target().await;
         pair.reopen_source("").await;
         let status = pair
@@ -297,7 +325,7 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
                 assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
                 let moved = pair.mac.record();
                 assert_eq!(moved.id, before.id);
-                assert_eq!(moved.messages, before.messages);
+                assert_eq!(moved.messages, expected);
                 assert_eq!(moved.reply_mode, format!("bot:{}", pair.mac.ids["Ada"]));
                 assert_eq!(
                     moved.members,
@@ -314,6 +342,15 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
                     vec![pair.mac.ids["Dee"].clone()]
                 );
             } else {
+                let late = json!({"action":"roomTransferPeer","version":1,"token":request["token"],
+                    "step":"activate","digest":progress["digest"]});
+                assert!(
+                    pair.mac
+                        .control
+                        .bots_from(late, "from", "source", None)
+                        .await
+                        .is_err()
+                );
                 assert_eq!(pair.win.record(), before);
                 assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
                 assert_eq!(
@@ -415,6 +452,57 @@ async fn transfer_preserves_files_memory_and_other_target_records() {
     assert_eq!(fs::read(file.at(&root).unwrap()).unwrap(), b"attachment");
 }
 
+fn synthetic_history(team: &Team, root: &Scratch, bot_id: &str, item_id: &str) {
+    use crate::agent::journal::{JournalEntry, JournalHeader, JournalStore, cli_journal_id};
+    use crate::agent::{BackendId, ProviderCliKind};
+    use crate::agentctl::journal::items::ItemRecord;
+    let bot = team.control.bot_by_id(bot_id).unwrap();
+    let folder = std::path::Path::new(&bot.folder);
+    std::fs::write(folder.join("MEMORY.md"), format!("memory-{bot_id}")).unwrap();
+    let native = format!("chat-{bot_id}");
+    let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+    let id = cli_journal_id(backend, &native);
+    let store = JournalStore::new(root.0.join("agent-journals"));
+    let mut header = JournalHeader::new(&id, backend);
+    header.cwd = Some(bot.folder.into());
+    header
+        .metadata
+        .insert("catalogNativeId".into(), native.clone());
+    store.create_new(&header).unwrap();
+    store
+        .append_entry(
+            &id,
+            &JournalEntry::Message {
+                seq: 1,
+                timestamp_ms: 1,
+                message: serde_json::from_value(
+                    json!({"role":"user","content":format!("chat-{bot_id}")}),
+                )
+                .unwrap(),
+            },
+        )
+        .unwrap();
+    team.control
+        .bots()
+        .change(bot_id, |bot| {
+            bot.sessions.push(native.clone());
+            bot.room_chats.push(native.clone());
+        })
+        .unwrap();
+    team.control
+        .items()
+        .add(ItemRecord {
+            id: item_id.into(),
+            title: format!("board-{bot_id}"),
+            bot: bot_id.into(),
+            session: native,
+            status: "done".into(),
+            closed: Some(1.),
+            ..Default::default()
+        })
+        .unwrap();
+}
+
 #[tokio::test]
 async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     let roots = [Scratch::new(), Scratch::new()];
@@ -445,7 +533,15 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     win.follows("from", "to", &mac).await;
     win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
         .await;
+    for (i, (old, new)) in roles.iter().enumerate() {
+        let item = format!("same-{i}");
+        synthetic_history(&win, &roots[0], old, &item);
+        synthetic_history(&mac, &roots[1], new, &item);
+    }
     win.control.rooms().change(&win.room, |room| {
+        for id in roles.keys().chain(roles.values()) {
+            room.threads.insert(id.clone(), format!("chat-{id}"));
+        }
         for id in &members {
             room.post(RoomMessage {
                 id: format!("post-{id}"),
@@ -469,6 +565,10 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     win.follows("from", "to", &mac).await;
     mac.follows("to", "from", &win).await;
     let before = win.record();
+    let mut omitted = request.clone();
+    omitted.as_object_mut().unwrap().remove("paused");
+    let denied = win.control.room_transfer(omitted).await.unwrap();
+    assert_eq!(denied["roomTransfer"]["token"], "");
     let preview = win.control.room_transfer(request.clone()).await.unwrap();
     assert_eq!(
         preview["roomTransfer"]["blockers"],
@@ -499,10 +599,40 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
         .await
         .unwrap();
     assert_eq!(archive["roomArchive"]["mapping"], json!(roles));
-    assert_eq!(
-        archive["roomArchive"]["boards"].as_array().unwrap().len(),
-        5
-    );
+    assert_eq!(result.threads, before.threads);
+    let boards = archive["roomArchive"]["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 5);
+    for (i, (old, new)) in roles.iter().enumerate() {
+        let board = boards.iter().find(|b| b["sourceBot"] == *old).unwrap();
+        assert_eq!(board["targetBot"], *new);
+        assert_eq!(board["items"][0]["title"], format!("board-{old}"));
+        assert_eq!(board["chats"][0]["kind"], "room");
+        assert_eq!(
+            board["chats"][0]["messages"][0]["text"],
+            format!("chat-{old}")
+        );
+        let item = format!("same-{i}");
+        for (team, id) in [(&win, old), (&mac, new)] {
+            assert_eq!(
+                team.control.items().get(&item).unwrap().title,
+                format!("board-{id}")
+            );
+            let folder = std::path::PathBuf::from(team.control.bot_by_id(id).unwrap().folder);
+            assert_eq!(
+                std::fs::read_to_string(folder.join("MEMORY.md")).unwrap(),
+                format!("memory-{id}")
+            );
+            if id == new {
+                assert!(
+                    std::fs::read_dir(folder.join("memory"))
+                        .unwrap()
+                        .flatten()
+                        .any(|entry| std::fs::read_to_string(entry.path()).ok()
+                            == Some(format!("memory-{old}")))
+                );
+            }
+        }
+    }
     link.lock().unwrap().clear();
     win.control.host.port().close();
     mac.control.host.port().close();

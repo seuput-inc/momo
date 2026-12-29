@@ -445,6 +445,11 @@ export interface BotsState {
 				status: string;
 				description?: string | null;
 				doneMeans?: string | null;
+				handoff?: "paused" | "askAgain" | "reviewWait" | "newAssignment" | null;
+				after?: string | null;
+				wait?: string | null;
+				question?: string | null;
+				links?: { kind: string; title: string | null }[];
 				events: Record<string, unknown>[];
 			}[];
 			chats: {
