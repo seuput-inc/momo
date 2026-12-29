@@ -776,6 +776,8 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
         synthetic_history(&win, &roots[0], old, &item);
         synthetic_history(&mac, &roots[1], new, &item);
     }
+    let pending = [("Writer", "planned"), ("Artist", "waiting")]
+        .map(|(name, status)| open_work(&mac, name, status, false));
     synthetic_history(&win, &roots[0], &win.ids["Local"], "source-only");
     synthetic_history(&mac, &roots[1], &mac.ids["Resident"], "target-only");
     win.control.rooms().change(&win.room, |room| {
@@ -900,6 +902,10 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     assert_eq!(result.threads, before.threads);
     let boards = archive["roomArchive"]["boards"].as_array().unwrap();
     assert_eq!(boards.len(), 5);
+    for item in pending {
+        assert_eq!(mac.control.items().get(&item.id), Some(&item));
+        assert!(win.control.items().get(&item.id).is_none());
+    }
     for (i, (old, new)) in roles.iter().enumerate() {
         let board = boards.iter().find(|b| b["sourceBot"] == *old).unwrap();
         assert_eq!(board["targetBot"], *new);
@@ -935,4 +941,150 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     link.lock().unwrap().clear();
     win.control.host.port().close();
     mac.control.host.port().close();
+}
+
+fn open_work(
+    team: &Team,
+    name: &str,
+    status: &str,
+    assigned: bool,
+) -> crate::agentctl::journal::items::ItemRecord {
+    use crate::agentctl::journal::items::{ItemQuestion, ItemRecord, ItemWait};
+    let bot = team.ids[name].clone();
+    let mut item = ItemRecord {
+        id: format!("local-open-{name}"),
+        title: "local-only".into(),
+        session: format!("chat-{bot}"),
+        bot,
+        status: status.into(),
+        work: assigned.then(|| {
+            serde_json::from_value(json!({
+                "generation":1,"requestedBy":"owner","effectKey":"local-reservation",
+                "session":"local-worker","acceptedTab":"local-tab","released":false
+            }))
+            .unwrap()
+        }),
+        ..Default::default()
+    };
+    if status == "needs_you" {
+        item.question = Some(ItemQuestion {
+            text: "Approve locally?".into(),
+            options: vec!["yes".into(), "no".into()],
+            ..Default::default()
+        });
+        item.event("then", "bot", "asked", Some("Approve locally?"));
+    }
+    if status == "waiting" {
+        item.wait = Some(ItemWait {
+            text: "waiting locally".into(),
+            ..Default::default()
+        });
+    }
+    team.control.items().add(item).unwrap()
+}
+
+#[tokio::test]
+async fn open_source_work_and_destination_workers_block_preview_and_stage() {
+    for source in [true, false] {
+        for (status, assigned) in [
+            ("planned", false),
+            ("waiting", false),
+            ("needs_you", false),
+            ("working", true),
+            ("working", false),
+            ("waiting", true),
+        ] {
+            if !source && !assigned && matches!(status, "planned" | "waiting") {
+                continue;
+            }
+            let mut pair = Pair::new().await;
+            pair.reopen_source("").await;
+            let confirmed = pair.confirm().await;
+            let team = if source { &pair.win } else { &pair.mac };
+            let item = open_work(team, "Ada", status, assigned);
+            let ctl = &pair.win.control;
+            assert!(ctl.room_transfer(confirmed).await.is_err());
+            assert!(ctl.rooms().find(&pair.win.room).is_some());
+            assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+            let preview = ctl.room_transfer(pair.request()).await.unwrap();
+            assert_eq!(preview["roomTransfer"]["token"], "", "{source} {status}");
+            assert!(
+                preview["roomTransfer"]["blockers"][0]
+                    .as_str()
+                    .unwrap()
+                    .contains(if source {
+                        "source computer"
+                    } else {
+                        "destination computer"
+                    })
+            );
+            assert_eq!(team.control.items().get(&item.id), Some(&item));
+        }
+    }
+}
+
+#[tokio::test]
+async fn staged_restart_keeps_local_queues_and_only_publishes_with_idle_workers() {
+    for source in [true, false] {
+        for (status, assigned) in [
+            ("planned", false),
+            ("waiting", false),
+            ("needs_you", false),
+            ("working", true),
+            ("waiting", true),
+        ] {
+            let mut pair = Pair::new().await;
+            synthetic_history(&pair.win, &pair.roots[0], &pair.win.ids["Ada"], "finished");
+            synthetic_history(&pair.mac, &pair.roots[1], &pair.mac.ids["Ada"], "finished");
+            pair.reopen_source("request").await;
+            let mut request = pair.confirm().await;
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "pending");
+            let team = if source { &pair.win } else { &pair.mac };
+            let item = open_work(team, "Ada", status, assigned);
+            let stored = team.control.items().committed_get(&item.id).unwrap();
+            pair.reopen_target().await;
+            pair.reopen_source("").await;
+            request["step"] = json!("resume");
+            let ctl = &pair.win.control;
+            let reply = ctl.room_transfer(request.clone()).await.unwrap();
+            let target = &pair.mac.control;
+            let published = !source && !assigned && matches!(status, "planned" | "waiting");
+            assert_eq!(
+                reply["roomTransfer"]["phase"],
+                if published { "moved" } else { "pending" },
+                "{source} {status} {assigned} {}",
+                reply["roomTransfer"]["warnings"]
+            );
+            assert!(ctl.rooms().find(&pair.win.room).is_none());
+            assert_eq!(target.rooms().find(&pair.win.room).is_some(), published);
+            if published {
+                let view = target
+                    .room_transfer(
+                        json!({"action":"roomTransfer","step":"archive","id":pair.win.room}),
+                    )
+                    .await
+                    .unwrap();
+                let items = view["roomArchive"]["boards"][0]["items"]
+                    .as_array()
+                    .unwrap();
+                assert_eq!(items.len(), 1);
+                assert_eq!(items[0]["status"], "done");
+                assert_eq!(view["roomArchive"]["questions"], json!([]));
+            } else {
+                request["step"] = json!("abort");
+                let reply = ctl.room_transfer(request).await.unwrap();
+                assert_eq!(reply["roomTransfer"]["phase"], "aborted");
+                assert!(ctl.rooms().find(&pair.win.room).is_some());
+            }
+            let (local, other) = if source { (ctl, target) } else { (target, ctl) };
+            assert_eq!(local.items().committed_get(&item.id), Some(stored));
+            assert!(other.items().get(&item.id).is_none());
+        }
+    }
 }

@@ -215,6 +215,7 @@ impl AgentControl {
         name: &str,
     ) -> R<(String, Vec<String>)> {
         let roster = self.transfer_roster(plan, Some(peer))?;
+        self.check_transfer_work(plan, true)?;
         let rooms = self.rooms();
         let mut releases = Vec::new();
         let mut warnings = Vec::new();

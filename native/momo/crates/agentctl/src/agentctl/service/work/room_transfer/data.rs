@@ -76,6 +76,7 @@ impl AgentControl {
             }
             control.check_room_threads(&room)?;
             let root = control.file_root()?;
+            control.check_transfer_work(&plan, false)?;
             let folders = control.move_folders(selected, false)?;
             let _memory = control.memory_queue.relock();
             let files =
@@ -135,24 +136,44 @@ impl AgentControl {
             .ok_or_else(|| Fail::other("No saved group folder."))
     }
 
+    // A source item can still wake its original bot after the group is parked.
+    // The destination keeps its own board and approval authority throughout.
+    pub(super) fn check_transfer_work(&self, plan: &Plan, target: bool) -> R<()> {
+        let ids: BTreeSet<_> = plan
+            .mapping
+            .iter()
+            .filter(|(old, new)| old != new)
+            .chain(&plan.roles)
+            .map(|(old, new)| if target { new } else { old })
+            .collect();
+        let items = self.items();
+        for item in items.all_open().filter(|item| ids.contains(&item.bot)) {
+            if !target {
+                return fail(
+                    "Finish open work on the source computer before transferring bot history.",
+                );
+            }
+            // An outstanding question can create a leader turn in review_questions.
+            if item.status == "needs_you" || item.question.is_some() {
+                return fail(
+                    "Resolve pending questions on the destination computer before moving the group.",
+                );
+            }
+            if !matches!(item.status.as_str(), "planned" | "waiting")
+                || item.work.as_ref().is_some_and(|work| !work.released)
+            {
+                return fail("Wait for active work on the destination computer to finish.");
+            }
+        }
+        Ok(())
+    }
+
     fn move_folders(
         &self,
         changes: BTreeMap<String, String>,
         target: bool,
     ) -> R<BTreeMap<String, PathBuf>> {
         let mut folders = BTreeMap::new();
-        let ids: BTreeSet<_> = if target {
-            changes.values().collect()
-        } else {
-            changes.keys().collect()
-        };
-        if self
-            .items()
-            .visible(self.now())
-            .any(|item| ids.contains(&item.bot) && item.is_open())
-        {
-            return fail("Finish open work before transferring bot history.");
-        }
         for (old, new) in changes {
             let id = if target { &new } else { &old };
             let bot = self.bot_by_id(id)?;
@@ -238,6 +259,7 @@ impl AgentControl {
     pub(super) fn fence(&self, attempt: &Attempt, bytes: &[u8]) -> R<()> {
         let snapshot = source_snapshot(attempt, bytes)?;
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
+        self.check_transfer_work(&attempt.plan, false)?;
         self.rooms()
             .park_source(&snapshot.room)
             .map_err(Fail::other)
@@ -250,6 +272,7 @@ impl AgentControl {
         let plan = &attempt.plan;
         let local = self.bots().all().to_vec();
         let moved = changes(plan, &snapshot.room)?;
+        self.check_transfer_work(plan, false)?;
         for id in plan.mapping.keys() {
             if let Some(bot) = local.iter().find(|bot| bot.id == *id) {
                 if bot.paused != plan.paused.contains(id)
