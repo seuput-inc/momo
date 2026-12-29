@@ -4,6 +4,7 @@ import { WEB_DEVICE_CHANNELS } from "../../shared/web-host";
 import { WEB_PROTOCOL_VERSION, type WebClientFrame, type WebServerFrame } from "../../shared/web-protocol";
 import { loadLocale, setLanguageOverride, translate } from "../lib/i18n";
 import { watchPageLink } from "./link-lifecycle";
+import { PageResync } from "./resync";
 import { UnpairedError } from "./session";
 import {
 	type ResyncCause,
@@ -152,7 +153,141 @@ function phone() {
 	return { ...client, page, view, stop, visibility };
 }
 
+/** The host can still answer a ping while one of its calls remains unanswered. */
+function responsiveLink(socket: FakeSocket, clock: Clock) {
+	let answered = 0;
+	return async (seconds: number) => {
+		for (let second = 0; second < seconds; second++) {
+			clock.advance(1000);
+			if (socket.framesOf("ping").length > answered) {
+				answered++;
+				socket.serve({ t: "pong" });
+			}
+			await settle();
+		}
+	};
+}
+
 describe("a paired phone returning from sleep", () => {
+	it("probes an overdue boot read even under continuous pushes, without replaying work on a different tab", async () => {
+		const { transport, last, clock, log } = setup();
+		transport.start();
+		await settle();
+		const socket = last();
+		socket.serve(HELLO());
+		const tabs = transport.invoke(IPC_COMMANDS.GET_TABS);
+		const prompt = transport.invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, {
+			tabId: "b",
+			command: { type: "prompt", message: "once" },
+		});
+		for (let seq = 1; seq <= 15; seq++) {
+			socket.serve({ t: "evt", seq, ch: "other", d: null });
+			clock.advance(1000);
+		}
+		expect(socket.framesOf("ping")).toHaveLength(1);
+		const current = transport.invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, {
+			tabId: "b",
+			command: { type: "get_state", brief: true },
+		});
+		socket.serve({ t: "pong" });
+		await expect(tabs).rejects.toThrow("remote_timeout");
+		expect(log.causes).toEqual(["read-timeout"]);
+		const [old, sent, fresh] = socket.framesOf("inv");
+		socket.serve({ t: "res", id: old.id, ok: true, v: ["a"] });
+		socket.serve({ t: "res", id: fresh.id, ok: true, v: { isStreaming: true } });
+		socket.serve({ t: "res", id: sent.id, ok: true, v: "accepted" });
+		await expect(current).resolves.toEqual({ isStreaming: true });
+		await expect(prompt).resolves.toBe("accepted");
+		expect(socket.framesOf("inv")).toHaveLength(3);
+		transport.close();
+	});
+
+	it("lets a buffered reply land on wake before expiring a read that spanned sleep", async () => {
+		const { transport, last, clock, visibility, log, stop } = phone();
+		await settle();
+		const socket = last();
+		socket.serve(HELLO());
+		const tabs = transport.invoke(IPC_COMMANDS.GET_TABS);
+		visibility("hidden");
+		clock.advance(60_000);
+		expect(socket.framesOf("ping")).toHaveLength(0);
+		visibility("visible");
+		socket.serve({ t: "res", id: socket.framesOf("inv")[0].id, ok: true, v: ["a"] });
+		socket.serve({ t: "pong" });
+		await expect(tabs).resolves.toEqual(["a"]);
+		expect(log.resync).toBe(0);
+		stop();
+		transport.close();
+	});
+
+	it("recovers a missed transcript once when the socket answers pings but not the first read", async () => {
+		const { transport, clock, last, sockets } = setup({ onResync: cause => resync.request(cause) });
+		const rows = ["old"];
+		const resync = new PageResync({
+			run: async () => {
+				const answer = await transport.invoke<string>(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, {
+					tabId: "a",
+					command: { type: "get_transcript_page" },
+					timeoutMs: 30_000,
+				});
+				rows.push(answer);
+				return true;
+			},
+			giveUp: () => expect.fail("unexpected reload"),
+			setTimer: clock.setTimer,
+			clearTimer: clock.clearTimer,
+		});
+		transport.start();
+		await settle();
+		last().serve(HELLO());
+		last().drop();
+		await settle();
+		const socket = last();
+		socket.serve(HELLO(false));
+		const first = socket.framesOf("inv")[0];
+		const advance = responsiveLink(socket, clock);
+		await advance(30);
+		expect(socket.framesOf("inv")).toHaveLength(1);
+		await advance(15);
+		expect(socket.framesOf("inv")).toHaveLength(2);
+		const retry = socket.framesOf("inv")[1];
+		socket.serve({ t: "res", id: retry.id, ok: true, v: "new" });
+		socket.serve({ t: "res", id: first.id, ok: true, v: "stale" });
+		await settle();
+		expect(rows).toEqual(["old", "new"]);
+		expect(resync.passes).toBe(1);
+		expect(sockets).toHaveLength(2);
+		transport.close();
+		expect(clock.pending).toBe(0);
+	});
+
+	it("keeps the recovery backoff and stops after three unanswered passes on an otherwise healthy link", async () => {
+		const { transport, clock, last } = setup({ onResync: cause => resync.request(cause) });
+		const giveUp = vi.fn();
+		const resync = new PageResync({
+			run: () => transport.invoke<boolean>(IPC_COMMANDS.GET_TABS),
+			giveUp,
+			setTimer: clock.setTimer,
+			clearTimer: clock.clearTimer,
+		});
+		transport.start();
+		await settle();
+		const socket = last();
+		socket.serve(HELLO());
+		resync.request("read-timeout");
+		const advance = responsiveLink(socket, clock);
+		for (const attempt of [1, 2, 3]) {
+			await advance(15);
+			resync.request("read-timeout");
+			expect(socket.framesOf("inv")).toHaveLength(attempt);
+			await advance(2 * attempt);
+		}
+		await advance(20);
+		expect(socket.framesOf("inv")).toHaveLength(3);
+		expect(giveUp).toHaveBeenCalledExactlyOnceWith(3);
+		transport.close();
+	});
+
 	it("requires a pong despite buffered pushes, releases RPCs and catches up on the replacement socket", async () => {
 		const { transport, visibility, view, page, states, clock, last, log } = phone();
 		await settle();
