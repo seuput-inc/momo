@@ -466,6 +466,25 @@ fn disk_text(state: &Value) -> String {
                     .join(", ");
                 lines.push(format!("Kept because of {reasons}."));
             }
+            if let Some(failures) = run.get("failureDetails").and_then(Value::as_array) {
+                for failure in failures.iter().take(3) {
+                    let field = |key: &str| {
+                        failure[key].as_str().map(|value| {
+                            let text = momo_base::redact::secret_like(value);
+                            clip(text.lines().next().unwrap_or_default(), 160)
+                        })
+                    };
+                    let (Some(step), Some(error)) = (field("step"), field("error")) else {
+                        continue;
+                    };
+                    let target = [Some(step), field("path"), field("branch")]
+                        .into_iter()
+                        .flatten()
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    lines.push(format!("{target}: {error}"));
+                }
+            }
         }
         None => lines.push("No cleanup has run yet.".into()),
     }
@@ -3051,6 +3070,37 @@ async fn h_mobile_web_rename_device<P: AppPorts>(ctx: Ctx<P>, args: Args) -> Don
         "기기 이름",
         arg(&args, "name"),
     ))
+}
+
+#[test]
+fn cleanup_failure_status_names_the_target_and_reason() {
+    let report = disk_text(&json!({"lastRun":{
+        "trigger":"startup","endedAt":1000,"freedBytes":0,"kept":0,"failed":2,
+        "failureDetails":[
+            {"step":"temp-folders","path":"/tmp/slot","code":"remove_failed","error":"worker-scratch: read only"},
+            {"step":"worker-branch","path":"/repo","branch":"momo/agent/task","code":"git","error":"cannot lock ref"}
+        ]
+    }}));
+    for field in [
+        "/tmp/slot",
+        "read only",
+        "/repo",
+        "momo/agent/task",
+        "cannot lock ref",
+    ] {
+        assert!(report.contains(field), "{report}");
+    }
+}
+
+#[test]
+fn cleanup_failure_status_bounds_and_redacts_saved_examples() {
+    let failure = json!({"step":"worker-retirement","path":"/workspace/token=hidden",
+        "branch":"momo/agent/password=hidden","error":format!("read only {}","x".repeat(1000))});
+    let report = disk_text(&json!({"lastRun":{"failed":10,"failureDetails":vec![failure;10]}}));
+    assert!(report.contains("10 failed"));
+    assert_eq!(report.matches("read only").count(), 3);
+    assert!(!report.contains("hidden"));
+    assert!(report.len() < 1000);
 }
 
 #[test]

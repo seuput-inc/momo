@@ -94,6 +94,8 @@ export interface DiskCareRunSummary {
 	kept: number;
 	keptReasons?: Record<string, number>;
 	failed: number;
+	/** Bounded, redacted examples from the last cleanup. Older runs keep only the count. */
+	failureDetails?: { step: string; path?: string; branch?: string; code: string; error: string }[];
 }
 
 export interface DiskCareState {

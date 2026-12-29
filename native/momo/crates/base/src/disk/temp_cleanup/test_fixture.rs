@@ -78,13 +78,13 @@ pub(super) fn private(parent: &File) -> Result<(), &'static str> {
 
 pub(super) fn discover(profile: &Path, temp: &Path, cutoff: SystemTime, scan: &mut Scan) {
     let Ok(parent) = entry::directory(temp) else {
-        return skipped(&mut scan.summary, "test-fixture", "unreadable");
+        return skipped(&mut scan.summary, "test-fixture", temp, "unreadable");
     };
     if let Err(reason) = private(&parent) {
-        return skipped(&mut scan.summary, "test-fixture", reason);
+        return skipped(&mut scan.summary, "test-fixture", temp, reason);
     }
     let Some(names) = plan::children(&parent) else {
-        return skipped(&mut scan.summary, "test-fixture", "unreadable");
+        return skipped(&mut scan.summary, "test-fixture", temp, "unreadable");
     };
     for name in names {
         let Some(text) = name.to_str() else { continue };
@@ -104,8 +104,9 @@ pub(super) fn discover(profile: &Path, temp: &Path, cutoff: SystemTime, scan: &m
         let path = temp.join(name);
         scan.add(
             "test-fixture",
+            &path,
             fixture.abandoned(&path).and_then(|()| {
-                Candidate::discover(&parent, path, cutoff, Origin::Fixture(fixture))
+                Candidate::discover(&parent, &path, cutoff, Origin::Fixture(fixture))
             }),
         );
     }

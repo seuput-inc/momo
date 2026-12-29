@@ -1266,7 +1266,7 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
             Ok(value) => value,
             Err(error) => {
                 crate::disk::tree::live(&scope)?;
-                total.fail("build-repository", &error);
+                total.fail_at("build-repository", repo, None, &error);
                 continue;
             }
         };
@@ -1281,7 +1281,7 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
                 match BuildSweep::read(&ctx).await {
                     Ok(fresh) => users = fresh,
                     Err(error) => {
-                        total.fail("build-assignments", &error);
+                        total.fail_at("build-assignments", wt, None, &error);
                         continue;
                     }
                 }
@@ -1304,7 +1304,7 @@ async fn sweep_in(ctx: super::Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
                 Ok(result) => total.merge(result),
                 Err(error) => {
                     crate::disk::tree::live(&scope)?;
-                    total.fail("build-checkout", &error);
+                    total.fail_at("build-checkout", wt, None, &error);
                 }
             }
         }

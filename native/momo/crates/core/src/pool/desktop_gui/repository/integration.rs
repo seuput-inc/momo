@@ -18,7 +18,7 @@ pub(super) async fn sweep(
             match BuildSweep::read(users.ctx).await {
                 Ok(fresh) => *users = fresh,
                 Err(error) => {
-                    total.fail("integration-users", &error);
+                    total.fail_at("integration-users", &path, None, &error);
                     continue;
                 }
             }
@@ -35,7 +35,7 @@ pub(super) async fn sweep(
             Ok(result) => total.merge(result),
             Err(error) => {
                 crate::disk::tree::live(scope)?;
-                total.fail("integration-build", &error);
+                total.fail_at("integration-build", &path, None, &error);
             }
         }
     }

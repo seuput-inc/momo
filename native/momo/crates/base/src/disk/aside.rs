@@ -473,7 +473,7 @@ impl Confirmed {
                     Ok(bytes) => freed.add(bytes, 1),
                     Err(error) => {
                         live(&scope)?;
-                        freed.fail("remove-build", &error);
+                        freed.fail_at("remove-build", &path, None, &error);
                     }
                 }
             }

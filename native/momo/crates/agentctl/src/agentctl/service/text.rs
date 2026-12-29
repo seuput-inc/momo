@@ -684,7 +684,12 @@ pub fn render_message(message: &AgentMessage) -> Option<String> {
                     format!("[user, {source} ({})]", parts.join(", "))
                 }
             } else {
-                "[user]".to_owned()
+                match message.attribution.as_deref() {
+                    Some("continuation") => "[user, Momo continuation]",
+                    Some("agent") => "[user, sent by an agent]",
+                    _ => "[user]",
+                }
+                .to_owned()
             };
             let body = wrapped
                 .as_ref()
@@ -1334,8 +1339,10 @@ pub fn transcript_ending(messages: &[AgentMessage]) -> TranscriptEnding {
                 reports.clear();
                 command_done = false;
                 turn_start = index + 1;
-                if message.attribution.as_deref() != Some("agent")
-                    && parse_agent_message(text).is_none()
+                if !matches!(
+                    message.attribution.as_deref(),
+                    Some("agent" | "continuation")
+                ) && parse_agent_message(text).is_none()
                 {
                     person_prompted = true;
                 }
