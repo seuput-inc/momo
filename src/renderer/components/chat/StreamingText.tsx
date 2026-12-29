@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { STREAM_FORMAT_FLUSH_MS, useThrottledText } from "../../hooks/use-throttled-text";
 import { loadWordFade } from "../../lib/markdown";
 import { motionAllowed } from "../../lib/motion";
@@ -60,6 +60,15 @@ function useFadeFrom(text: string): number {
 	return from;
 }
 
+// The segmenter emits new objects on each frame. Only their text matters, including a same-length correction.
+const CompletedBlock = memo(function CompletedBlock({ content }: { content: string }) {
+	return (
+		<div className="omp-streaming-block">
+			<ChatMarkdown content={content} />
+		</div>
+	);
+});
+
 export function StreamingText() {
 	const streamingText = useMessagesStore(streamingReplyText);
 	const text = useThrottledText(streamingText, STREAM_FORMAT_FLUSH_MS);
@@ -92,9 +101,7 @@ export function StreamingText() {
 	return (
 		<div className="omp-streaming" ref={rootRef}>
 			{segments.blocks.map(block => (
-				<div className="omp-streaming-block" key={block.end}>
-					<ChatMarkdown content={block.content} />
-				</div>
+				<CompletedBlock content={block.content} key={block.end} />
 			))}
 			{segments.mathOpen ? (
 				<div className="omp-streaming-tail">

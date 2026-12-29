@@ -1,13 +1,14 @@
 import { parseHTML } from "linkedom";
 import { act, type ReactElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { I18nProvider } from "../../lib/i18n";
 import { preloadMarkdownPipeline } from "../../lib/markdown";
 import { useMessagesStore } from "../../stores/messages";
 import { useToolsStore } from "../../stores/tools";
 import { useUiStore } from "../../stores/ui";
 import { StreamingRows } from "./ChatStream";
+import * as visuals from "./inline-visual-directive";
 import { StreamingText } from "./StreamingText";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -146,6 +147,18 @@ describe("StreamingText presentation", () => {
 		expect(container.querySelector(".omp-streaming-block strong")?.textContent).toBe("complete");
 		expect(container.querySelector(".omp-streaming-tail")?.textContent).toBe("Tail still growing");
 		expect(container.querySelector(".omp-streaming-tail em")?.textContent).toBe("still");
+	});
+
+	it("skips completed blocks as the tail grows but replaces a block with the same end offset", async () => {
+		await mount("First\n\nTail");
+		using scans = vi.spyOn(visuals, "hasVisualDirective");
+		await act(async () => useMessagesStore.setState({ streamingText: "First\n\nTail grows" }));
+		await flushFrame();
+		expect(scans).not.toHaveBeenCalledWith("First\n\n");
+		expect(container.querySelector(".omp-streaming-tail")?.textContent).toBe("Tail grows");
+		await act(async () => useMessagesStore.setState({ streamingText: "Other\n\nNew" }));
+		expect(container.querySelector(".omp-streaming-block")?.textContent).toBe("Other");
+		expect(container.querySelector(".omp-streaming-tail")?.textContent).toBe("New");
 	});
 
 	it("shows a streamed fence as plain code, highlighted once it closes", async () => {

@@ -1256,6 +1256,61 @@ describe("DesktopSessionTabs", () => {
 		expect(tabIds()).toEqual(["a", "b"]);
 	});
 
+	it("skips list activity that leaves the strip's names alone, including a change of recency", async () => {
+		const ids = ["a", "b"];
+		useTabsStore.setState({
+			tabs: ids.map(id => ({
+				id,
+				cwd: "/w",
+				sessionPath: `/s/${id}`,
+				status: "running",
+				kind: "agent",
+				unreadDone: false,
+			})),
+			activeTabId: "a",
+		});
+		useSessionStore.setState({ sessionId: "a", sessionName: null });
+		const renders = vi.fn();
+		await mount(
+			undefined,
+			<Profiler id="strip" onRender={renders}>
+				<DesktopSessionTabs />
+			</Profiler>,
+		);
+		const feed = sessionListFeed("global").store;
+		const previous = feed.getState().sessions;
+		onTestFinished(() => feed.setState({ sessions: previous }));
+		const [a, b] = ids.map(id => ({
+			id,
+			path: `/s/${id}`,
+			cwd: "/w",
+			title: null,
+			firstMessage: `Prompt ${id}`,
+			messageCount: 2,
+			status: "complete" as const,
+			size: 10,
+			created: "2026-01-01T00:00:00Z",
+			modified: "2026-01-01T00:00:00Z",
+		}));
+		act(() => feed.setState({ sessions: [a, b] }));
+		expect(chip("a").textContent).toContain("Prompt a");
+		expect(chip("b").textContent).toContain("Prompt b");
+		renders.mockClear();
+		act(() => feed.setState({ sessions: [{ ...b, modified: "2026-01-01T00:00:01Z", size: 20 }, a] }));
+		expect(renders).not.toHaveBeenCalled();
+		const renamed = { ...b, firstMessage: "Updated" };
+		act(() => feed.setState({ sessions: [renamed, a] }));
+		expect(chip("b").textContent).toContain("Updated");
+		const named = { ...a, title: "Named" };
+		act(() => feed.setState({ sessions: [renamed, named] }));
+		expect(chip("a").textContent).toContain("Named");
+		act(() => feed.setState({ sessions: [renamed, { ...named, autoTitle: "New subtitle" }] }));
+		expect(chip("a").textContent).toContain("New subtitle");
+		act(() => feed.setState({ sessions: [named] }));
+		expect(chip("b").textContent).not.toContain("Updated");
+		expect(tabIds()).toEqual(ids);
+	});
+
 	it("keeps the strip in place as C becomes the newest session, finishes and B takes focus", async () => {
 		await strip();
 		const feed = sessionListFeed("global").store;
