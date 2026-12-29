@@ -85,10 +85,16 @@ impl AgentControl {
     pub(super) async fn ownership_preview(&self, plan: &Plan) -> R<Value> {
         let room = self.transfer_source(plan)?;
         self.transfer_roster(plan, None)?;
+        let state = self.host.state();
+        let (conversations, mut blockers) =
+            conversations::inventory(self.bots().all(), &state, plan, &room);
         let registrations = match self.registrations(plan).await? {
             Ok(rows) => rows,
             Err(issues) => {
-                return Ok(json!({"phase":"preview","token":"","warnings":[],"blockers":issues}));
+                blockers.extend(issues);
+                return Ok(
+                    json!({"phase":"preview","token":"","warnings":[],"blockers":blockers,"conversations":conversations}),
+                );
             }
         };
         let mut needs = BTreeMap::new();
@@ -110,6 +116,11 @@ impl AgentControl {
                         .host_mcp
                         .ok_or_else(|| Fail::other("Verify the bot's MCP scope."))?,
                 },
+            );
+        }
+        if !blockers.is_empty() {
+            return Ok(
+                json!({"phase":"preview","token":"","warnings":[],"blockers":blockers,"conversations":conversations,"schedules":schedules}),
             );
         }
         let paths = needs
@@ -137,7 +148,7 @@ impl AgentControl {
         let blockers: Vec<String> = decode(result["blockers"].clone())?;
         let warnings: Vec<String> = decode(result["warnings"].clone())?;
         Ok(
-            json!({"phase":"preview","token":"","warnings":warnings,"blockers":blockers,"projects":paths,"schedules":schedules}),
+            json!({"phase":"preview","token":"","warnings":warnings,"blockers":blockers,"projects":paths,"schedules":schedules,"conversations":conversations}),
         )
     }
 

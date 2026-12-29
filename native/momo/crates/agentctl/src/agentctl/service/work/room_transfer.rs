@@ -3,6 +3,7 @@
 //! activation request. A lost answer is not permission to re-enable the source. Only
 //! a durable refusal from the same peer permits rollback. No background retry starts bots.
 
+mod conversations;
 mod data;
 mod link;
 mod plan;

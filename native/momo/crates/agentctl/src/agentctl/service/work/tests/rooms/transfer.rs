@@ -1425,15 +1425,13 @@ mod sync_failures {
     }
 }
 
-#[tokio::test]
-async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receiver() {
+async fn seven_member_pair() -> Pair {
     let roots = [Scratch::new(), Scratch::new()];
     let link = Link::default();
     let names = ["Alpha", "Beta", "Gamma", "Delta", "Idle", "Local"];
     let mut win = computer(&roots[0], &link, "from", &names).await;
     let mac = computer(&roots[1], &link, "to", &["Resident"]).await;
     let members: Vec<_> = win.ids.values().chain(mac.ids.values()).cloned().collect();
-    let mapping: BTreeMap<_, _> = members.iter().map(|id| (id, id)).collect();
     win.follows("from", "to", &mac).await;
     win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
         .await;
@@ -1441,12 +1439,25 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
         .bots()
         .change(&win.ids["Idle"], |bot| bot.paused = true);
     mac.follows("to", "from", &win).await;
-    let pair = Pair {
+    Pair {
         roots,
         win,
         mac,
         link,
-    };
+    }
+}
+
+#[tokio::test]
+async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receiver() {
+    let pair = seven_member_pair().await;
+    let names = ["Alpha", "Beta", "Gamma", "Delta", "Idle", "Local"];
+    let mapping: BTreeMap<_, _> = pair
+        .win
+        .ids
+        .values()
+        .chain(pair.mac.ids.values())
+        .map(|id| (id, id))
+        .collect();
     let ids = &pair.win.ids;
     let ctl = &pair.win.control;
     let moved: Vec<_> = names[..5].iter().map(|n| ids[*n].clone()).collect();
@@ -1464,7 +1475,15 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
     let preview = &report["roomTransfer"];
     assert_eq!(preview["token"], "");
     let issues = preview["blockers"].as_array().unwrap();
-    assert_eq!(issues.len(), 10, "{issues:?}");
+    assert_eq!(issues.len(), 15, "{issues:?}");
+    assert_eq!(
+        issues
+            .iter()
+            .filter(|s| s.as_str().unwrap().contains("Home conversation"))
+            .count(),
+        5
+    );
+    assert_eq!(preview["conversations"].as_array().unwrap().len(), 5);
     for name in &names[..5] {
         for path in ["skills/sample/extra.txt", "skills/sample/more.txt"] {
             assert!(
@@ -1478,4 +1497,94 @@ async fn seven_member_preview_lists_every_bad_file_before_contacting_the_receive
     assert_eq!(pair.win.record(), before);
     assert_eq!(ctl.bots().all().len(), 6);
     assert_eq!(pair.mac.control.bots().all().len(), 1);
+}
+
+#[tokio::test]
+async fn seven_member_preview_separates_home_room_and_unverified_open_chats() {
+    use crate::agent::{BackendId, ResumeHandle, types::ProviderCliKind};
+    let pair = seven_member_pair().await;
+    let ids = &pair.win.ids;
+    let ctl = &pair.win.control;
+    let mapping: BTreeMap<_, _> = ids
+        .values()
+        .chain(pair.mac.ids.values())
+        .map(|id| (id, id))
+        .collect();
+    let moved = ["Alpha", "Beta", "Gamma", "Delta", "Idle"].map(|n| &ids[n]);
+    for name in ["Alpha", "Beta", "Idle"] {
+        ctl.bots()
+            .change(&ids[name], |bot| {
+                let native_id = format!("private-home-{name}");
+                bot.home = Some(native_id.clone());
+                bot.sessions = vec![native_id.clone()];
+                bot.home_handle = Some(ResumeHandle {
+                    native_id,
+                    backend: BackendId::ProviderCli(if name == "Beta" {
+                        ProviderCliKind::Antigravity
+                    } else {
+                        ProviderCliKind::ClaudeCode
+                    }),
+                    cwd: None,
+                    checkpoint_cursor: None,
+                    metadata: Default::default(),
+                });
+                if name == "Alpha" {
+                    bot.sessions.push("private-room".into());
+                    bot.room_chats = vec!["private-room".into()];
+                }
+            })
+            .unwrap();
+    }
+    ctl.rooms().change(&pair.win.room, |room| {
+        room.threads
+            .insert(ids["Alpha"].clone(), "private-room".into());
+    });
+    let mut state = world(&pair.win.chats);
+    for name in ["Gamma", "Delta"] {
+        let bot = ctl.bot_by_id(&ids[name]).unwrap();
+        state["tabs"].as_array_mut().unwrap().push(tab(name,json!({"botChatId":bot.id,"cwd":bot.folder,"sessionPath":format!("private-{name}"),"failure":(name=="Delta").then_some("private-denial")})));
+    }
+    crate::ports::apply_state(
+        ctl.host.port(),
+        pair.win.version.fetch_add(1, Ordering::Relaxed),
+        &state.to_string(),
+    )
+    .unwrap();
+    let before = pair.win.record();
+    pair.link.lock().unwrap().clear();
+    let report=ctl.room_transfer(json!({"step":"preview","id":pair.win.room,"target":"to","mapping":mapping,"moveBots":moved,"leader":ids["Alpha"],"release":[],"paused":[ids["Idle"]]})).await.unwrap();
+    let preview = &report["roomTransfer"];
+    assert_eq!(preview["token"], "");
+    let rows = preview["conversations"].as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    let chats = |name: &str| {
+        rows.iter().find(|r| r["name"] == name).unwrap()["chats"]
+            .as_array()
+            .unwrap()
+    };
+    assert_eq!(chats("Alpha").len(), 2);
+    assert!(chats("Alpha").iter().any(|c| c["kind"] == "room"));
+    assert!(
+        chats("Alpha")
+            .iter()
+            .any(|c| c["kind"] == "home" && c["provider"] == "claude_code")
+    );
+    assert_eq!(chats("Beta")[0]["provider"], "antigravity");
+    for name in ["Gamma", "Delta"] {
+        assert_eq!(chats(name)[0]["kind"], "other");
+        assert_eq!(chats(name)[0]["open"], true);
+        assert_eq!(chats(name)[0]["unavailable"], name == "Delta");
+        assert!(preview["blockers"].as_array().unwrap().iter().any(|s| {
+            s.as_str()
+                .unwrap()
+                .contains(&format!("{name} · Select and verify"))
+        }));
+    }
+    assert!(
+        preview["blockers"]
+            .to_string()
+            .contains("Delta · Cannot verify")
+    );
+    assert!(!preview.to_string().contains("private-"));
+    assert_eq!(pair.win.record(), before);
 }
