@@ -34,6 +34,16 @@ afterEach(async () => {
 });
 
 describe("SessionTitle", () => {
+	it("updates the working mark and automatic title independently of the session name", async () => {
+		await show({ title: "Deploy", auto: "Build" }, { live: "turn" });
+		await show({ title: "Deploy", auto: "Build" }, { live: null });
+		expect(document.querySelector("[data-working]")).toBeNull();
+		await show({ title: "Deploy", auto: "Verify" }, { live: null });
+		expect(document.querySelector("[data-title-auto]")?.textContent).toBe("Verify");
+		await show({ title: "Release", auto: "Verify" }, { live: null });
+		expect(document.querySelector("[data-title-name]")?.textContent).toBe("Release");
+	});
+
 	it("shows the name and, muted beside it, the automatic title", async () => {
 		await show({ title: "Release prep", auto: "Fix login bug" });
 		const whole = document.querySelector("[data-session-title]");

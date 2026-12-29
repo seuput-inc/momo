@@ -12,6 +12,8 @@
  * names itself for screen readers uses `combinedTitle(parts)` as well.
  */
 
+import { memo } from "react";
+import { shallow } from "zustand/vanilla/shallow";
 import { cx } from "../../lib/format";
 import { combinedTitle, type TitleParts } from "../../lib/session-title";
 import { type LiveState, LiveText } from "./LiveShimmer";
@@ -30,7 +32,13 @@ export interface SessionTitleProps {
 	className?: string;
 }
 
-export function SessionTitle({ parts, live, swapScope, noTooltip, titleClassName, className }: SessionTitleProps) {
+// Sidebar rows rebuild their title parts on every list change, even when only one session changed.
+export const SessionTitle = memo(
+	SessionTitleView,
+	({ parts: a, ...left }, { parts: b, ...right }) => shallow(a, b) && shallow(left, right),
+);
+
+function SessionTitleView({ parts, live, swapScope, noTooltip, titleClassName, className }: SessionTitleProps) {
 	const combined = combinedTitle(parts);
 	const name = swapScope === undefined ? parts.title : <SwapText scope={swapScope}>{parts.title}</SwapText>;
 	return (

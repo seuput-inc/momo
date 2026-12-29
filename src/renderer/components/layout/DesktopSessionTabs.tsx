@@ -1,5 +1,6 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
 import { type RefObject, useMemo, useRef, useState } from "react";
+import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import type { Bot } from "../../../shared/bots";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
@@ -207,6 +208,9 @@ function useStripBots(tabs: readonly StripItem[]) {
 	// A page can outlive its host's last session tab. Follow the sidebar's opener lists without requesting a read.
 	const hosts = [...new Set(visible.flatMap(bot => (bot.device ? [bot.device] : [])))];
 	const lists = useHostSessionLists(hosts, []);
+	const localRows = useStore(sessionListFeed("global").store, s =>
+		visible.some(bot => !bot.device) ? s.sessions : undefined,
+	);
 	// ItemFeed can replace a single slot in place without changing the outer list.
 	const items = useBotsStore(
 		useShallow(({ state }) => visible.flatMap(bot => listedBotItems(state, bot.device, bot.id))),
@@ -223,8 +227,7 @@ function useStripBots(tabs: readonly StripItem[]) {
 				if (busy.has(bot) || (bot.device && offline.has(bot.device))) continue;
 				const options = sessionPathOptionsForDevice(bot.device);
 				const own = items.filter(item => item.bot === bot.id && item.device === bot.device);
-				// useTabListRows always subscribes to the local list.
-				const rows = bot.device ? lists.get(bot.device) : sessionListFeed("global").store.getState().sessions;
+				const rows = bot.device ? lists.get(bot.device) : localRows;
 				if (botWorkRuns(bot, summariesOf(s, bot.device), own, options, rows)) busy.add(bot);
 			}
 			return busy;
@@ -259,7 +262,7 @@ export function DesktopSessionTabs() {
 	const shownPage = pages.tabs.find(tab => tab.id === page);
 	const activeId = shownPage?.id ?? activeSession;
 	const sessionId = useSessionStore(s => s.sessionId);
-	const listedRowOf = useTabListRows();
+	const listedRowOf = useTabListRows(stripTabs);
 	const runtimeTitle = useCurrentSessionTitle();
 	const state = useSessionStatus();
 	const workingLabel = t("titlebar.status.working");
