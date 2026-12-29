@@ -187,12 +187,18 @@ impl AgentControl {
             {
                 return fail("Verify every moving bot's Home before continuing.");
             }
-            let boards = boards::capture_for_move(
-                &self.ownership_profile()?,
-                &self.items(),
-                &plan.move_bots,
-            )
-            .map_err(board_error)?;
+            let profile = self.ownership_profile()?;
+            let boards = {
+                let items = self.items();
+                boards::capture_for_move(&profile, &items, &plan.move_bots).map_err(|error| {
+                    let issues = boards::attachment_blockers(&profile, &items, &moving);
+                    if issues.is_empty() {
+                        board_error(error)
+                    } else {
+                        Fail::other(issues.join("\n"))
+                    }
+                })?
+            };
             Some(Bundle {
                 version: VERSION,
                 bots,

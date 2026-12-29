@@ -737,3 +737,70 @@ async fn frozen_board_keeps_original_times_and_only_the_selected_item_wakes() {
         assert_eq!(sealed.wait, original.wait);
     }
 }
+
+#[tokio::test]
+async fn board_attachment_errors_name_each_bot_before_sealing_or_staging() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    let root = &pair.roots[0].0;
+    let dir = root.join("agent-attachments");
+    let missing = |name: &str| {
+        let report = format!("report-{}", pair.win.ids[name]);
+        dir.join(crate::sha256_hex(report.as_bytes()))
+    };
+    let preview = || async {
+        let result = pair
+            .win
+            .control
+            .room_transfer(fixture.request.clone())
+            .await
+            .unwrap();
+        let report = &result["roomTransfer"];
+        assert_eq!(report["token"], "");
+        assert_eq!(pair.win.record().members, fixture.original.members);
+        assert!(
+            pair.mac
+                .control
+                .rooms()
+                .find(&fixture.original.id)
+                .is_none()
+        );
+        for host in &pair.roots {
+            assert!(!host.0.join("bot-ownership.json").exists());
+        }
+        report["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for name in ["Alpha", "Idle"] {
+        fs::rename(missing(name), root.join(format!("held-{name}"))).unwrap();
+    }
+    let issues = preview().await;
+    for name in ["Alpha", "Idle"] {
+        assert!(
+            issues.contains(&format!("{name}: a board attachment is missing")),
+            "{issues}"
+        );
+        fs::rename(root.join(format!("held-{name}")), missing(name)).unwrap();
+    }
+    fixture.assert_owner(false);
+    let store = crate::agentctl::journal::attachments::AttachmentStore::new(Some(dir));
+    for name in ["Alpha", "Beta", "Gamma", "Idle"] {
+        let report = format!("report-{}", pair.win.ids[name]);
+        let data = format!("{name}{}", "x".repeat(8 * 1024 * 1024));
+        store.put_report(&data, &report, "fixture", None).unwrap();
+    }
+    let issues = preview().await;
+    assert!(
+        issues.contains("combined board attachments exceed 32 MiB"),
+        "{issues}"
+    );
+    for name in MOVING {
+        assert!(issues.contains(name), "{issues}");
+    }
+    fixture.assert_owner(false);
+}

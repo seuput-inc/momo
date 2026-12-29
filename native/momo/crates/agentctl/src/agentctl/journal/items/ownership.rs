@@ -207,6 +207,15 @@ pub fn capture(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Res
 }
 
 fn capture_inner(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Result<Boards> {
+    let history = source_history(profile, items, ids)?;
+    let attachments = files::Files::capture(profile, &history)?;
+    Ok(Boards {
+        history,
+        attachments,
+    })
+}
+
+fn source_history(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::Result<Snapshot> {
     let access = items.access();
     if ids.iter().any(|id| access.blocked(id)) || items.profile().is_some_and(|p| p != profile) {
         return Err(invalid());
@@ -232,12 +241,10 @@ fn capture_inner(profile: &Path, items: &Items, ids: &BTreeSet<String>) -> io::R
     history
         .notices
         .retain(|(_, mail)| mail.attachments.is_some());
-    let attachments = files::Files::capture(profile, &history)?;
-    Ok(Boards {
-        history,
-        attachments,
-    })
+    Ok(history)
 }
+
+pub use files::attachment_blockers;
 
 fn decode(items: &Items, ids: &BTreeSet<String>, boards: &Value) -> io::Result<Boards> {
     let data: Boards = serde_json::from_value(boards.clone())?;

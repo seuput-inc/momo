@@ -3,7 +3,9 @@
 use std::fs;
 use std::io::Read;
 
-use super::{BTreeMap, BTreeSet, Deserialize, Path, Serialize, Snapshot, invalid, io};
+use super::{
+    BTreeMap, BTreeSet, BotRecord, Deserialize, Items, Path, Serialize, Snapshot, invalid, io,
+};
 use crate::agentctl::journal::attachments::{ATTACHMENT_MAX_BYTES, report_key, report_reference};
 use crate::fs::{
     disk, picture,
@@ -122,23 +124,97 @@ impl References {
     }
 }
 
-impl Files {
-    pub(super) fn capture(profile: &Path, history: &Snapshot) -> io::Result<Self> {
-        let mut refs = References::of(history)?;
-        let mut out = Self::default();
-        let dir = profile.join(ATTACHMENTS);
-        if !refs.reports.is_empty() && directory(&dir)? {
-            for entry in fs::read_dir(&dir)? {
-                let entry = entry?;
-                let name = entry.file_name();
-                if let Some((sha, key, _)) = report_reference(&dir, &name.to_string_lossy())
-                    && refs.reports.contains(key)
-                {
-                    refs.report(key, sha)?;
-                    out.reports.insert((key.into(), sha.into()));
-                }
+fn collect(
+    profile: &Path,
+    history: &Snapshot,
+    reports: &mut BTreeSet<(String, String)>,
+) -> io::Result<References> {
+    let mut refs = References::of(history)?;
+    let dir = profile.join(ATTACHMENTS);
+    if !refs.reports.is_empty() && directory(&dir)? {
+        for entry in fs::read_dir(&dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some((sha, key, _)) = report_reference(&dir, &name.to_string_lossy())
+                && refs.reports.contains(key)
+            {
+                refs.report(key, sha)?;
+                reports.insert((key.into(), sha.into()));
             }
         }
+    }
+    Ok(refs)
+}
+
+// Only diagnose a blocked preview. Count the same content addresses as capture,
+// once across all boards. Never send paths, hashes or underlying I/O errors.
+pub fn attachment_blockers(profile: &Path, items: &Items, bots: &[BotRecord]) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut contributors = Vec::new();
+    let mut total = 0u64;
+    let mut issues = Vec::new();
+    for bot in bots {
+        let Ok(refs) = super::source_history(profile, items, &BTreeSet::from([bot.id.clone()]))
+            .and_then(|history| collect(profile, &history, &mut BTreeSet::new()))
+        else {
+            continue;
+        };
+        let mut contributes = false;
+        let mut missing = false;
+        let mut oversized = false;
+        for (folder, sha) in refs
+            .images
+            .into_iter()
+            .map(|s| (IMAGE_SNAPSHOTS, s))
+            .chain(refs.files.into_keys().map(|s| (ATTACHMENTS, s)))
+        {
+            let dir = profile.join(folder);
+            let meta = directory(&dir)
+                .ok()
+                .filter(|exists| *exists)
+                .and_then(|_| dir.join(&sha).symlink_metadata().ok())
+                .filter(|m| m.is_file() && !disk::linked(m));
+            let Some(meta) = meta else {
+                missing = true;
+                continue;
+            };
+            oversized |= meta.len() > ATTACHMENT_MAX_BYTES as u64;
+            contributes |= meta.len() > 0;
+            if seen.insert((folder, sha)) {
+                total = total.saturating_add(meta.len());
+            }
+        }
+        if missing {
+            issues.push(format!(
+                "{}: a board attachment is missing or unavailable.",
+                bot.name
+            ));
+        }
+        if oversized {
+            issues.push(format!(
+                "{}: a board attachment exceeds {} MiB.",
+                bot.name,
+                ATTACHMENT_MAX_BYTES / (1024 * 1024)
+            ));
+        }
+        if contributes {
+            contributors.push(bot.name.as_str());
+        }
+    }
+    if total > TOTAL as u64 {
+        issues.push(format!(
+            "{}: combined board attachments exceed {} MiB.",
+            contributors.join(", "),
+            TOTAL / (1024 * 1024)
+        ));
+    }
+    issues
+}
+
+impl Files {
+    pub(super) fn capture(profile: &Path, history: &Snapshot) -> io::Result<Self> {
+        let mut out = Self::default();
+        let refs = collect(profile, history, &mut out.reports)?;
         let mut left = TOTAL;
         let mut copy = |folder: &str, sha: &str, size: Option<u64>| {
             let bytes = read(&profile.join(folder), sha, left.min(ATTACHMENT_MAX_BYTES))?
