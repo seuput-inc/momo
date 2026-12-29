@@ -187,6 +187,83 @@ fn phone_host(id: u64, events: Events) -> (Arc<Host>, Arc<Phone>) {
 }
 
 #[test]
+fn a_missed_stream_stays_due_until_the_page_received_its_recovery_hello() {
+    for lose_hello in [false, true] {
+        let (events, _keep, mut frames) = Events::capture();
+        let (host, _phone) = phone_host(1, events);
+        // Main echoes the request data after preparing the snapshot.
+        let mut request = || loop {
+            let message = frames.try_recv().expect("expected a resync request");
+            let event: Value = serde_json::from_slice(message.parts().0).unwrap();
+            if event["event"] == "web.resync" {
+                break serde_json::from_value::<ConnParams>(event["data"].clone()).unwrap();
+            }
+        };
+        let complete = |req: &ConnParams| host.resynced(req.conn, req.generation);
+        let (sender, mut inbox) = tokio::sync::mpsc::unbounded_channel();
+        let attach = |from: Option<&str>| {
+            host.attach_conn("phone", Outbox::new(sender.clone()), from)
+                .unwrap()
+        };
+        let frame = |inbox: &mut tokio::sync::mpsc::UnboundedReceiver<Outgoing>| {
+            let Outgoing::Text(text) = inbox.try_recv().unwrap() else {
+                panic!("expected a page frame")
+            };
+            serde_json::from_str::<Value>(&text).unwrap()
+        };
+        let stream = || host.deliver("phone", Some(Pushed::new(BATCH.into(), None)));
+        let first = attach(None);
+        complete(&request());
+        let original = frame(&mut inbox);
+        host.receive(first, r#"{"t":"presence","visible":false}"#);
+        stream();
+        host.receive(first, r#"{"t":"presence","visible":true}"#);
+        host.receive(first, r#"{"t":"ping"}"#);
+        assert_eq!(frame(&mut inbox)["t"], "pong");
+        let wake = request();
+        if lose_hello {
+            complete(&wake);
+            assert_eq!(frame(&mut inbox)["resumed"], false); // Written, lost in transit.
+        }
+        host.dispose(first);
+        let cursor = original["connId"].as_str();
+        let retry = attach(cursor);
+        complete(&wake);
+        assert!(inbox.try_recv().is_err());
+        let delayed = request();
+        // Replace the socket again before the reply. The page still offers its last received id.
+        host.dispose(retry);
+        let current = attach(cursor);
+        let initial = request();
+        complete(&delayed);
+        assert!(inbox.try_recv().is_err());
+        complete(&initial);
+        assert_eq!(frame(&mut inbox)["resumed"], false);
+
+        // A second miss on this same socket must not accept a delayed or duplicate completion.
+        host.deliver("phone", None);
+        let next = request();
+        complete(&initial);
+        assert!(inbox.try_recv().is_err());
+        complete(&next);
+        complete(&next);
+        let recovered = frame(&mut inbox);
+        assert_eq!(recovered["resumed"], false);
+        stream();
+        host.flush(&mut host.state(), current);
+        assert_eq!(frame(&mut inbox)["seq"], 1);
+        host.receive(current, r#"{"t":"ack","seq":1}"#);
+        let latest = recovered["connId"].as_str().unwrap();
+        host.retire("phone", latest);
+        assert!(matches!(inbox.try_recv(), Ok(Outgoing::Close(..))));
+        let resumed = attach(Some(latest));
+        assert_eq!(frame(&mut inbox)["resumed"], true);
+        assert!(inbox.try_recv().is_err());
+        host.dispose(resumed);
+    }
+}
+
+#[test]
 fn paired_phone_can_edit_remote_roles_but_never_administer_remote_accounts() {
     let (events, _keep, mut frames) = Events::capture();
     let (host, phone) = phone_host(1, events);
@@ -400,7 +477,7 @@ fn home_repo_changes_stay_with_the_authorized_live_page() {
         let conn = host
             .attach_conn("phone", Outbox::new(sender), None)
             .unwrap();
-        host.resynced(conn);
+        host.resynced(conn, 0);
         let Outgoing::Text(hello) = inbox.try_recv().unwrap() else {
             panic!("expected hello")
         };

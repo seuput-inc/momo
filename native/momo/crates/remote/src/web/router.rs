@@ -12,7 +12,7 @@
 //! (`web.window {win, host, device}`, `{win}` once it is gone).
 //! `web.diskFullState {host, files}` sends the aggregate file names to all pages of that host. Main answers a page's call
 //! (`web.reply {host, call, ok, e}` with the value's JSON as `bin`), says a resync was prepared (`web.resynced {host,
-//! conn}`) and closes a device's sockets (`web.closeDevice`). The router tells main which connections a device has and
+//! conn, generation}`) and closes a device's sockets (`web.closeDevice`). The router tells main which connections a device has and
 //! which of them show their page (`web.conns`), asks it to prepare a page's resync (`web.resync`) and hands it each call
 //! it let through (`web.call`, the arguments' JSON as `bin`). All of them are handled in the order they come, so a
 //! call's answer leaves after every push main made before it, and a page's frames reach main in the order the page
@@ -531,6 +531,7 @@ type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
 
 struct Ended {
     conn_id: String,
+    generation: u64,
     device: String,
     pushes: u64,
     clean: bool,
@@ -566,6 +567,8 @@ impl Bucket {
 struct Conn {
     device: String,
     conn_id: String,
+    /// A second hello on this socket replaces the page's resume cursor, never its internal routing id.
+    generation: u64,
     outbox: Outbox,
     bucket: Bucket,
     queue: Vec<Arc<Pushed>>,
@@ -590,7 +593,7 @@ impl Conn {
 
     /// The page had every event this connection was sent: none queued, none dropped, all acknowledged.
     fn clean(&self) -> bool {
-        !self.missed && self.queue.is_empty() && self.acked >= self.seq
+        !self.awaiting_hello && !self.missed && self.queue.is_empty() && self.acked >= self.seq
     }
 
     fn write(&self, text: String) {
@@ -1164,6 +1167,7 @@ impl Host {
             Conn {
                 device: device.to_owned(),
                 conn_id: conn_id.clone(),
+                generation: 0,
                 outbox,
                 bucket: Bucket::new(now),
                 queue: Vec::new(),
@@ -1193,7 +1197,18 @@ impl Host {
         Some(conn)
     }
 
-    fn resumable(state: &mut State, device: &str, conn_id: &str, now: i64) -> bool {
+    // Pages echo the last hello's opaque connId. A socket UUID alone names its first hello.
+    fn resume_cursor(cursor: &str) -> Option<(&str, u64)> {
+        match cursor.split_once('.') {
+            Some((id, generation)) => Some((id, generation.parse().ok()?)),
+            None => Some((cursor, 0)),
+        }
+    }
+
+    fn resumable(state: &mut State, device: &str, cursor: &str, now: i64) -> bool {
+        let Some((conn_id, generation)) = Self::resume_cursor(cursor) else {
+            return false;
+        };
         let Some(index) = state.ended.iter().position(|e| e.conn_id == conn_id) else {
             return false;
         };
@@ -1201,6 +1216,7 @@ impl Host {
             return false;
         };
         ended.device == device
+            && ended.generation == generation
             && ended.clean
             && ended.pushes == state.pushes.get(device).copied().unwrap_or(0)
             && now - ended.at <= RESUME_WINDOW_MS
@@ -1220,7 +1236,7 @@ impl Host {
         let device = c.device.clone();
         self.tell(
             "web.resync",
-            json!({ "host": self.host, "conn": conn, "device": device }),
+            json!({ "host": self.host, "conn": conn, "device": device, "generation": c.generation }),
         );
     }
 
@@ -1241,16 +1257,23 @@ impl Host {
         text
     }
 
-    fn resynced(&self, conn: u64) {
+    fn resynced(&self, conn: u64, generation: u64) {
         let mut state = self.state();
         let Some(c) = state.conns.get_mut(&conn) else {
             return;
         };
-        if c.closed || !c.awaiting_hello {
+        if c.closed || !c.awaiting_hello || c.generation != generation {
             return;
         }
         c.awaiting_hello = false;
-        let hello = self.hello(&c.device, &c.conn_id, false);
+        // Writing the hello does not mean it reached the page before a disconnect. Only a page
+        // that saw this generation can resume without reading the missed state again.
+        let cursor = if generation == 0 {
+            c.conn_id.clone()
+        } else {
+            format!("{}.{generation}", c.conn_id)
+        };
+        let hello = self.hello(&c.device, &cursor, false);
         c.write(hello);
     }
 
@@ -1266,6 +1289,7 @@ impl Host {
         c.closed = true;
         c.flush = None;
         let (device, conn_id, clean) = (c.device.clone(), c.conn_id.clone(), c.clean());
+        let generation = c.generation;
         c.queue.clear();
         state.conns.remove(&conn);
         if let Some(list) = state.devices.get_mut(&device) {
@@ -1285,6 +1309,7 @@ impl Host {
         let pushes = state.pushes.get(&device).copied().unwrap_or(0);
         state.ended.push_back(Ended {
             conn_id: conn_id.clone(),
+            generation,
             device: device.clone(),
             pushes,
             clean,
@@ -1329,7 +1354,10 @@ impl Host {
         }
     }
 
-    fn retire(&self, device: &str, conn_id: &str) {
+    fn retire(&self, device: &str, cursor: &str) {
+        let Some((conn_id, _)) = Self::resume_cursor(cursor) else {
+            return;
+        };
         let mut state = self.state();
         if let Some(conn) = state.connection(device, conn_id) {
             self.close_conn(&mut state, conn, CLOSE_GOING_AWAY, "resumed");
@@ -1560,6 +1588,7 @@ impl Host {
         c.missed = true;
         if c.visible {
             c.missed = false;
+            c.generation += 1;
             c.queue.clear();
             c.flush = None;
             self.send_hello(state, conn, false);
@@ -1671,10 +1700,7 @@ impl Host {
             }
         } else if c.missed {
             // Whatever streamed while hidden was dropped: the page reloads its state, as after a reconnect.
-            c.missed = false;
-            c.queue.clear();
-            c.flush = None;
-            self.send_hello(state, conn, false);
+            self.resync_missed(state, conn);
         }
         self.tell_conns(state, &device, "presence", &conn_id);
     }
@@ -2221,6 +2247,7 @@ struct ReplyParams {
 struct ConnParams {
     host: u64,
     conn: u64,
+    generation: u64,
 }
 
 #[derive(Deserialize)]
@@ -2283,7 +2310,7 @@ fn resynced(push: PushCall) {
         return;
     };
     if let Some(host) = host_of(params.host) {
-        host.resynced(params.conn);
+        host.resynced(params.conn, params.generation);
         host.drain_test();
     }
 }
