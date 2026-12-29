@@ -242,7 +242,7 @@ impl Evidence {
 mod tests {
     use super::super::{
         private_temp, scan, scan_in,
-        tests::{exited_owner, lock_after_scan, test_digest},
+        tests::{exited_owner, hold_fixture_reader, isolated_fixture_test, test_digest},
     };
     use std::{
         fs::{self, File},
@@ -413,9 +413,14 @@ mod tests {
 
     #[test]
     fn a_profile_open_file_lock_link_or_late_edit_keeps_the_fixture() {
+        isolated_fixture_test(check_profile_fixture);
+    }
+
+    fn check_profile_fixture() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path();
-        let root = fixture(path, &format!("momo-kinds-kept-{}", exited_owner()), 0o755);
+        let name = format!("momo-kinds-kept-{}", exited_owner());
+        let root = fixture(path, &name, 0o755);
         let file = root.join("session-kinds.json");
         write(&file, KEPT, 0o644);
         let now = SystemTime::now() + Duration::from_secs(7_210);
@@ -428,12 +433,11 @@ mod tests {
         keep_all(path);
         fs::remove_file(&file).unwrap();
         fs::rename(&outside, &file).unwrap();
-        let held = File::open(&file).unwrap();
-        keep_all(path);
-        lock_after_scan(&held);
-        keep_all(path);
-        held.unlock().unwrap();
-        drop(held);
+        let busy = tempfile::tempdir().unwrap();
+        let record = fixture(busy.path(), &name, 0o755).join("session-kinds.json");
+        write(&record, KEPT, 0o644);
+        let _reader = hold_fixture_reader(busy.path(), &record, now);
+
         let cutoff = file.metadata().unwrap().modified().unwrap();
         File::open(&file).unwrap().set_modified(now).unwrap();
         keep_all(path);
@@ -448,7 +452,8 @@ mod tests {
             },
             test_digest,
         );
-        assert_eq!(report.kept.get("changed"), Some(&1));
+        assert_eq!(report.kept.get("changed"), Some(&1), "{report:?}");
+        assert_eq!(report.count, 0);
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
             KEPT.replace("old", "now")

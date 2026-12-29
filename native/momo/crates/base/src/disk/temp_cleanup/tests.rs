@@ -23,19 +23,52 @@ fn later() -> SystemTime {
     SystemTime::now() + TRANSFER_TTL + Duration::from_secs(120)
 }
 
-// A parallel test's child can inherit the scan's flock until exec, even
-// after the scan closed its own descriptors. Only wait in test setup.
+// A sibling test can fork while inspection holds a descriptor, extending
+// its flock or making lsof see another reader. Run each case in its own
+// process so other tests cannot inherit its descriptors.
 #[cfg(target_os = "macos")]
-pub(super) fn lock_after_scan(file: &File) {
-    let start = std::time::Instant::now();
-    while start.elapsed() < Duration::from_millis(250) {
-        match file.try_lock() {
-            Ok(()) => return,
-            Err(fs::TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
-            Err(error) => panic!("cannot lock fixture after scan: {error}"),
-        }
+pub(super) fn isolated_fixture_test(check: fn()) {
+    const CHILD: &str = "MOMO_TEST_TEMP_FIXTURE";
+    let thread = std::thread::current();
+    let name = thread.name().unwrap();
+    if std::env::var(CHILD).as_deref() == Ok(name) {
+        return check();
     }
-    panic!("fixture lock still busy 250 ms after scan");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name])
+        .env(CHILD, name)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+// Keep a duplicate alive after unlock, just as a child could. The later
+// checks on a separate fixture must still reach their callbacks.
+#[cfg(target_os = "macos")]
+pub(super) fn hold_fixture_reader(temp: &Path, file: &Path, now: SystemTime) -> File {
+    let kept = |reason: &str| {
+        let mut candidates = scan(temp, temp, now, false);
+        assert_eq!(candidates.len(), 1);
+        let candidate = candidates.pop().unwrap();
+        let report = candidate.retire_report(&|| true, test_digest);
+        assert_eq!(report.kept.get(reason), Some(&1), "{report:?}");
+        assert_eq!(report.count, 0);
+        assert!(file.exists());
+    };
+    let reader = File::open(file).unwrap();
+    kept("process_open_file");
+    reader.try_lock().unwrap();
+    kept("fixture_busy");
+    let inherited = reader.try_clone().unwrap();
+    reader.unlock().unwrap();
+    drop(reader);
+    kept("process_open_file");
+    inherited
 }
 
 #[cfg(target_os = "macos")]
@@ -168,6 +201,10 @@ mod attach {
 
     #[test]
     fn a_paired_device_folder_is_not_disposable_by_name_or_hash_alone() {
+        isolated_fixture_test(check_paired_device_folder);
+    }
+
+    fn check_paired_device_folder() {
         let temp = tempfile::tempdir().unwrap();
         let profile = temp.path();
         let pid = exited_owner();
@@ -206,7 +243,7 @@ mod attach {
         future[0]["attachments"]["files"][0]["landedAt"] = json!(9999999999999_u64);
         fs::write(&outbox, future.to_string()).unwrap();
         kept();
-        fs::write(&outbox, original).unwrap();
+        fs::write(&outbox, &original).unwrap();
         for index in [0, 11, bytes.len() - 1] {
             let mut changed = bytes.clone();
             changed[index] ^= 1;
@@ -232,20 +269,20 @@ mod attach {
         assert_eq!(sweep(profile, later()), 0);
         assert!(outbox.exists());
         fs::rename(&other, &png).unwrap();
-        let reader = File::open(&png).unwrap();
-        kept();
-        lock_after_scan(&reader);
-        kept();
-        reader.unlock().unwrap();
-        drop(reader);
+        let busy = tempfile::tempdir().unwrap();
+        let pair = fixture(busy.path(), true, pid);
+        let image = pair
+            .join("agent-attachments")
+            .join(png.file_name().unwrap());
+        let _reader = hold_fixture_reader(busy.path(), &image, later());
+        assert!(pair.join("send-outbox.json").exists() && image.exists());
+
         let vetoed = scan(profile, profile, later(), false).pop().unwrap();
-        assert_eq!(
-            vetoed
-                .retire_report(&|| false, test_digest)
-                .kept
-                .get("state_changed"),
-            Some(&1)
-        );
+        let report = vetoed.retire_report(&|| false, test_digest);
+        assert_eq!(report.kept.get("state_changed"), Some(&1), "{report:?}");
+        assert_eq!(report.count, 0);
+        assert_eq!(fs::read_to_string(&outbox).unwrap(), original);
+        assert_eq!(fs::read(&png).unwrap(), bytes);
         for suffix in [
             std::process::id().to_string(),
             format!("0{pid}"),
