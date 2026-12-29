@@ -11,7 +11,8 @@ export function TransferReview({
 	leader,
 	target,
 	deviceName,
-	kept,
+	warnings,
+	online,
 	blockers,
 	onBack,
 	onClose,
@@ -22,7 +23,8 @@ export function TransferReview({
 	leader: string;
 	target: string;
 	deviceName: (id?: string) => string;
-	kept: string[];
+	warnings: string[];
+	online: boolean;
 	blockers: string[];
 	onBack: () => void;
 	onClose: () => void;
@@ -32,7 +34,7 @@ export function TransferReview({
 	const [ack, setAck] = useState(false);
 	const [switches, setSwitches] = useState(new Set<string>());
 	const changes = rows.flatMap(({ next, conflict }) => (next && conflict ? [{ bot: next, room: conflict }] : []));
-	const blocked = blockers.length > 0;
+	const blocked = !online || blockers.length > 0;
 	const ready = !blocked && ack && changes.every(({ bot }) => switches.has(bot.id));
 	return (
 		<Modal
@@ -64,17 +66,27 @@ export function TransferReview({
 						{room.name} · {room.id}
 					</p>
 					<p className="text-(--sc-text-muted)">
-						{deviceName(room.device)} → {deviceName(target)}
+						{deviceName(room.device)} → {deviceName(target)} · {target}
 					</p>
 				</div>
-				{blocked && <InlineNotice live tone="danger" title={t("bots.move.blocked")} output={blockers.join("\n")} />}
+				{blocked && (
+					<InlineNotice
+						live
+						tone="danger"
+						title={t("bots.move.blocked")}
+						output={online ? blockers.join("\n") : t("bots.move.unavailable")}
+					/>
+				)}
+				{warnings.length > 0 && <InlineNotice tone="warning" title={warnings.join(" ")} />}
+				{rows.some(row => row.role) && <InlineNotice tone="info" title={t("bots.move.roleHint")} />}
 				<ReviewedMembers rows={rows} leader={leader} deviceName={deviceName} />
 				<section>
 					<SectionLabel>{t("bots.move.preserve")}</SectionLabel>
-					<p className="mt-1 text-(--sc-text-secondary)">{kept.join(" · ")}</p>
+					<p className="mt-1 text-(--sc-text-secondary)">{t("bots.move.kept")}</p>
 				</section>
 				{!blocked && (
 					<>
+						<p className="text-sc-xs text-(--sc-text-muted)">{t("bots.move.recoveryHint")}</p>
 						{changes.length > 0 && (
 							<section className="space-y-2">
 								<SectionLabel>{t("bots.move.changes")}</SectionLabel>
@@ -92,7 +104,7 @@ export function TransferReview({
 										{t("bots.move.switch", {
 											bot: `${bot.name} · ${bot.id}`,
 											room: `${other.name} · ${other.id}`,
-											group: room.name,
+											group: `${room.name} · ${room.id}`,
 										})}
 									</label>
 								))}

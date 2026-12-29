@@ -79,6 +79,8 @@ async function click(label: string) {
 
 beforeEach(() => {
 	({ root, container } = createDomRoot(document, createRoot));
+	document.documentElement.dataset.platform = "win32";
+	command.mockReset();
 	Reflect.set(window, "omp", { bots: { command } });
 	useBotsStore.setState({ state, live: true });
 });
@@ -86,7 +88,7 @@ afterEach(() => {
 	act(() => root.unmount());
 	container.remove();
 	resetBotsForTest();
-	expect(command).not.toHaveBeenCalled();
+	expect(command.mock.calls.every(([req]) => req.action === "roomTransfer")).toBe(true);
 	vi.clearAllMocks();
 });
 
@@ -204,7 +206,8 @@ it("keeps the move unavailable until every membership change has separate consen
 		target: "studio",
 		leader: "e",
 		deviceName: (id?: string) => id ?? "Desk",
-		kept: ["Posts", "Memory"],
+		warnings: [],
+		online: true,
 		onClose: close,
 		onBack: close,
 		onConfirm: confirm,
@@ -225,4 +228,198 @@ it("keeps the move unavailable until every membership change has separate consen
 	expect(confirm).not.toHaveBeenCalled();
 	await click("Move group");
 	expect(confirm).toHaveBeenCalledOnce();
+});
+
+it("keeps a status check read-only and requires fresh consent after checking", async () => {
+	const { TransferStatus } = await import("./TransferStatus");
+	const check = vi.fn(),
+		recover = vi.fn();
+	const props = { name: "Crew", busy: false, onCheck: check, onClose: close };
+	await mountWithI18n(root, <TransferStatus {...props} error="Lost connection" />);
+	expect(button("Resume move")).toBeUndefined();
+	await click("Check status");
+	expect(check).toHaveBeenCalledOnce();
+	await mountWithI18n(root, <TransferStatus {...props} stage="Waiting for recovery" onRecover={recover} />);
+	await checked(0, true);
+	await click("Check status");
+	expect(button("Resume move")?.hasAttribute("disabled")).toBe(true);
+	expect(recover).not.toHaveBeenCalled();
+	await checked(0, true);
+	await click("Resume move");
+	expect(recover).toHaveBeenCalledOnce();
+	expect(button("Resume move")?.hasAttribute("disabled")).toBe(true);
+});
+
+const expected = {
+	id: "crew",
+	target: "studio",
+	leader: "e",
+	mapping: { a: "e", b: "b", c: "g", d: "d" },
+	roles: {},
+	paused: ["c", "g"],
+	release: ["held"],
+};
+const saved = { ...expected, name: room.name, token: "one" };
+const reply = (phase: string, token = "one", blockers: string[] = []) => ({
+	roomTransfer: { phase, token, blockers, warnings: [] },
+});
+async function start() {
+	command.mockResolvedValueOnce({ roomTransfers: [] });
+	await show(room.id);
+	await click("Move group…");
+	await change("[data-transfer-target]", "studio");
+	await change("[data-match=a]", "map:e");
+	await change("[data-match=b]", "keep");
+	await change("[data-match=c]", "map:g");
+	await change("[data-transfer-leader]", "e");
+}
+async function approve() {
+	await checked(0, true);
+	await checked(1, true);
+	await checked(2, true);
+	await click("Move group");
+}
+it("commits just the exact preview once and keeps the result when the source disappears", async () => {
+	await start();
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	expect(command.mock.calls[1][0]).toEqual({ action: "roomTransfer", step: "preview", ...expected });
+	expect(command).toHaveBeenCalledTimes(2);
+	let finish: (value: unknown) => void = () => {};
+	command.mockImplementationOnce(
+		() =>
+			new Promise(resolve => {
+				finish = resolve;
+			}),
+	);
+	await approve();
+	expect(command.mock.calls[2][0]).toEqual({ action: "roomTransfer", step: "commit", token: "one", ...expected });
+	expect(document.body.textContent).toContain("Moving group");
+	expect(button("Move group")).toBeUndefined();
+	await act(async () => useBotsStore.setState({ state: { ...state, rooms: [] } }));
+	await act(async () => finish(reply("moved")));
+	expect(document.body.textContent).toContain("now on Studio");
+	expect(command).toHaveBeenCalledTimes(3);
+});
+
+it("does not expose native actions on web, for a paired room or after access refusal", async () => {
+	Reflect.set(window, "history", { pushState: vi.fn(), back: vi.fn() });
+	document.documentElement.dataset.platform = "web";
+	await show(room.id);
+	expect(button("Move group…")).toBeUndefined();
+	document.documentElement.dataset.platform = "darwin";
+	await show("studio\0held");
+	expect(command).not.toHaveBeenCalled();
+	command.mockRejectedValueOnce(Error("Denied"));
+	await show(room.id);
+	expect(command).toHaveBeenCalledExactlyOnceWith({ action: "roomTransfer", step: "status" });
+	expect(button("Move group…")).toBeUndefined();
+});
+it("blocks a missing preview token, shows conflicts, and requires a fresh preview after failure", async () => {
+	await start();
+	command.mockResolvedValueOnce(reply("preview", ""));
+	await click("Preview move");
+	expect(button("Move group")).toBeUndefined();
+	await click("Back");
+	command.mockResolvedValueOnce(reply("preview", "", ["Same group"]));
+	await click("Preview move");
+	expect(document.body.textContent).toContain("Same group");
+	expect(button("Move group")).toBeUndefined();
+	await click("Back");
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	command.mockRejectedValueOnce(Error("Disconnected"));
+	await approve();
+	expect(button("Resume move")).toBeUndefined();
+	command.mockResolvedValueOnce({ roomTransfers: [saved] });
+	await click("Check status");
+	expect(button("Resume move")?.hasAttribute("disabled")).toBe(true);
+	command.mockResolvedValueOnce(reply("moved"));
+	await checked(0, true);
+	await click("Resume move");
+	expect(command.mock.calls.at(-1)?.[0]).toEqual({
+		action: "roomTransfer",
+		step: "resume",
+		token: "one",
+		...expected,
+	});
+	expect(document.body.textContent).toContain("now on Studio");
+});
+it("can find a parked group from New group after restart, abort explicitly and respect a previously activated target", async () => {
+	command.mockResolvedValueOnce({ roomTransfers: [saved] });
+	useBotsStore.setState({ state: { ...state, rooms: [] } });
+	await show();
+	await click("Recover move");
+	await checked(0, true);
+	await change("[data-recovery-step]", "abort");
+	expect(button("Restore original")?.hasAttribute("disabled")).toBe(true);
+	await checked(0, true);
+	command.mockResolvedValueOnce(reply("moved"));
+	await click("Restore original");
+	expect(command.mock.calls.at(-1)?.[0]).toEqual({ action: "roomTransfer", step: "abort", token: "one", ...expected });
+	expect(document.body.textContent).toContain("now on Studio");
+});
+it("hands off a role without collapsing existing identities or changing a paused bot", async () => {
+	await start();
+	await change("[data-match=a]", "map:d");
+	await change("[data-transfer-leader]", "d");
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	expect(command.mock.calls.at(-1)?.[0]).toMatchObject({
+		step: "preview",
+		roles: { a: "d" },
+		mapping: { a: "a", d: "d" },
+		leader: "d",
+		paused: ["c", "g"],
+	});
+	expect(document.body.textContent).toContain("Both histories stay");
+});
+
+it("never presents a mismatched reply or empty status as a successful move", async () => {
+	await start();
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	command.mockResolvedValueOnce(reply("moved", "another"));
+	await approve();
+	expect(document.body.textContent).not.toContain("now on Studio");
+	command.mockResolvedValueOnce({ roomTransfers: [] });
+	await click("Check status");
+	expect(document.body.textContent).toContain("No pending move");
+	expect(button("Resume move")).toBeUndefined();
+});
+
+it("drops consent when the target disconnects and never automatically resumes a pending attempt", async () => {
+	await start();
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	for (const index of [0, 1, 2]) await checked(index, true);
+	await act(async () =>
+		useBotsStore.setState({ state: { ...state, remote: [{ ...state.remote[0], online: false }] } }),
+	);
+	expect(button("Move group")).toBeUndefined();
+	await act(async () => useBotsStore.setState({ state }));
+	expect(button("Move group")?.hasAttribute("disabled")).toBe(true);
+	command.mockResolvedValueOnce(reply("pending"));
+	await approve();
+	expect(command).toHaveBeenCalledTimes(3);
+	expect(button("Resume move")?.hasAttribute("disabled")).toBe(true);
+	await change("[data-recovery-step]", "abort");
+	await checked(0, true);
+	command.mockResolvedValueOnce(reply("aborted"));
+	await click("Restore original");
+	expect(document.body.textContent).toContain("original computer owns");
+});
+
+it("will not offer recovery for malformed or unsupported status data", async () => {
+	command.mockResolvedValueOnce({ roomTransfers: [{ ...saved, paused: "unknown" }] });
+	await show(room.id);
+	expect(button("Recover move")).toBeUndefined();
+	expect(button("Move group…")).toBeUndefined();
+});
+
+it("blocks mismatched pause states before preview", async () => {
+	await start();
+	await change("[data-match=c]", "map:f");
+	expect(document.body.textContent).toContain("Match paused members");
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
 });

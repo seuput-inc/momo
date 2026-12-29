@@ -37,15 +37,24 @@ export function TransferPlan({
 	const { bots, rooms } = useBotsStore(s => s.state);
 	const { device, choices, leader } = draft;
 	const rows = matchMembers(room, device, choices, bots, rooms);
-	const matched = rows.flatMap(row => row.next ?? []);
-	const duplicate = new Set(matched.map(bot => bot.id)).size !== matched.length;
+	const matched = rows.flatMap(row => (row.next && !row.role ? row.next : []));
+	const roles = rows.filter(row => row.role);
+	const pauseMismatch = rows.some(row => row.next && row.source?.bot?.paused !== row.next.paused);
+	const duplicate =
+		new Set(matched.map(bot => bot.id)).size !== matched.length ||
+		new Set(roles.map(row => row.next?.id)).size !== roles.length;
 	const leaders = matched.filter(
 		bot => bot.device === device && !bot.paused && !rows.some(row => row.next === bot && row.source?.bot?.paused),
 	);
 	const target = devices.find(entry => entry.value === device && !entry.disabled);
 	const missing = rows.some(row => !row.source?.bot);
 	const ready =
-		target && !missing && !duplicate && matched.length === rows.length && leaders.some(bot => bot.id === leader);
+		target &&
+		!missing &&
+		!duplicate &&
+		!pauseMismatch &&
+		matched.length + roles.length === rows.length &&
+		leaders.some(bot => bot.id === leader);
 	return (
 		<Modal
 			open
@@ -100,6 +109,7 @@ export function TransferPlan({
 									change({ ...draft, choices: new Map(choices).set(id, value), leader: "" })
 								}
 							/>
+							{pauseMismatch && <InlineNotice tone="warning" title={t("bots.move.paused")} />}
 							{missing && <InlineNotice tone="warning" title={t("bots.move.missing")} />}
 							<Select
 								label={t("bots.move.leader")}
