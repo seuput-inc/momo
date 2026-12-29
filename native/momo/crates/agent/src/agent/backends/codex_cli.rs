@@ -3160,8 +3160,7 @@ impl AgentAdapter for CodexCliAdapter {
                         .inspect_err(|_| runtime.cancel_app_server_turn(rpc_id));
                 }
                 let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
-                let effective_prompt =
-                    crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+                let effective_prompt = runtime.journal.handoff_prompt(&handoff, &input.prompt);
                 if transport_mode == CodexTransportMode::AppServer {
                     // The thread keeps the policy it was opened with: a turn held to reading never runs on it.
                     if input.permission_scope.is_some() {
