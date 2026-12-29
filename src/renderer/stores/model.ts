@@ -110,6 +110,10 @@ const SELECTION_KEYS = [
 
 export type ModelSelection = Pick<ModelStore, (typeof SELECTION_KEYS)[number]>;
 
+export const pickerLevels = (s: ModelStore) => s.nextTurn?.target?.levels ?? s.availableThinkingLevels;
+export const pickerNative = (s: ModelStore) => s.nextTurn?.target?.nativeBackend ?? s.nativeBackend;
+export const pickerEffort = (s: ModelStore) => s.nextTurn?.effort ?? s.thinkingConfigured ?? s.thinkingLevel;
+
 /** One speed tier per chat (Rust `agent::speed::SpeedMode`). */
 export type SpeedMode = "standard" | "fast" | "ultrafast";
 

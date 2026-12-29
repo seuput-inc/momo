@@ -10,7 +10,7 @@ import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
-import { holdTurnCommands, modelSelectionPending, sharesAccountHandoff } from "./tab-runtime";
+import { holdTurnCommands, modelSelectionPending, registerTurnSelection, sharesAccountHandoff } from "./tab-runtime";
 import { isTabClosed, useTabsStore } from "./tabs";
 import { toastError } from "./toast";
 
@@ -38,9 +38,7 @@ export const outgrows = (
 	{ canCompact, contextUsage }: Pick<SessionStore, "canCompact" | "contextUsage">,
 ) => canCompact && !!model?.contextWindow && (contextUsage?.tokens ?? 0) > model.contextWindow;
 
-export const pickerLevels = (s: ModelStore) => s.nextTurn?.target?.levels ?? s.availableThinkingLevels;
-export const pickerNative = (s: ModelStore) => s.nextTurn?.target?.nativeBackend ?? s.nativeBackend;
-export const pickerEffort = (s: ModelStore) => s.nextTurn?.effort ?? s.thinkingConfigured ?? s.thinkingLevel;
+export { pickerEffort, pickerLevels, pickerNative } from "./model";
 
 /** Always use the receipt: the destination model may clamp the requested level. */
 async function applyEffort(tabId: string | null, rpc: TabRpc, level: Effort, signal?: AbortSignal): Promise<boolean> {
@@ -387,3 +385,5 @@ export function queueTurnSelection(
 	whenIdle();
 	return true;
 }
+
+registerTurnSelection(queueTurnSelection);

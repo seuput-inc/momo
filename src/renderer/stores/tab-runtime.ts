@@ -4,6 +4,7 @@ import type { IpcTabStatusPayload } from "../../shared/ipc-types";
 import { restartCutsOf } from "../../shared/restart-cuts";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { sameSessionPath } from "../../shared/session-path-match";
+import { translate } from "../lib/i18n";
 import { type ComposerStore, createComposerStore } from "./composer";
 import { createExtensionUiStore } from "./extension-ui";
 import { createMessagesStore, type MessagesStore, transcriptRows } from "./messages";
@@ -23,9 +24,17 @@ import { createSettingsStore } from "./settings";
 import { createSubagentGraphStore } from "./subagent-graph";
 import { createSubagentsStore, type SubagentsStore } from "./subagents";
 import { deferTurn, tabForCommand, tabReady } from "./tab-ready-gate";
+import { toastError } from "./toast";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
-import { queueTurnSelection } from "./turn-selection";
+import type { queueTurnSelection } from "./turn-selection";
+
+// The picker loads the queue with its controls. Run settings can also request a speed
+// before the picker has ever opened, so hold Enter from the start of that import.
+let loadedSelection: typeof queueTurnSelection | undefined;
+export function registerTurnSelection(queue: typeof queueTurnSelection) {
+	loadedSelection = queue;
+}
 
 // The outbox can stay mounted across a disconnect, a retry and a late receipt.
 const selectionListeners = new Set<() => void>();
@@ -275,7 +284,24 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 	addRuntimeStore(runtime, "messages", messages);
 	const model = createModelStore(command, async speed => {
 		if (sessionRuntime(tabId) !== runtime) return;
-		queueTurnSelection(tabId, { speed });
+		if (loadedSelection) loadedSelection(tabId, { speed });
+		else {
+			const requested = generation;
+			const loading: Promise<void> = import("./turn-selection")
+				.catch(error => {
+					toastError({ title: translate("modelPicker.failed"), error });
+					throw codedError("model_selection_unconfirmed", "Could not load model controls");
+				})
+				.then(({ queueTurnSelection }) => {
+					if (sessionRuntime(tabId) !== runtime || generation !== requested)
+						throw codedError("model_selection_unconfirmed", "Session changed");
+					queueTurnSelection(tabId, { speed });
+					const pending = switching.get(tabId);
+					if (pending !== loading) return pending;
+				});
+			holdTurnCommands(tabId, loading);
+			await loading.catch(() => {});
+		}
 		if (!model.getState().nextTurn) return;
 		await new Promise<void>(resolve => {
 			const off = model.subscribe(state => {
