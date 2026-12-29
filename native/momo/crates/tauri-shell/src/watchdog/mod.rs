@@ -21,6 +21,7 @@ const MARKER: &str = "main-thread-hang.json";
 
 enum Signal {
     Heartbeat,
+    Dispatch(Instant),
     Step { phase: String, step: String },
     Suspend,
     Resume,
@@ -58,7 +59,11 @@ fn signal(message: Signal) {
 fn heartbeat() {
     if !EXITING.load(Ordering::Acquire) {
         signal(Signal::Heartbeat);
-        crate::ui::post_delayed(1000, heartbeat);
+        tauri::async_runtime::spawn(async {
+            tokio::time::sleep(INTERVAL).await;
+            signal(Signal::Dispatch(Instant::now()));
+            crate::ui::run(heartbeat);
+        });
     }
 }
 
@@ -92,8 +97,17 @@ fn record(engine: &Engine, path: &Path) -> io::Result<()> {
     })
 }
 
+// A missed beat can also mean that the executor never posted the UI callback.
+fn heartbeat_wait(dispatched: Option<Instant>, now: Instant) -> Value {
+    serde_json::json!({
+        "waitingFor": if dispatched.is_some() { "ui" } else { "timer" },
+        "uiWaitMs": dispatched.map(|at| now.saturating_duration_since(at).as_millis())
+    })
+}
+
 fn watch(pid: u32, path: &Path, rx: Receiver<Signal>) {
     let mut engine = Engine::new(epoch_ms(), pid);
+    let mut dispatched = None;
     let mut tick = Instant::now() + INTERVAL;
     let mut before: Option<(Instant, sample::Sample)> = None;
     loop {
@@ -108,17 +122,26 @@ fn watch(pid: u32, path: &Path, rx: Receiver<Signal>) {
         match signal {
             Ok(Signal::Shutdown) | Err(RecvTimeoutError::Disconnected) => return,
             Ok(Signal::Step { phase, step }) => engine.step(&phase, &step),
-            Ok(Signal::Heartbeat) if engine.heartbeat(now) => {
-                let _ = record(&engine, path);
+            Ok(Signal::Dispatch(at)) => dispatched = Some(at),
+            Ok(Signal::Heartbeat) => {
+                if engine.heartbeat(now) {
+                    crate::log::log(
+                        "watchdog.recovered",
+                        heartbeat_wait(dispatched, Instant::now()),
+                    );
+                    let _ = record(&engine, path);
+                }
+                dispatched = None;
             }
             Ok(Signal::Suspend) => engine.suspend(),
             Ok(Signal::Resume) => engine.resume(now),
-            _ => {}
+            Err(RecvTimeoutError::Timeout) => {}
         }
         let instant = Instant::now();
         if instant >= tick {
             tick = instant + INTERVAL;
             if engine.tick(now) {
+                crate::log::log("watchdog.stalled", heartbeat_wait(dispatched, instant));
                 let _ = record(&engine, path);
                 before = sample::read(pid).map(|s| (Instant::now(), s));
             }
