@@ -530,6 +530,8 @@ impl AgentControl {
             self.rooms()
                 .park_source(&snapshot.room)
                 .map_err(Fail::other)?;
+            #[cfg(test)]
+            self.transfers.checkpoint("parked")?;
             registration::seal(&mut bots, &attempt.ownership())?;
         } else {
             self.rooms()

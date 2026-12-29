@@ -804,3 +804,151 @@ async fn board_attachment_errors_name_each_bot_before_sealing_or_staging() {
     }
     fixture.assert_owner(false);
 }
+
+impl Move {
+    async fn interrupt_at(&self, point: &'static str) -> Value {
+        let request = self.confirm().await;
+        let ctl = if point == "parked" {
+            &self.pair.win.control
+        } else {
+            &self.pair.mac.control
+        };
+        *ctl.transfers.interrupt.lock().unwrap() = Some(point);
+        let result = self
+            .pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(result["roomTransfer"]["phase"], "pending");
+        assert!(ctl.transfers.interrupt.lock().unwrap().is_none());
+        request
+    }
+}
+
+#[tokio::test]
+async fn interrupted_move_before_seal_never_publishes_stale_source() {
+    let mut fixture = Move::new("").await;
+    let mut request = fixture.interrupt_at("parked").await;
+    fixture.reopen().await;
+    let bot = fixture.bots[0].clone();
+    let home = bot.home_handle.as_ref().unwrap().journal_id().unwrap();
+    let journals = JournalStore::new(fixture.pair.roots[0].0.join("agent-journals"));
+    message(&journals, &home, 3, ConversationMessage::user("new turn"));
+    let file = Path::new(&bot.folder).join("MEMORY.md");
+    fs::write(&file, "new memory").unwrap();
+    fixture.reopen().await;
+    // Change pause after the last paired feed, before the next request.
+    fixture
+        .pair
+        .win
+        .control
+        .bots()
+        .change(&bot.id, |b| b.paused = true)
+        .unwrap();
+    request["step"] = json!("resume");
+    let pair = &fixture.pair;
+    let response = pair.win.control.room_transfer(request.clone()).await;
+    assert!(!response.is_ok_and(|r| r["roomTransfer"]["phase"] == "moved"));
+    request["step"] = json!("abort");
+    let answer = pair.win.control.room_transfer(request).await.unwrap();
+    assert_eq!(answer["roomTransfer"]["phase"], "aborted");
+    assert_eq!(pair.win.record().messages, fixture.original.messages);
+    assert!(
+        pair.mac
+            .control
+            .rooms()
+            .find(&fixture.original.id)
+            .is_none()
+    );
+    for b in &fixture.bots {
+        assert!(pair.mac.control.bot_by_id(&b.id).is_err());
+        assert_eq!(
+            pair.win.control.bot_by_id(&b.id).unwrap().paused,
+            b.paused || b.id == bot.id
+        );
+    }
+    assert_eq!(fs::read_to_string(file).unwrap(), "new memory");
+    assert!(
+        json!(journals.load(&home).unwrap().messages)
+            .to_string()
+            .contains("new turn")
+    );
+}
+
+#[tokio::test]
+async fn interrupted_move_before_registration_keeps_installed_folders_through_sweep() {
+    let mut fixture = Move::new("").await;
+    let mut request = fixture.interrupt_at("published").await;
+    fixture.reopen().await;
+    let ctl = &fixture.pair.mac.control;
+    assert!(ctl.sweep_bot_folders().await);
+    assert!(!fixture.pair.roots[1].0.join("recovered-bots").exists());
+    request["step"] = json!("resume");
+    let result = fixture
+        .pair
+        .win
+        .control
+        .room_transfer(request)
+        .await
+        .unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "moved");
+    fixture.reopen().await;
+    fixture.assert_owner(true);
+    fixture.assert_archived();
+}
+
+#[tokio::test]
+async fn interrupted_move_after_registration_keeps_new_target_edits() {
+    for step in ["resume", "abort"] {
+        let mut fixture = Move::new("").await;
+        let mut request = fixture.interrupt_at("registered").await;
+        let id = fixture.bots[1].id.clone();
+        let edited = fixture
+            .pair
+            .mac
+            .control
+            .bots()
+            .change(&id, |b| {
+                b.paused = true;
+                b.stale_days = Some(17.);
+            })
+            .unwrap();
+        fixture.reopen().await;
+        request["step"] = json!(step);
+        for _ in 0..2 {
+            let result = fixture
+                .pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(result["roomTransfer"]["phase"], "moved", "{result}");
+            fixture.reopen().await;
+            assert_eq!(fixture.pair.mac.control.bot_by_id(&id).unwrap(), edited);
+            assert!(fixture.pair.win.control.bot_by_id(&id).is_err());
+            assert!(
+                fixture
+                    .pair
+                    .mac
+                    .control
+                    .bot_by_id(&fixture.pair.win.ids["Idle"])
+                    .unwrap()
+                    .paused
+            );
+            assert!(
+                fixture
+                    .pair
+                    .win
+                    .control
+                    .rooms()
+                    .find(&fixture.original.id)
+                    .is_none()
+            );
+            assert_eq!(fixture.pair.mac.record().members, fixture.original.members);
+            fixture.assert_archived();
+        }
+    }
+}

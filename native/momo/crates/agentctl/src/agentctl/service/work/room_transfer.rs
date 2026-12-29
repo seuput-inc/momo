@@ -31,6 +31,8 @@ const OUTGOING: &str = "outgoing.json";
 
 pub(in crate::agentctl::service) struct Transfers {
     store: Store,
+    #[cfg(test)]
+    pub(super) interrupt: std::sync::Mutex<Option<&'static str>>,
     #[cfg(all(test, unix))]
     pub(super) fail_sync: std::sync::Mutex<Option<&'static str>>,
     owner: Mutex<Option<Attempt>>,
@@ -40,9 +42,21 @@ pub(in crate::agentctl::service) struct Transfers {
 }
 
 impl Transfers {
+    #[cfg(test)]
+    fn checkpoint(&self, point: &str) -> R<()> {
+        let mut stop = self.interrupt.lock().unwrap();
+        if *stop == Some(point) {
+            *stop = None;
+            return fail("Simulated shutdown");
+        }
+        Ok(())
+    }
+
     pub(in crate::agentctl::service) fn new(items: Option<&Path>) -> Self {
         Self {
             store: Store::new(items),
+            #[cfg(test)]
+            interrupt: Default::default(),
             #[cfg(all(test, unix))]
             fail_sync: Default::default(),
             owner: Mutex::default(),
@@ -702,7 +716,11 @@ impl AgentControl {
                             )?;
                         }
                         self.install(peer, &key, &token, &bytes, &mut receipt)?;
+                        #[cfg(test)]
+                        self.transfers.checkpoint("published")?;
                         self.finish_registration(&receipt, peer, &token, &staged)?;
+                        #[cfg(test)]
+                        self.transfers.checkpoint("registered")?;
                         receipt.phase = Decision::Moved;
                         #[cfg(all(test, unix))]
                         self.before_transfer_write("moved");
