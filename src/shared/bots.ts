@@ -397,6 +397,10 @@ export interface Item {
 
 /** A native owner's exact choice. Keys and values are bot ids, never display names. */
 export interface RoomTransferPlan {
+	/** Source id to existing target member id. Both ids remain distinct in history. */
+	roles?: Record<string, string>;
+	/** Refuse if any of these exact members is no longer paused. */
+	paused?: string[];
 	id: string;
 	target: string;
 	mapping: Record<string, string>;
@@ -407,6 +411,7 @@ export interface RoomTransferPlan {
 
 export type RoomTransferRequest =
 	| { action: "roomTransfer"; step: "status" }
+	| { action: "roomTransfer"; step: "archive"; id: string }
 	| ({ action: "roomTransfer"; step: "preview" | "commit" | "resume" | "abort"; token?: string } & RoomTransferPlan);
 
 export interface RoomTransferResult {
@@ -426,6 +431,29 @@ export interface BotsState {
 	madeRoom?: Pick<Room, "id" | "device">;
 	/** Only present on a reply to the native owner's transfer command. */
 	roomTransfer?: RoomTransferResult;
+	roomArchive?: {
+		source: string;
+		mapping: Record<string, string>;
+		boards: {
+			sourceBot: string;
+			targetBot: string;
+			paused: boolean;
+			items: {
+				sourceItem: string;
+				number: number;
+				title: string;
+				status: string;
+				description?: string | null;
+				doneMeans?: string | null;
+				events: Record<string, unknown>[];
+			}[];
+			chats: {
+				kind: "home" | "room" | "other";
+				messages: { role: "user" | "assistant" | "report"; text: string; at: number | null }[];
+			}[];
+		}[];
+		questions: Record<string, unknown>[];
+	};
 	roomTransfers?: (RoomTransferPlan & { name: string; token: string })[];
 	/** `roomModel`'s reply only: the members that did not take the model, and why. */
 	roomModelNotSet?: { bot: string; name: string; reason: "offline" | "old" | "missing" | "failed" }[];
