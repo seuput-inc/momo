@@ -20,6 +20,20 @@ describe("RunBotCards", () => {
 		expect(html).toContain("pe-(--sc-editorial-edge)");
 	});
 
+	it.each([
+		{ action: "set", ask: "Choose a date" },
+		{ action: "set", asks: [{ question: "Choose a date" }] },
+	])("keeps the link to an owner question outside a folded run ($action)", args => {
+		const messages: AgentMessage[] = [
+			{
+				role: "assistant",
+				timestamp: 1,
+				content: [{ type: "toolCall", id: "ask", name: AGENT_CONTROL_TOOLS.item, arguments: args }],
+			},
+		];
+		expect(renderToStaticMarkup(<RunBotCards messages={messages} />)).toContain("data-run-bot-cards");
+	});
+
 	it("draws nothing for a run without a card", () => {
 		const messages = [
 			{ role: "assistant", content: [{ type: "toolCall", id: "call-1", name: "bash", arguments: {} }] },

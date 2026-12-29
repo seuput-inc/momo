@@ -403,6 +403,83 @@ describe("a bot chat on this computer or a paired host", () => {
 		return tabId;
 	}
 
+	it.each(["ordinary", "local", "paired-host"])(
+		"folds item activity once in call order, live and restored (%s)",
+		async view => {
+			await open(view === "ordinary" ? undefined : botTab(view === "local" ? undefined : view));
+			const name = "momo_item";
+			const actions = [...Array<string>(9).fill("set"), "add", "comment", "done"];
+			const calls = actions.map((action, i) => ({
+				type: "toolCall" as const,
+				id: `change-${i}`,
+				name,
+				arguments: { action, item: String(i + 1), text: "Review comment" },
+			}));
+			const user: AgentMessage = { role: "user", content: "Update the board", timestamp: 1 };
+			const call: AgentMessage = { role: "assistant", content: calls, stopReason: "toolUse", timestamp: 2 };
+			const results = calls.map(
+				({ id }, i): AgentMessage => ({
+					role: "toolResult",
+					toolName: name,
+					toolCallId: id,
+					timestamp: 3 + i,
+					isError: false,
+					content: [{ type: "text", text: `Item #${i + 1} [planned] Task ${i + 1}` }],
+				}),
+			);
+			const reply: AgentMessage = {
+				role: "assistant",
+				content: "Board updated.",
+				timestamp: 20,
+				stopReason: "stop",
+			};
+			stream.served = [user, call, ...results, reply];
+			await play([
+				{ type: "agent_start" },
+				{ type: "turn_start" },
+				{ type: "message_end", message: user },
+				{ type: "message_end", message: call },
+				...calls.flatMap(({ id, arguments: args }, i): AgentSessionEvent[] => [
+					{ type: "tool_execution_start", toolCallId: id, toolName: name, args },
+					{ type: "tool_execution_end", toolCallId: id, toolName: name, result: results[i], isError: false },
+					{ type: "message_end", message: results[i]! },
+				]),
+			]);
+			expect(host.querySelector("[data-run-bot-cards]")).toBeNull();
+			await play([
+				{ type: "message_end", message: reply },
+				{ type: "agent_end", messages: stream.served },
+			]);
+			const check = async () => {
+				const header = host.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+				if (!header) throw new Error("missing work card");
+				expect(host.querySelector("[data-bot-card-item]")).toBeNull();
+				expect(host.textContent).toContain("Board updated.");
+				await act(async () => header.click());
+				await act(async () => vi.dynamicImportSettled());
+				const items = [...host.querySelectorAll("[data-bot-card-item]")];
+				expect(items.map(item => item.closest("[data-tool-call-id]")?.getAttribute("data-tool-call-id"))).toEqual(
+					calls.map(call => call.id),
+				);
+				expect(items.every(item => !!item.querySelector("button") === (view !== "ordinary"))).toBe(true);
+				expect(host.textContent?.match(/Review comment/g)).toHaveLength(1);
+				const toggle = host.querySelector<HTMLButtonElement>("[data-tool-call-id=change-0] .omp-tool-header");
+				await act(async () => toggle?.click());
+				expect(toggle?.getAttribute("aria-expanded")).toBe("true");
+				await act(async () => toggle?.click());
+				await act(async () => header.click());
+				expect(host.querySelector("[data-bot-card-item]")).toBeNull();
+			};
+			await check();
+			await act(async () => {
+				useMessagesStore.getState().reset();
+				useToolsStore.getState().reset();
+			});
+			await act(async () => hydrateSession());
+			await check();
+		},
+	);
+
 	it.each([undefined, "paired-host"])(
 		"drops a stale model wait when the home turn settles (device %s)",
 		async device => {

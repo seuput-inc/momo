@@ -41,6 +41,7 @@ import { lastNonBlankLine } from "../tools/renderers/live-lines";
 import { DiffStatChip, ToolPathTarget } from "../tools/ToolCard";
 import { getToolHeader, type ToolHeader } from "../tools/tool-header";
 import { ToolBodyPlaceholder, useToolRegistry } from "../tools/tool-loader";
+import { type InlineSteps, LivePreviewContext } from "./live-preview-context";
 import { ChildrenAtWork, waitsOnChildren } from "./work/ChildrenAtWork";
 import { CoordinationSub } from "./work/CoordinationSub";
 import { isCoordination } from "./work/coordination";
@@ -121,9 +122,7 @@ function agentHasOutput(node: SubagentNode, store: SubagentsStore) {
 	);
 }
 
-// Only a wait line shares the three slots. A streaming reply or agent lane shows progress outside the list.
-type InlineSteps = "thinking" | "tools" | "progress";
-export const LivePreviewContext = createContext<InlineSteps | "wait" | null>(null);
+export { LivePreviewContext } from "./live-preview-context";
 
 /** The top-level card lends its strip row to a lane the reader opened, so only one strip ever shows.
     `undefined`: not inside a lane; `null`: inside a lane that draws no strip (auto-followed, or its

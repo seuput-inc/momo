@@ -28,6 +28,15 @@ export function botTarget(toolName: string, args: Record<string, unknown>): { na
 	return { name: match[1].trim(), ...(match[2] ? { device: match[2].trim() } : {}) };
 }
 
+/** Item questions need a visible link to the panel even when the run is folded. */
+export function itemAsksOwner(args: Record<string, unknown>): boolean {
+	return text(args.action) === "set" && (!!text(args.ask) || (Array.isArray(args.asks) && args.asks.length > 0));
+}
+
+export function isRunActivity(kind: BotCardKind | null, args: Record<string, unknown>): boolean {
+	return kind === "itemNotes" && !itemAsksOwner(args);
+}
+
 /** The card kind a tool call draws as, or null for an ordinary tool row. */
 export function botCardOf(toolName: string, args: Record<string, unknown>): BotCardKind | null {
 	switch (toolName) {
@@ -86,10 +95,7 @@ export function BotToolCard(props: {
 	);
 }
 
-/**
- * Set inside a work run: its tool rows stay rows there, since the run's bot cards show under it (`RunBotCards`), where
- * Create bot or Sign in is seen without opening the run.
- */
+/** Inside a run, only activity cards belong to the timeline. Other cards stay below the summary. */
 export const BotCardsInRun = createContext(false);
 
 /** A finished run's bot cards, in call order, under the run, inside the turn's column like the run's own row. */
@@ -98,16 +104,24 @@ export function RunBotCards({ messages }: { messages: readonly AgentMessage[] })
 	if (useSessionRuntime()?.readOnly) return null;
 	const calls = messages.flatMap(message =>
 		message.role === "assistant" && Array.isArray(message.content)
-			? message.content.flatMap(block =>
-					block.type === "toolCall" && botCardOf(block.name, block.arguments ?? {}) ? [block] : [],
-				)
+			? message.content.flatMap(block => {
+					if (block.type !== "toolCall") return [];
+					const args = block.arguments ?? {};
+					const kind = botCardOf(block.name, args);
+					return kind && !isRunActivity(kind, args) ? [block] : [];
+				})
 			: [],
 	);
 	if (calls.length === 0) return null;
 	return (
 		<div className="flex flex-col ps-(--sc-editorial-inset) pe-(--sc-editorial-edge)" data-run-bot-cards>
 			{calls.map(call => (
-				<RunBotCard args={call.arguments ?? {}} entryKey={toolEntryKey(call)} key={call.id} toolName={call.name} />
+				<RunBotCard
+					args={call.arguments ?? {}}
+					entryKey={toolEntryKey(call)}
+					key={toolEntryKey(call)}
+					toolName={call.name}
+				/>
 			))}
 		</div>
 	);
