@@ -1210,11 +1210,11 @@ async fn a_review_that_holds_the_item_retires_without_throwaway() {
     result.unwrap();
     assert_eq!(closed.as_deref(), Some("work1"));
     assert!(
-        asked
+        !asked
             .lock()
             .unwrap()
             .iter()
-            .any(|(method, args)| method == "deleteStored" && args["session"]["path"] == WORK)
+            .any(|(method, _)| method == "deleteStored")
     );
 }
 
@@ -1269,13 +1269,11 @@ async fn follow_up_after_review(tree: bool) {
     result.unwrap();
     assert_eq!(closed.as_deref(), Some("look1"));
     assert!(
-        asked
+        !asked
             .lock()
             .unwrap()
             .iter()
-            .any(|(method, args)| method == "deleteStored"
-                && args["session"]["path"] == LOOK
-                && args["onlyIfClosed"] == true)
+            .any(|(method, _)| method == "deleteStored")
     );
     assert_eq!(
         control
@@ -1327,10 +1325,10 @@ async fn follow_up_after_review(tree: bool) {
     assert!(!finish.is_error, "{}", finish.text);
     assert_eq!(closed.as_deref(), Some("work1"));
     assert!(
-        asked
+        !asked
             .lock()
             .unwrap()
             .iter()
-            .any(|(method, args)| method == "deleteStored" && args["session"]["path"] == WORK)
+            .any(|(method, _)| method == "deleteStored")
     );
 }

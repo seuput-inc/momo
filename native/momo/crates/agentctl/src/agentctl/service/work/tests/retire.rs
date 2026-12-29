@@ -1,4 +1,4 @@
-//! #602: a finished item's workers retire whole (tab closed, saved session deleted) whatever closed their tab first,
+//! #602: a finished item's workers close with their saved sessions intact whatever closed their tab first,
 //! whenever they rest, and after a relaunch; what the person typed into and an unlanded worktree never go.
 
 use super::*;
@@ -328,17 +328,13 @@ fn closes_of(asked: &Asked) -> Vec<String> {
         .collect()
 }
 
-async fn until_deleted(log: &Log, count: usize) {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-    while log.lock().unwrap().len() < count && tokio::time::Instant::now() < deadline {
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
+fn settled_checkout(control: &AgentControl, path: &str) -> bool {
+    control.mem().stored_judged.get(&(None, path.into())) == Some(&f64::INFINITY)
 }
 
-/// ① The desktop's pile: a bot's worker in the home folder (no git, `worktree: false`) whose tab had closed before
-/// the bot marked its item done kept its saved session for good, because `momo_item done` only looked for a tab.
+/// A tab closed before its item did. Its stored session stays in the catalog.
 #[tokio::test]
-async fn a_non_git_worker_whose_tab_closed_first_is_deleted_when_its_item_is_done() {
+async fn a_non_git_worker_whose_tab_closed_first_keeps_its_journal_after_item_done() {
     let root = Scratch::new();
     let home = root.0.join("home");
     std::fs::create_dir_all(&home).unwrap();
@@ -392,13 +388,18 @@ async fn a_non_git_worker_whose_tab_closed_first_is_deleted_when_its_item_is_don
         )
         .await;
     assert!(!done.is_error, "{}", done.text);
-    until_deleted(&deleted, 1).await;
-
-    assert_eq!(deletes(&deleted), vec![journal.clone()]);
-    assert_eq!(deleted.lock().unwrap()[0]["onlyIfClosed"], true);
-    assert_eq!(
-        control.fates().of(&journal, None).map(|fate| fate.state),
-        Some(FateState::Deleted)
+    control.retire_stored_workers().await;
+    assert!(deletes(&deleted).is_empty());
+    assert!(control.fates().of(&journal, None).is_none());
+    let rows = control.host.stored(None, None).await.unwrap();
+    assert_eq!(rows[0].path, journal);
+    assert!(
+        !control
+            .host
+            .stored_messages(&rows[0])
+            .await
+            .unwrap()
+            .is_empty()
     );
     // Its tab was gone: nothing was closed for it.
     assert!(
@@ -483,7 +484,7 @@ async fn a_worker_running_at_item_done_retires_at_its_idle_edge_while_the_bot_wo
     let (swept, closed) = tokio::join!(control.auto_close("bot1"), world.close_on_view(&asked));
     swept.unwrap();
     assert_eq!(closed.as_deref(), Some("work1"));
-    assert_eq!(deletes(&deleted), vec!["/s/work.jsonl".to_owned()]);
+    assert!(deletes(&deleted).is_empty());
 }
 
 /// ③ What earlier launches left: a done item's worker with no tab, and a restored worker whose opener (the bot's
@@ -533,16 +534,17 @@ async fn the_sweep_retires_what_a_relaunch_left_of_finished_items() {
         work("/s/orphan.jsonl", "orph1"),
     );
 
-    // The sweep's stored pass: the tab-less one goes; the one a tab holds is the tab path's.
+    // The sweep's stored pass: the tab-less one stays readable; the one a tab holds is the tab path's.
     control.retire_stored_workers().await;
-    assert_eq!(deletes(&deleted), vec![saved.clone()]);
+    assert!(deletes(&deleted).is_empty());
+    assert!(settled_checkout(&control, "codex-left-before"));
 
     // The sweep passes each opener; this one's tab is gone.
     let (swept, closed) = tokio::join!(control.auto_close("bot-gone"), world.close_on_view(&asked));
     swept.unwrap();
     assert_eq!(closed.as_deref(), Some("orph1"));
-    until_deleted(&deleted, 2).await;
-    assert_eq!(deletes(&deleted), vec![saved, "/s/orphan.jsonl".to_owned()]);
+    assert!(deletes(&deleted).is_empty());
+    assert!(settled_checkout(&control, "/s/orphan.jsonl"));
 }
 
 /// ④ The person's typing anywhere in a saved worker, an unlanded Momo worktree, a hidden session and a paired host's
@@ -1040,7 +1042,8 @@ async fn a_saved_worker_written_to_while_it_is_judged_is_not_deleted() {
         let (control, _) = rig_files(world, Caps::default(), &retire_files(&root), reply);
         finished_item(&control, "saved", "done", work(&path, "gone"));
         control.retire_stored_workers().await;
-        assert_eq!(deletes(&deleted).is_empty(), written);
+        assert!(deletes(&deleted).is_empty());
+        assert_eq!(settled_checkout(&control, &path), !written);
     }
 }
 
@@ -1154,21 +1157,20 @@ async fn a_restored_worker_whose_bot_chat_never_came_back_retires_with_the_sweep
     let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
     assert_eq!(closed.as_deref(), Some("left1"));
     control.retire_leftovers().await;
-    until_deleted(&deleted, 1).await;
 
-    assert_eq!(deletes(&deleted), vec!["/s/left.jsonl".to_owned()]);
+    assert!(deletes(&deleted).is_empty());
     assert_eq!(closes_of(&asked), vec!["left1".to_owned()]);
     assert_eq!(
         control
             .fates()
             .of("/s/left.jsonl", None)
             .map(|fate| fate.state),
-        Some(FateState::Deleted)
+        Some(FateState::Closed)
     );
 }
 
 /// ⑥ Only a worktree Momo made goes with a retired session. A worker that worked in the person's own linked worktree
-/// (`worktree: false` in their checkout) loses its saved session alone: the folder, its untracked file and its branch
+/// (`worktree: false` in their checkout) keeps its saved session: the folder, its untracked file and its branch
 /// are never offered to a removal. A subfolder of Momo's worktree that git cannot place now (a rebase stopped midway,
 /// a detached HEAD) keeps its session rather than reading as a plain folder.
 #[tokio::test]
@@ -1256,7 +1258,10 @@ async fn a_persons_own_worktree_is_never_removed_and_an_unreadable_momo_worktree
 
     control.retire_stored_workers().await;
 
-    assert_eq!(deletes(&deleted), vec!["/s/mine.jsonl".to_owned()]);
+    assert!(deletes(&deleted).is_empty());
+    assert!(settled_checkout(&control, "/s/mine.jsonl"));
+    assert!(!settled_checkout(&control, "/s/rebasing.jsonl"));
+    assert!(!settled_checkout(&control, "/s/detached.jsonl"));
     assert!(removals_of(&asked).is_empty(), "{:?}", removals_of(&asked));
     assert!(mine.join("notes.txt").exists());
     assert!(
@@ -1463,7 +1468,8 @@ async fn a_session_whose_reopening_the_removal_refused_is_not_deleted() {
 
     marks::opened(&file);
     control.retire_stored_workers().await;
-    assert_eq!(deletes(&deleted), vec![file]);
+    assert!(deletes(&deleted).is_empty());
+    assert_eq!(removals_of(&asked).len(), 2);
 }
 
 /// The spellings Windows gives one session file (a drive letter's case, `\` or `/`, a `\\?\` prefix) are one worker
@@ -1633,7 +1639,11 @@ async fn bot_workers_require_a_delivered_finish_before_retirement() {
         if retire {
             let (_, closed) = tokio::join!(sweep, world.close_on_view(&asked));
             assert_eq!(closed.as_deref(), Some("work1"), "{case}");
-            assert_eq!(deletes(&deleted), ["/s/work.jsonl"], "{case}");
+            assert_eq!(
+                deletes(&deleted).len(),
+                usize::from(case == "throwaway"),
+                "{case}"
+            );
         } else {
             sweep.await;
             assert!(deletes(&deleted).is_empty(), "{case}");
@@ -1699,13 +1709,7 @@ async fn an_orphan_review_requires_a_bot_spawn_and_a_saved_delivery() {
     assert_eq!(closed.as_deref(), Some("review"));
     assert_eq!(closes_of(&asked), ["review"]);
     let log = asked.lock().unwrap();
-    let deletes: Vec<_> = log
-        .iter()
-        .filter(|(name, _)| name == "deleteStored")
-        .collect();
-    assert_eq!(deletes.len(), 1);
-    assert_eq!(deletes[0].1["session"]["path"], "/s/review.jsonl");
-    assert_eq!(deletes[0].1["onlyIfClosed"], true);
+    assert!(!log.iter().any(|(name, _)| name == "deleteStored"));
 }
 
 #[tokio::test]
@@ -1749,17 +1753,19 @@ async fn sweep_reclaims_multiple_spawned_reviews_but_never_edits_the_shared_chec
         std::fs::read_to_string(repo.join("untracked")).unwrap(),
         "keep"
     );
-    let log = asked.lock().unwrap();
-    let mut deleted: Vec<_> = log
-        .iter()
-        .filter(|(method, _)| method == "deleteStored")
-        .map(|(_, args)| args["session"]["path"].as_str().unwrap())
-        .collect();
-    deleted.sort_unstable();
-    assert_eq!(
-        deleted,
-        ["/s/holder.jsonl", "/s/review1.jsonl", "/s/review2.jsonl"]
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "deleteStored")
     );
+    assert!(settled_checkout(&control, "/s/holder.jsonl"));
+    assert!(settled_checkout(&control, "/s/review1.jsonl"));
+    assert!(settled_checkout(&control, "/s/review2.jsonl"));
+    assert!(!settled_checkout(&control, "/s/waiting.jsonl"));
+    assert!(!settled_checkout(&control, "/s/handed.jsonl"));
+    assert!(!settled_checkout(&control, "/s/active.jsonl"));
 }
 
 #[tokio::test]
@@ -1893,13 +1899,15 @@ async fn legacy_boot_uses_the_openers_journal_after_item_and_outbox_expired() {
         std::fs::read_to_string(repo.join("untracked")).unwrap(),
         "keep"
     );
-    let log = asked.lock().unwrap();
-    let deleted: Vec<_> = log
-        .iter()
-        .filter(|(method, _)| method == "deleteStored")
-        .map(|(_, args)| args["session"]["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(deleted, ["/s/asleep.jsonl", "/s/old.jsonl"]);
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "deleteStored")
+    );
+    assert!(settled_checkout(&control, "/s/old.jsonl"));
+    assert!(!settled_checkout(&control, "/s/stale.jsonl"));
 }
 
 #[tokio::test]
@@ -1943,13 +1951,15 @@ async fn old_closed_items_recover_the_matching_auto_report_after_losing_the_bot_
             .unwrap();
     }
     control.retire_leftovers().await;
-    let log = asked.lock().unwrap();
-    let deleted: Vec<_> = log
-        .iter()
-        .filter(|(method, _)| method == "deleteStored")
-        .map(|(_, args)| args["session"]["path"].as_str().unwrap())
-        .collect();
-    assert_eq!(deleted, ["/s/closed.jsonl"]);
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| name == "deleteStored")
+    );
+    assert!(settled_checkout(&control, "/s/closed.jsonl"));
+    assert!(!settled_checkout(&control, "/s/old.jsonl"));
 }
 
 fn dispatch_run(answer: &str, reason: &str) -> Value {
@@ -2077,10 +2087,7 @@ async fn a_conflict_does_not_stop_a_live_home_sweep_or_repost_a_legacy_receipt()
         .collect();
     assert_eq!(reports, ["failed"]);
     assert_eq!(closed.as_deref(), Some("old"));
-    assert!(
-        log.iter()
-            .any(|(m, a)| m == "deleteStored" && a["session"]["path"] == listed)
-    );
+    assert!(!log.iter().any(|(m, _)| m == "deleteStored"));
 }
 
 #[tokio::test]
@@ -2126,4 +2133,95 @@ async fn windows_item_receipts_match_the_original_wire_path_and_terminal_failure
                 .await
         );
     }
+}
+
+/// v0.12.0 saved openedBy and formerIds, before agentOpened existed. A saved
+/// session alone also fits a person's reopen. Only the original assignment fits all three.
+#[tokio::test]
+async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
+    let root = Scratch::new();
+    let cases = [
+        "worker", "reopened", "other", "typed", "waiting", "stale", "busy", "home", "missing",
+    ];
+    let tabs: Vec<_> = cases
+        .iter()
+        .map(|id| {
+            let mut t = restored_worker(id, &format!("/s/{id}.jsonl"), &root.0);
+            t.as_object_mut().unwrap().remove("agentWorker");
+            t["formerIds"] = json!([format!("old-{id}")]);
+            match *id {
+                "reopened" => t["formerIds"] = json!(["unrelated"]),
+                "other" => t["openedBySession"] = json!("/s/other.jsonl"),
+                "busy" => t["busy"] = json!(true),
+                "home" => t["botChatId"] = json!("ada"),
+                _ => {}
+            }
+            t
+        })
+        .collect();
+    let window: serde_json::Map<_, _> = cases
+        .iter()
+        .map(|id| (id.to_string(), json!("w")))
+        .collect();
+    let state = json!({"enabled":true,"tabs":tabs,"windowOf":window});
+    let folder = root.0.clone();
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, args| match method {
+            "stored" => Some(json!([row("/s/worker.jsonl", &folder)])),
+            "storedMessages" => Some(match args["session"]["path"].as_str().unwrap() {
+                "/s/typed.jsonl" => typed_run(),
+                "/s/waiting.jsonl" => json!([
+                    {"role":"user","attribution":"agent","content":"[momo dispatch d1: task]"},
+                    {"role":"assistant","content":[{"type":"toolCall","id":"q","name":"momo_report","arguments":{"kind":"question"}}]},
+                    {"role":"assistant","content":"Result: ok","stopReason":"stop"}
+                ]),
+                _ => dispatch_run("Result: ok", "stop"),
+            }),
+            "exited" | "deleteStored" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    let world = World::new(&control, state);
+    for id in cases {
+        let session = format!("/s/{id}.jsonl");
+        finished_item(&control, id, "done", work(&session, &format!("old-{id}")));
+        if id == "missing" {
+            continue;
+        }
+        control
+            .items()
+            .change(id, |item| {
+                let event = item.event("2026-12-08T00:00:00Z", "bot", "worker", None);
+                event.link = Some(session.clone());
+                event.state = Some("done".into());
+                event.report = Some(super::super::super::messages::report_id(&[
+                    &session,
+                    "/s/bot.jsonl",
+                    "done",
+                    if id == "stale" { "d2" } else { "d1" },
+                    "Result: ok",
+                ]));
+            })
+            .unwrap();
+    }
+    let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
+    assert_eq!(closed.as_deref(), Some("worker"));
+    control.retire_leftovers().await;
+    assert_eq!(closes_of(&asked), ["worker"]);
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| method == "deleteStored")
+    );
+    let rows = control.host.stored(None, None).await.unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        control.host.stored_messages(&rows[0]).await.unwrap().len(),
+        2
+    );
 }

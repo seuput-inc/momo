@@ -667,14 +667,11 @@ async fn non_omp_workers_retire_on_item_done_and_merge_across_all_backends() {
             vec!["momo/agent/w".to_owned()],
             "{tag} ({status}) worktree should be removed"
         );
-        let deleted_rows = deleted.lock().unwrap().clone();
+        assert!(deleted.lock().unwrap().is_empty(), "{tag} ({status})");
         assert_eq!(
-            deleted_rows.len(),
-            1,
-            "{tag} ({status}) native journal should be deleted"
+            control.fates().of(native_id, None).unwrap().state,
+            crate::agentctl::journal::session_fates::FateState::Closed
         );
-        assert_eq!(deleted_rows[0]["path"], native_id);
-        assert_eq!(deleted_rows[0]["nativeHandle"]["nativeId"], native_id);
 
         // Pruning deleted sessions removes the retired worker from bots.json too.
         assert!(control.bots().forget_sessions(|path, _| path == native_id));
@@ -789,7 +786,7 @@ async fn done_report_mail_reminds_coordinator_to_close_working_item() {
 }
 
 #[tokio::test]
-async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_delete_journal() {
+async fn worktree_false_pending_promoted_and_restored_native_workers_preserve_journals() {
     use crate::agent::journal::cli_journal_id;
     use crate::agent::{BackendId, DirectApiProvider, ProviderCliKind};
 
@@ -945,12 +942,7 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
         let (done, ()) = tokio::join!(done, close_watch);
         assert!(!done.is_error, "{}", done.text);
         assert_eq!(*closed.lock().unwrap(), vec!["work1".to_owned()]);
-        let rows = deleted.lock().unwrap().clone();
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0]["path"], real_id);
-        assert_eq!(rows[0]["device"], "mac-mini");
-        assert_eq!(rows[0]["nativeHandle"]["nativeId"], real_id);
-        assert_eq!(rows[0]["nativeHandle"]["backend"], json!(claude));
+        assert!(deleted.lock().unwrap().is_empty());
         receiver.lock().unwrap().take();
     }
 
@@ -1073,7 +1065,7 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
         receiver.lock().unwrap().take();
     }
 
-    // Case 3: restored `worktree: true` Direct API worker whose landed worktree is removed also deletes its journal.
+    // Case 3: restored `worktree: true` Direct API worker keeps its journal after removing a landed worktree.
     {
         let root = Scratch::new();
         let files = flow_files(&root);
@@ -1172,10 +1164,7 @@ async fn worktree_false_pending_promoted_and_restored_native_workers_retire_and_
         let (auto_res, ()) = tokio::join!(control.auto_close("bot1"), close_watch);
         auto_res.unwrap();
         assert_eq!(*removed_wt.lock().unwrap(), vec!["momo/agent/w".to_owned()]);
-        let rows = deleted.lock().unwrap().clone();
-        assert_eq!(rows.len(), 1, "{rows:?}");
-        assert_eq!(rows[0]["path"], native_id);
-        assert_eq!(rows[0]["nativeHandle"]["nativeId"], native_id);
+        assert!(deleted.lock().unwrap().is_empty());
         receiver.lock().unwrap().take();
     }
 }
@@ -1278,11 +1267,11 @@ async fn an_open_item_or_unconfirmed_cancel_vetoes_even_throwaway_native_workers
 }
 
 #[tokio::test]
-async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close() {
+async fn delivered_one_off_work_keeps_history_after_a_safe_close() {
     use crate::agent::{BackendId, ProviderCliKind};
     let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
     let native = "reopened-worker";
-    for (case, delete) in [
+    for (case, close) in [
         ("done", true),
         ("image", true),
         ("throwaway", true),
@@ -1411,28 +1400,39 @@ async fn delivered_one_off_work_disappears_from_storage_only_after_a_safe_close(
             .iter()
             .filter(|(method, _)| method == "deleteStored")
             .collect();
+        let delete = close && case.starts_with("throwaway");
         assert_eq!(deleted.len(), usize::from(delete), "{case}: {log:?}");
+        if close && !delete {
+            let fate = control
+                .fates()
+                .of(&worker.session, worker.device.as_deref())
+                .unwrap();
+            assert_eq!(
+                fate.state,
+                crate::agentctl::journal::session_fates::FateState::Closed,
+                "{case}"
+            );
+            assert_eq!(fate.session.device, worker.device);
+        }
         if case == "reopened" {
             assert!(log.iter().any(|(method, _)| method == "release"));
         }
-        if delete {
+        if close {
             let state = control.host.state();
             assert_eq!(
                 super::super::bots::worker_json(&worker, &state.tabs, None)["state"],
                 "closed",
                 "{case}"
             );
+        }
+        if delete {
             assert_eq!(deleted[0].1["session"]["path"], worker.session);
             assert_eq!(deleted[0].1["onlyIfClosed"], true);
             assert!(!log.iter().any(|(method, _)| method == "recordClosed"));
-            if case == "peer" {
-                assert_eq!(deleted[0].1["session"]["device"], "peer");
-                assert_eq!(deleted[0].1["session"]["path"], "momo-journal:codex:worker");
-            }
         }
         assert_eq!(
             log.iter().any(|(method, _)| method == "removeSafeWorktree"),
-            tree && delete,
+            tree && close,
             "{case}"
         );
     }
