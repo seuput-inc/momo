@@ -88,7 +88,7 @@ function Probe({ text, filePaths, commands }: { text: string; filePaths: string[
 			ref={el => {
 				ref.current = el;
 				// linkedom has no selection model: the caret is at the end of the draft.
-				if (el)
+				if (el && !Object.hasOwn(el, "selectionStart"))
 					Object.defineProperties(el, {
 						selectionStart: { value: text.length, configurable: true },
 						selectionEnd: { value: text.length, configurable: true },
@@ -141,6 +141,29 @@ afterEach(async () => {
 });
 
 describe("the / menu", () => {
+	it("skips keyup at the range already read for typing, but follows selection and caret moves", async () => {
+		const { menu } = await derive("/pla");
+		const field = document.querySelector("textarea");
+		if (!field) throw new Error("Missing field");
+		const move = async (start: number, end: number, event: string) => {
+			Object.defineProperties(field, {
+				selectionStart: { value: start, configurable: true },
+				selectionEnd: { value: end, configurable: true },
+			});
+			await act(async () => {
+				field.dispatchEvent(new Event(event));
+			});
+		};
+		await move(4, 4, "keyup");
+		expect(latest.menu).toBe(menu);
+		await move(1, 4, "select");
+		expect(latest.menu).toBeNull();
+		await move(1, 1, "keyup");
+		expect(latest.menu?.items).toHaveLength(COMMANDS.length);
+		await move(4, 4, "click");
+		expect(labels(latest.menu)).toEqual(["/plan"]);
+	});
+
 	it("lists every command for a bare slash, with nothing left to scroll to or hide", async () => {
 		const { menu } = await derive("/");
 		expect(menu?.items).toHaveLength(COMMANDS.length);

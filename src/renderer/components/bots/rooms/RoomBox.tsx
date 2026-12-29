@@ -36,6 +36,7 @@ import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../co
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
 import { sendSlot } from "../../layout/composer/send-slot";
+import { LONG_DRAFT_CHARS, useDraftValue } from "../../layout/composer/use-draft-value";
 import { useStopHint } from "../../layout/composer/use-stop-hint";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
 import { BotAvatar } from "../BotAvatar";
@@ -135,6 +136,7 @@ export function RoomBox({
 	const [index, setIndex] = useState(0);
 	const [closed, setClosed] = useState<number | null>(null);
 	const field = useRef<HTMLTextAreaElement>(null);
+	useDraftValue(field, text);
 	const place = useRef<number | null>(null);
 	const listId = useId();
 	const boxRef = useRef<HTMLDivElement>(null);
@@ -317,6 +319,7 @@ export function RoomBox({
 							"omp-composer-input block w-full resize-none bg-transparent text-sc-lg break-keep text-(--sc-text) outline-none placeholder:text-(--sc-text-subtle) focus-visible:outline-none",
 							FIELD_SIZING_SUPPORTED ? "min-h-6" : "max-h-[40vh] min-h-6",
 						)}
+						data-long={text.length > LONG_DRAFT_CHARS || undefined}
 						data-sizing={FIELD_SIZING_SUPPORTED ? "content" : undefined}
 						onBlur={() => setClosed(query?.start ?? null)}
 						onChange={event => {
@@ -347,7 +350,6 @@ export function RoomBox({
 						ref={field}
 						role="combobox"
 						rows={1}
-						value={text}
 					/>
 				</div>
 				<div className="omp-composer-toolbar flex min-h-10 flex-nowrap items-center gap-0.5 px-1.5 pb-2">
