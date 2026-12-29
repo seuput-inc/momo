@@ -163,7 +163,7 @@ fn validate(room: &RoomRecord) -> Result<(), String> {
             .iter()
             .any(|id| !identifier(id) || id == "owner" || !members.insert(id))
         || room.owner_seen.is_some_and(|seq| seq > room.last_seq)
-        || room.seen.values().any(|seq| *seq > room.last_seq)
+        || (room.seen.values().chain(room.asked.values())).any(|seq| *seq > room.last_seq)
         || room.threads.values().any(|chat| chat.trim().is_empty())
         || room.last_seq == u64::MAX
     {
@@ -232,6 +232,7 @@ fn mapped(
     room.owner_seen.get_or_insert(room.last_seq);
     room.threads = rekey(room.threads, remap)?;
     room.seen = rekey(room.seen, remap)?;
+    room.asked = rekey(room.asked, remap)?;
     room.reviews = rekey(room.reviews, remap)?;
     for review in room.reviews.values_mut() {
         remap(&mut review.lead)?;

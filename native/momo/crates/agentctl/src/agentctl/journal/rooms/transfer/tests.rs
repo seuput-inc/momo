@@ -7,6 +7,7 @@ fn source() -> RoomRecord {
         members: vec!["old".into(), "resident".into(), "remote".into()],
         reply_mode: "bot:resident".into(),
         created_at: "2026-01-01T00:00:00Z".into(),
+        asked: [("old".to_owned(), 1)].into(),
         seen: BTreeMap::from([("old".into(), 2), ("resident".into(), 1)]),
         threads: BTreeMap::from([
             ("old".into(), "chat-1".into()),
@@ -134,6 +135,7 @@ fn two_journals_reopen_with_history_and_restore_without_touching_the_source() {
     expected.reply_mode = "bot:new".into();
     expected.seen.remove("old");
     expected.seen.insert("new".into(), 2);
+    expected.asked = [("new".to_owned(), 1)].into();
     expected.threads.remove("old");
     expected.threads.insert("new".into(), "chat-1".into());
     expected.reviews.get_mut("resident").unwrap().lead = "new".into();
