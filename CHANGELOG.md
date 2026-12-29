@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.18.59] - 2026-12-29
+
+Windows에서 여러 요청이 겹쳤을 때 도구 응답이 멈출 수 있던 문제를 개선했습니다. 연결 파이프를 만드는 데 실패하면 다시 시도합니다.
+
+- **비교 이미지** — 계정을 전환한 뒤에도 이전 대화의 비교 이미지가 다시 표시됩니다.
+- **Mac 미리보기** — 브라우저가 종료 요청에 응답하면 정상적으로 종료할 시간을 더 줍니다.
+
+<!-- en -->
+
+On Windows, Momo handles overlapping requests more reliably so tools are less likely to stop responding. If Momo can’t create a connection pipe, it tries again.
+
+- **Image comparisons** — Image comparisons in earlier conversations are visible again after you switch accounts.
+- **Mac Preview** — Momo gives the browser more time to exit cleanly after it acknowledges a request to close.
+
 ## [0.18.58] - 2026-12-29
 
 자동 안내 메시지를 새 요청으로 잘못 인식해 끝난 작업의 탭이 닫히지 않던 문제를 고쳤습니다.
