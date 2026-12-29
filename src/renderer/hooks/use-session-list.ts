@@ -32,7 +32,7 @@ export function useSessionList(
 ): SessionListResult {
 	const feed = sessionListFeed(scope, device);
 	useEffect(() => (read ? feed.retain() : undefined), [feed, read]);
-	const { sessions, isLoading, live, error, ownerCatalog } = useStore(feed.store);
+	const { sessions, isLoading, live, error, ownerCatalog } = useStore(feed.view);
 	return {
 		ownerCatalog,
 		sessions,

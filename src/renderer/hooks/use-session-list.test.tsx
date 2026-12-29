@@ -9,8 +9,9 @@ import { parseHTML } from "linkedom";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
+import { useStore } from "zustand";
 import type { SessionInfo } from "../../shared/ipc-types";
-import { resetSessionListFeeds } from "../stores/session-list";
+import { resetSessionListFeeds, sessionListFeed } from "../stores/session-list";
 import { advance } from "../test-support/clock";
 import { useSessionList } from "./use-session-list";
 
@@ -108,6 +109,42 @@ afterEach(async () => {
 });
 
 describe("useSessionList silent refresh", () => {
+	it("shows the latest byte count to a size subscriber without rendering the list (#1267)", async () => {
+		listResult = [session("/s/one.jsonl")];
+		installMockOmp();
+		const renders = vi.fn();
+		function List() {
+			const { sessions } = useSessionList("global");
+			renders();
+			return <span>{sessions[0]?.title}</span>;
+		}
+		function Bytes() {
+			const size = useStore(sessionListFeed("global").store, state => state.sessions[0]?.size);
+			return <span data-testid="bytes">{size}</span>;
+		}
+		container = document.createElement("div") as never;
+		document.body.appendChild(container as never);
+		root = createRoot(container as unknown as Element);
+		await act(async () => {
+			root.render(
+				<>
+					<List />
+					<Bytes />
+				</>,
+			);
+		});
+		await advance(0);
+		expect(probeText('[data-testid="bytes"]')).toBe("10");
+		renders.mockClear();
+		for (const size of [99, 120]) {
+			listResult = [{ ...listResult[0], size }];
+			onSessionsChanged?.({});
+			await advance(400);
+			expect(probeText('[data-testid="bytes"]')).toBe(String(size));
+		}
+		expect(renders).not.toHaveBeenCalled();
+	});
+
 	it("shows loading on first load, then refreshes in place without flickering it", async () => {
 		listResult = [session("/s/one.jsonl")];
 		installMockOmp();
@@ -205,13 +242,25 @@ describe("useSessionList silent refresh", () => {
 		expect(omp.sessions.list).toHaveBeenCalledTimes(2);
 		expect(seen.at(-1)).toBe(loaded);
 
-		// One row grows: only that row is replaced.
+		// A size-only refresh replaces the raw row without rendering either list subscriber.
+		const renders = seen.length;
 		listResult = [session("/s/one.jsonl"), { ...session("/s/two.jsonl"), size: 99 }];
 		await act(async () => {
 			onSessionsChanged?.({});
 		});
 		await advance(400);
+		const raw = sessionListFeed("global").store.getState().sessions;
+		expect(raw).not.toBe(loaded);
+		expect(raw[0]).toBe(loaded?.[0]);
+		expect(raw[1].size).toBe(99);
+		expect(seen).toHaveLength(renders);
+
+		// The next visible edit brings the current size with it.
+		listResult = [raw[0], { ...raw[1], title: "Updated" }];
+		await act(async () => onSessionsChanged?.({}));
+		await advance(400);
 		const next = seen.at(-1);
+		expect(next?.[1].title).toBe("Updated");
 		expect(next).not.toBe(loaded);
 		expect(next?.[0]).toBe(loaded?.[0]);
 		expect(next?.[1]?.size).toBe(99);

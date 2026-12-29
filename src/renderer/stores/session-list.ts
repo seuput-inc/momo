@@ -51,7 +51,10 @@ export interface SessionListState {
 }
 
 export interface SessionListFeed {
+	/** The exact host rows, including byte counts, for snapshots and readers that need file sizes. */
 	store: StoreApi<SessionListState>;
+	/** List and title subscribers do not display file sizes. */
+	view: Omit<StoreApi<SessionListState>, "setState">;
 	/** Hold the feed open (subscription + initial load); returns the release. */
 	retain: () => () => void;
 	refresh: (showSpinner?: boolean) => void;
@@ -91,6 +94,22 @@ function reconcile(previous: SessionInfo[], fetched: SessionInfo[], index: Sessi
 	return changed ? next : previous;
 }
 
+/** Compare consecutive raw lists once per feed, even when many views share it. */
+function sameListView(before: SessionListState, after: SessionListState): boolean {
+	if (
+		before.live !== after.live ||
+		before.ownerCatalog !== after.ownerCatalog ||
+		before.error !== after.error ||
+		before.isLoading !== after.isLoading ||
+		before.sessions.length !== after.sessions.length
+	)
+		return false;
+	return after.sessions.every((row, i) => {
+		const old = before.sessions[i];
+		return row === old || (row.size !== old.size && sameSessionRow({ ...old, size: row.size }, row));
+	});
+}
+
 /** A held list whose read failed reads again after this, doubling up to {@link READ_RETRY_MAX_MS}. */
 export const READ_RETRY_MS = 2_000;
 export const READ_RETRY_MAX_MS = 30_000;
@@ -106,6 +125,10 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 			? { sessions: seeded, isLoading: false, live: false, error: null }
 			: INITIAL_STATE,
 	);
+	const view = createStore<SessionListState>()(store.getState);
+	store.subscribe((next, previous) => {
+		if (!sameListView(previous, next)) view.setState(next, true);
+	});
 	/** The rows this feed last wrote to its snapshot (its first {@link SNAPSHOT_ROWS}, the objects themselves). */
 	let savedRows: readonly SessionInfo[] | null = null;
 	let saveTimer: number | undefined;
@@ -368,6 +391,7 @@ function createSessionListFeed(scope: SessionListScope, device: string | undefin
 
 	return {
 		store,
+		view,
 		retain,
 		refresh,
 		forgetSession: path => {

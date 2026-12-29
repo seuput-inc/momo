@@ -119,7 +119,7 @@ export function startTabStripSync(
 	const feedsNow = (): Map<string, SessionFeedView> => {
 		const views = new Map<string, SessionFeedView>();
 		for (const device of devicesOf(useTabsStore.getState().tabs))
-			views.set(device, sessionFeedView(sessionListFeed("global", device || undefined).store.getState()));
+			views.set(device, sessionFeedView(sessionListFeed("global", device || undefined).view.getState()));
 		return views;
 	};
 
@@ -127,7 +127,7 @@ export function startTabStripSync(
 		const devices = devicesOf(useTabsStore.getState().tabs);
 		for (const device of devices) {
 			if (unsubscribers.has(device)) continue;
-			unsubscribers.set(device, sessionListFeed("global", device || undefined).store.subscribe(check));
+			unsubscribers.set(device, sessionListFeed("global", device || undefined).view.subscribe(check));
 		}
 		for (const [device, stop] of unsubscribers)
 			if (!devices.has(device)) {
