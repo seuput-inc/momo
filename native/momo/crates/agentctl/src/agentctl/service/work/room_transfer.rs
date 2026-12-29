@@ -153,6 +153,9 @@ impl AgentControl {
         for key in ["action", "step", "token"] {
             fields.remove(key);
         }
+        if step == "preview" {
+            *preview = None;
+        }
         let plan: Plan = decode(request)?;
         if let Some(attempt) = saved {
             if token == attempt.token
@@ -182,7 +185,6 @@ impl AgentControl {
             }
         }
         if step == "preview" {
-            *preview = None;
             let result = self.preview_transfer(ctx, plan).await;
             let mut state = self.bots_state();
             match result {

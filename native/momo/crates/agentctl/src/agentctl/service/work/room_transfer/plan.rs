@@ -19,7 +19,6 @@ pub(super) struct Plan {
     /// source stops taking new turns once the transfer has been published.
     #[serde(default)]
     pub roles: BTreeMap<String, String>,
-    #[serde(default)]
     pub paused: BTreeSet<String>,
     pub release: Vec<String>,
 }
@@ -161,7 +160,7 @@ impl AgentControl {
                 }
                 if old != new
                     && let Some((_, _, row)) = remote
-                    && bot.paused != (row["paused"] == true)
+                    && row["paused"] != bot.paused
                 {
                     return fail("Mapped bots must have the same paused state.");
                 }
@@ -174,6 +173,9 @@ impl AgentControl {
                 ]));
             }
             if let Some((_, _, row)) = remote {
+                if row["paused"] != plan.paused.contains(there) {
+                    return fail("Confirm the current pause state of every paired member.");
+                }
                 rows.push(json!([row["id"], row["name"], row["paused"]]));
             }
             let conflict = copies.rooms().any(|(device, _, room)| {

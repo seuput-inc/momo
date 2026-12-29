@@ -400,7 +400,7 @@ export interface RoomTransferPlan {
 	/** Source id to existing target member id. Both ids remain distinct in history. */
 	roles?: Record<string, string>;
 	/** Refuse if any of these exact members is no longer paused. */
-	paused?: string[];
+	paused: string[];
 	id: string;
 	target: string;
 	mapping: Record<string, string>;

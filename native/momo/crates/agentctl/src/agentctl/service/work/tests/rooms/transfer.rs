@@ -52,7 +52,7 @@ impl Pair {
         json!({"action":"roomTransfer","step":"preview","id":self.win.room,"target":"to",
             "mapping":{(self.win.ids["Ada"].clone()):self.mac.ids["Ada"],(self.win.ids["Bo"].clone()):self.win.ids["Bo"],
                 (self.mac.ids["Cy"].clone()):self.mac.ids["Cy"]},
-            "leader":self.mac.ids["Ada"],"release":["room-two"]})
+            "leader":self.mac.ids["Ada"],"paused":[],"release":["room-two"]})
     }
 
     async fn confirm(&self) -> Value {
@@ -76,6 +76,46 @@ impl Drop for Pair {
         self.win.control.host.port().close();
         self.mac.control.host.port().close();
     }
+}
+
+#[tokio::test]
+async fn transfer_requires_explicit_pause_information_even_when_everyone_is_active() {
+    let pair = Pair::new().await;
+    let ctl = &pair.win.control;
+    let idle = ctl
+        .room_transfer(json!({"action":"roomTransfer","step":"status"}))
+        .await
+        .unwrap();
+    assert_eq!(idle["roomTransfers"], json!([]));
+    for (rows, count) in [(&idle["bots"], 2), (&idle["remote"][0]["bots"], 3)] {
+        let bots = rows.as_array().unwrap();
+        assert_eq!(bots.len(), count);
+        for bot in bots {
+            assert_eq!(bot["paused"], false);
+        }
+    }
+    let confirmed = pair.confirm().await;
+    let mut missing = pair.request();
+    missing.as_object_mut().unwrap().remove("paused");
+    assert!(ctl.room_transfer(missing).await.is_err());
+    assert!(ctl.room_transfer(confirmed).await.is_err());
+
+    // A retained member has no local counterpart to supply a missing pause flag.
+    let mut change = pair.mac.control.bots_share();
+    let retained = change["state"]["bots"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|bot| bot["id"] == pair.mac.ids["Cy"])
+        .unwrap();
+    retained.as_object_mut().unwrap().remove("paused");
+    ctl.bots_remote(&json!({"device":"to","name":"to","online":true,"change":change}));
+    let blocked = ctl.room_transfer(pair.request()).await.unwrap();
+    assert_eq!(blocked["roomTransfer"]["token"], "");
+    assert_eq!(
+        blocked["roomTransfer"]["blockers"][0],
+        "Confirm the current pause state of every paired member."
+    );
 }
 
 #[tokio::test]
@@ -315,6 +355,8 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
             .await
             .unwrap();
         assert_eq!(status["roomTransfers"][0]["token"], request["token"]);
+        assert_eq!(status["roomTransfers"][0]["roles"], json!({}));
+        assert_eq!(status["roomTransfers"][0]["paused"], json!([]));
         request["step"] = json!(recovery);
         for _ in 0..2 {
             let answer = pair
@@ -773,6 +815,8 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     }
     let mut omitted = request.clone();
     omitted.as_object_mut().unwrap().remove("paused");
+    assert!(win.control.room_transfer(omitted.clone()).await.is_err());
+    omitted["paused"] = json!([]);
     let denied = win.control.room_transfer(omitted).await.unwrap();
     assert_eq!(denied["roomTransfer"]["token"], "");
     let preview = win.control.room_transfer(request.clone()).await.unwrap();
