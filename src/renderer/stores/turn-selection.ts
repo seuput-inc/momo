@@ -10,7 +10,7 @@ import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
-import { holdTurnCommands, modelSelectionPending } from "./tab-runtime";
+import { holdTurnCommands, modelSelectionPending, sharesAccountHandoff } from "./tab-runtime";
 import { isTabClosed, useTabsStore } from "./tabs";
 import { toastError } from "./toast";
 
@@ -138,18 +138,18 @@ function refuseUnsentTurn(): never {
 	throw codedError("model_selection_unconfirmed", "Model selection was not confirmed");
 }
 
-const idlePicks = new Map<string, Promise<boolean | "busy">>();
+const idlePicks = new Map<string, { result: Promise<boolean | "busy">; selection?: AccountModelRef }>();
 
 /** Idle picks have no nextTurn overlay. They still own any send made before the
  * reply, even if the person dismissed the picker and returned to the composer. */
-export function applyModelSelection(tabId: string | null, apply: TurnModel["apply"]) {
+export function applyModelSelection(tabId: string | null, apply: TurnModel["apply"], selection?: AccountModelRef) {
 	const deadline = selectionDeadline(tabId);
 	const result = deadline.wait(apply(deadline.signal)).finally(() => {
 		deadline.dispose();
-		if (tabId && idlePicks.get(tabId) === result) idlePicks.delete(tabId);
+		if (tabId && idlePicks.get(tabId)?.result === result) idlePicks.delete(tabId);
 	});
 	if (tabId) {
-		idlePicks.set(tabId, result);
+		idlePicks.set(tabId, { result, selection });
 		// A transport timeout belongs to the pick. The prompt never left the
 		// page, so sendWithReceipt must not try to recover it as a lost send.
 		holdTurnCommands(
@@ -212,12 +212,23 @@ export function queueTurnSelection(
 	if (before.nextTurn) return true;
 
 	const origin = session.getState().sessionId;
-	const current = () =>
-		sessionRuntime(tabId) === runtime &&
-		(!tabId || !isTabClosed(tabId)) &&
-		(!origin || session.getState().sessionId === origin) &&
-		(runtime || useTabsStore.getState().activeTabId === tabId || !tabId) &&
-		!session.getState().switchPending;
+	let handoff: AccountModelRef | undefined;
+	const current = () => {
+		if (tabId && isTabClosed(tabId)) return false;
+		const active = sessionRuntime(tabId);
+		if (active !== runtime) {
+			// An effort chosen during an idle account switch still belongs to this conversation.
+			const live = sessionRuntimeStore<ModelStore>(tabId, "model")?.getState();
+			return (
+				!!handoff && sharesAccountHandoff(runtime, active) && !live?.nextTurn && selectionMatches(live, handoff)
+			);
+		}
+		return (
+			(!origin || session.getState().sessionId === origin) &&
+			(runtime || useTabsStore.getState().activeTabId === tabId || !tabId) &&
+			!session.getState().switchPending
+		);
+	};
 	let applying = false;
 	let compactedFor: TurnModel | undefined;
 	let waitForStatus: PromiseWithResolvers<void> | undefined;
@@ -347,9 +358,10 @@ export function queueTurnSelection(
 		const pending = tabId && idlePicks.get(tabId);
 		applying = true;
 		const done = pending
-			? pending
+			? pending.result
 					.catch(() => false)
 					.then(result => {
+						if (result === true && !model.getState().nextTurn?.target) handoff = pending.selection;
 						if ((result === true || (result === "busy" && model.getState().nextTurn?.target)) && current())
 							return flush();
 						model.setState({ nextTurn: null });

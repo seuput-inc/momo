@@ -1489,9 +1489,14 @@ describe("CoordinatorModelPicker", () => {
 		}
 	});
 
-	it.each([false, true])(
-		"verifies a remote cross-provider handoff before applying effort (streaming=%s)",
-		async streaming => {
+	it.each([
+		{ streaming: false, replacedReply: true },
+		{ streaming: true, replacedReply: true },
+		{ streaming: false, replacedReply: false },
+		{ streaming: true, replacedReply: false },
+	])(
+		"verifies a remote cross-provider handoff before applying effort (streaming=$streaming, replacedReply=$replacedReply)",
+		async ({ streaming, replacedReply }) => {
 			const tab = "remote-switch-tab";
 			const account = ACCOUNTS[0];
 			const targetModel = account.cachedModels[0];
@@ -1502,8 +1507,16 @@ describe("CoordinatorModelPicker", () => {
 				} as ReturnType<typeof useRemoteStore.getState>["state"],
 			});
 			useTabsStore.setState({
-				activeTabId: tab,
+				activeTabId: replacedReply ? tab : "other-tab",
 				tabs: [
+					{
+						id: "other-tab",
+						kind: "agent",
+						status: "ready",
+						unreadDone: false,
+						cwd: "/remote/other",
+						device: "dev-studio",
+					},
 					{
 						id: tab,
 						kind: "agent",
@@ -1515,17 +1528,44 @@ describe("CoordinatorModelPicker", () => {
 					},
 				],
 			});
-			const commandForTab = vi.fn(async (_id: string, cmd: { type: string }) => {
+			const handoff = Promise.withResolvers<void>();
+			const receipt = Promise.withResolvers<void>();
+			const commandForTab = vi.fn(async (id: string, cmd: { type: string }) => {
+				if (id === "other-tab" && cmd.type === "prompt") return { success: true };
+				expect(id).toBe(tab);
 				if (cmd.type === "set_model") {
-					if (streaming) {
-						replaceTabRuntime(tab);
-						setFocusedSessionRuntime(tab);
+					if (replacedReply) {
+						if (streaming) {
+							replaceTabRuntime(tab);
+							setFocusedSessionRuntime(tab);
+						}
+						return replacedSessionResponse(cmd as never);
 					}
-					return replacedSessionResponse(cmd as never);
+					if (!streaming) await handoff.promise;
+					replaceTabRuntime(tab, {
+						tabId: tab,
+						device: "dev-studio",
+						kind: "agent",
+						cwd: "/remote/repo",
+						status: "ready",
+						accountId: account.id,
+						backend: account.backend,
+					});
+					setFocusedSessionRuntime(tab);
+					return { success: true };
+				}
+				if (cmd.type === "set_thinking_level") {
+					await receipt.promise;
+					return { success: true, data: { thinkingConfigured: "high", thinkingLevel: "high" } };
 				}
 				return {
 					success: true,
-					data: { model: targetModel, accountId: account.id },
+					data: {
+						model: targetModel,
+						accountId: account.id,
+						thinkingConfigured: "medium",
+						thinkingLevel: "medium",
+					},
 				};
 			});
 			Reflect.set(window, "omp", {
@@ -1535,6 +1575,7 @@ describe("CoordinatorModelPicker", () => {
 				}),
 				rpc: { commandForTab },
 			});
+			const other = ensureTabRuntime("other-tab");
 			ensureTabRuntime(tab);
 			setFocusedSessionRuntime(tab);
 			try {
@@ -1557,10 +1598,24 @@ describe("CoordinatorModelPicker", () => {
 					document.querySelector<HTMLElement>("[data-model-option]")?.click();
 					await vi.dynamicImportSettled();
 				});
+				if (!streaming && !replacedReply) {
+					await act(async () => document.querySelector<HTMLElement>('[data-thinking-option="high"]')!.click());
+					expect(useModelStore.getState().nextTurn?.effort).toBe("high");
+					await act(async () => handoff.resolve());
+				}
 				await vi.waitFor(() => expect(useUiStore.getState().modelPickerOpen).toBe(false));
 				if (streaming) {
 					expect(commandForTab).not.toHaveBeenCalled();
 					await act(async () => useSessionStore.setState({ isStreaming: false }));
+				}
+				if (replacedReply && !streaming) {
+					expect(commandForTab.mock.calls.map(([, cmd]) => cmd.type)).toEqual([
+						"set_model",
+						"get_state",
+						"get_state",
+					]);
+				} else {
+					const sent = ensureTabRuntime(tab).command({ type: "prompt", message: "next" });
 					expect(commandForTab.mock.calls.map(([, cmd]) => cmd.type)).toEqual([
 						"set_model",
 						"get_state",
@@ -1572,6 +1627,19 @@ describe("CoordinatorModelPicker", () => {
 						{ type: "set_thinking_level", level: "high" },
 						undefined,
 					);
+					// A separate session on the same host can send through its own gate.
+					await other.command({ type: "prompt", message: "other" });
+					expect(commandForTab).toHaveBeenLastCalledWith(
+						"other-tab",
+						{ type: "prompt", message: "other" },
+						undefined,
+					);
+					await act(async () => {
+						receipt.resolve();
+						await sent;
+					});
+					expect(commandForTab).toHaveBeenLastCalledWith(tab, { type: "prompt", message: "next" }, undefined);
+					expect(useModelStore.getState().thinkingConfigured).toBe("high");
 				}
 				expect(useToastStore.getState().toasts.filter(toast => toast.variant === "error")).toEqual([]);
 				expect(useAccountsStore.getState().selectionByTab[tab]).toEqual({
@@ -1580,6 +1648,7 @@ describe("CoordinatorModelPicker", () => {
 					subProvider: null,
 				});
 			} finally {
+				await unmountPicker();
 				setFocusedSessionRuntime(null);
 				useTabsStore.getState().reset();
 				useRemoteStore.setState({ state: null });

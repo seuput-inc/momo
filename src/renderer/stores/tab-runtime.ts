@@ -75,6 +75,13 @@ const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
 // the send gate while the renderer still shows the previous session file.
 const confirmedHandoffs = new WeakMap<SessionRuntime, AccountHandoff>();
 
+// An account switch can replace the runtime twice as the host publishes the new journal.
+// Preserve only the identity, never the old runtime or an unrelated session in the same tab.
+const handoffIds = new WeakMap<SessionRuntime, symbol>();
+export function sharesAccountHandoff(before: SessionRuntime | null, after: SessionRuntime | null) {
+	return !!before && !!after && handoffIds.has(before) && handoffIds.get(before) === handoffIds.get(after);
+}
+
 /** While the picker still owns the reply there is nothing for the person to do. */
 export function modelSelectionState(tabId: string): "applying" | "unconfirmed" | null {
 	if (switching.has(tabId)) return "applying";
@@ -316,7 +323,10 @@ export function replaceTabRuntime(tabId: string, next?: IpcTabStatusPayload): Se
 	runtime.recovering = recovering;
 	if (previous && startingAnew.has(previous))
 		sessionRuntimeStore<MessagesStore>(tabId, "messages")?.setState({ historyRead: true });
-	if (handoff) {
+	if (handoff && previous) {
+		const identity = handoffIds.get(previous) ?? Symbol();
+		handoffIds.set(previous, identity);
+		handoffIds.set(runtime, identity);
 		// The journal is new. The native handoff alone supplies history to the
 		// first prompt. Keep the send gate until the actual receipt, even here.
 		if (pending) modelRequests.set(runtime, pending);
