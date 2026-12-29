@@ -1,7 +1,13 @@
 /** Only the source's native owner gets a status reply. The original key may disappear after commit, so keep
  * the reviewed plan until the service resolves it. A fresh window can find a parked group from New group. */
 import { useEffect, useRef, useState } from "react";
-import type { BotsState, Room, RoomTransferPlan, RoomTransferRequest } from "../../../../shared/bots";
+import type {
+	BotsState,
+	Room,
+	RoomTransferPlan,
+	RoomTransferRequest,
+	RoomTransferResult,
+} from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
 import { roomByKey, roomKey } from "../../../lib/rooms";
 import { reloadBotFeeds, useBotsStore } from "../../../stores/bots";
@@ -73,6 +79,14 @@ async function status() {
 		!Object.keys(saved.mapping).length ||
 		!pairs(saved.roles) ||
 		!ids(saved.paused) ||
+		(saved.moveBots !== undefined && !ids(saved.moveBots)) ||
+		(saved.projects !== undefined &&
+			(!saved.projects ||
+				typeof saved.projects !== "object" ||
+				Array.isArray(saved.projects) ||
+				!Object.entries(saved.projects).every(
+					([key, value]) => validId(key) && (value === null || validId(value)),
+				))) ||
 		!ids(saved.release)
 	)
 		throw Error();
@@ -107,9 +121,16 @@ export function useTransferEntry(edit: string | undefined, room?: Room): Transfe
 }
 
 function planFor(room: Room, draft: Draft, rows: Rows): RoomTransferPlan {
+	const moveBots = rows.filter(r => r.moving).map(r => r.id);
 	return {
 		id: room.id,
 		target: draft.device,
+		...(moveBots.length
+			? {
+					moveBots,
+					projects: Object.fromEntries(Object.entries(draft.projects ?? {}).filter(([, value]) => value !== "")),
+				}
+			: {}),
 		leader: draft.leader,
 		mapping: Object.fromEntries(rows.flatMap(({ id, role, next }) => (next ? [[id, role ? id : next.id]] : []))),
 		roles: Object.fromEntries(rows.flatMap(({ id, role, next }) => (role && next ? [[id, next.id]] : []))),
@@ -132,6 +153,8 @@ type View =
 			token: string;
 			warnings: string[];
 			blockers: string[];
+			conversations?: RoomTransferResult["conversations"];
+			schedules?: RoomTransferResult["schedules"];
 	  }
 	| { kind: "uncertain" | "finished"; message: string };
 
@@ -185,7 +208,59 @@ export function GroupTransfer({
 			const { roomTransfer: answer } = await request({ action: "roomTransfer", step: "preview", ...plan });
 			if (answer?.phase !== "preview" || !Array.isArray(answer.warnings) || !Array.isArray(answer.blockers))
 				throw Error(unavailable);
-			const { warnings, blockers, token } = answer;
+			const { warnings, blockers, token, conversations, schedules } = answer;
+			if (plan.moveBots?.length && (conversations !== undefined || !blockers.length)) {
+				if (
+					!Array.isArray(conversations) ||
+					conversations.length !== plan.moveBots.length ||
+					!plan.moveBots.every(id =>
+						conversations.some(
+							row =>
+								row?.bot === id &&
+								validId(row.name) &&
+								Array.isArray(row.chats) &&
+								row.chats.every(
+									chat =>
+										chat &&
+										validId(chat.key) &&
+										["home", "room", "other"].includes(chat.kind) &&
+										(chat.provider === null || validId(chat.provider)) &&
+										typeof chat.open === "boolean" &&
+										typeof chat.unavailable === "boolean",
+								),
+						),
+					)
+				)
+					throw Error(unavailable);
+				if (
+					!blockers.length &&
+					conversations.some(
+						row => row.chats.filter(c => c.kind === "home").length !== 1 || row.chats.some(c => c.unavailable),
+					)
+				)
+					throw Error(unavailable);
+				if (
+					schedules !== undefined &&
+					(!Array.isArray(schedules) ||
+						!schedules.every(
+							s =>
+								s &&
+								plan.moveBots?.includes(s.bot) &&
+								validId(s.id) &&
+								(s.nextMs === null || Number.isSafeInteger(s.nextMs)),
+						))
+				)
+					throw Error(unavailable);
+				if (answer.projects?.length && ids(answer.projects)) {
+					const projects = Object.fromEntries(
+						answer.projects.map(path => [
+							path,
+							Object.hasOwn(plan.projects ?? {}, path) ? (plan.projects?.[path] ?? null) : "",
+						]),
+					);
+					setDraft(old => ({ ...old, projects }));
+				}
+			}
 			setView(current =>
 				current.kind !== "plan"
 					? current
@@ -195,6 +270,8 @@ export function GroupTransfer({
 							rows,
 							plan,
 							warnings,
+							conversations,
+							schedules,
 							token,
 							blockers: !validId(token) && blockers.length === 0 ? [unavailable] : blockers,
 						},
@@ -208,6 +285,7 @@ export function GroupTransfer({
 			const { roomTransfer: answer } = await request({
 				action: "roomTransfer",
 				step,
+				...(saved.moveBots?.length ? { moveBots: saved.moveBots, projects: saved.projects ?? {} } : {}),
 				token,
 				id,
 				target,
@@ -301,6 +379,7 @@ export function GroupTransfer({
 		return (
 			<TransferReview
 				{...view}
+				projects={view.plan.projects}
 				leader={view.plan.leader}
 				target={view.plan.target}
 				deviceName={deviceName}

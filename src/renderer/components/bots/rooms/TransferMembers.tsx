@@ -6,6 +6,7 @@ import { Badge, InlineNotice, SectionLabel, Select } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 
 export type Matches = ReadonlyMap<string, string>;
+const MOVE = "move";
 const KEEP = "keep";
 const mapped = (id: string) => `map:${id}`;
 
@@ -22,11 +23,29 @@ export function matchMembers(
 		const source = current.find(bot => bot.id === id);
 		const fixed = source?.bot && source.device === destination;
 		const value = fixed ? KEEP : (choices.get(id) ?? "");
-		const next = value === KEEP ? source?.bot : source?.bot && targets.find(bot => mapped(bot.id) === value);
-		const role = !!next && !fixed && next !== source?.bot && holdsBot(room, next);
+		const moving = value === MOVE && !!source?.bot && !source.device && !!destination;
+		const next = moving
+			? { ...source.bot, device: destination }
+			: value === KEEP
+				? source?.bot
+				: source?.bot && targets.find(bot => mapped(bot.id) === value);
+		const role = !!next && !moving && !fixed && next !== source?.bot && holdsBot(room, next);
 		const conflict =
-			next && !role ? rooms?.find(other => roomKey(other) !== roomKey(room) && holdsBot(other, next)) : undefined;
-		return { id, source, value, next, conflict, targets, fixed, role, remote: next && next.device !== destination };
+			next && !moving && !role
+				? rooms?.find(other => roomKey(other) !== roomKey(room) && holdsBot(other, next))
+				: undefined;
+		return {
+			id,
+			moving,
+			source,
+			value,
+			next,
+			conflict,
+			targets,
+			fixed,
+			role,
+			remote: next && next.device !== destination,
+		};
 	});
 }
 
@@ -79,6 +98,7 @@ export function TransferMembers({
 									options={[
 										{ value: "", label: t("bots.move.pick") },
 										{ value: KEEP, label: t("bots.move.keep", { device: from }) },
+										...(!source?.device ? [{ value: MOVE, label: t("bots.move.withBot") }] : []),
 										...targets.map(bot => ({
 											value: mapped(bot.id),
 											label: rows.some(r => r.fixed && r.id === bot.id)
@@ -127,7 +147,7 @@ export function ReviewedMembers({
 	return (
 		<section>
 			<SectionLabel count={rows.length}>{t("bots.groups.members")}</SectionLabel>
-			{rows.map(({ id, source, next, remote, conflict, role }) => (
+			{rows.map(({ id, source, next, remote, conflict, role, moving }) => (
 				<div className="border-b border-(--sc-line) py-2" key={id}>
 					<div className="flex flex-wrap items-center gap-1.5">
 						{next && (
@@ -136,11 +156,12 @@ export function ReviewedMembers({
 						<span className="font-medium">
 							{source?.name ?? id} · {id}
 						</span>
-						{next && next !== source?.bot && (
+						{next && !moving && next !== source?.bot && (
 							<span>
 								→ {next.name} · {next.id}
 							</span>
 						)}
+						{moving && <Badge size="xs">{t("bots.move.withBot")}</Badge>}
 						{role && <Badge size="xs">{t("bots.move.roleBadge")}</Badge>}
 						{!role && next?.id === leader && (
 							<Badge variant="accent" size="xs">

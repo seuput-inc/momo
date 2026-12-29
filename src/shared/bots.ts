@@ -397,6 +397,9 @@ export interface Item {
 
 /** A native owner's exact choice. Keys and values are bot ids, never display names. */
 export interface RoomTransferPlan {
+	/** These local bots keep their IDs and move with the group. */
+	moveBots?: string[];
+	projects?: Record<string, string | null>;
 	/** Source id to existing target member id. Both ids remain distinct in history. */
 	roles?: Record<string, string>;
 	/** Refuse if any of these exact members is no longer paused. */
@@ -415,6 +418,19 @@ export type RoomTransferRequest =
 	| ({ action: "roomTransfer"; step: "preview" | "commit" | "resume" | "abort"; token?: string } & RoomTransferPlan);
 
 export interface RoomTransferResult {
+	projects?: string[];
+	schedules?: { bot: string; id: string; nextMs: number | null }[];
+	conversations?: {
+		bot: string;
+		name: string;
+		chats: {
+			key: string;
+			kind: "home" | "room" | "other";
+			provider: string | null;
+			open: boolean;
+			unavailable: boolean;
+		}[];
+	}[];
 	phase: "preview" | "pending" | "moved" | "aborted";
 	token: string;
 	warnings: string[];

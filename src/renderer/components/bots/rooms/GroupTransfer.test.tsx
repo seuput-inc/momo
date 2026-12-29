@@ -676,3 +676,82 @@ it("ignores a late preview after the original room disappears and the same id re
 	expect(button("Check status")).toBeTruthy();
 	expect(command.mock.calls.map(([req]) => req.step)).toEqual(["status", "preview", "status"]);
 });
+
+it("previews same-ID ownership and shows separate Home, group and inaccessible chats without enabling commit", async () => {
+	await start();
+	await change("[data-match=a]", "move");
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+	await change("[data-match=c]", "move");
+	await change("[data-transfer-leader]", "a");
+	const chat = { key: "first", kind: "home", provider: "antigravity", open: false, unavailable: false };
+	command.mockResolvedValueOnce({
+		roomTransfer: {
+			...reply("preview", "", ["Cloud · Cannot verify"]).roomTransfer,
+			conversations: [
+				{
+					bot: "a",
+					name: "River",
+					chats: [chat, { ...chat, key: "second", kind: "room", provider: "claude_code" }],
+				},
+				{
+					bot: "c",
+					name: "Cloud",
+					chats: [{ ...chat, key: "third", kind: "other", open: true, unavailable: true }],
+				},
+			],
+		},
+	});
+	await click("Preview move");
+	expect(command.mock.calls[1][0]).toEqual({
+		action: "roomTransfer",
+		step: "preview",
+		id: "crew",
+		target: "studio",
+		leader: "a",
+		moveBots: ["a", "c"],
+		mapping: { a: "a", b: "b", c: "c", d: "d" },
+		roles: {},
+		paused: ["c"],
+		release: [],
+		projects: {},
+	});
+	expect(document.body.textContent).toContain("Home · Antigravity");
+	expect(document.body.textContent).toContain("Group · Claude Code");
+	expect(document.body.textContent).toContain("Open · Unable to verify");
+	expect(document.body.textContent).toContain("Select a Home conversation");
+	expect(button("Move group")).toBeUndefined();
+});
+
+it("keeps project choices and the moving IDs for the exact reviewed plan", async () => {
+	await start();
+	await change("[data-match=a]", "move");
+	await change("[data-match=c]", "move");
+	await change("[data-transfer-leader]", "a");
+	const source = "C:/fixture/idle";
+	const rows = ["a", "c"].map(bot => ({
+		bot,
+		name: bot,
+		chats: [{ kind: "home", provider: "claude_code", open: false, unavailable: false, key: bot }],
+	}));
+	const answer = (blocked: boolean) => ({
+		roomTransfer: {
+			...reply("preview", blocked ? "" : "fresh", blocked ? ["Verify project"] : []).roomTransfer,
+			projects: [source],
+			conversations: rows,
+			schedules: [{ bot: "a", id: "fixture-schedule", nextMs: null }],
+		},
+	});
+	command.mockResolvedValueOnce(answer(true));
+	await click("Preview move");
+	expect(document.body.textContent).toContain("fixture-schedule");
+	await click("Back");
+	await checked(0, true);
+	command.mockResolvedValueOnce(answer(false));
+	await click("Preview move");
+	const plan = command.mock.calls.at(-1)?.[0];
+	expect(plan.projects).toEqual({ [source]: null });
+	await checked(0, true);
+	command.mockResolvedValueOnce(reply("moved", "fresh"));
+	await click("Move group");
+	expect(command.mock.calls.at(-1)?.[0]).toEqual({ ...plan, step: "commit", token: "fresh" });
+});

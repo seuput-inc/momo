@@ -89,7 +89,7 @@ export function TransferStatus({
 						<ul>
 							{Object.entries(saved.mapping).map(([from, to]) => (
 								<li key={from}>
-									{member(from)}
+									{member(from)} {saved.moveBots?.includes(from) && t("bots.move.withBot")}
 									{saved.roles && Object.hasOwn(saved.roles, from)
 										? ` → ${t("bots.move.role", { bot: member(saved.roles[from]) })}`
 										: from === to

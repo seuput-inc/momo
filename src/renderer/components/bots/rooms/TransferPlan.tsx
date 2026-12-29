@@ -1,12 +1,13 @@
 import type { Room } from "../../../../shared/bots";
 import { useT } from "../../../lib/i18n";
 import { useBotsStore } from "../../../stores/bots";
-import { Button, InlineNotice, Modal, Select } from "../../common";
+import { Button, Checkbox, InlineNotice, Input, Modal, Select } from "../../common";
 import { type Matches, matchMembers, TransferMembers } from "./TransferMembers";
 
 export interface Draft {
 	device: string;
 	choices: Matches;
+	projects?: Record<string, string | null>;
 	leader: string;
 }
 
@@ -47,14 +48,21 @@ export function TransferPlan({
 	const duplicate =
 		new Set(matched.map(bot => bot.id)).size !== matched.length ||
 		new Set(roles.map(row => row.next?.id)).size !== roles.length;
+	const moving = rows.filter(r => r.moving);
+	const mixed = moving.length > 0 && rows.some(r => r.next && r.next.id !== r.id);
 	const leaders = matched.filter(
-		bot => bot.device === device && !bot.paused && !rows.some(row => row.next === bot && row.source?.bot?.paused),
+		bot =>
+			(!moving.length || moving.some(row => row.id === bot.id)) &&
+			bot.device === device &&
+			!bot.paused &&
+			!rows.some(row => row.next === bot && row.source?.bot?.paused),
 	);
 	const target = devices.find(entry => entry.value === device && !entry.disabled);
 	const missing = rows.some(row => !row.source?.bot);
 	const ready =
 		target &&
 		!missing &&
+		!mixed &&
 		!duplicate &&
 		!pauseMismatch &&
 		!unknownPause &&
@@ -111,9 +119,40 @@ export function TransferPlan({
 								duplicate={duplicate}
 								deviceName={deviceName}
 								onPick={(id, value) =>
-									change({ ...draft, choices: new Map(choices).set(id, value), leader: "" })
+									change({
+										...draft,
+										projects: undefined,
+										choices: new Map(choices).set(id, value),
+										leader: "",
+									})
 								}
 							/>
+							{mixed && <InlineNotice tone="warning" title={t("bots.move.mixed")} />}
+							{moving.length > 0 &&
+								Object.entries(draft.projects ?? {}).map(([path, value]) => (
+									<div key={path} className="space-y-1">
+										<Input
+											label={t("bots.move.project", { path })}
+											value={value ?? ""}
+											disabled={value === null}
+											onChange={event =>
+												change({ ...draft, projects: { ...draft.projects, [path]: event.target.value } })
+											}
+										/>
+										<label className="flex items-center gap-2">
+											<Checkbox
+												checked={value === null}
+												onChange={e =>
+													change({
+														...draft,
+														projects: { ...draft.projects, [path]: e.target.checked ? null : "" },
+													})
+												}
+											/>
+											{t("bots.move.disconnected")}
+										</label>
+									</div>
+								))}
 							{unknownPause ? (
 								<InlineNotice tone="warning" title={t("bots.move.noPause")} />
 							) : (

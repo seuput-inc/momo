@@ -1,5 +1,6 @@
 import { useState } from "react";
-import type { Room } from "../../../../shared/bots";
+import type { Room, RoomTransferPlan, RoomTransferResult } from "../../../../shared/bots";
+import { uiLocale } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { Button, Checkbox, InlineNotice, Modal, SectionLabel } from "../../common";
 import { type matchMembers, ReviewedMembers } from "./TransferMembers";
@@ -13,6 +14,9 @@ export function TransferReview({
 	deviceName,
 	warnings,
 	online,
+	conversations,
+	schedules,
+	projects,
 	blockers,
 	onBack,
 	onClose,
@@ -26,6 +30,9 @@ export function TransferReview({
 	warnings: string[];
 	online: boolean;
 	blockers: string[];
+	conversations?: RoomTransferResult["conversations"];
+	schedules?: RoomTransferResult["schedules"];
+	projects?: RoomTransferPlan["projects"];
 	onBack: () => void;
 	onClose: () => void;
 	onConfirm: () => void;
@@ -83,6 +90,60 @@ export function TransferReview({
 					{t("bots.move.rolesCount", { total: rows.length, active: rows.filter(row => !row.role).length })}
 				</p>
 				<ReviewedMembers rows={rows} leader={leader} deviceName={deviceName} />
+				{conversations?.length ? (
+					<section className="space-y-2">
+						<SectionLabel>{t("bots.move.chats")}</SectionLabel>
+						{conversations.map(({ bot, name, chats }) => (
+							<div key={bot}>
+								<p className="font-medium">
+									{name} · {bot}
+								</p>
+								{!chats.some(chat => chat.kind === "home") && <p>{t("bots.move.missingHome")}</p>}
+								<ul>
+									{chats.map(chat => (
+										<li key={chat.key}>
+											{[
+												chat.kind === "home"
+													? t("bots.move.home")
+													: chat.kind === "room"
+														? t("bots.move.room")
+														: t("bots.move.otherChat"),
+												chat.provider === "claude_code"
+													? "Claude Code"
+													: chat.provider === "antigravity"
+														? "Antigravity"
+														: chat.provider,
+												chat.open && t("bots.move.openChat"),
+												chat.unavailable && t("bots.move.noAccess"),
+												chat.key.slice(0, 8),
+											]
+												.filter(Boolean)
+												.join(" · ")}
+										</li>
+									))}
+								</ul>
+							</div>
+						))}
+						{Object.entries(projects ?? {}).map(([source, destination]) => (
+							<p key={source}>
+								{source} → {destination ?? t("bots.move.disconnected")}
+							</p>
+						))}
+						{!!schedules?.length && (
+							<>
+								<SectionLabel>{t("bots.move.scheduleNotice")}</SectionLabel>
+								<ul>
+									{schedules.map(s => (
+										<li key={`${s.bot}:${s.id}`}>
+											{s.bot} · {s.id} ·{" "}
+											{s.nextMs === null ? "—" : new Date(s.nextMs).toLocaleString(uiLocale())}
+										</li>
+									))}
+								</ul>
+							</>
+						)}
+					</section>
+				) : null}
 				<section>
 					<SectionLabel>{t("bots.move.preserve")}</SectionLabel>
 					<p className="mt-1 text-(--sc-text-secondary)">{t("bots.move.kept")}</p>
