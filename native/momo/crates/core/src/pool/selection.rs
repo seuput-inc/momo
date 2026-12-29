@@ -1564,8 +1564,15 @@ pub(super) fn local_worker_backend(
     request: &Value,
 ) -> R<Option<BackendId>> {
     let route = &request["workerRoute"];
-    if route.is_null() || request["requestedModel"].is_string() {
-        return Ok(worker_start(registry, current, request)?.backend);
+    if let Some(selector) = request["requestedModel"].as_str() {
+        return match explicit_worker(registry, selector, None)? {
+            ExplicitWorker::Selected(start) => Ok(start.backend),
+            ExplicitWorker::Unavailable => Ok(None),
+            ExplicitWorker::Unlisted => role_worker_backend(registry, current, route).map(Some),
+        };
+    }
+    if route.is_null() {
+        return role_worker_backend(registry, current, route).map(Some);
     }
     let (accounts, config) = registry.launch_snapshot().map_err(failed)?;
     let selected = select_from_accounts(
@@ -1601,18 +1608,49 @@ pub(super) fn worker_start(
 ) -> R<super::windows::Acquire> {
     use super::windows::Acquire;
     if let Some(selector) = request["requestedModel"].as_str()
-        && let Some(start) = explicit_worker(registry, selector, None)?
+        && let Some(start) = explicit_worker(registry, selector, None)?.into_start()?
     {
         return Ok(start);
     }
-    // Only pin the backend for a role. The actual launch still ranks its
-    // eligible siblings by quota and records the assignment exactly once.
-    let selected = select_launch(registry, &worker_launch(&request["workerRoute"]))?;
-    let backend = selected_worker_backend(registry, &selected)?.unwrap_or(current);
     Ok(Acquire {
-        backend: Some(backend),
+        backend: Some(role_worker_backend(
+            registry,
+            current,
+            &request["workerRoute"],
+        )?),
         ..Default::default()
     })
+}
+
+fn role_worker_backend(
+    registry: &AccountRegistry,
+    current: BackendId,
+    route: &Value,
+) -> R<BackendId> {
+    // Only pin the backend for a role. The actual launch still ranks its
+    // eligible siblings by quota and records the assignment exactly once.
+    let selected = select_launch(registry, &worker_launch(route))?;
+    Ok(selected_worker_backend(registry, &selected)?.unwrap_or(current))
+}
+
+enum ExplicitWorker<T> {
+    Unlisted,
+    Unavailable,
+    Selected(T),
+}
+
+impl<T> ExplicitWorker<T> {
+    fn into_start(self) -> R<Option<T>> {
+        match self {
+            Self::Unlisted => Ok(None),
+            Self::Unavailable => Err(explicit_quota_error()),
+            Self::Selected(start) => Ok(Some(start)),
+        }
+    }
+}
+
+fn explicit_quota_error() -> Fault {
+    failed("No eligible account has available quota for the requested model.")
 }
 
 /// Probe without recording an assignment. At lane creation the backend is
@@ -1621,12 +1659,12 @@ fn explicit_worker(
     registry: &AccountRegistry,
     selector: &str,
     pinned: Option<BackendId>,
-) -> R<Option<super::windows::Acquire>> {
+) -> R<ExplicitWorker<super::windows::Acquire>> {
     use crate::accounts::{AccountModelRef, AccountStatus};
     use crate::agent::BackendKind;
 
     let Some((provider, id)) = selector.split_once('/') else {
-        return Ok(None);
+        return Ok(ExplicitWorker::Unlisted);
     };
     let mut accounts = registry.list().map_err(failed)?.accounts;
     let mut candidates = Vec::new();
@@ -1666,7 +1704,7 @@ fn explicit_worker(
         ));
     }
     if !matched {
-        return Ok(None);
+        return Ok(ExplicitWorker::Unlisted);
     }
     let mut worker = WorkerPool {
         pinned,
@@ -1710,7 +1748,7 @@ fn explicit_worker(
                 .first()
                 .ok_or_else(|| failed("Worker model changed"))?;
             let name = format!("{}/{}", model.provider, model.id);
-            return Ok(Some(super::windows::Acquire {
+            return Ok(ExplicitWorker::Selected(super::windows::Acquire {
                 backend: Some(account.backend),
                 account_id: Some(choice.account_id),
                 model_id: Some(choice.model_id),
@@ -1720,9 +1758,12 @@ fn explicit_worker(
             }));
         }
     }
-    Err(failed(
-        "No eligible account has available quota for the requested model.",
-    ))
+    // A catalog match alone is insufficient. Preserve binding failures when
+    // no account could even enter quota selection.
+    if candidates.is_empty() {
+        return Err(explicit_quota_error());
+    }
+    Ok(ExplicitWorker::Unavailable)
 }
 
 fn worker_launch(route: &Value) -> Value {
@@ -1785,6 +1826,7 @@ fn select_launch(registry: &AccountRegistry, item: &Value) -> R<Value> {
         let backend =
             serde_json::from_value(item["backend"].clone()).map_err(Fault::invalid_params)?;
         let start = explicit_worker(registry, selector, Some(backend))?
+            .into_start()?
             .ok_or_else(|| failed("The requested worker model is no longer available."))?;
         return Ok(json!({"accountId":start.account_id,"model":start.model_id,
             "subProvider":start.sub_provider,"spawnRotation":"already_selected"}));
@@ -2076,14 +2118,22 @@ pub(super) mod tests {
     #[test]
     fn explicit_model_skips_an_unresolvable_isolated_home() {
         let dir = tempfile::tempdir().unwrap();
-        let registry = explicit_accounts(dir.path(), &["broken", "valid"]);
-        std::fs::create_dir_all(dir.path().join("accounts/codex")).unwrap();
-        std::fs::write(dir.path().join("accounts/codex/broken"), "not a directory").unwrap();
+        let broken_home = |path: &std::path::Path, ids: &[&str]| {
+            let registry = explicit_accounts(path, ids);
+            std::fs::create_dir_all(path.join("accounts/codex")).unwrap();
+            std::fs::write(path.join("accounts/codex/broken"), "not a directory").unwrap();
+            registry
+        };
+        let registry = broken_home(dir.path(), &["broken", "valid"]);
         assert_eq!(registry.list().unwrap().accounts[0].id, "broken");
         assert!(registry.resolve_session("broken").is_err());
         let request = json!({"requestedModel":"openai-codex/gpt-test"});
         let start = worker_start(&registry, BackendId::Omp, &request).unwrap();
         assert_eq!(start.account_id.as_deref(), Some("valid"));
+
+        let only = tempfile::tempdir().unwrap();
+        let registry = broken_home(only.path(), &["broken"]);
+        assert!(local_worker_backend(&registry, BackendId::Omp, &request).is_err());
     }
 
     #[test]
@@ -2092,20 +2142,45 @@ pub(super) mod tests {
         let registry = explicit_accounts(dir.path(), &["key", "other", "first", "second"]);
         let book = crate::usage::book_for_dir(dir.path());
         let until = crate::clock::now_ms() + 60_000;
-        let probe = || {
-            worker_start(
-                &registry,
-                BackendId::Omp,
-                &json!({"requestedModel":"openai-codex/gpt-test"}),
-            )
+        let request = json!({"requestedModel":"openai-codex/gpt-test"});
+        let probe = || local_worker_backend(&registry, BackendId::Omp, &request);
+        let start = || worker_start(&registry, BackendId::Omp, &request);
+        let reading = |used: f64, at| {
+            book.record_window(
+                "first",
+                "codex",
+                crate::usage::UsageSource::CodexRateLimits,
+                serde_json::from_value(json!({
+                    "id":"5h","kind":"five_hour","used":used,"resetsAtMs":until
+                }))
+                .unwrap(),
+                at,
+            );
         };
+        reading(1.0, crate::clock::now_ms());
         book.cool_down("first", "codex", until);
-        assert_eq!(probe().unwrap().account_id.as_deref(), Some("second"));
+        let second = start().unwrap();
+        assert_eq!(second.account_id.as_deref(), Some("second"));
+        assert_eq!(probe().unwrap(), second.backend);
         book.cool_down("second", "codex", until);
-        assert_eq!(probe().unwrap().account_id.as_deref(), Some("key"));
+        let key = start().unwrap();
+        assert_eq!(key.account_id.as_deref(), Some("key"));
+        assert_eq!(probe().unwrap(), key.backend);
         book.cool_down("key", "openai", until);
-        assert!(probe().is_err());
+        assert!(start().is_err());
+        assert_eq!(probe().unwrap(), None);
+        reading(0.1, crate::clock::now_ms() + 1);
+        assert_eq!(probe().unwrap(), second.backend);
+        let recovered = start().unwrap();
+        assert_eq!(recovered.account_id.as_deref(), Some("first"));
         assert!(book.assignments_snapshot().is_empty());
+        let item = json!({"fresh":true,"agentOpened":true,"backend":recovered.backend,
+            "restoredAccount":{"accountId":recovered.account_id,"model":recovered.model_id,
+                "workerRoute":recovered.worker_route}});
+        let selected = select_launch(&registry, &item).unwrap();
+        assert_eq!(selected["accountId"], "first");
+        assert_eq!(selected["spawnRotation"], "already_selected");
+        assert_eq!(book.assignments_snapshot().len(), 1);
     }
 
     #[test]
@@ -2505,6 +2580,9 @@ pub(super) mod tests {
         let request = json!({"workerRoute":{"role":"review","slot":0}});
         let probe = |request: &Value| local_worker_backend(&registry, current, request);
         assert_eq!(probe(&request).unwrap(), Some(review));
+        let mut explicit = request.clone();
+        explicit["requestedModel"] = json!("other/live-only");
+        assert_eq!(probe(&explicit).unwrap(), Some(review));
         let book = crate::usage::book_for_dir(profile.path());
         book.cool_down(
             "claude",
@@ -2521,6 +2599,12 @@ pub(super) mod tests {
         let unreadable = crate::accounts::registry_for_dir(broken.path());
         std::fs::create_dir(unreadable.accounts_file()).unwrap();
         assert!(local_worker_backend(&unreadable, current, &request).is_err());
+        explicit["requestedModel"] = json!("openai-codex/gpt-test");
+        assert_eq!(probe(&explicit).unwrap(), Some(current));
+        assert!(local_worker_backend(&unreadable, current, &explicit).is_err());
+        // A live-only selector still follows the role for the child's RPC.
+        explicit["requestedModel"] = json!("other/live-only");
+        assert!(probe(&explicit).is_err());
         assert!(book.assignments_snapshot().is_empty());
     }
 
