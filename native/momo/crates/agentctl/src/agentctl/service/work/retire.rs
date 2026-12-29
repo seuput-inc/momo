@@ -488,7 +488,8 @@ impl AgentControl {
                 && item.question.is_none()
                 && item.work.as_ref().is_some_and(|work| {
                     work.device.is_none()
-                        && work.session.as_deref() == Some(path)
+                        // A restored Windows path may have lost its verbatim prefix.
+                        && work.session.as_deref().is_some_and(|id| same_local_worker(id, path))
                         && work.requested_by == opener
                         && work
                             .accepted_tab
@@ -498,10 +499,15 @@ impl AgentControl {
         };
         if path.is_empty()
             || opener.is_empty()
-            || opener == path
+            || same_local_worker(opener, path)
             || !bound()
             || self.mailbox.knows(&tab.tab_id)
-            || self.bots().of_session(path).is_some()
+            || self.bots().all().iter().any(|bot| {
+                bot.home
+                    .iter()
+                    .chain(&bot.sessions)
+                    .any(|id| same_local_worker(id, path))
+            })
         {
             return;
         }

@@ -2385,10 +2385,36 @@ async fn closing_thirteen_finished_workers_preserves_all_743_saved_conversations
     }
     assert_eq!(control.host.state().tabs.len(), 99);
     assert_eq!(control.host.stored(None, None).await.unwrap().len(), 743);
+    sweep_closing(&control, &world, &asked, 13).await;
+    assert_eq!(closes_of(&asked).len(), 13);
+    let state = control.host.state();
+    assert_eq!(state.tabs.len(), 86);
+    assert!((13..99).all(|i| state.tabs.iter().any(|t| t.tab_id == format!("tab-{i}"))));
+    drop(state);
+    let restored = crate::agentctl::journal::session_fates::SessionFates::new(files.fates.clone());
+    let closed = restored.worker_closes();
+    assert_eq!(closed.len(), 13);
+    assert!((0..13).all(|i| closed.get(path(i).as_str()).is_some_and(Option::is_some)));
+    let rows = control.host.stored(None, None).await.unwrap();
+    assert_eq!(rows.len(), 743);
+    for i in 0..13 {
+        let row = rows.iter().find(|r| r.path == path(i)).unwrap();
+        assert!(!control.host.stored_messages(row).await.unwrap().is_empty());
+    }
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+    );
+}
+
+async fn sweep_closing(control: &AgentControl, world: &World, asked: &Asked, count: usize) {
     let window = async {
-        for index in 0..13 {
+        for index in 0..count {
             loop {
-                if let Some(id) = closes_of(&asked).get(index) {
+                if let Some(id) = closes_of(asked).get(index) {
                     world.change(|state| {
                         state["tabs"]
                             .as_array_mut()
@@ -2404,24 +2430,145 @@ async fn closing_thirteen_finished_workers_preserves_all_743_saved_conversations
     let sweep = control.retire_leftovers();
     tokio::pin!(sweep);
     tokio::select! {
-        () = &mut sweep => panic!("sweep finished before all expected tabs closed"),
+        () = &mut sweep => panic!("expected {count} closes, got {:?}", closes_of(asked)),
         () = window => sweep.await,
     }
     control.retire_leftovers().await;
-    assert_eq!(closes_of(&asked).len(), 13);
+}
+
+/// The desktop counts, with synthetic aliases for the two forms of restored
+/// session. Only the saved worker and board receipt establish collection.
+#[tokio::test]
+async fn a_sweep_of_117_restored_tabs_closes_only_the_15_untouched_done_workers() {
+    let root = Scratch::new();
+    // Done 15 untouched + 42 typed, canceled 1 typed, waiting 28 typed + 5
+    // untouched, working 3 typed + 1 untouched, then 22 bot chats.
+    let typed = |i: usize| matches!(i, 15..=85 | 91..=93);
+    let wire = |i: usize| {
+        if i.is_multiple_of(2) {
+            format!("thread-{i}")
+        } else {
+            format!(r"C:\Fixture\worker-{i}.jsonl")
+        }
+    };
+    let path = |i: usize| {
+        if i.is_multiple_of(2) {
+            codex_ref(&wire(i))
+        } else {
+            format!("c:/Fixture/worker-{i}.jsonl")
+        }
+    };
+    let bots = ["bot-a", "bot-b", "bot-c"];
+    let opener = |i: usize| format!("/s/{}.jsonl", bots[i % 3]);
+    let mut tabs = Vec::new();
+    let mut windows = serde_json::Map::new();
+    let mut history = std::collections::HashMap::new();
+    for i in 0usize..117 {
+        let id = format!("tab-{i}");
+        let mut t = restored_worker(&id, &path(i), &root.0);
+        t["formerIds"] = json!([format!("{i:016x}")]);
+        t["openedBySession"] = json!(opener(i));
+        if i >= 95 {
+            t = tab(
+                &id,
+                json!({"botChatId":bots[i%3], "status":"asleep","sessionPath":path(i)}),
+            );
+        } else if i.is_multiple_of(2) {
+            t["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::Codex));
+        } else {
+            // Before agentOpened, the layout kept the opener and original tab id.
+            t.as_object_mut().unwrap().remove("agentWorker");
+        }
+        let mut messages = dispatch_run("Result: ok", "stop");
+        if typed(i) {
+            // Even the exact same delivered finish must not override a human turn.
+            messages
+                .as_array_mut()
+                .unwrap()
+                .insert(1, json!({"role":"user","content":"Keep my work."}));
+        }
+        history.insert(path(i), messages);
+        windows.insert(id, json!("w"));
+        tabs.push(t);
+    }
+    let state = json!({"enabled":true,"tabs":tabs,"windowOf":windows});
+    let rows: Vec<_> = history.keys().map(|p| row(p, &root.0)).collect();
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, args| match method {
+            "stored" => Some(json!(rows)),
+            "storedMessages" => history.get(args["session"]["path"].as_str()?).cloned(),
+            "exited" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    let world = World::new(&control, state);
+    for i in 0..95 {
+        let status = match i {
+            0..=56 => "done",
+            57 => "canceled",
+            58..=90 => "waiting",
+            _ => "working",
+        };
+        let sender = wire(i);
+        let mut binding = work(&sender, &format!("{i:016x}"));
+        binding.requested_by = opener(i);
+        let mut item = ItemRecord {
+            id: format!("item-{i}"),
+            bot: bots[i % 3].into(),
+            title: format!("task-{i}"),
+            status: status.into(),
+            work: Some(binding),
+            ..Default::default()
+        };
+        let event = item.event("2026-12-08T00:00:00Z", "bot", "worker", None);
+        event.link = Some(sender.clone());
+        event.state = Some("done".into());
+        event.report = Some(super::super::super::messages::report_id(&[
+            &sender,
+            &opener(i),
+            "done",
+            "d1",
+            "Result: ok",
+        ]));
+        control.items().add(item).unwrap();
+    }
+    assert_eq!(control.host.state().tabs.len(), 117);
+    let catalog = control.host.stored(None, None).await.unwrap();
+    assert_eq!(catalog.len(), 117);
+    for i in 0..95 {
+        let session = path(i);
+        let saved = catalog.iter().find(|r| r.path == session).unwrap();
+        let facts = control
+            .work_facts(&session, false, async {
+                control.host.stored_messages(saved).await.unwrap()
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            facts.ends_with("the user typed into it"),
+            typed(i),
+            "{facts}"
+        );
+        assert_eq!(
+            facts.contains("is done; the user typed nothing"),
+            i < 15,
+            "{facts}"
+        );
+    }
+    sweep_closing(&control, &world, &asked, 15).await;
     let state = control.host.state();
-    assert_eq!(state.tabs.len(), 86);
-    assert!((13..99).all(|i| state.tabs.iter().any(|t| t.tab_id == format!("tab-{i}"))));
+    assert_eq!(state.tabs.len(), 102);
+    assert!((15..117).all(|i| state.tabs.iter().any(|t| t.tab_id == format!("tab-{i}"))));
     drop(state);
-    let restored = crate::agentctl::journal::session_fates::SessionFates::new(files.fates.clone());
-    let closed = restored.worker_closes();
-    assert_eq!(closed.len(), 13);
-    assert!((0..13).all(|i| closed.get(path(i).as_str()).is_some_and(Option::is_some)));
-    let rows = control.host.stored(None, None).await.unwrap();
-    assert_eq!(rows.len(), 743);
-    for i in 0..13 {
-        let row = rows.iter().find(|r| r.path == path(i)).unwrap();
-        assert!(!control.host.stored_messages(row).await.unwrap().is_empty());
+    assert_eq!(closes_of(&asked).len(), 15);
+    let kept = control.host.stored(None, None).await.unwrap();
+    assert_eq!(kept.len(), 117);
+    for i in 0..15 {
+        let saved = kept.iter().find(|r| r.path == path(i)).unwrap();
+        assert_eq!(control.host.stored_messages(saved).await.unwrap().len(), 2);
     }
     assert!(
         !asked
