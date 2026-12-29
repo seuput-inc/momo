@@ -477,6 +477,9 @@ pub struct Binding {
     source: String,
     destination: String,
     bots: BTreeMap<String, String>,
+    // Keep the target's own pause separate from the source history. A
+    // change after preview invalidates the confirmed binding at stage.
+    paused_targets: BTreeSet<String>,
     digest: String,
 }
 
@@ -498,11 +501,18 @@ impl Binding {
             return Err(invalid());
         }
         let mut used = HashSet::new();
+        let mut paused_targets = BTreeSet::new();
         for (id, target) in mapping {
             let target = selected(bots, target)?;
             let source = &snapshot.boards[id];
-            if id == &target.id || !used.insert(&target.id) || (source.paused && !target.paused) {
+            if mapping.contains_key(&target.id)
+                || !used.insert(&target.id)
+                || (source.paused && !target.paused)
+            {
                 return Err(invalid());
+            }
+            if target.paused {
+                paused_targets.insert(target.id.clone());
             }
             if destination.items.iter().any(|row| {
                 row.bot == target.id && row.work.as_ref().is_some_and(|work| !work.released)
@@ -515,6 +525,7 @@ impl Binding {
             source: snapshot.owner.clone(),
             destination: owner,
             bots: mapping.clone(),
+            paused_targets,
             digest: crate::sha256_hex(&serde_json::to_vec(snapshot)?),
         })
     }

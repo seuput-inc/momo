@@ -636,3 +636,152 @@ fn inbox_retention_does_not_erase_safe_board_answers_or_expose_private_ones() {
     let events = &owner_history(&archive).unwrap()["boards"][0]["items"][0]["events"];
     assert_eq!(events.as_array().unwrap().last().unwrap()["text"], "choice");
 }
+
+#[test]
+fn five_handoffs_to_existing_members_preserve_all_twelve_boards() {
+    use crate::agentctl::journal::rooms::RoomRecord;
+
+    // Paired stores have distinct owners. The five pairs share names and
+    // item ids, item numbers, approval keys and event ids across the hosts.
+    fn populate(store: &mut Items, host: &str) -> Vec<BotRecord> {
+        (0..6)
+            .map(|n| {
+                let id = format!("{host}-{n}");
+                let mut member = bot(&id);
+                member.name = if n < 5 {
+                    format!("pair-{n}")
+                } else {
+                    id.clone()
+                };
+                member.paused = n == 4 || (n == 3 && host == "peer");
+                store.new_board(&id);
+                let mut record = item(&format!("task-{n}"), &id);
+                record.title = format!("{id} history");
+                record.event("earlier", "bot", "commented", Some(&id));
+                store.add(record).unwrap();
+                store.record_question(QuestionEntry {
+                    key: format!("approval-{n}"),
+                    source: "approval".into(),
+                    outcome: "answered".into(),
+                    title: format!("{id} approval"),
+                    session: member.home.clone(),
+                    confirmed: Some(host == "source"),
+                    at: n,
+                    ..Default::default()
+                });
+                member
+            })
+            .collect()
+    }
+    fn all(store: &Items, bots: &[BotRecord]) -> Snapshot {
+        let ids = bots.iter().map(|b| b.id.clone()).collect();
+        read(store, bots, &ids, |_, path| {
+            Ok(vec![json!({"role":"user","content":path})])
+        })
+        .unwrap()
+    }
+
+    let src = tempdir().unwrap();
+    let dst = tempdir().unwrap();
+    let dir = tempdir().unwrap();
+    let src_file = src.path().join("items.json");
+    let dst_file = dst.path().join("items.json");
+    let mut from = Items::new(Some(src_file.clone())).unwrap();
+    let mut to = Items::new(Some(dst_file.clone())).unwrap();
+    let sources = populate(&mut from, "source");
+    let targets = populate(&mut to, "peer");
+    let before_source = all(&from, &sources);
+    let before_peer = all(&to, &targets);
+    let room = RoomRecord {
+        id: "shared".into(),
+        members: targets
+            .iter()
+            .rev()
+            .chain(&sources)
+            .map(|b| b.id.clone())
+            .collect(),
+        reply_mode: format!("bot:{}", sources[0].id),
+        ..Default::default()
+    };
+    let before_room = room.clone();
+    let mut plan: BTreeMap<_, _> = room
+        .members
+        .iter()
+        .map(|id| (id.clone(), id.clone()))
+        .collect();
+    assert!(moved(&room, &plan).unwrap().is_empty());
+    for (source, target) in sources.iter().zip(&targets).take(5) {
+        assert_eq!(source.name, target.name);
+        plan.insert(source.id.clone(), target.id.clone());
+    }
+    let mapping = moved(&room, &plan).unwrap();
+    assert_eq!(mapping.len(), 5);
+    let ids = mapping.keys().cloned().collect();
+    let snapshot = read(&from, &sources, &ids, |member, path| {
+        assert_ne!(member.id, sources[5].id);
+        Ok(vec![json!({"role":"user","content":path})])
+    })
+    .unwrap();
+    assert_eq!(snapshot.boards.len(), 5);
+    assert_eq!(snapshot.questions.len(), 5);
+    assert!(snapshot.questions.iter().all(|q| q.confirmed == Some(true)));
+    assert!(!snapshot.boards.contains_key(&sources[5].id));
+    assert!(targets.iter().all(|b| !snapshot.boards.contains_key(&b.id)));
+    let check =
+        |bots: &[BotRecord], map: &_| Binding::checked("confirmed", &to, bots, &snapshot, map);
+    let mut wrong_host = mapping.clone();
+    wrong_host.insert(sources[0].id.clone(), sources[5].id.clone());
+    assert!(check(&targets, &wrong_host).is_err());
+    assert!(check(&targets[..4], &mapping).is_err());
+    let mut running = targets.clone();
+    running[4].paused = false;
+    assert!(check(&running, &mapping).is_err());
+    let proof = check(&targets, &mapping).unwrap();
+    let mut changed = targets.clone();
+    changed[3].paused = false;
+    assert!(Archive::stage(dir.path(), &mut to, &changed, &proof, snapshot.clone()).is_err());
+    assert!(Archive::stage(dir.path(), &mut to, &running, &proof, snapshot.clone()).is_err());
+    assert!(!dir.path().join("board-history.json").exists());
+    Archive::stage(dir.path(), &mut to, &targets, &proof, snapshot.clone()).unwrap();
+    drop((from, to));
+    let from = Items::new(Some(src_file)).unwrap();
+    let mut to = Items::new(Some(dst_file)).unwrap();
+    let archive = Archive::recover(dir.path(), &to, &proof).unwrap();
+    assert!(archive == Archive::stage(dir.path(), &mut to, &targets, &proof, snapshot).unwrap());
+    let view = owner_history(&archive).unwrap();
+    let boards = view["boards"].as_array().unwrap();
+    assert_eq!(boards.len(), 5);
+    for (n, board) in boards.iter().enumerate() {
+        assert_eq!(board["sourceBot"], sources[n].id);
+        assert_eq!(board["targetBot"], targets[n].id);
+        assert_eq!(board["paused"], sources[n].paused);
+        assert_eq!(board["targetPaused"], targets[n].paused);
+        let old = &board["items"][0];
+        let current = to.write_address(&targets[n].id, "#1").unwrap();
+        assert_eq!(old["number"], current.number);
+        assert_eq!(old["sourceItem"], current.id);
+        assert_ne!(old["title"], current.title);
+        assert_eq!(old["events"][0]["text"], sources[n].id);
+        assert_eq!(
+            old["handoff"],
+            if targets[n].paused {
+                "paused"
+            } else {
+                "newAssignment"
+            }
+        );
+        assert_eq!(
+            board["chats"][0]["messages"][0]["text"],
+            format!("home-{}", sources[n].id)
+        );
+    }
+    assert!(to.pending_mail().unwrap().is_empty());
+    assert!(to.pending_worker_mail().is_empty());
+    assert!(all(&from, &sources) == before_source);
+    assert!(all(&to, &targets) == before_peer);
+    Archive::rollback(dir.path(), &mut to, &proof).unwrap();
+    assert!(owner_history(&Archive::recover(dir.path(), &to, &proof).unwrap()).is_err());
+    assert!(all(&to, &targets) == before_peer);
+    assert!(all(&from, &sources) == before_source);
+    assert_eq!(room, before_room);
+}

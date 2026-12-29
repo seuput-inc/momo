@@ -34,8 +34,19 @@ fn retained_members_on_both_hosts_need_no_copy_or_connection() {
     assert_eq!(moved(&room, &mapping).unwrap(), expected);
     mapping.insert("local".into(), "local".into());
     assert!(moved(&room, &mapping).unwrap().is_empty());
-    mapping.insert("local".into(), "remote-only".into());
+    mapping.insert("local".into(), "already-there".into());
+    assert_eq!(
+        moved(&room, &mapping).unwrap(),
+        BTreeMap::from([("local".into(), "already-there".into())])
+    );
+    mapping.insert("remote-only".into(), "already-there".into());
     assert!(moved(&room, &mapping).is_err());
+    mapping.insert("remote-only".into(), "remote-only".into());
+    for next in ["remote-only", "local", "replacement"] {
+        mapping.insert("already-there".into(), next.into());
+        assert!(moved(&room, &mapping).is_err());
+    }
+    mapping.insert("already-there".into(), "already-there".into());
     mapping.remove("remote-only");
     assert!(moved(&room, &mapping).is_err());
     mapping.insert("unlisted".into(), "unlisted".into());

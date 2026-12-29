@@ -17,6 +17,9 @@ mod tests;
 /// Apply the same selection to source capture and destination binding. An
 /// unchanged id is a member staying with its current bot on either computer.
 /// Such a member requires no transcript lookup, even when its host is offline.
+/// One source may hand off to an existing member that explicitly stays put.
+/// RoomRecord has no device field. The host verifies device membership and
+/// owner confirmation, and Binding checks the destination's local registry.
 pub fn moved(
     room: &RoomRecord,
     mapping: &BTreeMap<String, String>,
@@ -27,16 +30,21 @@ pub fn moved(
     {
         return Err(invalid());
     }
+    let mut members = BTreeSet::new();
     let mut targets = BTreeSet::new();
     let mut moving = BTreeMap::new();
     for source in &room.members {
         let target = mapping.get(source).ok_or_else(invalid)?;
-        if !valid(source) || !valid(target) || !targets.insert(target) {
+        if !valid(source) || !valid(target) || !members.insert(source) {
             return Err(invalid());
         }
-        if source != target {
-            moving.insert(source.clone(), target.clone());
+        if source == target {
+            continue;
         }
+        if !targets.insert(target) || mapping.get(target).is_some_and(|next| next != target) {
+            return Err(invalid());
+        }
+        moving.insert(source.clone(), target.clone());
     }
     Ok(moving)
 }
@@ -300,6 +308,7 @@ pub fn owner_history(archive: &Archive) -> io::Result<Value> {
     let mut boards = Vec::new();
     for (id, board) in &records.boards {
         let target = archive.binding.bots.get(id).ok_or_else(invalid)?;
+        let target_paused = archive.binding.paused_targets.contains(target);
         let done = board
             .items
             .iter()
@@ -309,7 +318,7 @@ pub fn owner_history(archive: &Archive) -> io::Result<Value> {
         let items: Vec<_> = board
             .items
             .iter()
-            .map(|h| item_view(&h.item, board.paused, &done))
+            .map(|h| item_view(&h.item, board.paused || target_paused, &done))
             .collect();
         let mut chats = Vec::new();
         for (path, messages) in &board.chats {
@@ -326,7 +335,7 @@ pub fn owner_history(archive: &Archive) -> io::Result<Value> {
                 .collect();
             chats.push(json!({"kind":kind,"messages":lines}));
         }
-        boards.push(json!({"sourceBot":id,"targetBot":target,"paused":board.paused,"items":items,"chats":chats}));
+        boards.push(json!({"sourceBot":id,"targetBot":target,"paused":board.paused,"targetPaused":target_paused,"items":items,"chats":chats}));
     }
     let questions: Vec<_> = records.questions.iter().map(|entry| {
         json!({
