@@ -641,3 +641,115 @@ fn a_downgrade_that_loses_the_private_row_cannot_silently_reactivate_the_source(
         original
     );
 }
+
+#[test]
+fn five_role_changes_between_existing_members_keep_all_twelve_histories_distinct() {
+    let from = tempfile::tempdir().unwrap();
+    let to = tempfile::tempdir().unwrap();
+    let stage = tempfile::tempdir().unwrap();
+    let origin = || Rooms::new(Some(from.path().join("rooms.json")));
+    let peer = || Rooms::new(Some(to.path().join("rooms.json")));
+    let mut full = RoomRecord {
+        id: "room-team".into(),
+        name: "Team".into(),
+        reply_mode: "bot:west-0".into(),
+        owner_seen: Some(5),
+        ..Default::default()
+    };
+    for device in ["west", "east"] {
+        let name = |i| {
+            if i < 5 {
+                format!("Shared {i}")
+            } else {
+                format!("Only {device}")
+            }
+        };
+        for i in 0..6 {
+            let id = format!("{device}-{i}");
+            let next = (i + 1) % 6;
+            let seq = full.post(RoomMessage {
+                id: format!("post-{id}"),
+                name: name(i),
+                author: id.clone(),
+                text: format!("From {id}"),
+                root: 1,
+                turns: vec![RoomTurn {
+                    bot: format!("{device}-{next}"),
+                    name: name(next),
+                    state: "replied".into(),
+                    delivered: true,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            });
+            full.seen.insert(id.clone(), seq);
+            full.threads.insert(id.clone(), format!("chat-{id}"));
+            full.reviews.insert(
+                id.clone(),
+                MemberReviews {
+                    lead: format!("{device}-0"),
+                    items: BTreeMap::from([(
+                        "shared-item".into(),
+                        ItemReviews {
+                            last: seq,
+                            sent: vec![seq],
+                        },
+                    )]),
+                },
+            );
+            full.members.push(id);
+        }
+    }
+    assert!(origin().add(full.clone()));
+    let roles: BTreeMap<_, _> = (0..5)
+        .map(|i| (format!("west-{i}"), format!("east-{i}")))
+        .collect();
+    let identity = |room: &RoomRecord| {
+        room.members
+            .iter()
+            .map(|id| (id.clone(), id.clone()))
+            .collect::<BTreeMap<_, _>>()
+    };
+    let mut merged = identity(&full);
+    merged.extend(roles.clone());
+    assert!(peer().plan_transfer(&full, &merged, "east-0").is_err());
+    assert!(peer().all().is_empty());
+
+    // The service has confirmed the five roles. Only the active roster
+    // changes. Nobody is invited and no historical bot id is substituted.
+    let mut active = full.clone();
+    active.members.retain(|id| !roles.contains_key(id));
+    let plan = peer()
+        .plan_transfer(&active, &identity(&active), "east-0")
+        .unwrap();
+    assert!(plan.conflicts().is_empty());
+    plan.stage(stage.path()).unwrap();
+    origin().park_source(&full).unwrap();
+    let staged = RoomTransfer::staged(stage.path()).unwrap();
+    peer().apply_transfer(&staged, &[]).unwrap();
+    peer().apply_transfer(&staged, &[]).unwrap();
+    assert!(origin().all().is_empty());
+    assert_eq!(peer().all().len(), 1);
+    let kept = peer().export_room(&full.id).unwrap();
+    assert_eq!(
+        kept.members,
+        [
+            "west-5", "east-0", "east-1", "east-2", "east-3", "east-4", "east-5"
+        ]
+    );
+    assert_eq!(kept.reply_mode, "bot:east-0");
+    assert_eq!(kept.messages, full.messages);
+    assert_eq!(kept.owner_seen, full.owner_seen);
+    assert_eq!(kept.seen, full.seen);
+    assert_eq!(kept.threads, full.threads);
+    assert_eq!(kept.reviews, full.reviews);
+    for (before, after) in roles {
+        assert_ne!(kept.seen[&before], kept.seen[&after]);
+        assert_ne!(kept.threads[&before], kept.threads[&after]);
+        assert_ne!(kept.reviews[&before], kept.reviews[&after]);
+    }
+    peer().rollback_transfer(&staged).unwrap();
+    origin().restore_source(&full).unwrap();
+    assert_eq!(origin().all(), &[full]);
+    assert!(peer().all().is_empty());
+}
