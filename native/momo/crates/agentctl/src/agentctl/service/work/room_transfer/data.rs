@@ -20,6 +20,15 @@ struct Snapshot {
     history: Option<History>,
 }
 
+// Only the board and memory copies follow the handoff. Never rewrite the
+// historical identities or the membership plan with this projection.
+fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
+    plan.check(&room.members)?;
+    let mut effective = plan.mapping.clone();
+    effective.extend(plan.roles.clone());
+    moved(room, &effective).map_err(board_error)
+}
+
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
     serde_json::from_slice(bytes).map_err(|_| Fail::other("Cannot read the staged group snapshot."))
 }
@@ -32,7 +41,8 @@ fn board_error(_: std::io::Error) -> Fail {
 
 impl AgentControl {
     pub(super) async fn capture(&self, ctx: &IpcContext, plan: &Plan) -> R<Vec<u8>> {
-        let ids = plan.changes().into_keys().collect::<BTreeSet<_>>();
+        let selected = changes(plan, &self.transfer_source(plan)?)?;
+        let ids = selected.keys().cloned().collect::<BTreeSet<_>>();
         let control = self.clone();
         let plan = plan.clone();
         let lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
@@ -63,7 +73,7 @@ impl AgentControl {
             let roster = control.transfer_roster(&plan, None)?;
             control.check_room_threads(&room)?;
             let root = control.file_root()?;
-            let folders = control.move_folders(&plan, false)?;
+            let folders = control.move_folders(selected, false)?;
             let _memory = control.memory_queue.relock();
             let files =
                 room_transfer_files::export(&room.id, &root, &attachments(&room), &folders)?;
@@ -122,9 +132,12 @@ impl AgentControl {
             .ok_or_else(|| Fail::other("No saved group folder."))
     }
 
-    fn move_folders(&self, plan: &Plan, target: bool) -> R<BTreeMap<String, PathBuf>> {
+    fn move_folders(
+        &self,
+        changes: BTreeMap<String, String>,
+        target: bool,
+    ) -> R<BTreeMap<String, PathBuf>> {
         let mut folders = BTreeMap::new();
-        let changes = plan.changes();
         let ids: BTreeSet<_> = if target {
             changes.values().collect()
         } else {
@@ -156,7 +169,6 @@ impl AgentControl {
     pub(super) fn verify(&self, peer: &str, bytes: &[u8], expected: &str) -> R<RoomTransfer> {
         let snapshot = decode_snapshot(bytes)?;
         let plan = &snapshot.plan;
-        moved(&snapshot.room, &plan.mapping).map_err(board_error)?;
         plan.check(&snapshot.room.members)?;
         if snapshot.room.id != plan.id
             || snapshot.room.open_turns(None).next().is_some()
@@ -165,7 +177,7 @@ impl AgentControl {
             return fail("The destination changed. Preview the transfer again.");
         }
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
-        self.transfer_files(&snapshot, true, false)?;
+        self.transfer_files(&snapshot, false)?;
         let (room, mapping) = plan.active(&snapshot.room);
         self.check_room_threads(&room)?;
         let rooms = self
@@ -190,7 +202,7 @@ impl AgentControl {
         bytes: &[u8],
     ) -> R<Option<Binding>> {
         let snapshot = decode_snapshot(bytes)?;
-        let changes = snapshot.plan.changes();
+        let changes = changes(&snapshot.plan, &snapshot.room)?;
         let Some(history) = snapshot.history else {
             if changes.is_empty() {
                 return Ok(None);
@@ -206,9 +218,9 @@ impl AgentControl {
         Ok(Some(binding))
     }
 
-    fn transfer_files(&self, snapshot: &Snapshot, target: bool, commit: bool) -> R<()> {
+    fn transfer_files(&self, snapshot: &Snapshot, commit: bool) -> R<()> {
         let root = self.file_root()?;
-        let folders = self.move_folders(&snapshot.plan, target)?;
+        let folders = self.move_folders(changes(&snapshot.plan, &snapshot.room)?, true)?;
         let _memory = self.memory_queue.relock();
         room_transfer_files::apply(
             &snapshot.room.id,
@@ -228,10 +240,32 @@ impl AgentControl {
             .map_err(Fail::other)
     }
 
-    pub(super) fn confirm_parked(&self, attempt: &Attempt) -> R<bool> {
-        let bytes = self.transfers.store.snapshot(&attempt.digest)?;
-        let snapshot = source_snapshot(attempt, &bytes)?;
+    pub(super) fn confirm_parked(&self, attempt: &Attempt, bytes: &[u8]) -> R<bool> {
+        let snapshot = source_snapshot(attempt, bytes)?;
+        // The destination may still have an old paired feed after reconnect.
+        // Recheck local grants and pauses before attesting to a pending activation.
+        let plan = &attempt.plan;
+        let local = self.bots().all().to_vec();
+        let moved = changes(plan, &snapshot.room)?;
+        for id in plan.mapping.keys() {
+            if let Some(bot) = local.iter().find(|bot| bot.id == *id) {
+                if bot.paused != plan.paused.contains(id)
+                    || !super::super::rooms_shared::takes_from(bot, &plan.target)
+                {
+                    return fail("A source member's pause or sharing settings changed.");
+                }
+            } else if moved.contains_key(id) {
+                return fail("A transferred source bot is missing.");
+            }
+        }
         let mut rooms = self.rooms();
+        if rooms.all().iter().any(|r| {
+            r.members
+                .iter()
+                .any(|id| plan.mapping.values().any(|member| member == id))
+        }) {
+            return fail("A group member joined another source group.");
+        }
         if rooms.all().iter().any(|room| room.id == attempt.plan.id) {
             return Ok(false);
         }
@@ -244,11 +278,43 @@ impl AgentControl {
     pub(super) fn restore(&self, attempt: &Attempt, bytes: &[u8]) -> R<()> {
         let snapshot = source_snapshot(attempt, bytes)?;
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
-        // park_source preserves the room files and never changes the bot's memory.
-        // An owner may have edited memory since parking. Leave it untouched.
-        self.rooms()
-            .restore_source(&snapshot.room)
-            .map_err(Fail::other)
+        let files = attachments(&snapshot.room);
+        let mut rooms = self.rooms();
+        if !rooms.all().iter().any(|room| room.id == snapshot.room.id) {
+            // Recheck the parked record under the same lock before restoring
+            // files. A missing seal cannot be reconstructed from the snapshot.
+            rooms.park_source(&snapshot.room).map_err(Fail::other)?;
+            if !files.is_empty() {
+                let root = rooms
+                    .files()
+                    .ok_or_else(|| Fail::other("No saved group folder."))?;
+                // The bundle authenticates attachments and memory together.
+                // Discard the memory output in private temporary folders so
+                // restoring swept attachments never touches live bot files.
+                let directory = self.transfers.store.directory(OUTGOING)?;
+                let scratch = tempfile::tempdir_in(directory)
+                    .map_err(|_| Fail::other("Could not prepare recovery."))?;
+                let mut folders = BTreeMap::new();
+                for (index, bot) in changes(&snapshot.plan, &snapshot.room)?
+                    .into_keys()
+                    .enumerate()
+                {
+                    let dir = scratch.path().join(index.to_string());
+                    std::fs::create_dir(&dir)
+                        .map_err(|_| Fail::other("Could not prepare recovery."))?;
+                    folders.insert(bot, dir);
+                }
+                room_transfer_files::apply(
+                    &snapshot.room.id,
+                    &root,
+                    &files,
+                    &folders,
+                    &snapshot.files,
+                    true,
+                )?;
+            }
+        }
+        rooms.restore_source(&snapshot.room).map_err(Fail::other)
     }
 
     pub(super) fn install(
@@ -265,20 +331,20 @@ impl AgentControl {
         if rooms.source() != &snapshot.plan.active(&snapshot.room).0 {
             return fail("The staged group no longer matches the source.");
         }
+        let changes = changes(&snapshot.plan, &snapshot.room)?;
         match (&receipt.binding, &snapshot.history) {
             (Some(binding), Some(history)) => {
                 // Recheck the saved operation, both owners, exact bot IDs and board digest.
                 let bots = self.bots().all().to_vec();
                 let items = self.items();
-                let current =
-                    Binding::checked(token, &items, &bots, history, &snapshot.plan.changes())
-                        .map_err(board_error)?;
+                let current = Binding::checked(token, &items, &bots, history, &changes)
+                    .map_err(board_error)?;
                 if &current != binding {
                     return fail("The staged board no longer matches the source.");
                 }
                 Archive::recover(&directory, &items, binding).map_err(board_error)?;
             }
-            (None, None) if snapshot.plan.changes().is_empty() => {}
+            (None, None) if changes.is_empty() => {}
             _ => return fail("Missing staged board history."),
         }
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
@@ -290,11 +356,11 @@ impl AgentControl {
         {
             return fail("The transfer plan is stale.");
         }
-        self.transfer_files(&snapshot, true, true)?;
+        self.transfer_files(&snapshot, true)?;
         let origin = Origin {
             source: peer.into(),
             key: key.into(),
-            mapping: snapshot.plan.changes(),
+            mapping: changes,
         };
         self.transfers
             .store

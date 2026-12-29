@@ -291,7 +291,13 @@ impl AgentControl {
     async fn resolve(&self, attempt: &mut Attempt, abort: bool) -> R<Phase> {
         let bytes = self.transfers.store.snapshot(&attempt.digest)?;
         if !abort {
-            self.fence(attempt, &bytes)?;
+            if attempt.fenced {
+                if !self.confirm_parked(attempt, &bytes)? {
+                    return fail("The original group is no longer parked.");
+                }
+            } else {
+                self.fence(attempt, &bytes)?;
+            }
             attempt.fenced = true;
             self.transfers.store.save(OUTGOING, attempt)?;
             self.bots_changed();
@@ -400,7 +406,8 @@ impl AgentControl {
                         && request["digest"] == a.digest
                 })
                 .ok_or_else(|| Fail::other("No owner confirmation for this group."))?;
-            let fenced = self.confirm_parked(&approved)?;
+            let bytes = self.transfers.store.snapshot(&approved.digest)?;
+            let fenced = self.confirm_parked(&approved, &bytes)?;
             return Ok(link::reply(&token, json!({"fenced":fenced})));
         }
         let mut uploads = self.transfers.incoming.try_lock().map_err(|_| busy())?;
@@ -504,10 +511,14 @@ impl AgentControl {
                 // The room and its journal receipt are one commit. A newer post
                 // can change the room after this commit but before the reply.
                 let staged = RoomTransfer::staged(&store.directory(&key)?).map_err(Fail::other)?;
-                let applied = self
-                    .rooms()
-                    .transfer_applied(&staged)
-                    .map_err(Fail::other)?;
+                let applied = {
+                    let rooms = self.rooms();
+                    let receipt = rooms.transfer_applied(&staged).map_err(Fail::other)?;
+                    if rooms.all().iter().any(|room| room.id == staged.source().id) != receipt {
+                        return fail("The destination group and publication receipt disagree.");
+                    }
+                    receipt
+                };
                 match (&receipt.phase, applied) {
                     (Decision::Publishing, true) => {
                         receipt.phase = Decision::Moved;

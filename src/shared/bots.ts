@@ -438,6 +438,7 @@ export interface BotsState {
 			sourceBot: string;
 			targetBot: string;
 			paused: boolean;
+			targetPaused?: boolean;
 			items: {
 				sourceItem: string;
 				number: number;

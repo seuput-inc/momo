@@ -67,15 +67,6 @@ impl Plan {
         Ok(())
     }
 
-    pub fn changes(&self) -> BTreeMap<String, String> {
-        self.mapping
-            .iter()
-            .filter(|(old, new)| old != new)
-            .chain(&self.roles)
-            .map(|(a, b)| (a.clone(), b.clone()))
-            .collect()
-    }
-
     pub fn active(&self, room: &RoomRecord) -> (RoomRecord, BTreeMap<String, String>) {
         let mut incoming = room.clone();
         incoming.members.retain(|id| !self.roles.contains_key(id));

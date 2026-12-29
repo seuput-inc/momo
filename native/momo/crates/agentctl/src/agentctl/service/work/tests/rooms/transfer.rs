@@ -402,9 +402,131 @@ async fn transfer_offline_source_defers_only_its_member_until_reconnection() {
     assert_eq!(pair.win.mailed(&tab_id(&path)).len(), 1);
 }
 
+async fn add_attachment(pair: &Pair) -> (RoomRecord, crate::agentctl::journal::rooms::RoomFile) {
+    use momo_remote::web::uploads::LOCAL_DEVICE;
+    let file =
+        super::files::upload(&pair.roots[0].0, LOCAL_DEVICE, "note.txt", b"attachment").await;
+    pair.win.update(json!({"replyMode":"mentions"})).await;
+    pair.win
+        .post_files("file", json!(LOCAL_DEVICE), &[&file])
+        .await
+        .unwrap();
+    pair.win
+        .update(json!({"replyMode":format!("bot:{}",pair.win.ids["Ada"])}))
+        .await;
+    let room = pair.win.record();
+    let file = room.messages.last().unwrap().attachments[0].clone();
+    (room, file)
+}
+
+#[tokio::test]
+async fn recovery_restores_swept_attachments_but_keeps_new_local_memory() {
+    use std::fs;
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let (room, file) = add_attachment(&pair).await;
+    let path = file.at(&pair.win.control.rooms().files().unwrap()).unwrap();
+    let memory = std::path::PathBuf::from(pair.win.control.bot_named("Ada").unwrap().folder)
+        .join("MEMORY.md");
+    fs::write(&memory, "original").unwrap();
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    fs::remove_file(&path).unwrap();
+    fs::write(&memory, "new memory").unwrap();
+    pair.reopen_source("").await;
+    request["step"] = json!("abort");
+    let reply = pair.win.control.room_transfer(request).await.unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "aborted", "{reply}");
+    assert_eq!(pair.win.record(), room);
+    assert_eq!(fs::read(path).unwrap(), b"attachment");
+    assert_eq!(fs::read(memory).unwrap(), b"new memory");
+}
+
+#[tokio::test]
+async fn a_pause_change_during_an_outage_prevents_activation() {
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    pair.reopen_source("").await;
+    pair.win
+        .control
+        .bots()
+        .change(&pair.win.ids["Ada"], |bot| bot.paused = true)
+        .unwrap();
+    request["step"] = json!("resume");
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+    request["step"] = json!("abort");
+    let reply = pair.win.control.room_transfer(request).await.unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "aborted");
+    assert!(
+        pair.win
+            .control
+            .bot_by_id(&pair.win.ids["Ada"])
+            .unwrap()
+            .paused
+    );
+}
+
+#[tokio::test]
+async fn a_lost_seal_or_publication_receipt_never_authorizes_recovery() {
+    for (cut, host) in [("request", 0), ("answer", 1)] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source(cut).await;
+        let mut request = pair.confirm().await;
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        let file = pair.roots[host].0.join("rooms.json");
+        let mut rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        assert!(rows.iter().any(|row| row.get("roomReceipts").is_some()));
+        rows.retain(|r| r.get("id").is_some());
+        std::fs::write(file, serde_json::to_vec(&rows).unwrap()).unwrap();
+        pair.reopen_target().await;
+        pair.reopen_source("").await;
+        for step in ["resume", "abort"] {
+            request["step"] = json!(step);
+            let reply = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(reply["roomTransfer"]["phase"], "pending");
+            assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+            assert_eq!(
+                pair.mac.control.rooms().find(&pair.win.room).is_some(),
+                host == 1
+            );
+        }
+    }
+}
+
 #[tokio::test]
 async fn transfer_preserves_files_memory_and_other_target_records() {
-    use momo_remote::web::uploads::LOCAL_DEVICE;
     use std::{fs, path::PathBuf};
 
     let pair = Pair::new().await;
@@ -418,18 +540,7 @@ async fn transfer_preserves_files_memory_and_other_target_records() {
     fs::write(&topic, b"keep").unwrap();
     fs::write(&old, b"persistent").unwrap();
     fs::create_dir(&new).unwrap();
-    let file =
-        super::files::upload(&pair.roots[0].0, LOCAL_DEVICE, "note.txt", b"attachment").await;
-    pair.win.update(json!({"replyMode":"mentions"})).await;
-    pair.win
-        .post_files("file", json!(LOCAL_DEVICE), &[&file])
-        .await
-        .unwrap();
-    pair.win
-        .update(json!({"replyMode":format!("bot:{}",pair.win.ids["Ada"])}))
-        .await;
-    let room = pair.win.record();
-    let file = room.messages.last().unwrap().attachments[0].clone();
+    let (room, file) = add_attachment(&pair).await;
     let request = pair.confirm().await;
     assert!(pair.win.control.room_transfer(request).await.is_err());
     assert!(new.is_dir());
@@ -605,6 +716,7 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     for (i, (old, new)) in roles.iter().enumerate() {
         let board = boards.iter().find(|b| b["sourceBot"] == *old).unwrap();
         assert_eq!(board["targetBot"], *new);
+        assert_eq!(board["targetPaused"], *new == mac.ids["Paused"]);
         assert_eq!(board["items"][0]["title"], format!("board-{old}"));
         assert_eq!(board["chats"][0]["kind"], "room");
         assert_eq!(
