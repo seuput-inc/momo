@@ -444,7 +444,7 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
                                 delivery_failure(requested, Fault::new("remote", error.message))
                             }
                         });
-                        crate::pool::mode_command_done(win, &tab, kind, &answer).await?;
+                        crate::pool::mode_command_done(Some(win), &tab, kind, &answer).await?;
                         return Ok(Some(answer));
                     }
                     Ok(None) if turn || peer => {
@@ -486,7 +486,9 @@ fn dispatch(ctx: IpcContext, payload: Value, for_tab: bool, owner: Option<i64>) 
             .map(Some),
         }?;
         if let Some(answer) = &response {
-            crate::pool::mode_command_done(win, &tab, kind, answer).await?;
+            // A peer borrows the owner's window for routing. That window still needs the update.
+            let except = owner.is_none().then_some(win);
+            crate::pool::mode_command_done(except, &tab, kind, answer).await?;
         }
         if matches!(kind, "login" | "logout")
             && response.as_ref().is_some_and(|r| r["success"] == true)

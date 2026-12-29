@@ -188,12 +188,35 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
         }
         "land" => {
             use base64::Engine;
-            if !runtime::is_outside(tab) {
-                backend(ctx, tab)?;
-            }
+            // Resolve the destination on the pool thread. backend() only accepts local
+            // lanes, so even a live paired tab used to report tab_closed here.
+            ctx.expect_session(tab, &args["expected"]).await?;
+            let peer =
+                if runtime::is_outside(tab) {
+                    None
+                } else {
+                    ctx.with(|p| {
+                        let entry = p.entry(tab).filter(|e| !e.hosted_view)?;
+                        Some(entry.device.as_ref().map(|device| {
+                            (device.clone(), entry.win_id, entry.session_scope.clone())
+                        }))
+                    })
+                    .ok_or_else(gone)?
+                };
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(args["dataBase64"].as_str().ok_or_else(gone)?)
                 .map_err(Fault::invalid_params)?;
+            if let Some((device, window, scope)) = peer {
+                if args["expected"]["device"].as_str() != Some(&device) {
+                    return Err(gone());
+                }
+                let target = json!({"device":device,"window":window,"tab":tab,"name":args["name"]});
+                return tokio::select! {
+                    biased;
+                    _ = scope.on_cancel() => Err(gone()),
+                    result = local_call(ctx, "fs.uploadPeer", target, Some(bytes)) => result,
+                };
+            }
             let profile = stored::profile(ctx)?;
             return local_call(
                 ctx,
@@ -2469,6 +2492,17 @@ pub(crate) async fn test_hosted_caller() {
             };
             // The book has not connected yet. A live remote tab must reach the same
             // transport as get_state, never the local lane's tab_closed branch.
+            let generation = ctx.with(|p| p.entry(tab).unwrap().session_generation);
+            let mut file = json!({"tabId":tab,"name":"sample.zip","dataBase64":"YQ==",
+                "expected":{"device":"desktop","generation":generation}});
+            let answer = dispatch(&ctx, "land", &file).await.unwrap();
+            assert_eq!(answer["code"], "remote_unknown_device", "{answer}");
+            assert_eq!(answer["ok"], false);
+            file["expected"]["device"] = json!("elsewhere");
+            assert_eq!(
+                dispatch(&ctx, "land", &file).await.unwrap_err().code,
+                "target_changed"
+            );
             for kind in [
                 "get_state",
                 "prompt",

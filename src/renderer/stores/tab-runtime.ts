@@ -4,6 +4,7 @@ import type { IpcTabStatusPayload } from "../../shared/ipc-types";
 import { restartCutsOf } from "../../shared/restart-cuts";
 import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { sameSessionPath } from "../../shared/session-path-match";
+import { translate } from "../lib/i18n";
 import { type ComposerStore, createComposerStore } from "./composer";
 import { createExtensionUiStore } from "./extension-ui";
 import { createMessagesStore, type MessagesStore, transcriptRows } from "./messages";
@@ -23,8 +24,17 @@ import { createSettingsStore } from "./settings";
 import { createSubagentGraphStore } from "./subagent-graph";
 import { createSubagentsStore, type SubagentsStore } from "./subagents";
 import { deferTurn, tabForCommand, tabReady } from "./tab-ready-gate";
+import { toastError } from "./toast";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
+import type { queueTurnSelection } from "./turn-selection";
+
+// The picker loads the queue with its controls. Run settings can also request a speed
+// before the picker has ever opened, so hold Enter from the start of that import.
+let loadedSelection: typeof queueTurnSelection | undefined;
+export function registerTurnSelection(queue: typeof queueTurnSelection) {
+	loadedSelection = queue;
+}
 
 // The outbox can stay mounted across a disconnect, a retry and a late receipt.
 const selectionListeners = new Set<() => void>();
@@ -73,6 +83,13 @@ const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
 // The receipt and the pushed identity travel separately. A receipt can free
 // the send gate while the renderer still shows the previous session file.
 const confirmedHandoffs = new WeakMap<SessionRuntime, AccountHandoff>();
+
+// An account switch can replace the runtime twice as the host publishes the new journal.
+// Preserve only the identity, never the old runtime or an unrelated session in the same tab.
+const handoffIds = new WeakMap<SessionRuntime, symbol>();
+export function sharesAccountHandoff(before: SessionRuntime | null, after: SessionRuntime | null) {
+	return !!before && !!after && handoffIds.has(before) && handoffIds.get(before) === handoffIds.get(after);
+}
 
 /** While the picker still owns the reply there is nothing for the person to do. */
 export function modelSelectionState(tabId: string): "applying" | "unconfirmed" | null {
@@ -265,7 +282,36 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 	const subagents = createSubagentsStore(command);
 	bindRestartCuts(messages, subagents);
 	addRuntimeStore(runtime, "messages", messages);
-	addRuntimeStore(runtime, "model", createModelStore(command));
+	const model = createModelStore(command, async speed => {
+		if (sessionRuntime(tabId) !== runtime) return;
+		if (loadedSelection) loadedSelection(tabId, { speed });
+		else {
+			const requested = generation;
+			const loading: Promise<void> = import("./turn-selection")
+				.catch(error => {
+					toastError({ title: translate("modelPicker.failed"), error });
+					throw codedError("model_selection_unconfirmed", "Could not load model controls");
+				})
+				.then(({ queueTurnSelection }) => {
+					if (sessionRuntime(tabId) !== runtime || generation !== requested)
+						throw codedError("model_selection_unconfirmed", "Session changed");
+					queueTurnSelection(tabId, { speed });
+					const pending = switching.get(tabId);
+					if (pending !== loading) return pending;
+				});
+			holdTurnCommands(tabId, loading);
+			await loading.catch(() => {});
+		}
+		if (!model.getState().nextTurn) return;
+		await new Promise<void>(resolve => {
+			const off = model.subscribe(state => {
+				if (state.nextTurn) return;
+				off();
+				resolve();
+			});
+		});
+	});
+	addRuntimeStore(runtime, "model", model);
 	addRuntimeStore(runtime, "queue", createQueueStore(command));
 	addRuntimeStore(runtime, "session", createSessionStore());
 	addRuntimeStore(runtime, "settings", createSettingsStore(command));
@@ -303,7 +349,10 @@ export function replaceTabRuntime(tabId: string, next?: IpcTabStatusPayload): Se
 	runtime.recovering = recovering;
 	if (previous && startingAnew.has(previous))
 		sessionRuntimeStore<MessagesStore>(tabId, "messages")?.setState({ historyRead: true });
-	if (handoff) {
+	if (handoff && previous) {
+		const identity = handoffIds.get(previous) ?? Symbol();
+		handoffIds.set(previous, identity);
+		handoffIds.set(runtime, identity);
 		// The journal is new. The native handoff alone supplies history to the
 		// first prompt. Keep the send gate until the actual receipt, even here.
 		if (pending) modelRequests.set(runtime, pending);

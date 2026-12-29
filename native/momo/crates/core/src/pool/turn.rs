@@ -710,7 +710,7 @@ fn said_together(ctx: &Ctx, win: i64, tab: &str, mut command: Value) -> Value {
 
 /// Stock tells nobody that a composer mode changed, so the tab's other windows are told to read them again.
 pub(crate) async fn mode_command_done(
-    win: i64,
+    except: Option<i64>,
     tab: &str,
     kind: &str,
     answer: &Value,
@@ -732,7 +732,7 @@ pub(crate) async fn mode_command_done(
     super::on_pool(None, move |ctx| {
         Box::pin(async move {
             if let Some(ctx) = ctx {
-                ctx.note_mode_changed(&tab, win);
+                ctx.note_mode_changed(&tab, except);
             }
         })
     })
@@ -770,11 +770,25 @@ pub(crate) async fn page_service(
                 return Err(disconnected());
             }
             let service = if turn { "hostedTurn" } else { "pageGui" };
+            // The slider sends an effort alone, bypassing tabs:set-selection.
+            // Group changes and account rotation never go through this page path.
+            let home_pick = if command["type"] == "set_thinking_level"
+                && let Some(tab) = tab.as_deref()
+            {
+                ctx.manual_home_pick(tab).await?
+            } else {
+                None
+            };
             let request = json!({
                 "win":win, "tab":tab, "command":command,
                 "timeoutMs":timeout.as_millis(), "forTab":for_tab
             });
             let answer = ctx.out.ask_later(service, &request).await?;
+            if answer["success"] == true
+                && let Some(done) = home_pick
+            {
+                done();
+            }
             if answer.is_null() {
                 Err(unavailable())
             } else {

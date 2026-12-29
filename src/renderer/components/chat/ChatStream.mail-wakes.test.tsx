@@ -136,3 +136,37 @@ describe("background mail wakes after NO_REPLY", () => {
 		expect(text()).toBe(liveText);
 	});
 });
+
+it.each([false, true])("keeps the completed reply's own effort through the next wake (bot %s)", async bot => {
+	const first: AgentMessage = {
+		role: "assistant",
+		entryId: "first",
+		timestamp: at,
+		content: "빌드를 완료했습니다.",
+		model: "gemini-4-neon",
+		thinkingLevel: "high",
+		stopReason: "stop",
+	};
+	await open(bot, [first]);
+	const footer = () => host.querySelector("[data-turn-meta]")?.textContent;
+	expect(footer()).toContain("High");
+	await play(shown(mail("next", at + 1)));
+	await play([{ type: "agent_start" }]);
+	expect.soft(footer()).toContain("High");
+	const second: AgentMessage = {
+		...first,
+		entryId: "second",
+		timestamp: at + 2,
+		content: "검사도 통과했습니다.",
+		thinkingLevel: "low",
+	};
+	await play([
+		{ type: "message_end", message: second },
+		{ type: "agent_end", messages: [second] },
+	]);
+	const levels = () => Array.from(host.querySelectorAll("[data-turn-meta]"), row => row.textContent);
+	const expected = [expect.stringContaining("High"), expect.stringContaining("Low")];
+	expect.soft(levels()).toEqual(expected);
+	await reload([first, mail("next", at + 1), second]);
+	expect(levels()).toEqual(expected);
+});

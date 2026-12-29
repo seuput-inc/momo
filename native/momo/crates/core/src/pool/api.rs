@@ -275,24 +275,27 @@ impl Ctx {
     }
 
     /// A window toggled a composer mode: the other windows that show the tab are told with a `config_update` frame.
-    pub(super) fn note_mode_changed(&self, tab: &str, except: i64) {
-        let wins = self.with(|pool| {
+    pub(super) fn note_mode_changed(&self, tab: &str, except: Option<i64>) {
+        let Some((local, mut wins)) = self.with(|pool| {
             let entry = pool.entry(tab)?;
-            if entry.viewers.is_empty() {
-                return None;
-            }
-            Some(entry.full.clone().unwrap_or_default())
-        });
-        for win in wins.unwrap_or_default() {
-            if win == except {
-                continue;
-            }
-            self.send(
-                vec![win],
-                "CONFIG_UPDATE",
-                json!({"tabId": tab, "payload": {"type": "config_update", "modes": true}}),
-            );
+            Some((
+                entry.device.is_none() && !entry.hosted_view,
+                entry.full.clone().unwrap_or_default(),
+            ))
+        }) else {
+            return;
+        };
+        let payload = json!({"type":"config_update","modes":true});
+        // Paired computers have their own views, even when no local window is watching.
+        if local && self.out.id() == super::DESKTOP {
+            super::peer::emit(tab, "configUpdate", &payload);
         }
+        wins.retain(|win| Some(*win) != except);
+        self.send(
+            wins,
+            "CONFIG_UPDATE",
+            json!({"tabId":tab,"payload":payload}),
+        );
     }
 
     /// A session renamed on disk while its tab holds no live omp: the tab entry, its strip and every window's session

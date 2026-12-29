@@ -5,11 +5,14 @@
  * message's alone (a reply after forty tool calls would otherwise show one request of forty-one). A backend that
  * reports no usage can still name the model or reasoning effort.
  */
+import { MAIL_CUSTOM_TYPE } from "../../../../resources/gui-bridge/agent-control-contracts";
 import { concreteModelId } from "../../../shared/model-restore";
 import type { AgentMessage } from "../../../shared/rpc-types";
+import { replyEffort } from "../../lib/reply-metadata";
 import type { HistoryRow } from "./chat-stream-utils";
 import { drawsMessageActions } from "./MessageBubble";
-import { readUsage, replyEffort } from "./UsageRow";
+import { readUsage } from "./UsageRow";
+import { isWorkReply } from "./work/work-turn";
 
 export interface TurnUsage {
 	/** The model of the turn's last reply (the one the line sits under); empty when the message names none. */
@@ -70,20 +73,28 @@ export function turnUsageRows(
 		(Array.isArray(message.content) ? message.content.find(block => block.type === "text") : undefined) ??
 		message;
 	let current: Turn | undefined;
-	let last: Turn | undefined;
+	let lastAssistant: AgentMessage | undefined;
 	for (const message of messages) {
-		if (message.role === "user" && !message.steering) {
+		// Mail after an answer starts a new run. Mail arriving during a tool call belongs inside the open run.
+		if (
+			(message.role === "user" && !message.steering) ||
+			(message.role === "custom" &&
+				message.customType === MAIL_CUSTOM_TYPE &&
+				lastAssistant &&
+				isWorkReply(lastAssistant))
+		) {
 			current = undefined;
+			lastAssistant = undefined;
 			continue;
 		}
 		if (message.role !== "assistant") continue;
+		lastAssistant = message;
 		const usage = readUsage(message);
 		const key = keyOf(message);
 		const model = concreteModelId(message.model);
 		if (!usage && !model && !replyEffort(message)) continue;
 		if (!current) {
 			current = { usage: { models: [], requests: 0, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
-			last = current;
 		}
 		if (usage) {
 			current.usage.requests += 1;
@@ -97,13 +108,14 @@ export function turnUsageRows(
 		turnOfUsage.set(key, current);
 	}
 	// A prompt after the newest usage already closed that turn; otherwise a working session is still inside it.
-	const open = working && current !== undefined && current === last ? current : undefined;
+	const open = working ? current : undefined;
 	const turns = new Set<Turn>();
 	for (const row of rows) {
 		if (row.kind !== "message" || row.message.role !== "assistant" || !drawsMessageActions(row.message)) continue;
 		const key = keyOf(row.message);
 		const turn = turnOfUsage.get(key);
-		if (!turn || turn === open) continue;
+		// agent_start can arrive before its prompt. A reply already shown as finished stays finished.
+		if (!turn || (turn === open && !previous?.has(row))) continue;
 		turn.row = row;
 		turn.message = row.message;
 		turns.add(turn);

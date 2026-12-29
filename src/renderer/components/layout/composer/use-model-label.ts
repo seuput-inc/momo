@@ -2,8 +2,7 @@
 import type { ThinkingLevel } from "../../../../shared/rpc-types";
 import { useT } from "../../../lib/i18n";
 import { effortLabel } from "../../../lib/thinking-label";
-import { useModelStore } from "../../../stores/model";
-import { pickerEffort, pickerLevels, pickerNative } from "../../../stores/turn-selection";
+import { pickerEffort, pickerLevels, pickerNative, useModelStore } from "../../../stores/model";
 
 export type ThinkingSelector = ThinkingLevel | "auto";
 

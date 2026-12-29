@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::AgentControl;
 use super::fail::{Fail, R, fail};
-use super::host::{Deadline, Host};
+use super::host::{Deadline, Host, expecting, for_session};
 use super::js::one_line;
 use super::text::saved_id_of_path;
 use super::types::{Attachment, ControlTab, RpcResponse};
@@ -105,7 +105,10 @@ impl Host {
         let answer: R<Value> = self
             .ask(
                 "land",
-                json!({ "tabId": tab_id, "name": name, "dataBase64": data }),
+                expecting(
+                    tab_id,
+                    json!({ "tabId": tab_id, "name": name, "dataBase64": data }),
+                ),
             )
             .await;
         match answer {
@@ -647,15 +650,17 @@ impl AgentControl {
             return Ok(None);
         }
         let sig = shas_sig(resolved.iter().map(|item| item.file.sha256.as_str()));
-        let carried = self
-            .carry(
+        let carried = for_session(
+            target.pin(),
+            self.carry(
                 &target.tab_id,
                 target.device.as_deref(),
                 resolved,
                 Inline::Report,
                 true,
-            )
-            .await?;
+            ),
+        )
+        .await?;
         let joined = [
             caller.session_path.as_deref().unwrap_or(&caller.tab_id),
             target.session_path.as_deref().unwrap_or(&target.tab_id),

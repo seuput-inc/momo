@@ -180,3 +180,13 @@ describe("transcript snapshot", () => {
 		}
 	});
 });
+
+it("accepts a paired host's reply metadata when only the cached text matches", () => {
+	const tab = { sessionId: "s", device: "remote" };
+	const answer: AgentMessage = { role: "assistant", entryId: "a", content: "Done.", timestamp: 1 };
+	writeTranscriptSnapshot(tab, [answer]);
+	const store = createMessagesStore();
+	seedTranscript(store, tab);
+	const page = [{ ...answer, model: "actual", thinkingLevel: "high" }];
+	expect(reuseSeededRows(page, store.getState().messages)).toEqual(page);
+});

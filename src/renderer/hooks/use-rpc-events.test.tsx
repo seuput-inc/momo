@@ -1199,6 +1199,94 @@ describe("useRpcEvents context usage sync", () => {
 			expect(messages.getState().restoredAt).toBeNull();
 		});
 
+		it("joins a clipped Codex turn to the last journal page once, keeping both parallel waits", async () => {
+			const id = "paired-codex";
+			const { commandForTab, emitTabBatch } = installTabRoutedMockOmp();
+			const session = seedReadyTab(id);
+			useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, device: "host" })) }));
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			await flush();
+			session.setState({ isStreaming: true });
+			const store = sessionRuntimeStore<MessagesStore>(id, "messages")!;
+			const tools = sessionRuntimeStore<ToolsStore>(id, "tools")!;
+			const rows: AgentMessage[] = [];
+			const events: AgentSessionEvent[] = [];
+			function push(row: AgentMessage, missed = false) {
+				const message = { ...row, entryId: `codex:th-1:e-${251 + rows.length}`, timestamp: 1000 + rows.length };
+				rows.push(message);
+				if (!missed) events.push({ type: "message_end", message });
+			}
+			push({ role: "user", content: "Start" }, true);
+			store.setState({ messages: rows.slice(), historyRead: true, historyStart: 250, prevCursor: "earlier" });
+			const wait = "momo_session_result";
+			for (const [index, name] of ["momo_session_open", "shell", wait, wait, wait].entries()) {
+				const call = `call-${index}`;
+				push({
+					role: "assistant",
+					stopReason: "toolUse",
+					content: [{ type: "toolCall", name, id: call, arguments: {} }],
+				});
+				events.push({ type: "tool_execution_start", toolCallId: call, toolName: name, args: {} });
+				if (index >= 3) continue;
+				push(
+					{ role: "toolResult", toolCallId: call, toolName: name, content: [{ type: "text", text: "Done" }] },
+					true,
+				);
+				push({ role: "assistant", content: `Waiting ${index}` });
+				push({ role: "user", content: `Also ${index}` }, index === 1);
+			}
+			await act(async () => emitTabBatch(events, id));
+			const original = commandForTab.getMockImplementation()!;
+			const reads: (string | undefined)[] = [];
+			commandForTab.mockImplementation(async (tab, command) => {
+				if (command.type === "get_state")
+					return settledState({
+						backend: { kind: "provider_cli", provider: "codex" },
+						isStreaming: true,
+						runningToolCallIds: reads.length ? ["call-3", "call-4", "late"] : ["call-3", "call-4"],
+						messageCount: 250 + rows.length + Number(reads.length > 0),
+					});
+				if (command.type !== "get_transcript_page") return original(tab, command);
+				reads.push(command.cursor);
+				// The native byte budget clips at a user steer, even within the same turn.
+				const start = command.cursor === "older" ? 4 : command.cursor === "first" ? 1 : 8;
+				const end = command.cursor === "older" ? 8 : command.cursor === "first" ? 4 : rows.length;
+				if (command.cursor === "first") {
+					// A new parallel call starts after the host took both snapshots.
+					const message: AgentMessage = {
+						role: "assistant",
+						entryId: "codex:th-1:e-266",
+						timestamp: 1015,
+						content: [{ type: "toolCall", name: wait, id: "late", arguments: {} }],
+						stopReason: "toolUse",
+					};
+					emitTabBatch(
+						[
+							{ type: "message_end", message },
+							{ type: "tool_execution_start", toolCallId: "late", toolName: wait, args: {} },
+						],
+						id,
+					);
+				}
+				return success({
+					messages: rows.slice(start, end),
+					totalMessages: 250 + rows.length,
+					startIndex: 250 + start,
+					previousEntryId: rows[start - 1].entryId,
+					prevCursor: start === 8 ? "older" : start === 4 ? "first" : "earlier",
+				});
+			});
+			await elapse(30);
+			await vi.dynamicImportSettled();
+			await flush();
+			expect([...tools.getState().finishedTools.values()].map(t => t.status)).toEqual(["done", "done", "done"]);
+			expect([...tools.getState().liveTools.keys()]).toEqual(["call-3", "call-4", "late"]);
+			expect(store.getState().messages).toEqual(rows);
+			expect(store.getState().liveMessages.map(row => row.entryId)).toEqual(["codex:th-1:e-266"]);
+			await elapse(80);
+			expect(reads).toEqual([undefined, "older", "first"]);
+		});
+
 		it("repairs a missing prompt in a paged native chat once, even after its reply arrived", async () => {
 			const id = "paired-gap";
 			const { commandForTab } = installTabRoutedMockOmp();
@@ -1772,7 +1860,14 @@ describe("useRpcEvents snapshot churn", () => {
 			});
 			const other = useModelStore.getState();
 			const base = commandForTab.getMockImplementation()!;
-			const live = { model: { provider: "p", id: "old" }, thinkingConfigured: "medium", thinkingLevel: "medium" };
+			const live = {
+				model: { provider: "p", id: "old" },
+				thinkingConfigured: "medium",
+				thinkingLevel: "medium",
+				fastModeEnabled: false,
+				fastModeActive: false,
+				ultrafastEnabled: false,
+			};
 			commandForTab.mockImplementation(async (id, cmd) => {
 				if (!views.includes(id)) return base(id, cmd);
 				if (cmd.type === "get_state") return settledState({ ...live, sessionId: "shared" });
@@ -1780,6 +1875,10 @@ describe("useRpcEvents snapshot churn", () => {
 				else if (cmd.type === "set_thinking_level") {
 					live.thinkingConfigured = cmd.level;
 					live.thinkingLevel = "high";
+				} else if (cmd.type === "set_ultrafast_mode" || cmd.type === "set_fast_mode") {
+					live.fastModeEnabled = live.fastModeActive = cmd.enabled;
+					live.ultrafastEnabled = cmd.type === "set_ultrafast_mode" && cmd.enabled;
+					return success({ enabled: cmd.enabled, active: cmd.enabled, ultrafast: live.ultrafastEnabled });
 				} else return base(id, cmd);
 				return success({ ...live });
 			});
@@ -1794,6 +1893,9 @@ describe("useRpcEvents snapshot churn", () => {
 				const { command } = ensureTabRuntime(sender);
 				await command({ type: "set_model", provider: "p", modelId: `${level}-model` });
 				await command({ type: "set_thinking_level", level });
+				await sessionRuntimeStore<ModelStore>(sender, "model")!
+					.getState()
+					.setSpeedMode(level === "high" ? "ultrafast" : "standard");
 				await refreshModelState(sender);
 				expect(sessionRuntimeStore<ModelStore>(sender, "model")!.getState()).toMatchObject(live);
 				await act(async () => {

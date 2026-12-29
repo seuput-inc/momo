@@ -4,7 +4,8 @@ import type { RpcCommand, RpcResponse } from "../../shared/rpc-types";
 import { applyModelInfo, refreshModelState } from "../hooks/session-hydration";
 import { errorMessage } from "../lib/error-detail";
 import { loadLocale, setLanguageOverride } from "../lib/i18n";
-import type { ModelStore } from "./model";
+import { modelEffortOptions } from "../lib/thinking-label";
+import { type ModelStore, speedModeOptions } from "./model";
 import type { SessionStore } from "./session";
 import { deleteSessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
 import { READY_WAIT_CAP_MS } from "./tab-ready-gate";
@@ -20,7 +21,12 @@ function runningTab() {
 			type: "response",
 			command: command.type,
 			success: true,
-			data: command.type === "set_thinking_level" ? { thinkingLevel: "high", thinkingConfigured: "high" } : {},
+			data:
+				command.type === "set_thinking_level"
+					? { thinkingLevel: "high", thinkingConfigured: "high" }
+					: command.type === "set_ultrafast_mode"
+						? { enabled: true, active: true, ultrafast: true }
+						: {},
 		}),
 	);
 	vi.stubGlobal("window", { omp: { rpc: { commandForTab: rpc } } });
@@ -36,6 +42,34 @@ afterEach(() => {
 });
 
 describe("turn selection", () => {
+	it.each([
+		["claude_code", ["low", "high", "max"], ["fast"]],
+		["codex", ["low", "high", "xhigh"], ["fast", "ultrafast"]],
+		["antigravity", ["low", "high"], []],
+		["generic_pty", [], []],
+		["omp", ["low", "high"], ["fast", "ultrafast"]],
+	] as const)("uses the %s host's reported effort ladder and speed tiers", async (provider, levels, tiers) => {
+		const { rpc } = runningTab();
+		rpc.mockResolvedValueOnce({
+			type: "response",
+			command: "get_state",
+			success: true,
+			data: {
+				backend: provider === "omp" ? { kind: "omp" } : { kind: "provider_cli", provider },
+				availableThinkingLevels: levels,
+				fastModeSupported: tiers.some(t => t === "fast"),
+				ultrafastSupported: tiers.some(t => t === "ultrafast"),
+			},
+		});
+		await refreshModelState(id);
+		const state = sessionRuntimeStore<ModelStore>(id, "model")!.getState();
+		expect(state.nativeBackend).toBe(provider !== "omp");
+		expect(modelEffortOptions(state.availableThinkingLevels, state.nativeBackend)).toEqual(
+			levels.length ? ["auto", ...levels] : [],
+		);
+		expect(speedModeOptions(state)).toEqual(["standard", ...tiers]);
+	});
+
 	it("keeps the prompt unsent if the reserved effort is refused", async () => {
 		const { session, runtime, rpc } = runningTab();
 		rpc.mockRejectedValueOnce(new Error("unsupported_level"));
@@ -75,6 +109,122 @@ describe("turn selection", () => {
 		else expect(store.getState().fastModeEnabled).toBe(true);
 	});
 
+	it("keeps immediate sends behind speed and effort after an idle model change", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const finish = Promise.withResolvers<boolean>();
+		const pick = applyModelSelection(id, () => finish.promise);
+		queueTurnSelection(id, { effort: "high" });
+		const speed = store.getState().setSpeedMode("ultrafast");
+		const sent = runtime.command({ type: "prompt", message: "next" });
+		await Promise.resolve();
+		expect(rpc).not.toHaveBeenCalled();
+		finish.resolve(true);
+		await Promise.all([pick, speed, sent]);
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level", "set_ultrafast_mode", "prompt"]);
+	});
+
+	it("refuses an immediate prompt when switching back to Standard fails", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		store.setState({ fastModeEnabled: true, ultrafastEnabled: true });
+		rpc.mockRejectedValueOnce(new Error("offline"));
+		const speed = store.getState().toggleUltrafastMode();
+		await expect(runtime.command({ type: "prompt", message: "next" })).rejects.toThrow("model_selection_unconfirmed");
+		await speed;
+		expect(rpc.mock.calls.map(([, cmd]) => cmd)).toEqual([{ type: "set_fast_mode", enabled: false }]);
+		expect(store.getState().ultrafastEnabled).toBe(true);
+	});
+
+	it("requires confirmation of the requested speed before sending", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		rpc.mockResolvedValueOnce({
+			type: "response",
+			command: "set_ultrafast_mode",
+			success: true,
+			data: { enabled: true, active: true, ultrafast: false },
+		});
+		const speed = store.getState().setSpeedMode("ultrafast");
+		await expect(runtime.command({ type: "prompt", message: "next" })).rejects.toThrow("model_selection_unconfirmed");
+		await speed;
+		expect(store.getState()).toMatchObject({ fastModeEnabled: true, ultrafastEnabled: false });
+	});
+
+	it("keeps the prompt behind a replacement tier while the first reply is in flight", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const first = Promise.withResolvers<RpcResponse>();
+		rpc.mockImplementationOnce(() => first.promise).mockResolvedValueOnce({
+			type: "response",
+			command: "set_ultrafast_mode",
+			success: true,
+			data: { enabled: true, active: true, ultrafast: true },
+		});
+		const fast = store.getState().setSpeedMode("fast");
+		await Promise.resolve();
+		const ultra = store.getState().setSpeedMode("ultrafast");
+		const sent = runtime.command({ type: "prompt", message: "next" });
+		expect(rpc).toHaveBeenCalledOnce();
+		first.resolve({
+			type: "response",
+			command: "set_fast_mode",
+			success: true,
+			data: { enabled: true, active: true },
+		});
+		await Promise.all([fast, ultra, sent]);
+		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_fast_mode", "set_ultrafast_mode", "prompt"]);
+		expect(store.getState().ultrafastEnabled).toBe(true);
+	});
+
+	it("ignores a late speed receipt after another viewer changed the selection", async () => {
+		const { session, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const started = Promise.withResolvers<void>();
+		const reply = Promise.withResolvers<RpcResponse>();
+		rpc.mockImplementationOnce(() => {
+			started.resolve();
+			return reply.promise;
+		});
+		const speed = store.getState().setSpeedMode("fast");
+		await started.promise;
+		store.setState({ modelPick: Symbol(), fastModeEnabled: true, ultrafastEnabled: true });
+		reply.resolve({
+			type: "response",
+			command: "set_fast_mode",
+			success: true,
+			data: { enabled: true, active: true },
+		});
+		await speed;
+		expect(store.getState().ultrafastEnabled).toBe(true);
+	});
+
+	it("does not overwrite an effort event from another viewer with a late receipt", async () => {
+		const { session, runtime, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const store = sessionRuntimeStore<ModelStore>(id, "model")!;
+		const reply = Promise.withResolvers<RpcResponse>();
+		rpc.mockImplementationOnce(() => reply.promise);
+		queueTurnSelection(id, { effort: "high" });
+		const sent = runtime.command({ type: "prompt", message: "next" });
+		await Promise.resolve();
+		expect(rpc).toHaveBeenCalledOnce();
+		store.setState({ effortPick: Symbol(), thinkingConfigured: "low", thinkingLevel: "low" });
+		reply.resolve({
+			type: "response",
+			command: "set_thinking_level",
+			success: true,
+			data: { thinkingLevel: "high", thinkingConfigured: "high" },
+		});
+		await expect(sent).rejects.toThrow("model_selection_unconfirmed");
+		expect(store.getState().thinkingConfigured).toBe("low");
+	});
+
 	it("holds an effort picked while an idle model is switching until it commits", async () => {
 		const { session, runtime, rpc } = runningTab();
 		session.setState({ isStreaming: false });
@@ -88,6 +238,22 @@ describe("turn selection", () => {
 		await sent;
 		expect(await pick).toBe(true);
 		expect(rpc.mock.calls.map(([, cmd]) => cmd.type)).toEqual(["set_thinking_level", "prompt"]);
+	});
+
+	it("does not carry an idle effort to an unrelated session using the same account and model", async () => {
+		const { session, rpc } = runningTab();
+		session.setState({ isStreaming: false });
+		const finish = Promise.withResolvers<boolean>();
+		const selection = { accountId: "account", modelId: model.id, subProvider: null };
+		const pick = applyModelSelection(id, () => finish.promise, selection);
+		queueTurnSelection(id, { effort: "high" });
+		const replacement = replaceTabRuntime(id);
+		sessionRuntimeStore<ModelStore>(id, "model")!.setState({ accountId: selection.accountId, model });
+		const held = replacement.command({ type: "prompt", message: "next" });
+		finish.resolve(true);
+		expect(await pick).toBe(true);
+		await expect(held).rejects.toThrow("model_selection_unconfirmed");
+		expect(rpc).not.toHaveBeenCalled();
 	});
 
 	it.each([

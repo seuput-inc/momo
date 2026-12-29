@@ -633,7 +633,16 @@ impl AgentControl {
                 ));
             }
             return self
-                .hand_send(caller, target, args, receipt_key, None, resolved, true)
+                .hand_send(
+                    caller,
+                    target,
+                    args,
+                    receipt_key,
+                    None,
+                    resolved,
+                    true,
+                    true,
+                )
                 .await;
         };
         // One delivery to a session at a time: what is still owed to it goes first, and the sweep never sends again what
@@ -649,6 +658,7 @@ impl AgentControl {
                     Some(Kept { outbox, path }),
                     resolved,
                     up,
+                    true,
                 ),
             )
             .await
@@ -705,6 +715,7 @@ impl AgentControl {
         kept: Option<Kept<'_>>,
         resolved: Vec<Resolved>,
         up: bool,
+        allow_replacement: bool,
     ) -> R<String> {
         let from = caller
             .session_path
@@ -785,16 +796,47 @@ impl AgentControl {
         if ready {
             self.until_draft_sent(caller, target).await?;
         }
-        // Files land on the receiver's computer before anything is numbered or kept: a failure leaves nothing behind.
-        let carried = self
-            .carry(
-                &target.tab_id,
-                device,
-                resolved,
-                Inline::Send,
-                kept.is_some(),
-            )
-            .await?;
+        // Recheck a paired bot's permission after reading files and waiting for the draft.
+        // A change of tab restarts preparation inside the same receiver lane, before
+        // reserving a dispatch, keeping anything or handing over this message.
+        let paired_bot =
+            !resolved.is_empty() && device.is_some() && args.session.starts_with("bot:");
+        let carry = |files| self.carry(&target.tab_id, device, files, Inline::Send, kept.is_some());
+        let carried = if paired_bot {
+            let mut current = self.attachment_home(caller, target, &args.session).await?;
+            let prepared = if current.tab_id == target.tab_id {
+                // The bytes are shared. A completed upload is cached by host and digest.
+                // Never retry a refused or uncertain upload, even if its tab disappeared.
+                let files = carry(resolved.clone()).await?;
+                current = self.attachment_home(caller, target, &args.session).await?;
+                Some(files)
+            } else {
+                None
+            };
+            if let Some(files) = prepared.filter(|_| current.tab_id == target.tab_id) {
+                files
+            } else {
+                if !allow_replacement {
+                    return went_on(target);
+                }
+                return for_session(
+                    current.pin(),
+                    Box::pin(self.hand_send(
+                        caller,
+                        &current,
+                        args,
+                        receipt_key,
+                        kept,
+                        resolved,
+                        true,
+                        false,
+                    )),
+                )
+                .await;
+            }
+        } else {
+            carry(resolved).await?
+        };
         let running = ready
             && (target.busy
                 || self
@@ -880,6 +922,16 @@ impl AgentControl {
                     );
                 }
                 instance = answer.instance;
+            }
+            if paired_bot
+                && !self
+                    .host
+                    .state()
+                    .tabs
+                    .iter()
+                    .any(|t| target.pin().held_by(t) && !t.hidden)
+            {
+                return went_on(target);
             }
             let mut made = OutboxSend::new(
                 mark,
@@ -1362,20 +1414,21 @@ impl AgentControl {
         let attached = if resolved.is_empty() {
             None
         } else {
-            Some(
-                self.carry(
-                    &to,
-                    to_tab.and_then(|tab| tab.device.as_deref()),
-                    resolved.clone(),
-                    if to_tab.is_some() {
-                        Inline::Report
-                    } else {
-                        Inline::None
-                    },
-                    true,
-                )
-                .await?,
-            )
+            let carry = self.carry(
+                &to,
+                to_tab.and_then(|tab| tab.device.as_deref()),
+                resolved.clone(),
+                if to_tab.is_some() {
+                    Inline::Report
+                } else {
+                    Inline::None
+                },
+                true,
+            );
+            Some(match to_tab {
+                Some(tab) => for_session(tab.pin(), carry).await?,
+                None => carry.await?,
+            })
         };
         // The id names a report among its sender's own reports to this receiver: the same report re-run (a call stock
         // repeats after a relaunch, its result lost in the crash) has the same id, so the receiver's journal knows it, while

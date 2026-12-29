@@ -481,7 +481,11 @@ async function fetchTranscriptTail(command: TabCommand, messages?: StoreApi<Mess
 	const page = response.success ? (response.data as MessagesPage | undefined) : undefined;
 	const current = messages?.getState();
 	if (current && page?.messages?.length) {
-		const data = await recoverPromptPictures(page, current.liveMessages, current.messages);
+		const joined =
+			page.previousEntryId && held?.historyRead && held.liveMessages.length
+				? await (await import("./stale-page")).includeLivePrefix(command, page, held, TRANSCRIPT_TAIL_LIMIT)
+				: page;
+		const data = await recoverPromptPictures(joined, current.liveMessages, current.messages);
 		if (data !== page) return { ...response, data };
 	}
 	return response;

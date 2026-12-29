@@ -2616,7 +2616,7 @@ fn dispatch(ctx: Ctx, method: &str, p: P) -> Outcome {
             &p.s("level").unwrap_or_default(),
         ))),
         "noteModeChanged" => {
-            ctx.note_mode_changed(&p.s("tab").unwrap_or_default(), p.i("win").unwrap_or(0));
+            ctx.note_mode_changed(&p.s("tab").unwrap_or_default(), p.i("win").ok());
             Outcome::done()
         }
         "noteSessionName" => {

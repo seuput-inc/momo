@@ -3185,13 +3185,17 @@ impl AgentAdapter for CodexCliAdapter {
                         effective_prompt,
                     );
                     super::context_compiler::TurnReference::current().append(&mut message);
+                    // Codex keeps turn overrides on the thread. Restore the session choices
+                    // when the next request has no override, just like a fresh exec process.
                     let frame = app_server_turn_start_frame(
                         rpc_id,
                         &thread_id,
                         &message,
                         &input.attachments,
-                        input.model_override.as_deref(),
-                        input.speed,
+                        runtime
+                            .spec
+                            .effective_model(input.model_override.as_deref()),
+                        Some(runtime.spec.effective_speed(Some(&input))),
                         input.effort.as_deref(),
                     );
                     runtime.enqueue_app_server_turn(rpc_id, my_gen, input.turn_id.clone());
@@ -5315,6 +5319,62 @@ url = "http://127.0.0.1:9/mcp"
         }
         adapter.stop(&mut live).await.unwrap();
         assert_eq!(adapter.shared_pool_stats(), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn codex_turn_overrides_do_not_replace_session_model_or_speed() {
+        use crate::agent::speed::SpeedMode;
+        for resume in [false, true] {
+            let state = Arc::new(StdMutex::new(FakeCodex {
+                plain_form: true,
+                ..Default::default()
+            }));
+            let (tx, mut seen) = mpsc::unbounded_channel();
+            let adapter = loopback_codex(&state, &tx);
+            let mut spec = SessionSpec::new("options", "/repo");
+            spec.hosted = true;
+            spec.approval_mode = ApprovalMode::FullAccess;
+            spec.model = Some("gpt-6.3-astra".into());
+            spec.speed = SpeedMode::Fast;
+            if resume {
+                spec.resume = Some(ResumeHandle::new(adapter.id(), "thr-ask"));
+            }
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            let method = if resume {
+                "thread/resume"
+            } else {
+                "thread/start"
+            };
+            let open = next_seen(&mut seen, |f| f["method"] == method).await;
+            assert_eq!(open["params"]["serviceTier"], "priority");
+            assert_eq!(open["params"]["model"], "gpt-6.3-astra");
+            for (speed, model, level, tier) in [
+                (
+                    Some(SpeedMode::Ultrafast),
+                    Some("gpt-6.2-sol"),
+                    "ultra",
+                    "ultrafast",
+                ),
+                (Some(SpeedMode::Standard), None, "low", "default"),
+                (None, None, "high", "priority"),
+            ] {
+                let mut input = TurnInput::text("next");
+                input.model_override = model.map(str::to_owned);
+                input.speed = speed;
+                input.effort = Some(level.into());
+                adapter.send_turn(&session, input).await.unwrap();
+                let frame = next_seen(&mut seen, |f| f["method"] == "turn/start").await;
+                let params = &frame["params"];
+                assert_eq!(params["effort"], level);
+                assert_eq!(params["serviceTier"], tier);
+                assert_eq!(params["model"], model.unwrap_or("gpt-6.3-astra"));
+                next_event(&mut events, |e| {
+                    matches!(e, AgentEvent::TurnFinished { .. })
+                })
+                .await;
+            }
+            adapter.stop(&mut session).await.unwrap();
+        }
     }
 
     #[tokio::test]

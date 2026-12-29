@@ -256,7 +256,7 @@ function Picker({ device, effectiveTabId }: { device: string | undefined; effect
 		}
 		setSwitchingKey(option.key);
 		try {
-			const result = await applyModelSelection(effectiveTabId, apply);
+			const result = await applyModelSelection(effectiveTabId, apply, selection);
 			if (result === "busy") {
 				queueTurnSelection(effectiveTabId, { target }, true);
 			} else if (!result) return false;

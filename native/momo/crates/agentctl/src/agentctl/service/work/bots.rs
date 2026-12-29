@@ -16,7 +16,9 @@ use super::super::fail::{Fail, R, fail};
 use super::super::host::{Deadline, Host, HostState, for_session};
 use super::super::resolve::{OpenOptions, journal_refs};
 use super::super::sessions::native_history_ref;
-use super::super::types::{BotArgs, ControlDevice, ControlTab, SendArgs, StoredSession, TabStatus};
+use super::super::types::{
+    BotArgs, ControlDevice, ControlTab, DeviceState, SendArgs, StoredSession, TabStatus,
+};
 use super::bot_files;
 use super::bot_first_run::{ChatFacts, bot_command, first_run_home};
 use super::bot_package;
@@ -2516,6 +2518,69 @@ impl AgentControl {
             return fail("You cannot send to your own session with this tool.");
         }
         Ok(target)
+    }
+
+    /// Revalidate against the original host only. Never resolve a device by
+    /// display name again, spawn a tab, or pick among several possible holders.
+    pub(in crate::agentctl::service) async fn attachment_home(
+        &self,
+        caller: &ControlTab,
+        original: &ControlTab,
+        address: &str,
+    ) -> R<ControlTab> {
+        let refused =
+            || Fail::Tool("Not sent: the paired bot's home chat could not be confirmed.".into());
+        let device = original
+            .device
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(refused)?;
+        let path = original
+            .session_path
+            .as_deref()
+            .filter(|p| !p.is_empty() && !crate::agent::journal::is_pending_native_id(p))
+            .ok_or_else(refused)?;
+        let address = address.strip_prefix("bot:").ok_or_else(refused)?;
+        let name = address.rsplit_once('@').map_or(address, |(name, _)| name);
+        let from_bot = super::super::messages::sender(&self.bots(), caller)
+            .1
+            .is_some();
+        let home = self.host.bot_home(device, name, from_bot).await?;
+        let state = self.host.state();
+        if !state.enabled
+            || state.deleted_at_path(path, Some(device)).is_some()
+            || state
+                .device(device)
+                .is_none_or(|d| d.state != DeviceState::Online)
+            || !state.tabs.iter().any(|t| caller.pin().held_by(t))
+            || self.worker_revoked(caller)
+            || self.stopping(&caller.tab_id)
+            || !holds_home(original, &home)
+        {
+            return Err(refused());
+        }
+        let mut holders = state.tabs.iter().filter(|t| holds_home(t, &home));
+        let current = holders.next().ok_or_else(refused)?;
+        self.refuse_hidden(current, caller)?;
+        if holders.next().is_some()
+            || current.tab_id == caller.tab_id
+            || current.session_path != original.session_path
+            || current.reconnecting
+            || current.bot_chat_id != original.bot_chat_id
+        {
+            return Err(refused());
+        }
+        if current.tab_id == original.tab_id {
+            if !original.pin().held_by(current) {
+                return Err(refused());
+            }
+        } else if state.tabs.iter().any(|t| t.tab_id == original.tab_id)
+            || !current.status.is_up()
+            || current.setup_pending
+        {
+            return Err(refused());
+        }
+        Ok(current.clone())
     }
 
     /// For `bot:<name>` with no bot of that name here: the paired computer whose bot it is, when exactly one has it.

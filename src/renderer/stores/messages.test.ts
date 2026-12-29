@@ -339,6 +339,52 @@ describe("attaching to a message already streaming", () => {
 });
 
 describe("committed transcript ownership", () => {
+	it("retains only the matching reply's missing fields through a commit and a late page", () => {
+		const store = createMessagesStore();
+		const saved: AgentMessage = { role: "assistant", content: "Done.", timestamp: 30, entryId: "a" };
+		const live = {
+			...saved,
+			entryId: undefined,
+			model: "actual",
+			thinkingLevel: "auto",
+			thinkingAutoResolved: "high",
+		};
+		store.getState().applyEvents([
+			{ type: "message_end", message: live },
+			{ type: "agent_end", messages: [saved] },
+		]);
+		expect(store.getState().messages[0]).toMatchObject({ model: "actual", thinkingLevel: "high" });
+		const page = [{ ...saved, model: "@default", usage: { output: 15 } }];
+		store.getState().reconcileFetched(mergeFetchedTranscript(page, [], store.getState().messages));
+		expect(store.getState().messages[0]).toMatchObject({
+			model: "actual",
+			thinkingLevel: "high",
+			usage: { output: 15 },
+		});
+		store.getState().applyEvents([{ type: "agent_end", messages: [saved] }]);
+		expect(store.getState().messages[0]).toMatchObject({ model: "actual", thinkingLevel: "high" });
+		store.getState().reconcileFetched([{ ...saved, thinkingLevel: "low" }]);
+		expect(store.getState().messages[0]).toMatchObject({ model: "actual", thinkingLevel: "low" });
+		for (const other of [{ entryId: "b" }, { content: "Changed." }, { model: "different" }, { timestamp: 31 }]) {
+			const row = { ...saved, ...other };
+			store.setState({ messages: [{ ...live, entryId: "a" }] });
+			store.getState().reconcileFetched([row]);
+			expect(store.getState().messages[0]).toBe(row);
+		}
+	});
+
+	it("does not copy one live answer onto two indistinguishable entries", () => {
+		const store = createMessagesStore();
+		const row: AgentMessage = { role: "assistant", timestamp: 1, content: "Done." };
+		store.getState().appendLiveMessage({ ...row, model: "first", thinkingLevel: "high" });
+		const page = [
+			{ ...row, entryId: "a" },
+			{ ...row, entryId: "b" },
+		];
+		store.getState().reconcileFetched(page);
+		expect(store.getState().messages).toEqual(page);
+	});
+
 	it("keeps the original prompt when steering and follow-up deliveries join the same run", () => {
 		const original: AgentMessage = { role: "user", content: [{ type: "text", text: "original" }], timestamp: 10 };
 		useMessagesStore.getState().appendLiveMessage({ ...original, optimistic: true, optimisticAfterEntryId: null });

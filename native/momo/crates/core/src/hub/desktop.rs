@@ -1288,6 +1288,157 @@ mod peer_tests {
         std::env::set_current_dir(previous).unwrap();
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn paired_codex_effort_reaches_turn_start() {
+        use std::os::unix::fs::PermissionsExt;
+        const CHILD: &str = "MOMO_TEST_PAIRED_CODEX";
+        if std::env::var_os(CHILD).is_none() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let cli = root.join("codex");
+            std::fs::write(
+                &cli,
+                r#"#!/usr/bin/env node
+if (process.argv.includes("--version")) { console.log("codex-cli 0.180.0"); process.exit(0) }
+const fs = require("node:fs")
+const send = frame => console.log(JSON.stringify({jsonrpc:"2.0",...frame}))
+let turns = 0
+require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+  let {id,method,params} = JSON.parse(line)
+  if (id === undefined) return
+  if (method === "initialize") return send({id,result:{userAgent:"fixture"}})
+  if (method === "thread/start" || method === "thread/resume")
+    return send({id,result:{thread:{id:"mock"},approvalPolicy:params.approvalPolicy,
+      approvalsReviewer:"user",sandbox:{type:"dangerFullAccess"}}})
+  if (method === "turn/start") {
+    const turn = {id:String(++turns)}
+    fs.appendFileSync(__dirname+"/turns",line+"\n")
+    send({id,result:{turn}})
+    send({method:"turn/started",params:{threadId:"mock",turn}})
+    const finish = () => send({method:"turn/completed",params:{threadId:"mock",turn:{...turn,status:"completed"}}})
+    if (turns > 1) return finish()
+    const release = () => {
+      if (!fs.existsSync(__dirname+"/release")) return
+      watch.close()
+      finish()
+    }
+    const watch = fs.watch(__dirname,release).unref()
+    release()
+  } else send({id,result:{}})
+})
+"#,
+            )
+            .unwrap();
+            std::fs::set_permissions(cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+            let child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    std::thread::current().name().unwrap(),
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .env("TMPDIR", root)
+                .env("MOMO_HEADLESS", "1")
+                .env(CHILD, root)
+                .env("HOME", root)
+                .env("USERPROFILE", root)
+                .env("MOMO_TEST_MOMO_HOME", root)
+                .env("MOMO_TEST_CLI_DIRS", root)
+                .current_dir(root)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&child.stdout);
+            assert!(
+                child.status.success() && out.contains("1 passed"),
+                "{out}\n{}",
+                String::from_utf8_lossy(&child.stderr)
+            );
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let profile = dir.path();
+        let backend = crate::agent::BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        std::fs::create_dir_all(profile.join("accounts/codex/fixture")).unwrap();
+        std::fs::write(profile.join("accounts.json"), json!({"version":2,"revision":1,"accounts":[{
+            "id":"fixture","kind":"provider_cli","backend":backend,"label":"fixture","enabled":true,
+            "status":{"state":"ready"},"createdAtMs":1,"updatedAtMs":1,
+            "storageSpec":{"kind":"managed_cli_home","isolated":true,"relative_dir":"codex/fixture","env_var":"CODEX_HOME","secret_ref":"fixture"},
+            "cachedModels":[{"id":"gpt-6.2-sol","name":"Fixture","provider":"openai","reasoning":true,"reasoningEfforts":["low","high","max"]}]
+        }]}).to_string()).unwrap();
+        crate::accounts::configure_profile_dir(profile);
+        crate::server::registry();
+        let (events, frames, rx) = Events::capture();
+        let mut wire = Loopback::open(profile, events.clone(), web::peer_request).await;
+        let _fixture = sessions::Fixture::new(profile, events.clone(), frames, rx, wire.id);
+        let _control = managed::tests::control(profile, profile, &events);
+        let _holder = peer::test_owner(events, profile.to_owned()).await;
+        let open = wire
+            .request(
+                "tab.open",
+                json!({"rtab":"fresh","fresh":true,"cwd":profile,"backend":backend}),
+            )
+            .await;
+        assert_eq!(open["ok"], true, "{open}");
+        let start = wire.request("tab.start", json!({"rtab":"fresh"})).await;
+        assert_eq!(start["ok"], true, "{start}");
+        loop {
+            let status = wire.tab_event("fresh", "status").await;
+            assert_ne!(status["status"], "error", "{status}");
+            if status["status"] == "ready" {
+                break;
+            }
+        }
+        async fn command(wire: &mut Loopback, command: Value) -> Value {
+            let answer = wire
+                .request("tab.command", json!({"rtab":"fresh","command":command}))
+                .await;
+            assert_eq!(answer["result"]["success"], true, "{answer}");
+            answer["result"]["data"].clone()
+        }
+        async fn finished(wire: &mut Loopback) {
+            loop {
+                let batch = wire.tab_event("fresh", "events").await;
+                if batch
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["type"] == "agent_end")
+                {
+                    break;
+                }
+            }
+        }
+        // Only the CLI is scripted. Open a new hosted lane beside the fixture's
+        // window, send immediately, then change the next turn while this one runs.
+        let root = std::path::PathBuf::from(std::env::var_os(CHILD).unwrap());
+        let pick = |level: &str| json!({"type":"set_thinking_level","level":level});
+        let prompt = |message: &str| json!({"type":"prompt","message":message});
+        command(&mut wire, pick("max")).await;
+        command(&mut wire, prompt("first")).await;
+        let state = command(&mut wire, json!({"type":"get_state"})).await;
+        assert_eq!(state["isStreaming"], true, "{state}");
+        assert_eq!(state["thinkingConfigured"], "max");
+        command(&mut wire, pick("high")).await;
+        std::fs::write(root.join("release"), b"").unwrap();
+        finished(&mut wire).await;
+        command(&mut wire, prompt("second")).await;
+        finished(&mut wire).await;
+        let frames = std::fs::read_to_string(root.join("turns")).unwrap();
+        let efforts: Vec<_> = frames
+            .lines()
+            .map(|line| {
+                let frame: Value = serde_json::from_str(line).unwrap();
+                frame["params"]["effort"].clone()
+            })
+            .collect();
+        assert_eq!(efforts, ["max", "high"]);
+        let close = wire.request("tab.close", json!({"rtab":"fresh"})).await;
+        assert_eq!(close["ok"], true);
+        peer::test_close().await;
+    }
+
     #[tokio::test]
     async fn paired_picks_reach_both_devices_and_reconnect_reads_the_host_selection() {
         let Some(home) = isolated_peer_home(std::thread::current().name().unwrap()) else {
@@ -1351,6 +1502,34 @@ mod peer_tests {
                 peer::test_owner_events(vec![change.clone()]).await;
                 for device in [&mut *sender, &mut *observer] {
                     assert_eq!(device.tab_event("shared", "events").await, json!([change]));
+                    let result = device.request("tab.command", read.clone()).await;
+                    assert_eq!(result["result"]["data"], expected());
+                }
+            }
+            // Speed has no model or thinking event. The host must prompt the
+            // other computer to reread the same tab even without local viewers.
+            for (kind, enabled) in [
+                ("set_fast_mode", true),
+                ("set_ultrafast_mode", true),
+                ("set_fast_mode", false),
+            ] {
+                let command = json!({"type":kind,"enabled":enabled});
+                let result = sender
+                    .request("tab.command", json!({"rtab":"shared","command":command}))
+                    .await;
+                assert_eq!(result["result"]["success"], true, "{result}");
+                assert_eq!(seen.recv().await.unwrap(), command);
+                {
+                    let mut held = state.lock().unwrap();
+                    let data = held.as_mut().unwrap();
+                    data["fastModeEnabled"] = json!(enabled);
+                    data["ultrafastEnabled"] = json!(kind == "set_ultrafast_mode");
+                }
+                for device in [&mut *observer, &mut *sender] {
+                    assert_eq!(
+                        device.tab_event("shared", "configUpdate").await,
+                        json!({"type":"config_update","modes":true})
+                    );
                     let result = device.request("tab.command", read.clone()).await;
                     assert_eq!(result["result"]["data"], expected());
                 }
