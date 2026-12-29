@@ -146,6 +146,11 @@ pub struct JournalHeader {
 
 pub const RESTART_TURN_MARKER: &str = "[momo-restart-turn]\n";
 pub const RETRY_TURN_MARKER: &str = "[momo-retry-turn]\n";
+pub const QUOTA_TURN_PROMPT: &str = concat!(
+    "Continue the interrupted request in the conversation above. ",
+    "Check existing work and tool effects first. ",
+    "Do not repeat completed actions. Finish only the remaining work."
+);
 pub const RESTART_TURN_PROMPT: &str = "Momo restarted while you were working and cut your turn off before it finished; any call it stopped shows as interrupted or aborted above.\n\
 Check what already ran before repeating side-effecting commands, then carry on with the task from where it left off.\n\
 Say nothing about the restart or this notice: no recap, no apology, no question. Carry on with the task as if nothing happened.";
@@ -493,6 +498,8 @@ pub struct JournalSnapshot {
     pub messages: Vec<ConversationMessage>,
     /// Epoch-ms timestamp of each entry in `messages` (same length as `messages`).
     pub message_timestamps: Vec<u64>,
+    /// User rows proven to be Momo's own notices by the input checkpoint, for saved worker history.
+    pub continuation_inputs: Vec<usize>,
     pub usage_records: Vec<TokenUsage>,
     usage_timestamps: Vec<u64>,
     pub total_usage: TokenUsage,
@@ -540,6 +547,7 @@ impl JournalSnapshot {
             system_prompt: None,
             messages: Vec::new(),
             message_timestamps: Vec::new(),
+            continuation_inputs: Vec::new(),
             usage_records: Vec::new(),
             usage_timestamps: Vec::new(),
             total_usage: TokenUsage::default(),
@@ -2406,6 +2414,27 @@ fn trim_ascii_bytes(bytes: &[u8]) -> &[u8] {
     &bytes[start..end]
 }
 
+// A marker pasted by the person, or a pending prompt replayed with its original
+// words after a restart, must never be enough to retire the conversation.
+fn continuation_notice(id: &str, message: &ConversationMessage) -> bool {
+    let Some((kind, seq)) = id.split_once(':') else {
+        return false;
+    };
+    if seq.parse::<u64>().is_err()
+        || message.role != ConversationRole::User
+        || !message.attachments.is_empty()
+    {
+        return false;
+    }
+    let text = message.content.as_str();
+    match kind {
+        "momo-restart-turn" => text.strip_prefix(RESTART_TURN_MARKER) == Some(RESTART_TURN_PROMPT),
+        "momo-retry-turn" => text.strip_prefix(RETRY_TURN_MARKER) == Some(RETRY_TURN_PROMPT),
+        "momo-quota-turn" => text == QUOTA_TURN_PROMPT,
+        _ => false,
+    }
+}
+
 fn apply_entry(
     snapshot: &mut JournalSnapshot,
     entry: JournalEntry,
@@ -2531,7 +2560,12 @@ fn apply_entry(
                 snapshot.metadata.insert(key, value);
             }
         }
-        JournalEntry::Checkpoint { seq, turn, .. } => {
+        JournalEntry::Checkpoint {
+            seq,
+            turn,
+            message_count,
+            ..
+        } => {
             if replay == Replay::State
                 && let Some(backend) = snapshot.backend
                 && matches!(
@@ -2551,6 +2585,14 @@ fn apply_entry(
                     turn_id,
                     turn_gen,
                 }) => {
+                    if replay == Replay::History
+                        && message_count == snapshot.messages.len()
+                        && message_index.checked_add(1) == Some(message_count)
+                        && let Some(id) = turn_id.as_deref()
+                        && continuation_notice(id, &snapshot.messages[message_index])
+                    {
+                        snapshot.continuation_inputs.push(message_index);
+                    }
                     if let Some(mail) = turn_id.as_ref().and_then(|id| snapshot.mail.get_mut(id)) {
                         mail.accepted = true;
                     }

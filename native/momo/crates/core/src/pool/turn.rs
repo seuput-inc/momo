@@ -1229,6 +1229,11 @@ async fn quota_worker_continues_until_success_or_all_accounts_reject() {
             assert_eq!(retry["message"], "fresh input");
         } else {
             assert_eq!(retry["origin"]["surface"], "continuation");
+            assert!(
+                retry["turnId"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("momo-quota-turn:"))
+            );
         }
         assert!(old.try_recv().is_err());
         let end = if exhausted {
@@ -2501,11 +2506,8 @@ impl Ctx {
         })?;
         let command = json!({
             "type":"prompt","id":id,"origin":{"surface":"continuation"},
-            "message":concat!(
-                "Continue the interrupted request in the conversation above. ",
-                "Check existing work and tool effects first. ",
-                "Do not repeat completed actions. Finish only the remaining work."
-            )
+            "turnId":format!("momo-quota-turn:{token}"),
+            "message":crate::agent::journal::QUOTA_TURN_PROMPT,
         });
         let target = target.while_live(cancelled.clone());
         let response = tokio::select! {
