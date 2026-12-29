@@ -167,7 +167,7 @@ impl Pending {
                 Ok(base) if momo_base::paths::same_folder(Path::new(&base), Path::new(&repo)) => {}
                 Ok(_) => continue,
                 Err(error) => {
-                    total.fail("merged-primary", &error);
+                    total.fail_at("merged-primary", &repo, None, &error);
                     continue;
                 }
             }
@@ -183,7 +183,7 @@ impl Pending {
             {
                 Ok(rows) => rows,
                 Err(error) => {
-                    total.fail("merged-listing", &error);
+                    total.fail_at("merged-listing", &repo, None, &error);
                     continue;
                 }
             };
@@ -253,7 +253,7 @@ impl Pending {
                 Ok(Next::Retry) => {}
                 Err(error) => {
                     crate::disk::tree::live(scope)?;
-                    total.fail("merged-worker", &error);
+                    total.fail_at("merged-worker", &worker.path, Some(&worker.branch), &error);
                 }
             }
         }

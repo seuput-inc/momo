@@ -73,7 +73,7 @@ async fn temps(ctx: &Ctx, scope: &Scope, pressure: bool) -> R<Sweep> {
                 continue;
             }
             Err(error) => {
-                total.fail("temp-claim", &error);
+                total.fail_at("temp-claim", path, None, &error);
                 continue;
             }
         };
@@ -81,7 +81,7 @@ async fn temps(ctx: &Ctx, scope: &Scope, pressure: bool) -> R<Sweep> {
         let stored = match stored_folders(ctx).await {
             Ok(stored) => stored,
             Err(error) => {
-                total.fail("temp-sessions", &error);
+                total.fail_at("temp-sessions", path, None, &error);
                 continue;
             }
         };
@@ -93,7 +93,7 @@ async fn temps(ctx: &Ctx, scope: &Scope, pressure: bool) -> R<Sweep> {
             match BuildSweep::read(ctx).await {
                 Ok(current) => users = current,
                 Err(error) => {
-                    total.fail("temp-assignments", &error);
+                    total.fail_at("temp-assignments", path, None, &error);
                     continue;
                 }
             }
@@ -106,14 +106,15 @@ async fn temps(ctx: &Ctx, scope: &Scope, pressure: bool) -> R<Sweep> {
         let current = users.recheck();
         let run = scope.clone();
         let port = ctx.out.id();
-        let path = path.to_owned();
+        let target = path.to_owned();
         let commit = claim.commit(|| false);
         let go = move || {
             !run.cancelled()
                 && current()
-                && !windows_lifecycle::pending_exit_in(port, &path)
+                && !windows_lifecycle::pending_exit_in(port, &target)
                 && commit()
         };
+        let path = candidate.path().to_owned();
         match read::blocking(move || {
             candidate.retire_report(
                 &go,
@@ -127,7 +128,7 @@ async fn temps(ctx: &Ctx, scope: &Scope, pressure: bool) -> R<Sweep> {
         .await
         {
             Ok(report) => total.merge(report),
-            Err(error) => total.fail("temp-folders", &error),
+            Err(error) => total.fail_at("temp-folders", path, None, &error),
         }
     }
     Ok(total)
@@ -154,7 +155,7 @@ async fn sweep_left_behind(ctx: &Ctx, scope: &Scope, total: &mut Sweep) -> R<()>
             continue;
         };
         if let Err(error) = crate::git::left_behind::sweep_one(&git, &file, &entry.path).await {
-            total.fail("left-behind", &error);
+            total.fail_at("left-behind", &entry.path, None, &error);
         }
     }
     Ok(())
@@ -169,6 +170,10 @@ fn marked(root: &Path) -> BTreeSet<String> {
         .flatten()
         .map(|entry| entry.path())
         .filter_map(|path| workspace_owner(&path).ok())
+        // Moving a primary checkout leaves its ownership marker behind.
+        // A missing cwd cannot be passed to Git. Retry on the next scan,
+        // and keep surfacing permission errors and other inspection failures.
+        .filter(|repo| !matches!(Path::new(repo).try_exists(), Ok(false)))
         .collect()
 }
 
@@ -189,7 +194,7 @@ pub(super) async fn repositories(
     )
     .await
     .unwrap_or_else(|error| {
-        total.fail("discover-repositories", &error);
+        total.fail_at("discover-repositories", &root, None, &error);
         json!([])
     });
     repos.extend(
@@ -281,7 +286,7 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
         let repo = match read::primary_root(&git, &path).await {
             Ok(repo) => repo,
             Err(error) => {
-                total.fail("primary-root", &error);
+                total.fail_at("primary-root", &path, None, &error);
                 continue;
             }
         };
@@ -309,7 +314,7 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
         };
         match pass.run().await {
             Ok(complete) => total.merge(complete),
-            Err(error) => total.fail("worker-repository", &error),
+            Err(error) => total.fail_at("worker-repository", &repo, None, &error),
         }
     }
     Ok(total)
@@ -565,13 +570,14 @@ impl Pass<'_, '_> {
             let name = worker.name();
             let tip = worker.tip.as_str();
             let path = worker.path.as_str();
+            let target = if path.is_empty() { self.repo } else { path };
             // A changed board vetoes the checkout under inspection. Refresh
             // the bindings before judging the next one.
             if !self.users.current() {
                 match BuildSweep::read(self.ctx).await {
                     Ok(users) => *self.users = users,
                     Err(error) => {
-                        total.fail("worker-assignments", &error);
+                        total.fail_at("worker-assignments", target, Some(name), &error);
                         continue;
                     }
                 }
@@ -595,7 +601,7 @@ impl Pass<'_, '_> {
                     if error.code == "in_use" {
                         total.keep("in_use");
                     } else {
-                        total.fail("worker-retirement", &error);
+                        total.fail_at("worker-retirement", target, Some(name), &error);
                     }
                     continue;
                 }
@@ -605,12 +611,12 @@ impl Pass<'_, '_> {
             match self.drop_branch(reference, name, tip).await {
                 Ok(branches::Removal::Removed) => {}
                 Ok(branches::Removal::BranchKept) => total.keep("held_branch"),
-                Err(error) => total.fail("worker-branch", &error),
+                Err(error) => total.fail_at("worker-branch", self.repo, Some(name), &error),
             }
             if removed
                 && let Err(error) = crate::git::worktree::prune_retired(self.git, self.repo).await
             {
-                total.fail("worker-prune", &error);
+                total.fail_at("worker-prune", path, Some(name), &error);
             }
         }
         Ok(total)
@@ -731,6 +737,26 @@ mod tests {
     use super::*;
     use crate::git::{repo_at, run::test_support::git, sh};
     use std::fs;
+
+    #[tokio::test]
+    async fn cleanup_failure_missing_primary_is_not_a_git_candidate() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("project");
+        repo_at(&repo);
+        let root = paths::workspaces_root(home.path());
+        let project = root.join("project");
+        fs::create_dir_all(&project).unwrap();
+        let marker = project.join(paths::REPO_MARK);
+        let path = repo.to_str().unwrap();
+        fs::write(&marker, path).unwrap();
+        assert!(marked(&root).contains(path));
+        fs::rename(&repo, home.path().join("moved")).unwrap();
+        assert!(read::primary_root(&git(), path).await.is_err());
+        assert!(!marked(&root).contains(path));
+        assert_eq!(fs::read_to_string(marker).unwrap(), path);
+        fs::rename(home.path().join("moved"), &repo).unwrap();
+        assert!(marked(&root).contains(path));
+    }
 
     async fn board(ctx: &Ctx) -> BuildSweep<'_> {
         let control = super::super::tests::own_control(ctx, None);
