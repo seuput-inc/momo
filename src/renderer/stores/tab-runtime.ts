@@ -49,11 +49,25 @@ export function holdTurnCommands(tabId: string, until: Promise<void>): void {
 	void until.then(release, release);
 }
 
+// Display rows are flat, but tool and surface ids start over in each journal.
+type Rows = MessagesStore["messages"];
+const handoffParts = new WeakMap<Rows, Rows[]>();
+export function handoffJournals(rows: Rows): Rows[] {
+	return handoffParts.get(rows) ?? [rows];
+}
+
+export function accountHandoffRows(previous: Rows, messages: Rows): Rows {
+	if (!previous.length || !messages.length) return previous.length ? previous : messages;
+	const rows = transcriptRows(messages, [], previous);
+	handoffParts.set(rows, [...handoffJournals(previous), messages]);
+	return rows;
+}
+
 // Losing the page's wait does not cancel a selection already in the host's
 // per-tab queue. No further turn may use that runtime's old label until the
 // host answers, or a newer pick commits. A rejected retry proves nothing
 // about the earlier request.
-type AccountHandoff = { accountId: string; rows: MessagesStore["messages"] };
+type AccountHandoff = { accountId: string; rows: Rows };
 type ModelRequest = { reconcile?: () => Promise<void>; handoff?: AccountHandoff };
 const modelRequests = new WeakMap<SessionRuntime, ModelRequest[]>();
 // The receipt and the pushed identity travel separately. A receipt can free
@@ -79,7 +93,7 @@ export function beginModelRequest(tabId: string, accountId?: string) {
 	// its new file reaches the tab list. Keep the loaded rows from before the pick.
 	if (accountId && accountId !== tabForCommand(tabId)?.accountId) {
 		const state = sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState();
-		if (state) token.handoff = { accountId, rows: transcriptRows(state.messages, [], state.handoff) };
+		if (state) token.handoff = { accountId, rows: accountHandoffRows(state.handoff, state.messages) };
 	}
 	// A timed-out pick can still be refused while a retry is in front of it.
 	// Remove each refusal in place so subsequent retries cannot revive it.
