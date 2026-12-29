@@ -767,8 +767,10 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		!(children.get(session.path) ?? []).some(child => activityOf(child) !== null);
 
 	const removed = new Set(facts.removed);
-	const searchOnly = new Map<string, RowSession[]>();
-	const drafts = new Map<string, { members: Set<string>; sessions: RowSession[]; folded: RowSession[] }>();
+	const drafts = new Map<
+		string,
+		{ members: Set<string>; sessions: RowSession[]; folded: RowSession[]; searchOnly?: RowSession[] }
+	>();
 	const draftOf = (key: string, member: string) => {
 		let draft = drafts.get(key);
 		if (!draft) {
@@ -790,6 +792,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 		const listedUnderOpener =
 			opener !== undefined && (!removed.has(groupOf(opener)) || held(opener)) && !finished(opener);
 		if (removed.has(key) && (listedUnderOpener || !held(session))) continue;
+		const draft = draftOf(key, session.cwd);
 		// An opener on a paired row alone is not proof of automatic closure.
 		// Older local owners also keep the closed-child preference.
 		if (
@@ -800,6 +803,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			!session.childProblem &&
 			session.restoredFamily === undefined &&
 			!session.ownerStatus &&
+			!session.ownerTabId &&
 			!session.liveRef &&
 			!held(session) &&
 			activityOf(session) === null &&
@@ -807,10 +811,9 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 			!facts.workerReview?.(session) &&
 			!folderOf(session.cwd).worktree
 		) {
-			const hidden = searchOnly.get(key);
-			if (hidden) hidden.push(session);
-			else searchOnly.set(key, [session]);
-		} else draftOf(key, session.cwd).sessions.push(session);
+			draft.searchOnly ??= [];
+			draft.searchOnly.push(session);
+		} else draft.sessions.push(session);
 	}
 	for (const session of code) {
 		const key = foldedRoot.get(session.path);
@@ -848,7 +851,7 @@ export function sidebarRows(facts: SidebarFacts): SidebarRows {
 				cwd: key,
 				members: [...draft.members],
 				sessions: rows,
-				...(searchOnly.has(key) ? { searchOnly: searchOnly.get(key) } : {}),
+				...(draft.searchOnly ? { searchOnly: draft.searchOnly } : {}),
 				sleeping: rows.filter(asleep).map(session => session.path),
 				folded: draft.folded.toSorted(byCreated),
 				listed: addedAt.has(key),

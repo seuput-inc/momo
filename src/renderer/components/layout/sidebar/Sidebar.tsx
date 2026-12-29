@@ -914,7 +914,9 @@ export const Sidebar = memo(function Sidebar({
 					...session,
 					autoClosedChild:
 						session.autoClosedChild ??
-						(closedAt.has(session.path) && Date.parse(session.modified) <= (closedAt.get(session.path) ?? 0)),
+						(session.status === "complete" &&
+							closedAt.has(session.path) &&
+							Date.parse(session.modified) <= (closedAt.get(session.path) ?? 0)),
 					childProblem: review?.failed ? "failed" : reviewUnmerged(review) ? "unmerged" : session.childProblem,
 					openedBySession:
 						session.openedBySession ??

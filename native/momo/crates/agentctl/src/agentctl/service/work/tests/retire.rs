@@ -2052,6 +2052,20 @@ fn dispatch_run(answer: &str, reason: &str) -> Value {
     ])
 }
 
+#[test]
+fn a_delivered_problem_is_not_a_successful_worker_close() {
+    use crate::agentctl::journal::session_fates::fate_by;
+    for (answer, reason) in [
+        ("Result: problem — review needed", "stop"),
+        ("Stopped", "aborted"),
+        ("Failed", "error"),
+    ] {
+        let messages: Vec<_> = serde_json::from_value(dispatch_run(answer, reason)).unwrap();
+        let saved = super::super::auto::SavedEnding::of(&messages);
+        assert_eq!(saved.closed_by(fate_by::ORPHAN), fate_by::ORPHAN);
+    }
+}
+
 fn receipt(sender: &str, opener: &str, answer: &str) -> String {
     let id = super::super::super::messages::report_id(&[sender, opener, "done", "d1", answer]);
     format!(

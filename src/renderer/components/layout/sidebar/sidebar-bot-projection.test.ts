@@ -176,12 +176,21 @@ describe.each(VIEWERS)("finished workers on %s", viewer => {
 	});
 
 	it("requires a clean auto-close and keeps held, resumed, person-closed and problem sessions", () => {
-		const clean = info(worker.path, PROJECT, { autoClosedChild: true });
+		const clean = info(worker.path, PROJECT, {
+			autoClosedChild: true,
+			...(viewer === "local-mac" ? {} : { device: HOST }),
+		});
 		const listed = (fields: Partial<SessionInfo>, overrides: Partial<SidebarFacts> = {}) =>
 			project(viewer, { sessions: [{ ...clean, ...fields }], closed: new Set([clean.path]), ...overrides })
 				.groups.flatMap(group => group.sessions)
 				.map(row => row.path);
 		expect(listed({})).toEqual([]);
+		expect(listed({ status: "unknown", catalogHistory: true })).toEqual([]);
+		expect(listed({ autoClosedChild: undefined, openedBySession: opener.path })).toEqual(
+			viewer === "local-mac" ? [] : [clean.path],
+		);
+		expect(listed({}, { workerReview: () => true })).toEqual([clean.path]);
+		expect(listed({ cwd: WORKTREE })).toEqual([clean.path]);
 		for (const fields of [
 			{ personClosedChild: true },
 			{ autoClosedChild: false },
