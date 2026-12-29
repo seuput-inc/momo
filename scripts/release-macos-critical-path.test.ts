@@ -126,7 +126,7 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		});
 	});
 
-	it("starts both native lints beside packaging within eight macOS runners (#1162)", () => {
+	it("starts the split unit builds beside packaging within eight macOS runners (#1162)", () => {
 		let macWave1 = 0;
 		for (const job of Object.values(releaseWorkflow.jobs)) if (isWave1(job)) macWave1 += macRunners(job);
 		expect(macWave1).toBe(8);
@@ -154,16 +154,17 @@ describe("release.yml macOS critical path guards (#202)", () => {
 				donor,
 			).toBeLessThanOrEqual(macRunners(jobs[donor]));
 		expect(Object.fromEntries(takers)).toEqual({
-			"bins-mac": ["tauri-mac-clippy"],
-			memory: ["tauri-mac-test"],
-			"native-mac-targets": ["mac-smoke"],
-			"native-mac-clippy": ["release-update-mac"],
+			mac: ["tauri-mac-clippy"],
+			"native-mac-clippy": ["tauri-mac-test"],
+			memory: ["native-mac-targets"],
+			"native-mac-base": ["mac-smoke"],
+			"bins-mac": ["release-update-mac"],
 		});
 	});
 
-	it("requires smoke even when the targets lint fails or verified CI supplied it", () => {
+	it("requires smoke even when the base job fails or verified CI supplied it", () => {
 		const { jobs } = releaseWorkflow;
-		expect(jobs["mac-smoke"].needs).toEqual(["prepare", "native-mac-targets"]);
+		expect(jobs["mac-smoke"].needs).toEqual(["prepare", "native-mac-base"]);
 		expect(jobs["mac-smoke"].if).toBe(
 			"!cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true'",
 		);
@@ -171,9 +172,9 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(jobs.publish.if).toContain("needs.mac-smoke.result == 'success'");
 	});
 
-	it("requires the signed Mac update independently of the lint result and verified CI", () => {
+	it("requires the signed Mac update independently of the producer result and verified CI", () => {
 		const { jobs } = releaseWorkflow;
-		expect(jobs["release-update-mac"].needs).toEqual(["prepare", "native-mac-clippy"]);
+		expect(jobs["release-update-mac"].needs).toEqual(["prepare", "bins-mac"]);
 		expect(jobs["release-update-mac"].if).toBe(
 			"!cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' && " +
 				"github.ref == 'refs/heads/main' && needs.prepare.outputs.has_prior_release == 'true'",
@@ -195,11 +196,11 @@ describe("release.yml macOS critical path guards (#202)", () => {
 		expect(test["runs-on"]).toBe("macos-latest");
 		expect(test.strategy?.matrix?.include).toEqual([{ name: "macos arm64 test", mode: "test" }]);
 		expect(test.steps).toEqual(jobs.tauri.steps);
-		expect(first.needs).toEqual(["prepare", "bins-mac"]);
+		expect(first.needs).toEqual(["prepare", "mac"]);
 		expect(first.if).toBe(test.if);
 		expect(jobs.publish.needs).toContain("tauri-mac-clippy");
 		expect(jobs.publish.if).toContain("needs.tauri-mac-clippy.result == 'success'");
-		expect(test.needs).toEqual(["prepare", "memory"]);
+		expect(test.needs).toEqual(["prepare", "native-mac-clippy"]);
 		expect(test.if).toBe(
 			// biome-ignore lint/suspicious/noTemplateCurlyInString: GitHub Actions expression matched literally
 			"${{ !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.release == 'true' }}",

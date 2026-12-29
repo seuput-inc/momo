@@ -73,12 +73,12 @@ const action = parse(readFileSync(join(ACTION_DIR, "action.yml"), "utf8")) as {
 	runs: { steps: Step[] };
 };
 const nativeJob = releaseWorkflow.jobs.native;
-const restJob = releaseWorkflow.jobs["native-mac-rest"];
+const baseJob = releaseWorkflow.jobs["native-mac-base"];
 const agentctlBuild = releaseWorkflow.jobs["native-win-agentctl-build"];
 const agentctlTests = releaseWorkflow.jobs["native-win-agentctl"];
 const compiler = agentctlBuild.steps?.find(item => item.uses === "./.github/actions/native-check");
 const nativeMatrix: MatrixEntry[] = [
-	...[restJob, nativeJob].flatMap(job => job.strategy?.matrix?.include ?? []),
+	...[baseJob, nativeJob].flatMap(job => job.strategy?.matrix?.include ?? []),
 	{ os: agentctlBuild["runs-on"], ...compiler?.with },
 ];
 const steps = action.runs.steps;
@@ -87,11 +87,16 @@ const stepIndex = (name: string) => steps.findIndex(item => item.name === name);
 const INTEGRATION_UNIT_STEP = `cargo test (unit ${expr("inputs.unit-crates")}, beside bins and integration)`;
 
 describe("release.yml native unit tests split across the macOS legs (#638, #706)", () => {
-	it("pins momo_core's unit tests to the integration leg, momo_agentctl's to a leg of their own and the rest to a third", () => {
+	it("pins momo_core's unit tests to the integration leg, momo_agentctl's to a leg of their own and separates base from its consumers", () => {
 		const mac = nativeMatrix.filter(entry => String(entry.os).startsWith("macos"));
 		// One unit leg built all nine crates' tests and linked momo-agentctl's last, 367-468 s in (9m08s, run 49635843880).
 		expect(mac.map(entry => [entry.name, entry.checks, entry["unit-crates"]])).toEqual([
-			["macos arm64 unit (remaining crates)", "unit", "!momo_core,momo_agentctl"],
+			["macos arm64 unit (base and helpers)", "unit", "momo_base,momo_checks,momo_shellenv,momo_sysproxy"],
+			[
+				"macos arm64 unit (remaining crates)",
+				"unit",
+				"!momo_core,momo_agentctl,momo_base,momo_checks,momo_shellenv,momo_sysproxy",
+			],
 			["macos arm64 unit (agentctl)", "unit", "momo_agentctl"],
 			["macos arm64 integration", "integration", "momo_core"],
 		]);
@@ -104,12 +109,12 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 	});
 
 	it("forwards whole crate groups to native-check without sharding them again", () => {
-		expect(restJob.steps).toEqual(nativeJob.steps);
-		expect(restJob.needs).toBe("prepare");
-		expect(restJob.if).toBe(nativeJob.if);
-		expect(restJob["runs-on"]).toBe(expr("matrix.os"));
-		expect(restJob.strategy?.["fail-fast"]).toBe(false);
-		expect(releaseWorkflow.jobs.publish.needs).toContain("native-mac-rest");
+		expect(baseJob.steps).toEqual(nativeJob.steps);
+		expect(baseJob.needs).toBe("prepare");
+		expect(baseJob.if).toBe(nativeJob.if);
+		expect(baseJob["runs-on"]).toBe(expr("matrix.os"));
+		expect(baseJob.strategy?.["fail-fast"]).toBe(false);
+		expect(releaseWorkflow.jobs.publish.needs).toContain("native-mac-base");
 		const check = nativeJob?.steps?.find(item => item.uses === "./.github/actions/native-check");
 		expect(nativeMatrix.every(entry => entry.shard === undefined)).toBe(true);
 		expect(check?.with).toEqual({
@@ -132,11 +137,11 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 	it.each([
 		["native-mac-clippy", "tests", "clippy-lib-test"],
 		["native-mac-targets", "targets", "clippy-targets"],
-	])("starts %s after prepare and requires it before publication", (id, name, checks) => {
+	])("schedules %s within eight slots and requires it before publication", (id, name, checks) => {
 		const lint = releaseWorkflow.jobs[id];
 		expect(lint?.name).toBe(`native (macos arm64 clippy (${name}))`);
 		expect(lint?.["runs-on"]).toBe("macos-latest");
-		expect(lint?.needs).toBe("prepare");
+		expect(lint?.needs).toEqual(name === "targets" ? ["prepare", "memory"] : "prepare");
 		for (const condition of [
 			"!cancelled()",
 			"needs.prepare.result == 'success'",
@@ -150,7 +155,7 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		expect(publish?.needs).toContain(id);
 		for (const result of ["skipped", "success"]) {
 			expect(publish?.if).toContain(
-				`needs.native.result == '${result}' && needs.native-mac-clippy.result == '${result}' && needs.native-mac-targets.result == '${result}' && needs.native-mac-rest.result == '${result}'`,
+				`needs.native.result == '${result}' && needs.native-mac-clippy.result == '${result}' && needs.native-mac-targets.result == '${result}' && needs.native-mac-base.result == '${result}'`,
 			);
 		}
 	});
@@ -167,7 +172,12 @@ describe("release.yml native unit tests split across the macOS legs (#638, #706)
 		expect(names(agentctl.run)).toEqual(["momo_agentctl"]);
 		expect(names(agentctl.stubLibs)).toEqual(["momo_agentctl"]);
 		const rest = plan("macos arm64 unit (remaining crates)");
-		expect(names(rest.stubTests)).toEqual(["momo_agentctl", "momo_core"]);
+		const base = plan("macos arm64 unit (base and helpers)");
+		expect(names(base.run)).toEqual(["momo_base", "momo_checks", "momo_shellenv", "momo_sysproxy"]);
+		expect(names(base.stubLibs)).toEqual(
+			expect.arrayContaining(["momo_agent", "momo_agentctl", "momo_base", "momo_remote", "momo_services"]),
+		);
+		expect(names(rest.stubTests)).toEqual([...names(base.run), "momo_agentctl", "momo_core"].sort());
 		// Once a remaining crate's tests link momo-agent, that leg builds its 117k-line lib again: rebalance the legs.
 		expect(names(rest.stubLibs)).toEqual(["momo_agent", "momo_agentctl"]);
 	});
@@ -193,7 +203,7 @@ describe("Windows agentctl release tests (#1134)", () => {
 		for (const job of ["native-win-agentctl-build", "native-win-agentctl"]) expect(publish.needs).toContain(job);
 		for (const result of ["skipped", "success"]) {
 			expect(publish.if).toContain(
-				`needs.native-mac-rest.result == '${result}' && needs.native-win-agentctl-build.result == '${result}' && needs.native-win-agentctl.result == '${result}'`,
+				`needs.native-mac-base.result == '${result}' && needs.native-win-agentctl-build.result == '${result}' && needs.native-win-agentctl.result == '${result}'`,
 			);
 		}
 	});

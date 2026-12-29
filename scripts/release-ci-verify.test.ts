@@ -576,6 +576,47 @@ describe("release-ci-verify", () => {
 			expect(browser).toContain("--ignored --exact real_chromium_preview");
 		});
 
+		it.each([
+			[0, 0],
+			[1, 0],
+			[0, 1],
+			[1, 1],
+		])("joins both Mac test processes and propagates host=%i preview=%i", (host, preview) => {
+			const steps: { if?: string; run?: string; env?: Record<string, string> }[] =
+				yaml("workflows/release.yml").jobs.tauri.steps;
+			const step = steps.find(item => item.run?.includes("MOMO_PREVIEW_TEST_BROWSER="));
+			expect(step?.if).toBe("matrix.mode == 'test'");
+			expect(step?.env?.HOST_TEST_ROOT).toBe(`${expr("runner.temp")}/momo-profile`);
+			expect(step?.run).toMatch(
+				/test_host &[\s\S]*test_preview &[\s\S]*wait "\$host_pid"[\s\S]*wait "\$preview_pid"/,
+			);
+			const script = `
+				bun() { echo /bin/bash; }
+				mkdir() { :; }
+				cargo() {
+					case "$*" in
+						"test --locked --manifest-path native/momo/crates/tauri-shell/Cargo.toml")
+							echo "host:$MOMO_PROFILE_TEST_ROOT"
+							return ${host} ;;
+						"test --locked --manifest-path native/momo/crates/shell-preview/Cargo.toml --test browser -- --ignored --exact real_chromium_preview")
+							echo "preview:$MOMO_PREVIEW_TEST_SCRATCH"
+							return ${preview} ;;
+						*) exit 99 ;;
+					esac
+				}
+				${step?.run}
+			`;
+			const result = spawnSync("bash", ["-c", script], {
+				encoding: "utf8",
+				env: { ...process.env, RUNNER_OS: "macOS", HOST_TEST_ROOT: "profile", RUNNER_TEMP: "runner" },
+			});
+			expect(result.stdout.trim().split(/\r?\n/).sort()).toEqual([
+				"host:profile",
+				"preview:runner/preview-browser-fixture",
+			]);
+			expect(result.status, result.stderr).toBe(host || preview);
+		});
+
 		it("keeps the #1107 package-free producers and makes cache writes follow their required uploads", () => {
 			expect(action.inputs["release-producer"].default).toBe("false");
 			expect(action.outputs["native-cache-key"].value).toBe(
@@ -733,7 +774,7 @@ describe("release-ci-verify", () => {
 		}
 	});
 
-	it("keeps 67 jobs with 65 on the full release path, including each Windows agentctl group (#1134)", () => {
+	it("keeps 68 jobs with 66 on the full release path, including each Windows agentctl group (#1134)", () => {
 		const { jobs } = yaml("workflows/release.yml");
 		// Without prior CI only readers and the parent-CI Linux producer are inactive.
 		const gates = Object.keys(jobs).filter(id => !["publish", "prune", "readers", "bins-linux"].includes(id));
@@ -760,8 +801,8 @@ describe("release-ci-verify", () => {
 				return sum + (matrix?.include ?? matrix?.mode ?? [id]).length;
 			}, 0);
 		expect(jobs.prune.needs).toContain("publish");
-		expect(count([...gates, "publish", "prune"])).toBe(65);
-		expect(count(Object.keys(jobs))).toBe(67);
+		expect(count([...gates, "publish", "prune"])).toBe(66);
+		expect(count(Object.keys(jobs))).toBe(68);
 	});
 
 	it("shares one Linux native build between both tooling shards and installs the tested omp", () => {
@@ -864,7 +905,7 @@ describe("release-ci-verify", () => {
 		expect(verified.run).toContain('"Prove the shipped app has no WebDriver server" --required');
 		expect(jobs["win-update-real"].strategy.matrix.mode).toEqual(["installer", "feed"]);
 		for (const [os, gate, updater, prerequisite] of [
-			["mac", "release-update-mac", "mac-update-candidate", "native-mac-clippy"],
+			["mac", "release-update-mac", "mac-update-candidate", "bins-mac"],
 			["win", "win-update-real", "win-update-real", "build"],
 		]) {
 			expect(jobs[gate].needs).toEqual(["prepare", prerequisite]);
