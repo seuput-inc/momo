@@ -1772,7 +1772,14 @@ describe("useRpcEvents snapshot churn", () => {
 			});
 			const other = useModelStore.getState();
 			const base = commandForTab.getMockImplementation()!;
-			const live = { model: { provider: "p", id: "old" }, thinkingConfigured: "medium", thinkingLevel: "medium" };
+			const live = {
+				model: { provider: "p", id: "old" },
+				thinkingConfigured: "medium",
+				thinkingLevel: "medium",
+				fastModeEnabled: false,
+				fastModeActive: false,
+				ultrafastEnabled: false,
+			};
 			commandForTab.mockImplementation(async (id, cmd) => {
 				if (!views.includes(id)) return base(id, cmd);
 				if (cmd.type === "get_state") return settledState({ ...live, sessionId: "shared" });
@@ -1780,6 +1787,10 @@ describe("useRpcEvents snapshot churn", () => {
 				else if (cmd.type === "set_thinking_level") {
 					live.thinkingConfigured = cmd.level;
 					live.thinkingLevel = "high";
+				} else if (cmd.type === "set_ultrafast_mode" || cmd.type === "set_fast_mode") {
+					live.fastModeEnabled = live.fastModeActive = cmd.enabled;
+					live.ultrafastEnabled = cmd.type === "set_ultrafast_mode" && cmd.enabled;
+					return success({ enabled: cmd.enabled, active: cmd.enabled, ultrafast: live.ultrafastEnabled });
 				} else return base(id, cmd);
 				return success({ ...live });
 			});
@@ -1794,6 +1805,9 @@ describe("useRpcEvents snapshot churn", () => {
 				const { command } = ensureTabRuntime(sender);
 				await command({ type: "set_model", provider: "p", modelId: `${level}-model` });
 				await command({ type: "set_thinking_level", level });
+				await sessionRuntimeStore<ModelStore>(sender, "model")!
+					.getState()
+					.setSpeedMode(level === "high" ? "ultrafast" : "standard");
 				await refreshModelState(sender);
 				expect(sessionRuntimeStore<ModelStore>(sender, "model")!.getState()).toMatchObject(live);
 				await act(async () => {

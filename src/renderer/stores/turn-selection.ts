@@ -5,7 +5,7 @@ import { hydrateSession, hydrateTabSession, refreshSessionState } from "../hooks
 import { liveModelRoute } from "../lib/coordinator-selection";
 import { translate } from "../lib/i18n";
 import { createTabRpc, type TabRpc } from "../lib/tab-rpc";
-import { type ModelStore, useModelStore } from "./model";
+import { type ModelStore, type SpeedMode, useModelStore } from "./model";
 import { useRemoteStore } from "./remote";
 import { type SessionStore, useSessionStore } from "./session";
 import { sessionRuntime, sessionRuntimeStore } from "./session-runtime-context";
@@ -29,6 +29,7 @@ export interface TurnModel {
 export interface TurnSelection {
 	target?: TurnModel;
 	effort?: Effort;
+	speed?: SpeedMode;
 }
 
 /** The conversation is longer than `model` holds and its backend compacts on request. One that does not makes its own room. */
@@ -44,6 +45,7 @@ export const pickerEffort = (s: ModelStore) => s.nextTurn?.effort ?? s.thinkingC
 /** Always use the receipt: the destination model may clamp the requested level. */
 async function applyEffort(tabId: string | null, rpc: TabRpc, level: Effort, signal?: AbortSignal): Promise<boolean> {
 	const model = sessionRuntimeStore<ModelStore>(tabId, "model");
+	const before = (model ?? useModelStore).getState();
 	const fallbackId = useTabsStore.getState().activeTabId;
 	const sessionId = useSessionStore.getState().sessionId;
 	try {
@@ -57,6 +59,13 @@ async function applyEffort(tabId: string | null, rpc: TabRpc, level: Effort, sig
 				(useTabsStore.getState().activeTabId !== fallbackId || useSessionStore.getState().sessionId !== sessionId))
 		)
 			return false;
+		const current = (model ?? useModelStore).getState();
+		if (before.modelPick !== current.modelPick) return false;
+		// Our own event may precede the receipt. A different selection wins, including Auto's resolution.
+		if (before.effortPick !== current.effortPick)
+			return (
+				(current.thinkingConfigured ?? current.thinkingLevel) === (state.thinkingConfigured ?? state.thinkingLevel)
+			);
 		(model ?? useModelStore).setState({
 			effortPick: Symbol(),
 			thinkingLevel: state.thinkingLevel,
@@ -160,7 +169,7 @@ export function applyModelSelection(tabId: string | null, apply: TurnModel["appl
  */
 export function queueTurnSelection(
 	tabId: string | null,
-	change: { target: TurnModel; original?: boolean } | { effort: Effort },
+	change: { target: TurnModel; original?: boolean } | { effort: Effort } | { speed: SpeedMode },
 	hostBusy = false,
 ): boolean {
 	const runtime = sessionRuntime(tabId);
@@ -174,6 +183,11 @@ export function queueTurnSelection(
 			useTabsStore.getState().tabs.some(t => t.id === tabId && t.status === "running")
 		);
 	};
+	// Speed alone can change during a turn. A model or effort still waits for idle.
+	const mustWait = () => {
+		const pick = model.getState().nextTurn;
+		return busy() && !(pick?.speed && !pick.target && !pick.effort);
+	};
 	const before = model.getState();
 	const tooLong = "target" in change && !change.original && outgrows(change.target.model, session.getState());
 	if ("target" in change && !hostBusy && !tooLong && !busy() && !before.nextTurn) return false;
@@ -182,14 +196,15 @@ export function queueTurnSelection(
 		// Returning to the live choice cancels a queued pick only before dispatch.
 		// Once the host can commit it, explicitly switch back before releasing Enter.
 		next.target = change.original && !(tabId && modelSelectionPending(tabId)) ? undefined : change.target;
-	} else next.effort = change.effort;
+	} else if ("speed" in change) next.speed = change.speed;
+	else next.effort = change.effort;
 	if (
 		!next.target &&
 		!(tabId && modelSelectionPending(tabId)) &&
 		next.effort === (before.thinkingConfigured ?? before.thinkingLevel)
 	)
 		next.effort = undefined;
-	if (!next.target && !next.effort) {
+	if (!next.target && !next.effort && !next.speed) {
 		model.setState({ nextTurn: null });
 		return true;
 	}
@@ -216,7 +231,7 @@ export function queueTurnSelection(
 			let applied: TurnModel | undefined;
 			while (current()) {
 				deadline.signal.throwIfAborted();
-				if (busy()) return;
+				if (mustWait()) return;
 				const pick = model.getState().nextTurn;
 				if (!pick) return;
 				if (
@@ -274,21 +289,35 @@ export function queueTurnSelection(
 					refused = true;
 					break;
 				}
-				if (!latest.effort || pick.target?.levels?.length === 0 || (tabId && isTabClosed(tabId))) break;
+				const effort = pick.target?.levels?.length === 0 ? undefined : latest.effort;
+				if ((!latest.speed && !effort) || (tabId && isTabClosed(tabId))) break;
 				const destination = sessionRuntime(tabId);
-				// Only a verified model handoff may carry the effort into a replacement runtime.
+				// Only a verified model handoff may carry the effort and speed into a replacement runtime.
 				const selection = pick.target?.selection;
 				const live = sessionRuntimeStore<ModelStore>(tabId, "model")?.getState();
 				if (
 					current() ||
 					(destination && destination !== runtime && selection && selectionMatches(live, selection))
 				) {
-					const rpc = destination ? createTabRpc(destination.command) : window.omp.rpc;
-					const confirmed = await deadline.wait(applyEffort(tabId, rpc, latest.effort, deadline.signal));
-					// A picker can still replace the model or effort during its RPC.
-					if (model.getState().nextTurn !== latest) continue;
-					if (!confirmed) refused = true;
-				}
+					if (effort) {
+						const rpc = destination ? createTabRpc(destination.command) : window.omp.rpc;
+						const confirmed = await deadline.wait(applyEffort(tabId, rpc, effort, deadline.signal));
+						const updated = model.getState().nextTurn;
+						if (updated?.target !== latest.target || updated?.effort !== latest.effort) continue;
+						if (!confirmed) {
+							refused = true;
+							break;
+						}
+					}
+					const chosen = model.getState().nextTurn;
+					if (chosen?.speed) {
+						const confirmed = await deadline.wait(
+							(live ?? model.getState()).applySpeedMode(chosen.speed, deadline.signal),
+						);
+						if (model.getState().nextTurn !== chosen) continue;
+						if (!confirmed) refused = true;
+					}
+				} else refused = true;
 				break;
 			}
 			model.setState({ nextTurn: null });
@@ -313,7 +342,7 @@ export function queueTurnSelection(
 			model.setState({ nextTurn: null });
 			return;
 		}
-		if (busy()) return;
+		if (mustWait()) return;
 		// Changing the effort while an idle model switch is pending must not cancel its deadline.
 		const pending = tabId && idlePicks.get(tabId);
 		applying = true;

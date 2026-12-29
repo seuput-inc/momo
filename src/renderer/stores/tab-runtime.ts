@@ -25,6 +25,7 @@ import { createSubagentsStore, type SubagentsStore } from "./subagents";
 import { deferTurn, tabForCommand, tabReady } from "./tab-ready-gate";
 import { createTodoStore } from "./todo";
 import { createToolsStore } from "./tools";
+import { queueTurnSelection } from "./turn-selection";
 
 // The outbox can stay mounted across a disconnect, a retry and a late receipt.
 const selectionListeners = new Set<() => void>();
@@ -265,7 +266,19 @@ export function createTabRuntime(tabId: string): SessionRuntime {
 	const subagents = createSubagentsStore(command);
 	bindRestartCuts(messages, subagents);
 	addRuntimeStore(runtime, "messages", messages);
-	addRuntimeStore(runtime, "model", createModelStore(command));
+	const model = createModelStore(command, async speed => {
+		if (sessionRuntime(tabId) !== runtime) return;
+		queueTurnSelection(tabId, { speed });
+		if (!model.getState().nextTurn) return;
+		await new Promise<void>(resolve => {
+			const off = model.subscribe(state => {
+				if (state.nextTurn) return;
+				off();
+				resolve();
+			});
+		});
+	});
+	addRuntimeStore(runtime, "model", model);
 	addRuntimeStore(runtime, "queue", createQueueStore(command));
 	addRuntimeStore(runtime, "session", createSessionStore());
 	addRuntimeStore(runtime, "settings", createSettingsStore(command));
