@@ -591,6 +591,15 @@ impl Spawned {
     }
 }
 
+/// Captured by the owning pool at manual removal. Never used to grant access or restore an assignment.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CloseOpener {
+    pub tab: String,
+    pub device: Option<String>,
+    pub path: String,
+    pub generation: u64,
+}
+
 /// The saved session a released tab held (`TabActivity` `released`), with what only the host knows of it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -613,6 +622,8 @@ pub struct ReleasedSession {
     /// Its opener hears that it was closed: an agent's own child.
     #[serde(default)]
     pub tell_opener: bool,
+    #[serde(default)]
+    pub close_opener: Option<CloseOpener>,
 }
 
 /// A tool call's result: what the agent reads, and whether it failed.

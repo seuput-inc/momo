@@ -1088,6 +1088,7 @@ async fn a_closed_tab_s_id_keeps_naming_its_session_and_a_delete_says_so() {
             opened_by_session: None,
             opened_by_device: None,
             tell_opener: false,
+            close_opener: None,
         }),
     );
     let tabs = control.host.state().tabs("caller").unwrap();
@@ -1624,4 +1625,77 @@ async fn opening_agent_control_again_on_its_port_replaces_the_stale_service() {
         tokio::task::yield_now().await;
     }
     assert!(super::instance(9_254).is_err());
+}
+
+#[tokio::test]
+async fn manual_child_release_pins_the_registered_parent_before_spawning() {
+    let mut parent = session_tab("parent", "saved");
+    parent["sessionGeneration"] = json!(7);
+    let mut other = session_tab("other", "saved");
+    other["device"] = json!("B");
+    let initial = message_state(vec![other.clone(), parent.clone()]);
+    let (control, asked) = rig(initial.clone(), Files::default(), |_, _| Ok(json!(true)));
+    let mut session: ReleasedSession = from(
+        &json!({"path":"child","tellOpener":true,"closeOpener":{"tab":"parent","path":"saved","generation":7}}),
+    );
+    let release = |s: &ReleasedSession| control.released("kid", Some(s));
+    session.hidden = true;
+    assert!(release(&session).is_none());
+    session.hidden = false;
+    release(&session).unwrap().await.unwrap();
+    let mut revision = 0;
+    let mut publish = |state| {
+        revision += 1;
+        control.host.port().push_value(revision, state).unwrap()
+    };
+    for (field, value) in [
+        ("sessionPath", json!("changed")),
+        ("device", json!("other")),
+        ("sessionGeneration", json!(8)),
+        ("hidden", json!(true)),
+        ("tabId", json!("reopened")),
+    ] {
+        let job = release(&session).unwrap();
+        let mut changed = parent.clone();
+        changed[field] = value;
+        publish(message_state(vec![changed]));
+        job.await.unwrap();
+        assert!(release(&session).is_none());
+        publish(initial.clone());
+    }
+    other["device"] = Value::Null;
+    publish(message_state(vec![other, parent]));
+    assert!(release(&session).is_none());
+    publish(initial);
+    use crate::agentctl::rules::mail::{Mail, MailKind};
+    control.mailbox.dispatch("kid");
+    control
+        .mailbox
+        .post(Mail::new(
+            "completed",
+            "kid",
+            "Worker",
+            "parent",
+            MailKind::Done,
+            "Done",
+            1.,
+        ))
+        .await
+        .unwrap();
+    assert!(control.mailbox.dispatch_finished("kid", "parent"));
+    assert!(release(&session).is_none());
+    let calls = asked.lock().unwrap();
+    let mails: Vec<_> = calls
+        .iter()
+        .filter(|(q, args)| q == "mail" && args["details"]["kind"] == "note")
+        .collect();
+    assert_eq!(mails.len(), 1);
+    let args = &mails[0].1;
+    assert_eq!(args["tabId"], "parent");
+    assert_eq!(
+        args["expected"],
+        json!({"sessionPath":"saved","generation":7})
+    );
+    assert_eq!(args["delivery"]["triggerTurn"], false);
+    control.host.port().close();
 }

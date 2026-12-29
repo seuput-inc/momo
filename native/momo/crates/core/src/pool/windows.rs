@@ -650,7 +650,8 @@ impl Ctx {
                 Closer::Entry(seq) => {
                     let tab = self.with(|pool| pool.by_seq(seq).map(|entry| entry.tab_id.clone()));
                     if let Some(tab) = tab {
-                        self.release(&tab).await?;
+                        self.release_checked(&tab, None, None, false, super::Only::Person, None)
+                            .await?;
                     }
                 }
                 Closer::Viewer(seq, viewer) => {
@@ -1476,13 +1477,31 @@ impl Ctx {
         unviewed: bool,
         session: Option<u64>,
     ) -> R<Option<i64>> {
+        let only = if unviewed {
+            super::Only::Unviewed
+        } else {
+            super::Only::Any
+        };
+        self.release_checked(tab, expected, unless_dirty, reject_if_busy, only, session)
+            .await
+    }
+
+    pub(super) async fn release_checked(
+        &self,
+        tab: &str,
+        expected: Option<AutoCloseTurn>,
+        unless_dirty: Option<&FileEditGuard>,
+        reject_if_busy: bool,
+        only: super::Only,
+        session: Option<u64>,
+    ) -> R<Option<i64>> {
         let removed = self.with(|pool| {
             let mut remove = || {
                 let at = pool.index(tab)?;
                 if reject_if_busy && pool.entries[at].reject_close_busy() {
                     return None;
                 }
-                if unviewed && !pool.entries[at].unviewed() {
+                if only == super::Only::Unviewed && !pool.entries[at].unviewed() {
                     return None;
                 }
                 if session.is_some_and(|session| !pool.entries[at].in_session(session)) {
@@ -1493,6 +1512,10 @@ impl Ctx {
                 {
                     return None;
                 }
+                // Capture both owners before removal. The subsequent snapshot no longer lists the child.
+                let opener = (only == super::Only::Person && !pool.quitting)
+                    .then(|| close_opener(pool, &pool.entries[at]))
+                    .flatten();
                 let mut entry = pool.entries.remove(at);
                 entry.worker_setup = None;
                 // Nothing after the removal takes back what the close began for this session.
@@ -1504,7 +1527,7 @@ impl Ctx {
                 {
                     super::desktop_watch::released(&entry, desktop);
                 }
-                let removed = (entry.seq, entry.win_id);
+                let removed = (entry.seq, entry.win_id, opener);
                 pool.detached.push(entry);
                 Some(removed)
             };
@@ -1513,7 +1536,7 @@ impl Ctx {
                 None => remove(),
             }
         });
-        let Some((seq, win)) = removed else {
+        let Some((seq, win, opener)) = removed else {
             return Ok(None);
         };
         // The tab is gone for everyone now (`byTabId.delete`): main stops handing out its sidecar.
@@ -1522,12 +1545,12 @@ impl Ctx {
             super::desktop_checkout::changed();
         }
         self.push(&json!({"k": "gone", "tab": tab}));
-        let result = self.release_detached(tab, seq).await;
+        let result = self.release_detached(tab, seq, opener).await;
         self.with(|pool| pool.detached.retain(|entry| entry.seq != seq));
         result.map(|()| Some(win))
     }
 
-    async fn release_detached(&self, tab: &str, seq: u64) -> R<()> {
+    async fn release_detached(&self, tab: &str, seq: u64, opener: Option<Value>) -> R<()> {
         self.model_wait_forget(tab);
         self.settle_watch_forget(tab);
         let (win, device, hosted, session_file) = self.with(|pool| {
@@ -1551,7 +1574,7 @@ impl Ctx {
             pool.answered.retain(|_, answered| answered.seq != seq);
         });
         let announced = self
-            .announce_release(tab, seq, session_file.as_deref())
+            .announce_release(tab, seq, session_file.as_deref(), opener)
             .await;
         self.not_when_closed(win, Closer::Entry(seq));
         crate::ipc::terminal::tab_released(tab);
@@ -1590,7 +1613,13 @@ impl Ctx {
             .and(stop.map(|_| ()))
     }
 
-    async fn announce_release(&self, tab: &str, seq: u64, session_file: Option<&str>) -> R<()> {
+    async fn announce_release(
+        &self,
+        tab: &str,
+        seq: u64,
+        session_file: Option<&str>,
+        opener: Option<Value>,
+    ) -> R<()> {
         let (device, hosted, cwd, title, task, former, devices) = self.with(|pool| {
             let entry = pool.by_seq(seq).expect("a released entry is detached");
             (
@@ -1632,6 +1661,10 @@ impl Ctx {
                 _ => Vec::new(),
             };
             session.insert("formerIds".into(), json!(former_ids));
+            if let Some(opener) = opener.filter(|o| o["child"] == file) {
+                session.insert("tellOpener".into(), true.into());
+                session.insert("closeOpener".into(), opener);
+            }
             activity["session"] = Value::Object(session);
         }
         self.announce(activity).await?;
@@ -2053,6 +2086,49 @@ async fn read_listing_facts(ctx: Option<Ctx>) -> R<Value> {
         "lanes":lanes,"openers":ctx.session_openers(),"held":ctx.window_session_files(),
         "summaries":summaries
     }))
+}
+
+// A restored opener without a live binding, a viewer or a duplicate is not a recipient.
+fn close_opener(pool: &Pool, child: &Entry) -> Option<Value> {
+    let id = child.opened_by.as_deref()?;
+    let path = child.opened_by_session.as_deref()?;
+    let device = child.opened_by_device.as_deref();
+    let file = child.session_file.as_deref()?;
+    let parent = pool.entry(id)?;
+    let owns = |entry: &Entry, path: &str| {
+        !entry.hosted_view
+            && !path.is_empty()
+            && !crate::agent::journal::is_pending_native_id(path)
+            && pool
+                .owner_entry(entry.device.as_deref(), path)
+                .is_some_and(|e| e.seq == entry.seq)
+            && pool
+                .entries
+                .iter()
+                .filter(|e| e.device == entry.device && e.session_file.as_deref() == Some(path))
+                .count()
+                == 1
+    };
+    if !child.agent_opened
+        || id == child.tab_id
+        || parent.device.as_deref() != device
+        || parent.session_file.as_deref() != Some(path)
+        || !owns(parent, path)
+        || !owns(child, file)
+    {
+        return None;
+    }
+    let prefs = pool.desktop.as_ref()?.inputs["prefs"].as_str()?;
+    let hidden = crate::sessions::ipc::peer::hidden_paths(prefs).ok()?;
+    if hidden
+        .iter()
+        .any(|s| (child.device.is_none() && s == file) || (device.is_none() && s == path))
+    {
+        return None;
+    }
+    Some(
+        json!({"child":file,"tab":id,"path":path,"device":device,"generation":parent.session_generation}),
+    )
 }
 
 fn ended() -> Fault {
@@ -2903,4 +2979,178 @@ mod switched_bot_tests {
         assert_eq!(bot.sessions, std::slice::from_ref(&b));
         assert_eq!(bot.superseded_sessions[&a], b);
     }
+}
+
+#[tokio::test]
+async fn manual_child_release_notifies_once_through_desktop_activity() {
+    use crate::agentctl::{
+        journal::system_clock,
+        runtime::{self, RuntimeConfig},
+        service::{self, AgentControl, Files},
+    };
+    use crate::pool::{
+        close_tab::{CloseHow, Only, TabClose},
+        desktop_control::{self, PORT},
+        desktop_resume,
+        state::owner_key,
+    };
+    use crate::server::Events;
+    // The paired book and desktop service are process-wide.
+    const CHILD: &str = "MOMO_TEST_CLOSE_OPENER";
+    let home = tempfile::tempdir().unwrap();
+    if std::env::var_os(CHILD).is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "pool::windows::manual_child_release_notifies_once_through_desktop_activity",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env("MOMO_TEST_MOMO_HOME", home.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let (profile, ctx) = desktop_resume::test_desktop_without_omp();
+    crate::prefs::set(
+        profile.path().join("prefs.json").to_str().unwrap(),
+        "agentControl",
+        json!(true),
+    )
+    .unwrap();
+    let (events, _frames, mut rx) = Events::capture();
+    let mut wire = crate::remote::devices::routes::Loopback::open(
+        home.path(),
+        events.clone(),
+        |_, _, _, _, _, _| unreachable!(),
+    )
+    .await;
+    wire.heartbeat().await;
+    let peer = wire.peer.clone();
+    let port = crate::ports::Port::open(
+        &events,
+        PORT,
+        serde_json::from_value(json!({"enabled":true})).unwrap(),
+    )
+    .unwrap();
+    let ctl = AgentControl::new(
+        port,
+        Default::default(),
+        &Files::default(),
+        Default::default(),
+        system_clock(),
+    )
+    .unwrap();
+    service::test_register(PORT, ctl.clone());
+    let _runtime = runtime::start(
+        ctl.clone(),
+        PORT,
+        RuntimeConfig {
+            sweep_ms: 0,
+            ..Default::default()
+        },
+    );
+    ctx.with(|p| {
+        p.entries[0].session_file = Some("parent".into());
+        p.own_session("parent".into(), "held".into(), 6);
+    });
+    for (id, device) in [
+        ("finished", None),
+        ("automatic", None),
+        ("unregistered", None),
+        ("moved", None),
+        ("quit", None),
+        ("local", None),
+        ("paired", Some(peer.as_str())),
+        ("reconnected", Some(peer.as_str())),
+    ] {
+        let file = format!("saved-{id}");
+        ctx.with(|p| {
+            let mut e = Entry::new(p.next_seq(), id.into(), 6, "agent".into(), "ready".into());
+            e.cwd = Some("/work".into());
+            e.device = device.map(str::to_owned);
+            e.agent_opened = true;
+            e.session_file = Some(file.clone());
+            p.entries.push(e);
+            p.own_session(owner_key(device, &file), id.into(), 6);
+            assert_eq!(p.bind_opener(id, "held"), Some(6));
+            if id == "unregistered" {
+                p.entry_mut(id).unwrap().agent_opened = false;
+            } else if id == "moved" {
+                p.entry_mut(id).unwrap().opened_by_session = Some("old".into());
+            }
+            p.quitting = id == "quit";
+            assert_eq!(
+                close_opener(p, p.entry(id).unwrap()).is_none(),
+                matches!(id, "unregistered" | "moved")
+            );
+        });
+        desktop_control::refresh(&ctx).await.unwrap();
+        assert_eq!(ctl.host.state().parent_of(id), Some("held"));
+        if id == "reconnected" {
+            wire.reconnect().await;
+            wire.heartbeat().await;
+        }
+        let how = || CloseHow {
+            expected: None,
+            unless_dirty: None,
+            reject_if_busy: false,
+            only: if id == "automatic" {
+                Only::Any
+            } else {
+                Only::Person
+            },
+            session: None,
+        };
+        if id == "finished" {
+            ctx.close_finished(&[id.into()]).await.unwrap();
+        } else {
+            assert_eq!(
+                ctx.close_tab(6, id, how()).await.unwrap(),
+                TabClose::Released
+            );
+            assert_eq!(
+                ctx.close_tab(6, id, how()).await.unwrap(),
+                TabClose::Refused
+            );
+        }
+        if matches!(
+            id,
+            "finished" | "automatic" | "quit" | "unregistered" | "moved"
+        ) {
+            crate::hub::run_here();
+            continue;
+        }
+        let mail = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                crate::hub::run_here();
+                while let Ok(frame) = rx.try_recv() {
+                    let event: Value = serde_json::from_slice(frame.parts().0).unwrap();
+                    let data = &event["data"];
+                    if data["method"] == "mail" {
+                        crate::ports::apply_answer(
+                            ctl.host.port(),
+                            data["ask"].as_u64().unwrap(),
+                            Ok("true"),
+                        );
+                        return data["args"].clone();
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(mail["tabId"], "held");
+        assert_eq!(mail["details"]["from"], id);
+        assert_eq!(mail["delivery"]["triggerTurn"], false);
+    }
+    ctl.host.port().close();
+    service::test_unregister(PORT);
 }
