@@ -1874,6 +1874,18 @@ async fn a_terminal_that_never_started_is_no_exit() {
     assert_eq!(list["result"]["terminals"][0]["status"], json!("failed"));
 }
 
+fn list_server(main: &Main) -> Serving {
+    Serving {
+        link: main.link.clone(),
+        token: "5".repeat(64).into(),
+        home: "/the/home".into(),
+        caller_prefix: "".into(),
+        hello_timeout: Duration::from_secs(10),
+        max_in_flight: 16,
+        half_close: cfg!(unix),
+    }
+}
+
 #[test]
 fn control_accepts_a_second_client_while_the_hub_is_busy() {
     use tokio::io::{AsyncBufReadExt, BufReader};
@@ -1891,23 +1903,17 @@ fn control_accepts_a_second_client_while_the_hub_is_busy() {
     let path = dir.path().join("ctl").to_string_lossy().into_owned();
     #[cfg(windows)]
     let path = format!(r"\\.\pipe\momo-control-hub-test-{}", std::process::id());
-    let serving = Serving {
-        link: Link::new(Tuning::default(), |_| {}),
-        token: "5".repeat(64).into(),
-        home: "/the/home".into(),
-        caller_prefix: "".into(),
-        hello_timeout: Duration::from_secs(10),
-        max_in_flight: 16,
-        half_close: cfg!(unix),
-    };
+    let mut main = Main::new(Tuning::default());
+    let _no_stopping_worker = conn::IgnoreStopping::new(&main.link);
+    let serving = list_server(&main);
     let listening = hub
         .block_on(super::listen::listen(&path, serving, 4, server.handle()))
         .unwrap();
-    // Only the server makes progress now. Keep the first connection open through the second hello.
+    // Only the server makes progress now. The first lookup is still pending at the second hello.
     server.block_on(async {
         let result = tokio::time::timeout(Duration::from_secs(2), async {
             let mut clients = Vec::new();
-            for _ in 0..2 {
+            for number in 1..=2 {
                 #[cfg(unix)]
                 let socket = tokio::net::UnixStream::connect(&path).await.unwrap();
                 #[cfg(windows)]
@@ -1922,14 +1928,95 @@ fn control_accepts_a_second_client_while_the_hub_is_busy() {
                     .unwrap();
                 let mut line = String::new();
                 client.read_line(&mut line).await.unwrap();
-                assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ok"], true);
+                let answer = serde_json::from_str::<Value>(&line).unwrap();
+                assert_eq!(answer["ok"], true);
+                assert_eq!(answer["id"], 1);
+                let expected = format!("outside:cli#{number}");
+                assert_eq!(answer["result"]["caller"], expected);
+                client.write_all(LIST).await.unwrap();
+                let Some(Ask::Run { call, caller, .. }) = main.asks.recv().await else {
+                    panic!("expected a list call");
+                };
+                assert_eq!(caller.id, expected);
+                assert_eq!(call, number);
                 clients.push(client);
             }
+            // Both clients used wire id 2. Answer only the second, with the first still waiting.
+            main.push(list_reply(2, "second"));
+            let mut line = String::new();
+            clients[1].read_line(&mut line).await.unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&line).unwrap(),
+                json!({"id":2,"ok":true,"result":"second"})
+            );
+            drop(clients);
         })
         .await;
         result.expect("control listener waited for the busy hub");
-        listening.close().await;
+        tokio::time::timeout(conn::LINGER + Duration::from_secs(1), listening.close())
+            .await
+            .expect("listener shutdown waited for the missing reply");
+        let mut released = Vec::new();
+        while let Ok(ask) = main.asks.try_recv() {
+            let Ask::Release { caller } = ask else {
+                panic!("unexpected ask during shutdown")
+            };
+            released.push(caller.id.clone());
+        }
+        released.sort();
+        assert_eq!(released, ["outside:cli#1", "outside:cli#2"]);
     });
+}
+
+const LIST: &[u8] =
+    b"{\"id\":2,\"method\":\"tool\",\"tool\":\"momo_item\",\"args\":{\"action\":\"list\"}}\n";
+
+fn list_reply(call: u64, text: &str) -> Push {
+    Push::Reply {
+        call,
+        result: Ok(raw(json!(text).to_string())),
+        began: None,
+    }
+}
+
+// The external, numbered protocol is the old desktop path. A missing number fails closed.
+// Discarding that error used to strand both callers until the listener closed.
+#[tokio::test(start_paused = true)]
+async fn a_gap_in_external_pushes_cannot_redirect_a_reply() {
+    let main = Main::new(Tuning::default());
+    let link = &main.link;
+    let one = caller_named("cli", 1);
+    let two = caller_named("cli", 2);
+    let first = link.run_owned(&one, raw(json!("momo_item").to_string()), None);
+    let later = link.run_owned(&two, raw(json!("momo_item").to_string()), None);
+    tokio::pin!(first, later);
+
+    // 2 expires before 1 arrives. Applying 1 does not let 3 take 2's place.
+    let expired = link
+        .push(2, list_reply(1, "first"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(expired.code, "out_of_order");
+    link.push(1, Push::Views, None).await.unwrap();
+    let skipped = link
+        .push(3, list_reply(2, "later"), None)
+        .await
+        .unwrap_err();
+    assert_eq!(skipped.code, "out_of_order");
+    for answer in [&mut first, &mut later] {
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), answer)
+                .await
+                .is_err()
+        );
+    }
+    link.close();
+    for answer in [first, later] {
+        let closed = tokio::time::timeout(Duration::from_secs(1), answer)
+            .await
+            .unwrap();
+        assert_eq!(closed.result.unwrap_err(), "Momo closed the control socket");
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -1942,41 +2029,98 @@ async fn a_delayed_desktop_push_does_not_strand_other_callers() {
         serde_json::value::to_raw_value("momo_bot").unwrap(),
         None,
     );
-    let reply = Push::Reply {
-        call: 1,
-        result: Ok(serde_json::value::to_raw_value("ok").unwrap()),
-        began: Some(0),
-    };
     // Hold back delivery beyond the external control.push deadline. Local replies must stay queued.
     let (queue, rx) = super::desktop::Queue::channel();
     queue.send(Push::Views, vec![]);
-    queue.send(reply, vec![]);
+    queue.send(list_reply(1, "first"), vec![]);
     tokio::time::advance(Duration::from_secs(11)).await;
     let later = link.run_owned(
         &caller_named("cli", 2),
         serde_json::value::to_raw_value("momo_item").unwrap(),
         None,
     );
-    queue.send(
-        Push::Reply {
-            call: 2,
-            result: Ok(serde_json::value::to_raw_value("later").unwrap()),
-            began: Some(2),
-        },
-        vec![],
-    );
+    queue.send(list_reply(2, "later"), vec![]);
     drop(queue);
     super::desktop::Queue::drain(Arc::downgrade(link), rx).await;
-    assert_eq!(
-        tokio::time::timeout(Duration::from_secs(1), later)
-            .await
-            .unwrap()
-            .at,
-        3
-    );
+    let second = tokio::time::timeout(Duration::from_secs(1), later)
+        .await
+        .expect("lost later control reply");
+    assert_eq!(second.at, 3);
+    assert_eq!(second.result.unwrap().get(), r#""later""#);
     let result = tokio::time::timeout(Duration::from_secs(1), answer)
         .await
         .expect("lost control reply");
     assert_eq!(result.at, 2);
-    assert_eq!(result.result.unwrap().get(), r#""ok""#);
+    assert_eq!(result.result.unwrap().get(), r#""first""#);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stalled_writer_and_its_shutdown_do_not_hold_another_caller() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let mut main = Main::new(Tuning::default());
+    let _no_stopping_worker = conn::IgnoreStopping::new(&main.link);
+    let (shutdown, closed) = watch::channel(false);
+    let (client, server) = tokio::io::duplex(256);
+    let (reader, writer) = tokio::io::split(server);
+    let serving = tokio::spawn(conn::serve(
+        list_server(&main),
+        1,
+        reader,
+        writer,
+        closed,
+        None,
+    ));
+    let mut client = BufReader::new(client);
+    let (queue, rx) = super::desktop::Queue::channel();
+    let drain = tokio::spawn(super::desktop::Queue::drain(Arc::downgrade(&main.link), rx));
+
+    let exercise = async {
+        let hello = json!({"id":1,"method":"hello","token":"5".repeat(64),"protocol":1});
+        client
+            .write_all(format!("{hello}\n").as_bytes())
+            .await
+            .unwrap();
+        let mut line = String::new();
+        client.read_line(&mut line).await.unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ok"], true);
+        client.write_all(LIST).await.unwrap();
+        let Some(Ask::Run { call, .. }) = main.asks.recv().await else {
+            panic!("missing first lookup")
+        };
+        queue.send(list_reply(call, &"x".repeat(32 * 1024)), vec![]);
+        // A byte proves the writer started. Its remaining 32 KiB cannot fit in the transport.
+        assert_eq!(client.read_u8().await.unwrap(), b'{');
+        let other = caller_named("cli", 2);
+        for text in ["during", "after"] {
+            let answer = main
+                .link
+                .run_owned(&other, raw(json!("momo_item").to_string()), None);
+            let Some(Ask::Run {
+                call: next, caller, ..
+            }) = main.asks.recv().await
+            else {
+                panic!("missing second caller")
+            };
+            assert_eq!(caller.id, other.id);
+            assert_ne!(next, call);
+            if text == "after" {
+                // A stale reply for the closed client cannot satisfy the live caller.
+                queue.send(list_reply(call, "stale"), vec![]);
+            }
+            queue.send(list_reply(next, text), vec![]);
+            assert_eq!(answer.await.result.unwrap().get(), json!(text).to_string());
+            if text == "during" {
+                shutdown.send_replace(true);
+                assert!(
+                    matches!(main.asks.recv().await, Some(Ask::Release { caller }) if caller.id == "outside:cli#1")
+                );
+            }
+        }
+        serving.await.unwrap();
+        drop(queue);
+        drain.await.unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(1), exercise)
+        .await
+        .expect("a stalled writer blocked another caller or shutdown");
 }
