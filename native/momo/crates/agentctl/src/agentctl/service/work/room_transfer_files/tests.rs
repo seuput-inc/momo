@@ -466,3 +466,42 @@ fn five_explicit_pairs_in_a_twelve_member_room_keep_both_devices_memories() {
         assert_eq!(fs::read_dir(unmapped.join("memory")).unwrap().count(), 2);
     }
 }
+
+#[test]
+fn ownership_keeps_every_skill_and_soul_or_blocks_before_overwrite() {
+    let source = Side::new("original");
+    let target = Side::new("new");
+    fs::write(source.folder().join("SOUL.md"), "persona").unwrap();
+    for i in 0..27 {
+        let dir = source.folder().join(format!("skills/skill-{i}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("SKILL.md"), format!("skill {i}")).unwrap();
+    }
+    let files = identity_files(source.folder()).unwrap();
+    assert_eq!(files.len(), 28);
+    install_identity(target.folder(), &files, false).unwrap();
+    assert!(identity_files(target.folder()).unwrap().is_empty());
+    for _ in 0..2 {
+        install_identity(target.folder(), &files, true).unwrap();
+        assert_eq!(identity_files(target.folder()).unwrap(), files);
+    }
+    fs::write(target.folder().join("SOUL.md"), "local").unwrap();
+    assert!(install_identity(target.folder(), &files, true).is_err());
+    assert_eq!(fs::read(target.folder().join("SOUL.md")).unwrap(), b"local");
+    fs::write(source.folder().join("skills/skill-1/extra"), "keep").unwrap();
+    assert!(identity_files(source.folder()).is_err());
+    for path in [
+        "../SOUL.md",
+        "skills/../SKILL.md",
+        "skills/evil/config.json",
+    ] {
+        assert!(
+            install_identity(
+                target.folder(),
+                &BTreeMap::from([(path.into(), "x".into())]),
+                true
+            )
+            .is_err()
+        );
+    }
+}

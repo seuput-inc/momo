@@ -275,7 +275,7 @@ type Shape<'a> = (&'a [&'a str], usize, &'a dyn Fn(u8) -> bool, bool);
 
 /// Whether `text` holds a token or key in a shape Orca's `containsSecretLike` redacts: GitHub, GitLab, OpenAI-style,
 /// Slack and AWS keys, a bearer token, a private key block, or a URL with a user and password.
-fn secret_like(text: &str) -> bool {
+pub(super) fn secret_like(text: &str) -> bool {
     let token = |c: u8| c.is_ascii_alphanumeric() || c == b'_';
     let dashed = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-';
     let slack = |c: u8| c.is_ascii_alphanumeric() || c == b'-';

@@ -484,3 +484,108 @@ pub(super) fn apply(
     }
     Ok(())
 }
+
+// Unlike a shareable package, a move cannot silently omit unreadable or
+// over-limit skills. Only the bot's own SKILL.md files travel. Project skills
+// come from the explicitly selected project on the receiving computer.
+fn skill_path(path: &str) -> bool {
+    path.strip_prefix("skills/")
+        .and_then(|path| path.strip_suffix("/SKILL.md"))
+        .is_some_and(portable)
+}
+
+fn check_identity(path: &str, text: &str) -> R<()> {
+    if !(path == "SOUL.md" || skill_path(path))
+        || text.len() > bot_files::FILE_MAX
+        || super::bot_package::secret_like(text)
+    {
+        return Err(invalid());
+    }
+    check_content(path, text.as_bytes(), true)
+}
+
+pub(super) fn identity_files(folder: &Path) -> R<BTreeMap<String, String>> {
+    let mut files = BTreeMap::new();
+    let mut left = MAX_BYTES;
+    let mut names = BTreeSet::new();
+    let mut include = |source: &str, destination: String| -> R<()> {
+        if !names.insert(destination.to_lowercase()) || files.len() >= MAX_FILES {
+            return fail("The bot has conflicting skill names or too many files.");
+        }
+        let bytes = read(folder, source, left.min(bot_files::FILE_MAX))?.ok_or_else(invalid)?;
+        left -= bytes.len();
+        let text = String::from_utf8(bytes).map_err(|_| invalid())?;
+        check_identity(&destination, &text)?;
+        files.insert(destination, text);
+        Ok(())
+    };
+    if bot_files::inside(folder, "SOUL.md")?
+        .try_exists()
+        .map_err(io_error)?
+    {
+        include("SOUL.md", "SOUL.md".into())?;
+    }
+    for root in crate::paths::bot_skill_dirs(folder) {
+        let rel = root
+            .strip_prefix(folder)
+            .map_err(|_| invalid())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let root = bot_files::inside_dir(folder, &rel)?;
+        let entries = match fs::read_dir(root) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.map_err(io_error)?,
+        };
+        for entry in entries {
+            let entry = entry.map_err(io_error)?;
+            let name = entry.file_name().into_string().map_err(|_| invalid())?;
+            if !portable(&name) {
+                return Err(invalid());
+            }
+            let dir = bot_files::inside_dir(folder, &format!("{rel}/{name}"))?;
+            for part in fs::read_dir(dir).map_err(io_error)? {
+                if part.map_err(io_error)?.file_name() != "SKILL.md" {
+                    return fail(
+                        "A bot skill has additional files. No files were omitted or transferred.",
+                    );
+                }
+            }
+            include(
+                &format!("{rel}/{name}/SKILL.md"),
+                format!("skills/{name}/SKILL.md"),
+            )?;
+        }
+    }
+    Ok(files)
+}
+
+pub(super) fn install_identity(
+    folder: &Path,
+    files: &BTreeMap<String, String>,
+    commit: bool,
+) -> R<()> {
+    let mut names = BTreeSet::new();
+    let mut pending = Vec::new();
+    let mut left = MAX_BYTES;
+    for (path, text) in files {
+        if !names.insert(path.to_lowercase()) || names.len() > MAX_FILES {
+            return Err(invalid());
+        }
+        left = left.checked_sub(text.len()).ok_or_else(too_large)?;
+        check_identity(path, text)?;
+        match read(folder, path, bot_files::FILE_MAX)? {
+            Some(current) if current == text.as_bytes() => {}
+            Some(_) => return fail("A bot file already exists with different contents."),
+            None => pending.push((path, text)),
+        }
+    }
+    if commit {
+        for (path, text) in pending {
+            publish(folder, path, text.as_bytes())?;
+        }
+        if identity_files(folder)? != *files {
+            return fail("The bot's files changed during installation.");
+        }
+    }
+    Ok(())
+}
