@@ -339,3 +339,39 @@ fn refuses_an_upload_directory_with_unrelated_files_and_ambiguous_maps() {
         "keep"
     );
 }
+
+#[test]
+fn declared_total_is_checked_before_any_io_and_repeated_references_count_once() {
+    let side = Side::new("source");
+    let file = RoomFile {
+        path: format!("{ROOM}/{}/payload.bin", uploads::uuid()),
+        name: "payload.bin".into(),
+        size: MAX_BYTES as u64,
+        ..Default::default()
+    };
+    let other = RoomFile {
+        path: format!("{ROOM}/{}/payload.bin", uploads::uuid()),
+        size: 1,
+        ..file.clone()
+    };
+    // Neither file exists. The aggregate size error must win over a missing file.
+    let err = export(ROOM, &side.root, &[file.clone(), other], &side.bots)
+        .err()
+        .unwrap();
+    assert!(err.message().contains(&MAX_BYTES.to_string()));
+    let duplicate = export(ROOM, &side.root, &[file.clone(), file], &side.bots)
+        .err()
+        .unwrap();
+    assert_eq!(duplicate.message(), invalid().message());
+}
+
+#[test]
+fn streaming_digest_matches_the_existing_wire_snapshot() {
+    let side = Side::new("source");
+    let file = side.seed();
+    let pack = side.bundle(&file).unwrap();
+    let refs = references(ROOM, std::slice::from_ref(&file)).unwrap();
+    let ids: Vec<_> = side.bots.keys().collect();
+    let json = serde_json::to_vec(&(ROOM, refs, ids, &pack.entries)).unwrap();
+    assert_eq!(pack.digest, crate::sha256_hex(&json));
+}

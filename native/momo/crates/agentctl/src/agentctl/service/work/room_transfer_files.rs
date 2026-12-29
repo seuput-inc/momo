@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use super::super::fail::{Fail, R, fail};
 use super::{bot_files, bot_memory::MEMORY_FILE};
-use crate::agentctl::journal::attachments::sha256_hex;
-use crate::agentctl::journal::rooms::RoomFile;
+use crate::agentctl::journal::rooms::{FILES_MAX, MESSAGES_KEPT, RoomFile};
 use momo_remote::web::uploads;
+use sha2::{Digest, Sha256};
 
 #[cfg(test)]
 mod tests;
@@ -93,8 +93,11 @@ fn read(root: &Path, rel: &str, limit: usize) -> R<Option<Vec<u8>>> {
         Err(e) => return Err(io_error(e)),
     };
     let meta = file.metadata().map_err(io_error)?;
-    if !meta.is_file() || crate::fs::disk::linked(&meta) || meta.len() > limit as u64 {
+    if !meta.is_file() || crate::fs::disk::linked(&meta) {
         return Err(invalid());
+    }
+    if meta.len() > limit as u64 {
+        return Err(too_large());
     }
     #[cfg(unix)]
     {
@@ -140,10 +143,16 @@ fn publish(root: &Path, rel: &str, bytes: &[u8]) -> R<()> {
     Ok(())
 }
 
-// Leave space in a paired request for the room and its board, and bound the
-// number of tiny entries independently of their byte count.
 const MAX_BYTES: usize = 8 * 1024 * 1024;
-const MAX_FILES: usize = 4096;
+// A full journal must not consume the allowance for small memory files.
+const MAX_FILES: usize = MESSAGES_KEPT * FILES_MAX + 4096;
+
+fn too_large() -> Fail {
+    Fail::Tool(format!(
+        "The room transfer allows up to {MAX_FILES} files and {MAX_BYTES} bytes in total. Each memory file may contain up to {} bytes.",
+        bot_files::FILE_MAX
+    ))
+}
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -171,8 +180,20 @@ fn digest(
     entries: &[Entry],
 ) -> R<String> {
     let ids: Vec<_> = bots.keys().collect();
-    let bytes = serde_json::to_vec(&(room, files, ids, entries)).map_err(|_| invalid())?;
-    Ok(sha256_hex(&bytes))
+    // Hash the same JSON without another full copy of the encoded files.
+    struct Writer(Sha256);
+    impl Write for Writer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut writer = Writer(Sha256::new());
+    serde_json::to_writer(&mut writer, &(room, files, ids, entries)).map_err(|_| invalid())?;
+    Ok(crate::hex(&writer.0.finalize()))
 }
 
 fn check_content(path: &str, bytes: &[u8], memory: bool) -> R<()> {
@@ -268,8 +289,11 @@ fn memory_paths(root: &Path) -> R<Vec<String>> {
                 continue;
             };
             let path = format!("{dir}/{name}");
-            if !memory_path(&path) || paths.len() == MAX_FILES {
+            if !memory_path(&path) {
                 return Err(invalid());
+            }
+            if paths.len() == MAX_FILES {
+                return Err(too_large());
             }
             paths.push(path);
         }
@@ -296,10 +320,16 @@ fn check_folders(bots: &Folders) -> R<()> {
 pub(super) fn export(room: &str, root: &Path, files: &[RoomFile], bots: &Folders) -> R<Bundle> {
     check_folders(bots)?;
     let mut entries = Vec::new();
+    let refs = references(room, files)?;
+    // A bad or oversized reference near the end of a room should fail before
+    // any of its attachments are opened or encoded.
+    refs.values().try_fold(MAX_BYTES as u64, |left, file| {
+        left.checked_sub(file.size).ok_or_else(too_large)
+    })?;
     let mut left = MAX_BYTES;
     let mut add = |bot: Option<&String>, folder: &Path, path: &str, size: Option<u64>| -> R<()> {
-        if entries.len() == MAX_FILES || size.is_some_and(|n| n > left as u64) {
-            return fail("The room move exceeds the file transfer limit.");
+        if entries.len() == MAX_FILES {
+            return Err(too_large());
         }
         let limit = if bot.is_some() {
             left.min(bot_files::FILE_MAX)
@@ -319,7 +349,6 @@ pub(super) fn export(room: &str, root: &Path, files: &[RoomFile], bots: &Folders
         });
         Ok(())
     };
-    let refs = references(room, files)?;
     for (path, file) in &refs {
         add(None, root, path, Some(file.size))?;
     }
@@ -350,10 +379,10 @@ pub(super) fn apply(
     let mut seen = BTreeSet::new();
     let mut pending = Vec::new();
     let mut left = MAX_BYTES;
-    if bundle.room != room
-        || bundle.entries.len() > MAX_FILES
-        || digest(room, &refs, bots, &bundle.entries)? != bundle.digest
-    {
+    if bundle.entries.len() > MAX_FILES {
+        return Err(too_large());
+    }
+    if bundle.room != room || digest(room, &refs, bots, &bundle.entries)? != bundle.digest {
         return Err(invalid());
     }
     for entry in &bundle.entries {
