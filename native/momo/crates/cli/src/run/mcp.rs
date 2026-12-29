@@ -332,30 +332,15 @@ async fn dispatch<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-#[cfg(unix)]
-async fn connect(path: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-    tokio::net::UnixStream::connect(path).await
-}
-
-#[cfg(windows)]
-async fn connect(path: &str) -> io::Result<impl AsyncRead + AsyncWrite + Unpin> {
-    use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        match tokio::net::windows::named_pipe::ClientOptions::new().open(path) {
-            Err(e) if e.raw_os_error() == Some(231) && Instant::now() < deadline => {
-                tokio::time::sleep(Duration::from_millis(20)).await
-            }
-            result => return result,
-        }
-    }
-}
-
 async fn session(
     path: &str,
     hello: &Frame,
 ) -> Result<BufReader<impl AsyncRead + AsyncWrite + Unpin>, String> {
-    let mut stream = BufReader::new(connect(path).await.map_err(|e| e.to_string())?);
+    let mut stream = BufReader::new(
+        crate::conn::connect(path)
+            .await
+            .map_err(|e| e.to_string())?,
+    );
     let result = exchange(&mut stream, 1, Value::Object(hello.clone())).await?;
     if result["caller"].as_str().is_none_or(|id| {
         if hello.contains_key("homeMcp") {
@@ -453,6 +438,21 @@ fn tool_frame(req: &Value) -> Result<Value, String> {
 async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
     stream: &mut BufReader<S>,
     id: u64,
+    frame: Value,
+) -> Result<Value, String> {
+    let limit = frame.as_object().and_then(crate::conn::response_limit);
+    let request = exchange_once(stream, id, frame);
+    match limit {
+        Some(limit) => tokio::time::timeout(limit, request)
+            .await
+            .map_err(|_| crate::conn::unanswered(limit))?,
+        None => request.await,
+    }
+}
+
+async fn exchange_once<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut BufReader<S>,
+    id: u64,
     mut frame: Value,
 ) -> Result<Value, String> {
     frame["id"] = json!(id);
@@ -492,6 +492,30 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_host_cannot_hold_authentication_or_listings() {
+        for frame in [
+            json!({"method":"hello"}),
+            json!({"method":"hostTools"}),
+            json!({"method":"tool","tool":"momo_item","args":{"action":"list"}}),
+            json!({"method":"tool","tool":"momo_bot","args":{"action":"workers"}}),
+        ] {
+            let (client, mut host) = tokio::io::duplex(1024);
+            let mut client = BufReader::new(client);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(61),
+                exchange(&mut client, 1, frame),
+            )
+            .await
+            .expect("no host response deadline");
+            assert!(result.unwrap_err().contains("did not answer"));
+            drop(client);
+            let mut sent = String::new();
+            host.read_to_string(&mut sent).await.unwrap();
+            assert_eq!(sent.lines().count(), 1);
+        }
+    }
 
     #[test]
     fn home_discovery_rejects_ambiguous_or_unconfirmed_reads() {
