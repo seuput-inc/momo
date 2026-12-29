@@ -793,8 +793,10 @@ function commitHydration({
 		return true;
 	}
 	if (messages) emptyPages.delete(messages);
-	// Only rows with no read error and no seed asked `ifVersion`: an unchanged answer has nothing to clear.
-	if (!unchanged) {
+	// An unchanged page also confirms the host has no missing rows after a re-attach.
+	if (unchanged) {
+		if (messages?.getState().reattachPending) messages.setState({ reattachPending: false });
+	} else {
 		const fetched = page?.messages ?? [];
 		const current = messages?.getState().messages ?? [];
 		const merged = mergeFetchedTranscript(fetched, before.messages, current, messages?.getState().liveMessages);
@@ -807,6 +809,7 @@ function commitHydration({
 			restoredAt: null,
 			tailVersion: page?.version ?? null,
 			historyRead: true,
+			reattachPending: false,
 		});
 	}
 	if (eventsUnchanged && stateIsIdle && messages?.getState().liveMessages === before.liveMessages) {

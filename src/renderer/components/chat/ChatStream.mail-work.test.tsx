@@ -72,6 +72,27 @@ describe("a session's mail holds the run it woke (#294)", () => {
 		expect(words.indexOf("m2 report")).toBeLessThan(words.indexOf("두 보고 모두 확인했습니다"));
 	});
 
+	it.each(["progress", "done", "question", "blocked", "note"])(
+		"keeps %s mail accessible during a tool call",
+		async kind => {
+			const { run } = wakeSequence();
+			const [call, result, answer] = run(at, ["bash"], "Comparison ready").committed;
+			const report = mail("inside", at + 1, kind);
+			const outside = mail("outside", at + 4, kind);
+			await open(true, [call, report, result, answer, outside]);
+			expect(shownText()).toContain("Comparison ready");
+			expect(mailRow("outside")).toBeTruthy();
+			if (kind === "progress" || kind === "done") {
+				expect(mailRow("inside")).toBeUndefined();
+				const header = host.querySelector<HTMLButtonElement>(".omp-execution-group-header");
+				await act(async () => header?.click());
+				expect(mailRow("inside")?.closest(".omp-execution-group-body")).toBeTruthy();
+			} else {
+				expect(mailRow("inside")).toBeTruthy();
+			}
+		},
+	);
+
 	it("leaves a run the person asked for on its own card", async () => {
 		const { id, run } = wakeSequence(300);
 		const ask = {
