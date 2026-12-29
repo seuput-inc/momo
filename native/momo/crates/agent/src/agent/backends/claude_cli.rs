@@ -992,8 +992,7 @@ impl AgentAdapter for ClaudeCliAdapter {
                     format!("/compact {focus}").trim_end().to_owned()
                 } else {
                     let handoff = std::mem::take(&mut *runtime.pending_handoff_history.relock());
-                    let effective_prompt =
-                        crate::agent::types::format_history_handoff_prompt(&handoff, &input.prompt);
+                    let effective_prompt = runtime.journal.handoff_prompt(&handoff, &input.prompt);
                     runtime.journal.instructions.relock().message(
                         claude_instructions(&runtime.spec, Some(&input)),
                         resume_id.is_some(),
