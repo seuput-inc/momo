@@ -1193,8 +1193,12 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
                 let id = mail.details["id"].as_str()?;
                 let session = mail.details["itemSession"].as_str()?;
                 let body = mail.content.as_str()?;
+                let request = id.strip_prefix("item-mail:")?;
                 (mail.wakes_turn()
-                    && id.starts_with("item-mail:")
+                    && request.len() == 64
+                    && request
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
                     && key.strip_prefix("momo-mail:")? == crate::sha256_hex(id.as_bytes())
                     && AdapterRegistry::journal_id(header.backend, session)? == header.journal_id
                     && crate::agentctl::service::wrap::parse_agent_message(body).is_some())
@@ -1833,6 +1837,9 @@ mod tests {
             "{prompt}\n\n<momo-bot-note>\n<momo-routed-skills>[\"review\"]</momo-routed-skills>\n</momo-bot-note>"
         );
         assert!(!ending(Some(&mail), &key, &routed, false).person_prompted);
+        assert!(ending(None, &key, &routed, false).person_prompted);
+        assert!(ending(Some(&mail), "turn-2", &routed, false).person_prompted);
+        assert!(ending(Some(&mail), &key, &format!("{routed} "), false).person_prompted);
         let mut other = mail.clone();
         other.details["itemSession"] = json!("another");
         assert!(ending(Some(&other), &key, &prompt, false).person_prompted);
@@ -1947,7 +1954,6 @@ mod tests {
             (&quota, "momo-quota-turn:4"),
             (&routed, "turn-2"),
             (&batched, "turn-2"),
-            (&requested, "turn-2"),
         ] {
             let resumed = ending(text, Some(turn), false);
             assert!(!resumed.person_prompted, "{turn}");
@@ -1968,6 +1974,8 @@ mod tests {
             (&format!("Keep this{note}"), Some("turn-2")),
             (&format!("{assignment}\nKeep this{note}"), Some("turn-2")),
             (&format!("{assignment}{note} extra"), Some("turn-2")),
+            // A request marker pasted into a regular turn is not a delivery receipt.
+            (&requested, Some("turn-2")),
             (
                 &requested.replace("follow-up]", "follow-up] extra"),
                 Some("turn-2"),

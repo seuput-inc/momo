@@ -280,7 +280,7 @@ pub(crate) fn routed_assignment(text: &str, item_mail: Option<&str>) -> bool {
         return false;
     }
     if let Some(expected) = item_mail {
-        return body == expected;
+        return body == expected && text.ends_with("</momo-bot-note>");
     }
     body.split_inclusive("</momo-agent-message>").all(|part| {
         let Some(wrapped) = parse_agent_message(part.trim_start()) else {
@@ -289,19 +289,9 @@ pub(crate) fn routed_assignment(text: &str, item_mail: Option<&str>) -> bool {
         let Some(id) = message_request(&wrapped.body) else {
             return false;
         };
-        // with_dispatch may put the sender's request id after its dispatch.
-        let request = wrapped
-            .body
-            .lines()
-            .next_back()
-            .filter(|line| line.starts_with("[momo request "))
-            .and_then(message_request)
-            .filter(|s| !s.is_empty() && !s.contains(['[', ']', '\r']));
         id.strip_prefix('d')
             .is_some_and(|n| n.parse::<u64>().is_ok())
-            && wrapped
-                .body
-                .ends_with(&with_dispatch("", Some(&id), request.as_deref()))
+            && wrapped.body.ends_with(&with_dispatch("", Some(&id), None))
     })
 }
 
