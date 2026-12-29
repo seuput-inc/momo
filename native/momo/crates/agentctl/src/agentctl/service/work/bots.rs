@@ -586,6 +586,7 @@ impl AgentControl {
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
+                bot.ownership_receipt = None;
                 bot.folder_identity = None;
                 bot.managed_folder = None;
                 if let Some(intent) = &mut bot.moving {

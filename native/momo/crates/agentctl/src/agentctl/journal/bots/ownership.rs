@@ -80,7 +80,7 @@ impl Bots {
         Ok(())
     }
 
-    fn replace_registry(&mut self, mut next: Vec<BotRecord>, claim: &Claim) -> Result<(), String> {
+    fn check_registry(&self) -> Result<(), String> {
         let file = self.file.as_ref().ok_or_else(conflict)?;
         let current = Bots::new(Some(file.clone()));
         if !current.complete
@@ -90,6 +90,33 @@ impl Bots {
         {
             return Err(conflict());
         }
+        Ok(())
+    }
+
+    // A Publishing retry may follow a successful bots.json write. Prove
+    // membership from the exact operation on disk without replaying old rows.
+    pub fn confirm_registration(
+        &self,
+        claim: &Claim,
+        records: &[BotRecord],
+        receipt: &str,
+    ) -> Result<(), String> {
+        self.ownership_check(claim, Phase::Active, records)?;
+        self.check_registry()?;
+        if claim.bots.iter().all(|id| {
+            self.bots
+                .iter()
+                .any(|bot| &bot.id == id && bot.ownership_receipt.as_deref() == Some(receipt))
+        }) {
+            Ok(())
+        } else {
+            Err(conflict())
+        }
+    }
+
+    fn replace_registry(&mut self, mut next: Vec<BotRecord>, claim: &Claim) -> Result<(), String> {
+        self.check_registry()?;
+        let file = self.file.as_ref().ok_or_else(conflict)?;
         #[cfg(test)]
         if self.fail_writes {
             return Err(conflict());

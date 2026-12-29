@@ -197,21 +197,28 @@ impl AgentControl {
                 && plan == attempt.plan
                 && matches!(step.as_str(), Some("commit" | "resume" | "abort"))
             {
-                if attempt.phase == Phase::Pending
-                    && step != "abort"
-                    && !attempt.fenced
-                    && self.rooms().all().iter().any(|r| r.id == plan.id)
-                {
-                    // We crashed after recording the intent, before parking the source.
-                    // Never publish a now-stale snapshot on this retry.
-                    *self.transfers.preparing.relock() = Some(attempt.clone());
-                    let _preparing = Preparing(&self.transfers);
-                    if momo_base::sha256_hex(&self.capture(ctx, &plan).await?) != attempt.digest {
+                if attempt.phase == Phase::Pending && step != "abort" && !attempt.fenced {
+                    if self.rooms().all().iter().any(|r| r.id == plan.id) {
+                        // The source still exists. Revalidate the whole approved snapshot.
+                        *self.transfers.preparing.relock() = Some(attempt.clone());
+                        let _preparing = Preparing(&self.transfers);
+                        if momo_base::sha256_hex(&self.capture(ctx, &plan).await?) != attempt.digest
+                        {
+                            return fail(
+                                "The original group changed. Cancel this transfer and preview again.",
+                            );
+                        }
+                        return self.continue_transfer(attempt, false).await;
+                    }
+                    // A parked room alone cannot prove Home, memory and pause
+                    // settings stayed frozen. Only a completed seal can.
+                    if !plan.move_bots.is_empty()
+                        && !registration::sealed(&self.bots(), &attempt.ownership())?
+                    {
                         return fail(
-                            "The original group changed. Cancel this transfer and preview again.",
+                            "Bot sealing was interrupted. Restore the source and preview again.",
                         );
                     }
-                    return self.continue_transfer(attempt, false).await;
                 }
                 return self.continue_transfer(attempt, step == "abort").await;
             }

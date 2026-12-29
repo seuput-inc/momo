@@ -139,6 +139,10 @@ impl Ledger {
         self.0.get(operation)
     }
 
+    pub(crate) fn entries(&self) -> impl Iterator<Item = &Entry> {
+        self.0.values()
+    }
+
     pub fn blocked(&self, bot: &str) -> bool {
         self.0.values().any(|e| {
             matches!(e.phase, Phase::Reserved | Phase::Sealed) && e.claim.bots.contains(bot)

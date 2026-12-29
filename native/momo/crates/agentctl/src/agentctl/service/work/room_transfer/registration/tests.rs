@@ -147,6 +147,13 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
             }
         } else {
             rooms(b).apply_transfer(&staged, &[]).unwrap();
+            assert!(publish(&mut open(b), &to, &received, true, &staged, |_| panic!()).is_err());
+            assert!(Ledger::load(b).unwrap().blocked("lead"));
+            for bot in &mut received {
+                let folder = Path::new(&bot.folder);
+                std::fs::create_dir(folder).unwrap();
+                bot.folder_identity = Some(crate::fs::disk::directory_identity(folder).unwrap());
+            }
             for event in [17, 22] {
                 publish(
                     &mut open(b),
@@ -173,6 +180,12 @@ fn registration_moves_five_only_after_room_receipt_or_restores_on_cancel() {
                 assert!(rooms(a).find("room").is_none());
                 assert!(Ledger::decide(b, &to, Ownership::Cancelled).is_err());
             }
+            // Existing IDs alone cannot attest to registration by this transfer.
+            open(b)
+                .change("lead", |bot| bot.ownership_receipt = None)
+                .unwrap();
+            assert!(publish(&mut open(b), &to, &received, true, &staged, |_| panic!()).is_err());
+            assert!(open(b).find("lead").unwrap().ownership_receipt.is_none());
         }
     }
 }

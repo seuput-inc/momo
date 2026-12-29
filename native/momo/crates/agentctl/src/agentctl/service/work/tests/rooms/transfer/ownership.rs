@@ -850,7 +850,12 @@ async fn interrupted_move_before_seal_never_publishes_stale_source() {
     request["step"] = json!("resume");
     let pair = &fixture.pair;
     let response = pair.win.control.room_transfer(request.clone()).await;
-    assert!(!response.is_ok_and(|r| r["roomTransfer"]["phase"] == "moved"));
+    assert!(
+        response
+            .unwrap_err()
+            .message()
+            .contains("Restore the source")
+    );
     request["step"] = json!("abort");
     let answer = pair.win.control.room_transfer(request).await.unwrap();
     assert_eq!(answer["roomTransfer"]["phase"], "aborted");
@@ -882,10 +887,26 @@ async fn interrupted_move_before_registration_keeps_installed_folders_through_sw
     let mut fixture = Move::new("").await;
     let mut request = fixture.interrupt_at("published").await;
     fixture.reopen().await;
-    let ctl = &fixture.pair.mac.control;
-    assert!(ctl.sweep_bot_folders().await);
-    assert!(!fixture.pair.roots[1].0.join("recovered-bots").exists());
     request["step"] = json!("resume");
+    // Sweep while Reserved, then also between Active and bots.json.
+    for _ in 0..2 {
+        let pair = &fixture.pair;
+        assert!(pair.mac.control.sweep_bot_folders().await);
+        assert!(pair.win.control.sweep_bot_folders().await);
+        for root in &pair.roots {
+            assert!(!root.0.join("recovered-bots").exists());
+        }
+        pair.mac.control.bots().fail_writes = true;
+        let answer = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(answer["roomTransfer"]["phase"], "pending");
+        fixture.reopen().await;
+        fixture.assert_archived();
+    }
     let result = fixture
         .pair
         .win
@@ -925,7 +946,7 @@ async fn interrupted_move_after_registration_keeps_new_target_edits() {
                 .room_transfer(request.clone())
                 .await
                 .unwrap();
-            assert_eq!(result["roomTransfer"]["phase"], "moved", "{result}");
+            assert_eq!(result["roomTransfer"]["phase"], "moved");
             fixture.reopen().await;
             assert_eq!(fixture.pair.mac.control.bot_by_id(&id).unwrap(), edited);
             assert!(fixture.pair.win.control.bot_by_id(&id).is_err());

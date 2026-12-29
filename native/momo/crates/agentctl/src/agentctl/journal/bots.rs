@@ -56,6 +56,9 @@ pub struct BotRecord {
     pub home_handle: Option<crate::agent::ResumeHandle>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub creation_receipt: Option<receipt::CreationReceipt>,
+    /// Local proof of this registry commit, independent of later bot edits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ownership_receipt: Option<String>,
     /// Host-private creation record. Only `peerPending` is included in bot state.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peer_create: Option<peer::PeerCreate>,

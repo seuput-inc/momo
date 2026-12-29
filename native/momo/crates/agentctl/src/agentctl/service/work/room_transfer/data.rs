@@ -101,6 +101,10 @@ impl AgentControl {
                 crate::disk::tree::make_dirs(folder, 0o700)
                     .map_err(|_| Fail::other("Could not create the destination bot folder."))?;
             }
+            bot.folder_identity = Some(
+                crate::fs::disk::directory_identity(folder)
+                    .map_err(|_| Fail::other("Cannot identify the installed bot folder."))?,
+            );
             room_transfer_files::install_identity(folder, &bundle.bots[&bot.id].files, true)?;
             bot.superseded_sessions.clear();
         }

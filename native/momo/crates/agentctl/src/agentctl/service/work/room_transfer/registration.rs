@@ -358,15 +358,31 @@ pub(super) fn publish(
     if staged.source().id != claim.room || !applied {
         return fail("Wait for the destination group receipt before starting the bots.");
     }
+    let receipt = momo_base::sha256_hex(
+        &serde_json::to_vec(claim).map_err(|_| Fail::other("Invalid bot transfer."))?,
+    );
+    if bots.all().iter().any(|bot| claim.bots.contains(&bot.id)) {
+        return bots
+            .confirm_registration(claim, records, &receipt)
+            .map_err(Fail::other);
+    }
+    for bot in records {
+        let folder = Path::new(&bot.folder);
+        let identity = crate::fs::disk::directory_identity(folder)
+            .map_err(|_| Fail::other("Cannot verify the installed bot folder."))?;
+        if bot
+            .folder_identity
+            .as_ref()
+            .is_some_and(|expected| *expected != identity)
+        {
+            return fail("The installed bot folder changed.");
+        }
+    }
     Ledger::decide(profile(bots)?, claim, Ownership::Active).map_err(ledger_error)?;
     let mut incoming = records.to_vec();
     for bot in &mut incoming {
-        // A lost acknowledgement may be retried after new local events.
-        // Never mark those as seen on replay.
-        bot.items_seen = match bots.find(&bot.id) {
-            Some(existing) if existing.id == bot.id => existing.items_seen,
-            _ => latest(&bot.id),
-        };
+        bot.ownership_receipt = Some(receipt.clone());
+        bot.items_seen = latest(&bot.id);
     }
     bots.register_owned(claim, &incoming, Ownership::Active)
         .map_err(Fail::other)
@@ -453,6 +469,49 @@ impl Pending {
 }
 
 impl AgentControl {
+    // Called under bot_moves, the same write lock held for installation,
+    // sealing and registration. Neither side's unregistered folders are orphans.
+    pub(in crate::agentctl::service::work) fn transfer_folders(
+        &self,
+        bots: &Bots,
+    ) -> R<Vec<String>> {
+        let Some(root) = bots.profile() else {
+            return Ok(Vec::new());
+        };
+        let ledger = Ledger::load(root).map_err(ledger_error)?;
+        let mut paths = Vec::new();
+        for entry in ledger.entries() {
+            let claim = &entry.claim;
+            let records = match entry.phase {
+                Ownership::Sealed => bots.parked_records(claim).map_err(Fail::other)?,
+                Ownership::Active
+                    if claim
+                        .bots
+                        .iter()
+                        .all(|id| bots.find(id).is_some_and(|b| b.id == *id)) =>
+                {
+                    continue;
+                }
+                Ownership::Reserved | Ownership::Active => {
+                    let pending: Pending = self
+                        .transfers
+                        .store
+                        .load(&format!("reserved-{}", claim.operation))?
+                        .filter(|p: &Pending| {
+                            p.claim == *claim
+                                && p.records.iter().map(|b| &b.id).collect::<BTreeSet<_>>()
+                                    == claim.bots.iter().collect()
+                        })
+                        .ok_or_else(|| Fail::other("Cannot verify reserved bot folders."))?;
+                    pending.records
+                }
+                Ownership::Restored | Ownership::Cancelled => continue,
+            };
+            paths.extend(records.into_iter().map(|b| b.folder));
+        }
+        Ok(paths)
+    }
+
     pub(super) fn prepare_registration(
         &self,
         plan: &Plan,
