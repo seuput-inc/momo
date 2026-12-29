@@ -241,9 +241,16 @@ where
 /// Stop the connection's producers and commit its schedule journal. An orderly native quit
 /// joins the lid restoration and MCP host during settle. EOF joins them after in-flight calls.
 async fn close_background(ending: &Events) -> Closing<'_, Result<(), Fault>> {
-    crate::hub::desktop::close(ending).await;
+    let deadline = crate::hub::desktop::log_deadline();
+    crate::hub::desktop::close(ending, deadline).await;
     crate::git::admission::close_all(ending);
-    crate::logs::close_all(ending);
+    // A timed-out append can still own the folds lock. Never block the
+    // runtime on that lock, even when another connection is the one ending.
+    let logs = ending.clone();
+    let flush = tokio::task::spawn_blocking(move || crate::logs::close_all(&logs));
+    if tokio::time::timeout_at(deadline, flush).await.is_err() {
+        eprintln!("momo-core: runtime log flush timed out");
+    }
     let lid_closed = crate::keepawake::close_connection(ending);
     let mcp_hub_closed = crate::mcp_hub::close_all(ending);
     crate::control::close_all(ending).await;
@@ -279,7 +286,7 @@ pub(crate) async fn close_first(ending: &Events) -> Closing<'_, ()> {
 /// Its ports close first, as in `close_first`.
 async fn close_again(ending: &Events) {
     crate::ports::close_all(ending);
-    crate::hub::desktop::close(ending).await;
+    crate::hub::desktop::close(ending, crate::hub::desktop::log_deadline()).await;
     crate::control::close_all(ending).await;
     crate::ssh::close_all(ending);
     crate::schedules::close_all(ending).await;

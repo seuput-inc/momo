@@ -63,6 +63,16 @@ enum Phase {
     Asked { id: u64, waited: Duration },
 }
 
+/// WebView2's main-frame PID belongs to the page, including while the lookup is pending.
+#[cfg(any(windows, test))]
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Renderer {
+    #[default]
+    Unknown,
+    Looking(u64),
+    Known(i32),
+}
+
 /// One app page's watch.
 #[derive(Debug, Default)]
 pub struct Watch {
@@ -74,6 +84,38 @@ pub struct Watch {
     restart: Option<tokio::sync::watch::Sender<()>>,
     /// The host asked for this content process to end (`forcefullyCrashRenderer`).
     killing: bool,
+    #[cfg(any(windows, test))]
+    renderer: Renderer,
+}
+
+#[cfg(any(windows, test))]
+impl Watch {
+    pub(super) fn start_lookup(&mut self, probe: u64) -> bool {
+        if self.phase == Phase::Empty
+            || self.renderer != Renderer::Unknown
+            || probe != self.last_probe
+        {
+            return false;
+        }
+        self.renderer = Renderer::Looking(probe);
+        true
+    }
+
+    /// A late answer after process loss must not replace a newer lookup or PID.
+    pub(super) fn finish_lookup(&mut self, probe: u64, pid: Option<i32>) -> bool {
+        if self.renderer != Renderer::Looking(probe) {
+            return false;
+        }
+        self.renderer = pid.map_or(Renderer::Unknown, Renderer::Known);
+        true
+    }
+
+    pub(super) fn take_renderer(&mut self) -> Option<i32> {
+        match std::mem::take(&mut self.renderer) {
+            Renderer::Known(pid) => Some(pid),
+            _ => None,
+        }
+    }
 }
 
 impl Watch {
@@ -195,6 +237,8 @@ impl Watch {
 
     /// The content process ended, and its document with it. True when the host ended it itself.
     pub fn process_gone(&mut self) -> bool {
+        #[cfg(any(windows, test))]
+        self.take_renderer();
         self.phase = Phase::Empty;
         self.restart = None;
         self.recover_from = None;
@@ -439,6 +483,40 @@ mod tests {
             turns(&mut watch, 5, Activity::Settled),
             [(5, Step::Probe(1))]
         );
+    }
+
+    #[test]
+    fn renderer_lookup_ends_with_the_page_and_ignores_late_answers() {
+        let answer = |watch: &mut Watch, id| {
+            watch.turn(PROBE_EVERY, Activity::Settled);
+            watch.answered(id);
+            watch.start_lookup(id)
+        };
+        let mut registry = crate::registry::Registry::default();
+        registry.create(1, 1).unwrap();
+        let watch = registry.watched(1).unwrap().1;
+        watch.document_started();
+        assert!(answer(watch, 1));
+        assert!(!answer(watch, 2));
+        assert!(watch.finish_lookup(1, None));
+        assert!(answer(watch, 3));
+        watch.process_gone();
+        assert!(!watch.start_lookup(3));
+        watch.document_started();
+        assert!(answer(watch, 4));
+        assert!(!watch.finish_lookup(3, Some(10)));
+        assert!(watch.finish_lookup(4, Some(11)));
+        assert!(!answer(watch, 5));
+        assert_eq!(watch.take_renderer(), Some(11));
+        assert!(answer(watch, 6));
+        registry.begin_close(1);
+        let late = |r: &mut crate::registry::Registry| {
+            r.watched(1)
+                .is_some_and(|(_, w)| w.finish_lookup(6, Some(12)))
+        };
+        assert!(!late(&mut registry));
+        registry.remove(1);
+        assert!(!late(&mut registry));
     }
 
     #[test]

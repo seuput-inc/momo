@@ -35,6 +35,7 @@ use crate::pages::broadcast;
 use crate::server::{Call, Events, Fault, PushCall, Registry, Scope};
 use momo_base::relock::Relock;
 use serde_json::{Value, json, value::to_raw_value};
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use tokio::sync::mpsc;
@@ -54,6 +55,9 @@ struct Services {
     profile: PathBuf,
     opts: Value,
     events: Events,
+    logs: Arc<Mutex<ServiceLogs>>,
+    #[cfg(test)]
+    before_write: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     scope: Scope,
     devices: OnceLock<u64>,
     bots: bots::State,
@@ -65,6 +69,15 @@ struct Services {
     awake: awake::Awake,
     runs: schedules::Runs,
 }
+
+// The event stream has no backpressure. Retain just the reports that used to wait
+// in separate blocking tasks. Never hold this lock during an append.
+#[derive(Default)]
+struct ServiceLogs {
+    waiting: VecDeque<Value>,
+    writer: Option<JoinHandle<()>>,
+}
+
 struct Desktop {
     services: Arc<Services>,
     _frames: mpsc::UnboundedSender<crate::wire::Frame>,
@@ -151,14 +164,20 @@ pub(crate) async fn start(shell: Events, profile: PathBuf, opts: Value) -> R<Val
     if opened.is_err() {
         let failed = ACTIVE.relock().take();
         if let Some(d) = failed {
-            d.stop().await;
+            d.stop(log_deadline()).await;
         }
     }
     opened
 }
 
+// Drain and flush share a budget inside the owner's 5 s EOF kill and the
+// shell's 8 s teardown wait. Leave time for the other stores to close.
+pub(crate) fn log_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + std::time::Duration::from_secs(2)
+}
+
 /// A different private client disconnecting must never stop the desktop.
-pub(crate) async fn close(ending: &Events) {
+pub(crate) async fn close(ending: &Events, deadline: tokio::time::Instant) {
     if ACTIVE.relock().is_none() {
         return;
     }
@@ -167,12 +186,12 @@ pub(crate) async fn close(ending: &Events) {
         .relock()
         .take_if(|d| d.services.shell.same_output(ending));
     if let Some(d) = closing {
-        d.stop().await;
+        d.stop(deadline).await;
     }
 }
 
 impl Desktop {
-    async fn stop(self) {
+    async fn stop(self, deadline: tokio::time::Instant) {
         let svc = &self.services;
         svc.scope.cancel();
         crate::disk::full::WATCH.paired(None);
@@ -212,6 +231,21 @@ impl Desktop {
         let _ = self.pump.await;
         // No queued hostOnline/ready event may recreate a disposed sync clock.
         let _ = svc.call("memsync.dispose", json!({"sync":1})).await;
+        // The receiver can no longer submit work. Finish before logs::close_all
+        // writes the last repeat counts for this connection.
+        let writer = svc.logs.relock().writer.take();
+        if let Some(mut writer) = writer
+            && tokio::time::timeout_at(deadline, &mut writer)
+                .await
+                .is_err()
+        {
+            writer.abort();
+            let waiting = std::mem::take(&mut svc.logs.relock().waiting);
+            eprintln!(
+                "momo-core: service log drain timed out ({} queued)",
+                waiting.len()
+            );
+        }
     }
 }
 
@@ -227,6 +261,9 @@ impl Services {
             profile,
             opts,
             events: Events::new(frames),
+            logs: Default::default(),
+            #[cfg(test)]
+            before_write: OnceLock::new(),
             scope: Scope::detached(),
             devices: OnceLock::new(),
             bots: Default::default(),
@@ -310,6 +347,40 @@ impl Services {
         crate::remote::devices::instance(*self.devices.get()?)
     }
 
+    fn queue_log(&self, report: Value) {
+        let mut logs = self.logs.relock();
+        logs.waiting.push_back(report);
+        if logs.writer.is_some() {
+            return;
+        }
+        let queue = self.logs.clone();
+        let (file, context) = runtime_log(&self.profile, &self.opts);
+        #[cfg(test)]
+        let before = self.before_write.get().cloned();
+        logs.writer = Some(tokio::task::spawn_blocking(move || {
+            loop {
+                let report = {
+                    let mut logs = queue.relock();
+                    let Some(report) = logs.waiting.pop_front() else {
+                        // Retire under the same lock as enqueue, so a new arrival
+                        // either reaches this writer or starts its successor.
+                        *logs = ServiceLogs::default();
+                        return;
+                    };
+                    report
+                };
+                #[cfg(test)]
+                if let Some(before) = &before {
+                    before();
+                }
+                // A panic used to end just that report's task.
+                let _ = std::panic::catch_unwind(|| {
+                    crate::logs::runtime::append(&file, &report, &context)
+                });
+            }
+        }));
+    }
+
     async fn listen(self: Arc<Self>, mut receiver: mpsc::UnboundedReceiver<crate::wire::Frame>) {
         let mut pending = JoinSet::new();
         // Reading peer quotas can finish out of order. One reader coalesces link changes
@@ -374,10 +445,7 @@ impl Services {
                     let Some(report) = desktop_log_report(name, data) else {
                         continue;
                     };
-                    let (file, context) = runtime_log(&self.profile, &self.opts);
-                    pending.spawn_blocking(move || {
-                        crate::logs::runtime::append(&file, &report, &context);
-                    });
+                    self.queue_log(report);
                 }
                 "remote.devices.peerLimitsSet" => self.bots.homes_changed.notify_waiters(),
                 "routines.itemsLegacyDemand" => self.legacy_demand(data["active"] == true),
@@ -654,6 +722,9 @@ fn remote_link_report(data: &Value) -> Option<Value> {
     }
     Some(json!({"source":"remote-link","message":event,"details":details}))
 }
+
+#[cfg(test)]
+mod service_logs;
 
 #[cfg(test)]
 mod log_tests {
