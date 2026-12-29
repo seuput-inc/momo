@@ -154,8 +154,19 @@ export function RoomBox({
 	const attach = async (picked: readonly File[], directories?: ReadonlySet<File>) => {
 		if (away !== undefined)
 			return void toast({ variant: "warning", message: t("bots.groups.away", { device: away }) });
+		// A caption pasted alongside the files may already have replaced the selection in the draft.
+		const start = place.current ?? field.current?.selectionStart ?? caret;
+		const end = place.current ?? field.current?.selectionEnd ?? start;
 		focusField();
-		await attachRoomFiles(room, picked, t, directories);
+		await attachRoomFiles(room, picked, t, directories, {
+			start,
+			end,
+			place: next => {
+				place.current = next;
+				setCaret(next);
+				setIndex(0);
+			},
+		});
 	};
 	const dropping = useFileDrop({
 		regionRef: boxRef,

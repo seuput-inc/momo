@@ -14,7 +14,7 @@
 import { createStore } from "zustand/vanilla";
 import { extractFileMentions, splitAttachedMentions } from "../../shared/file-mentions";
 import type { ImageContent } from "../../shared/rpc-types";
-import { imageReference, mapPictureReferences } from "../lib/picture-references";
+import { imageReference, mapPictureReferences, removePictureReferences } from "../lib/picture-references";
 import { isWaitingEcho, type MessagesStore, useMessagesStore, userText } from "./messages";
 import { createScopedStoreHook, sessionRuntimeStore } from "./session-runtime-context";
 
@@ -370,10 +370,7 @@ export const createComposerStore = (tabId?: string) =>
 				const at = slot ? state.pictureSlots.indexOf(slot) : -1;
 				if (slot && at < 0) return state;
 				const pictureSlots = slot ? state.pictureSlots.filter(item => item !== slot) : [];
-				const draft = mapPictureReferences(state.draft, state.pictureSlots.length, number => {
-					if (!slot || number === at + 1) return null;
-					return number > at + 1 ? number - 1 : number;
-				});
+				const draft = removePictureReferences(state.draft, state.pictureSlots.length, slot ? at + 1 : undefined);
 				return { draft, pictureSlots, images: readyOf(pictureSlots), stopArmedAt: null };
 			}),
 		restorePictureRefs: refs =>

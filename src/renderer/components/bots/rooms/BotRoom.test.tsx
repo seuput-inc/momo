@@ -1683,6 +1683,27 @@ describe("a room's files", () => {
 		expect(drafted()).toEqual([]);
 	});
 
+	it("keeps the caption, edited tags and picture order across a room switch", async () => {
+		const picture = (name: string) => new File(["chart"], name, { type: "image/png" });
+		const show = (id: string) => draw(<BotRoom key={id} room={room({ id })} />);
+		await show("charts");
+		await paste([picture("a.png"), picture("b.png")], "Compare");
+		expect(Reflect.get(box() as object, "value")).toBe("Compare [Image #1] [Image #2] ");
+		await type("Only [Image #2]");
+		await show("other");
+		expect(drafted()).toEqual([]);
+		await show("charts");
+		expect(Reflect.get(box() as object, "value")).toBe("Only [Image #2]");
+		expect(drafted()).toEqual(["#1", "#2"]);
+		await click(button("Remove a.png"));
+		expect(Reflect.get(box() as object, "value")).toBe("Only [Image #1]");
+		await click(button("Send"));
+		expect(command.mock.lastCall?.[0]).toMatchObject({
+			text: "Only [Image #1]",
+			attachments: [{ path: "/up/b.png" }],
+		});
+	});
+
 	it("come with the caption a paste holds beside them", async () => {
 		await draw(<BotRoom room={room()} />);
 		await paste([named("chart.csv")], "Sales by week");
