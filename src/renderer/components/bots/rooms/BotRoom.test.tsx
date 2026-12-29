@@ -31,7 +31,7 @@ Object.assign(HTMLTextAreaElement.prototype, { setSelectionRange() {} });
 Object.defineProperty(document, "oninput", { value: null, writable: true, configurable: true });
 
 const { createRoot } = await import("react-dom/client");
-const { I18nProvider, translate } = await import("../../../lib/i18n");
+const { I18nProvider, loadLocale, setLanguageOverride, translate } = await import("../../../lib/i18n");
 const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
 const { resetBotsForTest, useBotsStore } = await import("../../../stores/bots");
 const { useBotQuestionsUi } = await import("../../../stores/bot-questions");
@@ -205,6 +205,7 @@ beforeEach(() => {
 
 afterEach(async () => {
 	await act(async () => root.unmount());
+	setLanguageOverride(null);
 	for (const node of [...document.body.childNodes]) node.remove();
 	resetBotsForTest();
 	useBotDialogs.getState().close();
@@ -1255,6 +1256,30 @@ describe("a room's live answers", () => {
 			{ action: "roomStop", id: "r1", bot: "rex" },
 			{ action: "roomStop", id: "r1", bot: undefined },
 		]);
+	});
+
+	it("shows only the localized notice for current and older unpublished answers", async () => {
+		const notice = "No reply was posted. Ask the bot to resend just the answer.";
+		const legacy = "No reply was posted. Ask the bot to send its answer again without NO_REPLY.";
+		const turns = [
+			turn("ada", "failed", { error: notice }),
+			turn("rex", "failed", { error: legacy }),
+			turn("mina", "failed", { error: "No reply was posted. Connection lost." }),
+		];
+		await draw(<BotRoom room={room({ messages: [post(1, "owner", "go", turns)] })} />);
+		// A late draft from the member's tab must stay out of the failed turn in both languages.
+		await live({
+			room: "r1",
+			live: [{ bot: "ada", tabId: "a", phase: "writing", at: 0, text: "Private draft NO_REPLY" }],
+		});
+		const output = () => $("[data-bot-room-turns]")?.textContent;
+		expect(output()).toBe(`Ada ${notice}Rex ${notice}Mina No reply was posted. Connection lost.`);
+		expect(container.innerHTML).not.toMatch(/Private draft|NO_REPLY/);
+		await loadLocale("ko");
+		await act(async () => setLanguageOverride("ko"));
+		const ko = "답변이 게시되지 않았어요. 봇에게 답변만 다시 보내 달라고 요청하세요.";
+		expect(output()).toBe(`Ada ${ko}Rex ${ko}Mina No reply was posted. Connection lost.`);
+		expect(container.innerHTML).not.toMatch(/Private draft|NO_REPLY/);
 	});
 
 	it("says why a turn left no post, never that a bot had nothing to add, and offers no Stop once nobody answers", async () => {
