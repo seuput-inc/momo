@@ -27,16 +27,6 @@ const nextFrame = () =>
 globals.CSS ??= { escape: (value: string) => value };
 const elementPrototype = HTMLElement.prototype as unknown as Record<string, unknown>;
 if (typeof elementPrototype.focus !== "function") elementPrototype.focus = () => {};
-if (!("defaultValue" in HTMLTextAreaElement.prototype))
-	Object.defineProperty(HTMLTextAreaElement.prototype, "defaultValue", {
-		configurable: true,
-		get(this: { textContent: string }) {
-			return this.textContent;
-		},
-		set(this: { textContent: string }, value: string) {
-			this.textContent = value;
-		},
-	});
 Object.assign(HTMLTextAreaElement.prototype, { setSelectionRange() {} });
 Object.defineProperty(document, "oninput", { value: null, writable: true, configurable: true });
 
@@ -1280,6 +1270,19 @@ describe("a room's live answers", () => {
 });
 
 describe("a room's box", () => {
+	it("leaves the live draft to the browser and switches to the long draft face past 8000 characters", async () => {
+		await draw(<BotRoom room={room()} />);
+		const field = box() as HTMLTextAreaElement;
+		await type("글".repeat(8000));
+		expect(field.hasAttribute("data-long")).toBe(false);
+		await type("글".repeat(8001));
+		expect(field.hasAttribute("data-long")).toBe(true);
+		expect(field.defaultValue).toBe("");
+		expect(field.value).toBe("글".repeat(8001));
+		await type("");
+		expect(field.hasAttribute("data-long")).toBe(false);
+	});
+
 	it("picks a member with the arrows and Enter or Tab, then posts", async () => {
 		await draw(<BotRoom room={room()} />);
 		await type("@");

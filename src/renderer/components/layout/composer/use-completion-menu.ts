@@ -8,7 +8,7 @@
  * their advertised input hint until an argument is typed.
  */
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { AvailableCommand, AvailableModelsResult, ModelInfo } from "../../../../shared/rpc-types";
 import { getEmojiSuggestions } from "../../../lib/emoji";
 import { uiLocale } from "../../../lib/format";
@@ -225,13 +225,19 @@ export function useCompletionMenu({
 	const nativeBackend = useModelStore(state => state.nativeBackend);
 	/** Contextual argument hint under the composer (TUI ghost-text parity). */
 	const [argHint, setArgHint] = useState("");
-	const [selection, setSelection] = useState("");
+	const lastRange = useRef<{ start: number; end: number } | null>(null);
+	const [selectionTick, setSelectionTick] = useState(0);
 	/** Derive the current `@` token again as its folder listing or mention helpers arrive. */
 	const [mentionTick, setMentionTick] = useState(0);
 	useEffect(() => {
 		const el = textareaRef.current;
 		if (!el) return;
-		const update = () => setSelection(`${el.selectionStart}:${el.selectionEnd}`);
+		// Typing already derived the menu from this range. Only a separate caret move or selection
+		// needs another render on keyup, select or click.
+		const update = () => {
+			const range = lastRange.current;
+			if (!range || range.start !== el.selectionStart || range.end !== el.selectionEnd) setSelectionTick(n => n + 1);
+		};
 		el.addEventListener("select", update);
 		el.addEventListener("keyup", update);
 		el.addEventListener("click", update);
@@ -245,7 +251,7 @@ export function useCompletionMenu({
 	// chain (TUI getSuggestions order): slash-arg → github-ref → slash names →
 	// @mention → emoji. First provider with items wins; async providers (emoji
 	// buckets, dynamic arg RPC) resolve through a cancel token + debounce.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: `selection` is the caret mirror; the effect reads `el.selectionStart` directly and re-runs on that state change.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: selectionTick signals a move; read both offsets from the field.
 	useEffect(() => {
 		const el = textareaRef.current;
 		if (!el) {
@@ -255,6 +261,8 @@ export function useCompletionMenu({
 		let cancelled = false;
 		let timer: number | undefined;
 		const cursor = el.selectionStart ?? text.length;
+		const end = el.selectionEnd;
+		lastRange.current = { start: cursor, end };
 		const before = text.slice(0, cursor);
 		const live = () => !cancelled && (el.selectionStart ?? text.length) === cursor;
 		const apply = (result: Omit<CompletionMenu, "index" | "rangeEnd" | "footer"> | null) => {
@@ -279,7 +287,7 @@ export function useCompletionMenu({
 			setMenu({ ...result, rangeEnd: cursor, index: 0, footer: { hints, notes } });
 		};
 		setArgHint("");
-		if (el.selectionEnd !== cursor) {
+		if (end !== cursor) {
 			apply(null);
 			return;
 		}
@@ -603,7 +611,7 @@ export function useCompletionMenu({
 		};
 	}, [
 		text,
-		selection,
+		selectionTick,
 		models,
 		nativeBackend,
 		filePaths,

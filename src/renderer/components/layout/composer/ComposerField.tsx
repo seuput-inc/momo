@@ -5,7 +5,7 @@
  * (use-composer-field.ts `placeDraft`) are only mirrored.
  */
 import type { ClipboardEvent, KeyboardEvent, RefObject } from "react";
-import { useId, useLayoutEffect } from "react";
+import { useId } from "react";
 import type { InlineCompletion } from "../../../hooks/use-inline-completion";
 import type { NextPromptView } from "../../../hooks/use-next-prompt";
 import { tryEmojiInlineReplace } from "../../../lib/emoji";
@@ -14,9 +14,7 @@ import { useT } from "../../../lib/i18n";
 import { useInputHistoryStore } from "../../../stores/input-history";
 import { Kbd } from "../../common";
 import { FIELD_SIZING_SUPPORTED } from "./field-height";
-
-/** Past this many characters the field sets its text in the system face (see components.css `data-long`). */
-const LONG_DRAFT_CHARS = 8000;
+import { LONG_DRAFT_CHARS, useDraftValue } from "./use-draft-value";
 
 export function ComposerField({
 	textareaRef,
@@ -65,14 +63,7 @@ export function ComposerField({
 	const suggestionHintId = useId();
 	const menuOpen = activeOption !== undefined;
 	const sized = FIELD_SIZING_SUPPORTED && !expanded;
-	// The field is uncontrolled: React 19 re-syncs a controlled textarea's `defaultValue` (its text node) on every
-	// keystroke, which cut the browser's undo into one character per Cmd/Ctrl+Z (DI-1). The draft store is the
-	// source of truth; the field takes the draft only when it differs (a tab switch, a restored or sent draft).
-	// Typing and the composer's own native edits (placeDraft) already left the field equal to the draft.
-	useLayoutEffect(() => {
-		const el = textareaRef.current;
-		if (el && el.value !== text) el.value = text;
-	}, [text, textareaRef]);
+	useDraftValue(textareaRef, text);
 	return (
 		<div
 			data-composer-field-row
