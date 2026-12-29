@@ -82,8 +82,8 @@ pub struct Entry {
     pub claim: Claim,
     pub phase: Phase,
     /// Active opens the installed histories before bots.json is committed.
-    /// Older ledgers lack this field. Keep those bots visible, but require
-    /// their individual receipts before acknowledging a publishing retry.
+    /// Restored now follows both source writes. Older entries lack this
+    /// field and cannot prove whether a missing registration was deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registered: Option<bool>,
 }
@@ -179,8 +179,11 @@ impl Ledger {
         if registered && previous.is_none_or(|e| e.phase != Active) {
             return Err(invalid());
         }
-        let registered = (phase == Active)
-            .then_some(registered || previous.is_some_and(|e| e.registered == Some(true)));
+        let registered = match phase {
+            Active => Some(registered || previous.is_some_and(|e| e.registered == Some(true))),
+            Restored => Some(true),
+            _ => None,
+        };
         match previous {
             Some(old)
                 if old.claim == *claim

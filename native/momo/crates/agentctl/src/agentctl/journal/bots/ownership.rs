@@ -229,11 +229,15 @@ impl Bots {
         records: &[BotRecord],
         phase: Phase,
     ) -> Result<(), String> {
-        if !matches!(phase, Phase::Active | Phase::Restored) {
+        if !matches!(phase, Phase::Active | Phase::Sealed)
+            || self.ownership_check(claim, phase, records)?
+        {
             return Err(conflict());
         }
-        self.ownership_check(claim, phase, records)?;
-        if phase == Phase::Restored && self.parked_records(claim)? != records {
+        // Reinsert the private copy behind the seal until the room is back.
+        if phase == Phase::Sealed
+            && (self.parked_records(claim)? != records || !self.fenced_records(claim).is_empty())
+        {
             return Err(conflict());
         }
         let mut next = self.bots.clone();
@@ -389,17 +393,22 @@ mod tests {
                 .register_owned(&claim, &saved, Phase::Restored)
                 .is_err()
         );
+        assert!(
+            open(p)
+                .register_owned(&claim, &[bot("one")], Phase::Sealed)
+                .is_err()
+        );
+        open(p)
+            .register_owned(&claim, &saved, Phase::Sealed)
+            .unwrap();
+        assert!(open(p).all().is_empty());
+        assert_eq!(open(p).fenced_records(&claim), saved);
         Ledger::decide(p, &claim, Phase::Restored).unwrap();
         assert!(
             open(p)
-                .register_owned(&claim, &[bot("one")], Phase::Restored)
+                .register_owned(&claim, &saved, Phase::Restored)
                 .is_err()
         );
-        for _ in 0..2 {
-            open(p)
-                .register_owned(&claim, &saved, Phase::Restored)
-                .unwrap();
-        }
         assert_eq!(open(p).all(), [original]);
         std::fs::write(open(p).archive_path(&claim).unwrap(), b"{}").unwrap();
         assert!(open(p).parked_records(&claim).is_err());

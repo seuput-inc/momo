@@ -1036,3 +1036,98 @@ async fn interrupted_move_after_partial_removal() {
 async fn interrupted_move_after_full_removal() {
     retry_after_removal(MOVING.len()).await;
 }
+
+async fn conflicting_restore(count: usize) {
+    let mut fixture = Move::new("request").await;
+    let mut request = fixture.confirm().await;
+    let pair = &fixture.pair;
+    let source = &pair.win.control;
+    let result = source.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "pending");
+    let state = source
+        .bots_command(
+            json!({"action":"roomCreate","name":if count == 1 {"Team"} else {"Other"},
+        "bots":[pair.win.ids["Local"],pair.mac.ids["Resident"]]}),
+        )
+        .await
+        .unwrap();
+    let conflict = state["rooms"][0]["id"].as_str().unwrap();
+    request["step"] = json!("abort");
+    let result = source.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "pending", "{result}");
+    let warning = result["roomTransfer"]["warnings"][0].as_str().unwrap();
+    assert!(
+        warning.contains(if count == 1 {
+            "name already exists"
+        } else {
+            "joined another group"
+        }),
+        "{warning}"
+    );
+    fixture.reopen().await;
+    let source = &fixture.pair.win.control;
+    assert!(source.sweep_bot_folders().await);
+    fixture.assert_archived();
+    for bot in &fixture.bots {
+        assert!(
+            source
+                .bots_command(json!({"action":"deletePreview","id":bot.id}))
+                .await
+                .is_err()
+        );
+        assert!(fixture.pair.mac.control.bot_by_id(&bot.id).is_err());
+    }
+    source
+        .bots_command(json!({"action":"roomDelete","id":conflict}))
+        .await
+        .unwrap();
+
+    // After both journals are restored, lose the final outgoing receipt.
+    *source.transfers.interrupt.lock().unwrap() = Some("restored");
+    let result = source.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(result["roomTransfer"]["phase"], "pending");
+    assert!(source.transfers.interrupt.lock().unwrap().is_none());
+    fixture.reopen().await;
+    fixture.assert_owner(false);
+    let source = &fixture.pair.win.control;
+    for bot in &fixture.bots[..count] {
+        let preview = source
+            .bots_command(json!({"action":"deletePreview","id":bot.id}))
+            .await
+            .unwrap();
+        source
+            .bots_command(json!({"action":"delete","id":bot.id,"expected":preview}))
+            .await
+            .unwrap();
+        assert!(source.bot_by_id(&bot.id).is_err());
+    }
+    fixture.pair.win.update(json!({"name":"Edited"})).await;
+    let edited = fixture.pair.win.record();
+    for _ in 0..2 {
+        fixture.reopen().await;
+        let source = &fixture.pair.win.control;
+        let result = source.room_transfer(request.clone()).await.unwrap();
+        assert_eq!(
+            result["roomTransfer"]["phase"], "aborted",
+            "{}",
+            result["roomTransfer"]
+        );
+        assert_eq!(fixture.pair.win.record(), edited);
+        assert!(fixture.pair.mac.control.rooms().find(&edited.id).is_none());
+        for (i, bot) in fixture.bots.iter().enumerate() {
+            assert_eq!(source.bot_by_id(&bot.id).is_ok(), i >= count);
+            assert_eq!(edited.members.contains(&bot.id), i >= count);
+            assert!(fixture.pair.mac.control.bot_by_id(&bot.id).is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn conflicting_restore_same_name_then_partial_removal() {
+    conflicting_restore(1).await;
+}
+
+#[tokio::test]
+async fn conflicting_restore_new_membership_then_full_removal() {
+    conflicting_restore(MOVING.len()).await;
+}

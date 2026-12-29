@@ -315,36 +315,49 @@ pub(super) fn sealed(bots: &Bots, claim: &Claim) -> R<bool> {
 
 /// Only after the receiver durably acknowledged cancellation. A seal write
 /// can have succeeded just before the local registry write failed.
-pub(super) fn restore(bots: &mut Bots, claim: &Claim) -> R<()> {
+pub(super) fn restore(
+    bots: &mut Bots,
+    claim: &Claim,
+    restore_room: impl FnOnce() -> R<()>,
+) -> R<()> {
     let ledger = Ledger::load(profile(bots)?).map_err(ledger_error)?;
     let present = bots
         .all()
         .iter()
         .filter(|bot| claim.bots.contains(&bot.id))
         .count();
-    if present == claim.bots.len() && ledger.get(&claim.operation).is_none() {
-        return Ok(());
-    }
-    if present != 0 && present != claim.bots.len() {
-        return fail("Incomplete source bot registry.");
-    }
-    let fenced = bots.fenced_records(claim);
-    if !fenced.is_empty() {
-        if present != 0 || fenced.len() != claim.bots.len() {
-            return fail("Incomplete sealed registry.");
+    match ledger.get(&claim.operation) {
+        None if present == claim.bots.len() => return restore_room(),
+        Some(entry) if entry.claim == *claim && entry.phase == Ownership::Restored => {
+            // Outgoing may still say pending after a completed local restore.
+            // Never replay later deletions or edits to either journal.
+            if entry.registered == Some(true) {
+                return Ok(());
+            }
+            // Legacy Restored preceded both writes. A missing bot could have
+            // been deleted while the room was still parked.
+            if present != claim.bots.len() {
+                return fail("Cannot verify the previous source bot restoration.");
+            }
         }
-        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)?;
-        bots.refresh_ownership();
-        return Ok(());
+        Some(entry)
+            if entry.claim == *claim && entry.phase == Ownership::Sealed && present == 0 =>
+        {
+            let fenced = bots.fenced_records(claim);
+            if fenced.is_empty() {
+                let records = bots.parked_records(claim).map_err(Fail::other)?;
+                bots.register_owned(claim, &records, Ownership::Sealed)
+                    .map_err(Fail::other)?;
+            } else if fenced.len() != claim.bots.len() {
+                return fail("Incomplete sealed registry.");
+            }
+        }
+        _ => return fail("Incomplete source bot registry."),
     }
-    if present == 0 {
-        let records = bots.parked_records(claim).map_err(Fail::other)?;
-        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)?;
-        bots.register_owned(claim, &records, Ownership::Restored)
-            .map_err(Fail::other)
-    } else {
-        Ledger::decide(profile(bots)?, claim, Ownership::Restored).map_err(ledger_error)
-    }
+    restore_room()?;
+    let decision = Ledger::decide(profile(bots)?, claim, Ownership::Restored);
+    bots.refresh_ownership();
+    decision.map_err(ledger_error)
 }
 
 pub(super) fn publish(
@@ -362,9 +375,11 @@ pub(super) fn publish(
         &serde_json::to_vec(claim).map_err(|_| Fail::other("Invalid bot transfer."))?,
     );
     let ledger = Ledger::load(profile(bots)?).map_err(ledger_error)?;
+    // Only an explicit pending marker permits a fresh install after Active.
+    // A legacy batch with no remaining rows may have been deleted.
     if ledger
         .get(&claim.operation)
-        .is_some_and(|e| e.registered == Some(true))
+        .is_some_and(|e| e.phase == Ownership::Active && e.registered != Some(false))
         || bots.all().iter().any(|bot| claim.bots.contains(&bot.id))
         || !bots.fenced_records(claim).is_empty()
     {
@@ -504,8 +519,10 @@ impl AgentControl {
             let claim = &entry.claim;
             let records = match entry.phase {
                 Ownership::Restored => {
-                    // Cancellation records Restored before replacing bots.json.
-                    if bots.all().iter().any(|b| claim.bots.contains(&b.id)) {
+                    // Older writers released the seal before replacing bots.json.
+                    if entry.registered == Some(true)
+                        || bots.all().iter().any(|b| claim.bots.contains(&b.id))
+                    {
                         continue;
                     }
                     let outgoing = self.transfers.store.load::<Attempt>(OUTGOING)?;
