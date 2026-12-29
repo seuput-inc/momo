@@ -336,6 +336,9 @@ struct Receipt {
 #[derive(Serialize, Deserialize, PartialEq)]
 enum Decision {
     Staged,
+    // File installation is idempotent. No room write has been attempted yet.
+    Installing,
+    // Once this decision is durable only a positive journal receipt can finish it.
     Publishing,
     Moved,
     Aborted,
@@ -525,10 +528,18 @@ impl AgentControl {
                         store.save(&key, &receipt)?;
                         self.bots_changed();
                     }
-                    (Decision::Staged | Decision::Aborted, true) | (Decision::Moved, false) => {
+                    (Decision::Publishing | Decision::Moved, false) => {
+                        // An older writer can drop a private receipt. Even if the
+                        // group is also missing, do not replay an uncertain commit.
+                        return fail(
+                            "Cannot verify publication. Both computers must keep the transfer pending.",
+                        );
+                    }
+                    (Decision::Staged | Decision::Installing | Decision::Aborted, true) => {
                         return fail("The group and the transfer receipts disagree.");
                     }
-                    _ => {}
+                    (Decision::Staged | Decision::Installing | Decision::Aborted, false)
+                    | (Decision::Moved, true) => {}
                 }
                 if step == "abort" && receipt.phase == Decision::Staged {
                     receipt.phase = Decision::Aborted;
@@ -552,14 +563,14 @@ impl AgentControl {
                             return fail("Publication has started. Resume the transfer to finish.");
                         }
                         let bytes = store.snapshot(&receipt.digest)?;
+                        if self.verify(peer, &bytes, &receipt.expected)? != staged {
+                            return fail("The destination group changed during staging.");
+                        }
                         if receipt.phase == Decision::Staged {
-                            if self.verify(peer, &bytes, &receipt.expected)? != staged {
-                                return fail("The destination group changed during staging.");
-                            }
-                            receipt.phase = Decision::Publishing;
+                            receipt.phase = Decision::Installing;
                             store.save(&key, &receipt)?;
                         }
-                        self.install(peer, &key, &token, &bytes, &receipt)?;
+                        self.install(peer, &key, &token, &bytes, &mut receipt)?;
                         receipt.phase = Decision::Moved;
                         store.save(&key, &receipt)?;
                         self.bots_changed();

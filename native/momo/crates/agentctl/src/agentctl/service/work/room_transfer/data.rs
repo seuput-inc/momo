@@ -326,7 +326,7 @@ impl AgentControl {
         key: &str,
         token: &str,
         bytes: &[u8],
-        receipt: &Receipt,
+        receipt: &mut Receipt,
     ) -> R<()> {
         let snapshot = decode_snapshot(bytes)?;
         let directory = self.transfers.store.directory(key)?;
@@ -368,6 +368,8 @@ impl AgentControl {
         self.transfers
             .store
             .save(&origin_key(&snapshot.room), &origin)?;
+        receipt.phase = Decision::Publishing;
+        self.transfers.store.save(key, receipt)?;
         self.rooms()
             .apply_transfer(&rooms, &snapshot.plan.release)
             .map_err(Fail::other)

@@ -1,5 +1,13 @@
 use super::paired::{Link, computer};
 use super::*;
+use crate::agentctl::journal::rooms::{RoomTransfer, Rooms};
+
+fn target_receipt(root: &Scratch, token: &Value) -> std::path::PathBuf {
+    root.0.join("room-transfers").join(format!(
+        "{}.json",
+        momo_base::sha256_hex(json!(["from", token]).to_string().as_bytes())
+    ))
+}
 
 struct Pair {
     win: Team,
@@ -163,7 +171,7 @@ impl Pair {
             let cut = cut.clone();
             Some(Box::pin(async move {
                 let activate = request["step"] == "activate";
-                if activate && cut == "request" {
+                if activate && matches!(cut.as_str(), "request" | "installing") {
                     return Err("connection lost".into());
                 }
                 let result = target
@@ -246,6 +254,7 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
     for (cut, recovery, phase) in [
         ("request", "abort", "aborted"),
         ("request", "resume", "moved"),
+        ("installing", "resume", "moved"),
         ("answer", "abort", "moved"),
         ("answer", "resume", "moved"),
     ] {
@@ -267,12 +276,14 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
         );
         let post = json!({"action":"roomPost","id":pair.win.room,"text":"should not run"});
         assert!(pair.win.control.bots_command(post).await.is_err());
-        let receipt = pair.roots[1].0.join("room-transfers").join(format!(
-            "{}.json",
-            momo_base::sha256_hex(json!(["from", request["token"]]).to_string().as_bytes())
-        ));
+        let receipt = target_receipt(&pair.roots[1], &request["token"]);
         let mut progress: Value =
             serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+        if cut == "installing" {
+            assert_eq!(progress["phase"], "Staged");
+            progress["phase"] = json!("Installing");
+            std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+        }
         if cut == "answer" {
             // Recreate a crash between committing the journal and recording
             // the reply, then let the destination receive another post.
@@ -500,13 +511,40 @@ async fn a_lost_seal_or_publication_receipt_never_authorizes_recovery() {
             .await
             .unwrap();
         assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        let plan = RoomTransfer::staged(
+            &target_receipt(&pair.roots[1], &request["token"]).with_extension("stage"),
+        )
+        .unwrap();
+        let expected = if host == 1 {
+            let mut rooms = pair.mac.control.rooms();
+            assert!(rooms.transfer_applied(&plan).unwrap());
+            rooms.change(&pair.win.room, |room| {
+                room.post(RoomMessage {
+                    id: "after-switch".into(),
+                    author: "owner".into(),
+                    text: "keep even without a receipt".into(),
+                    ..Default::default()
+                });
+            });
+            Some(rooms.find(&pair.win.room).unwrap().clone())
+        } else {
+            None
+        };
+        // v0.18.47 rewrites ordinary rooms but drops the private transfer row.
         let file = pair.roots[host].0.join("rooms.json");
         let mut rows: Vec<Value> = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
         assert!(rows.iter().any(|row| row.get("roomReceipts").is_some()));
-        rows.retain(|r| r.get("id").is_some());
+        let count = rows.len();
+        rows.retain(|r| r.get("roomReceipts").is_none());
+        assert_eq!(rows.len() + 1, count);
         std::fs::write(file, serde_json::to_vec(&rows).unwrap()).unwrap();
         pair.reopen_target().await;
         pair.reopen_source("").await;
+        assert!(!pair.mac.control.rooms().transfer_applied(&plan).unwrap());
+        assert_eq!(
+            pair.mac.control.rooms().find(&pair.win.room),
+            expected.as_ref()
+        );
         for step in ["resume", "abort"] {
             request["step"] = json!(step);
             let reply = pair
@@ -518,10 +556,50 @@ async fn a_lost_seal_or_publication_receipt_never_authorizes_recovery() {
             assert_eq!(reply["roomTransfer"]["phase"], "pending");
             assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
             assert_eq!(
-                pair.mac.control.rooms().find(&pair.win.room).is_some(),
-                host == 1
+                pair.mac.control.rooms().find(&pair.win.room),
+                expected.as_ref()
             );
+            let status = pair
+                .win
+                .control
+                .room_transfer(json!({"action":"roomTransfer","step":"status"}))
+                .await
+                .unwrap();
+            assert_eq!(status["roomTransfers"][0]["token"], request["token"]);
         }
+    }
+}
+
+#[tokio::test]
+async fn an_uncertain_publication_without_a_room_or_receipt_cannot_be_replayed() {
+    let mut pair = Pair::new().await;
+    pair.reopen_source("request").await;
+    let mut request = pair.confirm().await;
+    let reply = pair
+        .win
+        .control
+        .room_transfer(request.clone())
+        .await
+        .unwrap();
+    assert_eq!(reply["roomTransfer"]["phase"], "pending");
+    let receipt = target_receipt(&pair.roots[1], &request["token"]);
+    let mut progress: Value = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    progress["phase"] = json!("Publishing");
+    std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+    pair.reopen_target().await;
+    pair.reopen_source("").await;
+    let before = pair.mac.control.rooms().all().to_vec();
+    for step in ["abort", "resume", "abort"] {
+        request["step"] = json!(step);
+        let reply = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(reply["roomTransfer"]["phase"], "pending");
+        assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+        assert_eq!(pair.mac.control.rooms().all(), before);
     }
 }
 
@@ -723,6 +801,18 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
             .unwrap();
     assert_eq!(snapshot["plan"]["mapping"], json!(mapping));
     assert_eq!(snapshot["plan"]["roles"], json!(roles));
+    let parked = Rooms::export_archived(&roots[0].0.join("rooms.json"), &win.room).unwrap();
+    assert_eq!(parked.members, members);
+    assert_eq!(snapshot["room"], json!(parked));
+    let staged =
+        RoomTransfer::staged(&target_receipt(&roots[1], &attempt["token"]).with_extension("stage"))
+            .unwrap();
+    let mut active = parked;
+    active.members.retain(|id| !roles.contains_key(id));
+    let identity: BTreeMap<_, _> = active.members.iter().map(|id| (id, id)).collect();
+    assert_eq!(staged.source(), &active);
+    assert_eq!(json!(staged)["mapping"], json!(identity));
+    assert_eq!(staged.incoming().unwrap(), mac.record());
     let boards = snapshot["history"]["boards"].as_object().unwrap();
     let files = snapshot["files"]["entries"].as_array().unwrap();
     assert_eq!(boards.len(), 5);
