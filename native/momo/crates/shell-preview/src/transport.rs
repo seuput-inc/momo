@@ -14,6 +14,9 @@ const MAX_FRAME: usize = 16 * 1024 * 1024;
 const MAX_PENDING: usize = 256;
 const EVENT_CAPACITY: usize = 32;
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
+// Under load on macOS, Chromium acknowledged Browser.close and closed the pipe in
+// under 100 ms but took up to 16.32 s to exit successfully. Keep a hard limit.
+const MACOS_ACKNOWLEDGED_EXIT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_QUEUED_BYTES: usize = 32 * 1024 * 1024;
 /// Fixed per-event accounting added to the frame bytes: the parsed `Event` owns allocations beyond the wire JSON.
 const EVENT_OVERHEAD: usize = 256;
@@ -60,6 +63,7 @@ struct State {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     failure: Option<Error>,
+    close_acknowledged: bool,
 }
 
 struct Shared {
@@ -291,6 +295,7 @@ impl Transport {
                 next_id: 1,
                 pending: HashMap::new(),
                 failure: None,
+                close_acknowledged: false,
             }),
             outgoing,
             events: Mutex::new(Some(Vec::new())),
@@ -502,6 +507,20 @@ impl Transport {
     }
 }
 
+async fn close_deadline(shared: &Shared) -> bool {
+    let started = tokio::time::Instant::now();
+    tokio::time::sleep(CLOSE_TIMEOUT).await;
+    let acknowledged = shared
+        .state
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .close_acknowledged;
+    if cfg!(target_os = "macos") && acknowledged {
+        tokio::time::sleep_until(started + MACOS_ACKNOWLEDGED_EXIT_TIMEOUT).await;
+    }
+    acknowledged
+}
+
 async fn supervise(
     mut child: crate::sys::Child,
     mut stop: watch::Receiver<bool>,
@@ -514,10 +533,11 @@ async fn supervise(
             shared.fail(Error::new("closed", "Chromium is closing"));
             let close = b"{\"id\":0,\"method\":\"Browser.close\",\"params\":{}}\0".to_vec();
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, shared.outgoing.send(Outgoing { id: None, bytes: close, _permit: None })).await;
-            match tokio::time::timeout(CLOSE_TIMEOUT, child.wait()).await {
-                Ok(result) => result,
-                Err(_) => {
-                    eprintln!("Preview: forcing Chromium to exit after the Browser.close deadline");
+            tokio::select! {
+                biased;
+                result = child.wait() => result,
+                acknowledged = close_deadline(&shared) => {
+                    eprintln!("Preview: forcing Chromium to exit after the Browser.close deadline (acknowledged={acknowledged})");
                     let _ = child.start_kill();
                     child.wait().await
                 }
@@ -636,6 +656,15 @@ fn receive(shared: &Shared, bytes: &[u8]) -> Result<()> {
             None => None,
         };
         let mut state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        // ID zero belongs only to the supervisor, after fail() drained ordinary requests.
+        if id == 0
+            && state.failure.is_some()
+            && session.is_none()
+            && !object.contains_key("error")
+            && object.get("result").is_some_and(Value::is_object)
+        {
+            state.close_acknowledged = true;
+        }
         if let Some(pending) = state.pending.remove(&id) {
             // Chromium reports an already-detached flat session's error at the browser level, without sessionId.
             let browser_error = session.is_none() && object.contains_key("error");
@@ -686,7 +715,9 @@ fn receive(shared: &Shared, bytes: &[u8]) -> Result<()> {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let Some(policy) = policy.as_ref() else {
-            return Err(Error::new("closed", "Chromium policy events are closed"));
+            // Shutdown already disconnected the policy consumer. Keep reading through
+            // late detach events so they cannot hide the Browser.close response.
+            return Ok(());
         };
         if policy.len() >= EVENT_CAPACITY {
             return Err(Error::new(
@@ -767,6 +798,7 @@ pub(crate) mod test_support {
                 next_id: 1,
                 pending: HashMap::new(),
                 failure: None,
+                close_acknowledged: false,
             }),
             outgoing,
             events: Mutex::new(Some(Vec::new())),
@@ -1108,6 +1140,7 @@ mod tests {
                     next_id: 2,
                     pending,
                     failure: None,
+                    close_acknowledged: false,
                 }),
                 outgoing,
                 events: Mutex::new(Some(Vec::new())),
@@ -1390,18 +1423,18 @@ mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test(start_paused = true)]
-    async fn supervisor_reaps_the_exact_child_after_close_or_kill() {
+    async fn supervised_exit(acknowledge: bool) -> ExitStatus {
         use std::process::Stdio;
         let (transport, mut peer) = connected(Duration::from_secs(10));
-        let process = tokio::process::Command::new("/bin/sleep")
-            .arg("30")
+        // Keep the child alive until we release stdin, independently of the CDP pipe.
+        let mut process = tokio::process::Command::new("/bin/cat")
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .kill_on_drop(true)
             .spawn()
             .unwrap();
+        let release = process.stdin.take().unwrap();
         let child = crate::sys::test_child(process);
         let (status_tx, mut status) = watch::channel(None);
         let stop = transport.owner.shared.stop.subscribe();
@@ -1415,18 +1448,57 @@ mod tests {
         let mut close = Vec::new();
         let mut buffered = BufReader::new(&mut peer);
         buffered.read_until(0, &mut close).await.unwrap();
-        assert_eq!(
-            serde_json::from_slice::<Value>(&close[..close.len() - 1]).unwrap()["method"],
-            "Browser.close"
-        );
-        tokio::time::advance(CLOSE_TIMEOUT).await;
-        loop {
-            if let Some(result) = status.borrow_and_update().clone() {
-                assert!(!result.unwrap().success());
-                break;
-            }
-            status.changed().await.unwrap();
+        let command = serde_json::from_slice::<Value>(&close[..close.len() - 1]).unwrap();
+        assert_eq!(command["method"], "Browser.close");
+        assert_eq!(command["id"], 0);
+        if acknowledge {
+            let frames = b"{\"method\":\"Target.detachedFromTarget\"}\0{\"id\":0,\"result\":{}}\0";
+            peer.write_all(frames).await.unwrap();
+            peer.shutdown().await.unwrap();
+            // Virtual time advances only once the reader has drained the frames.
+            tokio::time::sleep(Duration::from_secs(17)).await;
+            tokio::time::resume();
+            drop(release);
+        } else {
+            tokio::time::advance(CLOSE_TIMEOUT).await;
         }
+        status.changed().await.unwrap();
+        status.borrow().clone().unwrap().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn supervisor_reaps_the_exact_child_after_close_or_kill() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(supervised_exit(false).await.signal(), Some(libc::SIGKILL));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test(start_paused = true)]
+    async fn acknowledged_close_allows_slow_macos_exit_after_pipe_eof() {
+        assert!(supervised_exit(true).await.success());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_successful_browser_close_extends_the_macos_exit_deadline() {
+        let (transport, _peer) = connected(Duration::from_secs(10));
+        let shared = &transport.owner.shared;
+        shared.fail(Error::new("closed", "Chromium is closing"));
+        for frame in [
+            br#"{"id":1,"result":{}}"#.as_slice(),
+            br#"{"id":0,"sessionId":"page","result":{}}"#,
+            br#"{"id":0,"error":{"code":-32000}}"#,
+        ] {
+            receive(shared, frame).unwrap();
+            let start = tokio::time::Instant::now();
+            assert!(!close_deadline(shared).await);
+            assert_eq!(start.elapsed(), Duration::from_secs(3));
+        }
+        receive(shared, br#"{"id":0,"result":{}}"#).unwrap();
+        let start = tokio::time::Instant::now();
+        assert!(close_deadline(shared).await);
+        let seconds = if cfg!(target_os = "macos") { 20 } else { 3 };
+        assert_eq!(start.elapsed(), Duration::from_secs(seconds));
     }
 }
 
@@ -1469,6 +1541,7 @@ mod lifecycle_tests {
                     next_id: 3,
                     pending,
                     failure: None,
+                    close_acknowledged: false,
                 }),
                 outgoing,
                 events: Mutex::new(Some(Vec::new())),
@@ -1524,6 +1597,7 @@ mod lifecycle_tests {
                 next_id: 1,
                 pending: HashMap::new(),
                 failure: None,
+                close_acknowledged: false,
             }),
             outgoing,
             events: Mutex::new(Some(Vec::new())),
