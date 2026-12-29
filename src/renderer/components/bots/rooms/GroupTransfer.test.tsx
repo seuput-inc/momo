@@ -95,8 +95,10 @@ afterEach(() => {
 it("does not expose a move when creating or editing without transfer support", async () => {
 	await show();
 	expect(button("Move group…")).toBeUndefined();
+	expect(button("Move history")).toBeUndefined();
 	await show(room.id);
 	expect(button("Move group…")).toBeUndefined();
+	expect(button("Move history")).toBeUndefined();
 	expect(get("[data-bot-group-dialog]")).toBeTruthy();
 });
 
@@ -307,6 +309,7 @@ it("does not expose native actions on web, for a paired room or after access ref
 	document.documentElement.dataset.platform = "web";
 	await show(room.id);
 	expect(button("Move group…")).toBeUndefined();
+	expect(button("Move history")).toBeUndefined();
 	document.documentElement.dataset.platform = "darwin";
 	await show("studio\0held");
 	expect(command).not.toHaveBeenCalled();
@@ -314,6 +317,7 @@ it("does not expose native actions on web, for a paired room or after access ref
 	await show(room.id);
 	expect(command).toHaveBeenCalledExactlyOnceWith({ action: "roomTransfer", step: "status" });
 	expect(button("Move group…")).toBeUndefined();
+	expect(button("Move history")).toBeUndefined();
 });
 it("blocks a missing preview token, shows conflicts, and requires a fresh preview after failure", async () => {
 	await start();
@@ -415,6 +419,7 @@ it("will not offer recovery for malformed or unsupported status data", async () 
 	await show(room.id);
 	expect(button("Recover move")).toBeUndefined();
 	expect(button("Move group…")).toBeUndefined();
+	expect(button("Move history")).toBeUndefined();
 });
 
 it("blocks mismatched pause states before preview", async () => {
@@ -422,4 +427,171 @@ it("blocks mismatched pause states before preview", async () => {
 	await change("[data-match=c]", "map:f");
 	expect(document.body.textContent).toContain("Match paused members");
 	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+});
+
+it("keeps twelve histories distinct when five same-name pairs hand off only their roles", async () => {
+	const labels = ["Sky", "Wind", "Rain", "Sun", "Snow"];
+	const original = labels.map((name, i) => bot(`a${i}`, name, undefined, i === 4));
+	const paired = labels.map((name, i) => bot(`b${i}`, name, "studio", i === 4));
+	const destination = [...paired, bot("fixed", "Cloud", "studio")];
+	const all = [...original, bot("desk", "Forest"), ...destination];
+	const members = all.map(b => b.id);
+	useBotsStore.setState({
+		state: {
+			...state,
+			bots: all,
+			rooms: [{ ...room, members, replyMode: "bot:a0" }],
+			remote: [{ ...state.remote[0], bots: destination }],
+		},
+	});
+	command.mockResolvedValueOnce({ roomTransfers: [] });
+	await show(room.id);
+	await click("Move group…");
+	await change("[data-transfer-target]", "studio");
+	expect(document.querySelectorAll("[data-match]")).toHaveLength(6);
+	for (const [i, b] of original.entries()) await change(`[data-match=${b.id}]`, `map:${paired[i].id}`);
+	await change("[data-match=desk]", "keep");
+	await change("[data-transfer-leader]", "b0");
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	const request = {
+		id: room.id,
+		target: "studio",
+		leader: "b0",
+		mapping: Object.fromEntries(members.map(id => [id, id])),
+		roles: Object.fromEntries(original.map((b, i) => [b.id, paired[i].id])),
+		release: [],
+		paused: ["a4", "b4"],
+	};
+	expect(command.mock.calls[1][0]).toEqual({ action: "roomTransfer", step: "preview", ...request });
+	expect(document.body.textContent).toContain("12 separate histories · 7 members");
+	expect(document.querySelectorAll("input[type=checkbox]")).toHaveLength(1);
+	await checked(0, true);
+	command.mockResolvedValueOnce(reply("pending"));
+	await click("Move group");
+	expect(command.mock.calls[2][0]).toEqual({ action: "roomTransfer", step: "commit", token: "one", ...request });
+	expect(command).toHaveBeenCalledTimes(3);
+});
+
+it("blocks unknown pause states and revokes approval if a paused bot changes during review", async () => {
+	const missing = bots.map(b => ({ ...b }));
+	for (const bot of missing) if (["c", "g"].includes(bot.id)) Reflect.deleteProperty(bot, "paused");
+	useBotsStore.setState({ state: { ...state, bots: missing } });
+	await start();
+	expect(button("Preview move")?.hasAttribute("disabled")).toBe(true);
+	expect(document.body.textContent).toContain("Check the pause status");
+	await act(async () => useBotsStore.setState({ state }));
+	command.mockResolvedValueOnce(reply("preview"));
+	await click("Preview move");
+	for (const i of [0, 1, 2]) await checked(i, true);
+	await act(async () =>
+		useBotsStore.setState({ state: { ...state, bots: bots.map(b => (b.id === "g" ? { ...b, paused: false } : b)) } }),
+	);
+	expect(button("Move group")).toBeUndefined();
+	await act(async () => useBotsStore.setState({ state }));
+	expect(button("Move group")?.hasAttribute("disabled")).toBe(true);
+	expect(command).toHaveBeenCalledTimes(2);
+});
+
+async function press(selector: string) {
+	const el = get(selector);
+	if (!el) throw Error(selector);
+	await act(async () => {
+		el.dispatchEvent(new Event("click", { bubbles: true, cancelable: true }) as never);
+	});
+}
+it("only reads the owner's board, chats and questions on request, with no active media, links or replies", async () => {
+	await import("./GroupArchive");
+	const { preloadMarkdownPipeline } = await import("../../../lib/markdown");
+	await preloadMarkdownPipeline();
+	command.mockResolvedValueOnce({ roomTransfers: [] });
+	await show(room.id);
+	expect(command).toHaveBeenCalledTimes(1);
+	command.mockRejectedValueOnce(Error("Offline"));
+	await click("Move history");
+	expect(document.body.textContent).toContain("Offline");
+	const hidden = "private metadata";
+	const roomArchive = {
+		source: "studio",
+		mapping: { e: "a" },
+		boards: [
+			{
+				sourceBot: "e",
+				targetBot: "a",
+				paused: false,
+				items: [
+					{
+						sourceItem: "one",
+						number: 2,
+						title: "Old item",
+						description: "[Read](https://example.invalid) ![Cover](https://example.invalid/banner.png)",
+						doneMeans: "Reviewed",
+						status: "done",
+						handoff: "reviewWait",
+						links: [{ title: "Original ticket", url: hidden }],
+						events: [{ text: "Transfer note", raw: hidden }, { text: null }],
+					},
+				],
+				chats: [
+					{
+						kind: "home",
+						messages: [
+							{ role: "user", text: "Remember this", at: null },
+							{ role: "assistant", text: "Saved message", at: null },
+						],
+					},
+				],
+			},
+		],
+		questions: [{ title: "Decision", question: "Continue?", answer: "Later", sourceBot: "e", raw: hidden }],
+	};
+	command.mockResolvedValueOnce({ roomArchive });
+	await click("Retry");
+	expect(document.body.textContent).toContain("Old item");
+	await press("button[aria-expanded=false]");
+	expect(document.body.textContent).toContain("Transfer note");
+	expect(document.body.textContent).toContain("Original ticket");
+	expect(document.body.textContent).toContain("Reviewed");
+	expect(document.body.textContent).toContain("Read");
+	expect(document.body.textContent).not.toContain(hidden);
+	expect(get("a,img,video,audio")).toBeNull();
+	await press("[data-tab-id=chats]");
+	await press("button[aria-expanded=false]");
+	expect(document.body.textContent).toContain("Saved message");
+	await press("[data-tab-id=questions]");
+	expect(document.body.textContent).toContain("Continue?");
+	expect(document.body.textContent).toContain("Later");
+	expect(document.body.textContent).not.toContain(hidden);
+	expect(get("textarea,input,[contenteditable=true]")).toBeNull();
+	await click("Back");
+	expect(button("Move history")).toBeTruthy();
+	const read = { action: "roomTransfer", step: "archive", id: room.id };
+	expect(command.mock.calls.map(([req]) => req)).toEqual([{ action: "roomTransfer", step: "status" }, read, read]);
+});
+
+it("does not resume with an unconfirmed required pause, but leaves explicit rollback available", async () => {
+	command.mockResolvedValueOnce({ roomTransfers: [saved] });
+	useBotsStore.setState({ state: { ...state, rooms: [], bots: bots.filter(b => b.id !== "g") } });
+	await show();
+	await click("Recover move");
+	expect(document.body.textContent).toContain("Check the pause status");
+	expect(button("Resume move")?.hasAttribute("disabled")).toBe(true);
+	await change("[data-recovery-step]", "abort");
+	expect(button("Restore original")?.hasAttribute("disabled")).toBe(true);
+	await checked(0, true);
+	expect(button("Restore original")?.hasAttribute("disabled")).toBe(false);
+	expect(command).toHaveBeenCalledTimes(1);
+});
+
+it("distinguishes an empty archive from an unsupported projection", async () => {
+	await import("./GroupArchive");
+	command.mockResolvedValueOnce({ roomTransfers: [] });
+	await show(room.id);
+	command.mockResolvedValueOnce({ roomArchive: { source: "studio", boards: {}, questions: [] } });
+	await click("Move history");
+	expect(button("Retry")).toBeTruthy();
+	command.mockResolvedValueOnce({});
+	await click("Retry");
+	expect(document.body.textContent).toContain("No move history for this group");
+	expect(button("Retry")).toBeUndefined();
 });

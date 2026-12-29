@@ -8,6 +8,7 @@
  */
 import { useId, useState } from "react";
 import { ROOM_NAME_MAX, type Room, type RoomReplyMode } from "../../../../shared/bots";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
 import { holdsBot, roomByKey, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
@@ -20,12 +21,17 @@ import { GroupTransfer, type TransferEntry, useTransferEntry } from "./GroupTran
 import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { useRoomAway } from "./room-faces";
 
+const GroupArchive = lazyChunk(() => import("./GroupArchive").then(module => ({ default: module.GroupArchive })));
+
 export function GroupDialog({ edit, onClose }: { edit?: string; onClose: () => void }) {
 	const t = useT();
 	const room = useBotsStore(s => roomByKey(s.state.rooms, edit));
 	const entry = useTransferEntry(edit, room);
-	const [transfer, open] = useState<TransferEntry>();
-	if (transfer) return <GroupTransfer entry={transfer} onBack={() => open(undefined)} onClose={onClose} />;
+	const [transfer, open] = useState<TransferEntry | "archive">();
+	if (transfer === "archive" && entry && room)
+		return <GroupArchive room={room} onBack={() => open(undefined)} onClose={onClose} />;
+	if (transfer && transfer !== "archive")
+		return <GroupTransfer entry={transfer} onBack={() => open(undefined)} onClose={onClose} />;
 	// A move can remove the original key while this dialog is open. Never turn an edit into roomCreate.
 	if (edit !== undefined && !room)
 		return (
@@ -47,7 +53,7 @@ function GroupForm({
 	room?: Room;
 	onClose: () => void;
 	transfer?: TransferEntry;
-	onMove: (entry: TransferEntry) => void;
+	onMove: (entry: TransferEntry | "archive") => void;
 }) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
@@ -111,15 +117,21 @@ function GroupForm({
 			error={error}
 			footerStart={
 				transfer && (
-					<Button
-						className="mr-auto"
-						type="button"
-						disabled={busy || dirty}
-						disabledReason={dirty ? t("bots.move.dirty") : undefined}
-						onClick={() => onMove(transfer)}
-					>
-						{t(transfer.kind === "pending" ? "bots.move.recover" : "bots.move.open")}
-					</Button>
+					<div className="mr-auto flex flex-wrap gap-2">
+						{room && (
+							<Button variant="ghost" type="button" disabled={busy || dirty} onClick={() => onMove("archive")}>
+								{t("bots.move.archive")}
+							</Button>
+						)}
+						<Button
+							type="button"
+							disabled={busy || dirty}
+							disabledReason={dirty ? t("bots.move.dirty") : undefined}
+							onClick={() => onMove(transfer)}
+						>
+							{t(transfer.kind === "pending" ? "bots.move.recover" : "bots.move.open")}
+						</Button>
+					</div>
 				)
 			}
 			formProps={{ "data-bot-group-dialog": true }}

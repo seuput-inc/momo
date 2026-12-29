@@ -79,6 +79,9 @@ export function TransferReview({
 				)}
 				{warnings.length > 0 && <InlineNotice tone="warning" title={warnings.join(" ")} />}
 				{rows.some(row => row.role) && <InlineNotice tone="info" title={t("bots.move.roleHint")} />}
+				<p className="font-medium">
+					{t("bots.move.rolesCount", { total: rows.length, active: rows.filter(row => !row.role).length })}
+				</p>
 				<ReviewedMembers rows={rows} leader={leader} deviceName={deviceName} />
 				<section>
 					<SectionLabel>{t("bots.move.preserve")}</SectionLabel>

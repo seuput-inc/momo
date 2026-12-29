@@ -36,6 +36,30 @@ function pairs(value: unknown) {
 	);
 }
 
+export async function readRoomArchive(room: Pick<Room, "id" | "device">) {
+	if (room.device) throw Error();
+	const { roomArchive } = await request({ action: "roomTransfer", step: "archive", id: room.id });
+	if (!roomArchive) return null;
+	if (
+		!validId(roomArchive.source) ||
+		!Array.isArray(roomArchive.boards) ||
+		!Array.isArray(roomArchive.questions) ||
+		roomArchive.boards.some(
+			board =>
+				!board ||
+				!validId(board.sourceBot) ||
+				!validId(board.targetBot) ||
+				typeof board.paused !== "boolean" ||
+				!Array.isArray(board.items) ||
+				!Array.isArray(board.chats) ||
+				board.items.some(item => !Array.isArray(item.events)) ||
+				board.chats.some(chat => !Array.isArray(chat.messages)),
+		)
+	)
+		throw Error();
+	return roomArchive;
+}
+
 async function status() {
 	const { roomTransfers } = await request({ action: "roomTransfer", step: "status" });
 	if (!Array.isArray(roomTransfers) || roomTransfers.length > 1) throw Error();
@@ -46,8 +70,8 @@ async function status() {
 		![saved.id, saved.name, saved.token, saved.target, saved.leader].every(validId) ||
 		!pairs(saved.mapping) ||
 		!Object.keys(saved.mapping).length ||
-		(saved.roles !== undefined && !pairs(saved.roles)) ||
-		(saved.paused !== undefined && !ids(saved.paused)) ||
+		!pairs(saved.roles) ||
+		!ids(saved.paused) ||
 		!ids(saved.release)
 	)
 		throw Error();
@@ -127,7 +151,8 @@ export function GroupTransfer({
 	const busy = task !== undefined;
 	const inFlight = useRef(false);
 	const local = useRemoteStore(s => s.state?.host.name) || t("resources.thisDevice");
-	const remote = useBotsStore(s => s.state.remote);
+	const { remote, bots } = useBotsStore(s => s.state);
+	const live = useBotsStore(s => s.live);
 	const deviceName = (id?: string) => (id ? remote?.find(host => host.device === id)?.name || id : local);
 	const devices = (remote ?? []).map(({ device, name, online }) => ({
 		value: device,
@@ -230,7 +255,14 @@ export function GroupTransfer({
 			/>
 		);
 	if (view.kind === "review") {
-		const online = devices.some(device => device.value === view.plan.target && !device.disabled);
+		const pauseChanged = view.rows.some(({ source, next }) =>
+			[source?.bot, next].some(
+				bot =>
+					!bot ||
+					bots.find(current => current.device === bot.device && current.id === bot.id)?.paused !== bot.paused,
+			),
+		);
+		const online = live && devices.some(device => device.value === view.plan.target && !device.disabled);
 		return (
 			<TransferReview
 				{...view}
@@ -238,7 +270,8 @@ export function GroupTransfer({
 				target={view.plan.target}
 				deviceName={deviceName}
 				onBack={() => setView({ kind: "plan", room: view.room })}
-				key={String(online)}
+				blockers={pauseChanged ? [...view.blockers, t("bots.move.noPause")] : view.blockers}
+				key={`${online}:${pauseChanged}`}
 				online={online}
 				onClose={onClose}
 				onConfirm={() => submit("commit", { ...view.plan, token: view.token, name: view.room.name })}
@@ -246,10 +279,15 @@ export function GroupTransfer({
 		);
 	}
 	const saved = view.kind === "pending" ? view.saved : undefined;
-	const canRecover = !busy && saved && remote?.some(host => host.device === saved.target && host.online);
+	const canResume = saved?.paused?.every(id => {
+		const matches = bots.filter(bot => bot.id === id);
+		return matches.length === 1 && matches[0].paused === true;
+	});
+	const canRecover = live && !busy && saved && remote?.some(host => host.device === saved.target && host.online);
 	return (
 		<TransferStatus
-			key={String(canRecover)}
+			key={`${canRecover}:${canResume}`}
+			canResume={canResume}
 			name={
 				saved
 					? `${saved.name} · ${saved.id} → ${deviceName(saved.target)}`

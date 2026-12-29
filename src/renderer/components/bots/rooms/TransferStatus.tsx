@@ -12,6 +12,7 @@ export function TransferStatus({
 	error,
 	busy,
 	onCheck,
+	canResume = true,
 	onRecover,
 	onClose,
 }: {
@@ -21,6 +22,7 @@ export function TransferStatus({
 	error?: string;
 	busy: boolean;
 	onCheck?: () => void;
+	canResume?: boolean;
 	onRecover?: (step: "resume" | "abort") => void;
 	onClose: () => void;
 }) {
@@ -32,6 +34,7 @@ export function TransferStatus({
 	};
 	const [step, choose] = useState<"resume" | "abort">("resume");
 	const [ack, setAck] = useState(false);
+	const blocked = step === "resume" && !canResume;
 	return (
 		<Modal
 			open
@@ -56,9 +59,9 @@ export function TransferStatus({
 					{onRecover && (
 						<Button
 							variant="primary"
-							disabled={busy || !ack}
+							disabled={busy || !ack || blocked}
 							onClick={() => {
-								if (!busy && ack) {
+								if (!busy && ack && !blocked) {
 									setAck(false);
 									onRecover(step);
 								}
@@ -127,7 +130,8 @@ export function TransferStatus({
 						hint={t("bots.move.abortHint")}
 					/>
 				)}
-				{onRecover && (
+				{onRecover && blocked && <InlineNotice tone="warning" title={t("bots.move.noPause")} />}
+				{onRecover && !blocked && (
 					<label className="flex items-start gap-2">
 						<Checkbox checked={ack} disabled={busy} onChange={e => setAck(e.target.checked)} />
 						{t("bots.move.recoverAck")}

@@ -39,6 +39,10 @@ export function TransferPlan({
 	const rows = matchMembers(room, device, choices, bots, rooms);
 	const matched = rows.flatMap(row => (row.next && !row.role ? row.next : []));
 	const roles = rows.filter(row => row.role);
+	const unknownPause = rows.some(
+		({ source, next }) =>
+			(source?.bot && typeof source.bot.paused !== "boolean") || (next && typeof next.paused !== "boolean"),
+	);
 	const pauseMismatch = rows.some(row => row.next && row.source?.bot?.paused !== row.next.paused);
 	const duplicate =
 		new Set(matched.map(bot => bot.id)).size !== matched.length ||
@@ -53,6 +57,7 @@ export function TransferPlan({
 		!missing &&
 		!duplicate &&
 		!pauseMismatch &&
+		!unknownPause &&
 		matched.length + roles.length === rows.length &&
 		leaders.some(bot => bot.id === leader);
 	return (
@@ -109,7 +114,11 @@ export function TransferPlan({
 									change({ ...draft, choices: new Map(choices).set(id, value), leader: "" })
 								}
 							/>
-							{pauseMismatch && <InlineNotice tone="warning" title={t("bots.move.paused")} />}
+							{unknownPause ? (
+								<InlineNotice tone="warning" title={t("bots.move.noPause")} />
+							) : (
+								pauseMismatch && <InlineNotice tone="warning" title={t("bots.move.paused")} />
+							)}
 							{missing && <InlineNotice tone="warning" title={t("bots.move.missing")} />}
 							<Select
 								label={t("bots.move.leader")}
