@@ -19,6 +19,9 @@ use crate::agentctl::service::host::HostState;
 use crate::ipc::IpcContext;
 use crate::schedules::rules::native_session_id;
 
+mod summary;
+pub use summary::{ChatSummary, HomeReason, preview, summary};
+
 type Chats = BTreeMap<String, Vec<Chat>>;
 
 #[derive(Serialize, Deserialize)]
@@ -92,26 +95,113 @@ fn registered(profile: &Path, bot: &BotRecord, path: &str) -> io::Result<ResumeH
     Ok(journals.owned.remove(0))
 }
 
-pub async fn capture(ctx: &IpcContext, state: &HostState, bots: &[BotRecord]) -> io::Result<Value> {
+fn valid_bot_id(id: &str) -> bool {
+    !id.trim().is_empty() && !id.contains(['/', '\\']) && !id.chars().any(char::is_control)
+}
+
+fn valid_logical_id(id: &str) -> bool {
+    id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+struct Verified {
+    header: JournalHeader,
+    aliases: BTreeSet<String>,
+    logical_id: String,
+    room: bool,
+}
+
+fn unresolved_home(bot: &BotRecord) -> bool {
+    match &bot.home {
+        Some(home) => bot.superseded_sessions.contains_key(home),
+        None => bot.home_handle.is_some(),
+    }
+}
+
+fn inspect<T>(
+    ctx: &IpcContext,
+    state: &HostState,
+    bots: &[BotRecord],
+    new: impl Fn(&BotRecord) -> io::Result<T>,
+    mut visit: impl FnMut(&mut T, &JournalStore, &str, bool, io::Result<Verified>) -> io::Result<()>,
+) -> io::Result<BTreeMap<String, T>> {
     let profile = ctx.user_data.as_deref().ok_or_else(invalid)?;
     let store = JournalStore::new(profile.join("agent-journals"));
     let concealed = hidden(state)?;
     let workers =
         crate::agentctl::service::paired_item::bound_sessions(profile).ok_or_else(invalid)?;
-    let mut chats = Chats::new();
-    let mut seen = BTreeSet::new();
-    for bot in bots {
-        if bot.moving.is_some()
-            || bot.id.trim().is_empty()
-            || chats.contains_key(&bot.id)
-            || bot
-                .home_handle
-                .as_ref()
-                .is_some_and(|h| h.is_worker() || bot.home.is_none())
+    let verify = |bot: &BotRecord, path: &String| {
+        if !visible(state, &concealed, path) {
+            return Err(invalid());
+        }
+        let handle = registered(profile, bot, path)?;
+        supported(handle.backend)?;
+        let id = handle.journal_id().ok_or_else(invalid)?;
+        let reference = super::journal_ref(handle.backend, &id);
+        let mut aliases: BTreeSet<_> = bot
+            .superseded_sessions
+            .iter()
+            .filter(|(_, now)| *now == path)
+            .map(|(old, _)| old.clone())
+            .collect();
+        aliases.extend([handle.native_id.clone(), reference]);
+        aliases.remove(path);
+        if handle.is_worker()
+            || super::agent_journal_hidden(profile, &concealed, &handle)
+            || std::iter::once(path).chain(&aliases).any(|key| {
+                !visible(state, &concealed, key)
+                    || workers.contains(key)
+                    || bots
+                        .iter()
+                        .any(|other| other.id != bot.id && other.has_session(key))
+            })
         {
             return Err(invalid());
         }
-        let mut rows = Vec::new();
+        let header = store
+            .header(&id)
+            .map_err(io::Error::other)?
+            .ok_or_else(invalid)?;
+        if !super::bot_chat_header_matches(&header, handle.backend, &handle.native_id, &bot.folder)
+            || header
+                .metadata
+                .get(OWNER)
+                .is_some_and(|owner| owner != &bot.id)
+        {
+            return Err(invalid());
+        }
+
+        let logical_id = header
+            .metadata
+            .get(LOGICAL_CHAT)
+            .cloned()
+            .unwrap_or_else(|| crate::sha256_hex(format!("{}:{id}", bot.id).as_bytes()));
+        if !valid_logical_id(&logical_id) {
+            return Err(invalid());
+        }
+        let room = bot.is_room_chat(path) || aliases.iter().any(|alias| bot.is_room_chat(alias));
+        if bot.home.as_ref() == Some(path)
+            && (room
+                || bot.home_handle.as_ref().is_some_and(|h| {
+                    h.is_worker() || h.backend != handle.backend || h.native_id != handle.native_id
+                }))
+        {
+            return Err(invalid());
+        }
+        Ok(Verified {
+            header,
+            aliases,
+            logical_id,
+            room,
+        })
+    };
+    let mut seen = BTreeSet::new();
+    let mut logical = BTreeSet::new();
+    let mut result = BTreeMap::new();
+    for bot in bots {
+        if bot.moving.is_some() || !valid_bot_id(&bot.id) || result.contains_key(&bot.id) {
+            return Err(invalid());
+        }
+        let mut entry = new(bot)?;
         let mut known = BTreeSet::new();
         for path in bot
             .sessions
@@ -124,53 +214,52 @@ pub async fn capture(ctx: &IpcContext, state: &HostState, bots: &[BotRecord]) ->
             if bot.superseded_sessions.contains_key(path) || !known.insert(path) {
                 continue;
             }
-            if !visible(state, &concealed, path) {
-                return Err(invalid());
-            }
-            let handle = registered(profile, bot, path)?;
-            supported(handle.backend)?;
-            let id = handle.journal_id().ok_or_else(invalid)?;
-            let reference = super::journal_ref(handle.backend, &id);
-            let mut aliases: BTreeSet<_> = bot
-                .superseded_sessions
-                .iter()
-                .filter(|(_, now)| *now == path)
-                .map(|(old, _)| old.clone())
-                .collect();
-            aliases.extend([handle.native_id.clone(), reference]);
-            aliases.remove(path);
-            if handle.is_worker()
-                || !seen.insert(id.clone())
-                || super::agent_journal_hidden(profile, &concealed, &handle)
-                || std::iter::once(path).chain(&aliases).any(|key| {
-                    !visible(state, &concealed, key)
-                        || workers.contains(key)
-                        || bots
-                            .iter()
-                            .any(|other| other.id != bot.id && other.has_session(key))
-                })
+            let verified = verify(bot, path);
+            if let Ok(row) = &verified
+                && (!seen.insert(row.header.journal_id.clone())
+                    || !logical.insert(row.logical_id.clone()))
             {
                 return Err(invalid());
             }
-            let header = store
-                .header(&id)
-                .map_err(io::Error::other)?
-                .ok_or_else(invalid)?;
-            if !super::bot_chat_header_matches(
-                &header,
-                handle.backend,
-                &handle.native_id,
-                &bot.folder,
-            ) || bot.home.as_ref() == Some(path)
-                && bot
-                    .home_handle
-                    .as_ref()
-                    .is_some_and(|h| h.backend != handle.backend || h.native_id != handle.native_id)
-            {
+            visit(
+                &mut entry,
+                &store,
+                path,
+                bot.home.as_ref() == Some(path),
+                verified,
+            )?;
+        }
+        result.insert(bot.id.clone(), entry);
+    }
+    if concealed != hidden(state)? {
+        return Err(invalid());
+    }
+    Ok(result)
+}
+
+pub async fn capture(ctx: &IpcContext, state: &HostState, bots: &[BotRecord]) -> io::Result<Value> {
+    let chats = inspect(
+        ctx,
+        state,
+        bots,
+        |bot| {
+            // Never silently turn an unresolved Home into a bot with no Home.
+            if unresolved_home(bot) {
                 return Err(invalid());
             }
-            let mut saved = store.portable_history(&id).map_err(io::Error::other)?;
-            if saved.backend != Some(handle.backend)
+            Ok(Vec::new())
+        },
+        |rows, store, path, home, verified| {
+            let Verified {
+                header,
+                aliases,
+                logical_id,
+                room,
+            } = verified?;
+            let mut saved = store
+                .portable_history(&header.journal_id)
+                .map_err(io::Error::other)?;
+            if saved.backend != Some(header.backend)
                 || saved.cwd != header.cwd
                 || saved.messages.len() != saved.message_timestamps.len()
             {
@@ -194,17 +283,14 @@ pub async fn capture(ctx: &IpcContext, state: &HostState, bots: &[BotRecord]) ->
                 reports.push((position, mail));
             }
             reports.sort_by_key(|(at, m)| (*at, m.timestamp));
+
             rows.push(Chat {
-                source: path.clone(),
+                source: path.to_owned(),
                 aliases,
-                logical_id: header
-                    .metadata
-                    .get(LOGICAL_CHAT)
-                    .cloned()
-                    .unwrap_or_else(|| crate::sha256_hex(format!("{}:{id}", bot.id).as_bytes())),
-                backend: handle.backend,
-                home: bot.home.as_ref() == Some(path),
-                room: bot.is_room_chat(path),
+                logical_id,
+                backend: header.backend,
+                home,
+                room,
                 title: header.assigned_title().cloned(),
                 created: header.created_at_ms,
                 messages: saved
@@ -214,12 +300,9 @@ pub async fn capture(ctx: &IpcContext, state: &HostState, bots: &[BotRecord]) ->
                     .collect(),
                 reports,
             });
-        }
-        chats.insert(bot.id.clone(), rows);
-    }
-    if concealed != hidden(state)? {
-        return Err(invalid());
-    }
+            Ok(())
+        },
+    )?;
     validate(&chats)?;
     Ok(serde_json::to_value(chats)?)
 }
@@ -235,8 +318,7 @@ fn validate(chats: &Chats) -> io::Result<()> {
             supported(row.backend)?;
             if row.home && row.room
                 || !logical.insert(&row.logical_id)
-                || row.logical_id.len() != 64
-                || !row.logical_id.bytes().all(|b| b.is_ascii_hexdigit())
+                || !valid_logical_id(&row.logical_id)
                 || std::iter::once(&row.source).chain(&row.aliases).any(|key| {
                     key.trim().is_empty() || key.chars().any(char::is_control) || !paths.insert(key)
                 })
