@@ -1166,10 +1166,37 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
         .ok()
         .filter(|read| read_of(read, &header))
         .ok_or_else(missing)?;
-    Ok(conversation_messages_to_omp_transcript_with_timestamps(
+    let message_count = snapshot.messages.len();
+    let mut rows = conversation_messages_to_omp_transcript_with_timestamps(
         snapshot.messages,
         &snapshot.message_timestamps,
-    ))
+    );
+    // Reconstruct provenance on read. Leave the journal and the turn boundaries intact.
+    if !snapshot.recovered_corrupt_tail {
+        // Checkpoints index the original messages. Refuse an inconsistent projection
+        // so retirement cannot mistake a missing or shifted prompt for a notice.
+        if rows.len() != message_count {
+            return Err(missing());
+        }
+        for index in snapshot.continuation_inputs {
+            let row = rows
+                .get_mut(index)
+                .filter(|row| row["role"] == "user")
+                .ok_or_else(missing)?;
+            row["attribution"] = json!("continuation");
+        }
+        for row in &mut rows {
+            if row["role"] == "user"
+                && let Some([block]) = row["content"].as_array().map(Vec::as_slice)
+                && block["text"]
+                    .as_str()
+                    .is_some_and(crate::sidecar::routed_assignment)
+            {
+                row["attribution"] = json!("agent");
+            }
+        }
+    }
+    Ok(rows)
 }
 
 /// Resolve only a registered bot's saved rows. A missing login prevents execution,
@@ -1725,6 +1752,120 @@ mod tests {
                 },
             )
             .unwrap();
+    }
+
+    #[test]
+    fn worker_history_distinguishes_recorded_continuations_from_typed_text() {
+        use crate::agent::backends::direct_api::RecordedToolCall;
+        use crate::agent::journal::{
+            QUOTA_TURN_PROMPT, RESTART_TURN_MARKER, RESTART_TURN_PROMPT, RETRY_TURN_MARKER,
+            RETRY_TURN_PROMPT, TurnCheckpoint,
+        };
+        use crate::agentctl::service::{text::transcript_ending, types::AgentMessage};
+
+        let restart = format!("{RESTART_TURN_MARKER}{RESTART_TURN_PROMPT}");
+        let retry = format!("{RETRY_TURN_MARKER}{RETRY_TURN_PROMPT}");
+        let quota = QUOTA_TURN_PROMPT.to_owned();
+        let assignment = "<momo-agent-message from=\"Ada\">\nWork\n\n[momo dispatch d1: report with momo_report, dispatch \"d1\"]\n</momo-agent-message>";
+        let note = "\n\n<momo-bot-note>\n<momo-routed-skills>[\"review\"]</momo-routed-skills>\n</momo-bot-note>";
+        let routed = format!("{assignment}{note}");
+        let batched = format!("{assignment}\n\n{assignment}{note}");
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let ending = |text: &str, turn: Option<&str>, typed_after: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path();
+            let store = journal(root, backend, "worker");
+            let append = |entry| store.append_entry("worker", &entry).unwrap();
+            let message = |seq, message| {
+                append(JournalEntry::Message {
+                    seq,
+                    timestamp_ms: seq,
+                    message,
+                })
+            };
+            message(1, ConversationMessage::user(assignment));
+            message(
+                2,
+                ConversationMessage::assistant_with_tools(
+                    "",
+                    vec![RecordedToolCall {
+                        call_id: "call".into(),
+                        name: "read".into(),
+                        arguments: json!({}),
+                    }],
+                ),
+            );
+            message(
+                3,
+                ConversationMessage::tool_result("call", "read", "done", false),
+            );
+            message(4, ConversationMessage::assistant(""));
+            message(5, ConversationMessage::user(text));
+            if let Some(id) = turn {
+                append(JournalEntry::Checkpoint {
+                    seq: 6,
+                    timestamp_ms: 6,
+                    message_count: 5,
+                    total_usage: Default::default(),
+                    turn: Some(TurnCheckpoint::InputAccepted {
+                        message_index: 4,
+                        turn_id: Some(id.into()),
+                        turn_gen: Some(2),
+                    }),
+                });
+            }
+            if typed_after {
+                message(7, ConversationMessage::user("Please keep my work."));
+            }
+            let mut query = scope(root);
+            query["sessionRef"] = json!(journal_ref(backend, "worker"));
+            let rows = history(serde_json::from_value(query).unwrap()).unwrap();
+            if turn == Some("momo-restart-turn:19") && text == restart && typed_after {
+                assert_eq!(rows.len(), 6);
+                assert_eq!(rows[1]["content"][0]["type"], "toolCall");
+                assert_eq!(rows[2]["role"], "toolResult");
+                assert_eq!(rows[3]["content"], json!([]));
+                assert_eq!(rows[4]["content"][0]["text"], restart);
+                assert_eq!(rows[4]["attribution"], "continuation");
+                assert_eq!(rows[5]["content"][0]["text"], "Please keep my work.");
+                assert!(
+                    rows.iter()
+                        .enumerate()
+                        .all(|(i, row)| i == 4 || row.get("attribution").is_none())
+                );
+            }
+            let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
+            transcript_ending(&messages)
+        };
+        for (text, turn) in [
+            (&restart, "momo-restart-turn:19"),
+            (&retry, "momo-retry-turn:18"),
+            (&quota, "momo-quota-turn:4"),
+            (&routed, "turn-2"),
+            (&batched, "turn-2"),
+        ] {
+            let resumed = ending(text, Some(turn), false);
+            assert!(!resumed.person_prompted, "{turn}");
+            assert!(!resumed.replied);
+            assert!(ending(text, Some(turn), true).person_prompted);
+        }
+        for (text, turn) in [
+            (restart.as_str(), None),
+            (&restart, Some("turn-2")),
+            (&restart, Some("momo-retry-turn:2")),
+            (&quota, Some("turn-2")),
+            (&format!("{restart} extra"), Some("momo-restart-turn:19")),
+            (
+                &format!("{assignment}\nKeep this\n{assignment}{note}"),
+                Some("turn-2"),
+            ),
+            ("Please keep this.", Some("momo-restart-turn:19")),
+            (&format!("Keep this{note}"), Some("turn-2")),
+            (&format!("{assignment}\nKeep this{note}"), Some("turn-2")),
+            (&format!("{assignment}{note} extra"), Some("turn-2")),
+        ] {
+            assert!(ending(text, turn, false).person_prompted, "{text}");
+        }
     }
 
     #[test]
