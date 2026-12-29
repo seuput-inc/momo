@@ -297,9 +297,25 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
         ("installing", "resume", "moved"),
         ("answer", "abort", "moved"),
         ("answer", "resume", "moved"),
+        ("new-work", "abort", "moved"),
+        ("new-work", "resume", "moved"),
     ] {
         let mut pair = Pair::new().await;
-        pair.reopen_source(cut).await;
+        let new_work = cut == "new-work";
+        pair.reopen_source(if new_work { "answer" } else { cut })
+            .await;
+        if new_work {
+            pair.win.control.rooms().change(&pair.win.room, |room| {
+                for i in 2..=160 {
+                    room.post(RoomMessage {
+                        id: format!("p{i}"),
+                        author: "owner".into(),
+                        text: "prior".into(),
+                        ..Default::default()
+                    });
+                }
+            });
+        }
         let before = pair.win.record();
         let mut request = pair.confirm().await;
         let answer = pair
@@ -312,7 +328,7 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
         assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
         assert_eq!(
             pair.mac.control.rooms().find(&pair.win.room).is_some(),
-            cut == "answer"
+            cut == "answer" || new_work
         );
         let post = json!({"action":"roomPost","id":pair.win.room,"text":"should not run"});
         assert!(pair.win.control.bots_command(post).await.is_err());
@@ -324,12 +340,15 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
             progress["phase"] = json!("Installing");
             std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
         }
-        if cut == "answer" {
+        let later = new_work.then(|| open_work(&pair.win, "Ada", "planned", false));
+        if cut == "answer" || new_work {
             // Recreate a crash between committing the journal and recording
             // the reply, then let the destination receive another post.
             assert_eq!(progress["phase"], "Moved");
-            progress["phase"] = json!("Publishing");
-            std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+            if !new_work {
+                progress["phase"] = json!("Publishing");
+                std::fs::write(&receipt, serde_json::to_vec(&progress).unwrap()).unwrap();
+            }
             pair.mac.control.rooms().change(&pair.win.room, |room| {
                 room.post(RoomMessage {
                     id: "after".into(),
@@ -379,6 +398,12 @@ async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
                 let moved = pair.mac.record();
                 assert_eq!(moved.id, before.id);
                 assert_eq!(moved.messages, expected);
+                if let Some(item) = &later {
+                    assert_eq!(moved.last_seq, 161);
+                    assert_eq!(moved.messages.last().unwrap().id, "after");
+                    assert_eq!(pair.win.control.items().get(&item.id), Some(item));
+                    assert!(pair.mac.control.items().get(&item.id).is_none());
+                }
                 assert_eq!(moved.reply_mode, format!("bot:{}", pair.mac.ids["Ada"]));
                 assert_eq!(
                     moved.members,

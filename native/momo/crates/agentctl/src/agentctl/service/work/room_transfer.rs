@@ -297,6 +297,22 @@ impl AgentControl {
                 if !self.confirm_parked(attempt, &bytes)? {
                     return fail("The original group is no longer parked.");
                 }
+                if let Err(blocked) = self.check_transfer_work(&attempt.plan, false) {
+                    // New work forbids a fresh activation. A lost reply may still
+                    // hide an earlier commit, so ask only for its exact receipt.
+                    let result = self
+                        .transfer_rpc(
+                            &attempt.plan.target,
+                            &attempt.token,
+                            json!({"step":"published","digest":attempt.digest}),
+                        )
+                        .await?;
+                    return if result["published"] == true {
+                        Ok(Phase::Moved)
+                    } else {
+                        Err(blocked)
+                    };
+                }
             } else {
                 self.fence(attempt, &bytes)?;
             }
@@ -412,6 +428,7 @@ impl AgentControl {
                 })
                 .ok_or_else(|| Fail::other("No owner confirmation for this group."))?;
             let bytes = self.transfers.store.snapshot(&approved.digest)?;
+            self.check_transfer_work(&approved.plan, false)?;
             let fenced = self.confirm_parked(&approved, &bytes)?;
             return Ok(link::reply(&token, json!({"fenced":fenced})));
         }
@@ -508,7 +525,7 @@ impl AgentControl {
                 }
                 json!({"staged":digest})
             }
-            "activate" | "abort" => {
+            "activate" | "abort" | "published" => {
                 let mut receipt: Receipt = store
                     .load(&key)?
                     .filter(|r: &Receipt| request["digest"] == r.digest)
@@ -542,6 +559,9 @@ impl AgentControl {
                     }
                     (Decision::Staged | Decision::Installing | Decision::Aborted, false)
                     | (Decision::Moved, true) => {}
+                }
+                if step == "published" {
+                    return Ok(link::reply(&token, json!({"published":applied})));
                 }
                 if step == "abort" && receipt.phase == Decision::Staged {
                     receipt.phase = Decision::Aborted;

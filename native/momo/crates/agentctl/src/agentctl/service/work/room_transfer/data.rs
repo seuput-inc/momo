@@ -272,7 +272,6 @@ impl AgentControl {
         let plan = &attempt.plan;
         let local = self.bots().all().to_vec();
         let moved = changes(plan, &snapshot.room)?;
-        self.check_transfer_work(plan, false)?;
         for id in plan.mapping.keys() {
             if let Some(bot) = local.iter().find(|bot| bot.id == *id) {
                 if bot.paused != plan.paused.contains(id)
