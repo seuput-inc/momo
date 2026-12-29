@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.60] - 2026-12-29
+
+이제 Codex 작업을 열거나 이어가는 도중에 취소하면 Momo가 해당 작업의 서버 점유를 해제합니다.
+
+- **도구 대기** — Momo CLI가 연결이나 목록 조회 요청에 응답을 받지 못하면 일정 시간 뒤에 대기를 끝내고 알려 줍니다.
+- **원격 연결** — 다른 컴퓨터에 연결하자마자 연결이 끊겨도 Momo가 이를 감지하고 다시 연결을 시도합니다.
+- **비교 이미지** — 원격 컴퓨터에 다시 연결하면 대화 기록에서 누락됐던 비교 이미지가 다시 표시됩니다.
+- **Mac 임시 폴더** — 임시 작업 폴더를 정리하기 전에 쓰기 권한을 확인해 일부 파일만 삭제되는 일을 방지합니다.
+
+<!-- en -->
+
+When you cancel a Codex task while it’s opening or resuming, Momo now releases the server reserved for that task.
+
+- **Tool requests** — If Momo doesn’t respond to a connection or list request, the Momo CLI stops waiting after a timeout and lets you know.
+- **Remote connections** — If the connection to another computer drops as soon as it opens, Momo detects the disconnect and tries again.
+- **Image comparisons** — When you reconnect to a remote computer, missing comparison images reappear in your conversation history.
+- **Mac temporary folders** — Momo checks write permissions before cleaning up temporary work folders to avoid deleting only some of the files.
+
 ## [0.18.59] - 2026-12-29
 
 Windows에서 여러 요청이 겹쳤을 때 도구 응답이 멈출 수 있던 문제를 개선했습니다. 연결 파이프를 만드는 데 실패하면 다시 시도합니다.
