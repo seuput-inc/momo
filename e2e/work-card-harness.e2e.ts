@@ -159,3 +159,63 @@ for (const look of [
 		});
 	});
 }
+
+test("Copy stays beside the counts when they wrap below a long title", async ({ page }) => {
+	await page.goto(`${origin}/harness.html?theme=light&lang=ko&card=pass&activities=all`);
+	const card = page.locator(".omp-execution-group").last();
+	const title = card.locator(".omp-work-narrative");
+	const copy = card.locator(".omp-work-copy");
+	const head = card.locator(".omp-execution-group-header");
+	await expect(title).toContainText("Ship a work board", { timeout: 30_000 });
+	for (const width of [480, 1440, 320, 480]) {
+		await page.setViewportSize({ width, height: 900 });
+		await head.hover();
+		const box = await title.boundingBox();
+		const button = await copy.boundingBox();
+		if (!box || !button) throw new Error("Missing work title or Copy");
+		expect(button.x >= box.x + box.width || button.y >= box.y + box.height).toBe(true);
+		await copy.hover();
+		if (width === 480) {
+			// The lower edge of the title directly above Copy is still part of the disclosure.
+			await page.mouse.click(button.x + button.width / 2, box.y + box.height - 2);
+			await expect(head).toHaveAttribute("aria-expanded", "true");
+			await head.click();
+		}
+	}
+});
+
+test("an unbroken todo wraps and the last task and fold control stay reachable", async ({ page }) => {
+	await page.goto(`${origin}/harness.html?theme=dark&lang=ko&card=one&todos=long`);
+	const card = page.locator(".omp-execution-group").last();
+	const toggle = card.locator(".omp-work-todo-toggle");
+	const list = card.locator(".omp-work-todo-list");
+	await toggle.click({ timeout: 30_000 });
+	await expect(list.locator("li")).toHaveCount(24);
+	for (const width of [320, 900, 320]) {
+		await page.setViewportSize({ width, height: 900 });
+		for (const box of [card.locator(".omp-work-context"), list]) {
+			expect(await box.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+		}
+		await expect(toggle.locator("svg").last()).toBeInViewport({ ratio: 1 });
+	}
+	await list.hover();
+	await page.mouse.wheel(0, await list.evaluate(el => el.scrollHeight));
+	await expect(list.locator("li").last()).toBeInViewport({ ratio: 1 });
+	await toggle.click();
+	await expect(list).toHaveCount(0);
+});
+
+test("a step name stays inside its action beside the diff and duration at high zoom", async ({ page }) => {
+	// The CSS viewport of a 320 px window at 150% browser zoom.
+	await page.setViewportSize({ width: 213, height: 720 });
+	await page.goto(`${origin}/harness.html?theme=light&lang=ko&card=pass`);
+	const card = page.locator(".omp-execution-group").last();
+	await card.locator(".omp-execution-group-header").click({ timeout: 30_000 });
+	const edit = card.locator('[data-tool-call-id="card-edit"] .omp-tool-action');
+	await expect(edit.locator(".omp-tool-name")).toBeVisible();
+	expect(await edit.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+	const target = edit.locator(".omp-tool-summary");
+	await expect(target).toHaveCSS("opacity", "0");
+	await page.setViewportSize({ width: 900, height: 720 });
+	await expect(target).toHaveCSS("opacity", "1");
+});

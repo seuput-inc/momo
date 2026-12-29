@@ -85,8 +85,25 @@ export function cardTurnMessages(base: number, variant: CardVariant): Record<str
 		),
 	).flat();
 	if (variant === "one") {
+		// A finished turn with a scrollable todo snapshot and an unbroken task title.
+		const todos = params.get("todos") === "long";
+		const tasks = Array.from({ length: 24 }, (_, index) => ({
+			content: index ? `작업 항목 ${index + 1}` : `긴 제목 ${"LongUnbrokenTaskTitle".repeat(14)}`,
+			status: index < 8 ? "completed" : index === 8 ? "in_progress" : "pending",
+		}));
 		return [
 			{ role: "user", content: "Add the workspace state and check it.", timestamp: base },
+			...(todos
+				? step(
+						"card-todos",
+						"todo",
+						{ op: "done", task: tasks[0]?.content },
+						{
+							content: [{ type: "text", text: "Todos updated" }],
+							details: { op: "done", phases: [{ name: "Tasks", tasks }], storage: "session" },
+						},
+					)
+				: []),
 			...reads,
 			...step(
 				"card-status",

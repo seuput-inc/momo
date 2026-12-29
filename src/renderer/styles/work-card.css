@@ -319,6 +319,8 @@ button.omp-children-at-work-row:hover {
 }
 
 .omp-work-todo-list {
+	/* An unbroken task must not set the minimum width of the grid holding the toggle. */
+	overflow-wrap: anywhere;
 	max-height: min(18rem, 40cqh);
 	margin: var(--sc-space-0-5) 0 var(--sc-space-1) calc(var(--sc-space-1-5) + var(--sc-icon-sm) / 2);
 	padding-inline-start: calc(var(--sc-icon-sm) / 2 + var(--sc-space-2));
