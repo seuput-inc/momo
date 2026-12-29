@@ -22,6 +22,7 @@
  * - Calls made while the link is down wait for it (up to `connectWaitMs`); calls in flight when it drops fail.
  */
 import { codedError, isIpcErrorCode } from "../../shared/ipc-error-codes";
+import { IPC_COMMANDS as C, type IpcRpcCommandForTabPayload } from "../../shared/ipc-types";
 import type { OmpTransport } from "../../shared/omp-api";
 import type { WebClientFrame, WebFeatures, WebPermission, WebServerFrame } from "../../shared/web-protocol";
 import { WEB_PROTOCOL_VERSION } from "../../shared/web-protocol";
@@ -40,8 +41,8 @@ export type WsConnectionState =
 	| "outdated"
 	| "closed";
 
-/** Why a reconnect needs the page to load its state again (`onResync`). */
-export type ResyncCause = "missed-events" | "lost-calls" | "stale-link";
+/** Why the page needs to load its state again (`onResync`). */
+export type ResyncCause = "missed-events" | "lost-calls" | "stale-link" | "read-timeout";
 
 /** The part of the browser `WebSocket` the transport uses. */
 export interface WsLike {
@@ -72,7 +73,8 @@ export interface WsTransportOptions {
 	/**
 	 * The link came back after a drop and the page must load its state again: `missed-events` when the host could not
 	 * resume the last connection (events were dropped, or it restarted), `lost-calls` when it did but a call the drop
-	 * failed is unanswered, or `stale-link` after waking a disconnected page or replacing a dead socket.
+	 * failed is unanswered, or `stale-link` after waking a disconnected page or replacing a dead socket. A
+	 * `read-timeout` can also happen without a reconnect: the link answers but a session read did not.
 	 */
 	onResync?: (cause: ResyncCause) => void;
 	/** No pairing for this browser. */
@@ -107,6 +109,42 @@ const MAX_FRAME_BYTES = 1_000_000;
 interface Pending {
 	resolve: (value: unknown) => void;
 	reject: (error: Error) => void;
+	due: number;
+}
+
+// Reads and view acknowledgements awaited by resyncPage. Never time out (or replay) a prompt, a
+// tool call or other work just because it shares the socket. Allow the host its command budget plus
+// a round trip, with the page's normal connection wait as the floor.
+const VIEW_CALLS = new Set<string>([
+	C.GET_TABS,
+	C.SET_ACTIVE_TAB,
+	C.SET_TAB_VIEW,
+	C.EXTENSION_UI_OPEN,
+	C.EXTENSION_UI_STATE,
+	C.REMOTE_GET_STATE,
+	C.SESSIONS_LIST,
+	C.SESSION_SUMMARIES,
+	C.SESSIONS_HELD,
+	C.REMOTE_OPENED_TABS,
+]);
+const SESSION_READS = new Set([
+	"get_state",
+	"get_transcript_page",
+	"get_goal",
+	"get_checkout_peers",
+	"get_next_prompt",
+	"get_queue",
+	"get_subagents",
+	"get_settings",
+	"agent_control_review",
+]);
+
+function readWait(channel: string, payload: unknown, wait: number): number {
+	if (VIEW_CALLS.has(channel)) return wait;
+	if (channel !== C.RPC_COMMAND_FOR_TAB && channel !== C.RPC_COMMAND) return Infinity;
+	const request = payload as IpcRpcCommandForTabPayload | undefined;
+	if (!request?.command || !SESSION_READS.has(request.command.type)) return Infinity;
+	return Math.max(wait, (request.timeoutMs ?? 0) + 5000);
 }
 
 interface Waiting {
@@ -316,7 +354,8 @@ export class WsTransport implements OmpTransport {
 					reject(codedError("remote_offline", translate("web.call.closed")));
 					return;
 				}
-				this.#pending.set(id, { resolve: value => resolve(value as T), reject });
+				const due = this.#now() + readWait(channel, args[0], this.#connectWaitMs);
+				this.#pending.set(id, { resolve: value => resolve(value as T), reject, due });
 			};
 			if (this.#ready) run();
 			else this.#wait(run, error => reject(codedError("remote_offline", error.message)));
@@ -435,6 +474,16 @@ export class WsTransport implements OmpTransport {
 		if (frame.t === "pong" && this.#probe) {
 			this.#probe = null;
 			this.#startLiveness();
+			// A thawed timer alone is not evidence of a lost reply. Give the socket a round trip to
+			// deliver anything buffered before sleep. Retire only overdue reads, ignoring late replies.
+			let lost = false;
+			for (const [id, pending] of this.#pending) {
+				if (pending.due > this.#lastInbound) continue;
+				this.#pending.delete(id);
+				pending.reject(codedError("remote_timeout", translate("ipcError.remote_timeout")));
+				lost = true;
+			}
+			if (lost) this.#options.onResync?.("read-timeout");
 		}
 		for (const resolve of this.#heard) resolve();
 		this.#heard.clear();
@@ -565,6 +614,8 @@ export class WsTransport implements OmpTransport {
 				const now = this.#now();
 				const late = now - due > LIVENESS_TICK_MS * 2;
 				if (late || now - this.#lastInbound >= this.#quietMs) return this.#ask(late);
+				// Unrelated pushes can keep arriving even though this request never came back.
+				for (const call of this.#pending.values()) if (now >= call.due) return this.#ask();
 			}
 			this.#startLiveness();
 		});
