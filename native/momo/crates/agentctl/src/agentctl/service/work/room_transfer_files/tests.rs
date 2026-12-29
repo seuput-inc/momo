@@ -375,3 +375,19 @@ fn streaming_digest_matches_the_existing_wire_snapshot() {
     let json = serde_json::to_vec(&(ROOM, refs, ids, &pack.entries)).unwrap();
     assert_eq!(pack.digest, crate::sha256_hex(&json));
 }
+
+#[test]
+fn a_binary_attachment_over_the_old_limit_reopens_after_transfer() {
+    let from = Side::new("one");
+    let mut file = from.seed();
+    let mut bytes = vec![0xff; 8 * 1024 * 1024 + 1];
+    for (index, part) in bytes.chunks_mut(2 * 1024 * 1024).enumerate() {
+        part[0] = index as u8;
+    }
+    file.size = bytes.len() as u64;
+    fs::write(file.at(&from.root).unwrap(), &bytes).unwrap();
+    let bundle = from.bundle(&file).unwrap();
+    let to = Side::new("two");
+    to.receive(&file, &bundle, true).unwrap();
+    assert_eq!(fs::read(file.at(&to.root).unwrap()).unwrap(), bytes);
+}

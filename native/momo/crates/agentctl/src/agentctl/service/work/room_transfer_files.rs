@@ -143,7 +143,9 @@ fn publish(root: &Path, rel: &str, bytes: &[u8]) -> R<()> {
     Ok(())
 }
 
-const MAX_BYTES: usize = 8 * 1024 * 1024;
+// The host splits the 128 MiB snapshot into 2 MiB parts. At most 32 MiB of
+// raw files leaves room for base64 expansion, room history and board records.
+const MAX_BYTES: usize = 32 * 1024 * 1024;
 // A full journal must not consume the allowance for small memory files.
 const MAX_FILES: usize = MESSAGES_KEPT * FILES_MAX + 4096;
 
