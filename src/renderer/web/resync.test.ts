@@ -48,6 +48,30 @@ describe("PageResync (catching up in place after a reconnect that missed events)
 		expect(clock.pending).toHaveLength(0);
 	});
 
+	it.each([true, false])("tries once while a reload is deferred on the same link (recovered %s)", async ok => {
+		const clock = timers();
+		const deferred = { cancel: vi.fn(), recheck: vi.fn() };
+		const giveUp = vi.fn(() => deferred);
+		const run = vi.fn(async () => false);
+		const resync = new PageResync({ run, giveUp, ...clock });
+		resync.request("missed-events");
+		await settle();
+		for (const wait of [2000, 4000, 30_000]) {
+			expect(clock.pending.map(entry => entry.ms)).toEqual([wait]);
+			run.mockResolvedValue(wait === 30_000 && ok);
+			clock.fire();
+			resync.request("read-timeout");
+			await settle();
+		}
+		resync.recheckReload();
+		expect(run).toHaveBeenCalledTimes(4);
+		expect(resync.passes).toBe(ok ? 1 : 0);
+		expect(giveUp).toHaveBeenCalledExactlyOnceWith(3);
+		expect(deferred.cancel).toHaveBeenCalledTimes(ok ? 1 : 0);
+		expect(deferred.recheck).toHaveBeenCalledTimes(ok ? 0 : 1);
+		expect(clock.pending).toHaveLength(0);
+	});
+
 	it.each([true, false])("recovers once after the last resort with a draft and a resumed=%s hello", async resumed => {
 		vi.useFakeTimers();
 		try {

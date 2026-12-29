@@ -4,7 +4,8 @@
  * snapshots the missed pushes would have replaced) instead of loading itself again, so a phone that lost its link
  * mid-reply keeps its scroll, its draft and whatever the person was doing. A failed pass is tried again after a
  * short wait (`retryMs`, growing); only after `maxFailures` failures in a row does the page give up and reload,
- * and that reload waits for a moment nobody uses the page (sw-update.ts `reloadWhenUnused`).
+ * and that reload waits for a moment nobody uses the page (sw-update.ts `reloadWhenUnused`). While it waits,
+ * one last read can still recover in place even if the socket never disconnected.
  */
 import type { ShellStreamReset } from "../../preload/tauri";
 import type { ResyncCause } from "./ws-transport";
@@ -84,6 +85,8 @@ export class PageResync {
 		}
 		this.#running = false;
 		if (ok) {
+			this.#lastResort?.cancel();
+			this.#lastResort = undefined;
 			this.passes++;
 			this.#failures = 0;
 			if (this.#again === "required") this.request();
@@ -96,13 +99,16 @@ export class PageResync {
 		}
 		const max = this.#options.maxFailures ?? 3;
 		if (this.#failures >= max) {
+			if (this.#lastResort) return;
 			this.#lastResort = this.#options.giveUp(this.#failures);
-			return;
+			if (!this.#lastResort) return;
 		}
-		const wait = (this.#options.retryMs ?? 2000) * this.#failures;
+		// A busy host can recover without a new hello. While reload is deferred, give it one
+		// request window, then try once without resetting the failure count or disarming the reload.
+		const wait = this.#lastResort ? 30_000 : (this.#options.retryMs ?? 2000) * this.#failures;
 		this.#retry = (this.#options.setTimer ?? setTimeout)(() => {
 			this.#retry = null;
-			this.request();
+			void this.#pass();
 		}, wait);
 	}
 }

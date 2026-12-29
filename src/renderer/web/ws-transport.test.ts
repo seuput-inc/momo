@@ -220,6 +220,76 @@ describe("a paired phone returning from sleep", () => {
 		transport.close();
 	});
 
+	it.each([true, false])("allows the host its session list budget (slept %s)", async slept => {
+		const { transport, last, clock, visibility, log, stop } = phone();
+		await settle();
+		const socket = last();
+		socket.serve(HELLO());
+		const list = transport.invoke(IPC_COMMANDS.SESSIONS_LIST, { scope: "global", device: "peer", versioned: true });
+		const summaries = transport.invoke(IPC_COMMANDS.SESSION_SUMMARIES, "peer");
+		const missing = transport.invoke(IPC_COMMANDS.SESSIONS_LIST, { scope: "global" });
+		const results = Promise.allSettled([summaries, list, missing]);
+		const [rows, status, old] = socket.framesOf("inv");
+		const advance = responsiveLink(socket, clock);
+		if (slept) {
+			visibility("hidden");
+			clock.now += 15_000;
+			visibility("visible");
+			socket.serve({ t: "pong" });
+		} else await advance(15);
+		socket.serve({ t: "res", id: status.id, ok: true, v: "ready" });
+		await advance(15);
+		socket.serve({ t: "res", id: rows.id, ok: true, v: ["peer"] });
+		expect(log.causes).toEqual([]);
+		await advance(5);
+		expect(log.causes).toEqual(["read-timeout"]);
+		expect(await results).toEqual([
+			{ status: "fulfilled", value: "ready" },
+			{ status: "fulfilled", value: ["peer"] },
+			{
+				status: "rejected",
+				reason: expect.objectContaining({ message: expect.stringContaining("remote_timeout") }),
+			},
+		]);
+		socket.serve({ t: "res", id: old.id, ok: true, v: ["stale"] });
+		expect(log.causes).toEqual(["read-timeout"]);
+		expect(socket.framesOf("inv")).toHaveLength(3);
+		stop();
+		transport.close();
+	});
+
+	it("retires only the overdue read after a switch and sleep, even if the old reply arrives last", async () => {
+		const { transport, last, clock, visibility, log, stop } = phone();
+		await settle();
+		const socket = last();
+		socket.serve(HELLO());
+		const writes = Promise.all([
+			transport.invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, {
+				tabId: "a",
+				command: { type: "prompt", message: "once" },
+			}),
+			transport.invoke(IPC_COMMANDS.FS_UPLOAD_TO_HOST, { tabId: "a", name: "draft.txt" }),
+			transport.invoke(IPC_COMMANDS.RPC_COMMAND_FOR_TAB, { tabId: "a", command: { type: "bash", command: "pwd" } }),
+		]);
+		const old = transport.invoke(IPC_COMMANDS.SET_ACTIVE_TAB, { tabId: "b" });
+		visibility("hidden");
+		clock.now += 60_000;
+		visibility("visible");
+		const fresh = transport.invoke(IPC_COMMANDS.SESSION_SUMMARIES, "peer");
+		socket.serve({ t: "pong" });
+		await expect(old).rejects.toThrow("remote_timeout");
+		const [prompt, upload, tool, stale, latest] = socket.framesOf("inv");
+		socket.serve({ t: "res", id: latest.id, ok: true, v: "new" });
+		socket.serve({ t: "res", id: stale.id, ok: true, v: "old" });
+		for (const call of [prompt, upload, tool]) socket.serve({ t: "res", id: call.id, ok: true, v: "ok" });
+		await expect(fresh).resolves.toBe("new");
+		await expect(writes).resolves.toEqual(["ok", "ok", "ok"]);
+		expect(socket.framesOf("inv")).toHaveLength(5);
+		expect(log.causes).toEqual(["read-timeout"]);
+		stop();
+		transport.close();
+	});
+
 	it("recovers a missed transcript once when the socket answers pings but not the first read", async () => {
 		const { transport, clock, last, sockets } = setup({ onResync: cause => resync.request(cause) });
 		const rows = ["old"];
