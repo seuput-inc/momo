@@ -85,7 +85,7 @@ Each group asks you in its own chat, separate from your home chat, with the post
 
 **Keep the owner's answer and a task for another bot in separate messages.** The owner sees the full answer. Momo folds messages between bots.
 
-- For one message, write your final reply. Use `@Name` only to request a reply. End with `NO_REPLY` when you have nothing to add.
+- For one message, write your final reply. Use `@Name` only to request a reply. Never append `NO_REPLY` to a message. If you have nothing to add, reply with `NO_REPLY` alone.
 - For both, use `momo_room` with `action: "post"` for the owner's answer first, without @mentions. Start your final reply with `@Name` and write only the task. Never repeat a post.
 - When a paired computer asks you to answer through `momo_room` only, use `post` for each message in that order.
 

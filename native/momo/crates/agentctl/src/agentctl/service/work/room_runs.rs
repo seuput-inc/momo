@@ -46,7 +46,19 @@ use crate::agentctl::rules::rooms::{Chain, Mentions, handoffs, mentions_with_car
 use crate::agentctl::service::host::for_session;
 use crate::aimemory::value::iso;
 use crate::routines::room_feeds;
-use crate::schedules::engine::quiet_result;
+use crate::schedules::engine::{quiet_result, without_no_reply_tail};
+
+pub(super) const UNPOSTED: &str = "No reply was posted. Ask the bot to resend just the answer.";
+pub(super) const QUIET_INSTRUCTION: &str =
+    "Never append NO_REPLY to a message. If you have nothing to add, reply with NO_REPLY alone.";
+
+/// A marker after real words is ambiguous. Keep the words out of the room even when
+/// the chat transcript also carries them as prose around a card.
+pub(super) enum RoomReply {
+    Text(String),
+    Quiet,
+    Withheld,
+}
 
 /// How long a question whose run is nowhere (a relaunch, a chat that never came back) waits before it reads failed.
 const LOST_MS: f64 = 60_000.0;
@@ -474,11 +486,14 @@ impl AgentControl {
         with_it.or(open.first()).cloned()
     }
 
-    /// The asked turn as the room keeps it now.
-    pub(super) fn room_turn(&self, ask: &RoomAsk) -> Option<RoomTurn> {
+    fn room_base(&self, ask: &RoomAsk) -> Option<Base> {
         ask_at(self.rooms().find(&ask.room)?, &ask.bot, ask.seq)
             .filter(|base| base.turn.owner_retry == ask.retry)
-            .map(|base| base.turn)
+    }
+
+    /// The asked turn as the room keeps it now.
+    pub(super) fn room_turn(&self, ask: &RoomAsk) -> Option<RoomTurn> {
+        self.room_base(ask).map(|base| base.turn)
     }
 
     /// Record the attempt before crossing a process boundary. Stop or a post that arrived first wins.
@@ -527,7 +542,10 @@ impl AgentControl {
                 });
             if let Some(turn) = turn {
                 turn.delivered = true;
-                turn.error = None;
+                // A late receipt must not erase the reason a completed turn failed.
+                if turn.open() {
+                    turn.error = None;
+                }
                 turn.awaiting_receipt = false;
                 turn.restored = false;
                 wanted = true;
@@ -969,7 +987,8 @@ impl AgentControl {
             return Ok(Some(!turn.posted));
         }
         // The final replay also covers a card-only turn and later updates to a post already received.
-        if answer["state"] == "passed" && answer["uiMessages"].is_array() {
+        let unposted = answer["unposted"] == true;
+        if answer["state"] == "passed" && (unposted || answer["uiMessages"].is_array()) {
             let room = self.rooms().find(&ask.room).cloned();
             if let Some(room) = room
                 && let Some(member) = self
@@ -977,7 +996,12 @@ impl AgentControl {
                     .into_iter()
                     .find(|member| member.id == ask.bot && member.device.as_deref() == Some(device))
             {
-                self.finish_reply(&member, ask, "", RoomUi::from_post(&answer));
+                let reply = if unposted {
+                    RoomReply::Withheld
+                } else {
+                    RoomReply::Quiet
+                };
+                self.finish_reply(&member, ask, reply, RoomUi::from_post(&answer));
                 return Ok(None);
             }
         }
@@ -1336,7 +1360,7 @@ impl AgentControl {
         members: &[Member],
         open: &[Member],
     ) -> String {
-        let mut text = "Momo posts your final reply in this room. End with a line NO_REPLY when you have nothing to add.".to_owned();
+        let mut text = format!("Momo posts your final reply in this room. {QUIET_INSTRUCTION}");
         let others = members.iter().filter(|other| other.id != member.id).count();
         if others == 0 {
             return text;
@@ -1782,7 +1806,7 @@ impl AgentControl {
             self.finish_reply(
                 member,
                 ask,
-                "",
+                RoomReply::Quiet,
                 RoomUi::saved(turn.pending_ui, turn.pending_layout),
             );
             return;
@@ -1894,22 +1918,36 @@ impl AgentControl {
             }
             _ => {}
         }
-        let words = for_session(tab.pin(), self.last_words(tab, outcome)).await;
+        let reply = for_session(tab.pin(), self.last_words(tab, outcome)).await;
         let ui = self
             .room_ui(tab, &ask.mail_id(), &turn.pending_ui, &turn.pending_layout)
             .await;
-        self.finish_reply(member, ask, &words, ui);
+        self.finish_reply(member, ask, reply, ui);
     }
 
     /// Finish a local turn or the final receipt from its paired host. Even a quiet turn can have cards.
-    fn finish_reply(&self, member: &Member, ask: &RoomAsk, words: &str, mut ui: RoomUi) {
+    fn finish_reply(&self, member: &Member, ask: &RoomAsk, reply: RoomReply, mut ui: RoomUi) {
         let end = |state: &str| {
             self.room_end(ask, state, None);
             self.bots_changed();
         };
         // A stop that came first keeps its word: nothing is posted for a turn that is no longer open.
-        let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
+        let Some(base) = self.room_base(ask).filter(|base| base.turn.open()) else {
             return;
+        };
+        let turn = base.turn;
+        let words = match &reply {
+            RoomReply::Text(text) => text.as_str(),
+            RoomReply::Quiet => "",
+            RoomReply::Withheld => {
+                if base.from_owner && !turn.posted {
+                    self.room_end(ask, "failed", Some(UNPOSTED.into()));
+                    self.bots_changed();
+                    return;
+                }
+                ui.layout = Default::default();
+                ""
+            }
         };
         let words = if turn.posted && (turn.handed != 0 || !words.starts_with('@')) {
             ""
@@ -1939,10 +1977,10 @@ impl AgentControl {
     }
 
     /// The whole of a turn's last words: the outcome carries their start, the chat has them all.
-    async fn last_words(&self, tab: &ControlTab, outcome: &RunOutcome) -> String {
+    pub(super) async fn last_words(&self, tab: &ControlTab, outcome: &RunOutcome) -> RoomReply {
         let start = outcome.reply.as_deref().unwrap_or("").trim();
         if start.is_empty() {
-            return String::new();
+            return RoomReply::Quiet;
         }
         let whole = self
             .host
@@ -1962,20 +2000,26 @@ impl AgentControl {
         let words = whole
             .filter(|whole| whole.starts_with(start))
             .unwrap_or(start);
-        if quiet_result(words)
-            || start.contains('\n')
-                && whole.is_some_and(|text| {
-                    quiet_result(text) && text.replace('\n', "") == start.replace('\n', "")
-                })
-        {
-            return String::new();
+        let quiet = quiet_result(words).then_some(words).or_else(|| {
+            whole.filter(|text| {
+                start.contains('\n')
+                    && quiet_result(text)
+                    && text.replace('\n', "") == start.replace('\n', "")
+            })
+        });
+        if let Some(text) = quiet {
+            return if without_no_reply_tail(text).trim().is_empty() {
+                RoomReply::Quiet
+            } else {
+                RoomReply::Withheld
+            };
         }
-        match words.char_indices().nth(POST_MAX - 1) {
+        RoomReply::Text(match words.char_indices().nth(POST_MAX - 1) {
             Some((cut, last)) if cut + last.len_utf8() < words.len() => {
                 format!("{}…", &words[..cut])
             }
             _ => words.to_owned(),
-        }
+        })
     }
 
     // ---- stop -----------------------------------------------------------------------------------------------------------
