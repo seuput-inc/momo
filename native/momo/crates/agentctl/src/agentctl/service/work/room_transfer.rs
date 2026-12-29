@@ -1,0 +1,567 @@
+//! Native owner only. Preview stays read-only. After confirmation, stage and verify on
+//! the paired computer, save the source snapshot, then fence the source *before* any
+//! activation request. A lost answer is not permission to re-enable the source. Only
+//! a durable refusal from the same peer permits rollback. No background retry starts bots.
+
+mod data;
+mod link;
+mod plan;
+mod store;
+
+use crate::relock::Relock;
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use tokio::sync::Mutex;
+
+use super::super::AgentControl;
+use super::super::fail::{Fail, R, fail};
+use crate::agentctl::journal::items::transfer::Binding;
+use crate::agentctl::journal::rooms::{RoomRecord, RoomTransfer};
+use crate::ipc::IpcContext;
+use plan::Plan;
+use store::Store;
+
+const OUTGOING: &str = "outgoing.json";
+
+pub(in crate::agentctl::service) struct Transfers {
+    store: Store,
+    owner: Mutex<Option<Attempt>>,
+    preparing: std::sync::Mutex<Option<Attempt>>,
+    incoming: Mutex<HashMap<String, Offer>>,
+}
+
+impl Transfers {
+    pub(in crate::agentctl::service) fn new(items: Option<&Path>) -> Self {
+        Self {
+            store: Store::new(items),
+            owner: Mutex::default(),
+            preparing: Default::default(),
+            incoming: Mutex::default(),
+        }
+    }
+}
+
+// A transfer can upload only the bytes previewed by this peer. Keep one incomplete
+// upload per computer. A restart discards it before any source-side changes.
+struct Offer {
+    token: String,
+    digest: String,
+    expected: String,
+    upload: Option<link::Upload>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Attempt {
+    plan: Plan,
+    token: String,
+    name: String,
+    digest: String,
+    /// Fingerprint of the destination's exact release plan and roster.
+    expected: String,
+    phase: Phase,
+    fenced: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    Pending,
+    Moved,
+    Aborted,
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> R<T> {
+    serde_json::from_value(value).map_err(|_| Fail::other("Invalid group transfer request."))
+}
+
+struct Preparing<'a>(&'a Transfers);
+impl Drop for Preparing<'_> {
+    fn drop(&mut self) {
+        self.0.preparing.relock().take();
+    }
+}
+
+impl AgentControl {
+    pub(super) fn room_writable(&self, id: &str) -> R<()> {
+        if self
+            .transfers
+            .preparing
+            .relock()
+            .as_ref()
+            .is_some_and(|a| a.plan.id == id)
+        {
+            return Err(busy());
+        }
+        Ok(())
+    }
+}
+
+fn busy() -> Fail {
+    Fail::other("A group transfer is already in progress. Retry after it finishes.")
+}
+
+impl AgentControl {
+    #[cfg(test)]
+    pub(crate) async fn room_transfer(&self, request: Value) -> R<Value> {
+        let ctx = IpcContext {
+            caller: decode(json!({"key":"fixture","window":1}))?,
+            user_data: self
+                .rooms()
+                .files()
+                .and_then(|p| p.parent().map(Path::to_owned)),
+        };
+        self.room_transfer_at(&ctx, request).await
+    }
+
+    pub(crate) async fn room_transfer_at(&self, ctx: &IpcContext, mut request: Value) -> R<Value> {
+        if ctx.caller.desktop_window().is_none() {
+            return fail("Open this computer’s desktop window.");
+        }
+        if request["step"] == "archive" {
+            return self.transfer_archive(request["id"].as_str().unwrap_or_default());
+        }
+        let mut preview = self.transfers.owner.try_lock().map_err(|_| busy())?;
+        let store = &self.transfers.store;
+        let saved: Option<Attempt> = store.load(OUTGOING)?;
+        let step = request["step"].take();
+        if step == "status" {
+            let mut state = self.bots_state();
+            state["roomTransfers"] = Value::Array(
+                saved
+                    .iter()
+                    .filter(|a| a.phase == Phase::Pending)
+                    .map(|a| {
+                        let mut info = json!(a.plan);
+                        info["name"] = json!(a.name);
+                        info["token"] = json!(a.token);
+                        info
+                    })
+                    .collect(),
+            );
+            return Ok(state);
+        }
+        let token = request["token"].take();
+        if matches!(step.as_str(), Some("resume" | "abort")) {
+            request.as_object_mut().map(|map| map.remove("name"));
+        }
+        let fields = request
+            .as_object_mut()
+            .ok_or_else(|| Fail::other("Invalid transfer."))?;
+        for key in ["action", "step", "token"] {
+            fields.remove(key);
+        }
+        let plan: Plan = decode(request)?;
+        if let Some(attempt) = saved {
+            if token == attempt.token
+                && plan == attempt.plan
+                && matches!(step.as_str(), Some("commit" | "resume" | "abort"))
+            {
+                if attempt.phase == Phase::Pending
+                    && step != "abort"
+                    && !attempt.fenced
+                    && self.rooms().all().iter().any(|r| r.id == plan.id)
+                {
+                    // We crashed after recording the intent, before parking the source.
+                    // Never publish a now-stale snapshot on this retry.
+                    *self.transfers.preparing.relock() = Some(attempt.clone());
+                    let _preparing = Preparing(&self.transfers);
+                    if momo_base::sha256_hex(&self.capture(ctx, &plan).await?) != attempt.digest {
+                        return fail(
+                            "The original group changed. Cancel this transfer and preview again.",
+                        );
+                    }
+                    return self.continue_transfer(attempt, false).await;
+                }
+                return self.continue_transfer(attempt, step == "abort").await;
+            }
+            if attempt.phase == Phase::Pending {
+                return Err(busy());
+            }
+        }
+        if step == "preview" {
+            *preview = None;
+            let result = self.preview_transfer(ctx, plan).await;
+            let mut state = self.bots_state();
+            match result {
+                Ok((attempt, warnings)) => {
+                    state["roomTransfer"] = json!({"phase":"preview","token":attempt.token,"warnings":warnings,"blockers":[]});
+                    *preview = Some(attempt);
+                }
+                Err(error) => {
+                    state["roomTransfer"] = json!({"phase":"preview","token":"","warnings":[],"blockers":[error.message()]});
+                }
+            }
+            return Ok(state);
+        }
+        let Some(attempt) = preview
+            .as_ref()
+            .filter(|a| a.plan == plan && token == a.token && step == "commit")
+        else {
+            return fail("Preview the exact group transfer before confirming.");
+        };
+        *self.transfers.preparing.relock() = Some(attempt.clone());
+        let _preparing = Preparing(&self.transfers);
+        let bytes = self.capture(ctx, &plan).await?;
+        if momo_base::sha256_hex(&bytes) != attempt.digest {
+            return fail("The source changed. Preview the group again.");
+        }
+        self.send_snapshot(&plan.target, &attempt.token, &bytes)
+            .await?;
+        let ack = self
+            .transfer_rpc(
+                &plan.target,
+                &attempt.token,
+                json!({
+                    "step":"stage","expected":attempt.expected, "digest":attempt.digest
+                }),
+            )
+            .await?;
+        if ack["staged"] != attempt.digest {
+            return fail("The destination did not verify the group snapshot.");
+        }
+        // No await between the final comparison, the recovery record and the source fence.
+        if self.capture(ctx, &plan).await? != bytes {
+            return fail("The source changed during transfer. Preview the group again.");
+        }
+        store.archive(&bytes)?;
+        let attempt = preview.take().expect("checked preview");
+        store.save(OUTGOING, &attempt)?;
+        self.continue_transfer(attempt, false).await
+    }
+
+    async fn preview_transfer(&self, ctx: &IpcContext, plan: Plan) -> R<(Attempt, Vec<String>)> {
+        let room = self.transfer_source(&plan)?;
+        let digest = momo_base::sha256_hex(&self.capture(ctx, &plan).await?);
+        let mut entropy = [0; 32];
+        crate::sys::random(&mut entropy)
+            .map_err(|_| Fail::other("Could not create a transfer id."))?;
+        let token = momo_base::hex(&entropy);
+        let response = self
+            .transfer_rpc(
+                &plan.target,
+                &token,
+                json!({
+                    "step":"preview","plan":plan,"name":room.name,"digest":digest
+                }),
+            )
+            .await?;
+        let expected = response["expected"]
+            .as_str()
+            .filter(|hash| link::digest(hash))
+            .ok_or_else(|| Fail::other("The destination did not confirm the preview."))?
+            .to_owned();
+        let warnings: Vec<String> = decode(response["warnings"].clone())?;
+        Ok((
+            Attempt {
+                plan,
+                token,
+                name: room.name,
+                digest,
+                expected,
+                phase: Phase::Pending,
+                fenced: false,
+            },
+            warnings,
+        ))
+    }
+
+    async fn continue_transfer(&self, mut attempt: Attempt, abort: bool) -> R<Value> {
+        let mut warnings = vec![];
+        if attempt.phase == Phase::Pending {
+            match self.resolve(&mut attempt, abort).await {
+                Ok(phase) => {
+                    attempt.phase = phase;
+                    self.transfers.store.save(OUTGOING, &attempt)?;
+                }
+                Err(error) => warnings.push(error.message()),
+            }
+        }
+        let mut state = self.bots_state();
+        if attempt.phase == Phase::Moved {
+            state["madeRoom"] = json!({"id":attempt.plan.id,"device":attempt.plan.target});
+        }
+        state["roomTransfer"] =
+            json!({"phase":attempt.phase,"token":attempt.token,"warnings":warnings,"blockers":[]});
+        Ok(state)
+    }
+
+    async fn resolve(&self, attempt: &mut Attempt, abort: bool) -> R<Phase> {
+        let bytes = self.transfers.store.snapshot(&attempt.digest)?;
+        if !abort {
+            self.fence(attempt, &bytes)?;
+            attempt.fenced = true;
+            self.transfers.store.save(OUTGOING, attempt)?;
+            self.bots_changed();
+        }
+        let result = self
+            .transfer_rpc(
+                &attempt.plan.target,
+                &attempt.token,
+                json!({
+                    "step":if abort {"abort"} else {"activate"}, "digest":attempt.digest
+                }),
+            )
+            .await?;
+        match result["phase"].as_str() {
+            Some("moved") => Ok(Phase::Moved),
+            Some("aborted") if abort => {
+                if attempt.fenced || !self.rooms().all().iter().any(|r| r.id == attempt.plan.id) {
+                    self.restore(attempt, &bytes)?;
+                }
+                self.bots_changed();
+                Ok(Phase::Aborted)
+            }
+            _ => fail("The transfer is still pending. Retry on this computer."),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Receipt {
+    binding: Option<Binding>,
+    digest: String,
+    expected: String,
+    phase: Decision,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+enum Decision {
+    Staged,
+    Publishing,
+    Moved,
+    Aborted,
+}
+
+impl AgentControl {
+    /// Only bots_from supplies the authenticated peer. No device or file path from
+    /// the request can select a different computer's upload or decision.
+    pub(super) async fn receive_transfer(&self, request: Value, peer: &str) -> R<Value> {
+        let token = link::check(&request, peer)?;
+        if request["step"] == "stage" {
+            let proof = self
+                .transfer_rpc(
+                    peer,
+                    &token,
+                    json!({
+                        "step":"confirmed","digest":request["digest"],"expected":request["expected"]
+                    }),
+                )
+                .await?;
+            if proof["confirmed"] != true {
+                return fail("Only the owner can stage the approved group.");
+            }
+        }
+        if request["step"] == "activate" {
+            // The link tells us who sent this, not whether that computer's owner
+            // approved this exact snapshot and has fenced its old room.
+            let proof = self
+                .transfer_rpc(
+                    peer,
+                    &token,
+                    json!({"step":"attest","digest":request["digest"]}),
+                )
+                .await?;
+            if proof["fenced"] != true {
+                return fail("The original owner has not confirmed the switch.");
+            }
+        }
+        let control = self.clone();
+        let peer = peer.to_owned();
+        tokio::task::spawn_blocking(move || control.receive_part(request, &peer))
+            .await
+            .map_err(|_| Fail::other("Group transfer interrupted."))?
+    }
+
+    fn receive_part(&self, request: Value, peer: &str) -> R<Value> {
+        let token = link::check(&request, peer)?;
+        if request["step"] == "confirmed" {
+            let approved = self.transfers.preparing.relock();
+            let confirmed = approved.as_ref().is_some_and(|a| {
+                a.plan.target == peer
+                    && a.token == token
+                    && request["digest"] == a.digest
+                    && request["expected"] == a.expected
+            });
+            return Ok(link::reply(&token, json!({"confirmed":confirmed})));
+        }
+        if request["step"] == "attest" {
+            let approved: Attempt = self
+                .transfers
+                .store
+                .load::<Attempt>(OUTGOING)?
+                .filter(|a| {
+                    a.fenced
+                        && a.phase == Phase::Pending
+                        && a.plan.target == peer
+                        && a.token == token
+                        && request["digest"] == a.digest
+                })
+                .ok_or_else(|| Fail::other("No owner confirmation for this group."))?;
+            let fenced = !self
+                .rooms()
+                .all()
+                .iter()
+                .any(|room| room.id == approved.plan.id);
+            return Ok(link::reply(&token, json!({"fenced":fenced})));
+        }
+        let mut uploads = self.transfers.incoming.try_lock().map_err(|_| busy())?;
+        let key = format!(
+            "{}.json",
+            momo_base::sha256_hex(json!([peer, token]).to_string().as_bytes())
+        );
+        let store = &self.transfers.store;
+        let step = request["step"].as_str().unwrap_or_default();
+        let offer = || Fail::other("Preview the group on both computers again.");
+        let result = match step {
+            "preview" => {
+                let plan: Plan = decode(request["plan"].clone())?;
+                let room = self
+                    .across()
+                    .copies
+                    .room(peer, &plan.id)
+                    .cloned()
+                    .ok_or_else(|| {
+                        Fail::other("Refresh the source computer's groups and retry.")
+                    })?;
+                let members: Vec<String> = decode(room["members"].clone())?;
+                plan.check(&members)?;
+                let name = room["name"]
+                    .as_str()
+                    .filter(|_| room["name"] == request["name"])
+                    .ok_or_else(|| {
+                        Fail::other("The source group changed. Refresh it and retry.")
+                    })?;
+                let (expected, warnings) = self.destination(peer, &plan, name)?;
+                let digest = request["digest"]
+                    .as_str()
+                    .filter(|d| link::digest(d))
+                    .ok_or_else(offer)?;
+                uploads.insert(
+                    peer.into(),
+                    Offer {
+                        token: token.clone(),
+                        digest: digest.into(),
+                        expected: expected.clone(),
+                        upload: None,
+                    },
+                );
+                json!({"expected":expected,"warnings":warnings})
+            }
+            "begin" => {
+                let held = uploads
+                    .get_mut(peer)
+                    .filter(|held| held.token == token && request["digest"] == held.digest)
+                    .ok_or_else(offer)?;
+                held.upload = Some(link::Upload::begin(&token, &request)?);
+                json!({})
+            }
+            "part" => {
+                uploads
+                    .get_mut(peer)
+                    .and_then(|held| held.upload.as_mut())
+                    .ok_or_else(|| Fail::other("Start the transfer again."))?
+                    .append(&token, &request)?;
+                json!({})
+            }
+            "stage" => {
+                let held = uploads
+                    .get_mut(peer)
+                    .filter(|held| {
+                        held.token == token
+                            && request["expected"] == held.expected
+                            && request["digest"] == held.digest
+                    })
+                    .ok_or_else(offer)?;
+                let bytes = held.upload.take().ok_or_else(offer)?.finish(&token)?;
+                let expected = held.expected.as_str();
+                let rooms = self.verify(peer, &bytes, expected)?;
+                let digest = store.archive(&bytes)?;
+                let directory = store.directory(&key)?;
+                rooms.stage(&directory).map_err(Fail::other)?;
+                let binding = self.stage_board(&directory, &token, &bytes)?;
+                match store.load::<Receipt>(&key)? {
+                    None => store.save(
+                        &key,
+                        &Receipt {
+                            binding,
+                            digest: digest.clone(),
+                            expected: expected.into(),
+                            phase: Decision::Staged,
+                        },
+                    )?,
+                    Some(old)
+                        if old.digest == digest
+                            && old.expected == expected
+                            && old.phase == Decision::Staged => {}
+                    Some(_) => return fail("The transfer was already decided."),
+                }
+                json!({"staged":digest})
+            }
+            "activate" | "abort" => {
+                let mut receipt: Receipt = store
+                    .load(&key)?
+                    .filter(|r: &Receipt| request["digest"] == r.digest)
+                    .ok_or_else(|| Fail::other("No matching staged transfer."))?;
+                if receipt.phase == Decision::Publishing {
+                    // A crash can leave the publication receipt behind the room journal.
+                    // A new post must never be mistaken for a failed publication.
+                    let staged =
+                        RoomTransfer::staged(&store.directory(&key)?).map_err(Fail::other)?;
+                    if self
+                        .rooms()
+                        .transfer_applied(&staged)
+                        .map_err(Fail::other)?
+                    {
+                        receipt.phase = Decision::Moved;
+                        store.save(&key, &receipt)?;
+                        self.bots_changed();
+                    }
+                }
+                if step == "abort" && receipt.phase == Decision::Staged {
+                    receipt.phase = Decision::Aborted;
+                }
+                if receipt.phase == Decision::Aborted {
+                    // A prior directory sync may have failed after the rename. Reconfirm
+                    // durability before ever authorizing a source to resume.
+                    store.save(&key, &receipt)?;
+                    if let Some(binding) = &receipt.binding {
+                        crate::agentctl::journal::items::transfer::Archive::rollback(
+                            &store.directory(&key)?,
+                            &mut self.items(),
+                            binding,
+                        )
+                        .map_err(|_| Fail::other("Could not close the staged board."))?;
+                    }
+                    json!({"phase":"aborted"})
+                } else {
+                    if receipt.phase != Decision::Moved {
+                        if step == "abort" {
+                            return fail("Publication has started. Resume the transfer to finish.");
+                        }
+                        let bytes = store.snapshot(&receipt.digest)?;
+                        if receipt.phase == Decision::Staged {
+                            if self.verify(peer, &bytes, &receipt.expected)?
+                                != RoomTransfer::staged(&store.directory(&key)?)
+                                    .map_err(Fail::other)?
+                            {
+                                return fail("The destination group changed during staging.");
+                            }
+                            receipt.phase = Decision::Publishing;
+                            store.save(&key, &receipt)?;
+                        }
+                        self.install(peer, &key, &bytes, &receipt)?;
+                        receipt.phase = Decision::Moved;
+                        store.save(&key, &receipt)?;
+                        self.bots_changed();
+                    }
+                    json!({"phase":"moved"})
+                }
+            }
+            _ => return fail("Unknown group transfer step."),
+        };
+        Ok(link::reply(&token, result))
+    }
+}

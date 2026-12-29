@@ -1,0 +1,502 @@
+use super::paired::{Link, computer};
+use super::*;
+
+struct Pair {
+    win: Team,
+    mac: Team,
+    link: Link,
+    roots: [Scratch; 2],
+}
+
+impl Pair {
+    async fn new() -> Self {
+        let roots = [Scratch::new(), Scratch::new()];
+        let link = Link::default();
+        let mut win = computer(&roots[0], &link, "from", &["Ada", "Bo"]).await;
+        let mac = computer(&roots[1], &link, "to", &["Ada", "Cy", "Dee"]).await;
+        win.follows("from", "to", &mac).await;
+        win.group(&[
+            &win.ids["Ada"].clone(),
+            &win.ids["Bo"].clone(),
+            &mac.ids["Cy"],
+        ])
+        .await;
+        win.control.rooms().change(&win.room, |room| {
+            room.post(RoomMessage {
+                id: "p1".into(),
+                text: "retained".into(),
+                author: "owner".into(),
+                ..Default::default()
+            });
+        });
+        mac.second_group(&["Ada", "Dee"]);
+        win.follows("from", "to", &mac).await;
+        mac.follows("to", "from", &win).await;
+        Self {
+            win,
+            mac,
+            link,
+            roots,
+        }
+    }
+
+    fn request(&self) -> Value {
+        json!({"action":"roomTransfer","step":"preview","id":self.win.room,"target":"to",
+            "mapping":{(self.win.ids["Ada"].clone()):self.mac.ids["Ada"],(self.win.ids["Bo"].clone()):self.win.ids["Bo"],
+                (self.mac.ids["Cy"].clone()):self.mac.ids["Cy"]},
+            "leader":self.mac.ids["Ada"],"release":["room-two"]})
+    }
+
+    async fn confirm(&self) -> Value {
+        let mut request = self.request();
+        let preview = self
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(preview["roomTransfer"]["blockers"], json!([]), "{preview}");
+        request["step"] = json!("commit");
+        request["token"] = preview["roomTransfer"]["token"].clone();
+        request
+    }
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        self.link.lock().unwrap().clear();
+        self.win.control.host.port().close();
+        self.mac.control.host.port().close();
+    }
+}
+
+#[tokio::test]
+async fn transfer_preview_requires_exact_ids_owner_and_explicit_release() {
+    let pair = Pair::new().await;
+    let before = pair.win.record();
+    let request = pair.request();
+    let ctl = &pair.win.control;
+    assert!(ctl.bots_command(request.clone()).await.is_err());
+    assert!(
+        ctl.bots_from(request.clone(), "to", "Mac", None)
+            .await
+            .is_err()
+    );
+    assert!(
+        ctl.bots_from(
+            json!({"action":"roomTransferPeer","version":0}),
+            "to",
+            "Mac",
+            None
+        )
+        .await
+        .is_err()
+    );
+    for (field, bad) in [
+        ("release", json!([])),
+        ("leader", json!("Ada")),
+        ("mapping", json!({})),
+    ] {
+        let mut invalid = request.clone();
+        invalid[field] = bad;
+        let answer = ctl.room_transfer(invalid).await.unwrap();
+        assert_eq!(answer["roomTransfer"]["token"], "");
+    }
+    let mut approved = pair.confirm().await;
+    for step in ["stage", "activate"] {
+        let forged = json!({"action":"roomTransferPeer", "version":1, "token":approved["token"],
+            "step":step, "digest":"0".repeat(64), "expected":"0".repeat(64)});
+        assert!(
+            pair.mac
+                .control
+                .bots_from(forged, "from", "source", None)
+                .await
+                .is_err()
+        );
+    }
+    approved["release"] = json!([]);
+    assert!(ctl.room_transfer(approved).await.is_err());
+    let stale = pair.confirm().await;
+    ctl.rooms()
+        .change(&pair.win.room, |room| room.name = "changed".into());
+    assert!(ctl.room_transfer(stale).await.is_err());
+    assert_eq!(pair.win.record().messages, before.messages);
+    assert_eq!(pair.mac.control.rooms().all().len(), 1);
+    for root in &pair.roots {
+        assert!(!root.0.join("room-transfers").exists());
+    }
+}
+
+impl Pair {
+    async fn release(&mut self, source: bool) {
+        let (team, other, id) = if source {
+            (&mut self.win, &self.mac, "from")
+        } else {
+            (&mut self.mac, &self.win, "to")
+        };
+        self.link.lock().unwrap().remove(id);
+        let previous = std::mem::replace(&mut team.control, other.control.clone());
+        let old = Arc::downgrade(&previous.0);
+        previous.host.port().close();
+        drop(previous);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while old.upgrade().is_some() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("release previous bot service");
+    }
+
+    /// Reopen from the original files with a link that can lose a request *or* just its reply.
+    async fn reopen_source(&mut self, cut: &str) {
+        let cut = cut.to_owned();
+        self.release(true).await;
+        let link = self.link.clone();
+        let chats = Chats::default();
+        let away = move |method: &str, args: &Value| -> Option<Away> {
+            if method != "botsCommand" {
+                return None;
+            }
+            let target = link.lock().unwrap().get("to").cloned()?;
+            let request = args["request"].clone();
+            let cut = cut.clone();
+            Some(Box::pin(async move {
+                let activate = request["step"] == "activate";
+                if activate && cut == "request" {
+                    return Err("connection lost".into());
+                }
+                let result = target
+                    .bots_from(request, "from", "from", None)
+                    .await
+                    .map_err(|e| e.message())?;
+                if activate && cut == "answer" {
+                    return Err("reply lost".into());
+                }
+                Ok(result)
+            }))
+        };
+        let (control, asked) = rig_away(
+            world(&chats),
+            Caps::default(),
+            &kept_files(&self.roots[0]),
+            system_clock(),
+            bots_main(Mails::default(), fake(&chats)),
+            away,
+        );
+        self.link.lock().unwrap().insert("from", control.clone());
+        self.win.control = control;
+        self.win.asked = asked;
+        self.win.chats = chats;
+        self.win.follows("from", "to", &self.mac).await;
+        self.mac.follows("to", "from", &self.win).await;
+    }
+
+    async fn reopen_target(&mut self) {
+        self.release(false).await;
+        let mut mac = computer(&self.roots[1], &self.link, "to", &[]).await;
+        mac.ids = self.mac.ids.clone();
+        mac.room = self.win.room.clone();
+        self.mac = mac;
+    }
+}
+
+#[tokio::test]
+async fn transfer_refuses_stale_room_chat_links() {
+    let pair = Pair::new().await;
+    pair.win.control.rooms().change(&pair.win.room, |room| {
+        room.threads
+            .insert(pair.win.ids["Ada"].clone(), "unregistered".into());
+    });
+    let preview = pair
+        .win
+        .control
+        .room_transfer(pair.request())
+        .await
+        .unwrap();
+    assert_eq!(preview["roomTransfer"]["token"], "");
+    assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+}
+
+#[tokio::test]
+async fn transfer_rechecks_the_target_after_confirmation() {
+    let pair = Pair::new().await;
+    let before = pair.win.record();
+    let approved = pair.confirm().await;
+    pair.mac.control.rooms().change("room-two", |room| {
+        room.post(RoomMessage {
+            id: "later".into(),
+            text: "kept".into(),
+            author: "owner".into(),
+            ..Default::default()
+        });
+    });
+    let outcome = pair.win.control.room_transfer(approved).await;
+    assert!(outcome.is_err());
+    assert_eq!(pair.win.record(), before);
+    assert_eq!(
+        pair.mac.control.rooms().find("room-two").unwrap().messages[0].text,
+        "kept"
+    );
+    assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+}
+
+#[tokio::test]
+async fn transfer_lost_activation_or_ack_reopens_exactly_one_owner() {
+    for (cut, recovery, phase) in [
+        ("request", "abort", "aborted"),
+        ("request", "resume", "moved"),
+        ("answer", "abort", "moved"),
+        ("answer", "resume", "moved"),
+    ] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source(cut).await;
+        let before = pair.win.record();
+        let mut request = pair.confirm().await;
+        let answer = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(answer["roomTransfer"]["phase"], "pending", "{answer}");
+        assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+        assert_eq!(
+            pair.mac.control.rooms().find(&pair.win.room).is_some(),
+            cut == "answer"
+        );
+        let post = json!({"action":"roomPost","id":pair.win.room,"text":"should not run"});
+        assert!(pair.win.control.bots_command(post).await.is_err());
+        pair.reopen_target().await;
+        pair.reopen_source("").await;
+        let status = pair
+            .win
+            .control
+            .room_transfer(json!({"action":"roomTransfer","step":"status"}))
+            .await
+            .unwrap();
+        assert_eq!(status["roomTransfers"][0]["token"], request["token"]);
+        request["step"] = json!(recovery);
+        for _ in 0..2 {
+            let answer = pair
+                .win
+                .control
+                .room_transfer(request.clone())
+                .await
+                .unwrap();
+            assert_eq!(
+                answer["roomTransfer"]["phase"], phase,
+                "{cut} {recovery}: {}",
+                answer["roomTransfer"]
+            );
+            if phase == "moved" {
+                assert_eq!(
+                    answer["madeRoom"],
+                    json!({"id":pair.win.room,"device":"to"})
+                );
+                assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+                let moved = pair.mac.record();
+                assert_eq!(moved.id, before.id);
+                assert_eq!(moved.messages, before.messages);
+                assert_eq!(moved.reply_mode, format!("bot:{}", pair.mac.ids["Ada"]));
+                assert_eq!(
+                    moved.members,
+                    vec![
+                        pair.mac.ids["Ada"].clone(),
+                        pair.win.ids["Bo"].clone(),
+                        pair.mac.ids["Cy"].clone()
+                    ]
+                );
+                let rooms = pair.mac.control.rooms();
+                assert_eq!(rooms.all().len(), 2);
+                assert_eq!(
+                    rooms.find("room-two").unwrap().members,
+                    vec![pair.mac.ids["Dee"].clone()]
+                );
+            } else {
+                assert_eq!(pair.win.record(), before);
+                assert!(pair.mac.control.rooms().find(&pair.win.room).is_none());
+                assert_eq!(
+                    pair.mac
+                        .control
+                        .rooms()
+                        .find("room-two")
+                        .unwrap()
+                        .members
+                        .len(),
+                    2
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn transfer_offline_source_defers_only_its_member_until_reconnection() {
+    let mut pair = Pair::new().await;
+    let approved = pair.confirm().await;
+    let (answer, duplicate) = tokio::join!(
+        pair.win.control.room_transfer(approved.clone()),
+        pair.win.control.room_transfer(approved)
+    );
+    assert!(duplicate.is_err() || answer.is_err());
+    let answer = answer.or(duplicate).unwrap();
+    assert_eq!(answer["roomTransfer"]["phase"], "moved", "{answer}");
+    pair.mac.room = pair.win.room.clone();
+    pair.mac.follows("to", "from", &pair.win).await;
+    pair.mac.goes_offline("from");
+    pair.mac.post("@Ada @Bo begin").await;
+    pair.mac.working(&["Ada"], 1).await;
+    assert_eq!(pair.mac.asked_last().len(), 2);
+    assert!(
+        pair.mac
+            .record()
+            .open_turns(Some(&pair.win.ids["Bo"]))
+            .next()
+            .is_some()
+    );
+    pair.mac.follows("to", "from", &pair.win).await;
+    pair.mac
+        .until("retained member received the question", |team| {
+            team.record().threads.contains_key(&pair.win.ids["Bo"])
+        })
+        .await;
+    let path = pair.mac.record().threads[&pair.win.ids["Bo"]].clone();
+    assert_eq!(pair.win.mailed(&tab_id(&path)).len(), 1);
+}
+
+#[tokio::test]
+async fn transfer_preserves_files_memory_and_other_target_records() {
+    use momo_remote::web::uploads::LOCAL_DEVICE;
+    use std::{fs, path::PathBuf};
+
+    let pair = Pair::new().await;
+    let memory = |team: &Team| {
+        PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("MEMORY.md")
+    };
+    let old = memory(&pair.win);
+    let new = memory(&pair.mac);
+    let topic = new.parent().unwrap().join("memory/existing.md");
+    fs::create_dir_all(topic.parent().unwrap()).unwrap();
+    fs::write(&topic, b"keep").unwrap();
+    fs::write(&old, b"persistent").unwrap();
+    fs::write(&new, b"different").unwrap();
+    let file =
+        super::files::upload(&pair.roots[0].0, LOCAL_DEVICE, "note.txt", b"attachment").await;
+    pair.win.update(json!({"replyMode":"mentions"})).await;
+    pair.win
+        .post_files("file", json!(LOCAL_DEVICE), &[&file])
+        .await
+        .unwrap();
+    pair.win
+        .update(json!({"replyMode":format!("bot:{}",pair.win.ids["Ada"])}))
+        .await;
+    let room = pair.win.record();
+    let file = room.messages.last().unwrap().attachments[0].clone();
+    let request = pair.confirm().await;
+    assert!(pair.win.control.room_transfer(request).await.is_err());
+    assert_eq!(fs::read(&new).unwrap(), b"different");
+    assert_eq!(pair.win.record(), room);
+    fs::remove_file(&new).unwrap();
+    let request = pair.confirm().await;
+    let moved = pair.win.control.room_transfer(request).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    assert_eq!(fs::read(&old).unwrap(), b"persistent");
+    assert_eq!(fs::read(&new).unwrap(), b"persistent");
+    assert_eq!(fs::read(&topic).unwrap(), b"keep");
+    let root = pair.mac.control.rooms().files().unwrap();
+    assert_eq!(fs::read(file.at(&root).unwrap()).unwrap(), b"attachment");
+}
+
+#[tokio::test]
+async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
+    let roots = [Scratch::new(), Scratch::new()];
+    let link = Link::default();
+    let names = ["Leader", "Analyst", "Writer", "Artist", "Paused"];
+    let mut win = computer(
+        &roots[0],
+        &link,
+        "from",
+        &["Leader", "Analyst", "Writer", "Artist", "Paused", "Local"],
+    )
+    .await;
+    let mut mac = computer(
+        &roots[1],
+        &link,
+        "to",
+        &[
+            "Leader", "Analyst", "Writer", "Artist", "Paused", "Resident",
+        ],
+    )
+    .await;
+    let members: Vec<_> = win.ids.values().chain(mac.ids.values()).cloned().collect();
+    let mapping: BTreeMap<_, _> = members.iter().map(|id| (id.clone(), id.clone())).collect();
+    let roles: BTreeMap<_, _> = names
+        .iter()
+        .map(|name| (win.ids[*name].clone(), mac.ids[*name].clone()))
+        .collect();
+    win.follows("from", "to", &mac).await;
+    win.group(&members.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+    win.control.rooms().change(&win.room, |room| {
+        for id in &members {
+            room.post(RoomMessage {
+                id: format!("post-{id}"),
+                text: format!("original-{id}"),
+                author: id.clone(),
+                ..Default::default()
+            });
+            room.seen.insert(id.clone(), room.last_seq);
+        }
+    });
+    mac.room = win.room.clone();
+    mac.follows("to", "from", &win).await;
+    let mut request = json!({"action":"roomTransfer","step":"preview","id":win.room,"target":"to","mapping":mapping,
+        "roles":roles,"paused":[win.ids["Paused"],mac.ids["Paused"]],"leader":mac.ids["Leader"],"release":[]});
+    let refused = win.control.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(refused["roomTransfer"]["token"], "");
+    for team in [&win, &mac] {
+        team.command(json!({"action":"update","id":team.ids["Paused"],"paused":true}))
+            .await;
+    }
+    win.follows("from", "to", &mac).await;
+    mac.follows("to", "from", &win).await;
+    let before = win.record();
+    let preview = win.control.room_transfer(request.clone()).await.unwrap();
+    assert_eq!(
+        preview["roomTransfer"]["blockers"],
+        json!([]),
+        "{}",
+        preview["roomTransfer"]
+    );
+    request["step"] = json!("commit");
+    request["token"] = preview["roomTransfer"]["token"].clone();
+    let answer = win.control.room_transfer(request).await.unwrap();
+    assert_eq!(
+        answer["roomTransfer"]["phase"], "moved",
+        "{}",
+        answer["roomTransfer"]
+    );
+    let result = mac.record();
+    assert_eq!(result.members.len(), 7);
+    assert!(mac.ids.values().all(|id| result.members.contains(id)));
+    assert!(result.members.contains(&win.ids["Local"]));
+    assert_eq!(result.messages, before.messages);
+    assert_eq!(result.seen, before.seen);
+    assert_eq!(result.reply_mode, format!("bot:{}", mac.ids["Leader"]));
+    assert!(win.control.bot_by_id(&win.ids["Paused"]).unwrap().paused);
+    assert!(mac.control.bot_by_id(&mac.ids["Paused"]).unwrap().paused);
+    let archive = mac
+        .control
+        .room_transfer(json!({"action":"roomTransfer","step":"archive","id":mac.room}))
+        .await
+        .unwrap();
+    assert_eq!(archive["roomArchive"]["mapping"], json!(roles));
+    assert_eq!(
+        archive["roomArchive"]["boards"].as_array().unwrap().len(),
+        5
+    );
+    link.lock().unwrap().clear();
+    win.control.host.port().close();
+    mac.control.host.port().close();
+}

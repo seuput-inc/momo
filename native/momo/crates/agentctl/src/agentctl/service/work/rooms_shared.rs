@@ -353,6 +353,9 @@ impl AgentControl {
         id: &str,
         members: &[String],
     ) -> R<MutexGuard<'_, Rooms>> {
+        if at.is_none() {
+            self.room_writable(id)?;
+        }
         let away: Vec<_> = {
             let across = self.across();
             let kept = at.and_then(|device| across.copies.room(device, id));

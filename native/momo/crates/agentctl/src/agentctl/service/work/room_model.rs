@@ -229,6 +229,7 @@ impl AgentControl {
         let Some(room) = self.rooms().find(id).cloned() else {
             return refuse(GONE, "That group is gone.");
         };
+        self.room_writable(&room.id)?;
         let members = self.room_members_of(&room);
         let each = members.iter().map(|member| async {
             let reason = self.member_model(member, &request["model"]).await?;

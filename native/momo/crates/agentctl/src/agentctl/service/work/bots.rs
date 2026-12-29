@@ -2827,6 +2827,7 @@ impl AgentControl {
             .unwrap_or("")
             .to_owned();
         match action.as_str() {
+            "roomTransferPeer" => return self.receive_transfer(request, device).await,
             "roomCanJoin" => return self.room_can_join(&request, device, device_name),
             "roomInvite" => return self.room_invite_from(&request, device, device_name).await,
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
