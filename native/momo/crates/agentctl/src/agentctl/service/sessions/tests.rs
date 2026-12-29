@@ -4035,10 +4035,15 @@ async fn an_app_command_right_after_a_cancelled_one_opens_its_own_background_ses
 async fn home_learning_new_worker_inherits_a_private_openers_veto() {
     use crate::agentctl::service::home_repo::tests::Fixture;
     let fixture = Fixture::new().await;
+    // Home requires an absolute cwd. The fake host's default "/w" has no drive on Windows.
+    let workspace = tempfile::tempdir().unwrap();
+    let folder = workspace.path();
     let mut parent = tab("a", "provider-thread");
+    parent["cwd"] = json!(folder);
     parent["backend"] = json!({"kind":"provider_cli","provider":"codex"});
     parent["laneTab"] = json!("parent-lane");
-    let mut worker = tab("c1", "/s/child.jsonl");
+    let mut worker = tab("c1", folder.join("child.jsonl").to_str().unwrap());
+    worker["cwd"] = json!(folder);
     worker["laneTab"] = json!("child-lane");
     let (control, _) = rig(
         87_417,
@@ -4061,7 +4066,7 @@ async fn home_learning_new_worker_inherits_a_private_openers_veto() {
         .run(
             "a",
             "momo_session_open",
-            json!({"message":"Investigate","folder":"/w"}),
+            json!({"message":"Investigate","folder":folder}),
             None,
         )
         .await;
