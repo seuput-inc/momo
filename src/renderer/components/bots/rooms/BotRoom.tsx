@@ -245,6 +245,7 @@ function useRoomScroll(key: string, empty: boolean) {
 		content: 0,
 		viewport: 0,
 		top: 0,
+		moves: 0,
 		up: false,
 	});
 	const restore = useCallback((source: "layout" | "scroll" | "leave" | "jump" = "layout") => {
@@ -266,6 +267,7 @@ function useRoomScroll(key: string, empty: boolean) {
 		// A live row or resize can see the reader's move before the scroll event does.
 		const moved = source !== "jump" && last.measured && last.viewport > 0 && (up || down);
 		if (moved) {
+			last.moves++;
 			// A post can arrive just as the reader reaches the previous end. AppShell can also shrink
 			// the outgoing view before removing it, so judge that last move in the old viewport.
 			const gap = content - (source === "leave" ? last.viewport : viewport) - top;
@@ -309,6 +311,14 @@ function useRoomScroll(key: string, empty: boolean) {
 		reading.current = undefined;
 		setView("following");
 		restore("jump");
+	};
+	// A scroll event can trail either the submit or its acknowledgement. Count only actual moves.
+	const followPost = async (send: () => Promise<boolean>) => {
+		restore("scroll");
+		const { moves } = layout.current;
+		if (!(await send()) || !scroller.current) return;
+		restore("scroll");
+		if (layout.current.moves === moves) jump();
 	};
 	// biome-ignore lint/correctness/useExhaustiveDependencies: the log mounts with the first post
 	useLayoutEffect(() => {
@@ -376,7 +386,7 @@ function useRoomScroll(key: string, empty: boolean) {
 		},
 		[],
 	);
-	return { scroller, posts, view, restore, scrollEvents, jump, grow, saved };
+	return { scroller, posts, view, restore, scrollEvents, jump, followPost, grow, saved };
 }
 
 function RoomChat({
@@ -400,7 +410,7 @@ function RoomChat({
 	const mention = useCallback((name: string) => setRoomMention({ id, device }, name), [id, device]);
 	const away = useRoomAway(room);
 	const empty = room.messages.length === 0 && !posting;
-	const { scroller, posts, view, restore, scrollEvents, jump, grow, saved } = useRoomScroll(key, empty);
+	const { scroller, posts, view, restore, scrollEvents, jump, followPost, grow, saved } = useRoomScroll(key, empty);
 	const runs = useMemberRuns(room, members, answering);
 	const asking = runs.filter(({ run }) => run?.ask);
 	const here = asking.flatMap(({ bot, tabId }) => (tabId !== undefined && !bot.device ? [{ bot, tabId }] : []));
@@ -511,10 +521,7 @@ function RoomChat({
 						<RoomBox
 							away={away}
 							members={everyone}
-							onPost={() => {
-								jump();
-								void postRoomDraft(room, t);
-							}}
+							onPost={() => void followPost(() => postRoomDraft(room, t))}
 							onStop={answering.size > 0 && away === undefined ? () => stopRoom(room, t) : undefined}
 							room={room}
 						/>
