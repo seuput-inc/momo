@@ -7,7 +7,6 @@
 #![allow(unsafe_code)]
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use tauri::WebviewWindow;
 use tauri::webview::PlatformWebview;
@@ -28,14 +27,6 @@ use windows::core::{BOOL, HSTRING, Interface, PWSTR};
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
 
-thread_local! {
-    /// Each app page's main-frame renderer, learned while it answered. UI thread only, where every WebView2 call and
-    /// answer runs.
-    static RENDERERS: RefCell<HashMap<u64, i32>> = RefCell::new(HashMap::new());
-    /// Pages whose renderer lookup is under way.
-    static LOOKING: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
-}
-
 pub fn probe(window: &WebviewWindow, wc: u64, probe: u64) {
     let window = window.clone();
     let started = window.clone().with_webview(move |view| {
@@ -43,7 +34,7 @@ pub fn probe(window: &WebviewWindow, wc: u64, probe: u64) {
             super::settled(wc, probe, result.is_ok());
             // The renderer is learned right after the page answered, while it runs script.
             if result.is_ok() {
-                let _ = window.with_webview(move |view| learn(&view, wc));
+                let _ = window.with_webview(move |view| learn(&view, wc, probe));
             }
             Ok(())
         }));
@@ -60,22 +51,33 @@ pub fn probe(window: &WebviewWindow, wc: u64, probe: u64) {
     }
 }
 
+fn with_watch<T>(wc: u64, f: impl FnOnce(&mut super::Watch) -> T) -> Option<T> {
+    crate::runtime()
+        .registry
+        .lock()
+        .expect("registry")
+        .watched(wc)
+        .map(|(_, watch)| f(watch))
+}
+
 /// Looks up the page's renderer once per renderer: again only after it ended.
-fn learn(view: &PlatformWebview, wc: u64) {
-    if RENDERERS.with_borrow(|known| known.contains_key(&wc))
-        || !LOOKING.with_borrow_mut(|on| on.insert(wc))
-    {
+fn learn(view: &PlatformWebview, wc: u64, probe: u64) {
+    if with_watch(wc, |watch| watch.start_lookup(probe)) != Some(true) {
         return;
     }
     lookup(view, move |found| {
-        LOOKING.with_borrow_mut(|on| on.remove(&wc));
+        if with_watch(wc, |watch| {
+            watch.finish_lookup(probe, found.as_ref().ok().copied())
+        }) != Some(true)
+        {
+            return;
+        }
         match found {
             Ok(pid) => {
                 crate::log::log(
                     "page.renderer_learned",
                     serde_json::json!({"wcId": wc, "pid": pid}),
                 );
-                RENDERERS.with_borrow_mut(|known| known.insert(wc, pid));
             }
             Err(error) => crate::log::log(
                 "page.renderer_unknown",
@@ -235,7 +237,9 @@ fn end_process(pid: i32) -> Result<(), String> {
 
 pub fn kill(window: &WebviewWindow, wc: u64) {
     let asked = window.with_webview(move |view| {
-        let known = RENDERERS.with_borrow_mut(|known| known.remove(&wc));
+        let Some(known) = with_watch(wc, super::Watch::take_renderer) else {
+            return;
+        };
         match known.map(|pid| (pid, live_renderer(&view, pid))) {
             Some((pid, Ok(true))) => end(wc, Ok(pid), "learned"),
             known => {
@@ -335,7 +339,6 @@ pub fn watch_failures(window: &WebviewWindow, wc: u64) -> tauri::Result<()> {
             // SAFETY: WebView2 hands the handler live event arguments on the UI thread.
             unsafe { failure.ProcessFailedKind(&mut kind) }?;
             if kind == COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED {
-                RENDERERS.with_borrow_mut(|known| known.remove(&wc));
                 let details = failure.cast::<ICoreWebView2ProcessFailedEventArgs2>().ok();
                 let mut code = 0;
                 let exit = details
