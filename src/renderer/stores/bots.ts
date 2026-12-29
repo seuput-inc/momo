@@ -275,8 +275,8 @@ function cancelRetry(device?: string | null): void {
 		}
 }
 
-function publish() {
-	indexed = listedSources();
+function publish(roomsOnly = false) {
+	indexed = roomsOnly ? { ...indexed, rooms: listedRooms() } : listedSources();
 	useBotsStore.setState({ state: indexed });
 }
 
@@ -356,13 +356,14 @@ function readFeed(device: string | null, force: boolean, notice?: string): Promi
 						return;
 					if (next.kind === "seed") {
 						const previousBots = feed.bots;
-						feed.seed(next, ++revision, true);
-						moveClosedBotTabs(previousBots, feed.bots, device ?? undefined);
+						const { roomsOnly } = feed.seed(next, ++revision, true);
+						let hostsChanged = false;
+						if (!roomsOnly) moveClosedBotTabs(previousBots, feed.bots, device ?? undefined);
 						if (device === null) {
 							mirrored = next.remote ?? [];
-							discover(false);
+							hostsChanged = discover(false);
 						}
-						publish();
+						publish(roomsOnly && !hostsChanged);
 					} else if (
 						!since ||
 						next.base !== since ||
@@ -414,11 +415,12 @@ function discover(notify = true) {
 	if (!peers || !source(null).version) for (const [device, h] of hosts) if (!next.has(device)) next.set(device, h);
 	for (const peer of peers ?? [])
 		next.set(peer.deviceId, { device: peer.deviceId, name: peer.name, online: peer.state === "online" });
+	const order = hosts.keys();
 	let changed = next.size !== hosts.size;
 	const fetch: [string, boolean][] = [];
 	for (const [device, h] of next) {
 		const old = hosts.get(device);
-		if (!old || h.online !== old.online || h.name !== old.name) changed = true;
+		if (order.next().value !== device || !old || h.online !== old.online || h.name !== old.name) changed = true;
 		const feed = source(device);
 		const cameOnline = Boolean(old && h.online && !old.online);
 		if (old && h.online !== old.online) {
@@ -439,6 +441,7 @@ function discover(notify = true) {
 		if (notify) publish();
 	}
 	for (const [device, reseed] of fetch) load(device, reseed);
+	return changed;
 }
 
 export function ensureBots(): void {

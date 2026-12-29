@@ -442,6 +442,40 @@ describe("versioned group read receipts (#1098)", () => {
 		counts: {},
 	};
 
+	it("keeps item subscriptions and the other 199 posts stable when a new post replaces the oldest", async () => {
+		const f = fixture();
+		const messages = [...group.messages.slice(1), { ...group.messages[0], id: "m201", seq: 201 }];
+		const next = { ...original, version: "local.2", rooms: [{ ...group, messages, lastSeq: 201 }, other] };
+		f.itemsV2.mockResolvedValueOnce(structuredClone(original)).mockResolvedValueOnce(structuredClone(next));
+		const { ensureBots, useBotsStore } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		const before = useBotsStore.getState().state;
+		const revisions = () => {
+			const store = useBotsStore.getState();
+			return [store.itemRevision(undefined, bot.id), store.linkRevision(undefined, bot.id)];
+		};
+		const first = revisions();
+		f.change(null, true);
+		await settleFeed();
+		const after = useBotsStore.getState().state;
+		expect(after.rooms![0].messages.at(-1)?.seq).toBe(201);
+		expect(before.rooms![0].messages.slice(1).every((message, i) => message === after.rooms![0].messages[i])).toBe(
+			true,
+		);
+		expect(after.rooms![1]).toBe(before.rooms![1]);
+		expect(after.items).toBe(before.items);
+		expect(after.bots).toBe(before.bots);
+		expect(revisions()).toEqual(first);
+		const changed = structuredClone(next);
+		changed.version = "local.3";
+		changed.counts[bot.id].archiveRevision++;
+		f.itemsV2.mockResolvedValueOnce(changed);
+		f.change(null, true);
+		await settleFeed();
+		expect(revisions()).not.toEqual(first);
+	});
+
 	it("reads a 200-post room with a single versioned change and reuses every post", async () => {
 		const f = fixture();
 		const seen = { ...group, ownerSeen: group.lastSeq };

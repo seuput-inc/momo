@@ -10,7 +10,7 @@ import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { roomByKey } from "../../lib/rooms";
+import { roomBots, roomByKey } from "../../lib/rooms";
 import { sessionRun } from "../../lib/session-run";
 import { combinedTitle } from "../../lib/session-title";
 import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
@@ -28,7 +28,7 @@ import { BotAvatar } from "../bots/BotAvatar";
 import { useOfflineBotHosts } from "../bots/BotOwner";
 import { botPageKey } from "../bots/bot-page";
 import { botWorkRuns } from "../bots/bot-view";
-import { GroupFaces, roomWorking, useGroupWork } from "../bots/rooms/room-faces";
+import { GroupFaces, roomAnswering, roomWorking } from "../bots/rooms/room-faces";
 import {
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -173,9 +173,19 @@ function ActiveSessionActions({
 
 /** A group's page tab wears its members' faces. */
 function RoomTabFace({ tab }: { tab: PageTab }) {
-	const room = useBotsStore(s => roomByKey(s.state.rooms, tab.key));
-	const { members, answering } = useGroupWork(room);
-	return room ? <GroupFaces bots={members} size={16} working={answering} /> : null;
+	const members = useBotsStore(
+		useShallow(({ state }) => {
+			const room = roomByKey(state.rooms, tab.key);
+			return room && roomBots(room, state.bots);
+		}),
+	);
+	const answering = useBotsStore(
+		useShallow(({ state }) => {
+			const room = roomByKey(state.rooms, tab.key);
+			return room && roomAnswering(room);
+		}),
+	);
+	return members ? <GroupFaces bots={members} size={16} working={answering} /> : null;
 }
 
 /** A bot can start or finish work in the background. Keep the next tab under the pointer. */
