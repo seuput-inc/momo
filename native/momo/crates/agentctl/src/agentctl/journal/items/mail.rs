@@ -40,8 +40,10 @@ pub struct ItemMail {
 
 impl Items {
     pub fn pending_worker_mail(&self) -> Vec<(String, String)> {
+        let access = self.access();
         self.items
             .iter()
+            .filter(|item| !access.blocked(&item.bot))
             .flat_map(|item| {
                 item.mail
                     .iter()

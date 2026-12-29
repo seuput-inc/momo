@@ -25,6 +25,9 @@ use serde_json::value::RawValue;
 use super::write_text;
 use crate::fs::disk;
 
+mod transfer;
+pub use transfer::RoomTransfer;
+
 /// Posts a room keeps.
 pub const MESSAGES_KEPT: usize = 200;
 /// Files one post carries, at most.
@@ -679,7 +682,7 @@ impl RoomRecord {
 
     /// Forgets what the room kept for a member that left; the group's leader falls to the first member left.
     pub fn drop_member(&mut self, bot: &str) {
-        self.members.retain(|member| member != bot);
+        self.detach_member(bot);
         self.seen.remove(bot);
         self.asked.remove(bot);
         self.threads.remove(bot);
@@ -688,6 +691,11 @@ impl RoomRecord {
             turn.state = "stopped".to_owned();
             turn.clear_pending_ui();
         }
+    }
+
+    /// A reversible transfer changes the roster alone, after checking for open turns.
+    fn detach_member(&mut self, bot: &str) {
+        self.members.retain(|member| member != bot);
         if self.reply_mode == format!("bot:{bot}") {
             self.reply_mode = self
                 .members
@@ -715,6 +723,7 @@ struct RoomCache {
 pub struct Rooms {
     file: Option<PathBuf>,
     rooms: Vec<RoomRecord>,
+    transfers: transfer::Transfers,
     /// One per record, in journal order. Room ids from disk need not be unique.
     cache: Vec<RoomCache>,
     /// Rows we cannot interpret, at their original positions among the readable rooms.
@@ -747,8 +756,9 @@ impl Rooms {
         let loaded = rows.is_some();
         let mut preserved = Vec::new();
         let mut closed = false;
+        let mut rows = rows.unwrap_or_default();
+        let transfers = transfer::Transfers::extract(&mut rows);
         let rooms: Vec<_> = rows
-            .unwrap_or_default()
             .into_iter()
             .enumerate()
             .filter_map(|(index, raw)| {
@@ -790,6 +800,7 @@ impl Rooms {
             .collect();
         let rooms = Rooms {
             file,
+            transfers,
             cache: rooms.iter().map(|_| RoomCache::default()).collect(),
             rooms,
             preserved,
@@ -826,7 +837,11 @@ impl Rooms {
         if folders.is_empty() {
             return;
         }
-        let named = self.rooms.iter().flat_map(|room| room.messages.iter());
+        let named = self
+            .rooms
+            .iter()
+            .chain(self.transfers.parked())
+            .flat_map(|room| room.messages.iter());
         let kept: HashSet<PathBuf> = named
             .flat_map(|message| &message.attachments)
             .filter_map(|file| Some(file.at(&root)?.parent()?.to_owned()))
@@ -921,7 +936,7 @@ impl Rooms {
     }
 
     pub fn add(&mut self, room: RoomRecord) -> bool {
-        if self.unreadable {
+        if self.unreadable || self.transfers.reserved(&room.id) {
             return false;
         }
         self.rooms.push(room);
@@ -1045,6 +1060,10 @@ impl Rooms {
         }
         for (index, raw) in &self.preserved {
             rows.insert(*index, raw);
+        }
+        let private = self.transfers.encoded()?;
+        if let Some(row) = private.as_deref() {
+            rows.push(row);
         }
         serde_json::to_string(&rows).map_err(|e| e.to_string())
     }

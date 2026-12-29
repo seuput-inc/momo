@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Replay {
     History,
+    Portable,
     Compact,
     State,
 }

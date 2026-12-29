@@ -8,18 +8,53 @@
  */
 import { useId, useState } from "react";
 import { ROOM_NAME_MAX, type Room, type RoomReplyMode } from "../../../../shared/bots";
+import { lazyChunk } from "../../../lib/chunk-load";
 import { useT } from "../../../lib/i18n";
-import { holdsBot, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
+import { holdsBot, roomByKey, roomKey, roomMembers, toRoom } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
-import { Checkbox, Input, Select } from "../../common";
+import { Button, Checkbox, Input, Modal, Select } from "../../common";
 import { BotAvatar } from "../BotAvatar";
 import { BotOwner } from "../BotOwner";
 import { ChoiceLabel, FormDialog, useFormAction } from "../bot-kit";
 import { openRoomPage } from "../bot-page";
+import { GroupTransfer, type TransferEntry, useTransferEntry } from "./GroupTransfer";
 import { shownReplyMode, useReplyModes } from "./reply-modes";
 import { useRoomAway } from "./room-faces";
 
-export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => void }) {
+const GroupArchive = lazyChunk(() => import("./GroupArchive").then(module => ({ default: module.GroupArchive })));
+
+export function GroupDialog({ edit, onClose }: { edit?: string; onClose: () => void }) {
+	const t = useT();
+	const room = useBotsStore(s => roomByKey(s.state.rooms, edit));
+	const entry = useTransferEntry(edit, room);
+	const [transfer, open] = useState<TransferEntry | "archive">();
+	if (transfer === "archive" && entry && room)
+		return <GroupArchive room={room} onBack={() => open(undefined)} onClose={onClose} />;
+	if (transfer && transfer !== "archive")
+		return <GroupTransfer entry={transfer} onBack={() => open(undefined)} onClose={onClose} />;
+	// A move can remove the original key while this dialog is open. Never turn an edit into roomCreate.
+	if (edit !== undefined && !room)
+		return (
+			<Modal open onClose={onClose} size="sm" title={t("bots.groups.section")}>
+				<p role="alert" className="text-sc-sm">
+					{t("bots.groups.gone")}
+				</p>
+			</Modal>
+		);
+	return <GroupForm transfer={entry} onMove={open} room={room} onClose={onClose} />;
+}
+
+function GroupForm({
+	room,
+	onClose,
+	transfer,
+	onMove,
+}: {
+	room?: Room;
+	onClose: () => void;
+	transfer?: TransferEntry;
+	onMove: (entry: TransferEntry | "archive") => void;
+}) {
 	const t = useT();
 	const bots = useBotsStore(s => s.state.bots);
 	const rooms = useBotsStore(s => s.state.rooms);
@@ -44,8 +79,14 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 	const ready = name.trim().length > 0 && known.length > 0;
 	const replyMode = shownReplyMode(picked, known);
 	const modes = useReplyModes(known);
+	const dirty = room
+		? name !== room.name ||
+			picked !== room.replyMode ||
+			members.length !== room.members.length ||
+			members.some((id, index) => room.members[index] !== id)
+		: name !== "" || members.length > 0;
 	const submit = () => {
-		if (!ready) return;
+		if (!ready || away !== undefined) return;
 		void run(async () => {
 			if (room) {
 				await command({ action: "roomUpdate", ...toRoom(room), name: name.trim(), bots: [...members], replyMode });
@@ -74,6 +115,25 @@ export function GroupDialog({ room, onClose }: { room?: Room; onClose: () => voi
 						: undefined
 			}
 			error={error}
+			footerStart={
+				transfer && (
+					<div className="mr-auto flex flex-wrap gap-2">
+						{room && (
+							<Button variant="ghost" type="button" disabled={busy || dirty} onClick={() => onMove("archive")}>
+								{t("bots.move.archive")}
+							</Button>
+						)}
+						<Button
+							type="button"
+							disabled={busy || dirty}
+							disabledReason={dirty ? t("bots.move.dirty") : undefined}
+							onClick={() => onMove(transfer)}
+						>
+							{t(transfer.kind === "pending" ? "bots.move.recover" : "bots.move.open")}
+						</Button>
+					</div>
+				)
+			}
 			formProps={{ "data-bot-group-dialog": true }}
 			onClose={onClose}
 			onSubmit={submit}

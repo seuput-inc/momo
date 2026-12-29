@@ -30,6 +30,7 @@ mod journal;
 mod journal_wait;
 pub mod kinds;
 mod links;
+pub mod ownership;
 mod pace;
 mod raw;
 pub use momo_base::sessions::rules;

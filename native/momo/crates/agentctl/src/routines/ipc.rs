@@ -126,6 +126,20 @@ pub fn ipc_bots_command_with(ctx: IpcContext, args: Vec<Value>, shell: BotsShell
             .ok_or_else(|| Fault::invalid_params("Invalid bots request"))?;
         let native = ctx.caller.desktop_window().is_some();
         match request["action"].as_str() {
+            // Do not expose the source side through the general bots service (also used by CLI).
+            Some("roomTransfer") if native => {
+                return bot_service(&ctx)
+                    .await?
+                    .room_transfer_at(&ctx, request)
+                    .await
+                    .map(Some)
+                    .map_err(|e| crate::agentctl::service::fault_of(&e));
+            }
+            Some("roomTransfer" | "roomTransferPeer") => {
+                return Err(Fault::invalid_params(
+                    "Move a group from its owning computer's window.",
+                ));
+            }
             // A peer's bot permissions do not grant access to this home
             // repository. Only the owning page can bind a Hub read to its
             // live workspace grant. Remote targets stay on the bot route.
@@ -590,6 +604,8 @@ mod tests {
                 json!({"action":"pickPackage"}),
                 json!({"action":"allowLegacyPeers"}),
                 json!({"action":"artifactShare"}),
+                json!({"action":"roomTransfer","step":"status"}),
+                json!({"action":"roomTransferPeer","step":"activate"}),
                 json!({"action":"decisionTrace"}),
                 json!({"action":"startDecisionTrace"}),
                 json!({"action":"importPackage","file":"/user-supplied","selectionId":"id"}),

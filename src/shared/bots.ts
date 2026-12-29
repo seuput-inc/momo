@@ -395,6 +395,49 @@ export interface Item {
 	device?: string;
 }
 
+/** A native owner's exact choice. Keys and values are bot ids, never display names. */
+export interface RoomTransferPlan {
+	/** These local bots keep their IDs and move with the group. */
+	moveBots?: string[];
+	projects?: Record<string, string | null>;
+	/** Source id to existing target member id. Both ids remain distinct in history. */
+	roles?: Record<string, string>;
+	/** Refuse if any of these exact members is no longer paused. */
+	paused: string[];
+	id: string;
+	target: string;
+	mapping: Record<string, string>;
+	leader: string;
+	/** Destination groups allowed to release just the mapped members. */
+	release: string[];
+}
+
+export type RoomTransferRequest =
+	| { action: "roomTransfer"; step: "status" }
+	| { action: "roomTransfer"; step: "archive"; id: string }
+	| ({ action: "roomTransfer"; step: "preview" | "commit" | "resume" | "abort"; token?: string } & RoomTransferPlan);
+
+export interface RoomTransferResult {
+	projects?: string[];
+	schedules?: { bot: string; id: string; nextMs: number | null }[];
+	conversations?: {
+		homeReason?: "notSet" | "unverified" | null;
+		bot: string;
+		name: string;
+		chats: {
+			key: string;
+			kind: "home" | "room" | "other";
+			provider: string | null;
+			open: boolean;
+			unavailable: boolean;
+		}[];
+	}[];
+	phase: "preview" | "pending" | "moved" | "aborted";
+	token: string;
+	warnings: string[];
+	blockers: string[];
+}
+
 export interface BotsState {
 	bots: Bot[];
 	/** Open items, and closed ones for `ITEM_CLOSED_KEPT_DAYS`. */
@@ -403,6 +446,38 @@ export interface BotsState {
 	rooms?: Room[];
 	/** `roomCreate`'s reply only: the group made, on whichever computer it was. */
 	madeRoom?: Pick<Room, "id" | "device">;
+	/** Only present on a reply to the native owner's transfer command. */
+	roomTransfer?: RoomTransferResult;
+	roomArchive?: {
+		source: string;
+		mapping: Record<string, string>;
+		boards: {
+			sourceBot: string;
+			targetBot: string;
+			paused: boolean;
+			targetPaused?: boolean;
+			items: {
+				sourceItem: string;
+				number: number;
+				title: string;
+				status: string;
+				description?: string | null;
+				doneMeans?: string | null;
+				handoff?: "paused" | "askAgain" | "reviewWait" | "newAssignment" | null;
+				after?: string | null;
+				wait?: string | null;
+				question?: string | null;
+				links?: { kind: string; title: string | null }[];
+				events: Record<string, unknown>[];
+			}[];
+			chats: {
+				kind: "home" | "room" | "other";
+				messages: { role: "user" | "assistant" | "report"; text: string; at: number | null }[];
+			}[];
+		}[];
+		questions: Record<string, unknown>[];
+	};
+	roomTransfers?: (RoomTransferPlan & { name: string; token: string; sealed?: boolean })[];
 	/** `roomModel`'s reply only: the members that did not take the model, and why. */
 	roomModelNotSet?: { bot: string; name: string; reason: "offline" | "old" | "missing" | "failed" }[];
 	/** The owner's answer named a question the bot has since replaced: nothing was written. */
@@ -607,6 +682,7 @@ type BotTarget = { id: string; device?: string | null };
 export const toBot = (bot: Pick<Bot, "id" | "device">) => ({ id: bot.id, device: bot.device ?? null });
 
 export type BotsRequest =
+	| RoomTransferRequest
 	| { action: "get" }
 	| { action: "allowLegacyPeers"; ids: string[]; allow?: boolean }
 	| ({

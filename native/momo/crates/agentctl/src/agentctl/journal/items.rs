@@ -28,6 +28,8 @@ pub use questions::{
     picked_only,
 };
 mod storage;
+pub(crate) mod transfer;
+pub use transfer::ownership;
 
 /// `ITEM_STATUSES`.
 pub const STATUSES: [&str; 6] = [
@@ -586,6 +588,7 @@ pub struct Items {
     // Fields drop in order. Keep the writer lock through SQLite connection close.
     _writer: Option<MarkerLock>,
     file: Option<PathBuf>,
+    moves: ownership::Moves,
     numbers: BoardNumbers,
     items: Vec<ItemRecord>,
     by_id: HashMap<String, usize>,
@@ -823,8 +826,13 @@ impl Items {
         session: &str,
         matches: impl Fn(&str, &str, &str) -> bool,
     ) -> bool {
+        // The restored tab may name the catalog journal. Verify both the
+        // binding and the event against that exact backend's journal, but
+        // retain the original wire names for the report id.
+        let identifies =
+            |id: &str| same_local_worker(id, session) || lists_conversation(session, id);
         for (device, path, finished, item) in self.worker_bindings(None) {
-            if !finished || device.is_some() || !same_local_worker(&path, session) {
+            if !finished || device.is_some() || !identifies(&path) {
                 continue;
             }
             let Some(work) = item.work.as_ref() else {
@@ -838,7 +846,7 @@ impl Items {
                 // Compare identities by key, but the report id hashed the original wire spelling.
                 if event.kind == "worker"
                     && event.state.as_deref() == Some("done")
-                    && same_local_worker(link, session)
+                    && identifies(link)
                     && [link, &path, session]
                         .iter()
                         .any(|sender| matches(sender, &work.requested_by, id))
@@ -893,7 +901,10 @@ impl Items {
     pub fn visible(&self, now: f64) -> impl Iterator<Item = &ItemRecord> {
         #[cfg(any(test, feature = "test-support"))]
         self.full_reads.set(self.full_reads.get() + 1);
-        self.items.iter().filter(move |item| item.visible_at(now))
+        let access = self.access();
+        self.items
+            .iter()
+            .filter(move |item| item.visible_at(now) && !access.blocked(&item.bot))
     }
 
     pub fn v1(&self, now: f64) -> Vec<ItemRecord> {
@@ -938,7 +949,8 @@ impl Items {
     }
 
     pub fn get(&self, id: &str) -> Option<&ItemRecord> {
-        self.by_id.get(id).map(|&at| &self.items[at])
+        let item = &self.items[*self.by_id.get(id)?];
+        (!self.access().blocked(&item.bot)).then_some(item)
     }
 }
 

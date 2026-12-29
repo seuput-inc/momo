@@ -260,9 +260,9 @@ fn include_skill_context(
     names
 }
 
-/// The saved form of one or more agent dispatches after `include_skill_context`.
+/// The saved form of verified item mail or agent dispatches after `include_skill_context`.
 /// Don't strip arbitrary notes or rely on a wrapper prefix for retirement.
-pub(crate) fn routed_assignment(text: &str) -> bool {
+pub(crate) fn routed_assignment(text: &str, item_mail: Option<&str>) -> bool {
     use crate::agentctl::service::{
         text::with_dispatch,
         wrap::{message_request, parse_agent_message},
@@ -278,6 +278,9 @@ pub(crate) fn routed_assignment(text: &str) -> bool {
         || body.is_empty()
     {
         return false;
+    }
+    if let Some(expected) = item_mail {
+        return body == expected && text.ends_with("</momo-bot-note>");
     }
     body.split_inclusive("</momo-agent-message>").all(|part| {
         let Some(wrapped) = parse_agent_message(part.trim_start()) else {

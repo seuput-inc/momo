@@ -586,6 +586,7 @@ impl AgentControl {
                 let native_home = bot.home_handle.take().is_some();
                 let peer_create = bot.peer_create.take();
                 bot.creation_receipt = None;
+                bot.ownership_receipt = None;
                 bot.folder_identity = None;
                 bot.managed_folder = None;
                 if let Some(intent) = &mut bot.moving {
@@ -1033,6 +1034,11 @@ impl AgentControl {
 
     /// Pauses or resumes a bot (durable). A resume hands its held mail over at once, each report once.
     pub async fn set_paused(&self, id: &str, paused: bool) -> R<BotRecord> {
+        if !paused && self.bot_by_id(id)?.needs_project == Some(true) {
+            return fail(
+                "Connect a registered project in the bot’s project skills before resuming.",
+            );
+        }
         let Some(bot) = self.bots().change(id, |bot| bot.paused = paused) else {
             return fail("That bot is gone.");
         };
@@ -2827,6 +2833,7 @@ impl AgentControl {
             .unwrap_or("")
             .to_owned();
         match action.as_str() {
+            "roomTransferPeer" => return self.receive_transfer(request, device).await,
             "roomCanJoin" => return self.room_can_join(&request, device, device_name),
             "roomInvite" => return self.room_invite_from(&request, device, device_name).await,
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
@@ -3273,6 +3280,18 @@ impl AgentControl {
                         record.chat_approval = approval;
                     }
                     if let Some(folders) = skill_projects {
+                        if owner
+                            && record.needs_project == Some(true)
+                            && folders.iter().any(|path| {
+                                !bot.skill_projects.contains(path)
+                                    && crate::routines::sidebar_projects::listed()
+                                        .project(path)
+                                        .is_some_and(|row| row.folder == *path)
+                                    && super::bot_files::real_bot_folder(Path::new(path))
+                            })
+                        {
+                            record.needs_project = None;
+                        }
                         record.skill_projects = folders;
                     }
                     if let Some(allowed) = host_mcp {

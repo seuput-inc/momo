@@ -516,6 +516,7 @@ impl AgentControl {
                 .map(str::to_owned)
         };
         let id = text("id").unwrap_or_default();
+        self.room_writable(&id)?;
         let name = group_name(request["name"].as_str().unwrap_or_default())?;
         let name = (!name.is_empty()).then(|| name.to_owned());
         match request.get("action").and_then(Value::as_str).unwrap_or("") {
@@ -897,6 +898,7 @@ impl AgentControl {
                 "You are in no group \"{key}\". momo_room {{\"action\":\"list\"}} lists yours."
             ));
         };
+        self.room_writable(&room.id)?;
         // The chat it answers this room in, or another of the bot's.
         let own =
             caller.session_path.is_some() && self.room_chat(&room, &bot.id) == caller.session_path;

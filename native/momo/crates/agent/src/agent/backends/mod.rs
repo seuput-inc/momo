@@ -167,6 +167,37 @@ struct CliJournal {
     transcript: Mutex<CliTranscriptJournal>,
 }
 
+use super::types::HistoryMessage;
+
+/// Take whole lines newest first. Only shorten a line to fit if even the newest one is too large.
+fn history_window(
+    mut texts: impl Iterator<Item = (usize, HistoryMessage)>,
+    mut remaining: usize,
+) -> (Vec<HistoryMessage>, usize, usize) {
+    let mut kept = Vec::new();
+    let mut first = usize::MAX;
+    for (index, mut message) in texts.by_ref() {
+        let framing = message.framing_bytes();
+        let body = message.content.trim();
+        let bytes = framing + body.len();
+        if bytes > remaining {
+            // Leave space for the excerpt marker and readable text on both sides.
+            if kept.is_empty() && remaining >= framing + 64 {
+                message.content = direct_api::excerpt(body, remaining - framing);
+                kept.push(message);
+                return (kept, texts.count(), index);
+            }
+            kept.reverse();
+            return (kept, 1 + texts.count(), first);
+        }
+        first = index;
+        remaining -= bytes;
+        kept.push(message);
+    }
+    kept.reverse();
+    (kept, 0, first)
+}
+
 impl CliJournal {
     fn new(handle: Option<ResumeHandle>, transcript: CliTranscriptJournal) -> Self {
         Self {
@@ -222,6 +253,35 @@ impl CliJournal {
         self.transcript().record_input(input)
     }
 
+    // A provider may name its new thread before the first send. Rebuild
+    // the same bounded text handoff even after a restart in that interval.
+    fn handoff_prompt(&self, initial: &[HistoryMessage], prompt: &str) -> String {
+        use direct_api::ConversationRole;
+        let transcript = self.transcript();
+        if !transcript.handoff_pending() {
+            return super::types::format_history_handoff_prompt(initial, prompt);
+        }
+        let history = transcript.messages_before(transcript.turn_input());
+        let messages = history.iter().enumerate().rev().filter_map(|(i, message)| {
+            let role = match message.role {
+                ConversationRole::Assistant if !message.is_error => "assistant",
+                ConversationRole::User => "user",
+                _ => return None,
+            };
+            (!message.content.trim().is_empty()).then(|| {
+                (
+                    i,
+                    HistoryMessage {
+                        role: role.into(),
+                        content: message.content.clone(),
+                    },
+                )
+            })
+        });
+        let (prior, _, _) = history_window(messages, 64 * 1024);
+        super::types::format_history_handoff_prompt(&prior, prompt)
+    }
+
     fn record_steer(&self, input: &TurnInput) -> Result<(), AgentError> {
         self.transcript().record_steer(input)
     }
@@ -270,6 +330,74 @@ mod test_steps {
 
     use crate::agent::adapter::{AgentAdapter, AgentEventStream, AgentSession};
     use crate::agent::types::{SessionSpec, TurnInput};
+
+    #[test]
+    fn ownership_handoff_is_bounded_but_the_journal_is_not() {
+        use crate::agent::journal::{
+            CliTranscriptJournal, cli_journal_id, ownership::LOGICAL_CHAT,
+        };
+        use crate::agent::{
+            AgentEvent, BackendId, ConversationMessage, JournalHeader, JournalStore,
+            ProviderCliKind, TurnFinishReason,
+        };
+        use std::sync::Arc;
+        for kind in [ProviderCliKind::ClaudeCode, ProviderCliKind::Codex] {
+            let dir = tempfile::tempdir().unwrap();
+            let backend = BackendId::ProviderCli(kind);
+            let store = Arc::new(JournalStore::new(dir.path().join("agent-journals")));
+            let pending = "momo-pending-ownership";
+            let mut header = JournalHeader::new(cli_journal_id(backend, pending), backend);
+            header.cwd = Some(dir.path().into());
+            header
+                .metadata
+                .insert(LOGICAL_CHAT.into(), "logical".into());
+            let long = "가나다".repeat(10000);
+            store
+                .stage_conversation(
+                    header,
+                    &[
+                        (1, ConversationMessage::user(&long)),
+                        (
+                            2,
+                            ConversationMessage::tool_result("old", "tool", "inert", false),
+                        ),
+                        (3, ConversationMessage::assistant("last reply")),
+                    ],
+                    &[],
+                )
+                .unwrap();
+            let open = |id| {
+                CliTranscriptJournal::new(
+                    backend,
+                    dir.path().into(),
+                    None,
+                    Some(store.clone()),
+                    Some(id),
+                )
+            };
+            open(pending).bind_native_id("confirmed").unwrap();
+            let journal = super::CliJournal::new(None, open("confirmed"));
+            journal.record_user(&TurnInput::text("next")).unwrap();
+            let prompt = journal.handoff_prompt(&[], "next");
+            assert!(prompt.contains("last reply") && !prompt.contains("inert"));
+            assert_eq!(prompt.matches("next").count(), 1);
+            assert!(prompt.len() < long.len());
+            journal
+                .observe_event(
+                    &AgentEvent::TurnFinished {
+                        turn_id: None,
+                        reason: TurnFinishReason::Completed,
+                        resume_handle: None,
+                    },
+                    None,
+                )
+                .unwrap();
+            drop(journal);
+            let reopened = open("confirmed");
+            assert!(!reopened.handoff_pending());
+            assert_eq!(reopened.messages_before(4)[0].content, long);
+        }
+    }
 
     #[cfg(unix)]
     pub(super) fn write_fake_cli(

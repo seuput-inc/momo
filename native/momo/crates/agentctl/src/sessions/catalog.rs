@@ -8,6 +8,7 @@ use crate::agent::journal::{
 use crate::agent::registry::AdapterRegistry;
 use crate::agent::types::{BackendId, ResumeHandle};
 use crate::agentctl::journal::bots::{BotFolders, BotStorage};
+use crate::agentctl::journal::ownership::Ledger;
 use crate::profiles::{Profiles, key};
 use crate::relock::Relock;
 use crate::server::{Fault, Registry, Reply};
@@ -42,6 +43,7 @@ struct Scope {
 }
 
 struct Audience {
+    ledger: Ledger,
     accounts: HashMap<String, BackendId>,
     managed: HashSet<String>,
     /// The journal ids of `managed`, by the backend whose naming made them: every journal of a list asks.
@@ -74,6 +76,8 @@ impl Audience {
             .ok_or_else(|| unavailable("Worker registry unavailable"))?;
         Ok((
             Self {
+                ledger: Ledger::load(&scope.profile)
+                    .map_err(|_| unavailable("Bot ownership unavailable"))?,
                 accounts: enabled_accounts(&scope.profile),
                 bots,
                 foreign,
@@ -144,7 +148,7 @@ impl Audience {
         header: &JournalHeader,
         allow_bot: impl FnOnce(&str, &str) -> bool,
     ) -> bool {
-        if self.manages(header) {
+        if !super::ownership::published(&self.ledger, header) || self.manages(header) {
             return false;
         }
         let native_id = match header.backend {
@@ -178,7 +182,7 @@ impl Audience {
             && self.visible(cwd)
             && match self.bots.owner(cwd, native_id.as_deref(), None) {
                 None => true,
-                Some(Some(id)) => allow_bot(id, cwd),
+                Some(Some(id)) => !self.ledger.blocked(id) && allow_bot(id, cwd),
                 Some(None) => false,
             }
     }
@@ -308,7 +312,7 @@ struct JournalSearch {
     paths: HashSet<String>,
 }
 
-fn journal_match(
+pub(super) fn journal_match(
     store: &JournalStore,
     header: &JournalHeader,
     tokens: &[super::snippet::Token],
@@ -940,6 +944,9 @@ fn header_names(store: &JournalStore, header: &JournalHeader) -> Vec<String> {
 pub(crate) fn bot_journal_resume(profile: &Path, reference: &str) -> Option<ResumeHandle> {
     let store = JournalStore::new(profile.join("agent-journals"));
     let header = referenced_header(&store, reference)?;
+    if !super::ownership::published(&Ledger::load(profile).ok()?, &header) {
+        return None;
+    }
     resume(&header, &enabled_accounts(profile))
 }
 
@@ -1054,7 +1061,10 @@ pub(crate) fn bot_chat_journals(profile: &Path, folder: &str, id: &str) -> BotCh
         let Ok(Some(header)) = read else {
             continue;
         };
-        if !bot_chat_header_matches(header, backend, id, folder) {
+        if !bot_chat_header_matches(header, backend, id, folder)
+            || !Ledger::load(profile)
+                .is_ok_and(|ledger| super::ownership::published(&ledger, header))
+        {
             continue;
         }
         *verified = true;
@@ -1185,12 +1195,30 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
                 .ok_or_else(missing)?;
             row["attribution"] = json!("continuation");
         }
-        for row in &mut rows {
+        for (index, row) in rows.iter_mut().enumerate() {
+            // receive_mail binds item mail to a specific worker and wakes it with
+            // exactly this envelope. A pasted marker or an extra word stays protected.
+            let expected = snapshot.mail_inputs.get(&index).and_then(|key| {
+                let mail = snapshot.mail.get(key)?;
+                let id = mail.details["id"].as_str()?;
+                let session = mail.details["itemSession"].as_str()?;
+                let body = mail.content.as_str()?;
+                let request = id.strip_prefix("item-mail:")?;
+                (mail.wakes_turn()
+                    && request.len() == 64
+                    && request
+                        .bytes()
+                        .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                    && key.strip_prefix("momo-mail:")? == crate::sha256_hex(id.as_bytes())
+                    && AdapterRegistry::journal_id(header.backend, session)? == header.journal_id
+                    && crate::agentctl::service::wrap::parse_agent_message(body).is_some())
+                .then(|| format!("[{key}]\n{body}"))
+            });
             if row["role"] == "user"
                 && let Some([block]) = row["content"].as_array().map(Vec::as_slice)
-                && block["text"]
-                    .as_str()
-                    .is_some_and(crate::sidecar::routed_assignment)
+                && let Some(text) = block["text"].as_str()
+                && (expected.as_deref() == Some(text)
+                    || crate::sidecar::routed_assignment(text, expected.as_deref()))
             {
                 row["attribution"] = json!("agent");
             }
@@ -1755,6 +1783,95 @@ mod tests {
     }
 
     #[test]
+    fn worker_history_requires_the_exact_accepted_item_mail_before_retirement() {
+        use crate::agent::journal::{SessionMail, TurnCheckpoint};
+        use crate::agentctl::service::{
+            text::transcript_ending, types::AgentMessage, wrap::wrap_agent_message,
+        };
+
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let journal_id = cli_journal_id(backend, "worker");
+        let id = format!("item-mail:{}", crate::sha256_hex(b"request"));
+        let key = format!("momo-mail:{}", crate::sha256_hex(id.as_bytes()));
+        let body = wrap_agent_message("Continue", "Ada", Some("opener"));
+        let prompt = format!("[{key}]\n{body}");
+        let mail = SessionMail {
+            key: key.clone(),
+            details: json!({"id":id, "itemSession":"worker"}),
+            content: json!(body),
+            wake: true,
+            folded: false,
+            timestamp: 1,
+            accepted: false,
+        };
+        let ending = |receipt: Option<&SessionMail>, turn: &str, text: &str, typed: bool| {
+            let dir = tempfile::tempdir().unwrap();
+            let store = journal(dir.path(), backend, &journal_id);
+            if let Some(mail) = receipt {
+                store.append_mail(&journal_id, mail).unwrap();
+            }
+            let append = |entry| store.append_entry(&journal_id, &entry).unwrap();
+            let message = |seq, message| {
+                append(JournalEntry::Message {
+                    seq,
+                    timestamp_ms: seq,
+                    message,
+                })
+            };
+            message(2, ConversationMessage::user(text));
+            append(JournalEntry::Checkpoint {
+                seq: 3,
+                timestamp_ms: 3,
+                message_count: 1,
+                total_usage: Default::default(),
+                turn: Some(TurnCheckpoint::InputAccepted {
+                    message_index: 0,
+                    turn_id: Some(turn.into()),
+                    turn_gen: Some(1),
+                }),
+            });
+            if typed {
+                message(4, ConversationMessage::user("Keep my work."));
+            }
+            message(5, ConversationMessage::assistant("Result: ok"));
+            let mut query = scope(dir.path());
+            query["sessionRef"] = json!(journal_ref(backend, &journal_id));
+            let rows = history(serde_json::from_value(query).unwrap()).unwrap();
+            let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
+            transcript_ending(&messages)
+        };
+        let done = ending(Some(&mail), &key, &prompt, false);
+        assert!(done.replied);
+        assert!(!done.person_prompted);
+        let routed = format!(
+            "{prompt}\n\n<momo-bot-note>\n<momo-routed-skills>[\"review\"]</momo-routed-skills>\n</momo-bot-note>"
+        );
+        assert!(!ending(Some(&mail), &key, &routed, false).person_prompted);
+        assert!(ending(None, &key, &routed, false).person_prompted);
+        assert!(ending(Some(&mail), "turn-2", &routed, false).person_prompted);
+        assert!(ending(Some(&mail), &key, &format!("{routed} "), false).person_prompted);
+        let mut other = mail.clone();
+        other.details["itemSession"] = json!("another");
+        assert!(ending(Some(&other), &key, &prompt, false).person_prompted);
+        other.details = json!({"id":"item-mail:another", "itemSession":"worker"});
+        assert!(ending(Some(&other), &key, &prompt, false).person_prompted);
+        assert!(ending(Some(&mail), &key, &prompt, true).person_prompted);
+        assert!(ending(None, &key, &prompt, false).person_prompted);
+        assert!(ending(Some(&mail), "turn-2", &prompt, false).person_prompted);
+        assert!(ending(Some(&mail), &key, &format!("{prompt} extra"), false).person_prompted);
+        let already_accepted = SessionMail {
+            accepted: true,
+            ..mail.clone()
+        };
+        assert!(ending(Some(&already_accepted), &key, &prompt, false).person_prompted);
+        let passive = SessionMail {
+            wake: false,
+            ..mail
+        };
+        assert!(ending(Some(&passive), &key, &prompt, false).person_prompted);
+    }
+
+    #[test]
     fn worker_history_distinguishes_recorded_continuations_from_typed_text() {
         use crate::agent::backends::direct_api::RecordedToolCall;
         use crate::agent::journal::{
@@ -1769,6 +1886,10 @@ mod tests {
         let assignment = "<momo-agent-message from=\"Ada\">\nWork\n\n[momo dispatch d1: report with momo_report, dispatch \"d1\"]\n</momo-agent-message>";
         let note = "\n\n<momo-bot-note>\n<momo-routed-skills>[\"review\"]</momo-routed-skills>\n</momo-bot-note>";
         let routed = format!("{assignment}{note}");
+        let requested = routed.replace(
+            "\n</momo-agent-message>",
+            "\n[momo request follow-up]\n</momo-agent-message>",
+        );
         let batched = format!("{assignment}\n\n{assignment}{note}");
         let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
         let ending = |text: &str, turn: Option<&str>, typed_after: bool| {
@@ -1863,6 +1984,16 @@ mod tests {
             (&format!("Keep this{note}"), Some("turn-2")),
             (&format!("{assignment}\nKeep this{note}"), Some("turn-2")),
             (&format!("{assignment}{note} extra"), Some("turn-2")),
+            // A request marker pasted into a regular turn is not a delivery receipt.
+            (&requested, Some("turn-2")),
+            (
+                &requested.replace("follow-up]", "follow-up] extra"),
+                Some("turn-2"),
+            ),
+            (
+                &requested.replace("[momo request", "Keep this\n[momo request"),
+                Some("turn-2"),
+            ),
         ] {
             assert!(ending(text, turn, false).person_prompted, "{text}");
         }

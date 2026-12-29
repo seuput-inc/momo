@@ -332,6 +332,7 @@ impl AgentControl {
         mut message: RoomMessage,
         asked: Vec<Member>,
     ) -> R<bool> {
+        self.room_writable(room_id)?;
         message.turns = asked
             .iter()
             .map(|member| turn_of(member, &message.at))
@@ -726,7 +727,8 @@ impl AgentControl {
             .map(|copy| (copy.online, copy.name.clone()));
         let (online, host) = host.unwrap_or_else(|| (false, device.to_owned()));
         if !online {
-            if !turn.offline && turn.recent(self.now()) {
+            if turn.recent(self.now()) && (!turn.offline || self.room_moved_from(&ask.room, device))
+            {
                 // A restored copy starts offline. bots_remote pumps it again when the link is back.
                 return Ok(false);
             }
@@ -1506,6 +1508,7 @@ impl AgentControl {
         let Some(room) = self.rooms().find(room_id).cloned() else {
             return fail("That group is gone.");
         };
+        self.room_writable(&room.id)?;
         let id = id.unwrap_or_else(|| new_id("post"));
         let members = self.room_members_of(&room);
         let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
