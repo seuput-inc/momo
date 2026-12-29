@@ -657,10 +657,11 @@ mod tests {
         let mut command = json!({"type":"prompt","message":"look","images":blocks});
         ready_in(&mut command, &cwd, &profile, CLAUDE).await;
         let note = note(&command);
-        assert!(note.contains(&format!(
-            "- Picture 1 is a smaller copy. Original: \"{kept}\" ("
-        )));
+        let expected = format!("- Picture 1 is a smaller copy. Original: \"{kept}\" (");
+        assert!(note.contains(&expected));
         assert_eq!(note.matches("Original").count(), 1, "{note}");
+        // The allowed upload itself may live under /private/var on macOS.
+        let note = note.replacen(&expected, "", 1);
         assert!(!note.contains("private") && !note.contains("link"));
     }
 
