@@ -24,9 +24,11 @@ struct Snapshot {
 // historical identities or the membership plan with this projection.
 fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
     plan.check(&room.members)?;
-    let mut effective = plan.mapping.clone();
-    effective.extend(plan.roles.clone());
-    moved(room, &effective).map_err(board_error)
+    // The journal expects distinct targets for the full membership map.
+    // A role may only connect two unchanged identities, as checked above.
+    let mut selected = moved(room, &plan.mapping).map_err(board_error)?;
+    selected.extend(plan.roles.clone());
+    Ok(selected)
 }
 
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
@@ -361,6 +363,7 @@ impl AgentControl {
             source: peer.into(),
             key: key.into(),
             mapping: changes,
+            paused: snapshot.plan.paused,
         };
         self.transfers
             .store
@@ -406,6 +409,17 @@ impl AgentControl {
             let archive =
                 Archive::recover(&directory, &self.items(), &binding).map_err(board_error)?;
             let mut history = owner_history(&archive).map_err(board_error)?;
+            // Use the owner's approved, rechecked settings at publication,
+            // never the current setting of a bot that may have since changed.
+            let boards = history["boards"]
+                .as_array_mut()
+                .ok_or_else(|| Fail::other("Invalid board history."))?;
+            for board in boards {
+                let Some(target) = board["targetBot"].as_str() else {
+                    return fail("Missing destination bot in board history.");
+                };
+                board["targetPaused"] = json!(origin.paused.contains(target));
+            }
             history["source"] = json!(origin.source);
             history["mapping"] = json!(origin.mapping);
             state["roomArchive"] = history;
@@ -445,6 +459,7 @@ struct Origin {
     source: String,
     key: String,
     mapping: BTreeMap<String, String>,
+    paused: BTreeSet<String>,
 }
 
 // Scope offline queuing and archive reads to this room incarnation.

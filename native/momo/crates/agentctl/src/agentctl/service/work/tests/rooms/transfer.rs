@@ -548,8 +548,15 @@ async fn transfer_preserves_files_memory_and_other_target_records() {
     fs::remove_dir(&new).unwrap();
     fs::write(&new, b"different").unwrap();
     let request = pair.confirm().await;
-    let moved = pair.win.control.room_transfer(request).await.unwrap();
-    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    for _ in 0..2 {
+        let moved = pair
+            .win
+            .control
+            .room_transfer(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    }
     assert_eq!(fs::read(&old).unwrap(), b"persistent");
     assert_eq!(fs::read(&new).unwrap(), b"different");
     let preserved = fs::read_dir(topic.parent().unwrap())
@@ -704,6 +711,11 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     assert_eq!(result.reply_mode, format!("bot:{}", mac.ids["Leader"]));
     assert!(win.control.bot_by_id(&win.ids["Paused"]).unwrap().paused);
     assert!(mac.control.bot_by_id(&mac.ids["Paused"]).unwrap().paused);
+    // A later pause must not rewrite the transfer's historical state.
+    mac.control
+        .bots()
+        .change(&mac.ids["Writer"], |bot| bot.paused = true)
+        .unwrap();
     let archive = mac
         .control
         .room_transfer(json!({"action":"roomTransfer","step":"archive","id":mac.room}))
