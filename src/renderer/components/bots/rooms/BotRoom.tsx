@@ -82,6 +82,12 @@ type Translate = ReturnType<typeof useT>;
 function turnError(t: Translate, turn: RoomTurn, device?: string) {
 	const error = turn.error;
 	if (!error) return;
+	// Older histories can still contain the instruction that named the quiet marker.
+	if (
+		error === "No reply was posted. Ask the bot to resend just the answer." ||
+		error === "No reply was posted. Ask the bot to send its answer again without NO_REPLY."
+	)
+		return t("bots.groups.turn.unposted");
 	const signIn = error.includes("[needs_auth]");
 	if (error.includes("[tab_closed]") && turn.state === "asked") return t("bots.groups.turn.reopening");
 	if (
