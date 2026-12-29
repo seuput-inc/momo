@@ -322,10 +322,13 @@ describe("a room's reading position", () => {
 		const all = options().at(-1);
 		if (!all?.parentElement) throw new Error("Missing everyone option");
 		const list = all.parentElement;
+		expect(list.parentElement?.style.maxHeight).toBe("292px");
 		const reveal = vi.fn();
 		all.scrollIntoView = reveal;
 		await resize(list);
-		await resize(list.parentElement);
+		height = 448;
+		await resize(scroller());
+		expect(list.parentElement?.style.maxHeight).toBe("440px");
 		expect(reveal.mock.calls).toEqual([[{ block: "nearest" }], [{ block: "nearest" }]]);
 		await key("Escape");
 		expect([...observers.values()].some(targets => targets.has(list))).toBe(false);
