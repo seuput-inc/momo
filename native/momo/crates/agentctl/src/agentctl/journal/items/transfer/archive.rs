@@ -8,7 +8,7 @@ use super::{Binding, BotRecord, Deserialize, Items, Serialize, Snapshot, invalid
 #[derive(PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Archive {
-    binding: Binding,
+    pub(super) binding: Binding,
     records: Snapshot,
     rolled_back: bool,
 }
@@ -36,9 +36,10 @@ fn load(path: &Path) -> io::Result<Option<Archive>> {
 impl Archive {
     fn save(&self, path: &Path) -> io::Result<()> {
         // No delayed write may resurrect a rejected or rolled-back transfer.
-        crate::disk::saves::SAVES
-            .commit(path, &serde_json::to_vec(self)?, 0o600)
-            .map_err(|_| io::Error::other("Could not commit bot history"))
+        crate::disk::tree::write_durable(path, |writer| {
+            serde_json::to_writer(writer, self).map_err(io::Error::from)
+        })
+        .map_err(|_| io::Error::other("Could not commit bot history"))
     }
 
     /// An identical retry reads the original archive. A changed mapping, stale
@@ -68,7 +69,12 @@ impl Archive {
         };
         match load(&path)? {
             None => archive.save(&path)?,
-            Some(old) if old == archive => return Ok(old),
+            Some(old) if old == archive => {
+                // A prior rename can have succeeded before the directory flush failed.
+                #[cfg(unix)]
+                crate::disk::tree::sync_dir(directory)?;
+                return Ok(old);
+            }
             Some(_) => return Err(invalid()),
         }
         Ok(archive)
@@ -101,11 +107,14 @@ impl Archive {
         if !archive.rolled_back {
             archive.rolled_back = true;
             archive.save(&file(directory)?)?;
+        } else {
+            #[cfg(unix)]
+            crate::disk::tree::sync_dir(directory)?;
         }
         Ok(())
     }
 
-    pub fn records(&self) -> Option<&Snapshot> {
+    pub(super) fn records(&self) -> Option<&Snapshot> {
         (!self.rolled_back).then_some(&self.records)
     }
 }

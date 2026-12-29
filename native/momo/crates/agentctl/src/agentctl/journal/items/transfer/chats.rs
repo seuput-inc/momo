@@ -154,6 +154,7 @@ pub struct Transcripts {
     selected: BTreeMap<String, BotRecord>,
     rows: BTreeMap<String, Vec<Value>>,
     hidden: Vec<String>,
+    profile: std::path::PathBuf,
 }
 
 fn hidden_paths(state: &HostState) -> io::Result<Vec<String>> {
@@ -195,6 +196,7 @@ impl Transcripts {
             selected: selected_bots,
             rows,
             hidden,
+            profile: profile.to_owned(),
         })
     }
 
@@ -225,6 +227,43 @@ impl Transcripts {
             .any(|path| !visible(state, &self.hidden, path))
         {
             return Err(invalid());
+        }
+        for board in snapshot.boards.values() {
+            let workers = board
+                .workers
+                .iter()
+                .filter(|w| w.device.is_none())
+                .map(|w| w.session.as_str());
+            let links = board
+                .items
+                .iter()
+                .flat_map(|h| &h.item.links)
+                .filter(|l| l.kind == "session")
+                .map(|l| l.target.as_str());
+            if workers
+                .chain(links)
+                .any(|path| !visible(state, &self.hidden, path))
+            {
+                return Err(invalid());
+            }
+        }
+        for entry in &snapshot.questions {
+            if let Some(path) = &entry.session
+                && (!visible(state, &self.hidden, path)
+                    || sessions::deleted::has_of(path, None, entry.backend)
+                    || entry
+                        .backend
+                        .filter(|b| *b != crate::agent::BackendId::Omp)
+                        .is_some_and(|backend| {
+                            sessions::agent_journal_hidden(
+                                &self.profile,
+                                &self.hidden,
+                                &crate::agent::ResumeHandle::new(backend, path),
+                            )
+                        }))
+            {
+                return Err(invalid());
+            }
         }
         Ok(snapshot)
     }

@@ -1,7 +1,11 @@
-use super::*;
+use super::super::{Archive, moved, owner_history};
+use super::transcript;
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::items::transfer::{Binding, Snapshot};
 use crate::agentctl::journal::items::{ItemQuestion, ItemRecord, Items};
+use crate::agentctl::journal::rooms::RoomRecord;
+use serde_json::json;
+use std::collections::BTreeMap;
 use tempfile::tempdir;
 
 fn room() -> RoomRecord {
@@ -67,18 +71,19 @@ fn only_inert_history_reaches_the_owner_and_rollback_hides_it() {
     let event = item.event("then", "bot", "asked", Some("Choose"));
     event.id = 5;
     event.request = Some("private-request".into());
+    let messages = transcript(vec![
+        json!({"role":"user","content":"hello"}),
+        json!({"role":"assistant","content":[{"type":"text","text":"reply"},{"type":"toolCall","id":"private-call","arguments":{"cmd":"private-command"}}]}),
+        json!({"role":"toolResult","content":"private-result"}),
+        json!({"role":"custom","customType":"momo.mail","content":"report","details":{"dispatch":"private-dispatch"}}),
+        json!({"role":"custom","customType":"momo.mail","display":false,"content":"private-silent"}),
+    ]);
     let snapshot: Snapshot = serde_json::from_value(json!({
         "owner":"source-store","boards":{
             "local":{"paused":true, "itemsSeen":2,"lastIssued":1,
                 "items":[{"item":item,"assignment":null,"deliveries":{}}],
                 "changes":[], "home":"private-path", "roomChats":[], "superseded":{},
-                "workers":[], "chats":{"private-path":[
-                    {"role":"user","content":"hello"},
-                    {"role":"assistant","content":[{"type":"text","text":"reply"},{"type":"toolCall","id":"private-call","arguments":{"cmd":"private-command"}}]},
-                    {"role":"toolResult","content":"private-result"},
-                    {"role":"custom","customType":"momo.mail","content":"report","details":{"dispatch":"private-dispatch"}},
-                    {"role":"custom","customType":"momo.mail","display":false,"content":"private-silent"}
-                ]}
+                "workers":[], "chats":{"private-path":messages}
             }
         },"requests":{},"notices":[],"questions":[{
             "key":"private-approval", "source":"approval", "session":"private-path",
@@ -103,6 +108,7 @@ fn only_inert_history_reaches_the_owner_and_rollback_hides_it() {
     let board = &view["boards"][0];
     assert_eq!(board["targetBot"], "replacement");
     assert_eq!(board["paused"], true);
+    assert_eq!(board["items"][0]["handoff"], "paused");
     assert_eq!(board["items"][0]["question"], "Choose");
     let chat = &board["chats"][0];
     assert_eq!(chat["kind"], "home");
@@ -114,4 +120,20 @@ fn only_inert_history_reaches_the_owner_and_rollback_hides_it() {
     Archive::rollback(directory.path(), &mut destination, &binding).unwrap();
     let recovered = Archive::recover(directory.path(), &destination, &binding).unwrap();
     assert!(owner_history(&recovered).is_err());
+}
+
+#[test]
+fn transcript_omits_private_content_before_transport() {
+    let rows = transcript(vec![
+        json!({"role":"assistant","content":"Enter a password"}),
+        json!({"role":"custom","customType":"momo.mail","content":"update"}),
+        json!({"role":"user","content":"private-reply"}),
+        json!({"role":"user","hidden":true,"content":"private-line"}),
+        json!({"role":"user","attribution":"continuation","content":"private-context"}),
+        json!({"role":"assistant","content":"password=private-value"}),
+        json!({"role":"toolResult","content":"private-tool"}),
+    ]);
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[2].text, crate::redact::REDACTED_SECRET);
+    assert!(!json!(rows).to_string().contains("private-"));
 }

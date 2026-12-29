@@ -16,7 +16,9 @@ use super::{ItemMail, ItemRecord, Items, MemoryChange, QuestionEntry, STATUSES};
 use crate::agentctl::rules::mail::Mail;
 
 mod chats;
+mod view;
 pub use chats::Transcripts;
+pub use view::{moved, owner_history};
 mod archive;
 pub use archive::Archive;
 #[cfg(test)]
@@ -24,6 +26,10 @@ mod tests;
 
 fn invalid() -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, "Inconsistent bot history")
+}
+
+fn worker_busy() -> io::Error {
+    io::Error::new(io::ErrorKind::WouldBlock, "A bot worker has not stopped")
 }
 
 fn valid(id: &str) -> bool {
@@ -53,7 +59,7 @@ struct Board {
     room_chats: Vec<String>,
     superseded: BTreeMap<String, String>,
     workers: Vec<BotWorker>,
-    chats: BTreeMap<String, Vec<Value>>,
+    chats: BTreeMap<String, Vec<view::Line>>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -122,7 +128,7 @@ fn rows<T: serde::de::DeserializeOwned>(
 fn read_board(
     db: &rusqlite::Connection,
     bot: &BotRecord,
-    chats: BTreeMap<String, Vec<Value>>,
+    chats: BTreeMap<String, Vec<view::Line>>,
 ) -> io::Result<Board> {
     let last_issued = db
         .query_row(
@@ -234,7 +240,7 @@ fn read(
             if !valid(path) {
                 return Err(invalid());
             }
-            chats.insert(path.to_string(), transcript(bot, path)?);
+            chats.insert(path.to_string(), view::transcript(transcript(bot, path)?));
         }
         boards.insert(id.clone(), read_board(&tx, bot, chats)?);
     }
@@ -284,13 +290,14 @@ fn read(
         }
     }
     tx.commit().map_err(sql)?;
-    let snapshot = Snapshot {
+    let mut snapshot = Snapshot {
         owner,
         boards,
         requests,
         notices,
         questions,
     };
+    view::protect(&mut snapshot);
     snapshot.validate()?;
     Ok(snapshot)
 }
@@ -342,6 +349,11 @@ impl Snapshot {
         let mut count = 0;
         for board in self.boards.values() {
             for h in &board.items {
+                // A reservation, including a revoked worker still stopping,
+                // blocks preview on the source and validation on the peer.
+                if h.assignment.as_ref().is_some_and(|work| !work.released) {
+                    return Err(worker_busy());
+                }
                 count += 1;
                 for e in &h.item.events {
                     if e.id == 0 || !events.insert(e.id) {
@@ -368,7 +380,6 @@ impl Snapshot {
                         || !board.chats.contains_key(new)
                         || board.superseded.contains_key(new)
                 })
-                || board.chats.values().flatten().any(|m| !m.is_object())
             {
                 return Err(invalid());
             }
@@ -490,22 +501,13 @@ impl Binding {
         for (id, target) in mapping {
             let target = selected(bots, target)?;
             let source = &snapshot.boards[id];
-            if !used.insert(&target.id) || (source.paused && !target.paused) {
+            if id == &target.id || !used.insert(&target.id) || (source.paused && !target.paused) {
                 return Err(invalid());
             }
-            // A reservation (including a revoked worker still stopping) is not proof of termination.
-            if source
-                .items
-                .iter()
-                .any(|h| h.assignment.as_ref().is_some_and(|a| !a.released))
-                || destination.items.iter().any(|row| {
-                    row.bot == target.id && row.work.as_ref().is_some_and(|work| !work.released)
-                })
-            {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "A bot worker has not stopped",
-                ));
+            if destination.items.iter().any(|row| {
+                row.bot == target.id && row.work.as_ref().is_some_and(|work| !work.released)
+            }) {
+                return Err(worker_busy());
             }
         }
         Ok(Self {

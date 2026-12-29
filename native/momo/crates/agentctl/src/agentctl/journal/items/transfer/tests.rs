@@ -175,6 +175,7 @@ fn captures_retained_history_and_scopes_shared_requests_without_replaying_them()
     for excluded in [
         "elsewhere",
         "remote",
+        "key-a",
         "private-launch",
         "private-tag",
         "grant-must-stay-local",
@@ -313,7 +314,7 @@ async fn native_chats_preserve_messages_without_account_or_resume_authority() {
     let read =
         |bot: &BotRecord, hidden: &[String]| chats::native(profile, &state, hidden, bot, native);
     let rows = read(&owner, &[]).unwrap();
-    assert_eq!(captured.boards["a"].chats[native], rows);
+    assert!(captured.boards["a"].chats[native] == view::transcript(rows.clone()));
     assert_eq!(rows[0]["content"][0]["text"], "retained message");
     assert_eq!(rows[1]["content"], "retained report");
     assert!(!json!(rows).to_string().contains("local-only"));
@@ -476,4 +477,128 @@ fn damaged_stage_is_never_reinterpreted_as_absent() {
     assert!(to.pending_mail().unwrap().is_empty());
     assert!(to.pending_worker_mail().is_empty());
     assert!(to.receipt("receipt").unwrap().is_none());
+}
+
+#[test]
+fn preview_blocks_unreleased_work_on_either_host_even_after_revocation() {
+    let src = tempdir().unwrap();
+    let dst = tempdir().unwrap();
+    let mut from = Items::new(Some(src.path().join("items.json"))).unwrap();
+    source(&mut from);
+    let before = snapshot(&from);
+    let mut work = from.get("waiting").unwrap().work.clone().unwrap();
+    work.released = false;
+    work.revoked = true;
+    from.commit_work("waiting", work.clone()).unwrap();
+    let error = read(&from, &[bot("a")], &BTreeSet::from(["a".into()]), |_, _| {
+        Ok(vec![])
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    let mut to = Items::new(Some(dst.path().join("items.json"))).unwrap();
+    to.add(item("local", "target")).unwrap();
+    to.commit_work("local", work).unwrap();
+    let mapping = BTreeMap::from([("a".into(), "target".into())]);
+    let error = Binding::checked("move", &to, &[bot("target")], &before, &mapping)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn handoff_distinguishes_reassignment_question_and_wait_without_resuming() {
+    let mut from = Items::new(None).unwrap();
+    source(&mut from);
+    from.add(item("pending", "a")).unwrap();
+    let mut snap = snapshot(&from);
+    snap.boards.get_mut("a").unwrap().paused = false;
+    let mut to = Items::new(None).unwrap();
+    let bots = [BotRecord {
+        paused: false,
+        ..bot("target")
+    }];
+    let mapping = BTreeMap::from([("a".into(), "target".into())]);
+    let proof = Binding::checked("move", &to, &bots, &snap, &mapping).unwrap();
+    let dir = tempdir().unwrap();
+    let archive = Archive::stage(dir.path(), &mut to, &bots, &proof, snap).unwrap();
+    let items = &owner_history(&archive).unwrap()["boards"][0]["items"];
+    assert!(items[0]["handoff"].is_null());
+    assert_eq!(items[1]["handoff"], "reviewWait");
+    assert_eq!(items[2]["handoff"], "askAgain");
+    assert_eq!(items[3]["handoff"], "newAssignment");
+    assert!(to.items.is_empty());
+    assert!(to.pending_worker_mail().is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn retry_flushes_publication_after_ambiguous_directory_failure() {
+    use crate::disk::tree::FAIL_NEXT_DIR_SYNC;
+    let mut from = Items::new(None).unwrap();
+    source(&mut from);
+    let snap = snapshot(&from);
+    let mut to = Items::new(None).unwrap();
+    let bots = [bot("target")];
+    let mapping = BTreeMap::from([("a".into(), "target".into())]);
+    let proof = Binding::checked("move", &to, &bots, &snap, &mapping).unwrap();
+    let dir = tempdir().unwrap();
+    for _ in 0..2 {
+        FAIL_NEXT_DIR_SYNC.set(true);
+        assert!(Archive::stage(dir.path(), &mut to, &bots, &proof, snap.clone()).is_err());
+    }
+    Archive::stage(dir.path(), &mut to, &bots, &proof, snap).unwrap();
+    for _ in 0..2 {
+        FAIL_NEXT_DIR_SYNC.set(true);
+        assert!(Archive::rollback(dir.path(), &mut to, &proof).is_err());
+    }
+    Archive::rollback(dir.path(), &mut to, &proof).unwrap();
+    assert!(owner_history(&Archive::recover(dir.path(), &to, &proof).unwrap()).is_err());
+}
+
+#[test]
+fn a_secret_answer_stays_local_even_when_pending_mail_and_transcript_repeat_it() {
+    let mut from = Items::new(None).unwrap();
+    let mut row = item("secret-question", "a");
+    row.status = "needs_you".into();
+    row.question = Some(ItemQuestion {
+        text: "Password?".into(),
+        ..Default::default()
+    });
+    row.event("now", "bot", "asked", Some("Password?"));
+    let mut row = from.add(row).unwrap();
+    let id = row.question.take().unwrap().id;
+    row.status = "planned".into();
+    row.version += 1;
+    let reply = "private-reply";
+    row.event("later", "owner", "answered", Some(reply))
+        .question = Some(id);
+    let notice = Mail::new("notice", "owner", "Owner", "", MailKind::Note, reply, 1.);
+    from.commit_owner_scoped(
+        vec![row],
+        Some("receipt"),
+        None,
+        &[("room-a".into(), notice)],
+        &["secret-question"],
+        &[],
+    )
+    .unwrap();
+    let snapshot = read(&from, &[bot("a")], &BTreeSet::from(["a".into()]), |_, _| {
+        Ok(vec![
+            json!({"role":"custom","customType":"momo.mail","content":reply}),
+        ])
+    })
+    .unwrap();
+    assert!(!json!(snapshot).to_string().contains(reply));
+    assert_eq!(from.pending_mail().unwrap()[0].1.text, reply);
+    assert_eq!(
+        from.get("secret-question")
+            .unwrap()
+            .events
+            .last()
+            .unwrap()
+            .text
+            .as_deref(),
+        Some(reply)
+    );
 }
