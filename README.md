@@ -122,7 +122,7 @@ bun run dev
 
 `bun run dev` prepares the native binaries and Tauri host as needed, starts the renderer with hot reload and uses a separate `momo-dev` profile.
 
-The release workflow builds the Windows `agentctl` test executable once. Ten parallel groups verify its SHA-256 digest before testing. Six Windows app test groups prepare during the build, and service tests start as soon as their executable is ready. On macOS, Tauri checks run in parallel, Clippy checks build targets after the remaining unit tests, and the signed app update check follows the memory upgrade check. Windows `agentctl` and three macOS Rust test groups each save their incremental compilation data before cleanup.
+The release workflow builds the Windows `agentctl` test executable once. Ten parallel groups verify its SHA-256 digest before testing. Six Windows app test groups prepare during the build, and service tests start as soon as their executable is ready. On macOS, Clippy checks native build targets and tests in parallel. The target check precedes the packaged app smoke test, and the test code check precedes the signed app update check. After the memory upgrade check, the Tauri host and Preview tests run in parallel. Windows `agentctl` and three macOS Rust test groups each save their incremental compilation data before cleanup.
 
 - [Rust workspace](native/momo/Cargo.toml) (`bun run build:native`) — `momo-agent`, `momo-agentctl`, `momo-base`, `momo-checks`, `momo-cli`, `momo-core`, `momo-remote`, `momo-services`, `momo-shellenv`, `momo-sysproxy`.
 - [Separate Tauri build](native/momo/crates/tauri-shell/Cargo.toml) (`bun run build:tauri`) — `momo-tauri-shell` with `momo-shell` and `momo-shell-preview`.
@@ -130,7 +130,7 @@ The release workflow builds the Windows `agentctl` test executable once. Ten par
 ## Docs
 
 - [Mobile web](docs/mobile-web.md) · [Remote devices](docs/remote-devices.md) · [Updates](docs/updates.md) · [Troubleshooting](docs/troubleshooting.md) · [Windows development](docs/windows-dev.md)
-- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.65](CHANGELOG.md#01865---2026-12-29)
+- [Work Board](docs/work-board-design.md) · [Work Card](docs/work-card-design.md) · [Inline visuals](docs/design/a2ui.md) · [Development rules](AGENTS.md) · [Changelog](CHANGELOG.md) · [v0.18.65](CHANGELOG.md#01865---2026-12-30)
 
 ## Contributing · Security · License
 
