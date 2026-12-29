@@ -1,0 +1,333 @@
+use super::*;
+use serde_json::json;
+
+const ROOM: &str = "room-fixture";
+const MAIN: &str = "# 기억\r\n- [분류](memory/topic.md)\r\n";
+const ATTACHED: &[u8] = b"\xff\0binary\r\n";
+
+struct Side {
+    home: tempfile::TempDir,
+    root: PathBuf,
+    bots: Folders,
+}
+
+impl Side {
+    fn new(local: &str) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let bot = home.path().join(local);
+        fs::create_dir(&bot).unwrap();
+        Self {
+            root: home.path().join("room-files"),
+            bots: BTreeMap::from([("bot-source".into(), bot)]),
+            home,
+        }
+    }
+
+    fn folder(&self) -> &Path {
+        &self.bots["bot-source"]
+    }
+
+    fn seed(&self) -> RoomFile {
+        let file = RoomFile {
+            path: format!("{ROOM}/{}/자료.bin", uploads::uuid()),
+            name: "자료.bin".into(),
+            mime_type: "application/octet-stream".into(),
+            size: ATTACHED.len() as u64,
+        };
+        let path = file.at(&self.root).unwrap();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, ATTACHED).unwrap();
+        fs::create_dir_all(self.folder().join("memory/history")).unwrap();
+        for (rel, text) in [
+            (MEMORY_FILE, MAIN),
+            ("memory/topic.md", "주제"),
+            ("memory/archive.md", ""),
+            ("memory/history/day.md", "- past"),
+            ("SOUL.md", "local soul"),
+            ("settings.json", "{}"),
+            ("memory/topics.db", "excluded"),
+            ("memory/history/other.json", "excluded"),
+        ] {
+            fs::write(self.folder().join(rel), text).unwrap();
+        }
+        file
+    }
+
+    fn bundle(&self, file: &RoomFile) -> R<Bundle> {
+        export(ROOM, &self.root, std::slice::from_ref(file), &self.bots)
+    }
+
+    fn receive(&self, file: &RoomFile, bundle: &Bundle, commit: bool) -> R<()> {
+        apply(
+            ROOM,
+            &self.root,
+            std::slice::from_ref(file),
+            &self.bots,
+            bundle,
+            commit,
+        )
+    }
+}
+
+#[test]
+fn post_and_mapped_bot_reopen_only_their_own_files() {
+    let from = Side::new("bot-source");
+    let file = from.seed();
+    fs::write(from.root.join("other-room"), "excluded").unwrap();
+    let pack = export(ROOM, &from.root, &[file.clone(), file.clone()], &from.bots).unwrap();
+    assert_eq!(pack.entries.len(), 5);
+    let wire = serde_json::to_vec(&pack).unwrap();
+    assert!(
+        !std::str::from_utf8(&wire)
+            .unwrap()
+            .contains(from.folder().to_str().unwrap())
+    );
+    let to = Side::new("bot-different");
+    let pack: Bundle = serde_json::from_slice(&wire).unwrap();
+    to.receive(&file, &pack, false).unwrap();
+    assert!(!to.root.exists());
+    assert!(!to.folder().join(MEMORY_FILE).exists());
+    to.receive(&file, &pack, true).unwrap();
+    to.receive(&file, &pack, true).unwrap();
+    for side in [&from, &to] {
+        assert_eq!(fs::read(file.at(&side.root).unwrap()).unwrap(), ATTACHED);
+        for (rel, expected) in [
+            (MEMORY_FILE, MAIN),
+            ("memory/topic.md", "주제"),
+            ("memory/archive.md", ""),
+            ("memory/history/day.md", "- past"),
+        ] {
+            let read = bot_files::file_request(side.folder(), &json!({"file":rel})).unwrap();
+            assert_eq!(read["content"], expected);
+            assert_eq!(read["topics"], json!(["archive.md", "topic.md"]));
+            assert_eq!(read["history"], json!(["day.md"]));
+        }
+    }
+    assert!(!to.root.join("other-room").exists());
+    for rel in [
+        "SOUL.md",
+        "settings.json",
+        "memory/topics.db",
+        "memory/history/other.json",
+    ] {
+        assert!(!to.folder().join(rel).exists());
+        assert!(from.folder().join(rel).exists());
+    }
+}
+
+#[test]
+fn preflight_checks_every_file_before_writing_and_a_retry_keeps_existing_bytes() {
+    let from = Side::new("one");
+    let file = from.seed();
+    let pack = from.bundle(&file).unwrap();
+    let to = Side::new("two");
+    fs::create_dir(to.folder().join("memory")).unwrap();
+    let topic = to.folder().join("memory/topic.md");
+    fs::write(&topic, "mine").unwrap();
+    for commit in [false, true] {
+        assert!(to.receive(&file, &pack, commit).is_err());
+        assert_eq!(fs::read_to_string(&topic).unwrap(), "mine");
+        assert!(!to.root.exists());
+        assert!(!to.folder().join(MEMORY_FILE).exists());
+    }
+    let partial = Side::new("three");
+    fs::create_dir(&partial.root).unwrap();
+    publish(&partial.root, &file.path, ATTACHED).unwrap();
+    assert!(publish(&partial.root, &file.path, b"new").is_err());
+    partial.receive(&file, &pack, true).unwrap();
+    let path = file.at(&partial.root).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), ATTACHED);
+    fs::write(&path, b"changed").unwrap();
+    assert!(partial.receive(&file, &pack, true).is_err());
+    assert_eq!(fs::read(path).unwrap(), b"changed");
+}
+
+#[test]
+fn missing_changed_or_unreferenced_entries_fail_without_publication() {
+    let from = Side::new("one");
+    let file = from.seed();
+    let pack = from.bundle(&file).unwrap();
+    let to = Side::new("two");
+    for case in 0..8 {
+        let mut broken = pack.clone();
+        match case {
+            0 => broken.entries[0].data = STANDARD.encode(vec![0; ATTACHED.len()]),
+            1 => {
+                broken.entries.pop();
+            }
+            2 => {
+                broken.entries.remove(0);
+            }
+            3 => broken.entries.push(broken.entries[1].clone()),
+            4 => broken.entries[1].bot = Some("bot-other".into()),
+            5 => broken.entries[1].path = "SOUL.md".into(),
+            6 => broken.entries[0].path = "other".into(),
+            _ => broken.entries[1].path = "memory/../../escape.md".into(),
+        }
+        if case >= 2 {
+            broken.digest = digest(
+                ROOM,
+                &references(ROOM, std::slice::from_ref(&file)).unwrap(),
+                &to.bots,
+                &broken.entries,
+            )
+            .unwrap();
+        }
+        assert!(to.receive(&file, &broken, true).is_err(), "case {case}");
+        assert!(!to.root.exists());
+    }
+    assert!(apply("other", &to.root, &[], &to.bots, &pack, true).is_err());
+    assert!(apply(ROOM, &to.root, &[], &to.bots, &pack, true).is_err());
+}
+
+#[test]
+fn refuses_bad_references_stale_sizes_and_large_or_sensitive_files() {
+    let from = Side::new("one");
+    let mut file = from.seed();
+    for path in [
+        "../x/file",
+        "other/x/file",
+        "C:/x/file",
+        "/x/file",
+        "room-fixture/../file",
+        "room-fixture/x\\y/file",
+    ] {
+        assert!(
+            attachment_path(
+                ROOM,
+                &RoomFile {
+                    path: path.into(),
+                    name: "file".into(),
+                    ..file.clone()
+                }
+            )
+            .is_err()
+        );
+    }
+    for name in ["a:b", "..", "file.", "a\\b", "x\0", "a/b", ".env"] {
+        let bad = RoomFile {
+            path: format!("{ROOM}/{}/{name}", uploads::uuid()),
+            name: name.into(),
+            ..file.clone()
+        };
+        assert!(attachment_path(ROOM, &bad).is_err());
+    }
+    let memory = from.folder().join(MEMORY_FILE);
+    for content in [
+        b"password=synthetic_fixture".as_slice(),
+        b"\xff",
+        b"SQLite format 3\0",
+    ] {
+        fs::write(&memory, content).unwrap();
+        assert!(from.bundle(&file).is_err());
+    }
+    fs::File::create(&memory)
+        .unwrap()
+        .set_len(bot_files::FILE_MAX as u64 + 1)
+        .unwrap();
+    assert!(from.bundle(&file).is_err());
+    fs::write(memory, MAIN).unwrap();
+    let path = file.at(&from.root).unwrap();
+    fs::File::create(&path)
+        .unwrap()
+        .set_len(MAX_BYTES as u64 + 1)
+        .unwrap();
+    assert!(from.bundle(&file).is_err());
+    file.size = MAX_BYTES as u64 + 1;
+    assert!(from.bundle(&file).is_err());
+    fs::remove_file(path).unwrap();
+    file.size = 0;
+    assert!(from.bundle(&file).is_err());
+}
+
+#[test]
+fn links_on_either_side_are_not_room_or_bot_files() {
+    let from = Side::new("one");
+    let file = from.seed();
+    let pack = from.bundle(&file).unwrap();
+    let to = Side::new("two");
+    let outside = to.home.path().join("outside");
+    fs::create_dir(&outside).unwrap();
+    if crate::fs::disk::test_symlink(&outside, &to.folder().join("memory")) {
+        assert!(to.receive(&file, &pack, true).is_err());
+        assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+        assert!(!to.root.exists());
+    }
+    let target = Side::new("three");
+    if crate::fs::disk::test_symlink(&outside, &target.root) {
+        assert!(target.receive(&file, &pack, true).is_err());
+        assert_eq!(fs::read_dir(outside).unwrap().count(), 0);
+    }
+    let path = file.at(&from.root).unwrap();
+    fs::hard_link(&path, from.folder().join("alias")).unwrap();
+    assert!(from.bundle(&file).is_err());
+    fs::remove_file(&path).unwrap();
+    if crate::fs::disk::test_symlink(&from.folder().join("alias"), &path) {
+        assert!(from.bundle(&file).is_err());
+    }
+}
+
+#[test]
+fn a_restart_before_room_commit_recovers_from_the_preserved_snapshot() {
+    use crate::agentctl::journal::rooms::Rooms;
+    let from = Side::new("one");
+    let file = from.seed();
+    let pack = from.bundle(&file).unwrap();
+    let to = Side::new("two");
+    let journal = to.home.path().join("rooms.json");
+    fs::write(&journal, "[]").unwrap();
+    let path = file.at(&to.root).unwrap();
+    #[cfg(unix)]
+    {
+        crate::disk::tree::FAIL_NEXT_DIR_SYNC.set(true);
+        assert!(to.receive(&file, &pack, true).is_err());
+        assert!(!to.folder().join(MEMORY_FILE).exists());
+    }
+    #[cfg(windows)]
+    to.receive(&file, &pack, true).unwrap();
+    assert!(path.exists());
+    let restart = || Rooms::new(Some(journal.clone()));
+    assert_eq!(restart().files().unwrap(), to.root);
+    assert!(!path.exists());
+    to.receive(&file, &pack, true).unwrap();
+    fs::write(
+        &journal,
+        json!([{"id": ROOM, "name":"fixture",
+        "messages":[{"id":"post", "attachments":[file]}]}])
+        .to_string(),
+    )
+    .unwrap();
+    let rooms = restart();
+    let post = rooms.find(ROOM).unwrap().messages.last().unwrap();
+    let landed = &post.attachments[0];
+    assert_eq!(landed, &file);
+    assert_eq!(
+        fs::read(landed.at(&rooms.files().unwrap()).unwrap()).unwrap(),
+        ATTACHED
+    );
+    assert_eq!(
+        fs::read_to_string(to.folder().join(MEMORY_FILE)).unwrap(),
+        MAIN
+    );
+}
+
+#[test]
+fn refuses_an_upload_directory_with_unrelated_files_and_ambiguous_maps() {
+    let from = Side::new("one");
+    let file = from.seed();
+    let pack = from.bundle(&file).unwrap();
+    let mut to = Side::new("two");
+    to.bots.insert("second".into(), to.folder().to_owned());
+    assert!(to.receive(&file, &pack, true).is_err());
+    to.bots.remove("second");
+    let path = file.at(&to.root).unwrap();
+    let folder = path.parent().unwrap();
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("unrelated"), "keep").unwrap();
+    assert!(to.receive(&file, &pack, true).is_err());
+    assert!(!path.exists());
+    assert_eq!(
+        fs::read_to_string(folder.join("unrelated")).unwrap(),
+        "keep"
+    );
+}
