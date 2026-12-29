@@ -16,7 +16,7 @@ use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
 use super::super::types::RunOutcome;
 use super::bots::{WAKING, session_mail_details};
 use super::bots_share::{AskedRoom, AskedTurn, Fate};
-use super::room_runs::{INTERRUPTED, STOP_WATCH_MS, goes_on};
+use super::room_runs::{INTERRUPTED, QUIET_INSTRUCTION, RoomReply, STOP_WATCH_MS, goes_on};
 use super::rooms::{Roster, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
@@ -149,7 +149,7 @@ impl AgentControl {
         mail.instruction = Some(format!(
             "Answer only with momo_room {{\"action\":\"post\",\"room\":\"{room}\",\"text\":…}}. \
              Never mix an owner reply and a task. For both, post twice in order. First post the owner's answer \
-             without @names, then a separate task starting with @Name. Post nothing when you have nothing to add."
+             without @names, then a separate task starting with @Name. {QUIET_INSTRUCTION}"
         ));
         let asked = AwayAsk {
             room: room.to_owned(),
@@ -637,8 +637,28 @@ impl AgentControl {
         {
             let ui = match tab {
                 Some(tab) => {
-                    self.room_ui(&tab, &known.mail, &known.pending_ui, &known.pending_layout)
-                        .await
+                    let mut ui = self
+                        .room_ui(&tab, &known.mail, &known.pending_ui, &known.pending_layout)
+                        .await;
+                    // Only the room knows who asked. Send a flag, never the unpublished answer.
+                    if fate == Fate::Over
+                        && (!known.posted || !ui.layout.is_empty())
+                        && let Some(last) = tab.last_run.as_ref()
+                    {
+                        let reply = for_session(tab.pin(), self.last_words(&tab, last)).await;
+                        if matches!(reply, RoomReply::Withheld) {
+                            ui.layout = Default::default();
+                        }
+                        if !known.posted
+                            && (matches!(reply, RoomReply::Withheld)
+                                || matches!(reply, RoomReply::Text(_))
+                                    && !ui.visible
+                                    && ui.layout.is_empty())
+                        {
+                            result["unposted"] = json!(true);
+                        }
+                    }
+                    ui
                 }
                 None => super::room_ui::RoomUi::saved(
                     known.pending_ui.clone(),

@@ -29,7 +29,7 @@ use super::bots::new_id;
 use super::bots_share::AskedRoom;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
-use super::room_runs::{RoomAsk, Said, asked_by, available_members, goes_on};
+use super::room_runs::{RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
 use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{
@@ -312,6 +312,22 @@ pub(super) fn ask_text(
         )),
         previous: previous_question(room, seq, &bot.id),
     };
+    // Tell only this member on its next owner question, without waking it or retrying work.
+    if post.author == "owner"
+        && let Some(previous) = room
+            .messages
+            .iter()
+            .rev()
+            .filter(|m| m.author == "owner" && m.seq < seq)
+            .find_map(|m| m.turns.iter().find(|turn| turn.bot == bot.id))
+        && previous.state == "failed"
+        && previous.error.as_deref() == Some(UNPOSTED)
+    {
+        text.push_str(
+            "\n\nYour previous answer to the owner was not posted. If still relevant, send only the public answer \
+             with momo_room post, without NO_REPLY. Keep private notes private. Do not repeat the work.",
+        );
+    }
     if let Some(told) = review_words(room, post, bot) {
         text.push_str(&format!("\n\n{told}"));
     }
@@ -961,7 +977,7 @@ impl AgentControl {
             && !available_members(&room, ask.seq, bot, &members).is_empty()
         {
             receipt.push_str(
-                " To ask an available member, start your final reply with @Name and give only the task. Otherwise end with NO_REPLY."
+                " To ask an available member, start your final reply with @Name and give only the task. Otherwise reply with NO_REPLY alone."
             );
         }
         receipt
