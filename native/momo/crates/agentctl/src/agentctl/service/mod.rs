@@ -346,6 +346,12 @@ pub struct Inner {
 #[derive(Clone)]
 pub struct AgentControl(Arc<Inner>);
 
+#[cfg(test)]
+thread_local! {
+    static BEFORE_BOTS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+    static BEFORE_ITEMS: std::cell::Cell<Option<Box<dyn FnOnce()>>> = const { std::cell::Cell::new(None) };
+}
+
 impl Deref for AgentControl {
     type Target = Inner;
     fn deref(&self) -> &Inner {
@@ -376,11 +382,19 @@ impl Inner {
 
     /// The bots.
     pub fn bots(&self) -> MutexGuard<'_, Bots> {
+        #[cfg(test)]
+        if let Some(check) = BEFORE_BOTS.take() {
+            check();
+        }
         self.bots.relock()
     }
 
     /// The items.
     pub fn items(&self) -> continuation::ItemsGuard<'_> {
+        #[cfg(test)]
+        if let Some(check) = BEFORE_ITEMS.take() {
+            check();
+        }
         continuation::ItemsGuard::new(self.items.relock(), &self.continuations)
     }
 
