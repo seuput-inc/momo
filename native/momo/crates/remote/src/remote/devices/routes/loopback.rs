@@ -15,6 +15,7 @@ pub struct Loopback {
     pub host: String,
     pub peer: String,
     pub link: u64,
+    owns_host: bool,
     client: Conn,
     pending: Vec<Value>,
     next: u64,
@@ -47,10 +48,18 @@ impl Loopback {
     }
     pub async fn open(profile: &Path, events: Events, handler: Desktop) -> Self {
         let book = Self::device(profile, events).await;
+        book.bind_desktop(handler);
+        Self::paired(&book, "12345678-1234-4321-89ab-123456789abc", true).await
+    }
+    /// A second device on this host. Keep the original socket alive for the fixture.
+    pub async fn second_peer(&self) -> Self {
+        let book = devices::instance(self.id).unwrap();
+        Self::paired(&book, "23456789-1234-4321-89ab-123456789abc", false).await
+    }
+    async fn paired(book: &devices::Devices, peer: &str, owns_host: bool) -> Self {
         let id = book.id;
         let host = book.identity.device_id.clone();
-        book.bind_desktop(handler);
-        let peer = "12345678-1234-4321-89ab-123456789abc".to_string();
+        let peer = peer.to_owned();
         let row =
             json!({"deviceId":peer,"name":"Laptop","staticPub":"key","nodeId":"node","login":"owner","pairedAt":1})
                 .as_object()
@@ -63,6 +72,7 @@ impl Loopback {
             host,
             peer,
             link,
+            owns_host,
             client,
             pending: vec![],
             next: 0,
@@ -188,9 +198,11 @@ impl Loopback {
 }
 impl Drop for Loopback {
     fn drop(&mut self) {
-        devices::INSTANCES.relock().remove(&self.id);
         remote::forget_link(self.link);
-        remote::state().identities.remove(&self.host);
+        if self.owns_host {
+            devices::INSTANCES.relock().remove(&self.id);
+            remote::state().identities.remove(&self.host);
+        }
     }
 }
 
