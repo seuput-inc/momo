@@ -118,7 +118,7 @@ async function bootApp(): Promise<void> {
 		onResync: cause => {
 			linkLog.note("resynced", cause);
 			resyncCause = cause;
-			resync?.request();
+			resync?.request(cause);
 		},
 		onUnpaired: () => {
 			// This device is no longer allowed to see this computer's sessions: nothing of them stays in the page.

@@ -7,6 +7,7 @@
  * and that reload waits for a moment nobody uses the page (sw-update.ts `reloadWhenUnused`).
  */
 import type { ShellStreamReset } from "../../preload/tauri";
+import type { ResyncCause } from "./ws-transport";
 
 interface DeferredReload {
 	recheck(): void;
@@ -39,7 +40,10 @@ export class PageResync {
 	}
 
 	/** The page must catch up: a pass runs now, or once more after the one in flight. */
-	request(): void {
+	request(cause?: ResyncCause): void {
+		// A timed-out read releases the pass awaiting it. Let that pass own its retries and limit.
+		// Only an idle page (e.g. a stalled boot read) needs a new pass for this signal.
+		if (cause === "read-timeout" && (this.#running || this.#failures > 0)) return;
 		this.#lastResort?.cancel();
 		this.#lastResort = undefined;
 		if (this.#failures >= (this.#options.maxFailures ?? 3)) this.#failures = 0;
