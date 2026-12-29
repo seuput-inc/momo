@@ -461,3 +461,23 @@ describe("a bare NO_REPLY in the transcript", () => {
 		expect(cards()).toBe(1);
 	});
 });
+
+it("retains a completed reply's model and effort when the same saved reply lacks both", async () => {
+	const saved: AgentMessage = { role: "assistant", entryId: "a", timestamp: now + 1, content: "빌드를 완료했습니다." };
+	const answer = { ...saved, model: "gemini-4-neon", reasoningEffort: "high" };
+	await open();
+	await play([
+		{ type: "agent_start" },
+		{ type: "message_end", message: user },
+		{ type: "message_end", message: answer },
+		{ type: "agent_end", messages: [{ ...user, entryId: "u" }, answer] },
+	]);
+	const footer = () => host.querySelector("[data-turn-meta]")?.textContent;
+	expect(footer()).toContain("High");
+	stream.served = [{ ...user, entryId: "u" }, saved];
+	await act(async () => hydrateSession());
+	expect(footer()).toContain("4 Neon");
+	expect(footer()).toContain("High");
+	await play([{ type: "agent_start" }]);
+	expect(footer()).toContain("High");
+});

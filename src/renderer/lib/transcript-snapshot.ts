@@ -126,6 +126,12 @@ export function seedStoredRows(
  * device has its label only in the live page (a journal's end and a live delivery name no sender).
  */
 const SHOWN = [
+	"model",
+	"provider",
+	"thinkingLevel",
+	"thinkingAutoResolved",
+	"reasoningEffort",
+	"usage",
 	"command",
 	"code",
 	"output",

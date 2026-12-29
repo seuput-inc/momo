@@ -3,6 +3,7 @@ import { concreteModelId } from "../../../shared/model-restore";
 import { useDisplayPreference } from "../../lib/display-preferences";
 import { cx, formatDuration, formatTokens, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { replyEffort } from "../../lib/reply-metadata";
 import { effortLabel } from "../../lib/thinking-label";
 import { averageTokensPerSecond, readMessageUsage } from "../../lib/turn-meter";
 import { ChatModelLabel } from "../settings/ModelLabel";
@@ -24,14 +25,6 @@ export interface UsageSource {
 	duration?: number;
 	ttft?: number;
 	timestamp?: string | number;
-}
-
-/** Read only the reply's own recorded effort. A configured "auto" is not a result. */
-export function replyEffort(message: UsageSource): string {
-	for (const value of [message.thinkingLevel, message.thinkingAutoResolved, message.reasoningEffort]) {
-		if (typeof value === "string" && value && value !== "auto") return value;
-	}
-	return "";
 }
 
 export function readUsage(message: UsageSource) {
