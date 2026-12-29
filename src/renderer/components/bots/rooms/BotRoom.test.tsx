@@ -385,6 +385,58 @@ describe("a room's reading position", () => {
 		expect(scroller().scrollTop).toBe(620);
 	});
 
+	it("keeps the reader on failure and follows each successful send, including a retry", async () => {
+		await scroll(210);
+		await type("Try again");
+		command.mockRejectedValueOnce(new Error("offline"));
+		await key("Enter");
+		expect(scroller().scrollTop).toBe(210);
+		await key("Enter");
+		expect(scroller().scrollTop).toBe(700);
+		await scroll(340);
+		content += 110;
+		const incoming = [...messages, post(3, "owner", "From another tab")];
+		await act(async () =>
+			useBotsStore.setState({ state: { ...answer, rooms: [room({ messages: incoming, lastSeq: 3 })] } }),
+		);
+		expect(scroller().scrollTop).toBe(340);
+		await type("Next");
+		await click(button("Send"));
+		expect(scroller().scrollTop).toBe(810);
+	});
+
+	it("does not jump a reopened room when a previous view's post succeeds", async () => {
+		const sent = Promise.withResolvers<BotsState>();
+		command.mockReturnValueOnce(sent.promise);
+		await scroll(310);
+		await type("Sending");
+		await key("Enter");
+		await leave();
+		await show();
+		await resize(scroller());
+		await act(async () => sent.resolve(answer));
+		expect(scroller().scrollTop).toBe(310);
+	});
+
+	it.each(["wheel", "touch"])("respects a %s scroll while the post is awaiting confirmation", async input => {
+		const sent = Promise.withResolvers<BotsState>();
+		command.mockReturnValueOnce(sent.promise);
+		await type("Wait for confirmation");
+		await key("Enter");
+		if (input === "wheel") sendInput("wheel", { deltaY: -280 });
+		else {
+			sendInput("touchstart", { touches: [{ clientX: 10, clientY: 20 }] });
+			sendInput("touchmove", { touches: [{ clientX: 10, clientY: 180 }] });
+		}
+		// A live update can arrive before the touch scroll event.
+		if (input === "touch") scroller().scrollTop = 420;
+		else await scroll(420);
+		await act(async () => sent.resolve(answer));
+		content += 120;
+		await resize(scroller().querySelector("[role=log]"));
+		expect(scroller().scrollTop).toBe(420);
+	});
+
 	it("keeps following a paired group's posts, empty thinking row, stream and late card after sending", async () => {
 		const update = (posts: RoomMessage[]) =>
 			draw(
