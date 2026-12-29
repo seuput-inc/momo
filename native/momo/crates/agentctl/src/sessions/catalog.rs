@@ -1802,8 +1802,20 @@ mod tests {
 
         for copy in [false, true] {
             let dir = tempfile::tempdir().unwrap();
+            let reference = crate::sidecar::test_report_batch(dir.path(), copy);
+            // The lane fixture's folder is a POSIX path, which Windows rightly refuses to list.
+            let store = JournalStore::new(dir.path().join("agent-journals"));
+            let header = referenced_header(&store, &reference).unwrap();
+            store
+                .move_catalog_cwd(
+                    &header.journal_id,
+                    header.backend,
+                    header.cwd.as_deref().unwrap(),
+                    dir.path(),
+                )
+                .unwrap();
             let mut query = scope(dir.path());
-            query["sessionRef"] = json!(crate::sidecar::test_report_batch(dir.path(), copy));
+            query["sessionRef"] = json!(reference);
             let rows = history(serde_json::from_value(query).unwrap()).unwrap();
             let messages: Vec<AgentMessage> = serde_json::from_value(json!(rows)).unwrap();
             assert_eq!(messages[0].attribution.as_deref(), Some("agent"));
