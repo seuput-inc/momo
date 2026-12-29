@@ -981,7 +981,10 @@ async fn a_closed_pipe_takes_no_client() {
             max_in_flight: 16,
             half_close: false,
         };
-        let listening = super::listen::listen(&path, serving, 4).await.unwrap();
+        let listening =
+            super::listen::listen(&path, serving, 4, &tokio::runtime::Handle::current())
+                .await
+                .unwrap();
         tokio::task::yield_now().await;
         listening.close().await;
         let client = tokio::net::windows::named_pipe::ClientOptions::new().open(&path);
@@ -1869,4 +1872,111 @@ async fn a_terminal_that_never_started_is_no_exit() {
     )
     .await;
     assert_eq!(list["result"]["terminals"][0]["status"], json!("failed"));
+}
+
+#[test]
+fn control_accepts_a_second_client_while_the_hub_is_busy() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+    let server = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let hub = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    #[cfg(unix)]
+    let dir = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
+    let path = dir.path().join("ctl").to_string_lossy().into_owned();
+    #[cfg(windows)]
+    let path = format!(r"\\.\pipe\momo-control-hub-test-{}", std::process::id());
+    let serving = Serving {
+        link: Link::new(Tuning::default(), |_| {}),
+        token: "5".repeat(64).into(),
+        home: "/the/home".into(),
+        caller_prefix: "".into(),
+        hello_timeout: Duration::from_secs(10),
+        max_in_flight: 16,
+        half_close: cfg!(unix),
+    };
+    let listening = hub
+        .block_on(super::listen::listen(&path, serving, 4, server.handle()))
+        .unwrap();
+    // Only the server makes progress now. Keep the first connection open through the second hello.
+    server.block_on(async {
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            let mut clients = Vec::new();
+            for _ in 0..2 {
+                #[cfg(unix)]
+                let socket = tokio::net::UnixStream::connect(&path).await.unwrap();
+                #[cfg(windows)]
+                let socket = tokio::net::windows::named_pipe::ClientOptions::new()
+                    .open(&path)
+                    .unwrap();
+                let mut client = BufReader::new(socket);
+                let hello = json!({"id":1,"method":"hello","token":"5".repeat(64),"protocol":1});
+                client
+                    .write_all(format!("{hello}\n").as_bytes())
+                    .await
+                    .unwrap();
+                let mut line = String::new();
+                client.read_line(&mut line).await.unwrap();
+                assert_eq!(serde_json::from_str::<Value>(&line).unwrap()["ok"], true);
+                clients.push(client);
+            }
+        })
+        .await;
+        result.expect("control listener waited for the busy hub");
+        listening.close().await;
+    });
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delayed_desktop_push_does_not_strand_other_callers() {
+    let main = Main::new(Tuning::default());
+    let link = &main.link;
+    let caller = caller_named("cli", 1);
+    let answer = link.run_owned(
+        &caller,
+        serde_json::value::to_raw_value("momo_bot").unwrap(),
+        None,
+    );
+    let reply = Push::Reply {
+        call: 1,
+        result: Ok(serde_json::value::to_raw_value("ok").unwrap()),
+        began: Some(0),
+    };
+    // Hold back delivery beyond the external control.push deadline. Local replies must stay queued.
+    let (queue, rx) = super::desktop::Queue::channel();
+    queue.send(Push::Views, vec![]);
+    queue.send(reply, vec![]);
+    tokio::time::advance(Duration::from_secs(11)).await;
+    let later = link.run_owned(
+        &caller_named("cli", 2),
+        serde_json::value::to_raw_value("momo_item").unwrap(),
+        None,
+    );
+    queue.send(
+        Push::Reply {
+            call: 2,
+            result: Ok(serde_json::value::to_raw_value("later").unwrap()),
+            began: Some(2),
+        },
+        vec![],
+    );
+    drop(queue);
+    super::desktop::Queue::drain(Arc::downgrade(link), rx).await;
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), later)
+            .await
+            .unwrap()
+            .at,
+        3
+    );
+    let result = tokio::time::timeout(Duration::from_secs(1), answer)
+        .await
+        .expect("lost control reply");
+    assert_eq!(result.at, 2);
+    assert_eq!(result.result.unwrap().get(), r#""ok""#);
 }

@@ -11,14 +11,47 @@ use serde_json::{Value, json, value::to_raw_value};
 use std::{
     collections::HashMap,
     path::Path,
-    sync::{
-        Arc, LazyLock, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, LazyLock, Mutex},
 };
 
 static OUTSIDE: LazyLock<Mutex<HashMap<String, Arc<Caller>>>> = LazyLock::new(Default::default);
-static SEQ: AtomicU64 = AtomicU64::new(0);
+type Update = (u64, Push, Vec<View>);
+
+// Sequence allocation and insertion are one operation. A task per push could time out
+// waiting for a delayed predecessor and leave every later reply behind a permanent gap.
+pub(super) struct Queue {
+    seq: Mutex<u64>,
+    updates: tokio::sync::mpsc::UnboundedSender<Update>,
+}
+
+impl Queue {
+    pub(super) fn channel() -> (Arc<Self>, tokio::sync::mpsc::UnboundedReceiver<Update>) {
+        let (updates, rx) = tokio::sync::mpsc::unbounded_channel();
+        (
+            Arc::new(Self {
+                seq: Mutex::new(0),
+                updates,
+            }),
+            rx,
+        )
+    }
+
+    pub(super) fn send(&self, push: Push, views: Vec<View>) {
+        let mut seq = self.seq.relock();
+        *seq += 1;
+        let _ = self.updates.send((*seq, push, views));
+    }
+
+    pub(super) async fn drain(
+        link: std::sync::Weak<super::Link>,
+        mut rx: tokio::sync::mpsc::UnboundedReceiver<Update>,
+    ) {
+        while let Some((seq, push, views)) = rx.recv().await {
+            let Some(link) = link.upgrade() else { break };
+            link.apply(seq, push, Some(views));
+        }
+    }
+}
 
 /// A transport id is only a label. The sender's authority and the namespace for
 /// replay both come from the lease that authenticated this specific request.
@@ -110,14 +143,18 @@ pub fn outside() -> Value {
     )
 }
 
-pub async fn start(events: &Events, profile: &Path) {
-    if let Err(err) = open(events, profile).await {
+pub async fn start(events: &Events, profile: &Path, runtime: &tokio::runtime::Handle) {
+    if let Err(err) = open(events, profile, runtime).await {
         *super::START_FAILURE.relock() = Some(err.message.clone());
         eprintln!("momo-core: control socket: {}", err.message);
     }
 }
 
-async fn open(events: &Events, profile: &Path) -> Result<(), Fault> {
+async fn open(
+    events: &Events,
+    profile: &Path,
+    runtime: &tokio::runtime::Handle,
+) -> Result<(), Fault> {
     #[cfg(target_os = "macos")]
     let uid = Some(crate::sys::own_uid());
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -141,16 +178,20 @@ async fn open(events: &Events, profile: &Path) -> Result<(), Fault> {
     super::start(
         call,
         serde_json::from_value(options).map_err(Fault::internal)?,
-        Some(dispatch),
+        Some(runtime),
     )
     .await?;
     Ok(())
 }
 
 fn push(push: Push) {
-    let Some(link) = servers().get(&PORT).map(|s| s.link.clone()) else {
+    let Some(queue) = servers().get(&PORT).and_then(|s| s.queue.clone()) else {
         return;
     };
+    publish(&queue, push);
+}
+
+fn publish(queue: &Queue, push: Push) {
     let Ok(control) = service::instance(PORT) else {
         return;
     };
@@ -163,10 +204,7 @@ fn push(push: Push) {
         .cloned()
         .map(View::from)
         .collect();
-    let seq = SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    tokio::spawn(async move {
-        let _ = link.push(seq, push, Some(views)).await;
-    });
+    queue.send(push, views);
 }
 
 pub fn activity(value: &Value) {
@@ -182,7 +220,7 @@ pub fn mail(to: String, text: String) {
     push(Push::Mail { to, text });
 }
 
-fn dispatch(ask: Ask) {
+pub(super) fn dispatch(queue: Arc<Queue>, ask: Ask) {
     let (call, caller) = match &ask {
         Ask::Run { call, caller, .. }
         | Ask::Lookup { call, caller, .. }
@@ -194,11 +232,11 @@ fn dispatch(ask: Ask) {
         }
         Ask::Watch { on: false } => return,
         Ask::Poll | Ask::Watch { on: true } => {
-            tokio::spawn(async {
+            tokio::spawn(async move {
                 if let Ok(ctl) = service::instance(PORT) {
                     let _ = ctl.host.fresh().await;
                 }
-                push(Push::Views)
+                publish(&queue, Push::Views)
             });
             return;
         }
@@ -206,18 +244,21 @@ fn dispatch(ask: Ask) {
     if caller.local_session.is_none() {
         OUTSIDE.relock().insert(caller.id.clone(), caller.clone());
     }
-    let began = Some(SEQ.load(Ordering::SeqCst));
+    let began = Some(*queue.seq.relock());
     let ptc = ptc_lease();
     tokio::spawn(async move {
         let result = PTC_REQUEST
             .scope(ptc, run(&caller, ask))
             .await
             .and_then(|v| to_raw_value(&v).map_err(|e| e.to_string()));
-        push(Push::Reply {
-            call,
-            result,
-            began,
-        });
+        publish(
+            &queue,
+            Push::Reply {
+                call,
+                result,
+                began,
+            },
+        );
     });
 }
 

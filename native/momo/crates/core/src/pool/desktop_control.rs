@@ -80,7 +80,12 @@ pub(super) static IPC: std::sync::LazyLock<crate::server::Registry> =
     });
 pub(super) use desktop::PORT;
 
-pub(super) async fn open(events: &Events, profile: &Path, builtin: std::path::PathBuf) -> R<()> {
+pub(super) async fn open(
+    events: &Events,
+    profile: &Path,
+    builtin: std::path::PathBuf,
+    lane_runtime: &tokio::runtime::Handle,
+) -> R<()> {
     let initial = json!({"prefsFile":profile.join("prefs.json")});
     desktop::open(events, profile, &initial, callbacks::invoke)?;
     let owner = profile.to_owned();
@@ -90,7 +95,9 @@ pub(super) async fn open(events: &Events, profile: &Path, builtin: std::path::Pa
         .host
         .set_bot_folder_claim(callbacks::claim_bot_folders);
     control.set_builtin_packs(move || super::desktop_launch::builtin_skill_dirs(&builtin, &owner));
-    crate::control::desktop::start(events, profile).await;
+    // Bind and poll on the server runtime. A busy single-threaded hub must not prevent
+    // the next pipe instance from being created or another caller from authenticating.
+    crate::control::desktop::start(events, profile, lane_runtime).await;
     Ok(())
 }
 

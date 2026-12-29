@@ -190,6 +190,7 @@ impl Default for Tuning {
 
 /// A listening control socket, by the number main gave it.
 struct Server {
+    queue: Option<Arc<desktop::Queue>>,
     link: Arc<Link>,
     /// None while it binds: the server is registered first, so a push for a connection it already took finds it.
     listening: Option<Listening>,
@@ -431,7 +432,11 @@ async fn listen(call: Call) -> Result<Reply, Fault> {
     start(call, params, None).await
 }
 
-async fn start(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Result<Reply, Fault> {
+async fn start(
+    call: Call,
+    params: ListenParams,
+    local: Option<&tokio::runtime::Handle>,
+) -> Result<Reply, Fault> {
     let managed = match &params.binding {
         Binding::Managed { endpoint, .. } => {
             launch::restore(params.server, endpoint);
@@ -454,7 +459,11 @@ async fn start(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Resu
     result
 }
 
-async fn bind(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Result<Reply, Fault> {
+async fn bind(
+    call: Call,
+    params: ListenParams,
+    local: Option<&tokio::runtime::Handle>,
+) -> Result<Reply, Fault> {
     let (path, token, publish) = blocking(move || params.binding.prepare()).await?;
     if call.scope.cancelled() {
         return Err(Fault::cancelled());
@@ -474,13 +483,21 @@ async fn bind(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Resul
     };
     let events = call.events.clone();
     let server = params.server;
-    let link = Link::new(tuning, {
+    let (link, queue) = if let Some(runtime) = local {
+        let (queue, rx) = desktop::Queue::channel();
+        let sender = queue.clone();
+        let link = Link::new(tuning, move |ask| desktop::dispatch(sender.clone(), ask));
+        runtime.spawn(desktop::Queue::drain(Arc::downgrade(&link), rx));
+        (link, Some(queue))
+    } else {
         let events = events.clone();
-        move |ask| match local {
-            Some(dispatch) => dispatch(ask),
-            None => events.send("control", &ask_event(server, &ask)),
-        }
-    });
+        (
+            Link::new(tuning, move |ask| {
+                events.send("control", &ask_event(server, &ask))
+            }),
+            None,
+        )
+    };
     // The request journal lives beside the endpoint it serves, in the user's own control folder.
     if let Some(publish) = &publish {
         let dir = publish.dir.clone();
@@ -500,6 +517,7 @@ async fn bind(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Resul
         servers.insert(
             server,
             Server {
+                queue,
                 link: Arc::clone(&link),
                 listening: None,
                 path: path.clone(),
@@ -519,7 +537,15 @@ async fn bind(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Resul
         half_close: cfg!(unix),
     };
     let ours = |entry: &Server| Arc::ptr_eq(&entry.link, &link);
-    let listening = match listen::listen(&path, serving, tuning.max_connections).await {
+    let current = tokio::runtime::Handle::current();
+    let listening = match listen::listen(
+        &path,
+        serving,
+        tuning.max_connections,
+        local.unwrap_or(&current),
+    )
+    .await
+    {
         Ok(listening) => listening,
         Err(fault) => {
             let mut servers = servers();
@@ -572,6 +598,7 @@ async fn bind(call: Call, params: ListenParams, local: Option<fn(Ask)>) -> Resul
     // Closed while it bound (the core's input ended): what it made goes too.
     if let Some((listening, published)) = unclaimed {
         close_server(Server {
+            queue: None,
             link,
             listening: Some(listening),
             path,
