@@ -1679,7 +1679,10 @@ impl AgentControl {
                 {
                     return fail("Submit Home proposals directly from a writable turn.");
                 }
-                let raw = self.home_tool(&caller, tool, &parsed).await?;
+                let raw = self
+                    .home_tool(&caller, tool, &parsed)
+                    .await
+                    .map_err(|error| Fail::Tool(home_repo::failure(error)))?;
                 if ptc::active() {
                     Ok(raw)
                 } else {

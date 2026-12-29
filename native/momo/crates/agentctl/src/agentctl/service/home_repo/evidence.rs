@@ -340,15 +340,27 @@ pub(super) fn valid(control: &AgentControl, submission: &Submission) -> bool {
     {
         return false;
     }
-    if let Some((win, owner)) = attestation.web
-        && !control
-            .home
-            .window
-            .get()
-            .and_then(|check| check(win, true))
-            .is_some_and(|pin| super::digest_label(&sha256_hex(pin.as_bytes())) == owner)
-    {
-        return false;
+    if let Some((win, owner)) = attestation.web {
+        let matches = |pin: &str| super::digest_label(&sha256_hex(pin.as_bytes())) == owner;
+        let Some(check) = control.home.window.get() else {
+            return false;
+        };
+        let granted = match check(win, true) {
+            Ok(pin) => matches(&pin),
+            Err(Error::AgentDenied(super::AgentDenial::PeerWindow)) => {
+                let state = control.host.state();
+                state.tabs.iter().any(|tab| {
+                    super::window_id(&state, tab, true) == Some(win)
+                        && super::current(control, tab, &attestation.worker)
+                        && super::hosted::pin(control, &state, tab, win)
+                            .is_ok_and(|pin| matches(&pin))
+                })
+            }
+            _ => false,
+        };
+        if !granted {
+            return false;
+        }
     }
     match attestation.proof {
         Proof::Checks { tag, scope, runs } => {

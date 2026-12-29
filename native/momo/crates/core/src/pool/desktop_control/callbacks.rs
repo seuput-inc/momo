@@ -10,6 +10,7 @@ use crate::remote::devices::{host_call, tab::is_item_tab};
 use crate::server::{Call, Fault, Scope};
 use crate::sessions::deleted::Opening;
 use crate::sidecar::LocalCommand;
+use momo_services::home_repo::{AgentDenial, Error as HomeError};
 use serde_json::{Value, json};
 use std::time::Duration;
 
@@ -17,17 +18,19 @@ mod attachment;
 mod bot_delete;
 mod bot_move;
 
-pub(super) fn home_window(profile: std::path::PathBuf) -> impl Fn(i64, bool) -> Option<String> {
+pub(super) fn home_window(
+    profile: std::path::PathBuf,
+) -> impl Fn(i64, bool) -> Result<String, HomeError> {
     move |win, write| {
         if win > 0 {
-            return Some(win.to_string());
+            return Ok(win.to_string());
         }
-        // A computer peer is not a local tab. Its only curator ingress
-        // is the authenticated, binding-specific computer channel.
+        // No blanket window grant. Only explicit Home tools can check
+        // the live host bot and its item assignment on this route.
         if win == super::super::peer::HOST {
-            return None;
+            return Err(AgentDenial::PeerWindow.into());
         }
-        crate::web::router::home_repo_window(&profile, win, write)
+        crate::web::router::home_repo_window(&profile, win, write).ok_or(HomeError::Forbidden)
     }
 }
 

@@ -45,6 +45,9 @@ struct View {
     id: u64,
     link: Option<u64>,
     owner: bool,
+    // Fixed at acquisition. Observing a folder and then promoting a first
+    // CLI turn can otherwise make an ordinary tab look like a bot Home.
+    native_home: Option<String>,
     host_tools: bool,
     // Only this peer's newly created session can accept the worker contract.
     fresh: bool,
@@ -82,6 +85,7 @@ impl View {
             id,
             link,
             owner,
+            native_home: None,
             host_tools: false,
             fresh: false,
             worker: None,
@@ -180,6 +184,66 @@ pub(super) fn owner(tab: &str) -> Option<Key> {
         let mut views = book.views.iter();
         let (key, _) = views.find(|(_, v)| v.owner && v.tab == tab)?;
         Some(key.clone())
+    })
+}
+
+fn native_home_at_open(ctx: &Ctx, tab: &str) -> Option<String> {
+    let control = crate::agentctl::service::instance(super::desktop_control::PORT).ok()?;
+    ctx.with(|pool| {
+        let entry = pool.entry(tab)?;
+        let handle = entry.resume_handle.as_ref()?;
+        let bots = control.bots();
+        let bot = bots.of_folder(entry.cwd.as_deref()?)?;
+        let saved = bot.home_handle.as_ref()?;
+        (bot.home.as_ref() == Some(&handle.native_id)
+            && saved.native_id == handle.native_id
+            && saved.backend == handle.backend
+            && !handle.is_worker())
+        .then(|| bot.id.clone())
+    })
+}
+
+/// Export only live owning views to the in-process Home check. A viewer
+/// cannot lend its connection to another tab. Detach cancels old snapshots.
+pub(super) fn home_peers(
+    ctx: &Ctx,
+) -> HashMap<String, crate::agentctl::service::home_repo::HomePeer> {
+    TABS.with_borrow(|book| {
+        ctx.with(|pool| {
+            book.views
+                .iter()
+                .filter_map(|((peer, rtab), view)| {
+                    let entry = pool.entry(&view.tab)?;
+                    let link = view.link?;
+                    if !view.owner
+                        || entry.win_id != HOST
+                        || entry.device.is_some()
+                        || entry.hosted_view
+                        || !entry.device_views.contains(&view.id)
+                        || remote::devices::tab::is_item_tab(rtab)
+                    {
+                        return None;
+                    }
+                    let scope = view.scope.clone();
+                    let device = peer.clone();
+                    Some((
+                        view.tab.clone(),
+                        crate::agentctl::service::home_repo::HomePeer {
+                            device: peer.clone(),
+                            link,
+                            lane: entry.page.lane.clone()?,
+                            session: entry.session_file.clone()?,
+                            stock_id: entry.session_id.clone(),
+                            native_home: view.native_home.clone(),
+                            live: std::sync::Arc::new(move || {
+                                !scope.cancelled()
+                                    && crate::hub::desktop::require_item_peer(&device, link).is_ok()
+                            }),
+                        },
+                    ))
+                })
+                .collect()
+        })
     })
 }
 
@@ -349,7 +413,9 @@ pub(super) async fn revive(
         if b.views.contains_key(&key) {
             key.1.clone_from(&tab);
         }
-        b.views.insert(key.clone(), View::new(&tab, id, None, true));
+        let mut view = View::new(&tab, id, None, true);
+        view.native_home = native_home_at_open(ctx, &tab);
+        b.views.insert(key.clone(), view);
     });
     ctx.device_view_added(&tab, id).await?;
     grace(key, id, false);
@@ -888,6 +954,9 @@ async fn open(
         }
         let mut view = View::new(&tab, id, Some(link), owner);
         view.host_tools = host_tools;
+        if owner && path.is_some() {
+            view.native_home = native_home_at_open(ctx, &tab);
+        }
         view.fresh = owner && path.is_none() && params["fresh"] == true;
         TABS.with_borrow_mut(|b| b.views.insert(key.clone(), view));
         ctx.device_view_added(&tab, id).await?;
@@ -2082,6 +2151,34 @@ pub(crate) async fn test_close() {
 mod tests {
     use super::*;
     use crate::remote::devices::routes::Loopback;
+
+    #[tokio::test]
+    async fn home_tools_only_consider_a_connected_host_owner() {
+        let (_dir, ctx) = super::super::desktop_resume::test_desktop_without_omp();
+        ctx.name_lane("held", Some("local-lane".into()));
+        let key = ("peer".to_string(), "rtab".to_string());
+        let id = remote::next_id();
+        ctx.with(|p| {
+            let e = p.entry_mut("held").unwrap();
+            e.win_id = HOST;
+            e.session_file = Some("local-thread".into());
+            e.device_views.push(id);
+        });
+        TABS.with_borrow_mut(|book| {
+            book.views
+                .insert(key.clone(), View::new("held", id, Some(id), false));
+        });
+        assert!(home_peers(&ctx).is_empty());
+        TABS.with_borrow_mut(|book| book.views.get_mut(&key).unwrap().owner = true);
+        let peer = home_peers(&ctx).remove("held").unwrap();
+        assert_eq!(peer.lane, "local-lane");
+        assert_eq!(peer.session, "local-thread");
+        // A view alone cannot stand in for a live, authorized pairing.
+        assert!(!(peer.live)());
+        TABS.with_borrow_mut(|book| book.views.get_mut(&key).unwrap().detach());
+        assert!(home_peers(&ctx).is_empty());
+        TABS.with_borrow_mut(|book| book.views.remove(&key));
+    }
 
     #[tokio::test]
     async fn paired_worker_scratch_precedes_the_worker_command_without_a_local_opener() {

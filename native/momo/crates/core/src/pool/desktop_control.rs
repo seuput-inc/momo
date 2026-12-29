@@ -90,7 +90,7 @@ pub(super) async fn open(
     desktop::open(events, profile, &initial, callbacks::invoke)?;
     let owner = profile.to_owned();
     let control = service::instance(PORT)?;
-    control.set_home_window(callbacks::home_window(owner.clone()));
+    control.set_home_window_check(callbacks::home_window(owner.clone()));
     control
         .host
         .set_bot_folder_claim(callbacks::claim_bot_folders);
@@ -370,7 +370,9 @@ async fn snapshot_with(
 pub(super) async fn refresh(ctx: &Ctx) -> R<()> {
     static REVISION: AtomicU64 = AtomicU64::new(1);
     let seq = REVISION.fetch_add(1, Ordering::Relaxed);
-    desktop::publish(seq, snapshot(ctx).await?).await
+    let state = snapshot(ctx).await?;
+    service::instance(PORT)?.set_home_peers(super::peer::home_peers(ctx));
+    desktop::publish(seq, state).await
 }
 
 /// A person typed this turn in a window: whoever waits on the tab hears it, the cleanups its agent was refused are
