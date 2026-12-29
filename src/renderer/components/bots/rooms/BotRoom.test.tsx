@@ -523,6 +523,20 @@ describe("a room's reading position", () => {
 		},
 	);
 
+	it.each(["layout", "wheel", "scrollbar"])("recognizes a partial clamp during card reflow (%s)", async source => {
+		const box = scroller();
+		if (source === "wheel") sendInput("wheel", { deltaY: -96 });
+		if (source === "scrollbar") sendInput("pointerdown", { pointerType: "mouse" });
+		// A placeholder shrank by 96px, then the image added 31px before the scroll event.
+		content = 935;
+		await scroll(604);
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(source === "layout" ? 635 : 604);
+		content += 120;
+		await resize(box.querySelector("[role=log]"));
+		expect(box.scrollTop).toBe(source === "layout" ? 755 : 604);
+	});
+
 	it("ignores elastic overscroll settling back at the bottom before an image loads", async () => {
 		await scroll(716);
 		await scroll(700);
