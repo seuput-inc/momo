@@ -39,9 +39,9 @@ const phone = () =>
 		reducedMotion: "reduce",
 	});
 
-async function open(context: BrowserContext, long: number): Promise<Page> {
+async function open(context: BrowserContext, long: number, query = ""): Promise<Page> {
 	const page = await context.newPage();
-	await page.goto(`${origin}/harness.html?theme=light&lang=en&long=${long}`);
+	await page.goto(`${origin}/harness.html?theme=light&lang=en&long=${long}${query}`);
 	await page.waitForFunction(() => window.__stores?.messages !== undefined, undefined, { timeout: 120_000 });
 	await page.waitForFunction(
 		() =>
@@ -210,6 +210,48 @@ test("a resnapshot that replaces the rows under a reader away from the end (a wa
 		await context.close();
 	}
 });
+
+for (const query of ["&platform=win32", "&quiet=bot-items-remote"]) {
+	test(`a shorter snapshot and refill keep the visible row (${query})`, async () => {
+		const context = await desktop();
+		try {
+			const page = await open(context, 500, query);
+			await page.locator(".omp-transcript-scroll").hover();
+			await page.mouse.wheel(0, -3600);
+			await frames(page, 25);
+			const held = await topRow(page);
+			if (!held) throw new Error("No row to hold");
+			const offsets = await page.evaluate(async key => {
+				const store = window.__stores!.messages;
+				const all = (store.getState() as { messages: unknown[] }).messages;
+				const box = document.querySelector<HTMLElement>(".omp-transcript-scroll")!;
+				const samples: (number | null)[] = [];
+				for (const messages of [all.slice(-100), all]) {
+					store.setState({ messages: structuredClone(messages) });
+					for (let i = 0; i < 6; i++) {
+						await new Promise<void>(resolve =>
+							requestAnimationFrame(() => {
+								const afterLayout = new ResizeObserver(() => {
+									afterLayout.disconnect();
+									resolve();
+								});
+								afterLayout.observe(box);
+							}),
+						);
+						const row = box.querySelector<HTMLElement>(`[data-row-key="${CSS.escape(key)}"]`);
+						samples.push(
+							row ? Math.round(row.getBoundingClientRect().top - box.getBoundingClientRect().top) : null,
+						);
+					}
+				}
+				return samples;
+			}, held.key);
+			expect(offsets.filter(y => y === null || Math.abs(y - held.offset) > 1)).toEqual([]);
+		} finally {
+			await context.close();
+		}
+	});
+}
 
 test("older pages load at the top and keep the reader's row, up to the first turn", async () => {
 	const context = await desktop();

@@ -574,6 +574,8 @@ function SessionTranscript({
 	});
 	// A different getItemKey invalidates TanStack's layout from row zero, even on a scroll with unchanged rows.
 	const getItemKey = useCallback((index: number) => rowKeys[index] ?? index, [rowKeys]);
+	const shownKeys = shownRowsRef.current.keys;
+	const prefixChanged = shownKeys.length > 0 && shownKeys[0] !== rowKeys[0];
 	const virtualizer = useVirtualizer({
 		count: rows.length,
 		// Before the scroller attaches a zero-height range skips rangeExtractor entirely, dropping a live reply for
@@ -583,13 +585,10 @@ function SessionTranscript({
 		initialOffset: restoreView?.pinned ? 0 : (restoreView?.scrollOffset ?? 0),
 		initialMeasurementsCache: restoredLayout,
 		getItemKey,
-		// The reader's gesture is the only thing that may move the viewport away from
-		// the tail, so the virtualizer never anchors on its own: an end anchor
-		// reconciles on every measurement, and one of those reconciliations landing in
-		// the same frame as a wheel-up drags the reader back to the live edge. Tail
-		// following is the explicit, gesture-vetoed effect below instead, and the
-		// render that prepends a history page anchors itself (below this hook).
-		anchorTo: "start",
+		// A reconnect may replace the front of the transcript without requesting an older
+		// page. Keep the reader's keyed row in range before the shorter canvas clamps the view.
+		// Leave appends, gestures at the tail and explicit page prepends to their own handlers.
+		anchorTo: prefixChanged && !pinnedRef.current && !prependAnchorRef.current ? "end" : "start",
 		// Appends are followed by the explicit `pinned` effect below. Keeping the
 		// virtualizer's independent append follower enabled made a small manual
 		// scroll-up lose to streaming growth before React could unpin the view.
@@ -666,9 +665,7 @@ function SessionTranscript({
 	// tail and back again two frames later (#1009).
 	const tailStartPendingRef = useRef(pinned);
 	const tailRangedRef = useRef(false);
-	const shownKeys = shownRowsRef.current.keys;
-	const regrown = shownKeys.length > 0 && shownKeys !== rowKeys && shownKeys[0] !== rowKeys[0];
-	if ((tailStartPendingRef.current || regrown) && rows.length > 0) {
+	if ((tailStartPendingRef.current || prefixChanged) && rows.length > 0) {
 		tailStartPendingRef.current = false;
 		if (pinnedRef.current) {
 			virtualizer.scrollOffset = Math.max(0, virtualizer.getTotalSize() - (virtualizer.scrollRect?.height ?? 0));
