@@ -52,7 +52,7 @@ export function useTabListRows(only?: readonly SessionTab[]): TabRowOf {
 	);
 	const subscribe = useCallback(
 		(changed: () => void) => {
-			const stops = feeds.map(({ feed }) => feed.store.subscribe(changed));
+			const stops = feeds.map(({ feed }) => feed.view.subscribe(changed));
 			return () => {
 				for (const stop of stops) stop();
 			};
@@ -63,7 +63,7 @@ export function useTabListRows(only?: readonly SessionTab[]): TabRowOf {
 		let last: Map<string, SessionInfo[]> | undefined;
 		let held: TabRowOf | undefined;
 		return () => {
-			const lists = new Map(feeds.map(({ device, feed }) => [device, feed.store.getState().sessions]));
+			const lists = new Map(feeds.map(({ device, feed }) => [device, feed.view.getState().sessions]));
 			if (held && shallow(last, lists)) return held;
 			last = lists;
 			const lookup = tabTitles(lists);

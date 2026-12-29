@@ -5,17 +5,17 @@
  * active local profile scopes both, as its sidebar does: a project another profile owns stays off the board, though a
  * tab there is still open and its summary still live.
  */
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo } from "react";
 import { botRowOwners } from "../../../shared/bot-row-owners";
 import type { SessionInfo } from "../../../shared/ipc-types";
 import { sessionPathOptionsForPlatform } from "../../../shared/session-path-match";
 import type { SessionSummary } from "../../../shared/session-summary";
 import { inForeignProject, profileScopedSessions, type SidebarProjectsState } from "../../../shared/sidebar-projects";
+import { useHostSessionLists } from "../../hooks/use-host-session-lists";
 import { useSessionList } from "../../hooks/use-session-list";
 import { useBotsStore } from "../../stores/bots";
 import { LOCAL_SUMMARIES, summariesOf, useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { usePairedHosts } from "../../stores/remote";
-import { sessionListFeed } from "../../stores/session-list";
 import { useProjectList, useSidebarProjects } from "../../stores/sidebar-projects";
 import type { BoardComputer } from "./board-cards";
 
@@ -55,18 +55,8 @@ export function useBoardComputers(): BoardComputer[] {
 	useEffect(() => {
 		for (const id of online ? online.split("\n") : []) useSidebarProjects.getState().load(id);
 	}, [online]);
-	const [hostLists, setHostLists] = useState<ReadonlyMap<string, readonly SessionInfo[]>>(new Map());
-	useEffect(() => {
-		const feeds = (online ? online.split("\n") : []).map(id => ({ id, feed: sessionListFeed("global", id) }));
-		const read = () => setHostLists(new Map(feeds.map(({ id, feed }) => [id, feed.store.getState().sessions])));
-		const releases = feeds.map(({ feed }) => feed.retain());
-		const stops = feeds.map(({ feed }) => feed.store.subscribe(read));
-		read();
-		return () => {
-			for (const stop of stops) stop();
-			for (const release of releases) release();
-		};
-	}, [online]);
+	const devices = online ? online.split("\n") : [];
+	const hostLists = useHostSessionLists(devices, devices);
 	return useMemo(
 		() => [
 			{

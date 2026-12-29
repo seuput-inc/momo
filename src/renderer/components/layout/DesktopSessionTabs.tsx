@@ -208,7 +208,7 @@ function useStripBots(tabs: readonly StripItem[]) {
 	// A page can outlive its host's last session tab. Follow the sidebar's opener lists without requesting a read.
 	const hosts = [...new Set(visible.flatMap(bot => (bot.device ? [bot.device] : [])))];
 	const lists = useHostSessionLists(hosts, []);
-	const localRows = useStore(sessionListFeed("global").store, s =>
+	const localRows = useStore(sessionListFeed("global").view, s =>
 		visible.some(bot => !bot.device) ? s.sessions : undefined,
 	);
 	// ItemFeed can replace a single slot in place without changing the outer list.

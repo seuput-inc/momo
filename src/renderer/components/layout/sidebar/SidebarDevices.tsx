@@ -404,7 +404,7 @@ export function SidebarDeviceSection({
 	const tailscaleHint = useTailscaleHint(host.deviceId);
 	// While the link comes up the host's last known rows stand in (never read: an unlinked host is not asked), so the
 	// rows are already in place when it connects and nothing below them moves.
-	const hasLastKnownRows = useStore(sessionListFeed("global", host.deviceId).store, s => s.sessions.length > 0);
+	const hasLastKnownRows = useStore(sessionListFeed("global", host.deviceId).view, s => s.sessions.length > 0);
 	const showRows = online || hasLastKnownRows;
 	// The host's projects are its folder groups here (DeviceSessions draws one per project of its list).
 	const hostList = useSidebarProjects(s => s.lists[host.deviceId]);

@@ -548,6 +548,34 @@ describe("the numbered global list", () => {
 	}
 	afterEach(() => vi.useRealTimers());
 
+	it("keeps size changes in the numbered copy without waking list views", async () => {
+		const row = at("/a");
+		const { state, push } = numbered({ version: "e.1", sessions: [row] });
+		const feed = sessionListFeed("global");
+		const release = feed.retain();
+		try {
+			await vi.runAllTimersAsync();
+			const changed = vi.fn();
+			const stop = feed.view.subscribe(changed);
+			const before = feed.view.getState();
+			for (const size of [2, 3]) {
+				const list = { base: `e.${size - 1}`, version: `e.${size}`, set: [{ ...row, size }], remove: [] };
+				await push({ list });
+				expect(feed.store.getState().sessions[0].size).toBe(size);
+				expect(feed.view.getState()).toBe(before);
+			}
+			expect(changed).not.toHaveBeenCalled();
+			const renamed = { ...row, size: 4, title: "Updated" };
+			await push({ list: { base: "e.3", version: "e.4", set: [renamed], remove: [] } });
+			expect(feed.view.getState().sessions).toEqual([renamed]);
+			expect(changed).toHaveBeenCalledTimes(1);
+			expect(state.reads).toBe(1);
+			stop();
+		} finally {
+			release();
+		}
+	});
+
 	it("searches only the moved row, preserving reconciled references and pruning the local snapshot", async () => {
 		const rows = Array.from({ length: 10_000 }, (_, i) => at(`/${String(i).padStart(5, "0")}`));
 		snapshots().write("sessions", "local", "global", rows.slice(0, 2));
