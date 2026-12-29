@@ -86,8 +86,17 @@ impl AgentControl {
         let room = self.transfer_source(plan)?;
         self.transfer_roster(plan, None)?;
         let state = self.host.state();
-        let (conversations, mut blockers) =
-            conversations::inventory(self.bots().all(), &state, plan, &room);
+        let bots = self
+            .bots()
+            .all()
+            .iter()
+            .filter(|b| plan.move_bots.contains(&b.id))
+            .cloned()
+            .collect::<Vec<_>>();
+        if bots.len() != plan.move_bots.len() {
+            return fail("A moving bot is missing.");
+        }
+        let (conversations, mut blockers) = conversations::inventory(&bots, &state, &room);
         let registrations = match self.registrations(plan).await? {
             Ok(rows) => rows,
             Err(issues) => {

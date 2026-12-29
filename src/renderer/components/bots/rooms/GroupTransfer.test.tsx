@@ -755,3 +755,25 @@ it("keeps project choices and the moving IDs for the exact reviewed plan", async
 	await click("Move group");
 	expect(command.mock.calls.at(-1)?.[0]).toEqual({ ...plan, step: "commit", token: "fresh" });
 });
+
+it("shows every blocked file and distinguishes unverified Home from a missing selection", async () => {
+	await start();
+	await change("[data-match=a]", "move");
+	await change("[data-match=c]", "move");
+	await change("[data-transfer-leader]", "a");
+	const blockers = ["River · skills/one/tools.md · unsupported", "Cloud · skills/two/extra.txt · unsupported"];
+	command.mockResolvedValueOnce({
+		roomTransfer: {
+			...reply("preview", "", blockers).roomTransfer,
+			conversations: [
+				{ bot: "a", name: "River", chats: [], homeReason: "unverified" },
+				{ bot: "c", name: "Cloud", chats: [], homeReason: "notSet" },
+			],
+		},
+	});
+	await click("Preview move");
+	for (const line of blockers) expect(document.body.textContent).toContain(line);
+	expect(document.body.textContent).toContain("Unable to verify the Home conversation.");
+	expect(document.body.textContent).toContain("Select a Home conversation");
+	expect(button("Move group")).toBeUndefined();
+});

@@ -421,6 +421,7 @@ export interface RoomTransferResult {
 	projects?: string[];
 	schedules?: { bot: string; id: string; nextMs: number | null }[];
 	conversations?: {
+		homeReason?: "notSet" | "unverified" | null;
 		bot: string;
 		name: string;
 		chats: {

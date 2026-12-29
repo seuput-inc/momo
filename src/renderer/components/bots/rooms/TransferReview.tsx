@@ -93,12 +93,18 @@ export function TransferReview({
 				{conversations?.length ? (
 					<section className="space-y-2">
 						<SectionLabel>{t("bots.move.chats")}</SectionLabel>
-						{conversations.map(({ bot, name, chats }) => (
+						{conversations.map(({ bot, name, chats, homeReason }) => (
 							<div key={bot}>
 								<p className="font-medium">
 									{name} · {bot}
 								</p>
-								{!chats.some(chat => chat.kind === "home") && <p>{t("bots.move.missingHome")}</p>}
+								{homeReason === "unverified" ? (
+									<p>{t("bots.move.unverifiedHome")}</p>
+								) : (
+									(homeReason === "notSet" || !chats.some(chat => chat.kind === "home")) && (
+										<p>{t("bots.move.missingHome")}</p>
+									)
+								)}
 								<ul>
 									{chats.map(chat => (
 										<li key={chat.key}>

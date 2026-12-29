@@ -235,7 +235,10 @@ export function GroupTransfer({
 				if (
 					!blockers.length &&
 					conversations.some(
-						row => row.chats.filter(c => c.kind === "home").length !== 1 || row.chats.some(c => c.unavailable),
+						row =>
+							!!row.homeReason ||
+							row.chats.filter(c => c.kind === "home").length !== 1 ||
+							row.chats.some(c => c.unavailable),
 					)
 				)
 					throw Error(unavailable);

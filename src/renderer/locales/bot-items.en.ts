@@ -264,6 +264,7 @@ export const botItemsEn: Record<string, string> = {
 	"bots.move.mixed": "Keep or move each bot. Role changes require a separate move.",
 	"bots.move.project": "Registered destination folder for {path}",
 	"bots.move.disconnected": "Leave disconnected while paused",
+	"bots.move.unverifiedHome": "Unable to verify the Home conversation.",
 	"bots.move.missingHome": "Select a Home conversation before moving.",
 	"bots.move.openChat": "Open",
 	"bots.move.noAccess": "Unable to verify",
