@@ -4392,20 +4392,19 @@ url = "http://127.0.0.1:9/mcp"
 
         let thread = AppServerThread {
             cwd: Path::new("/repo"),
-            model: Some("gpt-6.2-sol"),
+            model: Some("gpt-6.3-astra"),
             policy: codex_thread_policy(ApprovalMode::Ask),
             developer_instructions: None,
             ephemeral: false,
             service_tier: SpeedMode::Fast.openai_service_tier(),
         };
-        assert_eq!(
-            app_server_thread_start_frame(2, &thread)["params"]["serviceTier"],
-            "priority"
-        );
-        assert_eq!(
-            app_server_thread_resume_frame(2, "thr-1", &thread)["params"]["serviceTier"],
-            "priority"
-        );
+        for frame in [
+            app_server_thread_start_frame(2, &thread),
+            app_server_thread_resume_frame(2, "thr-1", &thread),
+        ] {
+            assert_eq!(frame["params"]["model"], "gpt-6.3-astra");
+            assert_eq!(frame["params"]["serviceTier"], "priority");
+        }
         let standard = AppServerThread {
             service_tier: None,
             ..thread
@@ -4421,12 +4420,13 @@ url = "http://127.0.0.1:9/mcp"
             "thr-1",
             "hi",
             &[],
-            Some("gpt-6.2-sol"),
+            Some("gpt-6.3-astra"),
             Some(SpeedMode::Ultrafast),
-            None,
+            Some("max"),
         );
+        assert_eq!(turn["params"]["effort"], "max");
         assert_eq!(turn["params"]["serviceTier"], "ultrafast");
-        assert_eq!(turn["params"]["model"], "gpt-6.2-sol");
+        assert_eq!(turn["params"]["model"], "gpt-6.3-astra");
         let back = app_server_turn_start_frame(
             8,
             "thr-1",
