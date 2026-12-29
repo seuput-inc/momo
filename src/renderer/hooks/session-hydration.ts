@@ -812,13 +812,15 @@ function commitHydration({
 		const current = messages?.getState().messages ?? [];
 		const merged = mergeFetchedTranscript(fetched, before.messages, current, messages?.getState().liveMessages);
 		const retained = guessed ? reuseSeededRows(merged, before.messages) : retainLoadedHistory(merged, current, page);
-		const prevCursor = !guessed && retained !== merged ? messages?.getState().prevCursor : page?.prevCursor;
+		const firstPage = !guessed && retained !== merged ? messages?.getState() : undefined;
+		const prevCursor = firstPage ? firstPage.prevCursor : page?.prevCursor;
 		messages?.getState().reconcileFetched(retained, !!prevCursor);
 		messages?.setState({
 			prevCursor,
 			pageError: null,
 			restoredAt: null,
 			tailVersion: page?.version ?? null,
+			historyStart: firstPage ? firstPage.historyStart : page?.startIndex,
 			historyRead: true,
 			reattachPending: false,
 		});

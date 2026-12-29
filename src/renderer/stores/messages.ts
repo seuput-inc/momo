@@ -43,6 +43,8 @@ export interface MessagesStore {
 	 * asks for the tail only if the transcript changed since (`ifVersion`). Null for seeded rows and an older host.
 	 */
 	tailVersion: string | null;
+	/** Number of journal rows before the oldest loaded page, when the host supplied its position. */
+	historyStart: number | undefined;
 	/**
 	 * A read of the transcript answered since this store was last emptied: no rows then means a conversation without
 	 * messages. Until it did (or `pageError` says it failed), no rows says nothing about a session that has a file.
@@ -129,6 +131,7 @@ const initialState = {
 	isLoadingPage: false,
 	restoredAt: null as number | null,
 	tailVersion: null as string | null,
+	historyStart: undefined as number | undefined,
 	historyRead: false,
 	reattachPending: false,
 	turnMeter: EMPTY_TURN_METER,
@@ -741,6 +744,7 @@ export const createMessagesStore = () =>
 				return {
 					messages: [...older, ...state.messages],
 					prevCursor: page.prevCursor,
+					historyStart: page.startIndex,
 					isLoadingPage: false,
 					pageError: null,
 				};

@@ -70,7 +70,7 @@ import { ensureTabRuntime } from "../stores/tab-runtime";
 import { isTabClosed, useTabsStore, visibleTabIds } from "../stores/tabs";
 import { toastError, useToastStore } from "../stores/toast";
 import { useTodoStore } from "../stores/todo";
-import { useToolsStore } from "../stores/tools";
+import { callIdOfEntryKey, type ToolsStore, useToolsStore } from "../stores/tools";
 import { webRuntime } from "../web/runtime";
 
 /**
@@ -262,6 +262,32 @@ export async function syncDesktopVisibility(resync = false): Promise<boolean> {
 	visibilityRequest = undefined;
 	resolve(state !== undefined);
 	return promise;
+}
+
+/** A paired viewer can lose individual deliveries without a reconnect. A later reply alone
+ * cannot settle parallel calls. Ask for their results and the intervening prompts together. */
+function missedActivity(tabId: string, state: RpcSessionState): boolean {
+	if (!webRuntime() && !useTabsStore.getState().tabs.find(tab => tab.id === tabId)?.device) return false;
+	const messages = sessionRuntimeStore<MessagesStore>(tabId, "messages")?.getState();
+	if (!messages?.historyRead) return false;
+	const live = sessionRuntimeStore<ToolsStore>(tabId, "tools")?.getState().liveTools;
+	if (!live) return false;
+	// Native lanes count the journal that backs the page, even after a turn ends.
+	// Stock counts its context instead. An older page may not say where it starts.
+	const start = messages.prevCursor ? messages.historyStart : 0;
+	if (
+		start !== undefined &&
+		state.backend &&
+		state.backend.kind !== "omp" &&
+		state.messageCount > start + messages.messages.length + messages.liveMessages.length
+	)
+		return true;
+	if (!state.isStreaming) return live.size > 0;
+	if (!state.runningToolCallIds) return false;
+	const running = new Set(state.runningToolCallIds);
+	for (const [key, entry] of live)
+		if (entry.status === "running" && !running.delete(callIdOfEntryKey(key))) return true;
+	return running.size > 0;
 }
 
 /** The tab's rows are still a guess: the live read that replaces them has not landed, or it failed. */
@@ -824,6 +850,7 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 							missedProbes.delete(probeTabId);
 							session.getState().clearSidecarError();
 							const currentSession = session.getState();
+							let missedRows = false;
 							if (res.data != null && before.sessionId === currentSession.sessionId) {
 								const state = withLatestUsage(
 									res.data as RpcSessionState,
@@ -831,12 +858,16 @@ export function useRpcEvents(heartbeatMs = 15_000): void {
 									before.nativeUsageUpdate,
 								);
 								applyUsageSnapshot(state, probeTabId);
+								missedRows =
+									state.sessionId === currentSession.sessionId &&
+									before.eventVersion === currentSession.eventVersion &&
+									missedActivity(probeTabId, state);
 							}
 							// The tab answers, yet its rows are still the snapshot's guess ("Updating…"): the read that was to
 							// replace them never landed (its boot check or hydration was lost with a paired host's link, or
 							// superseded by a restart and never asked again). Ask now; one under way is joined. Without this
 							// the hint stayed until the app was restarted (the owner's Windows PC, 8 Dec 2026).
-							if (runtime && awaitsLiveRows(probeTabId)) void attachTabSession(probeTabId);
+							if (runtime && (missedRows || awaitsLiveRows(probeTabId))) void attachTabSession(probeTabId);
 						})
 						.catch(missed)
 						.finally(() => probing.delete(probeTabId));

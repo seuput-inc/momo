@@ -1199,6 +1199,33 @@ describe("useRpcEvents context usage sync", () => {
 			expect(messages.getState().restoredAt).toBeNull();
 		});
 
+		it("repairs a missing prompt in a paged native chat once, even after its reply arrived", async () => {
+			const id = "paired-gap";
+			const { commandForTab } = installTabRoutedMockOmp();
+			seedReadyTab(id);
+			useTabsStore.setState(({ tabs }) => ({ tabs: tabs.map(tab => ({ ...tab, device: "host" })) }));
+			await mount(<RpcEventsProbe heartbeatMs={25} />);
+			await flush();
+			const store = sessionRuntimeStore<MessagesStore>(id, "messages")!;
+			const prompt: AgentMessage = { role: "user", content: "Check again", timestamp: 1, entryId: "prompt" };
+			const answer: AgentMessage = { role: "assistant", content: "Checked", timestamp: 2, entryId: "answer" };
+			store.setState({ messages: [answer], historyRead: true, historyStart: 250, prevCursor: "older" });
+			const original = commandForTab.getMockImplementation()!;
+			let reads = 0;
+			commandForTab.mockImplementation(async (tab, command) => {
+				if (command.type === "get_state")
+					return settledState({ backend: { kind: "provider_cli", provider: "codex" }, messageCount: 252 });
+				if (command.type !== "get_transcript_page") return original(tab, command);
+				reads++;
+				return success({ messages: [prompt, answer], totalMessages: 252, startIndex: 250, prevCursor: "older" });
+			});
+			await elapse(30);
+			await flush();
+			expect(store.getState().messages).toEqual([prompt, answer]);
+			await elapse(60);
+			expect(reads).toBe(1);
+		});
+
 		it("retries a lost re-attach page even after newer worker mail reaches a previously read chat", async () => {
 			const id = "paired-home";
 			const { emitTabStatus, emitTabBatch, commandForTab } = installTabRoutedMockOmp();
