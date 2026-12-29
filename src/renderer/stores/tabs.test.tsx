@@ -3323,7 +3323,7 @@ describe("useSessionTabs hook", () => {
 		expect(useTabsStore.getState().activeTabId).toBe("t0");
 	});
 
-	it("flushes the strip on an immediate reload after a drag", async () => {
+	function useSnapshotStorage() {
 		const storage = new Map<string, string>();
 		vi.stubGlobal("localStorage", {
 			getItem: (key: string) => storage.get(key) ?? null,
@@ -3331,16 +3331,56 @@ describe("useSessionTabs hook", () => {
 			removeItem: (key: string) => storage.delete(key),
 		});
 		resetSnapshotsForTest();
-		try {
-			omp.tabs.list.mockResolvedValue(["A", "B", "C", "D"].map(id => tabInfo(id, "/w", "starting")));
-			await mount();
-			await useTabsStore.getState().moveTab("D", 1);
-			window.dispatchEvent(new Event("pagehide"));
-			expect(readTabSnapshot()?.tabs.map(tab => tab.id)).toEqual(["A", "D", "B", "C"]);
-		} finally {
+		onTestFinished(() => {
 			vi.unstubAllGlobals();
 			resetSnapshotsForTest();
-		}
+		});
+	}
+
+	it("flushes the strip on an immediate reload after a drag", async () => {
+		useSnapshotStorage();
+		omp.tabs.list.mockResolvedValue(["A", "B", "C", "D"].map(id => tabInfo(id, "/w", "starting")));
+		await mount();
+		await useTabsStore.getState().moveTab("D", 1);
+		window.dispatchEvent(new Event("pagehide"));
+		expect(readTabSnapshot()?.tabs.map(tab => tab.id)).toEqual(["A", "D", "B", "C"]);
+	});
+
+	it("restores local and paired chats after an update interrupts the first tab list", async () => {
+		useSnapshotStorage();
+		const local = { ...tabInfo("a", "/work"), sessionPath: "/sessions/a.jsonl" };
+		const paired = { ...tabInfo("b", "/peer"), device: "studio", sessionPath: "thread_b", active: true };
+		const answer = Promise.withResolvers<IpcTabInfo[]>();
+		omp.tabs.list.mockReturnValueOnce(answer.promise);
+		await mount();
+		emitTabStatus(paired);
+		emitTabStatus(local);
+		window.dispatchEvent(new Event("pagehide"));
+		const saved = readTabSnapshot();
+		answer.resolve([local, paired]);
+		await act(async () => {
+			await answer.promise;
+		});
+
+		useTabsStore.getState().reset();
+		if (saved)
+			useTabsStore.setState({
+				tabs: saved.tabs.map(tab => ({ ...tab, ghost: true, status: "starting", unreadDone: false })),
+				activeTabId: saved.activeTabId,
+			});
+		omp.tabs.list.mockResolvedValueOnce([
+			{ ...local, tabId: "new-a" },
+			{ ...paired, tabId: "new-b" },
+		]);
+		omp.tabs.spawn.mockResolvedValueOnce({ tabId: "start" });
+		await useTabsStore.getState().reconcileTabs();
+		expect(omp.tabs.spawn).not.toHaveBeenCalled();
+		const state = useTabsStore.getState();
+		expect(stripTabsOf(state).map(tab => [tab.device, tab.sessionPath])).toEqual([
+			[undefined, local.sessionPath],
+			[paired.device, paired.sessionPath],
+		]);
+		expect(state.activeTabId).toBe("new-b");
 	});
 
 	it("hydrates the restored active tab when it was ready before renderer subscriptions", async () => {

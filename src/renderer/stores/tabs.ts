@@ -2962,8 +2962,9 @@ if (restored?.activeTabId) setFocusedSessionRuntime(restored.activeTabId);
 useTabsStore.subscribe(state => {
 	if (state.tabs.length === 0 || state.tabs.some(tab => tab.ghost)) return;
 	rememberTabs(() => {
-		const { tabs, activeTabId } = useTabsStore.getState();
-		if (tabs.some(tab => tab.ghost)) return null;
+		// Until the first list, status pushes mark even restored chats as provisionally hidden.
+		const { tabs, activeTabId, listed } = useTabsStore.getState();
+		if (!listed || tabs.some(tab => tab.ghost)) return null;
 		return { tabs: limitTabs(tabs.map(tabSnapshotEntry)), activeTabId };
 	});
 });
