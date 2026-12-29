@@ -380,7 +380,7 @@ async fn transfer_preserves_files_memory_and_other_target_records() {
     fs::create_dir_all(topic.parent().unwrap()).unwrap();
     fs::write(&topic, b"keep").unwrap();
     fs::write(&old, b"persistent").unwrap();
-    fs::write(&new, b"different").unwrap();
+    fs::create_dir(&new).unwrap();
     let file =
         super::files::upload(&pair.roots[0].0, LOCAL_DEVICE, "note.txt", b"attachment").await;
     pair.win.update(json!({"replyMode":"mentions"})).await;
@@ -395,14 +395,21 @@ async fn transfer_preserves_files_memory_and_other_target_records() {
     let file = room.messages.last().unwrap().attachments[0].clone();
     let request = pair.confirm().await;
     assert!(pair.win.control.room_transfer(request).await.is_err());
-    assert_eq!(fs::read(&new).unwrap(), b"different");
+    assert!(new.is_dir());
     assert_eq!(pair.win.record(), room);
-    fs::remove_file(&new).unwrap();
+    fs::remove_dir(&new).unwrap();
+    fs::write(&new, b"different").unwrap();
     let request = pair.confirm().await;
     let moved = pair.win.control.room_transfer(request).await.unwrap();
     assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
     assert_eq!(fs::read(&old).unwrap(), b"persistent");
-    assert_eq!(fs::read(&new).unwrap(), b"persistent");
+    assert_eq!(fs::read(&new).unwrap(), b"different");
+    let preserved = fs::read_dir(topic.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.is_file() && fs::read(path).unwrap() == b"persistent")
+        .count();
+    assert_eq!(preserved, 1);
     assert_eq!(fs::read(&topic).unwrap(), b"keep");
     let root = pair.mac.control.rooms().files().unwrap();
     assert_eq!(fs::read(file.at(&root).unwrap()).unwrap(), b"attachment");

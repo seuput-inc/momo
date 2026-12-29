@@ -552,7 +552,7 @@ impl AgentControl {
                             receipt.phase = Decision::Publishing;
                             store.save(&key, &receipt)?;
                         }
-                        self.install(peer, &key, &bytes, &receipt)?;
+                        self.install(peer, &key, &token, &bytes, &receipt)?;
                         receipt.phase = Decision::Moved;
                         store.save(&key, &receipt)?;
                         self.bots_changed();

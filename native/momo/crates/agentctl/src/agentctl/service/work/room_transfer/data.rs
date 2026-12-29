@@ -4,7 +4,9 @@ use std::path::PathBuf;
 
 use super::super::room_transfer_files;
 use super::*;
-use crate::agentctl::journal::items::transfer::{Archive, Snapshot as History, Transcripts};
+use crate::agentctl::journal::items::transfer::{
+    Archive, Snapshot as History, Transcripts, moved, owner_history,
+};
 use crate::agentctl::journal::rooms::RoomFile;
 use crate::relock::Relock;
 
@@ -154,8 +156,7 @@ impl AgentControl {
     pub(super) fn verify(&self, peer: &str, bytes: &[u8], expected: &str) -> R<RoomTransfer> {
         let snapshot = decode_snapshot(bytes)?;
         let plan = &snapshot.plan;
-        super::super::room_transfer_records::moved(&snapshot.room, &plan.mapping)
-            .map_err(board_error)?;
+        moved(&snapshot.room, &plan.mapping).map_err(board_error)?;
         plan.check(&snapshot.room.members)?;
         if snapshot.room.id != plan.id
             || snapshot.room.open_turns(None).next().is_some()
@@ -237,19 +238,37 @@ impl AgentControl {
             .map_err(Fail::other)
     }
 
-    pub(super) fn install(&self, peer: &str, key: &str, bytes: &[u8], receipt: &Receipt) -> R<()> {
+    pub(super) fn install(
+        &self,
+        peer: &str,
+        key: &str,
+        token: &str,
+        bytes: &[u8],
+        receipt: &Receipt,
+    ) -> R<()> {
         let snapshot = decode_snapshot(bytes)?;
         let directory = self.transfers.store.directory(key)?;
         let rooms = RoomTransfer::staged(&directory).map_err(Fail::other)?;
         if rooms.source() != &snapshot.plan.active(&snapshot.room).0 {
             return fail("The staged group no longer matches the source.");
         }
-        if let Some(binding) = &receipt.binding {
-            let archive =
-                Archive::recover(&directory, &self.items(), binding).map_err(board_error)?;
-            if archive.records().is_none() || archive.records() != snapshot.history.as_ref() {
-                return fail("The staged board no longer matches the source.");
+        match (&receipt.binding, &snapshot.history) {
+            (Some(binding), Some(history)) => {
+                // Recheck the saved operation, both owners, exact bot IDs and board digest.
+                let bots = self.bots().all().to_vec();
+                let items = self.items();
+                let current =
+                    Binding::checked(token, &items, &bots, history, &snapshot.plan.changes())
+                        .map_err(board_error)?;
+                if &current != binding {
+                    return fail("The staged board no longer matches the source.");
+                }
+                let archive = Archive::recover(&directory, &items, binding).map_err(board_error)?;
+                drop(items);
+                owner_history(&archive).map_err(board_error)?;
             }
+            (None, None) if snapshot.plan.changes().is_empty() => {}
+            _ => return fail("Missing staged board history."),
         }
         let _lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
         self.check_room_threads(rooms.source())?;
@@ -299,8 +318,7 @@ impl AgentControl {
         if let (Decision::Moved, Some(binding)) = (receipt.phase, receipt.binding) {
             let archive = Archive::recover(&store.directory(&origin.key)?, &self.items(), &binding)
                 .map_err(board_error)?;
-            let mut history = super::super::room_transfer_records::owner_history(&archive)
-                .map_err(board_error)?;
+            let mut history = owner_history(&archive).map_err(board_error)?;
             history["source"] = json!(origin.source);
             history["mapping"] = json!(origin.mapping);
             state["roomArchive"] = history;
