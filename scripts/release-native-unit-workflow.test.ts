@@ -225,13 +225,15 @@ describe("Windows agentctl release tests (#1134)", () => {
 			...cases("agentctl::service::work::tests::home_repo", 15),
 			"agentctl::service::ptc::tests::private_home_example",
 			"agentctl::service::ptc::tests::home_skill_reads_example",
+			"agentctl::service::work::skills::home::tests::home_skills_are_scoped_read_only_and_route_between_global_and_builtin",
+			"agentctl::service::work::skills::home::tests::global_skill_writes_publish_only_safe_saved_revisions",
 		];
 		const home = cases("agentctl::service::home_repo::documents::tests", 68);
 		const sidecar = cases("sidecar::tests", 606);
 		const other = [...cases("new_module", 1695), "agentctl::service::ptc::tests::other"];
 		const tests = [...receipts, ...home, ...sidecar, ...other].sort();
 		const groups = windowsAgentctlGroups({ tests, complete: true });
-		expect(tests).toHaveLength(2387);
+		expect(tests).toHaveLength(2389);
 		expect([...groups.values()].flat().sort()).toEqual(tests);
 		expect(groups.get("sidecar-1")).toEqual(sidecar.sort());
 		for (const [kind, names] of Object.entries({ receipts, home, other })) {
