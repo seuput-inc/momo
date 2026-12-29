@@ -24,11 +24,9 @@ struct Snapshot {
 // historical identities or the membership plan with this projection.
 fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
     plan.check(&room.members)?;
-    // The journal expects distinct targets for the full membership map.
-    // A role may only connect two unchanged identities, as checked above.
-    let mut selected = moved(room, &plan.mapping).map_err(board_error)?;
-    selected.extend(plan.roles.clone());
-    Ok(selected)
+    let mut effective = plan.mapping.clone();
+    effective.extend(plan.roles.clone());
+    moved(room, &effective).map_err(board_error)
 }
 
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
@@ -43,11 +41,12 @@ fn board_error(_: std::io::Error) -> Fail {
 
 impl AgentControl {
     pub(super) async fn capture(&self, ctx: &IpcContext, plan: &Plan) -> R<Vec<u8>> {
+        let lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
+        let roster = self.transfer_roster(plan, None)?;
         let selected = changes(plan, &self.transfer_source(plan)?)?;
         let ids = selected.keys().cloned().collect::<BTreeSet<_>>();
         let control = self.clone();
         let plan = plan.clone();
-        let lifecycle = self.bot_moves.try_write().map_err(|_| busy())?;
         let state = self.host.state();
         #[cfg(test)]
         let mut state = (*state).clone();
@@ -72,7 +71,9 @@ impl AgentControl {
         tokio::task::spawn_blocking(move || {
             let _lifecycle = control.bot_moves.try_write().map_err(|_| busy())?;
             let room = control.transfer_source(&plan)?;
-            let roster = control.transfer_roster(&plan, None)?;
+            if control.transfer_roster(&plan, None)? != roster {
+                return fail("Group membership or permissions changed while reading the history.");
+            }
             control.check_room_threads(&room)?;
             let root = control.file_root()?;
             let folders = control.move_folders(selected, false)?;
@@ -363,7 +364,6 @@ impl AgentControl {
             source: peer.into(),
             key: key.into(),
             mapping: changes,
-            paused: snapshot.plan.paused,
         };
         self.transfers
             .store
@@ -409,17 +409,6 @@ impl AgentControl {
             let archive =
                 Archive::recover(&directory, &self.items(), &binding).map_err(board_error)?;
             let mut history = owner_history(&archive).map_err(board_error)?;
-            // Use the owner's approved, rechecked settings at publication,
-            // never the current setting of a bot that may have since changed.
-            let boards = history["boards"]
-                .as_array_mut()
-                .ok_or_else(|| Fail::other("Invalid board history."))?;
-            for board in boards {
-                let Some(target) = board["targetBot"].as_str() else {
-                    return fail("Missing destination bot in board history.");
-                };
-                board["targetPaused"] = json!(origin.paused.contains(target));
-            }
             history["source"] = json!(origin.source);
             history["mapping"] = json!(origin.mapping);
             state["roomArchive"] = history;
@@ -459,7 +448,6 @@ struct Origin {
     source: String,
     key: String,
     mapping: BTreeMap<String, String>,
-    paused: BTreeSet<String>,
 }
 
 // Scope offline queuing and archive reads to this room incarnation.

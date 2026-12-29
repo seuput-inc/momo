@@ -656,11 +656,11 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
         synthetic_history(&win, &roots[0], old, &item);
         synthetic_history(&mac, &roots[1], new, &item);
     }
+    synthetic_history(&win, &roots[0], &win.ids["Local"], "source-only");
+    synthetic_history(&mac, &roots[1], &mac.ids["Resident"], "target-only");
     win.control.rooms().change(&win.room, |room| {
-        for id in roles.keys().chain(roles.values()) {
-            room.threads.insert(id.clone(), format!("chat-{id}"));
-        }
         for id in &members {
+            room.threads.insert(id.clone(), format!("chat-{id}"));
             room.post(RoomMessage {
                 id: format!("post-{id}"),
                 text: format!("original-{id}"),
@@ -683,6 +683,16 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
     win.follows("from", "to", &mac).await;
     mac.follows("to", "from", &win).await;
     let before = win.record();
+    for (src, dst) in [
+        (&win.ids["Writer"], &mac.ids["Leader"]),
+        (&mac.ids["Writer"], &win.ids["Local"]),
+        (&mac.ids["Writer"], &win.ids["Writer"]),
+    ] {
+        let mut invalid = request.clone();
+        invalid["roles"][src.as_str()] = json!(dst);
+        let denied = win.control.room_transfer(invalid).await.unwrap();
+        assert_eq!(denied["roomTransfer"]["token"], "");
+    }
     let mut omitted = request.clone();
     omitted.as_object_mut().unwrap().remove("paused");
     let denied = win.control.room_transfer(omitted).await.unwrap();
@@ -702,6 +712,37 @@ async fn transfer_twelve_existing_members_keep_distinct_histories_and_pause() {
         "{}",
         answer["roomTransfer"]
     );
+    // Verify selection at the wire boundary too. An owner view filtered
+    // after delivery would still have sent the retained members' data.
+    let saved = roots[0].0.join("room-transfers");
+    let attempt: Value =
+        serde_json::from_slice(&std::fs::read(saved.join("outgoing.json")).unwrap()).unwrap();
+    let digest = attempt["digest"].as_str().unwrap();
+    let snapshot: Value =
+        serde_json::from_slice(&std::fs::read(saved.join(format!("{digest}.snapshot"))).unwrap())
+            .unwrap();
+    assert_eq!(snapshot["plan"]["mapping"], json!(mapping));
+    assert_eq!(snapshot["plan"]["roles"], json!(roles));
+    let boards = snapshot["history"]["boards"].as_object().unwrap();
+    let files = snapshot["files"]["entries"].as_array().unwrap();
+    assert_eq!(boards.len(), 5);
+    assert_eq!(files.len(), 5);
+    for id in roles.keys() {
+        assert!(boards.contains_key(id));
+        assert!(files.iter().any(|file| file["bot"] == *id));
+    }
+    for (team, other, id, item) in [
+        (&win, &mac, &win.ids["Local"], "source-only"),
+        (&mac, &win, &mac.ids["Resident"], "target-only"),
+    ] {
+        assert_eq!(&team.control.items().get(item).unwrap().bot, id);
+        assert!(other.control.items().get(item).is_none());
+        let folder = std::path::PathBuf::from(team.control.bot_by_id(id).unwrap().folder);
+        assert_eq!(
+            std::fs::read_to_string(folder.join("MEMORY.md")).unwrap(),
+            format!("memory-{id}")
+        );
+    }
     let result = mac.record();
     assert_eq!(result.members.len(), 7);
     assert!(mac.ids.values().all(|id| result.members.contains(id)));
