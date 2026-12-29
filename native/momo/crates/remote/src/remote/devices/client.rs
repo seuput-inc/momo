@@ -766,6 +766,23 @@ impl Client {
 
     /// An authenticated socket, including the initial native home binding exchange.
     pub(super) fn attach(&self, conn: Conn, hello: Value, address: &str) -> u64 {
+        self.attach_with(hello, address, |id, commands| {
+            conn.run(
+                id,
+                self.events.clone(),
+                self.liveness,
+                LinkOptions::default(),
+                commands,
+            );
+        })
+    }
+
+    fn attach_with(
+        &self,
+        hello: Value,
+        address: &str,
+        start: impl FnOnce(u64, tokio::sync::mpsc::UnboundedReceiver<Command>),
+    ) -> u64 {
         let id = super::super::next_id();
         let weak = self.me.clone();
         // Registered before the link runs, so even an at-once end reaches `dropped`.
@@ -774,14 +791,8 @@ impl Client {
                 client.dropped(id, reason);
             }
         });
-        let link = conn.into_link(
-            id,
-            self.events.clone(),
-            self.liveness,
-            LinkOptions::default(),
-        );
+        let (link, commands) = wire::channel();
         super::super::state().links.insert(id, link.clone());
-        let routed = link.clone();
         let now = clock::now_ms();
         let mut inner = self.inner();
         inner.attempting = false;
@@ -816,17 +827,20 @@ impl Client {
         self.remember(Some(address), name.as_deref());
         {
             let mut requests = self.requests();
-            requests.link = Some((id, routed.clone()));
+            requests.link = Some((id, link.clone()));
         }
         self.set_state(&mut inner, LinkState::Online);
         drop(inner);
         // After main heard `online` with this link (the events keep their order), so main holds it before it hears a
         // frame of it.
         let weak = self.me.clone();
-        routed.command(Command::Route(Arc::new(move |kind, json| {
+        link.command(Command::Route(Arc::new(move |kind, json| {
             weak.upgrade()
                 .is_some_and(|client| client.route(id, kind, json))
         })));
+        // EOF can run dropped immediately. Publish the link and its online state first
+        // so the callback recognizes this generation and arms its retry.
+        start(id, commands);
         if let Some(devices) = self.devices() {
             devices.exchange_home_binding(&self.device_id, id);
         }
@@ -1761,6 +1775,15 @@ mod tests {
         std::path::PathBuf,
         Told,
     ) {
+        let (client, dir, told) = idle_client(tag);
+        let (link, commands) = wire::Link::detached();
+        client.inner().state = LinkState::Online;
+        client.inner().link = Some(1);
+        client.requests().link = Some((1, link));
+        (client, commands, dir, told)
+    }
+
+    fn idle_client(tag: &str) -> (Arc<Client>, PathBuf, Told) {
         let dir = std::env::temp_dir().join(format!("momo-client-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -1780,13 +1803,8 @@ mod tests {
             addresses: Box::new(Held(Arc::new(Notify::new()))),
             devices: None,
         });
-        let (link, commands) = wire::Link::detached();
-        client.inner().state = LinkState::Online;
-        client.inner().link = Some(1);
-        client.requests().link = Some((1, link));
         (
             client,
-            commands,
             dir,
             Told {
                 _keep: frames,
@@ -2738,6 +2756,44 @@ mod tests {
 
     fn told(frame: &(String, Value), state: &str) -> bool {
         frame.0 == "remote.client.state" && frame.1["state"] == state
+    }
+
+    #[tokio::test]
+    async fn a_link_closed_immediately_after_hello_goes_offline_and_reconnects() {
+        use crate::remote::{link_ended, link_runs, test_link_end};
+
+        let _serial = clock::TEST_CLOCK.lock().await;
+        let (client, dir, mut events) = idle_client("early-close");
+        clock::set_manual(10_000);
+        client.inner().running = true;
+        let end = |id| {
+            test_link_end(id);
+            link_ended(id, Reason::Closed);
+        };
+        // The socket task can read EOF on another thread before its caller resumes.
+        let first = client.attach_with(json!({}), "loopback", |id, _| end(id));
+        let offline = client.settings_view()["state"] == "offline"
+            && client.current_link().is_none()
+            && !link_runs(first);
+        clock::advance(RECONNECT_MIN_MS).await;
+        let retrying = client.settings_view()["state"] == "connecting";
+        let mut queue = None;
+        let second =
+            client.attach_with(json!({}), "loopback", |_, commands| queue = Some(commands));
+        client.dropped(first, Reason::Closed);
+        let recovered = client.current_link() == Some(second) && link_runs(second);
+        let states: Vec<_> = told_now(&mut events)
+            .into_iter()
+            .filter(|(event, _)| event == "remote.client.state")
+            .map(|(_, data)| data["view"]["state"].clone())
+            .collect();
+        client.close();
+        end(second);
+        clock::set_real();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(offline, "a link that ended during attach stayed online");
+        assert!(retrying && recovered);
+        assert_eq!(states, ["online", "offline", "connecting", "online"]);
     }
 
     /// Main hears `offline` and moves the test clock by the backoff at once (`transport.test.ts`): the retry must
