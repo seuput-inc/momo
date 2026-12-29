@@ -114,7 +114,7 @@ fn pin_of(tab_id: &str) -> Option<SessionPin> {
 }
 
 /// `args` of an ask about `tab_id`, with the session it is for.
-fn expecting(tab_id: &str, mut args: Value) -> Value {
+pub(super) fn expecting(tab_id: &str, mut args: Value) -> Value {
     if let Some(pin) = pin_of(tab_id) {
         args["expected"] = json!(pin);
     }

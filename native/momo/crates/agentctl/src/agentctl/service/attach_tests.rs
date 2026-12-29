@@ -8,7 +8,8 @@ use serde_json::{Value, json};
 
 use super::super::host::Caps;
 use super::super::tests::{
-    Asked, asked_with, message_state as state, message_tab as tab, port_with_id, rig_with_port,
+    Asked, asked_with, message_state as state, message_tab as tab, port_for, port_with_id,
+    rig_with_port,
 };
 use super::super::tuning::Tuning;
 use super::super::{AgentControl, Files, JournalFile};
@@ -215,6 +216,130 @@ async fn a_send_carries_a_picture_inline_and_a_file_by_path_and_the_same_bytes_o
         PNG
     );
     control.host.port().close();
+}
+
+#[tokio::test]
+async fn paired_bot_attachment_follows_only_the_same_authorized_home_before_delivery() {
+    const HOME: &str = "/bots/ada/home.jsonl";
+    for case in [
+        "replaced",
+        "during",
+        "lost",
+        "revoked",
+        "denied",
+        "moved",
+        "device",
+        "session",
+        "hidden",
+        "offline",
+        "ambiguous",
+    ] {
+        let world = |id: &str, generation: u64| {
+            let mut bot = tab(id);
+            bot["device"] = json!("desk");
+            bot["sessionPath"] = json!(HOME);
+            bot["sessionGeneration"] = json!(generation);
+            let mut world = state(vec![tab("a"), bot]);
+            world["devices"] = json!([{"id":"desk","name":"Desk","state":"online"}]);
+            world
+        };
+        let mut next = world("new", 2);
+        match case {
+            "device" => next["tabs"][1]["device"] = json!("other"),
+            "session" => next["tabs"][1]["sessionPath"] = json!("/bots/ada/other.jsonl"),
+            "hidden" => next["tabs"][1]["hidden"] = json!(true),
+            "offline" => next["devices"][0]["state"] = json!("offline"),
+            "ambiguous" => next["tabs"]
+                .as_array_mut()
+                .unwrap()
+                .push(world("third", 3)["tabs"][1].take()),
+            _ => {}
+        }
+        let (port, lines) = port_for(world("old", 1));
+        let dir = temp("paired-send");
+        let (control, asked) = rig_with_port(
+            (port.clone(), lines),
+            Caps::default(),
+            &files_in(dir.path()),
+            Tuning {
+                turn_start_wait_ms: 20,
+                ..Tuning::default()
+            },
+            move |method, args| {
+                if method == "botHome" {
+                    assert_eq!(args["device"], "desk");
+                    let changed = port.state().tabs[1].tab_id == "new";
+                    return match (changed, case) {
+                        (true, "denied" | "revoked") => Err("host refused".into()),
+                        (true, "moved") => Ok(json!({"path":"/bots/ada/new.jsonl"})),
+                        _ => Ok(json!({"path":HOME})),
+                    };
+                }
+                let during = matches!(case, "during" | "lost" | "revoked");
+                let read =
+                    method == "command" && args["command"]["type"] == "agent_control_attachment";
+                if (during && method == "land") || (!during && read) {
+                    crate::ports::apply_state(&port, 1, &next.to_string()).unwrap();
+                }
+                if method == "land" && case == "lost" {
+                    return Err("upload response lost".into());
+                }
+                if method == "land" && !during && args["tabId"] != "new" {
+                    return Err(super::super::TAB_GONE.into());
+                }
+                omp(method, args)
+            },
+        );
+        let args = json!({"session":"bot:Ada@Desk","message":"look","requestId":"one",
+            "attachments":[{"path":"/w/doc.pdf"}]});
+        let sent = control
+            .run("a", "momo_session_send", args.clone(), None)
+            .await;
+        if matches!(case, "replaced" | "during") {
+            assert!(!sent.is_error, "{}", sent.text);
+            let again = control.run("a", "momo_session_send", args, None).await;
+            assert!(!again.is_error, "{}", again.text);
+            let landed = asked_with(&asked, "land");
+            assert_eq!(landed.len(), 1);
+            let (id, generation) = if case == "during" {
+                ("old", 1)
+            } else {
+                ("new", 2)
+            };
+            assert_eq!(landed[0]["tabId"], id);
+            assert_eq!(
+                landed[0]["expected"],
+                json!({"device":"desk","sessionPath":HOME,"generation":generation})
+            );
+            let prompts: Vec<_> = asked_with(&asked, "command")
+                .into_iter()
+                .filter(|a| a["command"]["type"] == "prompt")
+                .collect();
+            assert_eq!(prompts.len(), 1);
+            assert_eq!(prompts[0]["tabId"], "new");
+            assert_eq!(
+                prompts[0]["expected"],
+                json!({"device":"desk","sessionPath":HOME,"generation":2})
+            );
+            assert!(
+                prompts[0]["command"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("look\n\nAttached: /up/doc.pdf")
+            );
+        } else {
+            assert!(sent.is_error, "{case}: {}", sent.text);
+            assert_eq!(
+                asked_with(&asked, "land").len(),
+                usize::from(matches!(case, "lost" | "revoked")),
+                "{case}"
+            );
+            assert!(control.send_outbox.as_ref().unwrap().pending().is_empty());
+            assert!(commands(&asked, "prompt").is_empty());
+            assert!(commands(&asked, "agent_control_aside").is_empty());
+        }
+        control.host.port().close();
+    }
 }
 
 #[tokio::test]
