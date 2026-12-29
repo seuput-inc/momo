@@ -2438,6 +2438,23 @@ describe("a room's members", () => {
 		$$(`[${list}] [data-inspector-item-name] > :first-child`).map(name => name.textContent);
 	const row = (id: string) => $(`[data-inspector-open-item="${id}"], [data-inspector-done-item="${id}"]`);
 
+	it("keeps the items panel still through posts but follows membership changes", async () => {
+		const commits = vi.fn();
+		await act(async () => openPageTab("room", "r1"));
+		await draw(
+			<Profiler id="items" onRender={commits}>
+				<RoomPanel view="room-items" />
+			</Profiler>,
+		);
+		expect($("[data-room-items]")).toBeTruthy();
+		commits.mockClear();
+		const group = { ...answer.rooms![0], lastSeq: 1, messages: [post(1, "owner", "next")] };
+		await act(async () => useBotsStore.setState({ state: { ...answer, rooms: [group] } }));
+		expect(commits).not.toHaveBeenCalled();
+		await act(async () => useBotsStore.setState({ state: { ...answer, rooms: [{ ...group, members: ["ada"] }] } }));
+		expect(commits).toHaveBeenCalled();
+	});
+
 	it("have their items in one flat list: at work, then waiting, planned and the newest closed", async () => {
 		await showItems([
 			item(7, "ada", "planned", { project: "shop" }),
@@ -3217,10 +3234,14 @@ describe("making and changing a group", () => {
 
 	it("keeps the newest post on the group's sidebar row while a member answers, and opens its room", async () => {
 		const busy = room({ messages: [post(1, "owner", "go", [turn("mina", "asked")])] });
+		useBotsStore.setState({ state: { ...answer, rooms: [busy] } });
 		await draw(<SidebarBotGroups entries={[]} member={() => null} rooms={[busy]} />);
 		const row = $('[data-bot-group-row="r1"]');
 		expect($("[data-bot-groups]")?.textContent).toContain("You: go");
 		expect($("[data-bot-groups]")?.textContent).not.toContain("answering");
+		const next = { ...busy, lastSeq: 2, messages: [...busy.messages, post(2, "owner", "one more")] };
+		await act(async () => useBotsStore.setState({ state: { ...answer, rooms: [next] } }));
+		expect($('[data-bot-group="r1"]')?.textContent).toContain("You: one more");
 		await click(row);
 		expect(useUiStore.getState()).toMatchObject({ destination: "tab", pageTab: pageTabId("room", "r1") });
 	});

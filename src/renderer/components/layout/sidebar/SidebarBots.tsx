@@ -38,7 +38,6 @@ import {
 	UsersRound,
 } from "lucide-react";
 import { Fragment, useId, useMemo, useState } from "react";
-import { useShallow } from "zustand/react/shallow";
 import { type Bot, type Room, toBot } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
@@ -77,7 +76,33 @@ import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SortableProject } from "./SortableProject";
 import { useLaneSort } from "./use-lane-sort";
 
-const NO_ROOMS: Room[] = [];
+type GroupListing = Pick<Room, "id" | "device" | "name" | "members" | "roster">;
+
+// The feed shares unchanged members and rosters. Each GroupRow subscribes to its own posts and receipts.
+function useGroupListings() {
+	const select = useMemo(() => {
+		let listed: GroupListing[] = [];
+		return ({ state }: ReturnType<typeof useBotsStore.getState>) => {
+			const rooms = state.rooms ?? [];
+			if (
+				rooms.length !== listed.length ||
+				rooms.some(({ id, device, name, members, roster }, i) => {
+					const old = listed[i];
+					return (
+						id !== old.id ||
+						device !== old.device ||
+						name !== old.name ||
+						members !== old.members ||
+						roster !== old.roster
+					);
+				})
+			)
+				listed = rooms.map(({ id, device, name, members, roster }) => ({ id, device, name, members, roster }));
+			return listed;
+		};
+	}, []);
+	return useBotsStore(select);
+}
 
 export interface SidebarBotEntry {
 	bot: Bot;
@@ -197,7 +222,7 @@ export function SidebarBots({
 	// Before this computer's bots are read, none listed says nothing.
 	const live = useBotsStore(s => s.live);
 	const known = useBotsStore(s => s.known);
-	const rooms = useBotsStore(useShallow(s => s.state.rooms ?? NO_ROOMS));
+	const rooms = useGroupListings();
 	// A paired host's bot whose host stays offline reads greyed (its owner label says "offline").
 	const lost = useOfflineBotHosts();
 	const touch = useShellInput() === "touch";
@@ -243,11 +268,11 @@ export function SidebarBots({
 		);
 	const hosts = useBotsStore(s => s.state.remote);
 	// Two computers can each have a group of the same name.
-	const groupName = ({ name, device }: Room) => {
+	const groupName = ({ name, device }: GroupListing) => {
 		const host = device && hosts?.find(known => known.device === device)?.name;
 		return host ? `${name} (${host})` : name;
 	};
-	const setMembers = (room: Room, bots: string[]) =>
+	const setMembers = (room: GroupListing, bots: string[]) =>
 		void command({ action: "roomUpdate", ...toRoom(room), bots }).catch(toastFailure(t("bots.groups.updateFailed")));
 	const groupItems = (bot: Bot, room?: Room): ContextMenuItem[] =>
 		room

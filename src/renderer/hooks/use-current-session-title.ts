@@ -26,7 +26,7 @@ export function useCurrentSessionTitle(): TitleParts {
 	const feed = sessionListFeed("global");
 	useEffect(() => feed.retain(), [feed]);
 	const indexed = useStore(
-		feed.store,
+		feed.view,
 		useShallow(s => listedTitle(s.sessions.find(row => row.id === sessionId))),
 	);
 	const tabId = useRuntimeTabId();
@@ -35,7 +35,7 @@ export function useCurrentSessionTitle(): TitleParts {
 	// row its tab was opened from, never a "New session" in between. A session the tab has not moved to yet is not.
 	const moved = !!sessionId && tab?.sessionId !== undefined && tab.sessionId !== sessionId;
 	const current = useStore(
-		sessionListFeed("global", tab?.device).store,
+		sessionListFeed("global", tab?.device).view,
 		useShallow(s => indexed ?? (tab && !moved ? listedTitle(listedRow(s.sessions, tab)) : undefined)),
 	);
 	const name = sessionName?.trim();

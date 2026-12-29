@@ -10,12 +10,12 @@
 import { DndContext } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
 import { ArrowDown, ArrowUp, ChevronDown, PanelRight, Plus, UsersRound } from "lucide-react";
-import { type ReactNode, type RefObject, useMemo, useState } from "react";
+import { type ComponentProps, type ReactNode, type RefObject, useMemo, useState } from "react";
 import type { Bot, Room } from "../../../../shared/bots";
 import { useShellInput } from "../../../hooks/use-shell-mode";
 import { cx } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
-import { roomKey, roomUnread } from "../../../lib/rooms";
+import { type RoomRef, roomByKey, roomKey, roomUnread } from "../../../lib/rooms";
 import { useBotsStore } from "../../../stores/bots";
 import { useBotsView } from "../../../stores/bots-view";
 import { pageTabId, useShownPageTab } from "../../../stores/page-tabs";
@@ -34,6 +34,12 @@ import { SidebarFoldButton } from "./SidebarFoldButton";
 import { SortableProject } from "./SortableProject";
 import { useLaneSort } from "./use-lane-sort";
 
+function ListedGroup({ room, ...props }: Omit<ComponentProps<typeof GroupRow>, "room"> & { room: RoomRef }) {
+	const key = roomKey(room);
+	const current = useBotsStore(s => roomByKey(s.state.rooms, key));
+	return current ? <GroupRow {...props} room={current} /> : null;
+}
+
 function GroupRow({
 	room,
 	entries,
@@ -46,7 +52,7 @@ function GroupRow({
 	room: Room;
 	entries: readonly SidebarBotEntry[];
 	member: (bot: Bot, room: Room) => ReactNode;
-	onMenu: (at: { x: number; y: number }) => void;
+	onMenu: (at: { x: number; y: number }, room: Room) => void;
 	/** Moves it one place; false at an end. */
 	onMove: (delta: -1 | 1) => boolean;
 	dragHandle: Record<string, unknown>;
@@ -77,7 +83,7 @@ function GroupRow({
 				)}
 				onContextMenu={event => {
 					event.preventDefault();
-					onMenu(anchorFromEvent(event));
+					onMenu(anchorFromEvent(event), room);
 				}}
 				{...dragHandle}
 			>
@@ -91,7 +97,7 @@ function GroupRow({
 							if ((event.shiftKey && event.key === "F10") || event.key === "ContextMenu") {
 								event.preventDefault();
 								const box = event.currentTarget.getBoundingClientRect();
-								onMenu({ x: box.left, y: box.bottom });
+								onMenu({ x: box.left, y: box.bottom }, room);
 							} else if (event.altKey && (event.key === "ArrowUp" || event.key === "ArrowDown")) {
 								if (onMove(event.key === "ArrowUp" ? -1 : 1)) event.preventDefault();
 							} else if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
@@ -164,7 +170,7 @@ export function SidebarBotGroups({
 	entries,
 	member,
 }: {
-	rooms: readonly Room[];
+	rooms: readonly RoomRef[];
 	/** A search is typed: the rows hold still. */
 	filtering?: boolean;
 	entries: readonly SidebarBotEntry[];
@@ -180,7 +186,7 @@ export function SidebarBotGroups({
 	const order = useBotsView(s => s.groupOrder);
 	const setOrder = useBotsView(s => s.setGroupOrder);
 	const rooms = useMemo(() => {
-		const place = (room: Room) => {
+		const place = (room: RoomRef) => {
 			const at = order.indexOf(roomKey(room));
 			return at < 0 ? order.length : at;
 		};
@@ -246,12 +252,12 @@ export function SidebarBotGroups({
 							{rooms.map(room => (
 								<SortableProject className="" disabled={filtering} id={roomKey(room)} key={roomKey(room)}>
 									{dragHandle => (
-										<GroupRow
+										<ListedGroup
 											dragging={lane.dragging}
 											dragHandle={dragHandle}
 											entries={entries}
 											member={member}
-											onMenu={at => setMenu({ ...at, room })}
+											onMenu={(at, current) => setMenu({ ...at, room: current })}
 											onMove={delta => !filtering && lane.move(roomKey(room), delta)}
 											room={room}
 										/>
