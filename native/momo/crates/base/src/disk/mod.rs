@@ -319,25 +319,34 @@ struct Pressure {
 impl Pressure {
     /// Compare each volume with its own size. The smallest number of free bytes
     /// need not be on the volume that is running short.
-    async fn low(&self, owner: &Care) -> Option<u64> {
+    async fn low(&self, owner: &Care, previous: &mut Vec<Option<u64>>) -> Option<(u64, bool)> {
         let folders = self.folders.clone();
         let bound = self.below_bytes;
-        let (free, total) = blocking(move || {
-            folders
+        let mut samples = previous.clone();
+        let (low, updated, dropped) = blocking(move || {
+            let mut dropped = false;
+            let low = folders
                 .iter()
-                .filter_map(|folder| volume_space(folder))
-                .filter(|&(free, total)| {
-                    care::under_pressure(free, total) || bound.is_some_and(|limit| free < limit)
+                .enumerate()
+                .filter_map(|(index, folder)| {
+                    let (free, total) = volume_space(folder)?;
+                    let before = samples.get_mut(index).and_then(|slot| slot.replace(free));
+                    let low = care::under_pressure(free, total)
+                        || bound.is_some_and(|limit| free < limit);
+                    dropped |= low && before.is_some_and(|old| space_dropped(old, free));
+                    low.then_some((free, total))
                 })
-                .min()
+                .min();
+            (low, samples, dropped)
         })
         .await
-        .ok()
-        .flatten()?;
+        .ok()?;
+        *previous = updated;
+        let (free, total) = low?;
         if let Care::Desktop(service) = owner {
             service.report("pressure", json!({"freeBytes": free, "totalBytes": total}));
         }
-        Some(free)
+        Some((free, dropped))
     }
 }
 
@@ -423,19 +432,37 @@ pub(super) const HOURLY_MS: u64 = 3_600_000;
 const PRESSURE_CHECK_MS: u64 = 5 * 60_000;
 const PRESSURE_RERUN_MS: u64 = 60_000;
 
-fn just_reclaimed(state: &Value, now: u64) -> bool {
+fn space_dropped(before: u64, free: u64) -> bool {
+    free < before && (before - free >= 1 << 30 || free <= before / 2)
+}
+
+fn defer_pressure(state: &Value, now: u64, pause_empty: bool) -> bool {
     let last = &state["lastRun"];
+    let empty = || {
+        last["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.iter().all(|action| action["count"] == 0))
+    };
+    let delay = match last["freedBytes"].as_u64() {
+        Some(0) if pause_empty && empty() => HOURLY_MS,
+        Some(1..) => PRESSURE_RERUN_MS,
+        _ => return false,
+    };
     last["trigger"] == "pressure"
         && last["failed"].as_u64().unwrap_or_default() == 0
-        && last["freedBytes"].as_u64().is_some_and(|bytes| bytes > 0)
         && last["endedAt"]
             .as_u64()
             .and_then(|at| now.checked_sub(at))
-            .is_some_and(|elapsed| elapsed < PRESSURE_RERUN_MS)
+            .is_some_and(|elapsed| elapsed < delay)
 }
 
+#[cfg(test)]
 fn can_check_pressure(state: &Value, now: u64) -> bool {
-    state["running"] != true && !just_reclaimed(state, now)
+    pressure_due(state, now, false)
+}
+
+fn pressure_due(state: &Value, now: u64, dropped: bool) -> bool {
+    state["running"] != true && !defer_pressure(state, now, !dropped)
 }
 
 fn bind_care(call: crate::server::Call) -> Result<Reply, Fault> {
@@ -514,13 +541,16 @@ async fn ticks(port: Care, pressure: Option<Arc<Pressure>>, mut due: u64) {
     let mut failures = 0;
     while wait_for_tick(&port, due).await {
         let low = match &pressure {
-            Some(check) => check.low(&port).await.is_some(),
+            Some(check) => check.low(&port, &mut Vec::new()).await.is_some(),
             None => false,
         };
         let mut delay = HOURLY_MS;
         // A five-minute check may just have completed the same work. Startup
         // is unconditional, including when the last receipt predates launch.
-        if !low || trigger == "launch" || !just_reclaimed(&port.state(), crate::clock::now_ms()) {
+        if !low
+            || trigger == "launch"
+            || !defer_pressure(&port.state(), crate::clock::now_ms(), false)
+        {
             let result = port.run(if low { "pressure" } else { trigger }).await;
             if matches!(port, Care::Hosted(_)) {
                 delay = next_delay(&result, &mut failures);
@@ -533,12 +563,16 @@ async fn ticks(port: Care, pressure: Option<Arc<Pressure>>, mut due: u64) {
 
 /// Only an actual pressure run needs the host's live claims.
 async fn pressure_checks(port: Care, pressure: Arc<Pressure>, mut due: u64) {
+    let mut previous = vec![None; pressure.folders.len()];
     while wait_for_run(&port, due).await {
-        if can_check_pressure(&port.state(), crate::clock::now_ms())
-            && let Some(free) = pressure.low(&port).await
-            && can_check_pressure(&port.state(), crate::clock::now_ms())
+        if port.state()["running"] != true
+            && let Some((free, dropped)) = pressure.low(&port, &mut previous).await
         {
-            port.pressure(free);
+            let state = port.state();
+            let now = crate::clock::now_ms();
+            if pressure_due(&state, now, dropped) {
+                port.pressure(free);
+            }
         }
         due = crate::clock::now_ms().saturating_add(PRESSURE_CHECK_MS);
     }
@@ -620,7 +654,39 @@ mod ipc_tests {
     }
 
     #[test]
-    fn pressure_only_defers_a_running_or_just_successful_pressure_pass() {
+    fn empty_pressure_run_waits_an_hour_from_completion() {
+        let end = 2 * HOURLY_MS;
+        let mut state = json!({"lastRun":{
+            "trigger":"pressure", "startedAt":0, "endedAt":end, "failed":0,
+            "freedBytes":0, "actions":[{"count":0}]
+        }});
+        assert!(!defer_pressure(&state, end, false));
+        assert!(!can_check_pressure(&state, end));
+        assert!(!can_check_pressure(&state, end + PRESSURE_CHECK_MS));
+        assert!(!can_check_pressure(&state, end + HOURLY_MS - 1));
+        assert!(can_check_pressure(&state, end + HOURLY_MS));
+        state["lastRun"]["failed"] = json!(1);
+        assert!(can_check_pressure(&state, end));
+        state["lastRun"]["failed"] = json!(0);
+        state["lastRun"]["actions"][0]["count"] = json!(1);
+        assert!(can_check_pressure(&state, end));
+    }
+
+    #[test]
+    fn sudden_space_loss_breaks_the_empty_run_pause() {
+        let state = json!({"lastRun":{
+            "trigger":"pressure", "endedAt":0, "actions":[], "freedBytes":0
+        }});
+        assert!(!pressure_due(&state, PRESSURE_CHECK_MS, false));
+        assert!(pressure_due(&state, PRESSURE_CHECK_MS, true));
+        assert!(space_dropped(8 << 30, 7 << 30));
+        assert!(space_dropped(100, 50));
+        assert!(!space_dropped(100, 99));
+        assert!(!space_dropped(0, 0));
+    }
+
+    #[test]
+    fn pressure_checks_resume_after_reclaim() {
         let now = 24 * 3_600_000;
         assert!(!can_check_pressure(&json!({"running":true}), now));
         assert!(can_check_pressure(&json!({"running":false}), now));
