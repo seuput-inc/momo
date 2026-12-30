@@ -443,6 +443,39 @@ async fn a_slow_open_holds_only_its_own_slot_while_queued_siblings_start() {
 }
 
 #[tokio::test]
+async fn cancelling_spawn_clears_the_openers_pending_child() {
+    let mut state = silent_family(json!({}));
+    state["tabs"].as_array_mut().unwrap().truncate(1);
+    state["parents"] = json!({});
+    let spawned = Arc::new(tokio::sync::Notify::new());
+    let signal = spawned.clone();
+    let (control, _) = super::rig_away(
+        state,
+        Caps::default(),
+        &Files::default(),
+        super::system_clock(),
+        main_of(|_, _| None),
+        move |method, _| {
+            if method != "spawn" {
+                return None;
+            }
+            signal.notify_one();
+            Some(Box::pin(std::future::pending()))
+        },
+    );
+    {
+        let open = run(&control, "momo_session_open", json!({"folder":"/slow"}));
+        tokio::pin!(open);
+        tokio::select! {
+            result = &mut open => panic!("spawn has not replied: {result:?}"),
+            () = spawned.notified() => assert!(!control.dispatches_settled("main0001", false)),
+        }
+    }
+    assert!(control.dispatches_settled("main0001", false));
+    control.host.port().close();
+}
+
+#[tokio::test]
 async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_opener() {
     use super::{Mails, Scratch, ada, bot_world, retire::World, worktree};
 
