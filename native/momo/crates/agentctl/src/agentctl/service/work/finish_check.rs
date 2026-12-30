@@ -441,7 +441,7 @@ impl Guard<'_> {
         &self,
         question: Question,
         judge: impl AsyncFnOnce(String, watch::Receiver<bool>) -> Option<String>,
-        send: impl AsyncFnOnce(String) -> bool,
+        send: impl AsyncFnOnce(Value) -> bool,
     ) -> bool {
         let Some(prompt) = question.prompt() else {
             return false;
@@ -484,10 +484,17 @@ impl Guard<'_> {
         let Some(message) = self.drain(&question.evidence, message) else {
             return !self.current();
         };
+        // Direct delivery bypasses Host::command. Bind the checkpoint to the
+        // final prompt, since drain may have replaced the reminder with a replan.
+        let command = json!({
+            "type": "prompt",
+            "message": message,
+            "turnId": crate::agent::journal::dispatch_turn_id(&message),
+        });
         tokio::select! {
             biased;
             () = &mut cancelled => true,
-            sent = send(message) => sent || !self.current(),
+            sent = send(command) => sent || !self.current(),
         }
     }
 }
@@ -736,7 +743,7 @@ impl Guard<'_> {
         self.run(
             q,
             async |prompt, token| single_shot::finish_check(lane, &before, prompt, token).await,
-            async |message| {
+            async |command| {
                 let after = match self.ctl.finish_state(self.tab).await {
                     Probe::Active => return true,
                     Probe::Unavailable => return false,
@@ -755,7 +762,7 @@ impl Guard<'_> {
                 {
                     return true;
                 }
-                let command = LocalCommand::internal(json!({"type":"prompt","message":message}));
+                let command = LocalCommand::internal(command);
                 target
                     .while_live(self.live.clone())
                     .adapter_command(command, Duration::from_millis(self.ctl.tuning.prompt_ms))
@@ -926,7 +933,8 @@ mod tests {
                     asks.set(asks.get() + 1);
                     Some(YES.to_owned())
                 },
-                async |message| {
+                async |command| {
+                    let message = command["message"].as_str().unwrap();
                     assert!(message.contains("dispatch d1"));
                     assert!(!message.contains("Tests are still pending"));
                     sends.set(sends.get() + 1);
@@ -1228,8 +1236,8 @@ mod tests {
                             assert!(!prompt.contains("error[E001]"));
                             Some(YES.to_owned())
                         },
-                        async |message| {
-                            sent.push(message);
+                        async |command| {
+                            sent.push(command);
                             true
                         },
                     )
@@ -1253,8 +1261,17 @@ mod tests {
                 );
                 if step < expected {
                     assert!(defer);
-                    let message = sent.last().unwrap();
+                    let command = sent.last().unwrap();
+                    let message = command["message"].as_str().unwrap();
                     assert_eq!(message.contains(REPLAN), step == 1 && mode != "progress");
+                    assert_eq!(command["type"], "prompt");
+                    assert_eq!(
+                        command["turnId"],
+                        crate::agent::journal::dispatch_turn_id(message)
+                    );
+                    let outbox = ctl.send_outbox.as_ref().unwrap();
+                    assert!(outbox.pending().is_empty());
+                    assert!(outbox.delivered_inputs("kid-session").is_empty());
                     history.extend(
                         serde_json::from_value::<Vec<AgentMessage>>(json!([
                             {"role":"user","content":message},
