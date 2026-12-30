@@ -119,6 +119,7 @@ impl Plan {
             totals: Totals::default(),
             omitted: Omissions::default(),
             at: Instant::now(),
+            posted: None,
         }
     }
 
@@ -150,6 +151,7 @@ impl Plan {
             totals,
             omitted: done.omitted,
             at: Instant::now(),
+            posted: None,
         })
     }
 }
@@ -188,6 +190,7 @@ pub(super) struct Grant {
     totals: Totals,
     omitted: Omissions,
     at: Instant,
+    posted: Option<String>,
 }
 
 type Grants = HashMap<String, (Owner, Box<Grant>)>;
@@ -244,6 +247,7 @@ struct Post {
 }
 
 pub(super) fn resolve(owner: &Owner, request: Value) -> Result<Value> {
+    let fingerprint = crate::sha256_hex(request.to_string().as_bytes());
     let post: Post = serde_json::from_value(request).map_err(|_| Refusal::InvalidManifest)?;
     if post.action != "roomPost"
         || post.folders.is_empty()
@@ -264,13 +268,17 @@ pub(super) fn resolve(owner: &Owner, request: Value) -> Result<Value> {
         }
         request["attachments"] = Value::Array(attachments);
     }
-    let grants = GRANTS.relock();
+    let mut grants = GRANTS.relock();
     let mut seen = HashSet::new();
     let mut folders = Vec::new();
     let mut totals = Totals::default();
     for chip in post.folders {
         let grant = lookup(&grants, owner, &chip.selection_id, &room)?;
-        if !seen.insert(chip.selection_id)
+        if grant
+            .posted
+            .as_ref()
+            .is_some_and(|first| first != &fingerprint)
+            || !seen.insert(chip.selection_id)
             || (!folders.is_empty() && request["folderPlan"] != grant.plan.token)
         {
             return Err(Refusal::AccessDenied);
@@ -281,6 +289,13 @@ pub(super) fn resolve(owner: &Owner, request: Value) -> Result<Value> {
     }
     if totals.entries > 0 {
         totals.check()?;
+    }
+    // Bind retries to the same file chips and uploads as the first post.
+    // All checks run before committing any of the grants.
+    for id in seen {
+        if let Some((_, grant)) = grants.get_mut(&id) {
+            grant.posted = Some(fingerprint.clone());
+        }
     }
     request["folders"] = Value::Array(folders);
     Ok(request)
@@ -334,6 +349,9 @@ mod tests {
         assert_eq!(internal["folderPlan"], plan.token);
         assert_ne!(internal["folders"][0]["selectionId"], id);
         assert_eq!(internal["attachments"], args["attachments"]);
+        let mut changed_upload = args.clone();
+        changed_upload["attachments"][0]["path"] = json!("other");
+        assert!(resolve(&owner, changed_upload).is_err());
         assert_eq!(internal, resolve(&owner, args.clone()).unwrap());
         assert!(resolve(&owner, internal).is_err());
         let other = Owner {

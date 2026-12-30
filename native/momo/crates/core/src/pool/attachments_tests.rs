@@ -153,7 +153,7 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
 
     pull(net, root, id, r1(), r2(), sender()).await;
     kept_for_a_group(root, sender(), r1()).await;
-    owner_sends(root, &device).await;
+    owner_sends(net, root, &device).await;
     lost_link(net, root, sender(), r1()).await;
     stopped(root, sender(), r1()).await;
 
@@ -240,6 +240,18 @@ async fn kept_for_a_group(root: &Path, from: (&'static str, Value), paired: (&'s
         .await
         .unwrap();
     assert_eq!(found.directory, PathBuf::from(text("directory")));
+    assert_eq!(
+        kept["omitted"],
+        json!({"secrets":1,"regenerable":0,"links":0})
+    );
+    let only = |path: &str| {
+        json!({"callerTabId":from.0,"callerExpected":from.1,"destination":"room-1/post-1",
+            "paths":[path],"foldersOnly":true})
+    };
+    let file = test_invoke("folderKeep", only("docs/note.md")).await;
+    assert_eq!(file.unwrap()["ok"], false);
+    let folder = test_invoke("folderKeep", only("docs")).await.unwrap();
+    assert_eq!(folder["id"], kept["id"]);
     let again = keep(&from, "room-1/post-1").await.unwrap();
     assert_eq!(again["id"], kept["id"]);
     assert_eq!(slots(root).len(), before + 1);
@@ -248,41 +260,70 @@ async fn kept_for_a_group(root: &Path, from: (&'static str, Value), paired: (&'s
     assert!(keep(&from, "").await.is_err());
     let unnamed = keep(&paired, "room-1/post-1").await.unwrap();
     assert_eq!(unnamed["ok"], false, "no post of it names one: {unnamed}");
-    // What was kept is a plain folder again, ready for a member's computer.
-    let relay = Folders::pack(found.directory, vec!["docs".into()])
+    // What was kept goes on to a member's computer without the sender.
+    let relay = store
+        .repack(&text("sender"), &text("destination"), &text("id"))
         .await
         .unwrap();
-    assert_eq!(relay.names, ["docs"]);
+    assert_eq!(json!(relay.offer.omitted), kept["omitted"]);
 }
 
-/// A person's window sends to the bot chat it shows, and to nothing else.
-async fn owner_sends(root: &Path, device: &str) {
-    pool(|ctx| {
+/// A person's window sends to the tab it shows, and to nothing else.
+async fn owner_sends(net: &LoopbackNetwork, root: &Path, device: &str) {
+    // A window's own tab keeps another id here than the host knows it by.
+    let book = &net.devices[1];
+    let spawn = json!({"device":device,"tab":"r1","cwd":root.join("hostwork"),"kind":"agent"});
+    let handle = book
+        .open_paired_tab(DESKTOP, &spawn, &json!({}), "en")
+        .unwrap();
+    tab(
+        "window-tab",
+        Some(device.to_owned()),
+        &root.join("hostwork"),
+        "/test/hosted.jsonl",
+    )
+    .await;
+    pool(move |ctx| {
         ctx.with(|p| {
+            let entry = p.entry_mut("window-tab").unwrap();
+            entry.remote_handle = Some(watch::channel(Some(handle)).0);
+            assert_eq!(rtab(entry), "r1");
             for tab in ["r1", "other"] {
                 p.entry_mut(tab).unwrap().bot_chat_id = Some("ada".into());
             }
         });
     })
     .await;
-    let target = |win, tab: &str, bot: &str, device: Option<&str>| {
-        owner_target(win, tab.into(), bot.into(), device.map(str::to_owned))
+    let target = |win, tab: &str, bot: Option<&str>, device: Option<&str>| {
+        owner_target(
+            win,
+            tab.into(),
+            bot.map(str::to_owned),
+            device.map(str::to_owned),
+        )
     };
     for (win, tab, bot, on) in [
-        (8, "r1", "ada", Some(device)),
-        (7, "r1", "rex", Some(device)),
-        (7, "r1", "ada", None),
-        (7, "sender", "ada", None),
+        (8, "r1", Some("ada"), Some(device)),
+        (7, "r1", Some("rex"), Some(device)),
+        (7, "r1", None, Some(device)),
+        (7, "r1", Some("ada"), None),
+        (7, "sender", Some("ada"), None),
+        (8, "sender", None, None),
     ] {
         let refused = target(win, tab, bot, on).await.err();
-        assert_eq!(refused, Some(Refusal::AccessDenied), "{win} {tab} {bot}");
+        assert_eq!(refused, Some(Refusal::AccessDenied), "{win} {tab} {bot:?}");
     }
     let pack = async || {
         let folders = Folders::pack(root.join("work"), vec!["docs".into()]).await;
         folders.unwrap().packed
     };
-    for (tab, on) in [("r1", Some(device)), ("other", None)] {
-        let to = target(7, tab, "ada", on).await.unwrap();
+    for (tab, bot, on) in [
+        ("r1", Some("ada"), Some(device)),
+        ("other", Some("ada"), None),
+        ("window-tab", None, Some(device)),
+        ("sender", None, None),
+    ] {
+        let to = target(7, tab, bot, on).await.unwrap();
         to.held().await.unwrap();
         let (path, left) = to.send(pack().await, "docs".into(), |_| {}).await.unwrap();
         let note = Path::new(&path).join("note.md");
@@ -290,7 +331,7 @@ async fn owner_sends(root: &Path, device: &str) {
         assert_eq!(left.secrets, 1);
     }
     // The window went on to another bot before the send.
-    let to = target(7, "r1", "ada", Some(device)).await.unwrap();
+    let to = target(7, "r1", Some("ada"), Some(device)).await.unwrap();
     pool(|ctx| {
         ctx.with(|p| p.entry_mut("r1").unwrap().bot_chat_id = Some("rex".into()));
     })
@@ -298,6 +339,21 @@ async fn owner_sends(root: &Path, device: &str) {
     assert_eq!(to.held().await, Err(Refusal::AccessDenied));
     let sent = to.send(pack().await, "docs".into(), |_| {}).await;
     assert_eq!(sent.err(), Some(Refusal::AccessDenied));
+    // A plain tab that became a bot's chat, then one that went on in another conversation.
+    for change in [
+        |e: &mut Entry| e.bot_chat_id = Some("ada".into()),
+        |e: &mut Entry| {
+            e.bot_chat_id = None;
+            e.session_generation += 1;
+        },
+    ] {
+        let to = target(7, "sender", None, None).await.unwrap();
+        pool(move |ctx| ctx.with(|p| change(p.entry_mut("sender").unwrap()))).await;
+        assert_eq!(to.held().await, Err(Refusal::AccessDenied));
+        pool(|ctx| ctx.with(|p| p.entry_mut("sender").unwrap().bot_chat_id = None)).await;
+    }
+    crate::remote::devices::tabs::dispose_handle(handle, true);
+    pool(|ctx| ctx.with(|p| p.entry_mut("window-tab").unwrap().remote_handle = None)).await;
 }
 
 async fn lost_link(
