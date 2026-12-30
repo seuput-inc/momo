@@ -66,6 +66,7 @@ pub enum StoredStatus {
     Extracting,
     Complete,
     Missing,
+    CleanupPending,
     Corrupt,
 }
 
@@ -306,7 +307,10 @@ impl Store {
         directory(&self.root)
     }
 
-    fn records(&self, mut visit: impl FnMut(String, Option<Receipt>)) -> Result<(), Refusal> {
+    fn records(
+        &self,
+        mut visit: impl FnMut(String, Result<Receipt, StoredStatus>),
+    ) -> Result<(), Refusal> {
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
@@ -322,7 +326,7 @@ impl Store {
             // Do not let one damaged slot suppress the rest of the inventory
             // or reserve space for an offer we can no longer resume.
             let record = match Receipt::load(&path) {
-                Ok(Some(r)) if !matches!(r.status, Status::Deleted | Status::Cancelled) => Some(r),
+                Ok(Some(r)) if !matches!(r.status, Status::Deleted | Status::Cancelled) => Ok(r),
                 Ok(Some(_)) | Err(Refusal::Cancelled) => {
                     // A crash or a file held open can interrupt owner cleanup
                     // after the fence. Keep those leftovers visible for retry.
@@ -331,9 +335,9 @@ impl Store {
                     {
                         continue;
                     }
-                    None
+                    Err(StoredStatus::CleanupPending)
                 }
-                _ => None,
+                _ => Err(StoredStatus::Corrupt),
             };
             visit(name, record);
         }
@@ -346,7 +350,7 @@ impl Store {
             if key != mine {
                 // A pending disk-full save is not yet published. Still charge
                 // its reservation until the durable write catches up.
-                let other = other.or_else(|| {
+                let other = other.ok().or_else(|| {
                     let bytes = saves::waiting_content(&self.root.join(key).join(STATE))?;
                     Receipt::parse(&bytes).ok()
                 });
@@ -520,7 +524,8 @@ impl Store {
                 let dir = store.root.join(&key);
                 let usage = usage(&dir);
                 let status = match (&receipt, &usage) {
-                    (Some(r), Ok(u)) => match r.status {
+                    (Err(StoredStatus::CleanupPending), _) => StoredStatus::CleanupPending,
+                    (Ok(r), Ok(u)) => match r.status {
                         Status::Incoming(n) if u.archive >= n => StoredStatus::Incoming,
                         Status::Extracting if u.archive == r.offer.archive_bytes => {
                             StoredStatus::Extracting
@@ -537,7 +542,10 @@ impl Store {
                     status,
                     stored_bytes: usage.bytes,
                     disk_bytes: usage.disk,
-                    reserved_bytes: receipt.and_then(|r| r.remaining().ok()).unwrap_or_default(),
+                    reserved_bytes: receipt
+                        .ok()
+                        .and_then(|r| r.remaining().ok())
+                        .unwrap_or_default(),
                 });
             })?;
             Ok(results)

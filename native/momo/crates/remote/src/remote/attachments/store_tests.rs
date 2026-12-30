@@ -456,3 +456,63 @@ async fn damage_and_a_moved_payload_are_local_to_their_slots() {
     assert!(store.delivered("good", "room", ID).await.is_ok());
     assert_eq!(store.list(&desktop()).await.unwrap().len(), 2);
 }
+
+#[tokio::test]
+async fn interrupted_owner_delete_keeps_payload_visible_only_for_explicit_cleanup() {
+    let (_profile, store) = setup();
+    let (offer, bytes) = fixture().await;
+    for (peer, legacy) in [("old", true), ("current", false)] {
+        for req in [begin(&offer), part(0, &bytes), request(Command::Finish)] {
+            store.receive(peer, "room", req).await.unwrap();
+        }
+        let landed = store.delivered(peer, "room", ID).await.unwrap();
+        let dir = store.root.join(&landed.key);
+        // Simulate exit after the durable fence but before the first unlink.
+        if legacy {
+            Receipt {
+                offer: offer.clone(),
+                status: Status::Deleted,
+            }
+            .save(&dir)
+            .unwrap();
+        } else {
+            durable(&dir.join(STATE), DELETED).unwrap();
+        }
+        let reopened = Store::new(store.root.parent().unwrap());
+        let items = reopened.list(&desktop()).await.unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].status, StoredStatus::CleanupPending);
+        assert_eq!(items[0].key, landed.key);
+        assert_eq!(items[0].stored_bytes, 4);
+        assert_eq!(items[0].reserved_bytes, 0);
+        assert!(items[0].directory.is_none());
+        assert!(reopened.delivered(peer, "room", ID).await.is_err());
+        for req in [
+            begin(&offer),
+            request(Command::Finish),
+            request(Command::Cancel),
+        ] {
+            assert_eq!(
+                reopened.receive(peer, "room", req).await,
+                Err(Refusal::Cancelled)
+            );
+        }
+        let mut bot = desktop();
+        bot.native_window = Some(false);
+        assert_eq!(
+            reopened.delete(&bot, &landed.key).await,
+            Err(Refusal::AccessDenied)
+        );
+        assert_eq!(
+            fs::read(landed.directory.join("src/file")).unwrap(),
+            b"data"
+        );
+        reopened.delete(&desktop(), &landed.key).await.unwrap();
+        assert!(!landed.directory.exists());
+        assert!(reopened.list(&desktop()).await.unwrap().is_empty());
+        assert_eq!(
+            reopened.receive(peer, "room", begin(&offer)).await,
+            Err(Refusal::Cancelled)
+        );
+    }
+}
