@@ -1532,7 +1532,14 @@ impl AgentControl {
                 .collect()
         };
         // One change: members answering at the same moment share the chain.
-        self.rooms().change(&room.id, |record| {
+        let mut rooms = self.rooms();
+        if !rooms
+            .find(&room.id)
+            .is_some_and(|current| current.id == room.id && current.members.contains(&bot.id))
+        {
+            return fail("That bot is not in the group.");
+        }
+        rooms.change(&room.id, |record| {
             let duplicate = record.messages.iter().find(|message| message.id == id);
             if duplicate.is_some_and(|post| post.author != bot.id || ui.messages.is_empty()) {
                 return;
@@ -1712,6 +1719,7 @@ impl AgentControl {
             record.post(post(id, text.to_owned(), turns, ui));
             posted = Some(handed);
         });
+        drop(rooms);
         for ask in &ended {
             self.room_forget(ask);
         }

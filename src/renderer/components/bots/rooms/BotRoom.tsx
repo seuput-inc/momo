@@ -617,12 +617,12 @@ function RoomHistory({
 	const rangeExtractor = useCallback(
 		(range: Range) => {
 			if (!following) return defaultRangeExtractor(range);
-			// At the live edge only the last screen matters, even before scroll events
-			// catch up to a new post or a jump from much earlier in the room.
+			// A live answer below history can fill the viewport. Keep the measured range
+			// and its overscan, capping it to the last screen while a jump catches up.
 			const height = scroller.current?.clientHeight || INITIAL_HEIGHT;
 			return defaultRangeExtractor({
 				...range,
-				startIndex: tailStart(count, height),
+				startIndex: Math.max(range.startIndex, tailStart(count, height)),
 				endIndex: count - 1,
 			});
 		},

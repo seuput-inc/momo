@@ -86,7 +86,7 @@ export class ItemFeed {
 
 	constructor(readonly device: string | null) {}
 
-	/** A room post also brings a full seed. Keep the existing item indexes and revisions if only rooms changed. */
+	/** A room post also brings a full seed. Keep unchanged bot and open item lists across archive updates. */
 	seed(seed: Seed, revision: number, persist: boolean) {
 		const { device } = this;
 		const epoch = seed.version.replace(/\.\d+$/, "");
@@ -97,12 +97,11 @@ export class ItemFeed {
 			return old && equalWire(old, next) ? old : next;
 		});
 		const rows = device ? seed.open.map(row => ({ ...row, device })) : [...seed.open];
-		const roomsOnly =
+		const sameLists =
 			this.version !== undefined &&
 			this.epoch === epoch &&
 			bots.length === this.bots.length &&
 			bots.every((bot, i) => bot === this.bots[i]) &&
-			equalWire(this.counts, seed.counts) &&
 			equalWire(this.rows, rows);
 		this.version = seed.version;
 		this.epoch = epoch;
@@ -110,11 +109,14 @@ export class ItemFeed {
 		this.roomSeenDelta = persist && seed.roomSeenDelta === true;
 		const rooms = new Map(this.rooms?.map(room => [room.id, room]));
 		this.rooms = seed.rooms?.map(room => shareRoom(rooms.get(room.id), device ? { ...room, device } : room));
-		if (!roomsOnly) {
-			this.counts = Object.assign(Object.create(null), seed.counts);
+		if (!sameLists) {
 			this.bots = bots;
 			this.rows = rows;
 			this.indexRows();
+		}
+		// Legacy feeds advance archiveRevision on every post. Archive and link readers still need that change.
+		if (!sameLists || !equalWire(this.counts, seed.counts)) {
+			this.counts = Object.assign(Object.create(null), seed.counts);
 			this.revisions.clear();
 			this.linkRevisions.clear();
 			for (const bot of this.bots) {
@@ -123,7 +125,7 @@ export class ItemFeed {
 			}
 		}
 		if (persist) this.cacheSeed(seed);
-		return { roomsOnly };
+		return { sameLists };
 	}
 
 	// Paint the last seed with its latest row replacements. Never negotiate a delta from an evictable cache.

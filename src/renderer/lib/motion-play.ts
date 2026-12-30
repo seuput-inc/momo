@@ -45,7 +45,14 @@ export function playListMotion(
 	const after = measureList(list, selector);
 	const move = motionMs("med");
 	if (move === 0 || before.size === 0 || typeof list.animate !== "function") return after;
-	const reach = list.clientHeight || Number.POSITIVE_INFINITY;
+	const height = list.clientHeight;
+	const reach = height || Number.POSITIVE_INFINITY;
+	// A sidebar section can be many screens tall. Read the window edge once in list coordinates
+	// before starting any animations, keeping every row's resting position for the next reorder.
+	const bottom =
+		height > window.innerHeight
+			? window.innerHeight - list.getBoundingClientRect().top + list.scrollTop
+			: Number.POSITIVE_INFINITY;
 	const { stagger, rise } = motionTravel();
 	/** How far each keyed element is drawn from where it lays out at the glide's start: its whole move, or 0. */
 	const shifted = new Map<Element, number>();
@@ -71,6 +78,9 @@ export function playListMotion(
 			continue;
 		}
 		const total = was - now;
+		// Skip glides entirely below the window, allowing for the spring's 1.5% overshoot.
+		// A child riding a moving block may still need to counter its parent's transform.
+		if (!carried && Math.min(was, now - total * 0.015) > bottom) continue;
 		const delta = Math.abs(total) < 1 || Math.abs(total) > reach ? 0 : total;
 		shifted.set(element, delta);
 		// What its carrier's glide does not already draw: a child that stayed put inside a moving block holds still.

@@ -275,8 +275,8 @@ function cancelRetry(device?: string | null): void {
 		}
 }
 
-function publish(roomsOnly = false) {
-	indexed = roomsOnly ? { ...indexed, rooms: listedRooms() } : listedSources();
+function publish(sameLists = false) {
+	indexed = sameLists ? { ...indexed, rooms: listedRooms() } : listedSources();
 	useBotsStore.setState({ state: indexed });
 }
 
@@ -356,14 +356,14 @@ function readFeed(device: string | null, force: boolean, notice?: string): Promi
 						return;
 					if (next.kind === "seed") {
 						const previousBots = feed.bots;
-						const { roomsOnly } = feed.seed(next, ++revision, true);
+						const { sameLists } = feed.seed(next, ++revision, true);
 						let hostsChanged = false;
-						if (!roomsOnly) moveClosedBotTabs(previousBots, feed.bots, device ?? undefined);
+						if (!sameLists) moveClosedBotTabs(previousBots, feed.bots, device ?? undefined);
 						if (device === null) {
 							mirrored = next.remote ?? [];
 							hostsChanged = discover(false);
 						}
-						publish(roomsOnly && !hostsChanged);
+						publish(sameLists && !hostsChanged);
 					} else if (
 						!since ||
 						next.base !== since ||
