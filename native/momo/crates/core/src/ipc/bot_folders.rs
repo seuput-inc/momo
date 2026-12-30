@@ -20,11 +20,12 @@ use tokio::{task::AbortHandle, time::Instant};
 
 type Result<T> = std::result::Result<T, Refusal>;
 
-#[derive(Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Hash, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Target {
     tab_id: String,
-    bot_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    bot_id: Option<String>,
     device: Option<String>,
 }
 
@@ -34,6 +35,8 @@ struct Scan {
     selection_id: String,
     target: Target,
     include_dirs: Vec<String>,
+    #[serde(default)]
+    previous_paths: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -48,7 +51,7 @@ struct Start {
 #[serde(tag = "action", rename_all = "camelCase", deny_unknown_fields)]
 enum Action {
     #[serde(rename = "folderPick")]
-    Pick {},
+    Pick { dropped: Option<String> },
     #[serde(rename = "folderScan")]
     Scan { request: Scan },
     #[serde(rename = "folderStart")]
@@ -77,6 +80,11 @@ pub(super) fn command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             .ok_or_else(|| Fault::new("access_denied", "Desktop owner required"))?;
         let invalid = || Fault::invalid_params("Invalid desktop folder request");
         let [request] = <[Value; 1]>::try_from(args).map_err(|_| invalid())?;
+        // A room has no authenticated tab. Never route a room through a
+        // tab supplied alongside it, or through the ordinary upload path.
+        if request["request"]["target"].get("roomId").is_some() {
+            return Ok(Some(json!({"ok":false,"error":Refusal::UpdateRequired})));
+        }
         let action: Action = serde_json::from_value(request).map_err(|_| invalid())?;
         let profile = ctx.user_data.as_deref().ok_or_else(invalid)?;
         let owner = Owner {
@@ -84,12 +92,18 @@ pub(super) fn command(ctx: IpcContext, args: Vec<Value>) -> Handled {
             profile: profile.to_owned(),
         };
         let result = match action {
-            Action::Pick {} => {
+            Action::Pick { dropped } => {
                 let path: Option<String> =
                     shell_request("sidecar.pickFolder", &json!({"wc":win, "cwd":""})).await?;
                 let Some(path) = path.filter(|s| !s.is_empty()) else {
                     return Ok(Some(Value::Null));
                 };
+                if let Some(expected) = dropped
+                    && Path::new(&path).file_name().and_then(|n| n.to_str())
+                        != Some(expected.as_str())
+                {
+                    return Err(Fault::new("invalid_path", "Choose the folder you dropped"));
+                }
                 return remember(owner, path).await.map(Some).map_err(|_| {
                     Fault::new("invalid_path", "Choose a readable folder without links")
                 });
@@ -229,10 +243,14 @@ impl Drop for Transfer {
 static PICKS: LazyLock<Mutex<HashMap<String, Pick>>> = LazyLock::new(Default::default);
 
 pub(super) fn window_closed(win: i64) {
+    COPIES.relock().retain(|(window, _, _), _| *window != win);
     PICKS.relock().retain(|_, pick| pick.owner.win != win);
 }
 
 pub(super) fn tab_released(tab: &str) {
+    COPIES
+        .relock()
+        .retain(|(_, target, _), _| target.tab_id != tab);
     PICKS.relock().retain(|_, pick| {
         !pick
             .current
@@ -453,6 +471,7 @@ struct Preview {
     at: Instant,
     selection: Option<Selection>,
     target: Destination,
+    previous: Totals,
 }
 
 #[derive(Clone)]
@@ -463,22 +482,66 @@ struct Destination {
     cwd: String,
 }
 
+// Draft chips outlive the picker. The page supplies only chip paths, never
+// sizes. Count received folders on this tab, including approved secrets.
+type Copies = HashMap<(i64, Target, String), HashMap<String, Totals>>;
+static COPIES: LazyLock<Mutex<Copies>> = LazyLock::new(Default::default);
+
+fn add(a: Totals, b: Totals) -> Totals {
+    Totals {
+        entries: a.entries.saturating_add(b.entries),
+        bytes: a.bytes.saturating_add(b.bytes),
+    }
+}
+
+fn batch(previous: Totals, next: Totals) -> Result<()> {
+    add(previous, next).check()
+}
+
 impl Destination {
+    fn scope(&self) -> (i64, Target, String) {
+        (self.win, self.target.clone(), self.session.clone())
+    }
+
+    fn record(&self, path: &str, totals: Totals) {
+        COPIES
+            .relock()
+            .entry(self.scope())
+            .or_default()
+            .insert(path.to_owned(), totals);
+    }
+
+    fn previous(&self, paths: &[String]) -> Totals {
+        let copies = COPIES.relock();
+        let Some(known) = copies.get(&self.scope()) else {
+            return Totals::default();
+        };
+        paths
+            .iter()
+            .filter_map(|path| known.get(path).copied())
+            .fold(Totals::default(), add)
+    }
+
     fn from_rows(win: i64, target: &Target, rows: &Value) -> Option<Self> {
         let row = rows.as_array()?.iter().find(|r| {
             r["tabId"] == target.tab_id
                 && !target.tab_id.is_empty()
                 && r["device"] == json!(target.device)
-                && (r["botChatId"].is_null() || r["botChatId"] == target.bot_id)
-                && !target.bot_id.is_empty()
+                && (r["botChatId"].is_null() || r["botChatId"] == json!(target.bot_id))
+                && target.bot_id.as_ref().is_none_or(|id| !id.is_empty())
+                && target
+                    .device
+                    .as_ref()
+                    .is_none_or(|device| !device.is_empty())
         })?;
         Some(Self {
             win,
             target: target.clone(),
-            session: row["sessionPath"]
-                .as_str()
-                .filter(|s| !s.is_empty())?
-                .to_owned(),
+            session: match row["sessionPath"].as_str().filter(|s| !s.is_empty()) {
+                Some(path) => path.to_owned(),
+                None if target.bot_id.is_none() => String::new(),
+                None => return None,
+            },
             cwd: row["cwd"].as_str().filter(|s| !s.is_empty())?.to_owned(),
         })
     }
@@ -500,22 +563,28 @@ impl Destination {
                     .as_array()
                     .and_then(|hosts| hosts.iter().find(|h| h["device"] == *device))
                 else {
-                    return false;
+                    return self.target.bot_id.is_none();
                 };
                 host
             }
         };
-        host["bots"].as_array().is_some_and(|bots| {
-            bots.iter().any(|bot| {
-                bot["id"] == self.target.bot_id
-                    && bot["paused"] != true
-                    && bot["folder"] == self.cwd
-                    && (bot["home"] == self.session
-                        || bot["sessions"]
-                            .as_array()
-                            .is_some_and(|sessions| sessions.iter().any(|s| *s == self.session)))
-            })
-        })
+        let Some(bots) = host["bots"].as_array() else {
+            return false;
+        };
+        let registered = bots.iter().find(|bot| {
+            !self.session.is_empty()
+                && (bot["home"] == self.session
+                    || bot["sessions"]
+                        .as_array()
+                        .is_some_and(|sessions| sessions.iter().any(|s| *s == self.session)))
+        });
+        match (&self.target.bot_id, registered) {
+            (None, None) => true,
+            (Some(id), Some(bot)) => {
+                bot["id"] == *id && bot["paused"] != true && bot["folder"] == self.cwd
+            }
+            _ => false,
+        }
     }
 
     async fn authorize(&self, ctx: &IpcContext) -> Result<()> {
@@ -548,6 +617,10 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
     let selection = inspect(&source, &request, &id).await?;
     target.held().await?;
     let totals = measure(&source, &request, &id, selection.as_ref()).await?;
+    let previous = target.previous(&request.previous_paths);
+    if totals.entries != 0 {
+        batch(previous, totals)?;
+    }
     let preview_id = id.clone();
     let (selection, answer) = tokio::task::spawn_blocking(move || {
         let answer = preview(&preview_id, selection.as_ref(), totals);
@@ -560,6 +633,7 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
         at: Instant::now(),
         selection,
         target,
+        previous,
     };
     publish(&owner, &id, review)?;
     Ok(answer)
@@ -605,8 +679,12 @@ impl Preview {
             None => Err(Refusal::AccessDenied),
             Some(selection) => {
                 let packed = pack(selection, &ctx.caller, &request).await?;
+                let totals = packed.offer.totals;
+                batch(self.previous, totals)?;
                 let done = transmit(packed, &self.target, &source.name, report).await?;
                 self.target.held().await?;
+                let path = done["path"].as_str().ok_or(Refusal::Integrity)?;
+                self.target.record(path, totals);
                 Ok(done)
             }
         }

@@ -70,6 +70,14 @@ async fn native_pick_is_scoped_to_the_window_and_original_directory() {
     let answer = serde_json::to_string(&chosen).unwrap();
     crate::ports::apply_answer(&port, request["data"]["ask"].as_u64().unwrap(), Ok(&answer));
     let response = pick.await.unwrap().unwrap().unwrap();
+    let mismatch = tokio::spawn(command(
+        ctx.clone(),
+        vec![json!({"action":"folderPick","dropped":"another"})],
+    ));
+    let frame = frames.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(frame.parts().0).unwrap();
+    crate::ports::apply_answer(&port, request["data"]["ask"].as_u64().unwrap(), Ok(&answer));
+    assert_eq!(mismatch.await.unwrap().unwrap_err().code, "invalid_path");
     crate::ipc::windows::SHELL.send_replace(None);
     assert_eq!(response["path"], json!(chosen));
     assert_eq!(response["name"], "chosen");
@@ -200,7 +208,7 @@ async fn inventory_exposes_only_completed_paths_and_retries_only_the_chosen_key(
 fn target() -> Target {
     Target {
         tab_id: "synthetic-tab".into(),
-        bot_id: "bot".into(),
+        bot_id: Some("bot".into()),
         device: Some("test-device".into()),
     }
 }
@@ -221,6 +229,7 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
     let args = Scan {
         target: target(),
         selection_id: selection_id.clone(),
+        previous_paths: vec![],
         include_dirs: vec![],
     };
     let start_for = |id: &str| Start {
@@ -231,6 +240,7 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
     let review = || Preview {
         at: Instant::now(),
         selection: None,
+        previous: Totals::default(),
         target: Destination {
             win: owner.win,
             target: target(),
@@ -295,6 +305,7 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
     let args = |include_dirs| Scan {
         selection_id: uuid(),
         target: target(),
+        previous_paths: vec![],
         include_dirs,
     };
     let id = uuid();
@@ -390,6 +401,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let args = Scan {
         selection_id: uuid(),
         target: target(),
+        previous_paths: vec![],
         include_dirs: vec![],
     };
     let id = uuid();
@@ -445,4 +457,78 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
         pack(selection, &ctx.caller, &start).await,
         Err(Refusal::SourceChanged)
     ));
+}
+
+#[test]
+fn draft_limits_include_only_the_completed_copies_still_attached_to_this_tab() {
+    use crate::remote::attachments::{MAX_BYTES, MAX_ENTRIES};
+    let mut dest = Destination {
+        win: 9057,
+        target: target(),
+        session: "one".into(),
+        cwd: "/bot".into(),
+    };
+    let paths = vec!["copy-a".into(), "ordinary".into(), "copy-b".into()];
+    let each = Totals {
+        entries: MAX_ENTRIES / 2,
+        bytes: MAX_BYTES / 2,
+    };
+    dest.record("copy-a", each);
+    dest.record("copy-b", each);
+    let sum = dest.previous(&paths);
+    assert_eq!(
+        sum,
+        Totals {
+            entries: MAX_ENTRIES,
+            bytes: MAX_BYTES
+        }
+    );
+    assert!(batch(dest.previous(&paths[..2]), each).is_ok());
+    for extra in [
+        Totals {
+            entries: 1,
+            bytes: 0,
+        },
+        Totals {
+            entries: 0,
+            bytes: 1,
+        },
+    ] {
+        assert!(matches!(
+            batch(sum, extra),
+            Err(Refusal::LimitExceeded { .. })
+        ));
+    }
+    dest.session = "other".into();
+    assert_eq!(dest.previous(&paths), Totals::default());
+    window_closed(dest.win);
+    dest.session = "one".into();
+    assert_eq!(dest.previous(&paths), Totals::default());
+}
+
+#[test]
+fn ordinary_tabs_need_an_explicit_null_and_cannot_claim_bot_chats() {
+    let mut request = json!({"tabId":"plain","device":null});
+    assert!(serde_json::from_value::<Target>(request.clone()).is_err());
+    request["botId"] = Value::Null;
+    let plain: Target = serde_json::from_value(request).unwrap();
+    let mut row = json!({"tabId":"plain","cwd":"/workspace","sessionPath":"ordinary"});
+    let dest = Destination::from_rows(42, &plain, &json!([row])).unwrap();
+    assert!(dest.registered(&json!({"bots":[]})));
+    assert!(
+        !dest.registered(&json!({"bots":[{"home":"ordinary","folder":"/workspace","id":"bot"}]}))
+    );
+    row["botChatId"] = json!("bot");
+    assert!(Destination::from_rows(42, &plain, &json!([row])).is_none());
+}
+
+#[tokio::test]
+async fn a_room_never_falls_back_to_a_tab() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = owner(root.path());
+    let reply = invoke(&ctx,json!({"action":"folderScan","request":{"target":{"roomId":"r","tabId":"tab","device":null}}})).await;
+    assert_eq!(
+        reply,
+        json!({"ok":false,"error":{"reason":"updateRequired"}})
+    );
 }
