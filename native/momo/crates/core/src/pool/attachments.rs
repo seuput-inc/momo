@@ -24,11 +24,12 @@ use crate::{
     sidecar::LocalLane,
 };
 use momo_base::relock::Relock;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     cell::RefCell,
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{LazyLock, Mutex},
     time::{Duration, Instant},
 };
@@ -771,36 +772,54 @@ fn timing() -> Timing {
     Timing::default()
 }
 
-/// `{tabId, expected, path, copied}`: whether a folder handed over earlier is still there, before a
-/// message that names it is delivered again. It is never sent again from its source.
+/// What a message named and is about to name again.
+#[derive(Serialize, Deserialize)]
+struct Place {
+    #[serde(rename = "held")]
+    path: String,
+    /// A finished copy of the store there. Otherwise the sender's own path on that computer.
+    copied: bool,
+    file: bool,
+}
+
+impl Place {
+    /// Asked on the computer the path is on. A link never stands in for what was handed over.
+    async fn held(self, store: &Store) -> bool {
+        let path = PathBuf::from(self.path);
+        if self.copied {
+            let Some(directory) = path.parent() else {
+                return false;
+            };
+            if !store.holds(directory).await {
+                return false;
+            }
+        }
+        wire::in_place(path, self.file).await
+    }
+}
+
+/// `{tabId, expected, path, copied, file}`: whether what was handed over earlier is still there,
+/// before a message that names it is delivered again. It is never sent again from its source.
 pub(super) async fn held(ctx: &Ctx, args: &Value) -> R<Value> {
     let to = end(ctx, &args["tabId"], &args["expected"]).await?;
-    let path: String = parse(&args["path"])?;
-    if args["copied"] != true {
-        // The sender named its own folder. Another device's folders are not for this one to look at.
-        let held = to.device.is_some() || tokio::fs::metadata(&path).await.is_ok();
-        return Ok(json!({"held":held}));
-    }
+    let named = Place {
+        path: parse(&args["path"])?,
+        copied: parse(&args["copied"])?,
+        file: parse(&args["file"])?,
+    };
     let Some(device) = to.device.clone() else {
         let store = Store::new(&profile(ctx)?);
-        let held = on_worker(ctx, async move { holds(&store, &path).await }).await?;
+        let held = on_worker(ctx, async move { named.held(&store).await }).await?;
         return Ok(json!({"held":held}));
     };
     let pin = to.pin.clone();
     on_worker(ctx, async move {
-        let rtab = pin.held().await?;
-        attachment_step(&device, RECEIVE, json!({"rtab":rtab,"held":path})).await
+        let mut params = json!(named);
+        params["rtab"] = json!(pin.held().await?);
+        attachment_step(&device, RECEIVE, params).await
     })
     .await?
     .map_err(|error| Fault::new("attachment_unavailable", error.reason()))
-}
-
-async fn holds(store: &Store, folder: &str) -> bool {
-    let folder = Path::new(folder);
-    match folder.parent() {
-        Some(directory) => store.holds(directory).await && folder.exists(),
-        None => false,
-    }
 }
 
 /// The receiving end, for a session here that an authenticated device views over this link.
@@ -812,8 +831,9 @@ pub(super) async fn receive(
     params: &Value,
 ) -> R<Value> {
     let store = Store::new(&profile(ctx)?);
-    if let Some(path) = params["held"].as_str().map(str::to_owned) {
-        let held = on_worker(ctx, async move { holds(&store, &path).await }).await?;
+    if !params["held"].is_null() {
+        let named: Place = parse(params)?;
+        let held = on_worker(ctx, async move { named.held(&store).await }).await?;
         return Ok(json!({"held":held}));
     }
     let from = params["from"]

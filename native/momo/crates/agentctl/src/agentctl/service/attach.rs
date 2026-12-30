@@ -253,7 +253,8 @@ impl Host {
         struct Held {
             held: bool,
         }
-        let args = json!({"tabId":tab_id,"path":file.path,"copied":folder.copied});
+        let args = json!({"tabId":tab_id,"path":file.path,"copied":folder.copied,
+            "file":file.file.mime_type != FOLDER_TYPE});
         let name = &file.file.name;
         match self.ask("folderHeld", expecting(tab_id, args)).await {
             Ok(Held { held: true }) => Ok(()),

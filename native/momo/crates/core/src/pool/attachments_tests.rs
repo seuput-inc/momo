@@ -1,7 +1,7 @@
 use super::*;
 use crate::pool::{desktop_control::test_invoke, peer, state::Entry};
 use crate::remote::devices::routes::LoopbackNetwork;
-use std::fs;
+use std::{fs, path::Path};
 
 pub(super) const QUICK: Timing = Timing {
     reconnect: Duration::from_secs(10),
@@ -32,12 +32,12 @@ async fn tab(tab: &'static str, device: Option<String>, cwd: &Path, session: &'s
     .await;
 }
 
-/// The host's tab "hosted" as the paired device "r1" views it on the link it has now.
-async fn view(net: &LoopbackNetwork) -> u64 {
+/// The host's tab `tab` as the paired device's `rtab` views it on the link it has now.
+async fn view(net: &LoopbackNetwork, tab: &'static str, rtab: &'static str) -> u64 {
     let (peer, link) = (net.ids[1].clone(), net.host_link(1).unwrap());
     pool(move |ctx| {
-        let id = peer::test_linked_view("hosted", &peer, "r1", link);
-        ctx.with(|p| p.entry_mut("hosted").unwrap().device_views = vec![id]);
+        let id = peer::test_linked_view(tab, &peer, rtab, link);
+        ctx.with(|p| p.entry_mut(tab).unwrap().device_views = vec![id]);
         id
     })
     .await
@@ -85,6 +85,42 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     .unwrap_or_else(|_| panic!("{what}"));
 }
 
+/// What a message names is delivered again only while it lies there itself: not once it moved away,
+/// a link took its place or that of a folder above it, or it became another kind.
+async fn only_in_place(to: &(&'static str, Value), path: &Path, copied: bool, file: bool) {
+    let held = async || {
+        let args = json!({"tabId":to.0,"expected":to.1,"path":path,"copied":copied,"file":file});
+        test_invoke("folderHeld", args).await.unwrap()["held"] == true
+    };
+    assert!(held().await, "{path:?}");
+    for place in [path, path.parent().unwrap()] {
+        let aside = place.with_file_name("moved-aside");
+        fs::rename(place, &aside).unwrap();
+        assert!(!held().await, "moved: {place:?}");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&aside, place).unwrap();
+            assert!(!held().await, "a link: {place:?}");
+            fs::remove_file(place).unwrap();
+        }
+        fs::rename(&aside, place).unwrap();
+        assert!(held().await, "back again: {place:?}");
+    }
+    let aside = path.with_file_name("moved-aside");
+    fs::rename(path, &aside).unwrap();
+    if file {
+        fs::create_dir(path).unwrap();
+        assert!(!held().await, "a folder now: {path:?}");
+        fs::remove_dir(path).unwrap();
+    } else {
+        fs::write(path, "a file").unwrap();
+        assert!(!held().await, "a file now: {path:?}");
+        fs::remove_file(path).unwrap();
+    }
+    fs::rename(&aside, path).unwrap();
+    assert!(held().await);
+}
+
 /// Both ends of the production path in one process: device B sends to the host A over an encrypted
 /// link, and A's session hands its own folder to B, which runs its call.
 pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
@@ -97,7 +133,9 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
     tab("hosted", None, &host, "/test/hosted.jsonl").await;
     tab("r1", Some(device.clone()), &host, "/test/hosted.jsonl").await;
     tab("r2", Some(device.clone()), &host, "/test/second.jsonl").await;
-    let id = view(net).await;
+    tab("second", None, &host, "/test/second.jsonl").await;
+    let id = view(net, "hosted", "r1").await;
+    view(net, "second", "r2").await;
     let sender = || ("sender", json!({"sessionPath":"/test/sender.jsonl"}));
     let other = || ("other", json!({"sessionPath":"/test/other.jsonl"}));
     let paired = |tab: &'static str, path: &str| (tab, json!({"sessionPath":path,"device":device}));
@@ -110,6 +148,8 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
     assert_eq!(here["copied"], false, "{here}");
     assert_eq!(here["folders"][0]["path"], json!(work.join("docs")));
     assert!(slots(root).is_empty());
+    only_in_place(&other(), &work.join("docs"), false, false).await;
+    only_in_place(&other(), &work.join("docs/note.md"), false, true).await;
 
     // Another computer: a permanent copy without the secret, named only here.
     let sent = hand(args(sender(), r1(), &["docs"])).await.unwrap();
@@ -122,9 +162,8 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
     let again = hand(args(sender(), r1(), &["docs"])).await.unwrap();
     assert_eq!(again["folders"], sent["folders"]);
     assert_eq!(slots(root).len(), 1, "a repeated call finds its own copy");
-    let held = |path: &Path| json!({"tabId":"r1","expected":r1().1,"path":path,"copied":true});
-    let found = test_invoke("folderHeld", held(&path)).await.unwrap();
-    assert_eq!(found["held"], true);
+    let held = |path: &Path| json!({"tabId":"r1","expected":r1().1,"path":path,"copied":true,"file":false});
+    only_in_place(&r1(), &path, true, false).await;
     // The question is about finished copies only, never about another place on that computer.
     let elsewhere = test_invoke("folderHeld", held(&work)).await.unwrap();
     assert_eq!(elsewhere["held"], false);
@@ -144,8 +183,7 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
     assert_eq!(one["folders"][0]["file"], true, "{one}");
     let path = PathBuf::from(one["folders"][0]["path"].as_str().unwrap());
     assert_eq!(fs::read_to_string(&path).unwrap(), "hello");
-    let found = test_invoke("folderHeld", held(&path)).await.unwrap();
-    assert_eq!(found["held"], true);
+    only_in_place(&r1(), &path, true, true).await;
     let near = hand(args(sender(), other(), &["docs/note.md"]))
         .await
         .unwrap();
@@ -161,7 +199,7 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
     net.disconnect(1);
     net.attachments = false;
     net.connect(1).await;
-    view(net).await;
+    view(net, "hosted", "r1").await;
     let before = slots(root).len();
     fs::write(work.join("docs/note.md"), "for an old host").unwrap();
     let old = hand(args(sender(), r1(), &["docs"])).await.unwrap();
@@ -208,18 +246,19 @@ async fn pull(
     let path = PathBuf::from(sent["folders"][0]["path"].as_str().unwrap());
     assert_eq!(fs::read_to_string(path.join("note.md")).unwrap(), "hello");
     assert_eq!(slots(root).len(), before + 1);
+    only_in_place(&to, &path, true, false).await;
     let note = left_here(view, &attached).expect("the caller reads the names");
     assert!(note.contains("docs/.env"), "{note}");
     assert!(left_here(view, &attached).is_none(), "told once");
     // Two sessions of that computer: the path there, and nothing crosses.
-    let beside = hand(&beside, "docs").await.unwrap();
-    assert_eq!(beside["copied"], false, "{beside}");
-    assert_eq!(
-        beside["folders"][0]["path"],
-        json!(root.join("hostwork/docs"))
-    );
+    let near = hand(&beside, "docs").await.unwrap();
+    assert_eq!(near["copied"], false, "{near}");
+    let docs = root.join("hostwork/docs");
+    assert_eq!(near["folders"][0]["path"], json!(docs));
     end.send(()).unwrap();
     waiting.await.unwrap().unwrap();
+    // The message can go out again long after the call. That computer is asked, not assumed.
+    only_in_place(&beside, &docs, false, false).await;
     let late = hand(&to, "docs").await.unwrap();
     assert_eq!(late["ok"], false, "the call ended: {late}");
 }
@@ -376,7 +415,7 @@ async fn lost_link(
     let slot = fresh().unwrap();
     assert!(!slot.join("payload").exists(), "nothing unfinished shows");
     net.connect(1).await;
-    view(net).await;
+    view(net, "hosted", "r1").await;
     let sent = sending.await.unwrap().unwrap();
     assert_eq!(sent["ok"], true, "{sent}");
     assert_eq!(slots(root).len(), before.len() + 1, "the same transfer");
