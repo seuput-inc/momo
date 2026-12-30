@@ -1375,6 +1375,7 @@ struct PendingAppServerTurn {
 /// original generation even after a newer turn has been dispatched.
 #[derive(Default)]
 struct AppServerTurnTracker {
+    stopped_turn: Option<String>,
     pending_rpcs: HashMap<u64, PendingAppServerTurn>,
     pending_turns: VecDeque<PendingAppServerTurn>,
     in_flight: Option<Option<u64>>,
@@ -1964,6 +1965,7 @@ impl CodexSessionRuntime {
     }
 
     fn send_interrupt(&self, turn_id: &str) {
+        self.app_server_turns.relock().stopped_turn = Some(turn_id.to_owned());
         if let Some(thread) = self.thread_id() {
             let frame = app_server_turn_interrupt_frame(self.next_id(), &thread, Some(turn_id));
             let _ = self.send_app_server_frame(&frame);
@@ -2349,6 +2351,7 @@ impl CodexSessionRuntime {
         let frame: Value = serde_json::from_str(line).ok()?;
         let id = frame.get("id")?;
         let p = &frame["params"];
+        let turn = p["turnId"].as_str()?;
         let lease = self.current_lease()?;
         if frame["method"] != "item/commandExecution/requestApproval"
             || !self.spec.cwd.is_absolute()
@@ -2371,21 +2374,27 @@ impl CodexSessionRuntime {
         let managed =
             lease.request(json!({"id":lease.next_id(),"method":"configRequirements/read"}));
         let (config, managed) = tokio::join!(config, managed);
-        if !managed.ok()?.get("requirements")?.is_null() {
-            return None;
+        let unmanaged = managed.is_ok_and(|m| m.get("requirements") == Some(&Value::Null));
+        let config = config.ok().filter(|_| unmanaged);
+        let scan = tokio::task::spawn_blocking(move || clear_command_rules(config?));
+        let result = tokio::time::timeout(STEER_TIMEOUT, scan).await;
+        if !lease.own_command(id, p) {
+            return Some(()); // Resolved during lookup. Do not reopen its card.
         }
-        let scan = tokio::task::spawn_blocking(move || clear_command_rules(config.ok()?));
-        let result = tokio::time::timeout(STEER_TIMEOUT, scan).await.ok()?;
-        result.ok()??;
-        if self.verified_full_thread.relock().as_deref()? != p["threadId"].as_str()?
+        let active = self.active_turn.relock();
+        let stopped = self.app_server_turns.relock().stopped_turn.as_deref() == Some(turn);
+        let decision = if stopped || active.as_deref() != Some(turn) {
+            ApprovalDecision::Cancelled
+        } else if self.verified_full_thread.relock().as_deref()? != p["threadId"].as_str()?
             || self.current_approval_mode() != ApprovalMode::FullAccess
-            || !lease.own_command(id, p)
         {
             return None;
-        }
+        } else {
+            result.ok()?.ok()??;
+            ApprovalDecision::AllowOnce
+        };
         let kind = CodexServerRequest::CommandApproval;
-        let answer =
-            app_server_approval_response_frame(id.clone(), kind, p, &ApprovalDecision::AllowOnce);
+        let answer = app_server_approval_response_frame(id.clone(), kind, p, &decision);
         lease.send_frame(&answer).ok()?;
         lease.clear_server_req(&codex_request_key(id));
         Some(())
@@ -2841,6 +2850,7 @@ async fn acquire_and_attach_app_server(
 fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexServerLease>) {
     let my_server_gen = runtime.app_server_gen.fetch_add(1, Ordering::SeqCst) + 1;
     *runtime.verified_full_thread.relock() = None;
+    runtime.app_server_turns.relock().stopped_turn = None;
     let queue = lease.queue();
     *runtime.app_server_live.relock() = Some(crate::procs::live_cli::register(
         &runtime.spec.session_id,
@@ -5133,6 +5143,8 @@ url = "http://127.0.0.1:9/mcp"
     /// What the loopback `app-server` saw and did.
     #[derive(Default)]
     struct FakeCodex {
+        // Release the config reply with true to resolve the command before that reply.
+        config_release: Option<tokio::sync::oneshot::Receiver<bool>>,
         user_agent: Option<String>,
         approval_config: Option<Value>,
         management: Option<Value>,
@@ -5172,6 +5184,7 @@ url = "http://127.0.0.1:9/mcp"
         let (reader, mut writer) = tokio::io::split(stream);
         let mut lines = BufReader::new(reader).lines();
         let mut out = Vec::new();
+        let mut wait_for_cancel = false;
         while let Ok(Some(line)) = lines.next_line().await {
             let Ok(msg) = serde_json::from_str::<Value>(&line) else {
                 continue;
@@ -5185,6 +5198,17 @@ url = "http://127.0.0.1:9/mcp"
                     out.push(json!({ "id": id, "result": { "userAgent": server.user_agent.as_deref().unwrap_or("fake") } }))
                 }
                 Some("config/read") if params["includeLayers"] == true => {
+                    let release = state.lock().unwrap().config_release.take();
+                    if let Some(release) = release {
+                        if release.await.unwrap() {
+                            let turn = state.lock().unwrap().held.remove("101").unwrap();
+                            out.push(json!({"method":"serverRequest/resolved","params":{"threadId":"thr-ask","requestId":101}}));
+                            out.push(json!({"method":"turn/completed","params":{"threadId":"thr-ask","turn":{"id":turn,"status":"completed"}}}));
+                        } else {
+                            // The interrupt alone won't settle this server request.
+                            wait_for_cancel = true;
+                        }
+                    }
                     let server = state.lock().unwrap();
                     out.push(match &server.approval_config {
                         Some(config) => json!({"id":id,"result":config}),
@@ -5251,6 +5275,10 @@ url = "http://127.0.0.1:9/mcp"
                     } else {
                         out.push(json!({ "id": id, "error": { "code": -32600, "message": "no active turn to steer" } }));
                     }
+                }
+                Some("turn/interrupt") if wait_for_cancel => {
+                    wait_for_cancel = false;
+                    out.push(json!({"id":id,"result":{}}));
                 }
                 Some("turn/interrupt") => {
                     // 0.172.0 refuses an interrupt that does not name its turn.
@@ -5825,6 +5853,72 @@ echo '{"type":"turn.completed"}'
             }
             assert_eq!(state.lock().unwrap().ran, 4);
             adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
+    async fn finish_during_command_lookup(stop: bool, config_error: bool) {
+        let root = tempfile::tempdir().unwrap();
+        let (release, gate) = tokio::sync::oneshot::channel();
+        let mut host = command_host(root.path());
+        host.config_release = Some(gate);
+        let valid = host.approval_config.clone();
+        if config_error {
+            host.approval_config = None;
+        }
+        let state = Arc::new(StdMutex::new(host));
+        let (tx, mut seen) = mpsc::unbounded_channel();
+        let adapter = loopback_codex(&state, &tx);
+        let mut spec = SessionSpec::new("db-stop", root.path());
+        spec.hosted = true;
+        spec.approval_mode = ApprovalMode::FullAccess;
+        let (mut session, mut events) = start_session(&adapter, spec).await;
+        send_text(&adapter, &session, "delete").await;
+        next_seen(&mut seen, |f| {
+            f["method"] == "config/read" && f["params"]["includeLayers"] == true
+        })
+        .await;
+        if stop {
+            adapter.interrupt(&session).await.unwrap();
+        }
+        release.send(!stop).unwrap();
+        next_event(&mut events, |event| {
+            assert!(
+                !matches!(event, AgentEvent::ApprovalRequested { .. }),
+                "{event:?}"
+            );
+            matches!(event, AgentEvent::TurnFinished { .. })
+        })
+        .await;
+        assert!(state.lock().unwrap().held.is_empty());
+        assert_eq!(state.lock().unwrap().ran, 0);
+        if stop {
+            let reply = next_seen(&mut seen, |f| f["id"] == 101).await;
+            assert_eq!(reply["result"]["decision"], "cancel");
+        }
+        // The next turn must still run. Its reply fences any extra answer to the first.
+        state.lock().unwrap().approval_config = valid;
+        let (asked, _) = ask_turn(&adapter, &session, &mut events, "next", None).await;
+        assert_eq!(asked, 0);
+        let reply = next_seen(&mut seen, |f| {
+            assert_ne!(f["id"], 101, "answered a resolved request");
+            f["id"] == 102
+        })
+        .await;
+        assert_eq!(reply["result"]["decision"], "accept");
+        adapter.stop(&mut session).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn full_access_stop_during_lookup_cancels_the_pending_command() {
+        for error in [false, true] {
+            finish_during_command_lookup(true, error).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn full_access_resolution_during_lookup_never_reopens_the_card() {
+        for error in [false, true] {
+            finish_during_command_lookup(false, error).await;
         }
     }
 
