@@ -50,6 +50,14 @@ impl<'a> Extraction<'a> {
     }
 }
 
+/// Bytes a live extraction has put down so far.
+pub(super) fn extracted(dir: &Path) -> u64 {
+    EXTRACTING
+        .relock()
+        .get(dir)
+        .map_or(0, |written| written.load(Ordering::Relaxed))
+}
+
 impl Drop for Extraction<'_> {
     fn drop(&mut self) {
         EXTRACTING.relock().remove(self.dir);
@@ -119,7 +127,7 @@ struct Receipt {
     status: Status,
 }
 
-fn key(sender: &str, destination: &str, id: &str) -> Result<String, Refusal> {
+pub(super) fn key(sender: &str, destination: &str, id: &str) -> Result<String, Refusal> {
     if sender.is_empty() || destination.is_empty() || !super::super::handoff::valid_id(id) {
         return Err(Refusal::AccessDenied);
     }
@@ -339,11 +347,25 @@ fn usage(dir: &Path) -> Result<Usage, Refusal> {
 }
 
 impl Store {
+    /// Where a transfer lives. Also names it among the live extractions.
+    pub(super) fn slot(&self, key: &str) -> PathBuf {
+        self.root.join(key)
+    }
+
     /// Supply the host's own profile, never a request argument.
     pub fn new(profile: &Path) -> Self {
         Self {
             root: profile.join(FOLDER),
             space: crate::disk::volume_space,
+        }
+    }
+
+    /// Room for a fixture, whatever the test machine has left.
+    #[cfg(test)]
+    pub(super) fn roomy(profile: &Path) -> Self {
+        Self {
+            space: |_| Some((1 << 30, 4 << 30)),
+            ..Self::new(&profile.canonicalize().unwrap())
         }
     }
 
@@ -476,6 +498,10 @@ impl Store {
                 receipt.offer.archive_bytes
             }
             Status::Complete => {
+                // The owner moved the folder away. The sender may give it a new copy, never this one.
+                if !plain(&dir.join(PAYLOAD), true)? {
+                    return Err(Refusal::RestartRequired);
+                }
                 Dir::open(&dir.join(PAYLOAD))?;
                 // A crash after publication can leave only the redundant ZIP.
                 remove_archive(&dir)?;

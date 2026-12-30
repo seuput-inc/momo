@@ -156,6 +156,8 @@ pub const DESKTOP_METHODS: &[&str] = &[
     "host.fs.format",
     "host.files.upload",
     "host.files.uploadPart",
+    "host.files.attachment",
+    "host.files.attachmentExport",
     "sessions.handoff.folder",
     "sessions.handoff.put",
     "sessions.handoff.commit",

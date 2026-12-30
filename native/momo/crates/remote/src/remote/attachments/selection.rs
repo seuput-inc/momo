@@ -339,6 +339,23 @@ impl Selection {
         &self.problems
     }
 
+    pub(super) fn into_problems(self) -> Vec<Problem> {
+        self.problems
+    }
+
+    /// The archive without secrets, and the names it leaves out for the sender's own eyes.
+    pub(super) async fn pack_listed(self) -> (Result<Packed, Refusal>, Vec<Excluded>) {
+        let listed = self
+            .omitted
+            .iter()
+            .map(|item| Excluded {
+                source: item.source.clone(),
+                reason: item.reason,
+            })
+            .collect();
+        (self.pack().await, listed)
+    }
+
     pub async fn pack(self) -> Result<Packed, Refusal> {
         super::blocking(move || self.write(false)).await
     }
