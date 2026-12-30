@@ -1619,6 +1619,25 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
     }
 
     #[tokio::test]
+    async fn folders_cross_devices_only_for_the_call_and_the_session_they_are_for() {
+        use crate::remote::devices::routes::LoopbackNetwork;
+        let _lock = crate::ipc::TEST_LOCK.lock().await;
+        crate::server::registry();
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let (events, frames, rx) = Events::capture();
+        let mut net = LoopbackNetwork::open_as(&root, events.clone()).await;
+        net.devices[0].bind_desktop(web::peer_request);
+        let profile = root.join("a");
+        let host = net.devices[0].id;
+        let _fixture = sessions::Fixture::new(&profile, events.clone(), frames, rx, host);
+        let _seen = peer::test_owner(events, profile).await;
+        net.connect(1).await;
+        Box::pin(crate::pool::test_folders(&mut net, &root)).await;
+        peer::test_close().await;
+    }
+
+    #[tokio::test]
     async fn paired_tab_binds_one_local_lane_replays_status_and_cannot_drive_another_tab() {
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
