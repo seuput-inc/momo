@@ -503,6 +503,7 @@ fn with_folder(path: &str, request: &str) -> crate::agentctl::service::work::roo
         files: Some(MemberFiles {
             paths: vec![path.into()],
             sender: None,
+            receipt: None,
             request: request.into(),
             targets: BTreeMap::new(),
         }),
@@ -725,4 +726,31 @@ async fn an_unconfirmed_folder_keeps_the_post_without_delivering_text_or_retryin
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].1["expected"]["sessionPath"], team.thread("Bo"));
     assert_eq!(checks[0].1["copied"], false);
+}
+
+#[tokio::test]
+async fn a_group_folder_tool_post_opens_only_the_named_members_first_room_chat() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let ada = team.home("Ada").await;
+    let unrelated = team.home("Cy").await;
+    let folder = PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(team.record().threads.is_empty());
+    let post = json!({"action":"post","room":team.room,"text":"@Bo inspect","requestId":"first",
+        "attachments":[{"path":"docs"}]});
+    team.tool(&ada, post.clone()).await;
+    team.working(&["Bo"], 1).await;
+    team.tool(&ada, post.clone()).await;
+    assert_eq!(team.record().threads.len(), 1);
+    assert!(team.mailed(&tab_id(&unrelated)).is_empty());
+    assert!(team.mailed(&tab_id(&ada)).is_empty());
+    assert_eq!(team.questions("Bo").len(), 1);
+    let path = folder.canonicalize().unwrap();
+    assert!(team.questions("Bo")[0].contains(&json!(path).to_string()));
+    let mut invalid = post;
+    invalid["attachments"] = json!([{"path":"../elsewhere"}]);
+    team.room_error(&ada, invalid).await;
+    assert_eq!(team.record().last_seq, 1);
+    team.says("Bo", "NO_REPLY").await;
 }

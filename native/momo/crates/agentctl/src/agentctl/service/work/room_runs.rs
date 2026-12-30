@@ -750,9 +750,9 @@ impl AgentControl {
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return Ok(true);
         };
-        if self.member_files_for(&room, ask.seq, bot)?.is_some() {
-            return fail("The paired computer must confirm the group attachments first.");
-        }
+        let folders = self
+            .question_folders(&room, ask.seq, ask, bot, device)
+            .await?;
         let files: Vec<RoomFile> = room
             .question_files(ask.seq, &bot.id)
             .into_iter()
@@ -793,7 +793,13 @@ impl AgentControl {
                 "chat": room.threads.get(&bot.id),
                 "whole": !room.seen.contains_key(&bot.id),
             });
-            if !landed.is_empty() {
+            if let Some(marker) = &folders {
+                // A legacy host checks every element of files as an upload path.
+                // It must refuse this question even if it ignores the new fields.
+                question["files"] = json!([null]);
+                question["groupFolders"] = marker.clone();
+                question["uploadedFiles"] = json!(landed);
+            } else if !landed.is_empty() {
                 question["files"] = json!(landed);
             }
             Ok(question)
@@ -1316,7 +1322,11 @@ impl AgentControl {
         let Some(post) = room.messages.iter().find(|post| post.seq == ask.seq) else {
             return fail("The group no longer has that question.");
         };
-        self.check_member_folders(&post.author, files).await?;
+        if files.sender.is_some() {
+            self.received_post_root(&room.id, post, files).await?;
+        } else {
+            self.check_member_folders(&post.author, files).await?;
+        }
         // Use the same session pin for the folder check and the mail.
         for path in &files.paths {
             let args = json!({"tabId":tab_id, "expected":pin, "path":path, "copied":files.sender.is_some()});

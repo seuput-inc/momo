@@ -44,7 +44,10 @@ const SHARED_MAX: usize = 4 * 1024 * 1024;
 const ID_MAX: usize = 200;
 
 pub(super) fn is_room_action(action: &str) -> bool {
-    action == "roomAttachmentCheck" || ACTIONS.contains(&action)
+    matches!(
+        action,
+        "roomAttachmentCheck" | "roomAttachmentStep" | "roomAttachmentPost"
+    ) || ACTIONS.contains(&action)
 }
 
 /// Trim references before copying the public posts. On equal byte counts the last
@@ -518,8 +521,21 @@ impl AgentControl {
         if device.is_empty() {
             return fail("The computer did not say which device this is.");
         }
-        if request["action"] == "roomAttachmentCheck" {
-            return self.room_attachment_check(&request, device, device_name);
+        match request["action"].as_str() {
+            Some("roomAttachmentCheck") => {
+                return self.room_attachment_check(&request, device, device_name);
+            }
+            Some("roomAttachmentStep") => {
+                return self
+                    .room_attachment_step(request, device, device_name)
+                    .await;
+            }
+            Some("roomAttachmentPost") => {
+                return self
+                    .receive_folder_post(&request, device, device_name)
+                    .await;
+            }
+            _ => {}
         }
         let Some(fields) = request.as_object_mut() else {
             return fail("Not a change to a group.");

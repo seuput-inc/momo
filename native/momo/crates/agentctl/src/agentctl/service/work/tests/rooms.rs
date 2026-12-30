@@ -196,6 +196,12 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             })
         }
         "roomMedia" => Some(files::media(args)),
+        "folderCheck" => {
+            let chat = args["callerExpected"]["sessionPath"].as_str().unwrap();
+            let known =
+                chats.lock().unwrap().contains_key(chat) && args["callerTabId"] == tab_id(chat);
+            Some(json!({"ok":known}))
+        }
         "folderHeld" => {
             let chat = args["expected"]["sessionPath"].as_str().unwrap();
             let known = chats.lock().unwrap().contains_key(chat) && args["tabId"] == tab_id(chat);
