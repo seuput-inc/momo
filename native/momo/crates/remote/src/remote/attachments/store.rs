@@ -65,6 +65,7 @@ impl Drop for Extraction<'_> {
 }
 
 const FOLDER: &str = "received-attachments";
+pub(super) const LOCK: &str = ".lock";
 const STATE: &str = "receipt.json";
 const ARCHIVE: &str = "incoming.zip";
 const PAYLOAD: &str = "payload";
@@ -192,7 +193,7 @@ fn writable(path: &Path) -> Result<File, Refusal> {
 }
 
 fn lock(dir: &Path) -> Result<File, Refusal> {
-    let file = writable(&dir.join(".lock"))?;
+    let file = writable(&dir.join(LOCK))?;
     file.lock()?;
     Ok(file)
 }
@@ -200,6 +201,7 @@ fn lock(dir: &Path) -> Result<File, Refusal> {
 fn durable(path: &Path, bytes: &[u8]) -> Result<(), crate::server::Fault> {
     // Disk-full retries run after the initiating call has dropped its guards.
     let _guard = Dir::open(path.parent().unwrap())
+        .and_then(Dir::for_receipts)
         .map_err(|_| crate::server::Fault::new("io", "Invalid attachment directory"))?;
     tree::write_durable(path, |out| out.write_all(bytes))
 }
@@ -471,12 +473,12 @@ impl Store {
             };
             let receipt = Receipt::new(offer);
             self.capacity(key, &receipt)?;
-            let _guard = directory(&dir)?;
+            let _guard = directory(&dir)?.for_receipts()?;
             let _slot = lock(&dir)?;
             receipt.save(&dir)?;
             return Ok(Reply::Ready { received: 0 });
         }
-        let _guard = directory(&dir)?;
+        let _guard = directory(&dir)?.for_receipts()?;
         let _slot = lock(&dir)?;
         let Some(mut receipt) = Receipt::load(&dir)? else {
             // A crash between mkdir and the first receipt leaves a slot
@@ -648,7 +650,7 @@ impl Store {
         let key = key(sender, destination, id)?;
         let dir = self.root.join(&key);
         blocking(move || {
-            let _guard = Dir::open(&dir)?;
+            let _guard = Dir::open(&dir)?.for_receipts()?;
             let _slot = lock(&dir)?;
             let receipt = Receipt::load(&dir)?.ok_or(Refusal::RestartRequired)?;
             if receipt.status != Status::Complete {
@@ -678,7 +680,7 @@ impl Store {
         let dir = self.root.join(key(sender, destination, id)?);
         blocking(move || {
             let receipt = {
-                let _guard = Dir::open(&dir)?;
+                let _guard = Dir::open(&dir)?.for_receipts()?;
                 let _slot = lock(&dir)?;
                 Receipt::load(&dir)?.ok_or(Refusal::RestartRequired)?
             };
@@ -721,7 +723,7 @@ impl Store {
         }
         let dir = self.root.join(key);
         blocking(move || {
-            let _guard = Dir::open(&dir)?;
+            let _guard = Dir::open(&dir)?.for_receipts()?;
             let _slot = lock(&dir)?;
             // Persist the fence before discarding any bytes. Replacing the
             // receipt also supersedes any pending disk-full retry for it.

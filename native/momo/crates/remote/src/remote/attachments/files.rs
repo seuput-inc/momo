@@ -51,7 +51,7 @@ pub(super) struct Dir {
     #[cfg(windows)]
     path: std::path::PathBuf,
     #[cfg(windows)]
-    parents: Vec<File>,
+    guards: Vec<File>,
 }
 
 impl Dir {
@@ -67,9 +67,9 @@ impl Dir {
         };
         #[cfg(windows)]
         let mut dir = Self {
-            file: win_open(root)?,
+            file: win_open(root, 1)?,
             path: root.to_owned(),
-            parents: Vec::new(),
+            guards: Vec::new(),
         };
         for part in path.components() {
             if let Component::Normal(name) = part {
@@ -77,6 +77,35 @@ impl Dir {
             }
         }
         Ok(dir)
+    }
+
+    /// MoveFileEx opens the target directory for writing. Only a receipt slot
+    /// can share writes: NTFS requires an empty directory to set a reparse point.
+    /// Pin its regular lock file before relaxing the leaf, denying delete sharing
+    /// on both handles. Ancestors keep their original read-only sharing.
+    pub(super) fn for_receipts(self) -> Result<Self, Refusal> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            const READ_WRITE: u32 = 1 | 2;
+            let mut dir = self;
+            let pin = File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .share_mode(READ_WRITE)
+                .custom_flags(0x0020_0000) // FILE_FLAG_OPEN_REPARSE_POINT
+                .open(dir.path.join(super::store::LOCK))?;
+            if stamp(&pin)?.directory {
+                return Err(Refusal::UnsafePath);
+            }
+            dir.guards.push(pin);
+            dir.file = win_open(&dir.path, READ_WRITE)?;
+            Ok(dir)
+        }
+        #[cfg(unix)]
+        Ok(self)
     }
 
     pub fn parent(mut self, path: &str) -> Result<(Self, &str), Refusal> {
@@ -94,17 +123,17 @@ impl Dir {
             return Err(Refusal::UnsafePath);
         }
         #[cfg(windows)]
-        let parents = {
-            let mut parents = self.parents;
-            parents.push(self.file);
-            parents
+        let guards = {
+            let mut guards = self.guards;
+            guards.push(self.file);
+            guards
         };
         Ok(Self {
             file,
             #[cfg(windows)]
             path: self.path.join(name),
             #[cfg(windows)]
-            parents,
+            guards,
         })
     }
 
@@ -127,7 +156,7 @@ impl Dir {
         }
         #[cfg(windows)]
         {
-            win_open(&self.path.join(name))
+            win_open(&self.path.join(name), 1)
         }
     }
 
@@ -195,11 +224,11 @@ impl Dir {
 }
 
 #[cfg(windows)]
-fn win_open(path: &Path) -> Result<File, Refusal> {
+fn win_open(path: &Path, sharing: u32) -> Result<File, Refusal> {
     use std::os::windows::fs::OpenOptionsExt;
     let file = File::options()
         .read(true)
-        .share_mode(1)
+        .share_mode(sharing)
         .custom_flags(0x0200_0000 | 0x0020_0000)
         .open(path)?;
     if crate::fs::disk::linked(&file.metadata()?) {

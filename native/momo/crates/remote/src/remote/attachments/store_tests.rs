@@ -67,6 +67,33 @@ async fn fixture() -> (Offer, Vec<u8>) {
     (packed.offer, bytes)
 }
 
+#[test]
+fn receipt_replacement_keeps_the_slot_pinned_even_while_another_caller_waits() {
+    let (_profile, store) = setup();
+    let _root = store.init().unwrap();
+    let dir = store.root.join(key("peer", "room", ID).unwrap());
+    let state = dir.join(STATE);
+    {
+        let _guard = directory(&dir).unwrap().for_receipts().unwrap();
+        #[cfg(windows)]
+        {
+            // Even before a receipt exists, the directory cannot become empty.
+            assert!(dir.join(LOCK).is_file());
+            assert!(fs::rename(dir.join(LOCK), dir.join("moved")).is_err());
+            assert!(fs::rename(&dir, store.root.join("moved")).is_err());
+        }
+        let _slot = lock(&dir).unwrap();
+        durable(&state, b"first").unwrap();
+        // A second caller opens the guard before it waits for the slot lock.
+        let _waiting = Dir::open(&dir).unwrap().for_receipts().unwrap();
+        durable(&state, b"next").unwrap();
+        assert_eq!(fs::read(&state).unwrap(), b"next");
+    }
+    // A disk-full retry must protect its own publication after both guards drop.
+    durable(&state, DELETED).unwrap();
+    assert_eq!(fs::read(state).unwrap(), DELETED);
+}
+
 #[tokio::test]
 async fn disk_admission_includes_other_peers_across_reopen_and_releases_on_cancel() {
     let (_dir, mut store) = setup();
