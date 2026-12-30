@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
+use super::attach::Outgoing;
 use super::fail::{Fail, R, fail};
 use super::host::{Deadline, HostState, SessionPin, for_session, moved};
 use super::js::{number, one_line, trim, trim_start};
@@ -34,9 +35,7 @@ use super::types::{
 use super::util::{Flight, join};
 use super::wrap::{dispatch_mark, request_mark};
 use super::{AgentControl, SettleOwed};
-use crate::agentctl::journal::attachments::{
-    Inline, Resolved, image_block, shas_sig, with_attached,
-};
+use crate::agentctl::journal::attachments::{Inline, LandedFile, image_block, with_attached};
 use crate::agentctl::journal::bots::Bots;
 use crate::agentctl::journal::pending_cleanups::CleanupAction;
 use crate::agentctl::journal::send_outbox::{
@@ -382,6 +381,34 @@ fn went_on<T>(target: &ControlTab) -> R<T> {
     ))
 }
 
+/// Starts the request id a message with a copied folder gets by itself.
+const FOLDER_REQUEST: &str = "folder-";
+
+/// A copy can take longer than a caller waits for its tool. The same call made again then finds the message delivered by
+/// this id instead of sending it twice.
+fn folder_request(
+    caller: &ControlTab,
+    target: &ControlTab,
+    args: &SendArgs,
+    outgoing: &Outgoing,
+) -> Option<SendArgs> {
+    let copied = |file: &LandedFile| file.folder.as_ref().is_some_and(|folder| folder.copied);
+    if args.request_id.as_deref().is_some_and(|id| !id.is_empty())
+        || !outgoing.folders.iter().any(copied)
+    {
+        return None;
+    }
+    let mut named = args.clone();
+    let id = report_id(&[
+        caller.session_path.as_deref().unwrap_or(&caller.tab_id),
+        target.session_path.as_deref().unwrap_or(&target.tab_id),
+        &args.message,
+        &outgoing.sig(),
+    ]);
+    named.request_id = Some(format!("{FOLDER_REQUEST}{id}"));
+    Some(named)
+}
+
 /// The outbox and the session path a send keeps its message under.
 struct Kept<'a> {
     outbox: &'a SendOutbox,
@@ -565,14 +592,31 @@ impl AgentControl {
         receipt_key: Option<&str>,
     ) -> R<String> {
         // What the message carries is read first, where the caller's omp runs: one that cannot be read refuses the send.
-        let resolved = self
+        let mut resolved = self
             .resolve_attachments(caller, args.attachments.as_deref())
             .await?;
         // A target still starting is waited for only briefly: the sender's tool call must not hang on another
         // computer's slow start (18 Nov 2026: the hub's send to a starting session on the Mac mini never returned, its
         // person's own messages waited behind that call and they stopped the turn three times). Past the bound the
         // message is kept in the outbox, and the sweep hands it over once the target is up.
-        let up = !found.setup_pending && self.started_soon(found, &caller.tab_id).await?;
+        let mut up = !found.setup_pending && self.started_soon(found, &caller.tab_id).await?;
+        let mut keyed = None;
+        if !resolved.paths.is_empty() {
+            // A bot on another computer is asked for its home again before anything leaves this one.
+            let receiver = if found.device.is_some() && args.session.starts_with("bot:") {
+                &self.attachment_home(caller, found, &args.session).await?
+            } else {
+                found
+            };
+            match self.hand_folders(caller, receiver, &mut resolved).await {
+                Err(error) if moved(&error) => return went_on(found),
+                handed => handed?,
+            }
+            keyed = folder_request(caller, found, args, &resolved);
+            // A large folder takes its time, and the tab may have gone to sleep meanwhile.
+            up = !found.setup_pending && self.started_soon(found, &caller.tab_id).await?;
+        }
+        let args = keyed.as_ref().unwrap_or(args);
         // The tab as it is now, never the row it was named by: one woken from asleep has its omp's title, folder, turn
         // and asks only now, and the receipt and the delivery go by those.
         let live = self
@@ -620,7 +664,7 @@ impl AgentControl {
         target: &ControlTab,
         args: &SendArgs,
         receipt_key: Option<&str>,
-        resolved: Vec<Resolved>,
+        resolved: Outgoing,
         up: bool,
     ) -> R<String> {
         let (Some(outbox), Some(path)) =
@@ -713,7 +757,7 @@ impl AgentControl {
         args: &SendArgs,
         receipt_key: Option<&str>,
         kept: Option<Kept<'_>>,
-        resolved: Vec<Resolved>,
+        resolved: Outgoing,
         up: bool,
         allow_replacement: bool,
     ) -> R<String> {
@@ -731,7 +775,7 @@ impl AgentControl {
                 ready = deliver_owed(kept.outbox, &owed, kept.path, device).await;
             }
             // A resend of a message still on its way (its first send timed out, say) never runs it twice.
-            let sig = shas_sig(resolved.iter().map(|item| item.file.sha256.as_str()));
+            let sig = resolved.sig();
             if let Some(same) = kept
                 .outbox
                 .waiting(&from, kept.path, device, &args.message, &sig)
@@ -786,8 +830,13 @@ impl AgentControl {
         if let Some(id) = args.request_id.as_deref().filter(|id| !id.is_empty())
             && marks.requests.contains(id)
         {
+            let again = if id.starts_with(FOLDER_REQUEST) {
+                " To send the same message and folder once more, pass a request_id of your own."
+            } else {
+                ""
+            };
             return Ok(format!(
-                "Sent to {}: request {id} was already delivered; nothing sent again.",
+                "Sent to {}: request {id} was already delivered; nothing sent again.{again}",
                 named(target)
             ));
         }
@@ -801,6 +850,7 @@ impl AgentControl {
         // reserving a dispatch, keeping anything or handing over this message.
         let paired_bot =
             !resolved.is_empty() && device.is_some() && args.session.starts_with("bot:");
+        let note = resolved.note.clone();
         let carry = |files| self.carry(&target.tab_id, device, files, Inline::Send, kept.is_some());
         let carried = if paired_bot {
             let mut current = self.attachment_home(caller, target, &args.session).await?;
@@ -882,7 +932,7 @@ impl AgentControl {
         };
         let message = caller.wrap_message(
             &with_dispatch(
-                &with_attached(&args.message, &carried.set.files),
+                &with_attached(&args.message, &carried.set),
                 dispatch.as_deref(),
                 request_id.as_deref(),
             ),
@@ -985,7 +1035,8 @@ impl AgentControl {
             .map(|d| format!(" Dispatch {d}: it reports back with momo_report."))
             .unwrap_or_default();
         let attached_note = if carried.count > 0 {
-            format!(" {}.", carried.set.summary())
+            let left = note.map(|note| format!("\n{note}")).unwrap_or_default();
+            format!(" {}.{left}", carried.set.summary())
         } else {
             String::new()
         };
@@ -1406,10 +1457,18 @@ impl AgentControl {
             }
         };
         let (custody, pace) = tokio::join!(custody_future, pace_future);
-        let resolved = self
+        let mut resolved = self
             .resolve_attachments(caller, args.attachments.as_deref())
             .await?;
         let to_tab = tabs.iter().find(|tab| tab.tab_id == to);
+        if !resolved.paths.is_empty() {
+            let Some(tab) = to_tab else {
+                return fail(
+                    "Not sent: a folder can only go to a session in Momo. Name its path in the report instead.",
+                );
+            };
+            self.hand_folders(caller, tab, &mut resolved).await?;
+        }
         // A caller outside Momo has no omp to show a picture to: everything lands as a file on this computer.
         let attached = if resolved.is_empty() {
             None
@@ -1444,7 +1503,7 @@ impl AgentControl {
                 .session_path
                 .clone()
                 .unwrap_or_else(|| caller.tab_id.clone());
-            let sig = shas_sig(resolved.iter().map(|item| item.file.sha256.as_str()));
+            let sig = resolved.sig();
             let mut parts = vec![sender.as_str(), receiver.as_str()];
             match &args.id {
                 Some(id) => parts.extend(["id", id.as_str()]),
@@ -1509,8 +1568,7 @@ impl AgentControl {
                     &mail.checks,
                     // The delivery format groups pictures and files. Preserve the
                     // call's order before that split for duplicate detection.
-                    (!resolved.is_empty())
-                        .then(|| resolved.iter().map(|item| &item.file).collect::<Vec<_>>()),
+                    (!resolved.is_empty()).then(|| resolved.refs().collect::<Vec<_>>()),
                 ))
                 .expect("JSON report"),
             ));
@@ -1666,7 +1724,8 @@ impl AgentControl {
         }
         let mut waiting = match &attached {
             Some(carried) if outcome != Posted::Duplicate && outcome != Posted::Stale => {
-                format!(" {}.", carried.set.summary())
+                let left = resolved.note.map(|note| format!("\n{note}"));
+                format!(" {}.{}", carried.set.summary(), left.unwrap_or_default())
             }
             _ => String::new(),
         };
@@ -1767,6 +1826,11 @@ impl AgentControl {
         let resolved = self
             .resolve_attachments(caller, args.attachments.as_deref())
             .await?;
+        if !resolved.paths.is_empty() {
+            return fail(
+                "Not answered: an answer carries files and pictures, not a folder. Send the folder with momo_session_send first, then answer.",
+            );
+        }
         let title_of = |max| one_line(request.title.as_deref().unwrap_or("undefined"), max);
         let response: Value;
         let summary: String;
