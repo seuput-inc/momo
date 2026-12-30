@@ -1387,11 +1387,19 @@ async fn command_for(
     }
     // Queue operations, transcript reads and the spend per provider belong to the lane's GUI dispatcher: stock's RPC has
     // none of them.
-    let answer = if stock
+    let answer = if kind == "abort" && request["origin"]["surface"] == "bot-worker-stop" {
+        // The owner stopped this worker from Home. As with Stop in the tab, clear its
+        // resume marker before delivering the abort to the current process.
+        let command = LocalCommand::page_abort(&request)
+            .ok_or_else(|| Fault::invalid_params("Invalid worker stop"))?;
+        let stop = json!({"command":kind,"origin":request["origin"],"window":win});
+        pool::ipc_abort_in(ctx, win, Some(tab.into()), stop, command, timeout).await?
+    } else if stock
         && matches!(
             kind.as_str(),
             "get_transcript_page" | "queue_clear" | "get_session_spend"
-        ) {
+        )
+    {
         let local = LocalCommand::from_page(&request)
             .ok_or_else(|| Fault::invalid_params(format!("Invalid {kind} request")))?;
         lane.command(local, timeout).await?
@@ -1711,6 +1719,36 @@ async fn live_omp_transcript_pages_use_the_gui_route_only_for_stock() {
             json!({"gui":false,"command":last})
         );
     }
+    ctx.name_lane("held", None);
+}
+
+#[tokio::test]
+async fn owner_stop_drops_the_worker_marker_before_the_turn_ends() {
+    use pool::desktop_resume;
+    let (_profile, ctx) = desktop_resume::test_desktop_without_omp();
+    desktop_resume::launch().await.unwrap();
+    let lane = "control-stop-marker";
+    let backend = json!({"backend":{"kind":"provider_cli","provider":"codex"}});
+    let mut seen =
+        crate::sidecar::register_test_command_lane_with_state(lane, Some(backend.clone()));
+    ctx.name_lane("held", Some(lane.into()));
+    crate::sidecar::unregister_test_lane(lane);
+    ctx.with(|p| {
+        p.entries[0].backend = Some(serde_json::from_value(backend["backend"].clone()).unwrap());
+        p.entries[0].tracking.run.running = true;
+    });
+    ctx.register_session_file("held", "/work/worker.jsonl")
+        .await
+        .unwrap();
+    assert_eq!(desktop_resume::test_markers()[0]["reason"], "running");
+    let stop =
+        json!({"tabId":"held","command":{"type":"abort","origin":{"surface":"bot-worker-stop"}}});
+    assert_eq!(
+        dispatch(&ctx, "command", &stop).await.unwrap()["success"],
+        true
+    );
+    assert!(seen.try_recv().is_ok());
+    assert_eq!(desktop_resume::test_markers(), json!([]));
     ctx.name_lane("held", None);
 }
 
