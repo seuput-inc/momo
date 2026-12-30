@@ -1,6 +1,6 @@
 use super::{
     Entry, Offer, Omissions, Refusal, Totals,
-    files::Dir,
+    files::{Dir, stamp},
     selection::{PATH_BUDGET, portable},
 };
 use momo_base::relock::Relock;
@@ -260,14 +260,91 @@ impl Write for Output<'_> {
     }
 }
 
+/// Names, sizes and hashes of everything in a payload, in one order. Unlike the archive's own hash
+/// it stays the same whichever version of Momo packs the same files again.
+pub(super) fn contents(entries: &[Entry]) -> Result<String, Refusal> {
+    let mut entries: Vec<&Entry> = entries.iter().collect();
+    entries.sort_by_key(|entry| match entry {
+        Entry::Directory { path } | Entry::File { path, .. } => path,
+    });
+    let list = serde_json::to_vec(&entries).map_err(|_| Refusal::InvalidManifest)?;
+    Ok(crate::sha256_hex(&list))
+}
+
+/// The finished payload in `root` as an archive again, only if it still holds exactly `expected`.
+/// Everything is hashed as it goes into the archive, so a file changed meanwhile fails too. This
+/// chooses nothing: what a person approved for the first send stays in, and nothing joins it.
+pub(super) fn repack(root: &Path, offer: &Offer, expected: &str) -> Result<Packed, Refusal> {
+    let changed = |_| Refusal::SourceChanged;
+    let mut found = Vec::new();
+    let mut totals = Totals::default();
+    let mut pending = Vec::new();
+    let (parent, name) = (
+        Dir::open(root.parent().ok_or(Refusal::UnsafePath)?)?,
+        root.file_name()
+            .and_then(|name| name.to_str())
+            .ok_or(Refusal::UnsafePath)?,
+    );
+    parent.children(name, &parent.child(name)?, |child| {
+        pending.push(child);
+        Ok(())
+    })?;
+    while let Some(path) = pending.pop() {
+        let (parent, name) = Dir::open(root)?.parent(&path).map_err(changed)?;
+        let file = parent.child(name).map_err(changed)?;
+        let before = stamp(&file).map_err(changed)?;
+        totals.entries += 1;
+        totals.bytes = totals.bytes.saturating_add(before.bytes);
+        if totals.entries > offer.totals.entries || totals.bytes > offer.totals.bytes {
+            return Err(Refusal::SourceChanged);
+        }
+        if before.directory {
+            parent.children(name, &file, |child| {
+                pending.push(format!("{path}/{child}"));
+                Ok(())
+            })?;
+        }
+        found.push((path, before.directory, before.bytes));
+    }
+    if totals != offer.totals {
+        return Err(Refusal::SourceChanged);
+    }
+    found.sort();
+    let mut zip = Writer::new(totals, found.iter().map(|f| f.0.len() as u64).sum())?;
+    let mut entries = Vec::new();
+    for (path, directory, bytes) in found {
+        entries.push(if directory {
+            zip.directory(&path)?;
+            Entry::Directory { path }
+        } else {
+            let (parent, name) = Dir::open(root)?.parent(&path).map_err(changed)?;
+            let file = parent.child(name).map_err(changed)?;
+            stamp(&file).map_err(changed)?;
+            let sha256 = zip.file(&path, file, bytes)?;
+            Entry::File {
+                path,
+                bytes,
+                sha256,
+            }
+        });
+    }
+    if contents(&entries)? != expected {
+        return Err(Refusal::SourceChanged);
+    }
+    // The transfer gets its id from what was packed (`transfer_id`).
+    let none = || "unassigned".to_owned();
+    zip.finish(entries, totals, offer.omitted, none(), none())
+}
+
 /// Only the store supplies the private, unpublished destination. Never pass
 /// an archive-provided path to ZIP extraction or restore modes or symlinks.
+/// Returns the payload's `contents`.
 pub(super) fn extract(
     mut file: File,
     offer: &Offer,
     root: &Path,
     written: &AtomicU64,
-) -> Result<(), Refusal> {
+) -> Result<String, Refusal> {
     offer.required_bytes()?;
     file.rewind()?;
     let digest = copy_exact(
@@ -284,6 +361,7 @@ pub(super) fn extract(
         return Err(Refusal::InvalidManifest);
     }
     let entries = manifest(&mut zip, offer)?;
+    let contents = contents(&entries)?;
     let mut dirs = HashSet::new();
     let mut actual = Totals::default();
     for entry in entries {
@@ -327,7 +405,8 @@ pub(super) fn extract(
         }
         actual.entries += 1;
     }
-    offer.verify_output(actual)
+    offer.verify_output(actual)?;
+    Ok(contents)
 }
 
 #[test]

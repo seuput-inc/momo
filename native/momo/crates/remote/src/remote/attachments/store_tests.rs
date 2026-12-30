@@ -313,6 +313,7 @@ async fn recover_only_a_recorded_unfinished_extraction() {
     Receipt {
         offer: offer.clone(),
         status: Status::Extracting,
+        contents: None,
     }
     .save(&dir)
     .unwrap();
@@ -472,6 +473,7 @@ async fn interrupted_owner_delete_keeps_payload_visible_only_for_explicit_cleanu
             Receipt {
                 offer: offer.clone(),
                 status: Status::Deleted,
+                contents: None,
             }
             .save(&dir)
             .unwrap();
@@ -562,12 +564,14 @@ async fn regression_parallel_finish_charges_only_the_unwritten_output() {
     Receipt {
         offer: offer.clone(),
         status: Status::Extracting,
+        contents: None,
     }
     .save(&a)
     .unwrap();
     let finishing = Receipt {
         offer: offer.clone(),
         status: Status::Incoming(offer.archive_bytes),
+        contents: None,
     };
     finishing.save(&store.root.join(&b)).unwrap();
     let progress = Extraction::start(&a);
@@ -606,6 +610,7 @@ async fn extraction_counts_only_payload_writes_against_the_live_reservation() {
     let receipt = Receipt {
         offer: offer.clone(),
         status: Status::Extracting,
+        contents: None,
     };
     receipt.save(&slot).unwrap();
     let progress = Extraction::start(&slot);
@@ -616,4 +621,82 @@ async fn extraction_counts_only_payload_writes_against_the_live_reservation() {
         item.reserved_bytes,
         receipt.remaining().unwrap() - offer.totals.bytes
     );
+}
+
+#[tokio::test]
+async fn a_finished_copy_goes_on_only_exactly_as_it_came() {
+    use tokio::io::AsyncReadExt;
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().canonicalize().unwrap();
+    fs::create_dir_all(root.join("src/empty")).unwrap();
+    fs::create_dir(root.join("src/node_modules")).unwrap();
+    fs::write(root.join("src/file"), b"data").unwrap();
+    fs::write(root.join("src/.env"), b"fixture").unwrap();
+    // A person approved the secret. The regenerable folder stayed behind.
+    let mut packed = Selection::scan(
+        root,
+        vec!["src".into()],
+        Default::default(),
+        ID.into(),
+        "room".into(),
+    )
+    .await
+    .unwrap()
+    .pack_confirmed(&desktop(), ID, "room", &["src/.env".into()])
+    .await
+    .unwrap();
+    let offer = packed.offer.clone();
+    let mut bytes = Vec::new();
+    packed.archive.read_to_end(&mut bytes).await.unwrap();
+    let (_dir, store) = setup();
+    receive(&store, begin(&offer)).await.unwrap();
+    let early = store.repack("peer", "room", ID).await.err();
+    assert_eq!(early, Some(Refusal::RestartRequired));
+    receive(&store, part(0, &bytes)).await.unwrap();
+    receive(&store, request(Command::Finish)).await.unwrap();
+
+    let again = store.repack("peer", "room", ID).await.unwrap();
+    assert_eq!(again.offer.totals, offer.totals);
+    assert_eq!(again.offer.omitted, offer.omitted);
+    assert_eq!(again.offer.omitted.regenerable, 1);
+    // The next computer gets the same files, the approved one included.
+    let (_next, member) = setup();
+    let mut again = again;
+    let mut sent = Vec::new();
+    again.archive.read_to_end(&mut sent).await.unwrap();
+    receive(&member, begin(&again.offer)).await.unwrap();
+    receive(&member, part(0, &sent)).await.unwrap();
+    receive(&member, request(Command::Finish)).await.unwrap();
+    let there = member.delivered("peer", "room", ID).await.unwrap();
+    let env = fs::read(there.directory.join("src/.env")).unwrap();
+    assert_eq!(env, b"fixture");
+    assert!(there.directory.join("src/empty").is_dir());
+
+    // Nobody else's scope finds it, and nothing about it may differ.
+    for (sender, destination) in [("other", "room"), ("peer", "other")] {
+        assert!(store.repack(sender, destination, ID).await.is_err());
+    }
+    let payload = store.delivered("peer", "room", ID).await.unwrap().directory;
+    let refused = async || store.repack("peer", "room", ID).await.err();
+    let (file, extra) = (payload.join("src/file"), payload.join("src/extra"));
+    fs::write(&file, b"DATA").unwrap();
+    assert_eq!(refused().await, Some(Refusal::SourceChanged), "changed");
+    fs::remove_file(&file).unwrap();
+    assert_eq!(refused().await, Some(Refusal::SourceChanged), "missing");
+    fs::write(&file, b"data").unwrap();
+    fs::create_dir(&extra).unwrap();
+    assert_eq!(refused().await, Some(Refusal::SourceChanged), "added");
+    fs::remove_dir(&extra).unwrap();
+    fs::rename(&file, payload.join("src/renamed")).unwrap();
+    assert_eq!(refused().await, Some(Refusal::SourceChanged), "renamed");
+    fs::rename(payload.join("src/renamed"), &file).unwrap();
+    #[cfg(unix)]
+    {
+        fs::remove_file(&file).unwrap();
+        std::os::unix::fs::symlink(payload.join("src/.env"), &file).unwrap();
+        assert_eq!(refused().await, Some(Refusal::SourceChanged), "a link");
+        fs::remove_file(&file).unwrap();
+        fs::write(&file, b"data").unwrap();
+    }
+    assert_eq!(refused().await, None, "back as it came");
 }

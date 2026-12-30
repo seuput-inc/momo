@@ -70,7 +70,7 @@ pub async fn unpack(
     offer: Offer,
     root: std::path::PathBuf,
 ) -> Result<(), Refusal> {
-    blocking(move || archive::extract(file, &offer, &root, &Default::default())).await
+    blocking(move || archive::extract(file, &offer, &root, &Default::default()).map(drop)).await
 }
 
 pub(super) const CAPABILITY: &str = "attachmentManifestV1";
