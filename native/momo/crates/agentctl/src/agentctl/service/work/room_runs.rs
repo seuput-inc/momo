@@ -139,6 +139,7 @@ pub struct RoomRun {
     since: f64,
 }
 
+type Prepared = (String, momo_remote::remote::attachments::Packed);
 type Gate = Arc<tokio::sync::Mutex<()>>;
 
 #[derive(Default)]
@@ -258,6 +259,7 @@ fn last_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
 
 #[derive(Default)]
 pub(super) struct MemberPost {
+    pub packed: Option<momo_remote::remote::attachments::Packed>,
     pub id: Option<String>,
     pub ui: RoomUi,
     pub files: Option<MemberFiles>,
@@ -373,7 +375,7 @@ impl AgentControl {
 
     pub(super) fn room_ask_all(&self, room_id: &str, asked: &[Member]) {
         for member in asked {
-            self.room_pump(room_id, &member.id);
+            self.room_pump(room_id, &member.id, None);
         }
     }
 
@@ -384,14 +386,14 @@ impl AgentControl {
     }
 
     /// Asks `bot` what still waits for it in the room, in a task of its own.
-    fn room_pump(&self, room_id: &str, bot: &str) {
+    fn room_pump(&self, room_id: &str, bot: &str, prepared: Option<Prepared>) {
         let (control, room_id, bot) = (self.clone(), room_id.to_owned(), bot.to_owned());
-        tokio::spawn(async move { control.room_next(&room_id, &bot).await });
+        tokio::spawn(async move { control.room_next(&room_id, &bot, prepared).await });
     }
 
     /// Hands `bot` its next question once nothing of the room is with it. One that cannot be asked ends with why, and
     /// the next is tried.
-    async fn room_next(&self, room_id: &str, bot: &str) {
+    async fn room_next(&self, room_id: &str, bot: &str, mut prepared: Option<Prepared>) {
         let gate = self.room_gate(room_id, bot);
         let _entry = gate.lock().await;
         while let Some((ask, member)) = self.room_waiting(room_id, bot) {
@@ -414,7 +416,10 @@ impl AgentControl {
                 &member.device,
             ) {
                 (Err(refused), _) => Err(refused),
-                (Ok(()), Some(device)) => self.ask_remote(&ask, &member, device).await,
+                (Ok(()), Some(device)) => {
+                    self.ask_remote(&ask, &member, device, prepared.take())
+                        .await
+                }
                 (Ok(()), None) => self.ask_chat(&ask, &member).await,
             };
             let went = match asked {
@@ -714,7 +719,7 @@ impl AgentControl {
             .find(&ask.room)
             .is_some_and(|room| room.open_turns(Some(&ask.bot)).next().is_some());
         if waits {
-            self.room_pump(&ask.room, &ask.bot);
+            self.room_pump(&ask.room, &ask.bot, None);
         }
     }
 
@@ -741,7 +746,13 @@ impl AgentControl {
     /// the room from its start. When they do not and the host must make a chat, it asks for the start (`fromStart`)
     /// instead of taking them. A host from before those chats reads neither and asks the home chat. The room is `seen`
     /// only once the host said it took them: what a refused question told is told with the next.
-    async fn ask_remote(&self, ask: &RoomAsk, bot: &Member, device: &str) -> R<bool> {
+    async fn ask_remote(
+        &self,
+        ask: &RoomAsk,
+        bot: &Member,
+        device: &str,
+        prepared: Option<Prepared>,
+    ) -> R<bool> {
         let Some(turn) = self.room_turn(ask).filter(RoomTurn::open) else {
             return Ok(true);
         };
@@ -766,7 +777,7 @@ impl AgentControl {
             return Ok(true);
         };
         let folders = self
-            .question_folders(&room, ask.seq, ask, bot, device)
+            .question_folders(&room, ask.seq, ask, bot, device, prepared)
             .await?;
         let files: Vec<RoomFile> = room
             .question_files(ask.seq, &bot.id)
@@ -1608,6 +1619,31 @@ impl AgentControl {
         text
     }
 
+    /// Use the same chain and leader rules as member_post before reading a
+    /// local path. A local-only handoff never needs an archive.
+    pub(super) fn sends_folders_away(
+        &self,
+        room: &RoomRecord,
+        bot: &Member,
+        said: Said,
+        text: &str,
+    ) -> bool {
+        let members = self.room_members_of(room);
+        let author = members.iter().position(|m| m.id == bot.id);
+        let names: Vec<_> = members.iter().map(|m| m.name.as_str()).collect();
+        let called = mentions_with_cards(text, &names, &[]);
+        let base = match said {
+            Said::Answer(seq) => ask_at(room, &bot.id, seq),
+            _ => None,
+        };
+        let handed = hand_over(room, &members, author, &called, base.as_ref());
+        if handed.is_empty() {
+            report(room, &members, author, base.as_ref()).is_some_and(|m| m.device.is_some())
+        } else {
+            handed.iter().any(|m| m.device.is_some())
+        }
+    }
+
     /// A member's post: kept once by its `id`, its questions end as `said` tells, and the members it @mentions are asked
     /// next as far as the chain lets them. One that asks nobody goes to the leader, at the end of the turn it was posted
     /// in. The members asked now.
@@ -1623,6 +1659,7 @@ impl AgentControl {
             id,
             mut ui,
             mut files,
+            packed,
         } = post;
         let Some(room) = self
             .rooms()
@@ -1634,6 +1671,7 @@ impl AgentControl {
         };
         self.room_writable(&room.id)?;
         let id = id.unwrap_or_else(|| new_id("post"));
+        let mut prepared = packed.map(|archive| (id.clone(), archive));
         let members = self.room_members_of(&room);
         let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
         let positions = if text == ui.layout.text {
@@ -1906,7 +1944,14 @@ impl AgentControl {
             }
             return Ok(Vec::new());
         };
-        self.room_ask_all(&room.id, &handed);
+        for member in &handed {
+            let prepared = if member.device.is_some() {
+                prepared.take()
+            } else {
+                None
+            };
+            self.room_pump(&room.id, &member.id, prepared);
+        }
         self.bots_changed();
         Ok(handed)
     }
@@ -1991,7 +2036,7 @@ impl AgentControl {
                 if self.room_waiting(&room.id, &member.id).is_some()
                     && self.room_gate(&room.id, &member.id).try_lock().is_ok()
                 {
-                    self.room_pump(&room.id, &member.id);
+                    self.room_pump(&room.id, &member.id, None);
                 }
             }
         }
@@ -2269,7 +2314,7 @@ impl AgentControl {
             MemberPost {
                 id: Some(id),
                 ui,
-                files: None,
+                ..Default::default()
             },
         ) {
             // The address after a tool post did not reach anyone. Finish with the post we already have.

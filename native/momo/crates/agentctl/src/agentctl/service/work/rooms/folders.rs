@@ -445,7 +445,19 @@ impl AgentControl {
             Said::Answer(seq) => Some(seq.to_string()),
             _ => None,
         };
-        let request = version((&args.text, &paths, question));
+        let mut request = version((&args.text, &paths, question));
+        let packed = if caller.device.is_none()
+            && self.sends_folders_away(room, bot, said, post_text(args.text.as_deref())?)
+        {
+            let folders = Folders::pack(PathBuf::from(&caller.cwd), paths.clone())
+                .await
+                .map_err(|e| Fail::Tool(e.local_reason()))?;
+            request.push('.');
+            request.push_str(&version(&folders.packed.offer));
+            Some(folders.packed)
+        } else {
+            None
+        };
         let mut id = post_id(&room.id, caller, bot, args, &request)?;
         let files = if let Some(device) = caller.device.as_deref() {
             let files = self
@@ -494,6 +506,7 @@ impl AgentControl {
             MemberPost {
                 id: Some(id),
                 files: Some(files),
+                packed,
                 ..Default::default()
             },
         ))
@@ -732,6 +745,7 @@ impl AgentControl {
         ask: &RoomAsk,
         bot: &Member,
         device: &str,
+        prepared: Option<(String, wire::Packed)>,
     ) -> R<Option<Value>> {
         let Some(files) = self.member_files_for(room, seq, bot)? else {
             return Ok(None);
@@ -783,11 +797,24 @@ impl AgentControl {
             }
             self.check_member_folders(&post.author, files).await?;
             let root = PathBuf::from(self.bot_named(&post.author)?.folder);
-            let folders = Folders::pack(root, files.paths.clone())
-                .await
-                .map_err(|e| Fail::Tool(e.error.reason()))?;
-            omitted = folders.packed.offer.omitted;
-            archives.push(folders.packed);
+            // A queued question or a second recipient may need a new archive.
+            // Never silently substitute changed bytes for the original post.
+            let packed = match prepared {
+                Some((id, packed)) if id == post.id => packed,
+                _ => {
+                    Folders::pack(root, files.paths.clone())
+                        .await
+                        .map_err(|e| Fail::Tool(e.error.reason()))?
+                        .packed
+                }
+            };
+            if let Some((_, expected)) = files.request.split_once('.')
+                && expected != version(&packed.offer)
+            {
+                return fail("The posted folders changed before delivery.");
+            }
+            omitted = packed.offer.omitted;
+            archives.push(packed);
         }
         let mut receipts = Vec::new();
         for (part, archive) in archives.into_iter().enumerate() {

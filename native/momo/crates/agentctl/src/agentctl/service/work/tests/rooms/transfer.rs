@@ -2008,6 +2008,46 @@ async fn group_folder_waits_for_the_original_hosts_fresh_membership() {
 }
 
 #[tokio::test]
+async fn group_folder_host_posts_new_contents_only_for_an_implicit_request() {
+    let pair = Pair::new().await;
+    let win = &pair.win;
+    let home = win.home("Ada").await;
+    let tab = tab_id(&home);
+    let docs = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder).join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let file = docs.join("note");
+    std::fs::write(&file, b"one").unwrap();
+    let mut post = json!({"action":"post","room":win.room,"text":"@Cy inspect","attachments":[{"path":"docs"}]});
+    win.tool(&home, post.clone()).await;
+    win.until("initial copy", |team| team.last().turns[0].delivered)
+        .await;
+    win.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 2);
+    std::fs::write(&file, b"two").unwrap();
+    win.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 3);
+    post["request_id"] = json!("pinned");
+    win.tool(&home, post.clone()).await;
+    win.tool(&home, post.clone()).await;
+    std::fs::write(&file, b"new").unwrap();
+    assert!(
+        win.control
+            .run(&tab, "momo_room", post.clone(), None)
+            .await
+            .is_error
+    );
+    std::fs::write(&file, b"two").unwrap();
+    post["text"] = json!("@Cy different");
+    assert!(
+        win.control
+            .run(&tab, "momo_room", post, None)
+            .await
+            .is_error
+    );
+    assert_eq!(win.record().last_seq, 4);
+}
+
+#[tokio::test]
 async fn group_folder_retry_binds_the_remote_post_to_the_packed_contents() {
     let pair = Pair::new().await;
     let (win, mac) = (&pair.win, &pair.mac);

@@ -1317,7 +1317,7 @@ impl AgentControl {
             MemberPost {
                 id,
                 ui,
-                files: None,
+                ..Default::default()
             },
         )?;
         Ok(json!({ "posted": true }))
