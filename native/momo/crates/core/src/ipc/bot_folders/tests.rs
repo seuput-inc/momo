@@ -446,7 +446,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
         Err(Refusal::AccessDenied)
     ));
     start.secrets.pop();
-    let packed = pack(
+    let mut packed = pack(
         select().await.unwrap().unwrap(),
         &ctx.caller,
         &start,
@@ -455,11 +455,18 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     .await
     .unwrap();
     let seen = Mutex::new(vec![]);
-    let answer = transmit(packed, &Loopback(Store::new(&root)), &source.name, |p| {
-        seen.relock().push(p)
-    })
+    let done = deliver(
+        &mut packed,
+        &Loopback(Store::new(&root)),
+        "synthetic",
+        "bot",
+        Timing::default(),
+        |p| seen.relock().push(p),
+    )
     .await
     .unwrap();
+    let path = Path::new(&done.directory).join(&source.name);
+    let answer = remote_copy(path.to_str().unwrap().into(), done.omitted);
     assert!(
         seen.relock()
             .iter()
@@ -638,4 +645,21 @@ async fn a_preview_uses_only_the_snapshot_and_never_starts_a_transfer() {
     };
     assert!(!owner.profile.exists());
     assert!(matches!(snapshot.pack().await, Err(Refusal::SourceChanged)));
+}
+
+#[tokio::test]
+async fn a_local_tab_id_is_never_used_as_a_remote_handle() {
+    for bot_id in [None, Some("home".into())] {
+        let target = Target {
+            tab_id: "desktop-tab".into(),
+            device: Some("studio".into()),
+            bot_id,
+        };
+        let rows = json!([{"tabId":"desktop-tab","device":"studio","sessionPath":"session","cwd":"/work"}]);
+        let dest = Destination::from_rows(42, &target, &rows).unwrap();
+        assert!(matches!(
+            dest.owner_route().await,
+            Err(Refusal::UpdateRequired)
+        ));
+    }
 }

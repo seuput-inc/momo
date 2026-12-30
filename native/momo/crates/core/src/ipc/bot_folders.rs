@@ -3,8 +3,7 @@
 use super::{Caller, Handled, IpcContext, shell_request};
 use crate::pool::attachments::{OwnerTarget, owner_target};
 use crate::remote::attachments::{
-    Answer, Command, Omissions, Packed, Progress, Refusal, Request, Selection, Sink, Skip, Store,
-    StoredStatus, Timing, Totals, deliver,
+    Omissions, Packed, Progress, Refusal, Selection, Skip, Store, StoredStatus, Totals,
 };
 use crate::server::Fault;
 use crate::web::uploads::uuid;
@@ -456,7 +455,6 @@ struct Preview {
     previous: Totals,
 }
 
-#[derive(Clone)]
 struct Destination {
     chat_id: Option<String>,
     win: i64,
@@ -573,6 +571,26 @@ impl Destination {
         self.held().await
     }
 
+    async fn owner_route(&self) -> Result<Option<OwnerTarget>> {
+        // The local tab ID is not a host address. Only the pool can resolve
+        // the remote handle and bind it to the original session generation.
+        let Some(bot) = &self.chat_id else {
+            return if self.target.device.is_none() {
+                Ok(None)
+            } else {
+                Err(Refusal::UpdateRequired)
+            };
+        };
+        owner_target(
+            self.win,
+            self.target.tab_id.clone(),
+            bot.clone(),
+            self.target.device.clone(),
+        )
+        .await
+        .map(Some)
+    }
+
     async fn held(&self) -> Result<()> {
         let current = Self::pin(self.win, &self.target).await?;
         if current.session != self.session
@@ -590,18 +608,7 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
     let source = begin(&owner, &request, &id)?;
     let target = Destination::pin(owner.win, &request.target).await?;
     target.authorize(ctx).await?;
-    let chat = match &target.chat_id {
-        Some(bot) => Some(
-            owner_target(
-                owner.win,
-                request.target.tab_id.clone(),
-                bot.clone(),
-                request.target.device.clone(),
-            )
-            .await?,
-        ),
-        None => None,
-    };
+    let chat = target.owner_route().await?;
     let selection = inspect(&source, &request, &id).await?;
     target.held().await?;
     let previous = target.previous(&request.previous_paths);
@@ -676,18 +683,13 @@ impl Preview {
             ),
             None => Err(Refusal::AccessDenied),
             Some(selection) => {
+                let chat = self.chat.ok_or(Refusal::AccessDenied)?;
                 let packed = pack(selection, &ctx.caller, &request, self.previous).await?;
                 let totals = packed.offer.totals;
-                let done = if let Some(chat) = self.chat {
-                    let (path, omitted) = chat.send(packed, source.name, report).await?;
-                    json!({"phase":"complete","kind":"remote","path":path,"omitted":omitted})
-                } else {
-                    transmit(packed, &self.target, &source.name, report).await?
-                };
+                let (path, omitted) = chat.send(packed, source.name, report).await?;
                 self.target.held().await?;
-                let path = done["path"].as_str().ok_or(Refusal::Integrity)?;
-                self.target.record(path, totals);
-                Ok(done)
+                self.target.record(&path, totals);
+                Ok(remote_copy(path, omitted))
             }
         }
     }
@@ -710,53 +712,8 @@ async fn pack(
         .await
 }
 
-// Use the same authenticated tab and receive method as the session sender.
-// The sender identity is opaque to the host and never includes a picked path.
-fn sender() -> String {
-    crate::sha256_hex(b"desktop-owner")
-}
-
-impl Sink for Destination {
-    async fn ask(&self, request: Request) -> Result<Answer> {
-        let device = self.target.device.as_deref().ok_or(Refusal::AccessDenied)?;
-        if !matches!(request.command, Command::Cancel) {
-            self.held().await?;
-        }
-        let params = json!({"rtab":self.target.tab_id,"from":sender(),"request":request});
-        let answer = crate::remote::devices::host_call::attachment_step(
-            device,
-            "host.files.attachment",
-            params,
-        )
-        .await?;
-        serde_json::from_value(answer).map_err(|_| Refusal::Integrity)
-    }
-}
-
-async fn transmit(
-    mut packed: Packed,
-    sink: &impl Sink,
-    name: &str,
-    report: impl Fn(Progress) + Send + Sync,
-) -> Result<Value> {
-    let destination = packed.destination.clone();
-    let done = deliver(
-        &mut packed,
-        sink,
-        &sender(),
-        &destination,
-        Timing::default(),
-        report,
-    )
-    .await?;
-    let win = !done.directory.starts_with('/');
-    if !crate::fs::path::is_absolute(win, &done.directory)
-        || done.directory.chars().any(char::is_control)
-    {
-        return Err(Refusal::Integrity);
-    }
-    let path = crate::fs::path::join(win, &[&done.directory, name]);
-    Ok(json!({"phase":"complete","kind":"remote","path":path,"omitted":done.omitted}))
+fn remote_copy(path: String, omitted: Omissions) -> Value {
+    json!({"phase":"complete","kind":"remote","path":path,"omitted":omitted})
 }
 
 #[cfg(test)]
