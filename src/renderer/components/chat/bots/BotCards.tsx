@@ -37,6 +37,7 @@ import {
 import { cx, resultBodyText, resultDetails } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
 import { MarkdownRenderer } from "../../../lib/markdown";
+import { useMinuteTick } from "../../../lib/now-tick";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import {
 	botNamed,
@@ -51,8 +52,10 @@ import { useTabsStore } from "../../../stores/tabs";
 import { toastError } from "../../../stores/toast";
 import { BotAvatar } from "../../bots/BotAvatar";
 import { openBotDialog, openBotHome } from "../../bots/bot-launch";
-import { ItemStatusIcon, statusName } from "../../bots/items/ItemStatusIcon";
+import { itemWorkerIndex } from "../../bots/bot-view";
+import { ItemStatusIcon, itemIndicator } from "../../bots/items/ItemStatusIcon";
 import { showBotItemInPanel } from "../../bots/items/item-place";
+import { isSnoozed, statusName } from "../../bots/items/item-status";
 import { Chip, DisclosureButton, IconButton, Spinner } from "../../common";
 import { A2uiSurface } from "../../common/A2uiSurface";
 import { MailNote } from "../CustomMessageCard";
@@ -160,12 +163,22 @@ function Row({
 function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; title: string; status?: ItemStatus }) {
 	const t = useT();
 	const item = useBotsStore(s => (bot ? listedItemByNumber(s.state, bot.device, bot.id, number) : undefined));
-	const shown = item?.status ?? status;
+	const workers = item && bot?.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
+	const now = Date.now();
+	useMinuteTick(item?.status === "working" && isSnoozed(item, now));
+	const current = item && itemIndicator(item, workers, t, now, bot?.paused);
+	const shown = current?.status ?? status;
 	const name = item?.title ?? title;
 	const label = `#${number} ${name}`;
 	const open = bot && number > 0 ? () => showBotItemInPanel(bot, item?.id ?? number) : undefined;
-	const icon = shown ? <ItemStatusIcon status={shown} /> : <ListTodo aria-hidden className="size-(--sc-icon-sm)" />;
-	const tooltip = shown ? `${label}, ${statusName(shown, t)}` : label;
+	const icon =
+		shown && shown !== "canceled" ? (
+			<ItemStatusIcon status={shown} />
+		) : (
+			<ListTodo aria-hidden className="size-(--sc-icon-sm)" />
+		);
+	const state = current?.label ?? (status && statusName(status, t));
+	const tooltip = state ? [label, state, current?.reason, item?.wait?.text].filter(Boolean).join(", ") : label;
 	// Anchor ::after to the whole chip, including its glyph. mobile.css extends it vertically to the row edges.
 	return (
 		<Chip
@@ -227,7 +240,7 @@ function saidParts(said: string, t: (key: string, params?: Record<string, string
 		const waiting = /^The owner set it to waiting on: ([\s\S]*?)\.?$/.exec(part);
 		const noted = /^The owner set it to ([a-z_]+): ([\s\S]*)$/.exec(part);
 		const moved = /^The owner set it to ([a-z_]+)\.$/.exec(part);
-		const status = (value: string) => (isStatus(value) ? statusName(value, t) : value);
+		const status = noted?.[1] ?? moved?.[1];
 		if (answered) {
 			line ||= t("chat.botCards.item.answered");
 			words = answered[1];
@@ -235,8 +248,11 @@ function saidParts(said: string, t: (key: string, params?: Record<string, string
 			line ||= t("chat.botCards.item.commented");
 			words = words ? `${words}\n\n${commented[1]}` : commented[1];
 		} else if (waiting) line = t("chat.botCards.item.waiting", { wait: waiting[1] });
-		else if (noted) line = t("chat.botCards.item.movedNote", { status: status(noted[1]), note: noted[2] });
-		else if (moved) line = t("chat.botCards.item.moved", { status: status(moved[1]) });
+		else if (status === "canceled") line = [t("chat.botCards.item.canceled"), noted?.[2]].filter(Boolean).join(" · ");
+		else if (status && isStatus(status))
+			line = noted
+				? t("chat.botCards.item.movedNote", { status: statusName(status, t), note: noted[2] })
+				: t("chat.botCards.item.moved", { status: statusName(status, t) });
 		else line ||= part;
 	}
 	return { line, words };

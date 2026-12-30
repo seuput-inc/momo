@@ -86,6 +86,7 @@ export function RoomItems({
 	const openItems = homeItemOrder(
 		shown.flatMap(list => [...list.needs, ...list.rest]),
 		item => listOf.get(item)?.workOf(item),
+		item => listOf.get(item)?.bot.paused ?? false,
 	);
 	const workers = shown.flatMap(list => list.unlinkedWorkers.map(worker => ({ list, worker })));
 	const done = shown.flatMap(list => list.done.rows).sort((a, b) => closedAt(b) - closedAt(a) || b.number - a.number);

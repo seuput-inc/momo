@@ -67,6 +67,7 @@ import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
 import { actionKbd, chordFromEvent, compileKeymap, KEYMAP_ACTIONS } from "../../../lib/keymap";
 import { MarkdownRenderer } from "../../../lib/markdown";
+import { useMinuteTick } from "../../../lib/now-tick";
 import { openExternal } from "../../../lib/open-external";
 import { sessionPathOptionsForDevice } from "../../../stores/remote";
 import { useTabsStore } from "../../../stores/tabs";
@@ -186,9 +187,10 @@ export function BotItemPage({
 	const previous = at > 0 ? order[at - 1] : undefined;
 	const next = at >= 0 ? order[at + 1] : undefined;
 	const now = Date.now();
+	useMinuteTick(isSnoozed(item, now));
 	const open = !isClosed(item.status);
-	const workers = item.status === "working" && bot.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
-	const indicator = itemIndicator(item, workers, t);
+	const workers = open && bot.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
+	const indicator = itemIndicator(item, workers, t, now, bot.paused);
 	const question = item.status === "needs_you" ? item.question : undefined;
 
 	// Reply ↑/↓ shows only while the question's card is off screen.
@@ -268,14 +270,19 @@ export function BotItemPage({
 						<span className="tabular-nums text-(--sc-text-subtle)">#{item.number}</span> {item.title}
 					</h2>
 					<div className="flex min-w-0 flex-wrap items-center gap-1">
-						<span className="mr-1 flex items-center gap-1.5 text-sc-sm" data-bot-item-status={item.status}>
-							<ItemStatusIcon live={indicator.live} status={indicator.status} />
-							{indicator.badge ? (
-								<ItemWorkBadge label={indicator.badge} status={indicator.status} />
-							) : (
-								indicator.label
-							)}
-						</span>
+						{item.status !== "canceled" && (
+							<span className="mr-1 flex items-center gap-1.5 text-sc-sm" data-bot-item-status={item.status}>
+								<ItemStatusIcon live={indicator.live} status={indicator.status} />
+								{indicator.badge ? (
+									<ItemWorkBadge label={indicator.badge} status={indicator.status} />
+								) : (
+									indicator.label
+								)}
+								{indicator.reason && (
+									<span className="text-sc-xs text-(--sc-text-secondary)">{indicator.reason}</span>
+								)}
+							</span>
+						)}
 						{"events" in item &&
 							item.links.map(link => (
 								<LinkChip key={`${link.kind}:${link.ref}`} link={link} device={item.device} />
@@ -372,7 +379,14 @@ export function BotItemPage({
 							{t("fileViewer.loadMore")}
 						</Button>
 					)}
-					<Activity bot={bot} item={item} asks={asks} questionRef={questionCardRef} t={t} />
+					<Activity
+						bot={bot}
+						item={item}
+						waiting={indicator.status === "waiting"}
+						asks={asks}
+						questionRef={questionCardRef}
+						t={t}
+					/>
 				</section>
 			</div>
 			{question?.id !== undefined && (
@@ -538,6 +552,7 @@ function PrChip({ link }: { link: ItemLink }) {
 
 /** The item's events: comments as cards, the rest as muted lines; the open question as its card; Waiting last. */
 function Activity({
+	waiting,
 	bot,
 	item,
 	asks,
@@ -546,6 +561,7 @@ function Activity({
 }: {
 	bot: Bot;
 	item: ListedItem;
+	waiting: boolean;
 	asks?: ReadonlyMap<number, ItemEvent>;
 	questionRef: React.Ref<HTMLDivElement>;
 	t: T;
@@ -591,7 +607,7 @@ function Activity({
 					questionRef={questionRef}
 				/>
 			)}
-			{item.status === "waiting" && item.wait && (
+			{waiting && item.wait && (
 				<Card data-bot-item-wait-card padding="row" surface="elevated">
 					<p className="flex items-center gap-1.5 text-sc-md font-medium">
 						<ItemStatusIcon status="waiting" />

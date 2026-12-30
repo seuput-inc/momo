@@ -245,7 +245,7 @@ describe("bot groups", () => {
 		// The counts alone, in a bot row's own box: nothing beside them takes their line.
 		expect(row()?.textContent).toBe("212");
 		expect(row()?.querySelector("[data-bot-count]")?.parentElement?.getAttribute("aria-label")).toBe(
-			"Working 1 · Preparing 1 · Pending review 1 · Waiting 2",
+			"In progress 2 · In review 1 · Waiting 2",
 		);
 		await act(async () => useBotsStore.setState({ state: { bots: [bot("rex", "Rex")], items: [], rooms: [room] } }));
 		expect(row()?.textContent).toBe("You: go");
@@ -422,7 +422,7 @@ describe("bot groups", () => {
 		]);
 		const row = (id: string) => container.querySelector(`[data-bot-group-members] [data-bot-row="${id}"]`);
 		const line = (id: string) => row(id)?.closest(".omp-list-row");
-		const said = "Approval · Ship it · Working 1 · Planned 1";
+		const said = "Approval · Ship it · In progress 1 · Planned 1";
 		expect(row("ada")?.getAttribute("title")).toBe(`Ada · ${said}`);
 		expect(document.getElementById(row("ada")?.getAttribute("aria-describedby") ?? "")?.textContent).toBe(said);
 		expect(line("ada")?.querySelector("[data-list-row-secondary]")).toBeNull();
@@ -613,7 +613,7 @@ describe("SidebarBots", () => {
 		await render([entry(ada, botFacts(ada, [], 2, true))]);
 		const button = container.querySelector('[data-bot-row="a"]')!;
 		const detail = document.getElementById(button.getAttribute("aria-describedby")!);
-		const label = "작업 중 4 · 준비 중 1 · 확인 필요 2 · 검토 대기 2 · 병합 대기 1 · 대기 1 · 대기 중 1 · 예정 1";
+		const label = "진행중 5 · 검토중 2 · 병합대기 1 · 대기 4 · 예정 1";
 		expect(button.getAttribute("title")).toBe(label);
 		expect(detail?.querySelector("[aria-label]")?.getAttribute("aria-label")).toBe(label);
 		expect(
@@ -623,9 +623,9 @@ describe("SidebarBots", () => {
 			]),
 		).toEqual([
 			["working", "5"],
-			["needs_you", "2"],
-			["review", "3"],
-			["waiting", "2"],
+			["review", "2"],
+			["merge", "1"],
+			["waiting", "4"],
 			["planned", "1"],
 		]);
 		expect(detail?.querySelectorAll("[data-working-arc]")).toHaveLength(1);
@@ -640,20 +640,20 @@ describe("SidebarBots", () => {
 		useBotsStore.setState({ state });
 		await render(bots.map(bot => entry(bot, botFacts(bot, [], 0))));
 		const labels = () => [...container.querySelectorAll("[data-bot-row]")].map(row => row.getAttribute("title"));
-		expect(labels()).toEqual(["Working 1", "Waiting 1"]);
+		expect(labels()).toEqual(["In progress 1", "Waiting 1"]);
 		// The feed patches a slot without changing the array or either bot's identity.
 		await act(async () => {
 			state.items[0] = item(1, "working", { workerDone: true });
 			useBotsStore.setState({ state });
 		});
-		expect(labels()).toEqual(["Pending review 1", "Waiting 1"]);
+		expect(labels()).toEqual(["In review 1", "Waiting 1"]);
 		expect(container.querySelectorAll("[data-item-glyph]")).toHaveLength(2);
 	});
 
 	it.each([
-		[null, undefined, "Pending review 1"],
-		["feature", undefined, "Pending review 1"],
-		["feature", true, "Pending merge 1"],
+		[null, undefined, "In review 1"],
+		["feature", undefined, "In review 1"],
+		["feature", true, "Ready to merge 1"],
 	] as const)("only announces a merge for an approved branch (%s, %s)", async (branch, reviewPassed, expected) => {
 		const ada = bot("a", "Ada", { workers: [worker("w", { state: "idle", branch, itemId: "item-1" })] });
 		useBotsStore.setState({
@@ -661,7 +661,8 @@ describe("SidebarBots", () => {
 		});
 		await render([entry(ada, botFacts(ada, [], 0))]);
 		expect(container.querySelector('[data-bot-row="a"]')?.getAttribute("title")).toBe(expected);
-		expect(container.querySelector('[data-item-glyph="review"]')?.parentElement?.textContent).toBe("1");
+		const glyph = reviewPassed ? "merge" : "review";
+		expect(container.querySelector(`[data-item-glyph="${glyph}"]`)?.parentElement?.textContent).toBe("1");
 	});
 
 	it.each([

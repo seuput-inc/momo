@@ -247,7 +247,7 @@ export function Workers({ bot }: { bot: Bot }) {
 	const find = itemWorkerIndex(bot.workers ?? []);
 	for (const item of items) {
 		if (item.status !== "working") continue;
-		const indicator = itemIndicator(item, find(item), t);
+		const indicator = itemIndicator(item, find(item), t, Date.now(), bot.paused);
 		if (indicator.worker && indicator.badge) phases.set(indicator.worker, indicator);
 	}
 	if (workers.length === 0) return null;

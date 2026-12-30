@@ -325,8 +325,36 @@ it("keeps review and merge work distinct from external waits after an idle worke
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 	const rule = bot.split("\n").find(line => line.includes("momo_item add"));
 	expect(rule).toContain("Use wait only for external blockers");
+	expect(rule).toContain("external blockers or pauses");
 	expect(rule).toContain("never change status on Check alone");
 	expect(rule).toContain("keep `working` after work and tests if only review or merge remains");
+});
+
+it("maps board labels without adding tool states and treats an owner pause as a stop across restarts", () => {
+	const common = cases.withSoul.split("\n\nYou are the bot ")[0];
+	expect(Buffer.byteLength(common)).toBeLessThanOrEqual(9_940);
+	for (const source of [common, guide("bots")]) {
+		for (const label of [
+			"예정/Planned",
+			"진행중/In progress",
+			"대기/Waiting",
+			"검토중/In review",
+			"병합대기/Ready to merge",
+			"완료/Done",
+		]) {
+			expect(source).toContain(label);
+		}
+		expect(source.replaceAll("`", "")).toContain("same item");
+		expect(source).toContain("APPROVE");
+		expect(source).toContain("CHANGES_REQUESTED");
+	}
+	expect(common).toContain("planned 예정/Planned until start (queued/after/snoozed)");
+	expect(common).toContain("working 진행중/In progress automatically shows 검토중/In review when worker finishes");
+	expect(common).toContain("병합대기/Ready to merge on idle branch after line 1 APPROVE");
+	expect(common).toContain("On same item, throwaway: true. Report `APPROVE` alone on line 1 if passed");
+	expect(common).toContain("Mid-task pause? waiting 대기/Waiting + reason");
+	expect(common).toContain('Set waiting wait="일시정지"');
+	expect(common).toContain("Never resume until owner says so, even on item checks/restart/new chat");
 });
 
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {

@@ -160,13 +160,13 @@ for (const [size, viewport] of [
 			await expect(page.locator('[data-bot-row="maple"]:visible')).toBeVisible();
 			const pane = await openBotTab(page, "maple");
 			const list = pane.locator("[data-bot-items]");
-			for (const group of ["planned", "snoozed", "stale", "closed"])
+			for (const group of ["planned", "done"])
 				await list.locator(`[data-bot-items-group="${group}"] [aria-expanded="false"]`).click();
 			const rows = list.locator("[data-bot-item]");
 			await expect(rows).toHaveCount(7);
 			for (const row of await rows.all()) await expectReadOnlyRow(page, row);
-			// The filter, a fold for each of the seven groups, and one button for each row: nothing else to press.
-			expect(await controls(list)).toHaveLength(1 + 7 + 7);
+			// The filter, a fold for each of the four populated groups, and one button for each row: nothing else to press.
+			expect(await controls(list)).toHaveLength(1 + 4 + 7);
 			await list.locator('[data-bot-item="2"]').hover();
 			await shot("list-hover");
 

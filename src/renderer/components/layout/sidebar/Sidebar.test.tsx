@@ -4691,7 +4691,7 @@ describe("Sidebar device sections", () => {
 				useBotsStore.setState({ state });
 			});
 			expect.soft(order()).toEqual(["b", "a"]);
-			expect(container.querySelector('[data-bot-entry="b"] [data-bot-count="needs_you"]')?.textContent).toBe("1");
+			expect(container.querySelector('[data-bot-entry="b"] [data-bot-count="waiting"]')?.textContent).toBe("1");
 			expect.soft(renders, "visible bot and room updates").toHaveBeenCalledTimes(0);
 			expect(container.querySelector("[data-sidebar-filter]")).toBe(filter);
 			expect(focus).not.toHaveBeenCalled();

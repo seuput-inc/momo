@@ -44,13 +44,13 @@ it("shows the only unread row even on the next tied page, then walks every other
 	const opened = await extendArchive(folded, "desk", bot.id, 100, 5, read);
 	expect(
 		groupItems(opened.rows, () => 100, 0)
-			.closed.slice(0, 5)
+			.done.slice(0, 5)
 			.map(row => row.number),
 	).toEqual([51, 101, 100, 99, 98]);
 	const expanded = await extendArchive(opened, "desk", bot.id, 100, 101, read);
 	expect(expanded.rows).toHaveLength(101);
 	expect(expanded.rows.every(row => row.device === "desk" && !("events" in row))).toBe(true);
-	expect(groupItems(expanded.rows, () => 100, 0).closed.map(row => row.number)).toEqual([
+	expect(groupItems(expanded.rows, () => 100, 0).done.map(row => row.number)).toEqual([
 		51,
 		...items
 			.toReversed()
@@ -76,4 +76,15 @@ it("retains the final usage on a cached, revalidated archive page", () => {
 	const restored = parseItemsV2Reply(request, scrub(page));
 	expect(restored.closed[0].usageTotal).toBe(142300);
 	expect(restored.closed[1]).not.toHaveProperty("usageTotal");
+});
+
+it("skips a page of cancellations without counting it as done or losing the next page", async () => {
+	const archive = items.map(row => (row.number > 51 ? { ...row, status: "canceled" as const } : row));
+	const page = await extendArchive({ rows: [] }, undefined, bot.id, 1000, 5, async request =>
+		projectLegacyItemsV2(request, { ...share, state: { bots: [bot], items: archive } }),
+	);
+	expect(page.doneTotal).toBe(51);
+	const groups = groupItems(page.rows, () => 1000, 0);
+	expect(groups.done.slice(0, 5).map(row => row.number)).toEqual([51, 50, 49, 48, 47]);
+	expect(groups.done.every(row => row.status === "done")).toBe(true);
 });

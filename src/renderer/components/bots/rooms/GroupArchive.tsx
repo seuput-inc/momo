@@ -67,7 +67,7 @@ function ArchiveItem({ item }: { item: Board["items"][number] }) {
 			<DisclosureButton open={open} onToggle={() => setOpen(!open)}>
 				<span className="text-(--sc-text-muted)">#{item.number}</span>
 				<span className="min-w-0 flex-1 font-medium">{item.title}</span>
-				<Badge size="xs">{status ? statusName(status, t) : item.status}</Badge>
+				{status && <Badge size="xs">{statusName(status, t)}</Badge>}
 			</DisclosureButton>
 			<Collapse open={open}>
 				<div className="space-y-2 pt-2 text-(--sc-text-secondary)">
@@ -200,7 +200,11 @@ function ArchiveContents({ archive }: { archive: History }) {
 							}))}
 						/>
 						{tab === "boards" ? (
-							<Entries key={`items:${index}`} values={board.items} draw={item => <ArchiveItem item={item} />} />
+							<Entries
+								key={`items:${index}`}
+								values={board.items.filter(item => item.status !== "canceled")}
+								draw={item => <ArchiveItem item={item} />}
+							/>
 						) : (
 							<Entries
 								key={`chats:${index}`}

@@ -328,7 +328,7 @@ it("keeps a reported worker in review on the paired list and detail until a sess
 	const mark = (where: string) =>
 		document.querySelector(`${where} [data-item-glyph]`)?.getAttribute("data-item-glyph");
 	expect(mark(row)).toBe("review");
-	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)?.textContent).toBe("Pending review");
+	expect(document.querySelector(`${row} [data-bot-item-worker-done]`)?.textContent).toBe("In review");
 	expect(itemsV2).not.toHaveBeenCalled();
 	await click('[data-bot-item-open="i"]');
 	const detail = '[data-bot-item-status="working"]';
@@ -346,9 +346,9 @@ it("keeps a reported worker in review on the paired list and detail until a sess
 });
 
 it.each([
-	["starting", "Preparing"],
-	["queued", "Queued"],
-	["merge", "Pending merge"],
+	["starting", "In progress"],
+	["queued", "Waiting"],
+	["merge", "Ready to merge"],
 ] as const)("shows %s on the paired list and item page", async (phase, label) => {
 	const startup = phase === "merge" ? undefined : phase;
 	remote.workers = [
@@ -393,17 +393,17 @@ it("shows a cross review on the row and page and waits for a verdict when the re
 		document.querySelector(`${where} [data-bot-item-worker-done]`)?.textContent,
 	];
 	const row = '[data-bot-item="7"]';
-	expect(said(row)).toEqual(["reviewing", "Reviewing"]);
+	expect(said(row)).toEqual(["reviewing", "In review"]);
 	expect(document.querySelector(`${row} [aria-label="Fast mode on"]`)).not.toBeNull();
 	await review("idle");
 	expect(document.querySelector(`${row} [data-model-speed]`)).toBeNull();
-	expect(said(row)).toEqual(["review", "Pending review"]);
+	expect(said(row)).toEqual(["review", "In review"]);
 	await review("working");
 	await click('[data-bot-item-open="i"]');
 	const page = '[data-bot-item-status="working"]';
-	expect(said(page)).toEqual(["reviewing", "Reviewing"]);
+	expect(said(page)).toEqual(["reviewing", "In review"]);
 	await review("idle");
-	expect(said(page)).toEqual(["review", "Pending review"]);
+	expect(said(page)).toEqual(["review", "In review"]);
 });
 
 it("uses the danger color for a failed session mark", () => {
@@ -435,13 +435,13 @@ it("distinguishes an idle branch from a completed item or failed session on its 
 		);
 	await show();
 	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="review"]')).not.toBeNull();
-	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("Pending review");
+	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("In review");
 	expect(document.querySelector('[data-bot-item-link="session"] [data-item-glyph="failed"]')).not.toBeNull();
 	for (const status of ["done", "canceled"] as const) {
 		item = { ...item, status, closedAt: at };
 		await show();
 		expect(document.querySelector("[data-bot-item-status] [data-item-glyph]")?.getAttribute("data-item-glyph")).toBe(
-			status,
+			status === "done" ? status : undefined,
 		);
 		expect(document.querySelector("[data-bot-item-worker-done]")).toBeNull();
 	}
@@ -523,14 +523,7 @@ it("lists every group with nothing to check, move, close, snooze or add: a row o
 	}
 	// Beside the rows: the filter and each group's fold.
 	const others = controls().filter(node => !node.closest("[data-bot-item]"));
-	expect(others.map(named).filter(name => name !== "Filter")).toEqual([
-		"Needs you1",
-		"Working1",
-		"Waiting1",
-		"Planned1",
-		"Snoozed1",
-		"Stale1",
-	]);
+	expect(others.map(named).filter(name => name !== "Filter")).toEqual(["Waiting2", "In progress1", "Planned3"]);
 });
 
 it("shows an item without a control that edits it, in any status and with no question to answer", async () => {
@@ -550,7 +543,8 @@ it("shows an item without a control that edits it, in any status and with no que
 				</I18nProvider>,
 			),
 		);
-		expect(document.querySelector("[data-bot-item-status]")?.closest("button")).toBeNull();
+		if (patch.status === "canceled") expect(document.querySelector("[data-bot-item-status]")).toBeNull();
+		else expect(document.querySelector("[data-bot-item-status]")?.closest("button")).toBeNull();
 		expect(controls().map(named)).toEqual(["Items", "Previous item", "Next item", "Courier Home chat"]);
 	}
 });
@@ -650,14 +644,17 @@ it("keeps the last good cached page when an offline cursor cycles", async () => 
 	}
 });
 
-it("opens a closed number directly on its chat's host without an open list row", async () => {
-	item.status = "done";
-	publish();
-	openItem(owner, itemPlace(remote.id, remote.device, 7));
-	await mount();
-	expect(itemsV2).toHaveBeenCalledWith("desk", { protocol: 2, action: "itemDetail", bot: "b", id: 7 });
-	expect(document.querySelector('[data-bot-item-page="i"] h2')?.textContent).toBe("#7 Remote item");
-});
+it.each(["done", "canceled"] as const)(
+	"opens a %s number directly on its chat's host without an open list row",
+	async status => {
+		item.status = status;
+		publish();
+		openItem(owner, itemPlace(remote.id, remote.device, 7));
+		await mount();
+		expect(itemsV2).toHaveBeenCalledWith("desk", { protocol: 2, action: "itemDetail", bot: "b", id: 7 });
+		expect(document.querySelector('[data-bot-item-page="i"] h2')?.textContent).toBe("#7 Remote item");
+	},
+);
 
 it("rebuilds the expanded archive after a reopen without losing its unread-first order or its shown range", async () => {
 	const local = { ...bot, itemsSeen: 1000 };
@@ -692,7 +689,7 @@ it("rebuilds the expanded archive after a reopen without losing its unread-first
 			</I18nProvider>,
 		),
 	);
-	const section = '[data-bot-items-group="closed"]';
+	const section = '[data-bot-items-group="done"]';
 	const numbers = () =>
 		[...document.querySelectorAll(`${section} [data-bot-item]`)].map(row =>
 			Number(row.getAttribute("data-bot-item")),
@@ -904,10 +901,10 @@ it("deduplicates items already closed in itemsPage against a stale itemsFeed and
 
 	// Expand Closed group and verify #131/#142/#143 only render once in Closed and never in open groups.
 	await vi.waitFor(() => expect(releaseReseed).not.toBeNull());
-	await click('[data-bot-items-group="closed"] [aria-expanded]');
+	await click('[data-bot-items-group="done"] [aria-expanded]');
 	expect(document.querySelector('[data-bot-items-group="working"]')).toBeNull();
 	expect(document.querySelector('[data-bot-items-group="planned"]')).toBeNull();
-	const closedNumbers = [...document.querySelectorAll('[data-bot-items-group="closed"] [data-bot-item]')].map(node =>
+	const closedNumbers = [...document.querySelectorAll('[data-bot-items-group="done"] [data-bot-item]')].map(node =>
 		Number(node.getAttribute("data-bot-item")),
 	);
 	expect(closedNumbers.sort((a, b) => a - b)).toEqual([131, 142, 143]);
@@ -928,4 +925,66 @@ it("puts a project's picture before its name, and nothing on a row without one",
 	delete item.project;
 	await act(async () => publish());
 	expect(document.querySelector("[data-bot-item-project], [data-item-project-mark]")).toBeNull();
+});
+
+it("shows all questions above other waits before Show more and omits canceled work", async () => {
+	const items: Item[] = Array.from({ length: 10 }, (_, i) => ({
+		...item,
+		id: `task-${i}`,
+		number: i + 1,
+		status: i === 0 ? "canceled" : i === 1 ? "waiting" : i === 2 ? "done" : "needs_you",
+	}));
+	useBotsStore.setState({ live: false, state: { bots: [bot], items } });
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<ItemsPane bots={[bot]} owner={bot.id} group={false} />
+			</I18nProvider>,
+		),
+	);
+	const rows = () =>
+		Array.from(document.querySelectorAll('[data-bot-items-group="waiting"] [data-bot-item]'), row =>
+			Number(row.getAttribute("data-bot-item")),
+		);
+	expect(rows().sort((a, b) => a - b)).toEqual([4, 5, 6, 7, 8, 9, 10]);
+	await click('[data-bot-items-group="waiting"] [role=list] > button:last-child');
+	expect(rows().at(-1)).toBe(2);
+	expect(document.querySelector('[data-bot-items-group="done"] [aria-expanded]')?.textContent).toBe("Done1");
+	await click('[data-bot-items-group="done"] [aria-expanded]');
+	expect(document.querySelector('[data-bot-item="1"]')).toBeNull();
+	expect(document.querySelector('[data-bot-item="3"]')).not.toBeNull();
+});
+it("keeps the wait reason beside Paused and leaves approved branches ready to merge", async () => {
+	const paused = {
+		...bot,
+		paused: true,
+		workers: [
+			{ session: "/branch", title: "Test", cwd: "/test", branch: "feature", since: at, state: "idle" as const },
+		],
+	};
+	const items: Item[] = [
+		{ ...item, id: "pause", number: 1, status: "working", wait: { text: "Vendor", at }, links: [] },
+		{
+			...item,
+			id: "approved",
+			number: 2,
+			status: "working",
+			links: [{ kind: "session", ref: "/branch", state: "done" }],
+			reviewPassed: true,
+		},
+	];
+	useBotsStore.setState({ live: false, state: { bots: [paused], items } });
+	await act(async () =>
+		root.render(
+			<I18nProvider>
+				<ItemsPane bots={[paused]} owner={paused.id} group={false} />
+			</I18nProvider>,
+		),
+	);
+	expect(document.querySelector('[data-bot-items-group="waiting"] [data-bot-item="1"]')?.textContent).toContain(
+		"Paused · Vendor",
+	);
+	expect(document.querySelector('[data-bot-items-group="merge"] [data-bot-item="2"]')?.textContent).toContain(
+		"Ready to merge",
+	);
 });

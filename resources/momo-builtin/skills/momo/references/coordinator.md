@@ -41,7 +41,7 @@ Put these in every brief to an implementer or a reviewer. A project's own rules 
 - **Ordinary change**: one review of the whole diff that reports everything at once.
 - **High risk** (user data, security or permissions, migrations, concurrency, release or update paths): one review by a session that did not write it, with the failure to look for named in the brief.
 - **Two rounds at most.** A second round follows only a blocking finding and reads only the fix and the paths it touches. After it the coordinator settles what is left, or asks the user when it is their choice.
-- **What blocks** (`REQUEST_CHANGES`): lost data, a broken security or permission boundary, a crash or a core feature that does not work, with the steps that reach it. Theoretical races, minor edge cases and style are notes or follow-up work and never hold the merge.
+- **What blocks** (`CHANGES_REQUESTED`) includes lost data, a broken security or permission boundary, a crash or a core feature that does not work, with the steps that reach it. Theoretical races, minor edge cases and style are notes or follow-up work and never hold the merge. For a bot item, open the reviewer on the same item. Give the verdict alone on the first line, `APPROVE` on pass or `CHANGES_REQUESTED` on a blocker.
 - **A small final fix** (about 10-30 lines) gets no new round: the coordinator reads it, checks that its targeted tests passed and merges.
 - **A conflict-free merge of the target** into an approved branch needs no new review. Run the targeted checks on the result. Review again only the parts where a conflict was resolved or the target changed the same code.
 - None of this waives a failing check or an approval the project or the user requires.

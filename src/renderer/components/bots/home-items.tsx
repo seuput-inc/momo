@@ -14,14 +14,14 @@ import { useWorkerLinks } from "../../hooks/use-item-links";
 import { cx, formatElapsed, formatTokens } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { linkedItemTitle } from "../../lib/item-links";
-import { useNowTick } from "../../lib/now-tick";
+import { useMinuteTick, useNowTick } from "../../lib/now-tick";
 import { itemSessionRefs } from "../../lib/session-work";
 import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../stores/bots";
 import { cachedItemQuery, queryItems } from "../../stores/item-query";
 import { Badge, IconButton, LinkButton, ListRow } from "../common";
 import { oneLine } from "../layout/work-board/opened-children";
 import { BotAvatar } from "./BotAvatar";
-import { homeItemOrder } from "./bot-home-order";
+import { type HomeWork, homeItemOrder } from "./bot-home-order";
 import { useBusy } from "./bot-kit";
 import { roundedBotRate } from "./bot-rate";
 import {
@@ -29,6 +29,7 @@ import {
 	itemLive,
 	itemWork,
 	itemWorkerIndex,
+	listedItemWork,
 	NO_ITEM_WORKERS,
 	rowSession,
 	workerMark,
@@ -36,15 +37,9 @@ import {
 import { canOpenWorker, openBotWorker, stopBotWorker, workerDisplayTitle } from "./bot-workers";
 import { ItemParticles } from "./ItemParticles";
 import { ItemProjectMark } from "./items/ItemProjectMark";
-import {
-	ItemStatusIcon,
-	ItemWorkBadge,
-	statusName,
-	WorkerStatusIcon,
-	workerStateName,
-	workName,
-} from "./items/ItemStatusIcon";
-import { isClosed } from "./items/item-model";
+import { ItemStatusIcon, ItemWorkBadge, WorkerStatusIcon, workerStateName } from "./items/ItemStatusIcon";
+import { formatSnooze, isClosed, isSnoozed, itemGroupOf } from "./items/item-model";
+import { displayStatus, itemReason, statusName } from "./items/item-status";
 import { WorkerModel } from "./WorkerModel";
 
 /** Done rows the Items section shows before the fold. */
@@ -422,6 +417,7 @@ function WorkingItemRow({
 	bot,
 	item,
 	workers,
+	work,
 	line,
 	fresh,
 	online,
@@ -432,6 +428,7 @@ function WorkingItemRow({
 	bot: Bot;
 	item: ListedItem;
 	workers: ItemWorkers<HomeWorker>;
+	work: HomeWork | undefined;
 	line: ItemLiveLine | undefined;
 	fresh: boolean;
 	online: boolean;
@@ -440,7 +437,6 @@ function WorkingItemRow({
 	onOpen: () => void;
 }) {
 	const t = useT();
-	const work = itemWork(item, workers, line);
 	const pending = work === "review" || work === "merge" || work === "starting" || work === "queued";
 	const reviewing = work === "reviewing";
 	const { worker, live, alone } = rowSession(work, workers, line);
@@ -453,12 +449,13 @@ function WorkingItemRow({
 		? undefined
 		: (live.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
 	const status = pending || reviewing ? work : "working";
-	const label = status === "working" ? statusName("working", t) : workName(status, t);
+	const label = statusName(displayStatus(item.status, work, false, bot.paused), t);
+	const reason = itemReason(item.status, work, bot.paused, t);
 	const activity = pending
 		? label
 		: (callLine(live) ??
 			phaseLabel(live.phase, t) ??
-			(worker && !atWork && !line ? t("bots.workers.state.idle") : t("bots.inspector.itemWorking")));
+			(worker && !atWork && !line ? t("bots.workers.state.idle") : reviewing ? "" : label));
 	const side = pending ? null : (live.progress ?? compactModel);
 	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStopWorker(worker, bot, online));
 	// The item's total is all the work on it, so it is the row's only while one worker has it to itself: a reviewer, or
@@ -488,7 +485,7 @@ function WorkingItemRow({
 					className="min-w-min flex-1 text-sc-sm font-medium text-(--sc-text)! no-underline! after:absolute after:inset-0 after:rounded-(--sc-radius-sm)"
 					data-row-hit=""
 					onClick={onOpen}
-					title={name}
+					title={reason ? `${name} · ${reason}` : name}
 					tone="inherit"
 				>
 					<ItemName item={item} />
@@ -542,7 +539,7 @@ function WorkingItemRow({
 				<span
 					className={pending ? "min-w-max flex-1" : "min-w-[1em] flex-1 truncate"}
 					data-inspector-item-activity
-					title={pending ? undefined : activity}
+					title={pending ? reason : activity}
 				>
 					{pending ? <ItemWorkBadge label={activity} status={status} /> : activity}
 				</span>
@@ -582,35 +579,58 @@ const StaticItemRow = memo(function StaticItemRow({
 	bot,
 	item,
 	group,
+	work,
+	worker,
+	online,
+	snoozed,
 	onOpen,
 }: {
 	bot: Bot;
 	item: ListedItem;
+	work: HomeWork | undefined;
+	worker?: BotWorker;
+	online: boolean;
+	snoozed: boolean;
 	group: boolean;
 	onOpen: (bot: Bot, item: ListedItem) => void;
 }) {
 	const t = useT();
 	const closed = item.status === "done";
+	const status = displayStatus(item.status, work, snoozed, bot.paused);
+	const label = statusName(status, t);
+	const reason = itemReason(item.status, work, bot.paused, t);
+	const reminder =
+		snoozed && item.snoozedUntil
+			? t("bots.items.snooze.rowUntil", { when: formatSnooze(Date.parse(item.snoozedUntil), Date.now()) })
+			: undefined;
+	const detail = [reminder, reason, status === "waiting" && item.wait?.text].filter(Boolean).join(" · ");
 	return (
 		<li className="@container/item">
 			<ListRow
 				className="min-h-8"
-				buttonProps={{ "aria-description": statusName(item.status, t) }}
+				buttonProps={{ "aria-description": label }}
+				actionsOnHover
+				actions={
+					worker && (canOpenWorker(worker, bot) || canStopWorker(worker, bot, online)) ? (
+						<span className="flex items-center gap-0.5" data-inspector-item-actions>
+							<WorkerActions bot={bot} online={online} worker={worker} />
+						</span>
+					) : undefined
+				}
+				description={detail || undefined}
+				tooltip={detail || undefined}
 				leading={
 					<span className="flex items-center gap-1.5">
-						<ItemStatusIcon live status={item.status} />
+						<ItemStatusIcon live muted={snoozed} status={item.status === "needs_you" ? "needs_you" : status} />
 						{group && <BotAvatar bot={bot} size={16} />}
 					</span>
 				}
-				// A done row's mark says it: it carries no status word, and its title steps back.
 				meta={
-					!closed || item.usageTotal || (group && item.project) ? (
-						<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)">
-							{group && <ItemProject item={item} />}
-							{!closed && t(`bots.items.status.${item.status}`)}
-							<ItemTokens total={item.usageTotal} />
-						</span>
-					) : undefined
+					<span className="flex items-center gap-2 text-sc-xs text-(--sc-text-muted)">
+						{group && <ItemProject item={item} />}
+						{label}
+						<ItemTokens total={item.usageTotal} />
+					</span>
 				}
 				onClick={() => onOpen(bot, item)}
 				rowProps={closed ? { "data-inspector-done-item": item.id } : { "data-inspector-open-item": item.id }}
@@ -648,7 +668,9 @@ export function useHomeItems(bot: Bot, { active, earlier }: { active: boolean; e
 		[closedIds, items],
 	);
 	const open = items.filter(item => !item.closedAt && !isClosed(item.status) && !closedIds.has(item.id));
-	const needs = itemsNeedingYou(open, null, Date.now());
+	const now = Date.now();
+	useMinuteTick(active && open.some(item => isSnoozed(item, now)));
+	const needs = itemsNeedingYou(open, null, now);
 	const needed = new Set(needs);
 	const unasked = open.filter(item => !needed.has(item));
 
@@ -689,8 +711,10 @@ export function useHomeItems(bot: Bot, { active, earlier }: { active: boolean; e
 	const unlinkedWorkers = unlinked.filter(worker => !archived.sessions.has(workerKey(worker)));
 	const unlinkedTitle = (worker: BotWorker) => linkedItemTitle(workerLinks, workerKey(worker));
 	const workersOf = (item: ListedItem) => linked.get(item) ?? NO_ITEM_WORKERS;
-	const workOf = (item: ListedItem) => itemWork(item, workersOf(item), home.liveByItem.get(item.id));
-	const rest = homeItemOrder(unasked, workOf);
+	const workOf = (item: ListedItem) =>
+		listedItemWork(item, workersOf(item), home.liveByItem.get(item.id) ?? (home.authoritative ? false : undefined));
+	const groupOf = (item: ListedItem) => itemGroupOf(item, now, workOf(item), bot.paused);
+	const rest = homeItemOrder(unasked, workOf, () => bot.paused, now);
 
 	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
 	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).
@@ -746,8 +770,13 @@ export function useHomeItems(bot: Bot, { active, earlier }: { active: boolean; e
 		unlinkedTitle,
 		workersOf,
 		workOf,
+		groupOf,
+		now,
 		/** Whether an item reads as one at work, in two lines. */
-		atWork: (item: ListedItem) => item.status === "working" || (!isClosed(item.status) && workOf(item) !== undefined),
+		atWork: (item: ListedItem) => {
+			const group = groupOf(item);
+			return group === "working" || group === "review" || group === "merge";
+		},
 	};
 }
 
@@ -769,8 +798,29 @@ export function HomeItemRow({
 	onOpen: (bot: Bot, item: ListedItem) => void;
 }) {
 	const { bot, home, online } = list;
-	if (!list.atWork(item)) return <StaticItemRow bot={bot} group={group} item={item} onOpen={onOpen} />;
+	const work = list.workOf(item);
+	const snoozed = isSnoozed(item, list.now);
+	const queued = item.status === "working" && work === "queued" && !snoozed && !bot.paused;
 	const line = home.liveByItem.get(item.id);
+	const workers = list.workersOf(item);
+	if (!queued && !list.atWork(item)) {
+		// A pause or reminder changes the item's label, not which session Open and Stop reach.
+		const phase = actions && !isClosed(item.status) ? itemWork(item, workers, line) : undefined;
+		const worker =
+			actions && (item.status === "working" || phase) ? rowSession(phase, workers, line).worker : undefined;
+		return (
+			<StaticItemRow
+				bot={bot}
+				group={group}
+				item={item}
+				onOpen={onOpen}
+				online={online}
+				snoozed={snoozed}
+				work={work}
+				worker={worker}
+			/>
+		);
+	}
 	return (
 		<WorkingItemRow
 			actions={actions}
@@ -781,7 +831,8 @@ export function HomeItemRow({
 			line={line}
 			onOpen={() => onOpen(bot, item)}
 			online={online}
-			workers={list.workersOf(item)}
+			work={work}
+			workers={workers}
 		/>
 	);
 }

@@ -829,9 +829,18 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 			});
 		}
 		expect(itemWork(row({}), { worker: built }, { phase: "starting" })).toBe("starting");
-		expect(botWorkCounts([row({ status: "planned", startup: "queued" })]).counts).toMatchObject({
+		expect(botWorkCounts([row({ status: "planned" })], [{ ...built, startup: "starting" }]).counts).toMatchObject({
+			working: 1,
 			planned: 0,
-			waiting: 1,
+		});
+		expect(botWorkCounts([row({ status: "planned" })], [{ ...built, startup: "queued" }]).counts).toMatchObject({
+			working: 0,
+			waiting: 0,
+			planned: 1,
+		});
+		expect(botWorkCounts([row({ status: "planned", startup: "queued" })]).counts).toMatchObject({
+			planned: 1,
+			waiting: 0,
 		});
 	});
 
@@ -853,10 +862,34 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 		const linked = row({ links: [...row({}).links, { kind: "session", ref: look.session, state: "working" }] });
 		for (const item of [row({}), linked]) {
 			const { counts, details } = botWorkCounts([item], [built, look]);
-			expect(counts).toEqual({ needs_you: 0, review: 1, working: 0, waiting: 0, planned: 0 });
+			expect(counts).toEqual({ merge: 0, review: 1, working: 0, waiting: 0, planned: 0 });
 			expect(details).toMatchObject({ reviewing: 1, merge: 0 });
 		}
 		// Its item closed: the session still at work counts by itself.
 		expect(botWorkCounts([row({ status: "done" })], [built, look]).counts.working).toBe(1);
+	});
+
+	it("counts the displayed item state on a paused bot and omits canceled work", () => {
+		const items = [
+			row({ reviewPassed: true }),
+			row({ id: "other", links: [] }),
+			row({ id: "question", links: [], status: "needs_you" }),
+			row({ id: "removed", links: [], status: "canceled" }),
+		];
+		expect(botWorkCounts(items, [built], true).counts).toEqual({
+			working: 0,
+			waiting: 2,
+			planned: 0,
+			review: 0,
+			merge: 1,
+		});
+	});
+
+	it("returns a snoozed working item to its group when its reminder is due", () => {
+		const snoozedUntil = "2026-01-01T00:00:00Z";
+		const wake = Date.parse(snoozedUntil);
+		const items = [row({ snoozedUntil })];
+		expect(botWorkCounts(items, [built], false, wake - 1).counts).toMatchObject({ waiting: 1, review: 0 });
+		expect(botWorkCounts(items, [built], false, wake).counts).toMatchObject({ waiting: 0, review: 1 });
 	});
 });

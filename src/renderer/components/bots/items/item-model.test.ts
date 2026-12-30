@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { Item, ItemEvent } from "../../../../shared/bots";
+import { botItemsEn } from "../../../locales/bot-items.en";
+import { botItemsKo } from "../../../locales/bot-items.ko";
 import {
 	answersText,
 	formatSnooze,
@@ -10,6 +12,7 @@ import {
 	walkOrder,
 	writeAnswer,
 } from "./item-model";
+import { displayStatus, ITEM_GROUPS, itemReason, statusName } from "./item-status";
 
 const NOW = new Date(2026, 10, 25, 10, 30).getTime(); // a Wednesday, 10:30 local
 
@@ -35,7 +38,7 @@ function item(number: number, patch: Partial<Item> = {}): Item {
 }
 
 describe("groupItems", () => {
-	it("files snoozed and stale items apart, closed last, and puts unseen first within a group", () => {
+	it("keeps stale and snoozed items in their groups, done last, and puts unseen first within a group", () => {
 		const later = new Date(NOW + 3_600_000).toISOString();
 		const groups = groupItems(
 			[
@@ -50,11 +53,11 @@ describe("groupItems", () => {
 			NOW,
 		);
 		expect(groups.working.map(entry => entry.number)).toEqual([2, 1]);
-		expect(groups.snoozed.map(entry => entry.number)).toEqual([3]);
-		expect(groups.stale.map(entry => entry.number)).toEqual([4]);
+		expect(groups.planned.filter(row => row.snoozedUntil).map(entry => entry.number)).toEqual([3]);
+		expect(groups.planned.filter(row => row.stale).map(entry => entry.number)).toEqual([4]);
 		// A closed item is never snoozed, whatever its wake time says.
-		expect(groups.closed.map(entry => entry.number)).toEqual([5]);
-		expect(walkOrder(groups)).toEqual(["i6", "i2", "i1", "i3", "i4", "i5"]);
+		expect(groups.done.map(entry => entry.number)).toEqual([5]);
+		expect(walkOrder(groups)).toEqual(["i6", "i2", "i1", "i4", "i3", "i5"]);
 	});
 });
 
@@ -132,4 +135,31 @@ describe("formatSnooze", () => {
 		expect(formatSnooze(at(27), NOW)).toMatch(/^Fri 6:00\sPM$/);
 		expect(formatSnooze(new Date(2026, 11, 20, 18).getTime(), NOW)).toMatch(/^Dec 20, 6:00\sPM$/);
 	});
+});
+
+it("projects the six board groups without changing the assigned status", () => {
+	expect(ITEM_GROUPS).toEqual(["waiting", "working", "review", "merge", "planned", "done"]);
+	expect(displayStatus("working")).toBe("working");
+	expect(displayStatus("working", "running", false, true)).toBe("waiting");
+	expect(itemReason("working", "running", true, key => key)).toBe("bots.items.paused");
+	expect(displayStatus("working", "review", false, true)).toBe("review");
+	expect(displayStatus("working", "reviewing")).toBe("review");
+	expect(displayStatus("working", "merge", false, true)).toBe("merge");
+	expect(displayStatus("working", "queued")).toBe("waiting");
+	expect(displayStatus("working", undefined, true)).toBe("waiting");
+	expect(displayStatus("planned", "queued", true, true)).toBe("planned");
+	expect(displayStatus("planned", "starting")).toBe("working");
+	expect(displayStatus("waiting")).toBe("waiting");
+	expect(displayStatus("needs_you")).toBe("waiting");
+	expect(displayStatus("done")).toBe("done");
+	const before = item(1, { status: "planned", after: "dependency" });
+	expect(groupItems([before], () => 0, NOW).planned).toEqual([before]);
+});
+
+it("uses only the six localized status names across board groups", () => {
+	const names = (locale: Record<string, string>) => ITEM_GROUPS.map(status => statusName(status, key => locale[key]));
+	expect(names(botItemsKo)).toEqual(["대기", "진행중", "검토중", "병합대기", "예정", "완료"]);
+	expect(names(botItemsEn)).toEqual(["Waiting", "In progress", "In review", "Ready to merge", "Planned", "Done"]);
+	expect(statusName("needs_you", key => botItemsKo[key])).toBe("대기");
+	expect(statusName("canceled", key => botItemsKo[key])).toBe("");
 });
