@@ -3,7 +3,9 @@
 use strict;
 use warnings;
 use Cwd qw(getcwd);
-use File::Path qw(make_path);
+use File::Basename qw(dirname);
+use File::Find qw(find);
+use File::Path qw(make_path remove_tree);
 use File::Spec;
 use File::Temp qw(tempdir);
 use FindBin;
@@ -13,6 +15,8 @@ use Test::More;
 plan skip_all => 'macOS only' unless $^O eq 'darwin';
 require "$FindBin::Bin/momo-backup.command";
 
+die "usage: $0 [--test-backup-volume]\n" if @ARGV && (@ARGV != 1 || $ARGV[0] ne '--test-backup-volume');
+my $external = @ARGV;
 my $tmp = tempdir(DIR => $ENV{MOMO_SCRATCH_DIR} // File::Spec->tmpdir, CLEANUP => 1);
 my $home = "$tmp/home";
 my $out = "$tmp/저장 폴더";
@@ -78,8 +82,8 @@ sub run_tool {
     return ($status, $lines);
 }
 sub fails {
-    my ($why, $reason, $destination) = @_;
-    my ($status, $lines) = run_tool('--backup', $destination // $out);
+    my ($why, $reason, $destination, @options) = @_;
+    my ($status, $lines) = run_tool('--backup', $destination // $out, @options);
     is($status, 1, $why);
     like($lines, $reason, 'reason reported');
     unlike($lines, qr/검증 성공/, 'no success message');
@@ -119,8 +123,13 @@ $process = 'momo-backup.command';
         return '/bin/sh';
     };
     fails('unsupported disk', qr/exFAT/);
+    fails('opt-in still rejects exFAT', qr/exFAT/, $out, '--allow-unowned');
+    $info = '<key>FilesystemType</key><string>apfs</string>';
+    fails('unknown ownership', qr/소유권 설정을 확인/, $out, '--allow-unowned');
     $info = '<key>FilesystemType</key><string>apfs</string><key>GlobalPermissionsEnabled</key><false/>';
     fails('ownership disabled', qr/소유권이 꺼져.*소유권이 켜진 디스크/);
+    fails('wrong option', qr/전체 경로/, $out, '--typo');
+    fails('requires explicit absolute path', qr/전체 경로/, '.', '--allow-unowned');
 }
 fails('destination inside source', qr/원본 폴더 밖/, $db);
 is_deeply([children($out)], [], 'no destination created by preflight');
@@ -212,4 +221,141 @@ ok(-S "$profile.saved/control/control.sock", 'old socket left with moved-aside p
 ok(!lstat("$profile/control/control.sock"), 'no socket restored');
 is(read_data("$profile/control/ordinary.sock"), 'regular file', 'regular .sock file restored');
 for ('', '-wal', '-shm', '-journal') { is(read_data("$db/fake.db$_"), "test$_", "restored fake.db$_") }
+
+# Independent byte-for-byte comparison, including directories and link targets.
+sub contents {
+    my ($base) = @_;
+    my %tree;
+    find({no_chdir => 1, wanted => sub {
+        my $path = $File::Find::name;
+        my $name = substr($path, length($base));
+        $tree{$name} = -l $path ? ['link', readlink $path] : -d $path ? ['dir'] : ['file', read_data($path)];
+    }}, $base);
+    return \%tree;
+}
+
+my @credentials = qw(
+    profile/accounts/codex/a/auth.json
+    profile/accounts/codex/b/.reauth-login/auth.json
+    profile/accounts/codex/b/login_123/auth.json
+    profile/accounts/codex/b/auth.json.123-456.tmp
+    profile/accounts/claude_code/c/.credentials.json
+    profile/accounts/antigravity/d/.gemini/antigravity-cli/antigravity-oauth-token
+    profile/accounts/.vault/master.key
+    profile/accounts/.vault/e.enc
+    profile/accounts/omp/f/auth.json
+    profile/control/token
+    profile/remote-identity.json
+    profile/web-serve-secret.json
+    profile/update-token.bin
+    profile/safe-storage.key
+    dot-momo/mcp-auth.json
+    ai-memory/auth-tokens/default
+    ai-memory/auth-token
+    ai-memory/auth-header
+    ai-memory/auth.json
+    omp-agent/auth.json
+);
+my @ordinary = qw(
+    profile/accounts.json
+    profile/bots.json
+    profile/items.json
+    profile/items.sqlite3
+    profile/items.sqlite3-wal
+    profile/agent-journals/bot/chat.jsonl
+    profile/agent-attachments/auth.json
+    profile/rooms.json
+    profile/room-files/test/.credentials.json
+    profile/accounts/codex/a/config.toml
+    profile/accounts/codex/a/sessions/chat.jsonl
+    profile/accounts/claude_code/c/projects/p/chat.jsonl
+    profile/accounts/antigravity/d/.gemini/antigravity-cli/conversations/test
+    profile/accounts/omp/f/agent.db
+    profile/accounts/omp/f/agent.db-wal
+    profile/accounts/omp/f/sessions/session.jsonl
+    dot-momo/bots/test/memory/journal/entry.md
+    dot-momo/mcp.json
+    ai-memory/db/memory.sqlite
+    chats/attachments/auth.json
+    chats/room/history.jsonl
+    omp-work/history.jsonl
+    omp-agent/agent.db
+    omp-agent/sessions/chat.jsonl
+);
+sub original {
+    my ($label, $relative) = split '/', $_[0], 2;
+    return "$roots->{$label}/$relative";
+}
+make_path(dirname(original($_))) for @ordinary, @credentials;
+write_data(original($_), "fixture\0$_") for @ordinary;
+my %expected = map { $_ => contents($roots->{$_}) } keys %$roots;
+write_data(original($_), "fake login $_") for @credentials;
+my $full = "$tmp/private";
+make_path($full);
+($status, $report) = run_tool('--backup', $full);
+is($status, 0, 'private backup still includes credentials') or diag $report;
+my ($private) = children($full);
+is(read_data("$full/$private/profile/accounts/codex/a/auth.json"), "fake login profile/accounts/codex/a/auth.json",
+    'private login retained');
+ok(!-e "$full/$private/excluded-login-files.txt", 'no private exclusion list');
+
+sub test_shared {
+    my ($parent) = @_;
+    fails('ownership off without opt-in', qr/소유권이 꺼져/, $parent);
+    is_deeply([children($parent)], [], 'refusal writes nothing');
+    my ($code, $log) = run_tool('--backup', $parent, '--allow-unowned');
+    is($code, 0, 'explicit opt-in succeeds') or BAIL_OUT($log);
+    like($log, qr/드라이브를 연결할 수 있는 사람.*읽을 수/, 'readability warning');
+    like($log, qr/agent\.db.*토큰/, 'mixed data warning');
+    my @folders = children($parent);
+    is(scalar @folders, 1, 'only one new folder');
+    my $folder = $folders[0];
+    like($folder, qr/^Momo-Mac-[0-9A-F-]+$/i, 'unique completed folder');
+    my $saved = "$parent/$folder";
+    is_deeply([sort split /\n/, read_data("$saved/excluded-login-files.txt")], [sort @credentials],
+        'manifest lists only excluded paths');
+    is_deeply([children($saved)], [sort(keys %expected, 'excluded-login-files.txt')], 'only expected roots and manifest');
+    for my $path (@credentials) {
+        ok(!lstat("$saved/$path"), "excluded $path");
+        is(read_data(original($path)), "fake login $path", 'original retained');
+    }
+    {
+        local *backup_name = sub { $folder };
+        fails('existing destination', qr/같은 이름/, $parent, '--allow-unowned');
+        is_deeply([children($parent)], [$folder], 'collision leaves no second folder');
+    }
+    local $ENV{HOME} = "$tmp/restored";
+    my $bot = "$ENV{HOME}/.momo/bots/test";
+    make_path($bot, "$ENV{HOME}/.omp/bots");
+    my $id = identity($bot);
+    is_deeply([restore_bots($saved)], [0, 0], 'restore shared copy using guide');
+    is(identity($bot), $id, 'existing bot kept');
+    for my $label (sort keys %expected) {
+        my $path = $ENV{HOME} . substr($roots->{$label}, length($home));
+        if ($label !~ /^(?:dot-momo|omp-bots)$/) {
+            make_path(dirname($path));
+            is(system('/bin/cp', '-Rp', "$saved/$label", $path), 0, "restore shared $label");
+        }
+        is_deeply(contents($path), $expected{$label}, "all names and bytes restored for $label");
+    }
+}
+
+if ($external) {
+    my $mount = '/Volumes/BACKUP';
+    die "Expected a mounted BACKUP\n" unless -d $mount && !-l $mount && (stat $mount)[0] != (stat '/Volumes')[0];
+    volume($mount, 1);
+    my $parent = tempdir('Momo-test-XXXXXXXX', DIR => $mount, CLEANUP => 1);
+    note("Testing in $parent");
+    test_shared($parent);
+    remove_tree($parent);
+    ok(!lstat($parent) && $!{ENOENT}, 'removed this test folder from BACKUP');
+} else {
+    my $command = \&command;
+    local *command = sub {
+        return '<key>FilesystemType</key><string>apfs</string><key>GlobalPermissionsEnabled</key><false/>'.
+               '<key>VolumeAllocationBlockSize</key><integer>4096</integer>' if $_[0] eq '/usr/sbin/diskutil';
+        return $command->(@_);
+    };
+    test_shared(tempdir(DIR => $tmp));
+}
 done_testing();
