@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
-use super::super::host::Deadline;
+use super::super::host::{Deadline, SessionPin};
 use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
 use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
@@ -1294,7 +1294,13 @@ impl AgentControl {
             .cloned()
     }
 
-    async fn check_local_recipient(&self, room: &RoomRecord, ask: &RoomAsk) -> R<()> {
+    async fn check_local_recipient(
+        &self,
+        room: &RoomRecord,
+        ask: &RoomAsk,
+        tab_id: &str,
+        pin: &SessionPin,
+    ) -> R<()> {
         let Some(bot) = self
             .room_members_of(room)
             .into_iter()
@@ -1310,7 +1316,26 @@ impl AgentControl {
         let Some(post) = room.messages.iter().find(|post| post.seq == ask.seq) else {
             return fail("The group no longer has that question.");
         };
-        self.check_member_folders(&post.author, files).await
+        self.check_member_folders(&post.author, files).await?;
+        // Use the same session pin for the folder check and the mail.
+        for path in &files.paths {
+            let args = json!({"tabId":tab_id, "expected":pin, "path":path, "copied":files.sender.is_some()});
+            if !self
+                .host
+                .ask::<Value>("folderHeld", args)
+                .await
+                .is_ok_and(|v| v["held"] == true)
+            {
+                return fail("The receiving chat did not confirm the attached folder.");
+            }
+        }
+        let Some(current) = self.room_with_member_files(ask) else {
+            return fail("The group no longer has that question.");
+        };
+        if self.member_files_for(&current, ask.seq, &bot)? != Some(files) {
+            return fail("The question's attachments changed.");
+        }
+        Ok(())
     }
 
     /// Hands a kept question to the tab `tab_id` of its chat, under the member's gate. Its answer, when the chat took it:
@@ -1341,10 +1366,14 @@ impl AgentControl {
                 return None;
             }
         };
+        let pin = self.host.pin_at(tab_id, chat, None);
         if !turn.delivered
             && let Some(room) = self.room_with_member_files(ask)
-            && let Err(error) = self.check_local_recipient(&room, ask).await
+            && let Err(error) = self.check_local_recipient(&room, ask, tab_id, &pin).await
         {
+            if self.host.port().is_closed() {
+                return None;
+            }
             self.room_end(ask, "failed", Some(error.message()));
             self.bots_changed();
             return None;
@@ -1363,7 +1392,6 @@ impl AgentControl {
         self.room_sending(ask, tab.as_ref());
         let before = tab.and_then(|tab| tab.last_run);
         room_feeds::bind(tab_id, &ask.room, &ask.bot, false);
-        let pin = self.host.pin_at(tab_id, chat, None);
         let (content, details) = (&mail.content, &mail.details);
         let sent = self
             .host

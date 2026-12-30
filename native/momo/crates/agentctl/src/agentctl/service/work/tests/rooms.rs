@@ -196,6 +196,12 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             })
         }
         "roomMedia" => Some(files::media(args)),
+        "folderHeld" => {
+            let chat = args["expected"]["sessionPath"].as_str().unwrap();
+            let known = chats.lock().unwrap().contains_key(chat) && args["tabId"] == tab_id(chat);
+            let path = std::path::Path::new(args["path"].as_str().unwrap());
+            Some(json!({"held":known && path.is_dir() && !path.ends_with("unconfirmed")}))
+        }
         "selectModel" => Some(Value::Null),
         "botsCommand" if args["request"]["action"] == "roomFile" => {
             Some(files::host_takes(&args["request"]))
