@@ -55,8 +55,9 @@ import { queueTurnSelection } from "../../../stores/turn-selection";
 import { useUiStore } from "../../../stores/ui";
 import { type FakeMic, FakeStream, installFakeMic, uninstallFakeMic } from "../../../test-support/dictation";
 import { CoordinatorModelPicker } from "../../dialogs/CoordinatorModelPicker";
-// Loaded up front: the first picture otherwise waits for its chunk, longer than a flush on a busy machine.
+// A cold image or file intake chunk can outlast a flush on a busy runner.
 import "./attach-image";
+import "./composer-file-intake";
 import { preloadDictationViews } from "./ComposerUnderField";
 import { preloadComposerExtras, preloadComposerMenuViews } from "./composer-extras";
 import { InputArea } from "./InputArea";
