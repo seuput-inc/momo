@@ -23,6 +23,48 @@ async fn scan(root: &Path, roots: &[&str], include: &[&str]) -> Selection {
     .unwrap()
 }
 
+#[cfg(windows)]
+#[tokio::test]
+async fn a_writer_blocks_scan_and_pack_until_the_same_file_is_closed() {
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path().canonicalize().unwrap();
+    fs::create_dir(root.join("reports")).unwrap();
+    let path = root.join("reports/data.txt");
+    fs::write(&path, b"original").unwrap();
+    let plan = scan(&root, &["reports"], &[]).await;
+
+    // The writer allows reads. The attachment's own share mode must still reject it.
+    let writer = fs::File::options().write(true).open(&path).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), b"original");
+    assert!(matches!(
+        Folders::pack(root.clone(), vec!["reports".into()]).await,
+        Err(Unsent {
+            error: Refusal::FileInUse,
+            ..
+        })
+    ));
+    assert!(matches!(plan.pack().await, Err(Refusal::FileInUse)));
+    drop(writer);
+
+    let packed = Folders::pack(root, vec!["reports".into()])
+        .await
+        .unwrap()
+        .packed;
+    let dest = tempfile::tempdir().unwrap();
+    unpack(
+        packed.archive.into_std().await,
+        packed.offer,
+        dest.path().canonicalize().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        fs::read(dest.path().join("reports/data.txt")).unwrap(),
+        b"original"
+    );
+    assert_eq!(fs::read(path).unwrap(), b"original");
+}
+
 #[tokio::test]
 async fn folders_round_trip_empty_deep_and_both_korean_spellings() {
     let source = tempfile::tempdir().unwrap();

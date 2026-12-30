@@ -264,7 +264,7 @@ impl Selection {
                 };
                 let opened = (|| {
                     let (parent, name) = Dir::open(&plan.root)?.parent(&source)?;
-                    let file = parent.child(name)?;
+                    let file = parent.source_child(name)?;
                     let before = stamp(&file)?;
                     Ok((parent, name, file, before))
                 })();
@@ -480,7 +480,7 @@ impl Selection {
 
     fn checked(&self, item: &Source) -> Result<File, Refusal> {
         let (parent, name) = Dir::open(&self.root)?.parent(&item.source)?;
-        let file = parent.child(name)?;
+        let file = parent.source_child(name)?;
         if stamp(&file)? != item.before {
             return Err(Refusal::SourceChanged);
         }
@@ -509,8 +509,14 @@ impl Selection {
         let path_bytes = selected().map(|s| s.path().len() as u64).sum();
         let mut zip = archive::Writer::new(totals, path_bytes)?;
         let mut entries = Vec::new();
+        let checked = |item| {
+            self.checked(item).map_err(|error| match error {
+                Refusal::FileInUse => Refusal::FileInUse,
+                _ => Refusal::SourceChanged,
+            })
+        };
         for item in selected() {
-            let file = self.checked(item).map_err(|_| Refusal::SourceChanged)?;
+            let file = checked(item)?;
             let path = item.path().to_owned();
             entries.push(if item.before.directory {
                 zip.directory(&path)?;
@@ -526,7 +532,7 @@ impl Selection {
             });
         }
         for item in selected() {
-            self.checked(item).map_err(|_| Refusal::SourceChanged)?;
+            checked(item)?;
         }
         zip.finish(entries, totals, omitted, self.id, self.destination)
     }

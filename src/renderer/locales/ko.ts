@@ -774,6 +774,7 @@ export const ko: Record<string, string> = {
 	"folders.unsupported": "폴더를 보내려면 두 기기에서 Momo를 업데이트하세요.",
 	"folders.interrupted": "전송이 중단됐어요. 연결을 확인하고 다시 시도하세요.",
 	"folders.changed": "폴더가 변경됐어요. 다시 검토하세요.",
+	"folders.fileInUse": "폴더 안의 파일이 사용 중이에요. 파일을 닫고 다시 시도하세요.",
 	"folders.cancelled": "전송 취소됨",
 	"folders.stop": "전송 중지",
 	"folders.space": "전송에 필요한 저장 공간이 부족해요.",

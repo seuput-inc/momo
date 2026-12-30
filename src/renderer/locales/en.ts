@@ -777,6 +777,7 @@ export const en: Record<string, string> = {
 	"folders.unsupported": "Update Momo on both computers to send folders.",
 	"folders.interrupted": "Transfer interrupted. Check the connection and try again.",
 	"folders.changed": "The folder changed. Review it again.",
+	"folders.fileInUse": "A file in this folder is in use. Close the file and try again.",
 	"folders.cancelled": "Transfer cancelled",
 	"folders.stop": "Stop transfer",
 	"folders.space": "Not enough disk space for this transfer.",

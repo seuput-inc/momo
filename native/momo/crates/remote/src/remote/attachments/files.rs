@@ -70,7 +70,7 @@ impl Dir {
         };
         #[cfg(windows)]
         let mut dir = Self {
-            file: win_open(root, 1)?,
+            file: win_open(root, 1, Refusal::from)?,
             path: root.to_owned(),
             guards: Vec::new(),
         };
@@ -101,7 +101,7 @@ impl Dir {
                 return Err(Refusal::UnsafePath);
             }
             dir.guards.push(pin);
-            dir.file = win_open(&dir.path, READ_WRITE)?;
+            dir.file = win_open(&dir.path, READ_WRITE, Refusal::from)?;
             Ok(dir)
         }
         #[cfg(unix)]
@@ -127,7 +127,7 @@ impl Dir {
             let mut guards = self.guards;
             // The open child now keeps its parent nonempty. Allow sibling
             // replacements (e.g. prefs.json) without a gap in rename protection.
-            guards.push(win_open(&self.path, READ_WRITE)?);
+            guards.push(win_open(&self.path, READ_WRITE, Refusal::from)?);
             drop(self.file);
             guards
         };
@@ -159,8 +159,16 @@ impl Dir {
         }
         #[cfg(windows)]
         {
-            win_open(&self.path.join(name), 1)
+            win_open(&self.path.join(name), 1, Refusal::from)
         }
+    }
+
+    /// Only a conflict opening a selected entry can tell the sender to close a file.
+    pub fn source_child(&self, name: &str) -> Result<File, Refusal> {
+        #[cfg(windows)]
+        return win_open(&self.path.join(name), 1, win_source_error);
+        #[cfg(unix)]
+        self.child(name)
     }
 
     pub fn children(
@@ -226,14 +234,27 @@ impl Dir {
     }
 }
 
+#[cfg(any(windows, test))]
+fn win_source_error(error: std::io::Error) -> Refusal {
+    match error.raw_os_error() {
+        Some(32) => Refusal::FileInUse, // ERROR_SHARING_VIOLATION
+        _ => error.into(),
+    }
+}
+
 #[cfg(windows)]
-fn win_open(path: &Path, sharing: u32) -> Result<File, Refusal> {
+fn win_open(
+    path: &Path,
+    sharing: u32,
+    on_error: fn(std::io::Error) -> Refusal,
+) -> Result<File, Refusal> {
     use std::os::windows::fs::OpenOptionsExt;
     let file = File::options()
         .read(true)
         .share_mode(sharing)
         .custom_flags(0x0200_0000 | 0x0020_0000)
-        .open(path)?;
+        .open(path)
+        .map_err(on_error)?;
     if crate::fs::disk::linked(&file.metadata()?) {
         return Err(Refusal::Link);
     }
@@ -246,4 +267,21 @@ fn win_open(path: &Path, sharing: u32) -> Result<File, Refusal> {
         return Err(Refusal::UnsupportedName);
     }
     Ok(file)
+}
+
+#[test]
+fn only_a_windows_source_sharing_violation_reports_a_busy_file() {
+    use std::io::Error;
+    let refusal = win_source_error(Error::from_raw_os_error(32));
+    assert_eq!(
+        serde_json::to_value(refusal).unwrap(),
+        serde_json::json!({"reason":"fileInUse"})
+    );
+    for code in [2, 5, 33] {
+        assert_eq!(
+            win_source_error(Error::from_raw_os_error(code)),
+            Refusal::Io
+        );
+    }
+    assert_eq!(Refusal::from(Error::from_raw_os_error(32)), Refusal::Io);
 }
