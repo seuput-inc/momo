@@ -45,12 +45,25 @@ pub struct Selection {
 
 struct Source {
     source: String,
-    path: String,
+    path_start: usize,
     before: Stamp,
     secret: bool,
 }
 
+impl Source {
+    fn path(&self) -> &str {
+        &self.source[self.path_start..]
+    }
+}
+
 pub(super) const PATH_BUDGET: usize = 64 * 1024 * 1024;
+
+fn charge_path(budget: &mut usize, source: &str) -> Result<(), Refusal> {
+    *budget = budget
+        .checked_sub(source.len() + 128)
+        .ok_or(Refusal::InvalidManifest)?;
+    Ok(())
+}
 
 pub(super) fn portable(path: &str) -> Result<String, Refusal> {
     let parts = relative_parts(path).ok_or(Refusal::UnsafePath)?;
@@ -220,21 +233,17 @@ impl Selection {
             };
             let mut pending = Vec::new();
             let mut budget = PATH_BUDGET;
-            let mut queue = |pending: &mut Vec<(String, String)>, source: String, path: String| {
-                budget = budget
-                    .checked_sub(source.len() + path.len() + 128)
-                    .ok_or(Refusal::InvalidManifest)?;
-                pending.push((source, path));
-                Ok(())
-            };
+            // Each payload path is a suffix of its workspace-relative source.
+            // Descendants inherit the same UTF-8 byte boundary.
             for source in roots {
-                let name = source.rsplit('/').next().unwrap_or_default().to_owned();
-                queue(&mut pending, source, name)?;
+                let start = source.rfind('/').map_or(0, |i| i + 1);
+                charge_path(&mut budget, &source)?;
+                pending.push((source, start));
             }
-            let mut seen = HashMap::new();
+            let mut seen = HashMap::<String, usize>::new();
             let mut collisions = HashSet::new();
-            while let Some((source, path)) = pending.pop() {
-                let key = match portable(&path) {
+            while let Some((source, path_start)) = pending.pop() {
+                let key = match portable(&source[path_start..]) {
                     Ok(k) if portable(&source).is_ok() => k,
                     _ => {
                         plan.problems.push(Problem {
@@ -273,16 +282,15 @@ impl Selection {
                     });
                     continue;
                 }
-                if let Some(first) = seen.insert(key, source.clone()) {
-                    collisions.extend([first, source.clone()]);
+                if let Some(first) = seen.insert(key, plan.files.len()) {
+                    collisions.extend([plan.files[first].source.clone(), source.clone()]);
                 }
                 if before.directory {
                     parent.children(name, &file, |child| {
-                        queue(
-                            &mut pending,
-                            format!("{source}/{child}"),
-                            format!("{path}/{child}"),
-                        )
+                        let child = format!("{source}/{child}");
+                        charge_path(&mut budget, &child)?;
+                        pending.push((child, path_start));
+                        Ok(())
                     })?;
                 }
                 let secret = sensitive(&source, before.directory);
@@ -294,7 +302,7 @@ impl Selection {
                 }
                 plan.files.push(Source {
                     source,
-                    path,
+                    path_start,
                     before,
                     secret,
                 });
@@ -318,7 +326,7 @@ impl Selection {
                 }));
             plan.problems.sort_by(|a, b| a.source.cmp(&b.source));
             plan.omitted.sort_by(|a, b| a.source.cmp(&b.source));
-            plan.files.sort_by(|a, b| a.path.cmp(&b.path));
+            plan.files.sort_by(|a, b| a.path().cmp(b.path()));
             Ok(plan)
         })
         .await
@@ -390,12 +398,12 @@ impl Selection {
             return Err(Refusal::NothingToSend { omitted });
         }
         totals.check()?;
-        let path_bytes = selected().map(|s| s.path.len() as u64).sum();
+        let path_bytes = selected().map(|s| s.path().len() as u64).sum();
         let mut zip = archive::Writer::new(totals, path_bytes)?;
         let mut entries = Vec::new();
         for item in selected() {
             let file = self.checked(item).map_err(|_| Refusal::SourceChanged)?;
-            let path = item.path.clone();
+            let path = item.path().to_owned();
             entries.push(if item.before.directory {
                 zip.directory(&path)?;
                 Entry::Directory { path }
@@ -414,4 +422,20 @@ impl Selection {
         }
         zip.finish(entries, totals, omitted, self.id, self.destination)
     }
+}
+
+#[test]
+fn regression_shared_paths_fit_the_manifest_budget() {
+    let mut budget = PATH_BUDGET;
+    let mut path = String::new();
+    for n in [33, 33, 29] {
+        path.push_str(&"가".repeat(n));
+        charge_path(&mut budget, &path).unwrap();
+        path.push('/');
+    }
+    for i in 0..95_000 {
+        let file = format!("{path}{i:05}.txt");
+        charge_path(&mut budget, &file).unwrap();
+    }
+    assert!(charge_path(&mut 1, "a").is_err());
 }

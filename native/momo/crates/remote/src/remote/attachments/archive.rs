@@ -10,7 +10,10 @@ use std::{
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
-    sync::Mutex,
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -243,9 +246,28 @@ fn manifest(zip: &mut ZipArchive<BufReader<File>>, offer: &Offer) -> Result<Vec<
     Ok(entries)
 }
 
+// Publish progress only after the file accepted the bytes, including
+// partial writes within a large member.
+struct Output<'a>(&'a mut File, &'a AtomicU64);
+impl Write for Output<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.0.write(buf)?;
+        self.1.fetch_add(n as u64, Ordering::Relaxed);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush()
+    }
+}
+
 /// Only the store supplies the private, unpublished destination. Never pass
 /// an archive-provided path to ZIP extraction or restore modes or symlinks.
-pub(super) fn extract(mut file: File, offer: &Offer, root: &Path) -> Result<(), Refusal> {
+pub(super) fn extract(
+    mut file: File,
+    offer: &Offer,
+    root: &Path,
+    written: &AtomicU64,
+) -> Result<(), Refusal> {
     offer.required_bytes()?;
     file.rewind()?;
     let digest = copy_exact(
@@ -293,7 +315,9 @@ pub(super) fn extract(mut file: File, offer: &Offer, root: &Path) -> Result<(), 
         let (parent, name) = Dir::open(root)?.parent(path)?;
         let output = parent.create(name, directory)?;
         if let (Some(mut out), Some(expected)) = (output, hash) {
-            if copy_exact(member, &mut out, bytes, Refusal::Integrity)? != *expected {
+            if copy_exact(member, Output(&mut out, written), bytes, Refusal::Integrity)?
+                != *expected
+            {
                 return Err(Refusal::Integrity);
             }
             actual.bytes += out.metadata()?.len();

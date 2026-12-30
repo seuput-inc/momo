@@ -516,3 +516,104 @@ async fn interrupted_owner_delete_keeps_payload_visible_only_for_explicit_cleanu
         );
     }
 }
+
+#[tokio::test]
+async fn regression_first_begin_retries_without_creating_an_unowned_zip() {
+    let (_dir, mut store) = setup();
+    let (offer, _) = fixture().await;
+    let slot = store.root.join(key("peer", "room", ID).unwrap());
+    fs::create_dir_all(&slot).unwrap();
+    store.space = |_| Some((0, 1 << 30));
+    assert!(matches!(
+        receive(&store, begin(&offer)).await,
+        Err(Refusal::InsufficientSpace { .. })
+    ));
+    assert!(!slot.join(ARCHIVE).exists());
+    store.space = |_| Some((1 << 30, 4 << 30));
+    assert_eq!(
+        receive(&store, begin(&offer)).await,
+        Ok(Reply::Ready { received: 0 })
+    );
+    assert!(!slot.join(ARCHIVE).exists());
+    let unknown = store.root.join(key("other", "room", ID).unwrap());
+    fs::create_dir(&unknown).unwrap();
+    fs::write(unknown.join(ARCHIVE), b"keep").unwrap();
+    assert_eq!(
+        store.receive("other", "room", begin(&offer)).await,
+        Err(Refusal::Integrity)
+    );
+    assert_eq!(fs::read(unknown.join(ARCHIVE)).unwrap(), b"keep");
+}
+
+#[tokio::test]
+async fn regression_parallel_finish_charges_only_the_unwritten_output() {
+    const MIB: u64 = 1 << 20;
+    const KEEP: u64 = 512 * MIB;
+    let (_dir, mut store) = setup();
+    let (mut offer, _) = fixture().await;
+    offer.totals.bytes = 1024 * MIB;
+    offer.archive_bytes = 100 * MIB;
+    store.space = |_| Some((KEEP + 2500 * MIB, 4 << 30));
+    for peer in ["a", "b"] {
+        store.receive(peer, "room", begin(&offer)).await.unwrap();
+    }
+    let a = store.root.join(key("a", "room", ID).unwrap());
+    let b = key("b", "room", ID).unwrap();
+    Receipt {
+        offer: offer.clone(),
+        status: Status::Extracting,
+    }
+    .save(&a)
+    .unwrap();
+    let finishing = Receipt {
+        offer: offer.clone(),
+        status: Status::Incoming(offer.archive_bytes),
+    };
+    finishing.save(&store.root.join(&b)).unwrap();
+    let progress = Extraction::start(&a);
+    progress.written.store(512 * MIB, Ordering::Relaxed);
+    // Both ZIPs and half of A's payload have already left free space.
+    store.space = |_| Some((KEEP + (2500 - 200 - 512) * MIB, 4 << 30));
+    assert_eq!(store.capacity(&b, &finishing), Ok(()));
+    // C would fit only if A's remaining 512 MiB were incorrectly released.
+    let mut third = offer.clone();
+    third.totals.bytes = 300 * MIB;
+    let overhead = (offer.totals.entries + 8) * 8192;
+    assert_eq!(
+        store.receive("c", "room", begin(&third)).await,
+        Err(Refusal::InsufficientSpace {
+            required: 400 * MIB + overhead,
+            available: 252 * MIB - 2 * overhead
+        })
+    );
+    drop(progress);
+    // A failed extraction no longer earns credit for discarded bytes.
+    assert!(matches!(
+        store.capacity(&b, &finishing),
+        Err(Refusal::InsufficientSpace { .. })
+    ));
+}
+
+#[tokio::test]
+async fn extraction_counts_only_payload_writes_against_the_live_reservation() {
+    let (_dir, store) = setup();
+    let (offer, bytes) = fixture().await;
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(&bytes).unwrap();
+    let slot = store.root.join(key("peer", "room", ID).unwrap());
+    let staging = slot.join(PAYLOAD);
+    fs::create_dir_all(&staging).unwrap();
+    let receipt = Receipt {
+        offer: offer.clone(),
+        status: Status::Extracting,
+    };
+    receipt.save(&slot).unwrap();
+    let progress = Extraction::start(&slot);
+    archive::extract(file, &offer, &staging, &progress.written).unwrap();
+    assert_eq!(progress.written.load(Ordering::Relaxed), offer.totals.bytes);
+    let item = store.list(&desktop()).await.unwrap().pop().unwrap();
+    assert_eq!(
+        item.reserved_bytes,
+        receipt.remaining().unwrap() - offer.totals.bytes
+    );
+}

@@ -16,12 +16,45 @@ use crate::{
     ipc::Caller,
     remotebytes::artifact::is_sha256,
 };
+use momo_base::relock::Relock;
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     fs::{self, File},
     io::{self, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    sync::{
+        Arc, LazyLock, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
+
+// Only a live extraction can claim credit for completed writes. The slot lock
+// gives it a single owner. Hold this registry across the free-space sample so
+// failed output cannot be removed between counting it and sampling the disk.
+static EXTRACTING: LazyLock<Mutex<HashMap<PathBuf, Arc<AtomicU64>>>> =
+    LazyLock::new(Default::default);
+
+struct Extraction<'a> {
+    dir: &'a Path,
+    written: Arc<AtomicU64>,
+}
+
+impl<'a> Extraction<'a> {
+    fn start(dir: &'a Path) -> Self {
+        let written = Arc::new(AtomicU64::new(0));
+        EXTRACTING
+            .relock()
+            .insert(dir.to_owned(), Arc::clone(&written));
+        Self { dir, written }
+    }
+}
+
+impl Drop for Extraction<'_> {
+    fn drop(&mut self) {
+        EXTRACTING.relock().remove(self.dir);
+    }
+}
 
 const FOLDER: &str = "received-attachments";
 const STATE: &str = "receipt.json";
@@ -216,6 +249,18 @@ impl Receipt {
             .ok_or(Refusal::InvalidManifest)
     }
 
+    fn reserved(&self, dir: &Path, active: &HashMap<PathBuf, Arc<AtomicU64>>) -> u64 {
+        let written = if self.status == Status::Extracting {
+            active
+                .get(dir)
+                .map_or(0, |n| n.load(Ordering::Relaxed))
+                .min(self.offer.totals.bytes)
+        } else {
+            0
+        };
+        self.remaining().unwrap_or_default().saturating_sub(written)
+    }
+
     fn complete(&self) -> Reply {
         Reply::Complete {
             sha256: self.offer.sha256.clone(),
@@ -345,17 +390,19 @@ impl Store {
     }
 
     fn capacity(&self, mine: &str, receipt: &Receipt) -> Result<(), Refusal> {
+        let active = EXTRACTING.relock();
         let mut reserved = 0u64;
         self.records(|key, other| {
             if key != mine {
                 // A pending disk-full save is not yet published. Still charge
                 // its reservation until the durable write catches up.
+                let dir = self.root.join(key);
                 let other = other.ok().or_else(|| {
-                    let bytes = saves::waiting_content(&self.root.join(key).join(STATE))?;
+                    let bytes = saves::waiting_content(&dir.join(STATE))?;
                     Receipt::parse(&bytes).ok()
                 });
                 if let Some(other) = other {
-                    reserved = reserved.saturating_add(other.remaining().unwrap_or_default());
+                    reserved = reserved.saturating_add(other.reserved(&dir, &active));
                 }
             }
         })?;
@@ -401,14 +448,19 @@ impl Store {
         }
         let _guard = directory(&dir)?;
         let _slot = lock(&dir)?;
-        let existing = Receipt::load(&dir)?;
-        let fresh = existing.is_none();
-        let mut receipt = match existing {
-            Some(receipt) => receipt,
-            None => match &request.command {
-                Command::Begin { offer } => Receipt::new(offer),
-                _ => return Err(Refusal::RestartRequired),
-            },
+        let Some(mut receipt) = Receipt::load(&dir)? else {
+            // A crash between mkdir and the first receipt leaves a slot
+            // without an owner. Never open or adopt any existing payload.
+            let Command::Begin { offer } = &request.command else {
+                return Err(Refusal::RestartRequired);
+            };
+            if plain(&dir.join(ARCHIVE), false)? || plain(&dir.join(PAYLOAD), true)? {
+                return Err(Refusal::Integrity);
+            }
+            let receipt = Receipt::new(offer);
+            self.capacity(key, &receipt)?;
+            receipt.save(&dir)?;
+            return Ok(Reply::Ready { received: 0 });
         };
         if let Command::Begin { offer } | Command::Resume { offer } = &request.command
             && *offer != receipt.offer
@@ -442,9 +494,6 @@ impl Store {
             return Ok(Reply::Cancelled);
         }
         let path = dir.join(ARCHIVE);
-        if fresh && (plain(&path, false)? || plain(&dir.join(PAYLOAD), true)?) {
-            return Err(Refusal::Integrity);
-        }
         if received > 0 && !plain(&path, false)? {
             return Err(Refusal::RestartRequired);
         }
@@ -460,9 +509,6 @@ impl Store {
         match &request.command {
             Command::Begin { .. } | Command::Resume { .. } => {
                 self.capacity(key, &receipt)?;
-                if fresh {
-                    receipt.save(&dir)?
-                }
                 Ok(Reply::Ready { received })
             }
             Command::Part { offset, .. } => {
@@ -501,7 +547,10 @@ impl Store {
                 receipt.status = Status::Extracting;
                 receipt.save(&dir)?;
                 fs::create_dir(&staging)?;
-                if let Err(e) = archive::extract(file, &receipt.offer, &staging) {
+                let progress = Extraction::start(&dir);
+                if let Err(e) = archive::extract(file, &receipt.offer, &staging, &progress.written)
+                {
+                    drop(progress);
                     fs::remove_dir_all(staging)?;
                     return Err(e);
                 }
@@ -544,7 +593,7 @@ impl Store {
                     disk_bytes: usage.disk,
                     reserved_bytes: receipt
                         .ok()
-                        .and_then(|r| r.remaining().ok())
+                        .map(|r| r.reserved(&dir, &EXTRACTING.relock()))
                         .unwrap_or_default(),
                 });
             })?;
