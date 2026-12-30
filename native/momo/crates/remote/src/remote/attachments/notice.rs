@@ -1,6 +1,6 @@
 //! What the sending session reads about a transfer. Names of files belong only in text that stays
 //! on the sending device.
-use super::{Excluded, Omissions, Refusal, Skip, Unsent};
+use super::{Excluded, Omissions, Progress, Refusal, Skip, Unsent};
 
 /// Names listed one by one before the rest is only counted.
 const LISTED: usize = 40;
@@ -125,6 +125,28 @@ impl Refusal {
             }
             Self::Cancelled => "the transfer was cancelled".into(),
             Self::Io => "a file could not be read or written".into(),
+        }
+    }
+}
+
+impl Progress {
+    /// One line for the running tool call. It names no file.
+    pub fn text(&self) -> String {
+        match self {
+            Self::Packing => "Reading and packing the folder".into(),
+            Self::Sending { sent, total } => format!(
+                "Sending the folder: {} of {}",
+                amount(*sent),
+                amount(*total)
+            ),
+            Self::Unpacking { written, total } => format!(
+                "The other computer checks and unpacks the folder: {} of {}",
+                amount(*written),
+                amount(*total)
+            ),
+            Self::Reconnecting => {
+                "The connection was lost. The transfer goes on once it is back".into()
+            }
         }
     }
 }

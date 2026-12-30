@@ -172,17 +172,39 @@ pub(super) fn requested_attachment(key: &Key, cmd: &Value) -> bool {
         return false;
     }
     let item = Value::Object(item);
+    let live = TABS.with_borrow(|book| {
+        book.views
+            .get(key)
+            .is_some_and(|v| away::requested_attachment(v.id, &item))
+    });
+    live || kept_attachment(key, &item)
+}
+
+/// The folder a session here handed over, asked for by the computer that runs its call.
+pub(super) fn named_folder(key: &Key, path: &str) -> away::Named {
+    let item = json!({"path":path});
+    let named = TABS.with_borrow(|book| {
+        book.views
+            .get(key)
+            .map_or(away::Named::No, |v| away::named_attachment(v.id, &item))
+    });
+    match named {
+        away::Named::No if kept_attachment(key, &item) => away::Named::Now(None),
+        named => named,
+    }
+}
+
+fn kept_attachment(key: &Key, item: &Value) -> bool {
     TABS.with_borrow(|book| {
         book.views.get(key).is_some_and(|v| {
-            away::requested_attachment(v.id, &item)
-                || v.kept_reports.values().any(|k| {
-                    Some(k.link) == v.link
-                        && address(&v.tab, &key.0)
-                            .is_some_and(|source| source["sessionPath"] == k.receipt["sessionPath"])
-                        && k.args["attachments"]
-                            .as_array()
-                            .is_some_and(|items| items.contains(&item))
-                })
+            v.kept_reports.values().any(|k| {
+                Some(k.link) == v.link
+                    && address(&v.tab, &key.0)
+                        .is_some_and(|source| source["sessionPath"] == k.receipt["sessionPath"])
+                    && k.args["attachments"]
+                        .as_array()
+                        .is_some_and(|items| items.contains(item))
+            })
         })
     })
 }

@@ -68,7 +68,11 @@ async fn a_copy_its_owner_moved_away_can_be_sent_again() {
     let store = Store::roomy(to.path());
     received(&store).await;
     let done = store.answer("a", "b", request(Command::Finish)).await;
-    fs::rename(done.directory.unwrap(), to.path().join("moved")).unwrap();
+    let directory = done.directory.unwrap();
+    assert!(store.holds(Path::new(&directory)).await);
+    assert!(!store.holds(to.path()).await, "only its own copies");
+    fs::rename(&directory, to.path().join("moved")).unwrap();
+    assert!(!store.holds(Path::new(&directory)).await);
     let again = store.answer("a", "b", request(Command::Finish)).await;
     assert_eq!(again, Refusal::RestartRequired.into());
 }

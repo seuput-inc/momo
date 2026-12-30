@@ -216,16 +216,28 @@ pub struct LoopbackNetwork {
     pub devices: [Arc<devices::Devices>; 3],
     pub ids: [String; 3],
     links: [Option<(u64, u64)>; 3],
+    /// Whether the next connection speaks the attachment contract, as every current build does.
+    pub attachments: bool,
 }
 
 impl LoopbackNetwork {
     pub async fn open(root: &Path) -> Self {
-        let make = |name: &str| {
+        Self::open_as(root, Events::capture().0).await
+    }
+
+    /// `events`: the output of the desktop that answers for device A.
+    pub async fn open_as(root: &Path, events: Events) -> Self {
+        let make = |name: &str, events: Events| {
             let dir = root.join(name);
             std::fs::create_dir_all(&dir).unwrap();
-            async move { Loopback::device(&dir, Events::capture().0).await }
+            async move { Loopback::device(&dir, events).await }
         };
-        let devices = [make("a").await, make("b").await, make("c").await];
+        let other = || Events::capture().0;
+        let devices = [
+            make("a", events).await,
+            make("b", other()).await,
+            make("c", other()).await,
+        ];
         let ids = devices.each_ref().map(|d| d.identity.device_id.clone());
         let host = &devices[0];
         for peer in &devices[1..] {
@@ -246,14 +258,21 @@ impl LoopbackNetwork {
             devices,
             ids,
             links: [None; 3],
+            attachments: true,
         }
+    }
+
+    /// The link of the connected device on the side of device A.
+    pub fn host_link(&self, index: usize) -> Option<u64> {
+        self.links[index].map(|(server, _)| server)
     }
 
     pub async fn connect(&mut self, index: usize) {
         assert!(index > 0 && self.links[index].is_none());
         let peer = &self.devices[index];
         let host = &self.ids[0];
-        let (server_link, conn) = Loopback::connect(self.devices[0].id, &self.ids[index]).await;
+        let (server_link, mut conn) = Loopback::connect(self.devices[0].id, &self.ids[index]).await;
+        conn.attachment_manifest = self.attachments;
         let client = devices::Client::new(devices::ClientOptions {
             events: peer.events.clone(),
             identity: peer.identity.clone(),
