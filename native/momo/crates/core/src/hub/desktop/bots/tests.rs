@@ -571,6 +571,19 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     assert_eq!(gone["ok"], true, "{gone}");
     assert!(host.rooms().all().is_empty());
 
+    // Loopback pairs the incoming peer only. The limit change refreshes
+    // bots_state, which forgets copies without a reverse host record.
+    use crate::remote::store;
+    let mut source = store::open(profile, store::Kind::Peers)
+        .relock()
+        .get(&wire.peer)
+        .unwrap();
+    source.insert("addresses".into(), json!([]));
+    store::open(profile, store::Kind::Hosts)
+        .relock()
+        .put(source)
+        .unwrap();
+
     // Spend the second slot on a folder question while this host is waiting
     // for the group's current listing. The first post still owns its slot.
     devices::instance(wire.id)
