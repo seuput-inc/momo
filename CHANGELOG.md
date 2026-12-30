@@ -1,5 +1,45 @@
 # Changelog
 
+## [0.18.68] - 2026-12-31
+
+Momo 데스크톱 앱에서 일반 채팅, 봇 대화, 그룹 채팅에 폴더를 첨부할 수 있습니다.
+
+- **폴더 검토** — 보내기 전에 받는 대상과 파일 목록, 용량을 확인할 수 있습니다. 비밀번호나 접근 키가 들어 있을 수 있어 기본으로 제외한 파일은 이번 전송에만 선택해 넣을 수 있습니다.
+- **기기 간 전송** — 폴더와 10 MiB가 넘는 파일은 나눠 보냅니다. 연결이 끊겨도 같은 내용을 다시 보내면 이어서 전송할 수 있습니다. 전송 한도는 압축 전 10 GiB, 10만 항목입니다. 두 기기 모두 폴더 전송을 지원하는 버전이 필요합니다.
+- **받은 파일** — 같은 컴퓨터의 세션끼리는 경로만 전달합니다. 다른 기기에서 받은 사본은 ‘폴더 및 받은 파일’에서 위치를 확인하거나 삭제할 수 있습니다.
+- **그룹 첨부** — 메시지나 받는 대상이 바뀌면 폴더를 다시 확인합니다. 봇끼리 주고받는 비공개 첨부는 원래 질문과 수신자를 확인한 뒤 전달합니다.
+- **그룹 채팅** — 다른 기기의 멤버가 최근 질문 없이도 글을 올릴 수 있도록 게시 확인 절차를 조정했습니다. 그룹 이전 화면에서는 리더 후보를 봇마다 한 번씩 표시합니다.
+- **메시지 입력** — 답변이 이어지는 동안 입력 지연을 줄이기 위해 화면 밖의 애니메이션과 작업 목록 갱신을 줄였습니다.
+- **작업자 탭** — 진행 중인 작업자 탭을 직접 닫으면 그 탭을 연 세션에 한 번만 알리도록 했습니다. 연결된 컴퓨터를 조회할 수 없을 때도 확인된 작업자는 목록에 표시하고 일부 결과임을 알립니다.
+- **탭 복원** — 이전 버전에서 연 작업자 탭도 대화 기록과 대조해 끝난 작업의 탭을 자동으로 닫도록 했습니다. 직접 글을 썼거나 초안이 남은 탭은 열어 둡니다.
+- **작업자 대기열** — 여러 작업자가 동시에 시작할 때 각 작업자에게 한 자리만 배정합니다. 복원된 작업자는 완료 보고가 원래 요청한 대화에 전달됐는지 확인한 뒤 자리를 비웁니다.
+- **Codex 전체 허용** — 봇 홈을 제외한 전체 허용 작업에서 Codex가 승인 사유를 적지 않고 추가 권한도 요청하지 않으면 Momo가 강제 삭제를 포함한 로컬 명령을 건별로 자동 승인합니다. 직접 정한 확인 규칙이나 관리 설정이 있거나, Codex가 사유를 제시하거나, 버전이 0.180.0 미만이면 계속 확인을 요청합니다.
+- **홈 레포 진단** — 다른 기기에서 연 봇이 홈 레포에 접근하지 못한 원인을 조사할 수 있도록 프로젝트 조회가 실패한 단계와 오류 유형, 소요 시간을 기록합니다.
+- **작업 폴더** — 자동 정리 전에 계획 단계까지 포함해 아직 끝나지 않은 작업과 연결된 폴더와 브랜치를 확인해 남겨 둡니다. 정리로 삭제한 폴더와 브랜치는 기록합니다.
+- **디스크 정리** — 공간이 부족해 자동 정리를 했지만 비울 것이 없으면 5분마다 하던 재시도를 한 시간 미룹니다. 여유 공간이 급격히 줄면 다음 확인 때 정리를 재개합니다.
+- **임시 파일** — 앱을 재시작하거나 업데이트한 뒤 저장된 작업을 이어갈 때 작업자가 쓰던 임시 폴더를 다시 사용하도록 했습니다.
+- **복원본** — Mac과 Windows에서 Momo를 종료한 뒤 복원본을 만드는 별도 도구와 복원 안내를 추가했습니다. Mac에서는 통신 소켓을 건너뛰고, 소유권이 꺼진 APFS 드라이브에는 별도 옵션으로 일부 인증 파일을 제외하고 저장할 수 있습니다.
+
+<!-- en -->
+
+You can attach folders to regular chats, bot conversations and group chats in the Momo desktop app.
+
+- **Folder review** — Check the destination, file list and size before sending. Files flagged as possibly containing passwords or access keys are left out by default. You can include selected files for one transfer.
+- **Device transfers** — Momo sends folders and files larger than 10 MiB in parts. If the connection drops, retrying with the same contents can resume the transfer. Each transfer allows up to 10 GiB before compression and 100,000 entries. Both devices need a version that supports folder transfers.
+- **Received files** — Sessions on the same computer share a path. Use “Folders and received files” to locate or delete copies received from another device.
+- **Group attachments** — Momo asks you to review folders again if the message or recipients change. It checks the original question and recipients before delivering private attachments between bots.
+- **Group chats** — Adjusted post confirmation so members on paired computers can post without a recent question. Each eligible bot appears once in the list of potential leaders when moving a group.
+- **Typing** — To reduce typing delays while replies stream in, Momo skips more offscreen animations and updates task lists less often.
+- **Worker tabs** — Manually closing an active worker tab now sends a single notice to the session that opened it. If a paired computer can’t be queried, Momo lists the workers it could confirm and marks the results as partial.
+- **Restoring tabs** — Momo checks conversation history to identify and close tabs for finished workers, including those opened in earlier versions. Tabs where you wrote a message or left a draft stay open.
+- **Worker queue** — Each worker counts once when several start together. A restored worker frees its slot after Momo confirms that the original chat received the completion report.
+- **Codex Full Access** — In Full Access sessions outside bot Home, Momo automatically approves individual local commands, including forced deletions, when Codex asks without giving a reason or requesting extra permissions. You still get a prompt if you set confirmation rules, managed settings apply, Codex gives a reason, or you use a version older than 0.180.0.
+- **Home repo diagnostics** — To help investigate why a bot opened from another device can’t access its Home repo, Momo logs the failed step, error type and elapsed time when a project lookup fails.
+- **Work folders** — Automatic cleanup checks for unfinished work, including planned items, and keeps the associated folders and branches. Momo records which folders and branches it removes.
+- **Disk cleanup** — If low-space cleanup finds nothing to remove, Momo pauses its five-minute retries for an hour. A sharp drop in free space triggers a retry at the next check.
+- **Temporary files** — Workers can reuse their temporary folders when you resume saved work after restarting or updating Momo.
+- **Backups** — Added standalone tools and restore instructions for backing up Momo on Mac and Windows while the app is closed. The Mac tool skips communication sockets. A separate option lets you back up to an APFS drive with ownership disabled while excluding certain credential files.
+
 ## [0.18.67] - 2026-12-30
 
 그룹과 봇을 대화 기록, 첨부 파일, 작업 보드와 함께 다른 기기로 옮길 수 있습니다.
