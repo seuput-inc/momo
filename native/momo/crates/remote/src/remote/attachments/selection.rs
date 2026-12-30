@@ -209,6 +209,15 @@ fn sensitive(path: &str, directory: bool) -> bool {
         })
 }
 
+impl Totals {
+    pub fn with_folder(self, next: Self) -> Self {
+        Self {
+            entries: self.entries.saturating_add(next.entries),
+            bytes: self.bytes.saturating_add(next.bytes),
+        }
+    }
+}
+
 impl Selection {
     /// Roots and opt-ins are relative to a workspace already authorized by
     /// the native caller. Only the selected basenames enter the payload.
@@ -356,8 +365,73 @@ impl Selection {
         (self.pack().await, listed)
     }
 
+    /// Uncompressed totals of what would be sent, without opening a ZIP.
+    pub fn totals(&self) -> Totals {
+        self.files
+            .iter()
+            .filter(|item| !item.secret)
+            .fold(Totals::default(), |mut total, item| {
+                total.entries += 1;
+                total.bytes = total.bytes.saturating_add(item.before.bytes);
+                total
+            })
+    }
+
+    /// Consume a reviewed snapshot. A checked directory never grants access to
+    /// its children. A checked child includes only its structural ancestors.
+    pub async fn pack_selected(
+        mut self,
+        caller: &Caller,
+        id: &str,
+        destination: &str,
+        selected: &[String],
+        previous: Totals,
+    ) -> Result<Packed, Refusal> {
+        owner(caller)?;
+        if id != self.id || destination != self.destination {
+            return Err(Refusal::AccessDenied);
+        }
+        let mut pending: HashSet<&str> = selected.iter().map(String::as_str).collect();
+        if pending.len() != selected.len() {
+            return Err(Refusal::AccessDenied);
+        }
+        let mut parents = HashSet::new();
+        for item in &self.files {
+            if item.secret && pending.remove(item.source.as_str()) {
+                let mut path = item.path();
+                while let Some((parent, _)) = path.rsplit_once('/') {
+                    if !parents.insert(&item.source[..item.path_start + parent.len()]) {
+                        break;
+                    }
+                    path = parent;
+                }
+            }
+        }
+        if !pending.is_empty() {
+            return Err(Refusal::AccessDenied);
+        }
+        let mut included = selected
+            .iter()
+            .map(String::as_str)
+            .chain(parents)
+            .map(str::to_owned)
+            .collect::<HashSet<_>>();
+        self.omitted
+            .retain(|item| item.reason != Skip::Secret || !included.contains(&item.source));
+        for item in &mut self.files {
+            if included.remove(&item.source) {
+                item.secret = false;
+            }
+        }
+        let totals = self.totals();
+        if totals.entries > 0 {
+            previous.with_folder(totals).check()?;
+        }
+        self.pack().await
+    }
+
     pub async fn pack(self) -> Result<Packed, Refusal> {
-        super::blocking(move || self.write(false)).await
+        super::blocking(move || self.write()).await
     }
 
     pub async fn pack_confirmed(
@@ -379,7 +453,8 @@ impl Selection {
         {
             return Err(Refusal::AccessDenied);
         }
-        super::blocking(move || self.write(true)).await
+        self.pack_selected(caller, id, destination, shown, Totals::default())
+            .await
     }
 
     fn checked(&self, item: &Source) -> Result<File, Refusal> {
@@ -391,26 +466,20 @@ impl Selection {
         Ok(file)
     }
 
-    fn write(self, approved: bool) -> Result<Packed, Refusal> {
+    fn write(self) -> Result<Packed, Refusal> {
         if let Some(issue) = self.problems.first() {
             return Err(issue.reason.clone());
         }
         let mut omitted = Omissions::default();
         for item in &self.omitted {
             match item.reason {
-                Skip::Secret if !approved => omitted.secrets += 1,
-                Skip::Secret => (),
+                Skip::Secret => omitted.secrets += 1,
                 Skip::Regenerable => omitted.regenerable += 1,
                 Skip::Link => omitted.links += 1,
             }
         }
-        let selected = || self.files.iter().filter(|f| approved || !f.secret);
-        let totals = Totals {
-            entries: selected().count() as u64,
-            bytes: selected()
-                .map(|s| s.before.bytes)
-                .fold(0, u64::saturating_add),
-        };
+        let selected = || self.files.iter().filter(|f| !f.secret);
+        let totals = self.totals();
         if totals.entries == 0 && !self.omitted.is_empty() {
             return Err(Refusal::NothingToSend { omitted });
         }

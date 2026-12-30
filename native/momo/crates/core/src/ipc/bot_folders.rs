@@ -368,31 +368,6 @@ async fn inspect(source: &Source, request: &Scan, id: &str) -> Result<Option<Sel
     Ok(Some(selection))
 }
 
-// Selection checks the aggregate limits before reading any file. Its current
-// public size result is the offer. Never use the caller's numbers or zip size.
-// Keep the first snapshot untouched so a change after inspection still fails.
-async fn measure(
-    source: &Source,
-    request: &Scan,
-    id: &str,
-    plan: Option<&Selection>,
-) -> Result<Totals> {
-    let Some(plan) = plan.filter(|plan| plan.problems().is_empty()) else {
-        return Ok(Totals::default());
-    };
-    let check = inspect(source, request, id)
-        .await?
-        .ok_or(Refusal::AccessDenied)?;
-    if plan.excluded() != check.excluded() || plan.problems() != check.problems() {
-        return Err(Refusal::SourceChanged);
-    }
-    match check.pack().await {
-        Ok(packed) => Ok(packed.offer.totals),
-        Err(Refusal::NothingToSend { .. }) => Ok(Totals::default()),
-        Err(error) => Err(error),
-    }
-}
-
 fn preview(id: &str, selection: Option<&Selection>, totals: Totals) -> Value {
     let mut excluded = Vec::new();
     let mut problems = Vec::new();
@@ -487,17 +462,6 @@ struct Destination {
 type Copies = HashMap<(i64, Target, String), HashMap<String, Totals>>;
 static COPIES: LazyLock<Mutex<Copies>> = LazyLock::new(Default::default);
 
-fn add(a: Totals, b: Totals) -> Totals {
-    Totals {
-        entries: a.entries.saturating_add(b.entries),
-        bytes: a.bytes.saturating_add(b.bytes),
-    }
-}
-
-fn batch(previous: Totals, next: Totals) -> Result<()> {
-    add(previous, next).check()
-}
-
 impl Destination {
     fn scope(&self) -> (i64, Target, String) {
         (self.win, self.target.clone(), self.session.clone())
@@ -519,7 +483,7 @@ impl Destination {
         paths
             .iter()
             .filter_map(|path| known.get(path).copied())
-            .fold(Totals::default(), add)
+            .fold(Totals::default(), Totals::with_folder)
     }
 
     fn from_rows(win: i64, target: &Target, rows: &Value) -> Option<Self> {
@@ -616,10 +580,13 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
     target.authorize(ctx).await?;
     let selection = inspect(&source, &request, &id).await?;
     target.held().await?;
-    let totals = measure(&source, &request, &id, selection.as_ref()).await?;
+    let totals = selection
+        .as_ref()
+        .map(Selection::totals)
+        .unwrap_or_default();
     let previous = target.previous(&request.previous_paths);
     if totals.entries != 0 {
-        batch(previous, totals)?;
+        previous.with_folder(totals).check()?;
     }
     let preview_id = id.clone();
     let (selection, answer) = tokio::task::spawn_blocking(move || {
@@ -678,9 +645,8 @@ impl Preview {
             ),
             None => Err(Refusal::AccessDenied),
             Some(selection) => {
-                let packed = pack(selection, &ctx.caller, &request).await?;
+                let packed = pack(selection, &ctx.caller, &request, self.previous).await?;
                 let totals = packed.offer.totals;
-                batch(self.previous, totals)?;
                 let done = transmit(packed, &self.target, &source.name, report).await?;
                 self.target.held().await?;
                 let path = done["path"].as_str().ok_or(Refusal::Integrity)?;
@@ -691,19 +657,21 @@ impl Preview {
     }
 }
 
-async fn pack(selection: Selection, caller: &Caller, request: &Start) -> Result<Packed> {
-    if request.secrets.is_empty() {
-        selection.pack().await
-    } else {
-        selection
-            .pack_confirmed(
-                caller,
-                &request.id,
-                &request.target.destination(),
-                &request.secrets,
-            )
-            .await
-    }
+async fn pack(
+    selection: Selection,
+    caller: &Caller,
+    request: &Start,
+    previous: Totals,
+) -> Result<Packed> {
+    selection
+        .pack_selected(
+            caller,
+            &request.id,
+            &request.target.destination(),
+            &request.secrets,
+            previous,
+        )
+        .await
 }
 
 // Use the same authenticated tab and receive method as the session sender.

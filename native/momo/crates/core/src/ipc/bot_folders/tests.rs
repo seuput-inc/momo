@@ -408,7 +408,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let select = || inspect(&source, &args, &id);
     let plan = select().await.unwrap();
     assert_eq!(
-        measure(&source, &args, &id, plan.as_ref()).await.unwrap(),
+        plan.unwrap().totals(),
         Totals {
             entries: 2,
             bytes: 2
@@ -421,19 +421,36 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     };
     start.target.device = Some("different".into());
     assert!(matches!(
-        pack(select().await.unwrap().unwrap(), &ctx.caller, &start).await,
+        pack(
+            select().await.unwrap().unwrap(),
+            &ctx.caller,
+            &start,
+            Totals::default()
+        )
+        .await,
         Err(Refusal::AccessDenied)
     ));
     start.target = target();
     start.secrets.push("tree/file".into());
     assert!(matches!(
-        pack(select().await.unwrap().unwrap(), &ctx.caller, &start).await,
+        pack(
+            select().await.unwrap().unwrap(),
+            &ctx.caller,
+            &start,
+            Totals::default()
+        )
+        .await,
         Err(Refusal::AccessDenied)
     ));
     start.secrets.pop();
-    let packed = pack(select().await.unwrap().unwrap(), &ctx.caller, &start)
-        .await
-        .unwrap();
+    let packed = pack(
+        select().await.unwrap().unwrap(),
+        &ctx.caller,
+        &start,
+        Totals::default(),
+    )
+    .await
+    .unwrap();
     let seen = Mutex::new(vec![]);
     let answer = transmit(packed, &Loopback(Store::new(&root)), &source.name, |p| {
         seen.relock().push(p)
@@ -454,7 +471,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let selection = select().await.unwrap().unwrap();
     fs::write(source.path.join(".env"), b"changed").unwrap();
     assert!(matches!(
-        pack(selection, &ctx.caller, &start).await,
+        pack(selection, &ctx.caller, &start, Totals::default()).await,
         Err(Refusal::SourceChanged)
     ));
 }
@@ -483,7 +500,7 @@ fn draft_limits_include_only_the_completed_copies_still_attached_to_this_tab() {
             bytes: MAX_BYTES
         }
     );
-    assert!(batch(dest.previous(&paths[..2]), each).is_ok());
+    assert!(dest.previous(&paths[..2]).with_folder(each).check().is_ok());
     for extra in [
         Totals {
             entries: 1,
@@ -495,7 +512,7 @@ fn draft_limits_include_only_the_completed_copies_still_attached_to_this_tab() {
         },
     ] {
         assert!(matches!(
-            batch(sum, extra),
+            sum.with_folder(extra).check(),
             Err(Refusal::LimitExceeded { .. })
         ));
     }
