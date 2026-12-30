@@ -84,98 +84,116 @@ pub(super) fn portable(path: &str) -> Result<String, Refusal> {
     ))
 }
 
-fn sensitive(path: &str) -> bool {
-    path.split('/').any(|part| {
-        let name = part.to_lowercase();
+fn sensitive(path: &str, directory: bool) -> bool {
+    let mut parts = path.rsplit('/');
+    let name = parts.next().unwrap_or_default().to_lowercase();
+    let private_folder = |name: &str| {
         matches!(
-            &*name,
+            name,
             ".git"
                 | ".ssh"
+                | ".env"
                 | ".gnupg"
                 | ".aws"
                 | ".azure"
                 | ".kube"
                 | ".docker"
                 | ".config"
-                | ".netrc"
-                | "_netrc"
-                | ".npmrc"
-                | ".pypirc"
-                | ".yarnrc"
-                | ".yarnrc.yml"
-                | ".gitconfig"
-                | ".git-credentials"
-                | ".envrc"
-                | "authorized_keys"
-                | "known_hosts"
-                | "kubeconfig"
-                | "auth.json"
-                | "google-services.json"
-                | "googleservice-info.plist"
-                | "keychain"
-                | "wallet.dat"
-                | "shadow"
-                | "passwd"
-                | ".htpasswd"
-        ) || [
-            "credential",
-            "secret",
-            "password",
-            "privatekey",
-            "private_key",
-            "private-key",
-            "apikey",
-            "api_key",
-            "api-key",
-            "service-account",
-            "service_account",
-            "serviceaccount",
-            "access_token",
-            "refresh_token",
-            "access-token",
-            "refresh-token",
+        )
+    };
+    if private_folder(&name) || parts.any(|part| private_folder(&part.to_lowercase())) {
+        return true;
+    }
+    if directory {
+        return false;
+    }
+    let design_tokens = matches!(
+        name.rsplit_once('.'),
+        Some((
+            "tokens" | "token",
+            "css" | "scss" | "sass" | "less" | "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs"
+        ))
+    );
+    matches!(
+        name.as_str(),
+        ".netrc"
+            | "_netrc"
+            | ".npmrc"
+            | ".pypirc"
+            | ".yarnrc"
+            | ".yarnrc.yml"
+            | ".gitconfig"
+            | ".git-credentials"
+            | ".envrc"
+            | "authorized_keys"
+            | "known_hosts"
+            | "kubeconfig"
+            | "auth.json"
+            | "google-services.json"
+            | "googleservice-info.plist"
+            | "keychain"
+            | "wallet.dat"
+            | "shadow"
+            | "passwd"
+            | ".htpasswd"
+    ) || [
+        "credential",
+        "secret",
+        "password",
+        "privatekey",
+        "private_key",
+        "private-key",
+        "apikey",
+        "api_key",
+        "api-key",
+        "service-account",
+        "service_account",
+        "serviceaccount",
+        "access_token",
+        "refresh_token",
+        "access-token",
+        "refresh-token",
+    ]
+    .iter()
+    .any(|s| name.contains(s))
+        || [
+            ".env",
+            "id_rsa",
+            "id_dsa",
+            "id_ecdsa",
+            "id_ed25519",
+            "id_ed448",
+            "oauth",
         ]
         .iter()
-        .any(|s| name.contains(s))
-            || [
-                ".env",
-                "id_rsa",
-                "id_dsa",
-                "id_ecdsa",
-                "id_ed25519",
-                "id_ed448",
-                "token",
-                "oauth",
-            ]
-            .iter()
-            .any(|p| name.starts_with(p))
-            || name.split('.').any(|ext| {
-                matches!(
-                    ext,
-                    "env"
-                        | "key"
-                        | "pem"
-                        | "der"
-                        | "crt"
-                        | "cer"
-                        | "csr"
-                        | "p12"
-                        | "pfx"
-                        | "p7b"
-                        | "p7c"
-                        | "p8"
-                        | "ppk"
-                        | "jks"
-                        | "keystore"
-                        | "keychain"
-                        | "kdbx"
-                        | "gpg"
-                        | "asc"
-                        | "ovpn"
-                        | "mobileprovision"
-                )
-            })
-    })
+        .any(|p| name.starts_with(p))
+        || (name.starts_with("token") && !design_tokens)
+        || name.split('.').any(|ext| {
+            matches!(
+                ext,
+                "env"
+                    | "key"
+                    | "pem"
+                    | "der"
+                    | "crt"
+                    | "cer"
+                    | "csr"
+                    | "p12"
+                    | "pfx"
+                    | "p7b"
+                    | "p7c"
+                    | "p8"
+                    | "ppk"
+                    | "jks"
+                    | "keystore"
+                    | "keychain"
+                    | "kdbx"
+                    | "gpg"
+                    | "asc"
+                    | "ovpn"
+                    | "mobileprovision"
+            )
+        })
 }
 
 impl Selection {
@@ -267,7 +285,7 @@ impl Selection {
                         )
                     })?;
                 }
-                let secret = sensitive(&source);
+                let secret = sensitive(&source, before.directory);
                 if secret {
                     plan.omitted.push(Excluded {
                         source: source.clone(),
@@ -368,8 +386,12 @@ impl Selection {
                 .map(|s| s.before.bytes)
                 .fold(0, u64::saturating_add),
         };
+        if totals.entries == 0 && !self.omitted.is_empty() {
+            return Err(Refusal::NothingToSend { omitted });
+        }
         totals.check()?;
-        let mut zip = archive::Writer::new()?;
+        let path_bytes = selected().map(|s| s.path.len() as u64).sum();
+        let mut zip = archive::Writer::new(totals, path_bytes)?;
         let mut entries = Vec::new();
         for item in selected() {
             let file = self.checked(item).map_err(|_| Refusal::SourceChanged)?;

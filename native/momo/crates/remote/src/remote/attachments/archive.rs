@@ -3,12 +3,14 @@ use super::{
     files::Dir,
     selection::{PATH_BUDGET, portable},
 };
+use momo_base::relock::Relock;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
     fs::File,
     io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
+    sync::Mutex,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
 
@@ -24,7 +26,48 @@ pub struct Packed {
     pub archive: tokio::fs::File,
 }
 
-pub(super) struct Writer(ZipWriter<File>);
+static TEMP_RESERVED: Mutex<u64> = Mutex::new(0);
+
+struct Reservation<'a> {
+    held: &'a Mutex<u64>,
+    bytes: u64,
+}
+
+impl<'a> Reservation<'a> {
+    fn take(
+        held: &'a Mutex<u64>,
+        totals: Totals,
+        path_bytes: u64,
+        space: impl FnOnce() -> Option<(u64, u64)>,
+    ) -> Result<Self, Refusal> {
+        // Charge the uncompressed input plus deflate expansion, the two
+        // ZIP names, manifest lines and per-entry headers. After finish the
+        // still-open archive is already reflected in the volume's free bytes.
+        let required = totals.bytes
+            + totals.bytes.div_ceil(100)
+            + 4 * path_bytes
+            + 1024 * (totals.entries + 1);
+        let mut total = held.relock();
+        let volume = space().ok_or(Refusal::TemporarySpaceUnknown { required })?;
+        super::check_space(volume, *total, required)?;
+        *total += required;
+        Ok(Self {
+            held,
+            bytes: required,
+        })
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        *self.held.relock() -= self.bytes;
+    }
+}
+
+pub(super) struct Writer {
+    zip: ZipWriter<File>,
+    _reservation: Reservation<'static>,
+}
 
 fn options() -> SimpleFileOptions {
     SimpleFileOptions::default()
@@ -33,17 +76,24 @@ fn options() -> SimpleFileOptions {
 }
 
 impl Writer {
-    pub fn new() -> Result<Self, Refusal> {
-        Ok(Self(ZipWriter::new(tempfile::tempfile()?)))
+    pub fn new(totals: Totals, path_bytes: u64) -> Result<Self, Refusal> {
+        let temp = std::env::temp_dir();
+        let reservation = Reservation::take(&TEMP_RESERVED, totals, path_bytes, || {
+            crate::disk::volume_space(&temp)
+        })?;
+        Ok(Self {
+            zip: ZipWriter::new(tempfile::tempfile_in(&temp)?),
+            _reservation: reservation,
+        })
     }
     pub fn directory(&mut self, path: &str) -> Result<(), Refusal> {
-        self.0
+        self.zip
             .add_directory(format!("payload/{path}/"), SimpleFileOptions::default())?;
         Ok(())
     }
     pub fn file(&mut self, path: &str, file: File, bytes: u64) -> Result<String, Refusal> {
-        self.0.start_file(format!("payload/{path}"), options())?;
-        copy_exact(file, &mut self.0, bytes, Refusal::SourceChanged)
+        self.zip.start_file(format!("payload/{path}"), options())?;
+        copy_exact(file, &mut self.zip, bytes, Refusal::SourceChanged)
     }
     pub fn finish(
         mut self,
@@ -53,12 +103,12 @@ impl Writer {
         id: String,
         destination: String,
     ) -> Result<Packed, Refusal> {
-        self.0.start_file(MANIFEST, options())?;
+        self.zip.start_file(MANIFEST, options())?;
         for entry in entries {
-            serde_json::to_writer(&mut self.0, &entry).map_err(|_| Refusal::Io)?;
-            self.0.write_all(b"\n")?;
+            serde_json::to_writer(&mut self.zip, &entry).map_err(|_| Refusal::Io)?;
+            self.zip.write_all(b"\n")?;
         }
-        let mut file = self.0.finish()?;
+        let mut file = self.zip.finish()?;
         let archive_bytes = file.metadata()?.len();
         file.rewind()?;
         let sha256 = copy_exact(&mut file, io::sink(), archive_bytes, Refusal::Integrity)?;
@@ -254,4 +304,28 @@ pub(super) fn extract(mut file: File, offer: &Offer, root: &Path) -> Result<(), 
         actual.entries += 1;
     }
     offer.verify_output(actual)
+}
+
+#[test]
+fn temporary_archives_reserve_before_writing_and_release_on_drop() {
+    let held = Mutex::new(0);
+    // Two 60-byte inputs with one 4-byte name each would fit by
+    // themselves. Only one archive fits after allowing for ZIP overhead.
+    let totals = Totals {
+        entries: 1,
+        bytes: 60,
+    };
+    let required = 60 + 1 + 16 + 2 * 1024;
+    let room = || Some(((512 << 20) + required + 40, 1 << 30));
+    assert!(matches!(
+        Reservation::take(&held,totals,4,||None),
+        Err(Refusal::TemporarySpaceUnknown{required:n}) if n==required
+    ));
+    let first = Reservation::take(&held, totals, 4, room).unwrap();
+    assert!(matches!(
+        Reservation::take(&held,totals,4,room),
+        Err(Refusal::InsufficientSpace{required:n,available:40}) if n==required
+    ));
+    drop(first);
+    assert!(Reservation::take(&held, totals, 4, room).is_ok());
 }

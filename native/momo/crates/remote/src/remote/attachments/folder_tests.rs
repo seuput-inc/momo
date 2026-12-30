@@ -250,3 +250,70 @@ async fn extraction_is_exclusive_confined_and_bounded() {
     assert!(!dest.path().join("outside").exists());
     assert_eq!(fs::read_dir(root).unwrap().count(), 1);
 }
+
+#[tokio::test]
+async fn project_names_and_design_tokens_are_not_credential_files() {
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path();
+    for dir in [
+        "password-manager",
+        "secret-tools",
+        "token-tracker",
+        ".ssh",
+        ".git",
+    ] {
+        fs::create_dir(root.join(dir)).unwrap();
+        fs::write(root.join(dir).join("readme"), b"x").unwrap();
+    }
+    for name in [
+        "tokens.css",
+        "tokens.ts",
+        "tokens.scss",
+        "token.json",
+        "credentials.json",
+        "secret.txt",
+        "password.txt",
+    ] {
+        fs::write(root.join("token-tracker").join(name), b"x").unwrap();
+    }
+    let plan = scan(
+        root,
+        &[
+            "password-manager",
+            "secret-tools",
+            "token-tracker",
+            ".ssh",
+            ".git",
+        ],
+        &[],
+    )
+    .await;
+    let secrets = plan
+        .excluded()
+        .iter()
+        .map(|e| e.source.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        secrets,
+        [
+            ".git",
+            ".git/readme",
+            ".ssh",
+            ".ssh/readme",
+            "token-tracker/credentials.json",
+            "token-tracker/password.txt",
+            "token-tracker/secret.txt",
+            "token-tracker/token.json"
+        ]
+    );
+    assert_eq!(plan.pack().await.unwrap().offer.totals.bytes, 6);
+    assert!(matches!(
+        scan(root, &["token-tracker/token.json"], &[])
+            .await
+            .pack()
+            .await,
+        Err(Refusal::NothingToSend {
+            omitted: Omissions { secrets: 1, .. }
+        })
+    ));
+}

@@ -19,12 +19,25 @@ mod selection;
 mod store;
 pub use archive::Packed;
 pub use selection::{Excluded, Problem, Selection, Skip};
-pub use store::{Received, Store};
+pub use store::{Received, Store, StoredItem, StoredStatus};
 
 impl From<std::io::Error> for Refusal {
     fn from(_: std::io::Error) -> Self {
         Self::Io
     }
+}
+
+/// Leave the same volume headroom as web uploads on both sides of a transfer.
+fn check_space((free, total): (u64, u64), reserved: u64, required: u64) -> Result<(), Refusal> {
+    let keep = (total / 100).clamp(512 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
+    let available = free.saturating_sub(keep).saturating_sub(reserved);
+    if required > available {
+        return Err(Refusal::InsufficientSpace {
+            required,
+            available,
+        });
+    }
+    Ok(())
 }
 
 fn owner(caller: &crate::ipc::Caller) -> Result<(), Refusal> {
@@ -90,6 +103,8 @@ pub enum Refusal {
     SourceChanged,
     InsufficientSpace { required: u64, available: u64 },
     SpaceUnknown,
+    TemporarySpaceUnknown { required: u64 },
+    NothingToSend { omitted: Omissions },
     OutOfOrder { expected: u64 },
     Integrity,
     RestartRequired,

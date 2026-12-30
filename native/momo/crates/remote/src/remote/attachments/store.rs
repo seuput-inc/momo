@@ -28,6 +28,8 @@ const STATE: &str = "receipt.json";
 const ARCHIVE: &str = "incoming.zip";
 const PAYLOAD: &str = "payload";
 const RECORD_LIMIT: u64 = 64 * 1024;
+// A deletion fence needs no valid offer, even when the receipt was corrupt.
+const DELETED: &[u8] = br#""deleted""#;
 
 #[derive(Clone)]
 pub struct Store {
@@ -42,6 +44,29 @@ pub struct Received {
     pub key: String,
     pub directory: PathBuf,
     pub totals: Totals,
+}
+
+/// Owner inventory includes incomplete and damaged slots. Only a completed
+/// transfer has a usable directory. The peer never sees these records.
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoredItem {
+    pub key: String,
+    pub status: StoredStatus,
+    pub directory: Option<PathBuf>,
+    /// Logical bytes actually present, including any uncommitted ZIP tail.
+    pub stored_bytes: u64,
+    /// Allocated blocks on Unix, file lengths on Windows, as in disk care.
+    pub disk_bytes: u64,
+    pub reserved_bytes: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum StoredStatus {
+    Incoming,
+    Extracting,
+    Complete,
+    Missing,
+    Corrupt,
 }
 
 #[derive(Serialize, Deserialize, PartialEq, Eq)]
@@ -156,10 +181,19 @@ impl Receipt {
         if stamp(&file)?.bytes > RECORD_LIMIT {
             return Err(Refusal::Integrity);
         }
-        let receipt: Self =
-            serde_json::from_reader(file.take(RECORD_LIMIT)).map_err(|_| Refusal::Integrity)?;
+        let mut bytes = Vec::new();
+        file.take(RECORD_LIMIT + 1).read_to_end(&mut bytes)?;
+        Self::parse(&bytes).map(Some)
+    }
+
+    fn parse(bytes: &[u8]) -> Result<Self, Refusal> {
+        if bytes == DELETED {
+            return Err(Refusal::Cancelled);
+        }
+        let receipt: Self = serde_json::from_slice(bytes).map_err(|_| Refusal::Integrity)?;
         receipt.offer.required_bytes()?;
-        Ok(Some(receipt))
+        receipt.remaining()?;
+        Ok(receipt)
     }
 
     fn remaining(&self) -> Result<u64, Refusal> {
@@ -205,6 +239,59 @@ fn remove_payload(dir: &Path) -> Result<(), Refusal> {
     Ok(())
 }
 
+#[derive(Default)]
+struct Usage {
+    archive: u64,
+    payload: bool,
+    bytes: u64,
+    disk: u64,
+}
+
+// Count what is actually on disk, not the offered total. Never follow a
+// link added by the owner, or expose the path of an unfinished extraction.
+fn usage(dir: &Path) -> Result<Usage, Refusal> {
+    let mut usage = Usage {
+        payload: plain(&dir.join(PAYLOAD), true)?,
+        ..Usage::default()
+    };
+    let mut pending = Vec::new();
+    if usage.payload {
+        pending.push(PAYLOAD.to_owned())
+    }
+    if plain(&dir.join(ARCHIVE), false)? {
+        pending.push(ARCHIVE.to_owned())
+    }
+    while let Some(path) = pending.pop() {
+        let (parent, name) = Dir::open(dir)?.parent(&path)?;
+        let file = match parent.child(name) {
+            Err(Refusal::Link) => continue,
+            result => result?,
+        };
+        let m = file.metadata()?;
+        if m.is_file() {
+            usage.bytes = usage.bytes.saturating_add(m.len());
+            if path == ARCHIVE {
+                usage.archive = m.len()
+            }
+        } else if m.is_dir() {
+            parent.children(name, &file, |child| {
+                pending.push(format!("{path}/{child}"));
+                Ok(())
+            })?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            usage.disk = usage.disk.saturating_add(m.blocks().saturating_mul(512));
+        }
+        #[cfg(windows)]
+        {
+            usage.disk = usage.bytes;
+        }
+    }
+    Ok(usage)
+}
+
 impl Store {
     /// Supply the host's own profile, never a request argument.
     pub fn new(profile: &Path) -> Self {
@@ -219,23 +306,36 @@ impl Store {
         directory(&self.root)
     }
 
-    fn records(
-        &self,
-        mut visit: impl FnMut(String, Receipt) -> Result<(), Refusal>,
-    ) -> Result<(), Refusal> {
+    fn records(&self, mut visit: impl FnMut(String, Option<Receipt>)) -> Result<(), Refusal> {
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
-            let name = entry
-                .file_name()
-                .into_string()
-                .map_err(|_| Refusal::UnsafePath)?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
             if !is_sha256(&name) {
                 continue;
             }
-            let _guard = Dir::open(&entry.path())?;
-            if let Some(receipt) = Receipt::load(&entry.path())? {
-                visit(name, receipt)?;
-            }
+            let path = entry.path();
+            let Ok(_guard) = Dir::open(&path) else {
+                continue;
+            };
+            // Do not let one damaged slot suppress the rest of the inventory
+            // or reserve space for an offer we can no longer resume.
+            let record = match Receipt::load(&path) {
+                Ok(Some(r)) if !matches!(r.status, Status::Deleted | Status::Cancelled) => Some(r),
+                Ok(Some(_)) | Err(Refusal::Cancelled) => {
+                    // A crash or a file held open can interrupt owner cleanup
+                    // after the fence. Keep those leftovers visible for retry.
+                    if matches!(plain(&path.join(ARCHIVE), false), Ok(false))
+                        && matches!(plain(&path.join(PAYLOAD), true), Ok(false))
+                    {
+                        continue;
+                    }
+                    None
+                }
+                _ => None,
+            };
+            visit(name, record);
         }
         Ok(())
     }
@@ -244,22 +344,19 @@ impl Store {
         let mut reserved = 0u64;
         self.records(|key, other| {
             if key != mine {
-                reserved = reserved.saturating_add(other.remaining()?);
+                // A pending disk-full save is not yet published. Still charge
+                // its reservation until the durable write catches up.
+                let other = other.or_else(|| {
+                    let bytes = saves::waiting_content(&self.root.join(key).join(STATE))?;
+                    Receipt::parse(&bytes).ok()
+                });
+                if let Some(other) = other {
+                    reserved = reserved.saturating_add(other.remaining().unwrap_or_default());
+                }
             }
-            Ok(())
         })?;
-        let (free, total) = (self.space)(&self.root).ok_or(Refusal::SpaceUnknown)?;
-        // Keep the same volume headroom as web uploads.
-        let keep = (total / 100).clamp(512 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
-        let available = free.saturating_sub(keep).saturating_sub(reserved);
-        let required = receipt.remaining()?;
-        if required > available {
-            return Err(Refusal::InsufficientSpace {
-                required,
-                available,
-            });
-        }
-        Ok(())
+        let volume = (self.space)(&self.root).ok_or(Refusal::SpaceUnknown)?;
+        super::check_space(volume, reserved, receipt.remaining()?)
     }
 
     pub async fn receive(
@@ -413,23 +510,35 @@ impl Store {
         }
     }
 
-    pub async fn list(&self, caller: &Caller) -> Result<Vec<Received>, Refusal> {
+    pub async fn list(&self, caller: &Caller) -> Result<Vec<StoredItem>, Refusal> {
         owner(caller)?;
         let store = self.clone();
         blocking(move || {
             let _root = store.init()?;
             let mut results = Vec::new();
             store.records(|key, receipt| {
-                if receipt.status == Status::Complete {
-                    let directory = store.root.join(&key).join(PAYLOAD);
-                    Dir::open(&directory)?;
-                    results.push(Received {
-                        key,
-                        directory,
-                        totals: receipt.offer.totals,
-                    });
-                }
-                Ok(())
+                let dir = store.root.join(&key);
+                let usage = usage(&dir);
+                let status = match (&receipt, &usage) {
+                    (Some(r), Ok(u)) => match r.status {
+                        Status::Incoming(n) if u.archive >= n => StoredStatus::Incoming,
+                        Status::Extracting if u.archive == r.offer.archive_bytes => {
+                            StoredStatus::Extracting
+                        }
+                        Status::Complete if u.payload => StoredStatus::Complete,
+                        _ => StoredStatus::Missing,
+                    },
+                    _ => StoredStatus::Corrupt,
+                };
+                let usage = usage.unwrap_or_default();
+                results.push(StoredItem {
+                    key,
+                    directory: (status == StoredStatus::Complete).then(|| dir.join(PAYLOAD)),
+                    status,
+                    stored_bytes: usage.bytes,
+                    disk_bytes: usage.disk,
+                    reserved_bytes: receipt.and_then(|r| r.remaining().ok()).unwrap_or_default(),
+                });
             })?;
             Ok(results)
         })
@@ -472,15 +581,11 @@ impl Store {
         blocking(move || {
             let _guard = Dir::open(&dir)?;
             let _slot = lock(&dir)?;
-            let mut receipt = Receipt::load(&dir)?.ok_or(Refusal::RestartRequired)?;
-            match receipt.status {
-                Status::Complete => {
-                    receipt.status = Status::Deleted;
-                    receipt.save(&dir)?;
-                }
-                Status::Deleted => (),
-                _ => return Err(Refusal::RestartRequired),
-            }
+            // Persist the fence before discarding any bytes. Replacing the
+            // receipt also supersedes any pending disk-full retry for it.
+            let state = dir.join(STATE);
+            plain(&state, false)?;
+            saves::write_kept_with(&state, DELETED, durable).map_err(|_| Refusal::Io)?;
             remove_archive(&dir)?;
             remove_payload(&dir)
         })

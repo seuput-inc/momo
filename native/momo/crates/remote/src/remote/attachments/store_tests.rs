@@ -142,7 +142,13 @@ async fn duplicate_parts_crash_tail_resume_and_lost_finish_are_idempotent() {
         receive(&store, request(Command::Finish)).await,
         Err(Refusal::OutOfOrder { expected: 5 })
     );
-    assert!(store.list(&desktop()).await.unwrap().is_empty());
+    let items = store.list(&desktop()).await.unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item.status == StoredStatus::Incoming)
+    );
+    assert!(items.iter().all(|item| item.directory.is_none()));
     assert!(store.delivered("peer", "room", ID).await.is_err());
     let mut changed = offer.clone();
     changed.omitted.links += 1;
@@ -197,7 +203,11 @@ async fn duplicate_parts_crash_tail_resume_and_lost_finish_are_idempotent() {
     );
     assert!(!landed.directory.join("src/.env").exists());
     assert_eq!(landed.totals.bytes, 4);
-    assert_eq!(reopened.list(&desktop()).await.unwrap(), vec![landed]);
+    let items = reopened.list(&desktop()).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].key, landed.key);
+    assert_eq!(items[0].stored_bytes, landed.totals.bytes);
+    assert_eq!(items[0].directory.as_ref(), Some(&landed.directory));
 }
 
 #[tokio::test]
@@ -213,7 +223,13 @@ async fn cancel_is_scoped_and_never_publishes_a_corrupt_archive() {
         receive(&store, request(Command::Finish)).await,
         Err(Refusal::Integrity)
     );
-    assert!(store.list(&desktop()).await.unwrap().is_empty());
+    let items = store.list(&desktop()).await.unwrap();
+    assert!(
+        items
+            .iter()
+            .any(|item| item.status == StoredStatus::Extracting)
+    );
+    assert!(items.iter().all(|item| item.directory.is_none()));
     assert_eq!(
         store
             .receive("other", "room", request(Command::Cancel))
@@ -264,11 +280,12 @@ async fn owner_only_inventory_and_deletion_leave_a_replay_fence() {
         reopened.delete(&desktop(), "../").await,
         Err(Refusal::UnsafePath)
     );
-    assert!(item.directory.is_dir());
+    let directory = item.directory.unwrap();
+    assert!(directory.is_dir());
     for _ in 0..2 {
         reopened.delete(&desktop(), &item.key).await.unwrap()
     }
-    assert!(!item.directory.exists());
+    assert!(!directory.exists());
     assert_eq!(
         receive(&store, begin(&offer)).await,
         Err(Refusal::Cancelled)
@@ -299,7 +316,10 @@ async fn recover_only_a_recorded_unfinished_extraction() {
     }
     .save(&dir)
     .unwrap();
-    assert!(store.list(&desktop()).await.unwrap().is_empty());
+    let item = store.list(&desktop()).await.unwrap().pop().unwrap();
+    assert_eq!(item.status, StoredStatus::Extracting);
+    assert_eq!(item.stored_bytes, offer.archive_bytes + 3);
+    assert!(item.directory.is_none());
     assert_eq!(
         receive(&store, request(Command::Finish)).await,
         Ok(Reply::Complete {
@@ -336,4 +356,103 @@ async fn a_linked_store_or_replaced_partial_cannot_redirect_a_write() {
     .unwrap();
     assert_eq!(receive(&store, part(0, &bytes)).await, Err(Refusal::Link));
     assert_eq!(fs::read(outside).unwrap(), b"original");
+}
+
+#[tokio::test]
+async fn owner_can_reclaim_an_abandoned_prefix_and_its_reservation() {
+    let (_dir, mut store) = setup();
+    let (offer, bytes) = fixture().await;
+    store.space = |_| Some(((512 << 20) + 100_000, 1 << 30));
+    receive(&store, begin(&offer)).await.unwrap();
+    receive(&store, part(0, &bytes[..5])).await.unwrap();
+    let mut reopened = Store::new(store.root.parent().unwrap());
+    reopened.space = store.space;
+    let item = reopened.list(&desktop()).await.unwrap().pop().unwrap();
+    assert_eq!(item.status, StoredStatus::Incoming);
+    assert!(item.directory.is_none());
+    assert_eq!(item.stored_bytes, 5);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let m = fs::metadata(store.root.join(&item.key).join(ARCHIVE)).unwrap();
+        assert_eq!(item.disk_bytes, m.blocks() * 512);
+    }
+    #[cfg(windows)]
+    assert_eq!(item.disk_bytes, 5);
+    assert_eq!(
+        item.reserved_bytes,
+        Receipt::new(&offer).remaining().unwrap() - 5
+    );
+    assert!(matches!(
+        reopened.receive("other", "room", begin(&offer)).await,
+        Err(Refusal::InsufficientSpace { .. })
+    ));
+    let mut bot = desktop();
+    bot.native_window = Some(false);
+    assert_eq!(
+        reopened.delete(&bot, &item.key).await,
+        Err(Refusal::AccessDenied)
+    );
+    reopened.delete(&desktop(), &item.key).await.unwrap();
+    assert!(!store.root.join(&item.key).join(ARCHIVE).exists());
+    assert!(store.list(&desktop()).await.unwrap().is_empty());
+    for req in [part(5, &bytes[5..]), resume(&offer), begin(&offer)] {
+        assert_eq!(receive(&store, req).await, Err(Refusal::Cancelled));
+    }
+    assert_eq!(
+        store.receive("other", "room", begin(&offer)).await,
+        Ok(Reply::Ready { received: 0 })
+    );
+}
+
+#[tokio::test]
+async fn damage_and_a_moved_payload_are_local_to_their_slots() {
+    let (profile, mut store) = setup();
+    let (offer, bytes) = fixture().await;
+    for peer in ["missing", "good", "broken"] {
+        for req in [begin(&offer), part(0, &bytes), request(Command::Finish)] {
+            store.receive(peer, "room", req).await.unwrap();
+        }
+    }
+    let slot = |peer| key(peer, "room", ID).unwrap();
+    let moved = profile.path().join("moved");
+    fs::rename(store.root.join(slot("missing")).join(PAYLOAD), &moved).unwrap();
+    fs::write(store.root.join(slot("broken")).join(STATE), b"{").unwrap();
+    let items = store.list(&desktop()).await.unwrap();
+    assert_eq!(items.len(), 3);
+    let find = |peer| items.iter().find(|item| item.key == slot(peer)).unwrap();
+    assert_eq!(find("good").status, StoredStatus::Complete);
+    assert_eq!(find("missing").status, StoredStatus::Missing);
+    assert_eq!(find("broken").status, StoredStatus::Corrupt);
+    assert_eq!(find("broken").stored_bytes, 4);
+    assert_eq!(find("broken").reserved_bytes, 0);
+    store.space = |_| Some(((512 << 20) + 100_000, 1 << 30));
+    assert_eq!(
+        receive(&store, begin(&offer)).await,
+        Ok(Reply::Ready { received: 0 })
+    );
+    for peer in ["missing", "broken"] {
+        store.delete(&desktop(), &slot(peer)).await.unwrap();
+        assert_eq!(
+            store.receive(peer, "room", begin(&offer)).await,
+            Err(Refusal::Cancelled)
+        );
+    }
+    // Interrupted delete after the receipt was fenced: the owner can retry
+    // cleanup, but the sender cannot resume or re-create the transfer.
+    let stale = store.root.join(slot("broken")).join(ARCHIVE);
+    fs::write(&stale, b"leftover").unwrap();
+    assert!(
+        store
+            .list(&desktop())
+            .await
+            .unwrap()
+            .iter()
+            .any(|i| i.key == slot("broken") && i.stored_bytes == 8)
+    );
+    store.delete(&desktop(), &slot("broken")).await.unwrap();
+    assert!(!stale.exists());
+    assert_eq!(fs::read(moved.join("src/file")).unwrap(), b"data");
+    assert!(store.delivered("good", "room", ID).await.is_ok());
+    assert_eq!(store.list(&desktop()).await.unwrap().len(), 2);
 }
