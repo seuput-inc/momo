@@ -13,7 +13,8 @@ use std::{
 /// Packed folders with what stays on this device: the names left out and why.
 pub struct Folders {
     pub packed: Packed,
-    /// The top level names in the payload, in the order of the call.
+    /// The top level names in the payload, in the order of the call. A path the call named that was
+    /// itself left out is not among them, so never pair these with the call's paths by position.
     pub names: Vec<String>,
     /// Those of `names` that are one file each.
     pub files: Vec<String>,
@@ -126,7 +127,7 @@ fn base(source: &str) -> String {
 impl Folders {
     /// An agent's own call. Secrets are left out: nothing here can approve them.
     pub async fn pack(cwd: PathBuf, paths: Vec<String>) -> Result<Self, Unsent> {
-        let (root, sources, files) = super::blocking(move || {
+        let (root, sources, mut files) = super::blocking(move || {
             let mut root = None;
             let mut sources = Vec::<String>::new();
             let mut files = Vec::new();
@@ -150,7 +151,6 @@ impl Folders {
             Ok((root.ok_or(Refusal::InvalidManifest)?, sources, files))
         })
         .await?;
-        let names = sources.iter().map(|source| base(source)).collect();
         let asked = sources.clone();
         // The transfer gets its id from what was packed (`transfer_id`), once that is known.
         let selection = Selection::scan(
@@ -168,15 +168,21 @@ impl Folders {
                 excluded: vec![],
             });
         }
-        // What the call names itself must arrive, or the receiver reads of a path that is not there.
-        if selection
+        // A named root can itself be left out. Only what arrives has a name in the payload.
+        let left: HashSet<&str> = selection
             .excluded()
             .iter()
-            .any(|item| asked.contains(&item.source))
-        {
+            .map(|item| item.source.as_str())
+            .collect();
+        let names: Vec<String> = asked
+            .iter()
+            .filter(|source| !left.contains(source.as_str()))
+            .map(|source| base(source))
+            .collect();
+        files.retain(|name| names.contains(name));
+        if names.is_empty() {
             let mut omitted = Omissions::default();
-            let mut excluded = selection.into_excluded();
-            excluded.retain(|item| asked.contains(&item.source));
+            let excluded = selection.into_excluded();
             for item in &excluded {
                 omitted.count(item.reason);
             }
