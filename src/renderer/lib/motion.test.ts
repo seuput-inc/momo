@@ -93,11 +93,11 @@ describe("playListMotion", () => {
 		element.getBoundingClientRect = () => ({ top: drawn }) as DOMRect;
 	}
 
-	function list(document: Document, rows: Record<string, number>) {
+	function list(document: Document, rows: Record<string, number>, height = 600) {
 		const container = document.createElement("ul") as unknown as HTMLElement;
 		const animations: { key: string; keyframes: Keyframe[] }[] = [];
 		place(container, 100);
-		Object.defineProperty(container, "clientHeight", { value: 600 });
+		Object.defineProperty(container, "clientHeight", { value: height });
 		(container as unknown as { animate: Animate }).animate = () => ({}) as Animation;
 		for (const [key, top] of Object.entries(rows)) {
 			const row = document.createElement("li") as unknown as HTMLElement;
@@ -128,6 +128,32 @@ describe("playListMotion", () => {
 		animations.length = 0;
 		playListMotion(container, "[data-flip-key]", before);
 		expect(animations.map(({ key }) => key).sort()).toEqual(["a", "b"]);
+	});
+
+	it("skips glides below the window but tracks their positions and keeps moves across the edge", () => {
+		const document = setup();
+		const { container, animations } = list(
+			document as unknown as Document,
+			{
+				arriving: 980,
+				leaving: 1060,
+				spring: 1001,
+				below: 1100,
+			},
+			5000,
+		);
+		// A long section scrolled 200 px above the window. The window ends at 1000 in the section.
+		container.getBoundingClientRect = () => ({ top: -200 }) as DOMRect;
+		container.scrollTop = 0;
+		const before = new Map([
+			["arriving", 1100],
+			["leaving", 980],
+			["spring", 1200],
+			["below", 1060],
+		]);
+		const after = playListMotion(container, "[data-flip-key]", before);
+		expect(animations.map(row => row.key)).toEqual(["arriving", "leaving", "spring"]);
+		expect(after.get("below")).toBe(1100);
 	});
 
 	it("moves a row inside a gliding block only by its own share, so it never travels twice", () => {
