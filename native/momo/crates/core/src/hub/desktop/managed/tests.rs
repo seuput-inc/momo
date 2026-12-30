@@ -227,6 +227,18 @@ pub(in crate::hub::desktop) async fn check(
         ))
         .await;
     }
+    // A worker takes no folder before its first command is confirmed, and hands over only what its own call names.
+    let kept = json!({"rtab":tab,"held":"/nowhere/folder"});
+    let early = wire.request("host.files.attachment", kept.clone()).await;
+    assert_eq!(early["error"]["code"], "remote_blocked", "{early}");
+    let unnamed = wire
+        .request(
+            "host.files.attachmentExport",
+            json!({"rtab":tab,"request":{"id":"unnamed-folder","command":{"op":"check","paths":[worktree]}}}),
+        )
+        .await;
+    assert_eq!(unnamed["ok"], true, "{unnamed}");
+    assert!(unnamed.to_string().contains("accessDenied"), "{unnamed}");
     let mark = json!({"rtab":tab,"reportOpener":"paired-holder","command":{"type":"agent_control_worker","managed":true,"itemTab":tab,"from":"owner"}});
     if case == Case::Normal {
         let expired = wire.send_request("host.item.command", mark.clone()).await;
@@ -376,6 +388,11 @@ pub(in crate::hub::desktop) async fn check(
         "first"
     );
     assert!(seen.try_recv().is_err());
+
+    if case == Case::Normal {
+        let asked = wire.request("host.files.attachment", kept).await;
+        assert_eq!(asked["result"], json!({"held":false}), "{asked}");
+    }
 
     if case == Case::LostReply {
         assert!(bots::reserve(profile, &wire.peer, "remaining", false).unwrap());

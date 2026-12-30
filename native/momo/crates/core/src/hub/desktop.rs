@@ -1621,9 +1621,11 @@ require("node:readline").createInterface({input:process.stdin}).on("line", line 
     #[tokio::test]
     async fn folders_cross_devices_only_for_the_call_and_the_session_they_are_for() {
         use crate::remote::devices::routes::LoopbackNetwork;
+        let Some(home) = isolated_peer_home(std::thread::current().name().unwrap()) else {
+            return;
+        };
         let _lock = crate::ipc::TEST_LOCK.lock().await;
         crate::server::registry();
-        let home = tempfile::tempdir().unwrap();
         let root = home.path().canonicalize().unwrap();
         let (events, frames, rx) = Events::capture();
         let mut net = LoopbackNetwork::open_as(&root, events.clone()).await;

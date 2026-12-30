@@ -700,6 +700,14 @@ async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_message
             "host.files.upload",
             json!({"rtab":tab,"name":"b.txt","dataBase64":"a2VwdA=="}),
         ),
+        (
+            "host.files.attachment",
+            json!({"rtab":tab,"held":"/nowhere/folder"}),
+        ),
+        (
+            "host.files.attachmentExport",
+            json!({"rtab":tab,"request":{"id":"bot-folder","command":{"op":"release"}}}),
+        ),
         ("tab.start", json!({"rtab":tab})),
     ] {
         let refused = wire.request(method, params).await;
