@@ -8,6 +8,10 @@
 //! Replay fails closed: a stored message or report that names an attachment is delivered with it or not at all. A
 //! damaged record, bytes the store no longer holds and an expired upload that cannot land again are a `Problem`: the
 //! entry stays queued and retried, and the sender is told once per cause.
+//!
+//! A folder or a file over `ATTACHMENT_MAX_BYTES` never passes through here. The pool hands it over (`pool/attachments.rs`, `folders`) before the message is
+//! prepared, and only one that is whole on the receiver's computer is named. Its copy stays there for good, so a
+//! message delivered again checks that it is still there and never reads the source again.
 
 use crate::relock::Relock;
 use std::sync::Arc;
@@ -23,8 +27,8 @@ use super::js::one_line;
 use super::text::saved_id_of_path;
 use super::types::{Attachment, ControlTab, RpcResponse};
 use crate::agentctl::journal::attachments::{
-    ATTACHMENT_MAX_BYTES, AttachedSet, AttachmentRef, Inline, LandedCache, LandedFile, Problem,
-    Resolved, dedupe_by_sha, image_block, move_paths, plan, sha256_hex, shas_sig,
+    ATTACHMENT_MAX_BYTES, AttachedSet, AttachmentRef, FOLDER_TYPE, Folder, Inline, LandedFile,
+    Problem, Resolved, dedupe_by_sha, image_block, move_paths, plan, sha256_hex, shas_sig,
 };
 use crate::agentctl::journal::mail_outbox::OutboxMail;
 use crate::agentctl::journal::send_outbox::OutboxSend;
@@ -47,6 +51,57 @@ pub(super) struct Carried {
     pub inline: Vec<Resolved>,
     pub set: AttachedSet,
     pub count: usize,
+}
+
+/// What a call names, read or found where its caller's omp runs.
+#[derive(Clone, Default)]
+pub(super) struct Outgoing {
+    pub files: Vec<Resolved>,
+    /// Folders and large files still on the caller's computer.
+    pub paths: Vec<String>,
+    /// The same folders where the receiver reads them (`AgentControl::hand_folders`).
+    pub folders: Vec<LandedFile>,
+    /// The names that stayed with the sender: for its own receipt only.
+    pub note: Option<String>,
+}
+
+impl Outgoing {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.paths.is_empty()
+    }
+
+    /// What was asked for, in the order that names a report.
+    pub fn refs(&self) -> impl Iterator<Item = &AttachmentRef> {
+        let folders = self.folders.iter().map(|folder| &folder.file);
+        self.files.iter().map(|item| &item.file).chain(folders)
+    }
+
+    pub fn sig(&self) -> String {
+        shas_sig(self.refs().map(|file| file.sha256.as_str()))
+    }
+}
+
+/// `folders` as the pool answers it (`pool/attachments.rs`).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[derive(Default)]
+struct HandedOver {
+    ok: bool,
+    copied: bool,
+    folders: Vec<HandedFolder>,
+    bytes: u64,
+    left_out: Option<String>,
+    note: Option<String>,
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct HandedFolder {
+    name: String,
+    path: String,
+    sha256: String,
+    #[serde(default)]
+    file: bool,
 }
 
 /// A note that carries an answer's attachments ahead of the answer.
@@ -147,7 +202,10 @@ impl Host {
         let mut out = Vec::new();
         let mut changed = false;
         for file in files {
-            if LandedCache::fresh(file.landed_at, now) {
+            if let Some(folder) = &file.folder {
+                self.folder_held(tab_id, file, folder).await?;
+            }
+            if file.fresh(now) {
                 out.push(file.clone());
                 continue;
             }
@@ -178,9 +236,35 @@ impl Host {
                 file: file.file.clone(),
                 path,
                 landed_at: now,
+                folder: None,
             });
         }
         Ok((out, moved, changed))
+    }
+
+    /// A folder is handed over once. A message that names it goes out again only while it is still there.
+    async fn folder_held(
+        &self,
+        tab_id: &str,
+        file: &LandedFile,
+        folder: &Folder,
+    ) -> Result<(), Problem> {
+        #[derive(Deserialize)]
+        struct Held {
+            held: bool,
+        }
+        let args = json!({"tabId":tab_id,"path":file.path,"copied":folder.copied});
+        let name = &file.file.name;
+        match self.ask("folderHeld", expecting(tab_id, args)).await {
+            Ok(Held { held: true }) => Ok(()),
+            Ok(Held { held: false }) => Err(Problem(format!(
+                "{name} is no longer where it was put for that session"
+            ))),
+            Err(error) => Err(Problem(format!(
+                "whether {name} is still on that session's computer could not be checked ({})",
+                one_line(&error.message(), 200)
+            ))),
+        }
     }
 
     /// A note into the session `key` names (its file, or its tab id when it has none, on `device`) that something it
@@ -364,16 +448,16 @@ impl Host {
 }
 
 impl AgentControl {
-    /// Every attachment of a call, read where the caller's omp runs, the same bytes once. One that cannot be read
-    /// (missing, a folder, over `ATTACHMENT_MAX_BYTES`, no such picture) refuses the whole call: nothing is delivered
-    /// partially.
+    /// Every attachment of a call, read where the caller's omp runs, the same bytes once. A folder is only found there:
+    /// `hand_folders` brings it to the receiver. One that cannot be read (missing, over `ATTACHMENT_MAX_BYTES`, no such
+    /// picture) refuses the whole call: nothing is delivered partially.
     pub(super) async fn resolve_attachments(
         &self,
         caller: &ControlTab,
         list: Option<&[Attachment]>,
-    ) -> R<Vec<Resolved>> {
+    ) -> R<Outgoing> {
         let Some(list) = list.filter(|list| !list.is_empty()) else {
-            return Ok(Vec::new());
+            return Ok(Outgoing::default());
         };
         if self
             .host
@@ -386,6 +470,7 @@ impl AgentControl {
             );
         }
         let mut read = Vec::new();
+        let mut paths: Vec<String> = Vec::new();
         for (index, item) in list.iter().enumerate() {
             let what = format!(
                 "attachment {} ({})",
@@ -419,6 +504,25 @@ impl AgentControl {
                     "its omp answered no file".to_owned()
                 } else {
                     failure_text(response.error.as_deref())
+                };
+                // Both readers say so of a folder and of a file over their cap. The pool hands both over.
+                let why = match &item.path {
+                    Some(path)
+                        if ["not a file", "Not a regular file", "attachment is at most"]
+                            .iter()
+                            .any(|refusal| why.contains(refusal)) =>
+                    {
+                        match self.folder_refused(caller, path).await? {
+                            None => {
+                                if !paths.contains(path) {
+                                    paths.push(path.clone());
+                                }
+                                continue;
+                            }
+                            Some(refused) => refused,
+                        }
+                    }
+                    _ => why,
                 };
                 return fail(format!(
                     "Not sent: {what} could not be read: {}. Nothing was delivered.",
@@ -467,7 +571,83 @@ impl AgentControl {
                 bytes: Arc::new(bytes),
             });
         }
-        Ok(dedupe_by_sha(read))
+        Ok(Outgoing {
+            files: dedupe_by_sha(read),
+            paths,
+            ..Outgoing::default()
+        })
+    }
+
+    /// Why the calling session may not hand over this folder; None when it may.
+    async fn folder_refused(&self, caller: &ControlTab, path: &str) -> R<Option<String>> {
+        let checked: HandedOver = self
+            .host
+            .ask(
+                "folderCheck",
+                json!({"callerTabId":caller.tab_id,"callerExpected":caller.pin(),"path":path}),
+            )
+            .await?;
+        Ok((!checked.ok).then_some(checked.error))
+    }
+
+    /// Bring the folders of a call to the computer of `target`'s session, whole, before anything names them. Nothing is
+    /// kept or sent when this fails, and the same call goes on from what already arrived.
+    pub(super) async fn hand_folders(
+        &self,
+        caller: &ControlTab,
+        target: &ControlTab,
+        outgoing: &mut Outgoing,
+    ) -> R<()> {
+        if outgoing.paths.is_empty() {
+            return Ok(());
+        }
+        let handed: HandedOver = self
+            .host
+            .ask(
+                "folders",
+                json!({
+                    "callerTabId": caller.tab_id, "callerExpected": caller.pin(),
+                    "tabId": target.tab_id, "expected": target.pin(), "paths": outgoing.paths,
+                }),
+            )
+            .await?;
+        let note = handed.note.filter(|note| !note.is_empty());
+        if !handed.ok || handed.folders.is_empty() {
+            return fail(format!(
+                "Not sent: the attachment ({}) was not handed over: {}. Nothing was delivered.{}",
+                one_line(&outgoing.paths.join(", "), 300),
+                handed.error,
+                note.map(|note| format!("\n{note}")).unwrap_or_default()
+            ));
+        }
+        let now = self.now();
+        // One count for the whole selection, so it is said once.
+        let mut left_out = handed.left_out;
+        outgoing.folders = handed
+            .folders
+            .into_iter()
+            .map(|folder| LandedFile {
+                file: AttachmentRef {
+                    sha256: folder.sha256,
+                    name: folder.name,
+                    mime_type: if folder.file {
+                        "application/octet-stream"
+                    } else {
+                        FOLDER_TYPE
+                    }
+                    .to_owned(),
+                    size: handed.bytes,
+                },
+                path: folder.path,
+                landed_at: now,
+                folder: Some(Folder {
+                    copied: handed.copied,
+                    left_out: left_out.take(),
+                }),
+            })
+            .collect();
+        outgoing.note = note;
+        Ok(())
     }
 
     /// What goes to `tab_id`'s session: the pictures that go inline, and the other files landed on its computer (a path
@@ -477,11 +657,11 @@ impl AgentControl {
         &self,
         tab_id: &str,
         device: Option<&str>,
-        resolved: Vec<Resolved>,
+        outgoing: Outgoing,
         inline: Inline,
         remember: bool,
     ) -> R<Carried> {
-        let (images, to_land) = plan(resolved, inline);
+        let (images, to_land) = plan(outgoing.files, inline);
         let mut files = Vec::new();
         for file in &to_land {
             if let Some((path, at)) = self.host.landed.get(device, &file.file.sha256, self.now()) {
@@ -489,6 +669,7 @@ impl AgentControl {
                     file: file.file.clone(),
                     path,
                     landed_at: at,
+                    folder: None,
                 });
                 continue;
             }
@@ -499,8 +680,10 @@ impl AgentControl {
                 file: file.file.clone(),
                 path,
                 landed_at: now,
+                folder: None,
             });
         }
+        files.extend(outgoing.folders);
         if remember {
             for item in images.iter().chain(to_land.iter()) {
                 if let Err(error) = self.host.attachments.put(item.bytes.clone()).await {
@@ -644,12 +827,12 @@ impl AgentControl {
         target: &ControlTab,
         about: &str,
         ask_id: &str,
-        resolved: Vec<Resolved>,
+        resolved: Outgoing,
     ) -> R<Option<Companion>> {
         if resolved.is_empty() {
             return Ok(None);
         }
-        let sig = shas_sig(resolved.iter().map(|item| item.file.sha256.as_str()));
+        let sig = resolved.sig();
         let carried = for_session(
             target.pin(),
             self.carry(
@@ -722,3 +905,7 @@ impl AgentControl {
 #[cfg(test)]
 #[path = "attach_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "attach_folder_tests.rs"]
+mod folder_tests;

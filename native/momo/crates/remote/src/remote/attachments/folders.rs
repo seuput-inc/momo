@@ -1,7 +1,10 @@
-//! The folders one call names, read on the device of the session that made it. A path is only a
+//! The folders and large files one call names, read on the device of the session that made it. A path is only a
 //! request: the session's own working folder is what authorizes it, and Selection then opens every
 //! component below that folder without following a link.
-use super::{Excluded, Packed, Problem, Refusal, Selection, files::Dir};
+use super::{
+    Excluded, Omissions, Packed, Problem, Refusal, Selection,
+    files::{Dir, stamp},
+};
 use std::{
     collections::HashSet,
     path::{Component, Path, PathBuf},
@@ -12,6 +15,8 @@ pub struct Folders {
     pub packed: Packed,
     /// The top level names in the payload, in the order of the call.
     pub names: Vec<String>,
+    /// Those of `names` that are one file each.
+    pub files: Vec<String>,
     pub excluded: Vec<Excluded>,
 }
 
@@ -73,47 +78,80 @@ fn locate(cwd: &Path, requested: &str) -> Result<(PathBuf, String), Refusal> {
     Ok((real, parts.join("/")))
 }
 
-fn open(cwd: &Path, requested: &str) -> Result<(PathBuf, String), Refusal> {
+struct Opened {
+    root: PathBuf,
+    source: String,
+    file: bool,
+}
+
+impl Opened {
+    fn path(self) -> PathBuf {
+        self.source
+            .split('/')
+            .fold(self.root, |path, part| path.join(part))
+    }
+}
+
+fn open(cwd: &Path, requested: &str) -> Result<Opened, Refusal> {
     let (root, source) = locate(cwd, requested)?;
     let (parent, name) = Dir::open(&root)?.parent(&source)?;
-    if !parent.child(name)?.metadata()?.is_dir() {
-        return Err(Refusal::UnsafePath);
-    }
-    Ok((root, source))
+    let file = !stamp(&parent.child(name)?)?.directory;
+    Ok(Opened { root, source, file })
 }
 
 /// The absolute path of a folder a session may hand over on its own device. Nothing is copied.
 pub async fn is_folder(cwd: PathBuf, requested: String) -> Result<PathBuf, Refusal> {
-    super::blocking(move || {
-        let (root, source) = open(&cwd, &requested)?;
-        Ok(source.split('/').fold(root, |path, part| path.join(part)))
+    super::blocking(move || match open(&cwd, &requested)? {
+        Opened { file: true, .. } => Err(Refusal::UnsafePath),
+        folder => Ok(folder.path()),
     })
     .await
+}
+
+/// The same for a folder or a single file, and whether it is a file.
+pub async fn sendable(cwd: PathBuf, requested: String) -> Result<(PathBuf, bool), Refusal> {
+    super::blocking(move || {
+        let found = open(&cwd, &requested)?;
+        let file = found.file;
+        Ok((found.path(), file))
+    })
+    .await
+}
+
+/// The last part of a `/`-separated source: its name in the payload.
+fn base(source: &str) -> String {
+    source.rsplit('/').next().unwrap_or(source).to_owned()
 }
 
 impl Folders {
     /// An agent's own call. Secrets are left out: nothing here can approve them.
     pub async fn pack(cwd: PathBuf, paths: Vec<String>) -> Result<Self, Unsent> {
-        let (root, sources) = super::blocking(move || {
+        let (root, sources, files) = super::blocking(move || {
             let mut root = None;
             let mut sources = Vec::<String>::new();
+            let mut files = Vec::new();
             for path in &paths {
-                let (at, source) = open(&cwd, path)?;
+                let Opened {
+                    root: at,
+                    source,
+                    file,
+                } = open(&cwd, path)?;
                 if root.get_or_insert_with(|| at.clone()) != &at {
                     // The working folder and a folder inside it: the first already holds the second.
                     return Err(Refusal::NameCollision);
                 }
                 if !sources.contains(&source) {
+                    if file {
+                        files.push(base(&source));
+                    }
                     sources.push(source);
                 }
             }
-            Ok((root.ok_or(Refusal::InvalidManifest)?, sources))
+            Ok((root.ok_or(Refusal::InvalidManifest)?, sources, files))
         })
         .await?;
-        let names = sources
-            .iter()
-            .map(|source| source.rsplit('/').next().unwrap_or(source).to_owned())
-            .collect();
+        let names = sources.iter().map(|source| base(source)).collect();
+        let asked = sources.clone();
         // The transfer gets its id from what was packed (`transfer_id`), once that is known.
         let selection = Selection::scan(
             root,
@@ -130,10 +168,29 @@ impl Folders {
                 excluded: vec![],
             });
         }
+        // What the call names itself must arrive, or the receiver reads of a path that is not there.
+        if selection
+            .excluded()
+            .iter()
+            .any(|item| asked.contains(&item.source))
+        {
+            let mut omitted = Omissions::default();
+            let mut excluded = selection.into_excluded();
+            excluded.retain(|item| asked.contains(&item.source));
+            for item in &excluded {
+                omitted.count(item.reason);
+            }
+            return Err(Unsent {
+                error: Refusal::NothingToSend { omitted },
+                problems: vec![],
+                excluded,
+            });
+        }
         match selection.pack_listed().await {
             (Ok(packed), excluded) => Ok(Self {
                 packed,
                 names,
+                files,
                 excluded,
             }),
             (Err(error), excluded) => Err(Unsent {

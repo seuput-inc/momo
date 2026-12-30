@@ -9,6 +9,7 @@ const devices = "remote/src/remote/devices/";
 const desktop = "core/src/hub/desktop/";
 const workspace = "base/src/fs/workspace.rs";
 const items = "agentctl/src/agentctl/service/work/items_feed.rs";
+const folders = "core/src/pool/attachments.rs";
 
 function source(file: string) {
 	return readFileSync(root + file, "utf8")
@@ -22,7 +23,7 @@ function captures(text: string, pattern: RegExp) {
 // Resolve the wire constants shared by callers and the Rust match arms, so
 // removing either a handler or an allowlist entry is observable independently.
 const constants = new Map(
-	[workspace, items, ...["host_call", "host_view", "notices"].map(f => `${devices}${f}.rs`)].flatMap(file =>
+	[workspace, items, folders, ...["host_call", "host_view", "notices"].map(f => `${devices}${f}.rs`)].flatMap(file =>
 		Array.from(source(file).matchAll(/const (\w+): &str = "([\w.]+)";/g), m => [m[1], m[2]] as const),
 	),
 );
@@ -113,6 +114,9 @@ it("binds the paired computer requests sent by the native clients exactly once",
 		for (const name of captures(source(file), /"((?:launchProfile|host\.modelSetup\.pick)\.\w+)"/g)) sent.add(name);
 	}
 	for (const [key, name] of constants) if (key.endsWith("_METHOD")) sent.add(name);
+	// A folder's steps go through attachment_step(device, METHOD, ...), which has its own time limit.
+	for (const key of captures(source(folders), /\battachment_step\(\s*&?\w+,\s*([A-Z_]+),/g))
+		sent.add(constants.get(key) ?? key);
 	// Managed workers bind the verdict to the link that delivered the challenge.
 	for (const name of methods(source(`${devices}client.rs`))) if (name === "host.item.verdict") sent.add(name);
 	// peer_delete selects the wire method before calling request(host, method, ...).

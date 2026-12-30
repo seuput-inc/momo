@@ -53,11 +53,15 @@ pub enum ExportReply {
     /// The absolute paths on the exporting computer, for a receiver on that same computer.
     Folders {
         paths: Vec<String>,
+        /// Those of `paths` that are one file each.
+        files: Vec<String>,
     },
     Packing,
     Ready {
         offer: Offer,
         names: Vec<String>,
+        /// Those of `names` that are one file each.
+        files: Vec<String>,
     },
     Part {
         #[serde(rename = "dataBase64")]
@@ -81,6 +85,7 @@ struct Ready {
     folders: tokio::sync::Mutex<Folders>,
     offer: Offer,
     names: Vec<String>,
+    files: Vec<String>,
 }
 
 type Outcome = watch::Receiver<Option<Result<Arc<Ready>, Refusal>>>;
@@ -160,6 +165,7 @@ impl Exports {
                                 let ready = Ready {
                                     offer: folders.packed.offer.clone(),
                                     names: folders.names.clone(),
+                                    files: folders.files.clone(),
                                     folders: folders.into(),
                                 };
                                 let left = Exported {
@@ -205,6 +211,7 @@ impl Exports {
                 Some(Ok(ready)) => ExportReply::Ready {
                     offer: ready.offer.clone(),
                     names: ready.names.clone(),
+                    files: ready.files.clone(),
                 },
                 Some(Err(error)) => {
                     let error = error.clone();
