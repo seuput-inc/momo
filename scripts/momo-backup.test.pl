@@ -19,8 +19,10 @@ my $out = "$tmp/저장 폴더";
 local $ENV{HOME} = $home;
 my $db = "$home/.momo/bots/test";
 my $profile = "$home/Library/Application Support/momo";
+my $gone = "$home/.momo/bots/gone";
+my $legacy = "$home/.omp/bots/old";
 my $web = "$home/Library/WebKit/com.seuput.momo/WebsiteDataStore";
-make_path($db, $profile, $web, "$home/.omp/agent", "$home/momo/chats/empty", $out,
+make_path($db, $gone, $legacy, $profile, $web, "$home/.omp/agent", "$home/momo/chats/empty", $out,
     "$home/Library/Application Support/ai-memory", "$home/.omp/bots", "$home/.omp/work",
     "$home/Library/WebKit/momo-shell/WebsiteDataStore");
 sub write_data {
@@ -38,6 +40,8 @@ sub children {
     opendir my $dir, $_[0] or die $!;
     return sort grep { $_ ne '.' && $_ ne '..' } readdir $dir;
 }
+# What the app compares for a bot folder on macOS (directory_identity in base/src/fs/disk.rs).
+sub identity { return command('/usr/bin/stat', '-f', '%d:%i:%FB', $_[0]) }
 for ('', '-wal', '-shm', '-journal') { write_data("$db/fake.db$_", "test$_") }
 write_data("$profile/.hidden", "a\0b");
 make_path("$profile/control");
@@ -148,18 +152,62 @@ is(inventory($home)->{digest}, $before->{digest}, 'copy leaves sources intact');
 }
 is(scalar(grep { /\.partial$/ } children($out)), 1, 'failed copy remains incomplete');
 is_deeply([grep { !/\.partial$/ } children($out)], [$name], 'previous backup intact');
-# Follow the restore guide: move each live folder aside and copy to a vacant path.
+# Follow the restore guide. Everything below changed after the backup.
+my %kept = map { $_ => identity($_) } "$home/.momo/bots", $db, $legacy;
+my $lost = identity($gone);
 write_data("$db/fake.db", 'newer');
+write_data("$db/.added", 'later file');
+write_data("$db/fake.db-wal", 'TEST-wal');
+my $mtime = (stat "$copy/dot-momo/bots/test/fake.db-wal")[9];
+utime($mtime, $mtime, "$db/fake.db-wal") or die $!;
+unlink "$db/fake.db-shm" or die $!;
+make_path("$home/.momo/bots/later/memory", "$legacy/later");
+rmdir $gone or die $!;
+
+# Step 2 keeps the current state with the tool itself.
+($status, $report) = run_tool('--backup', $out);
+is($status, 0, 'current state saved') or diag $report;
+my ($current) = grep { !/\.partial$/ && $_ ne $name } children($out);
+is(read_data("$out/$current/dot-momo/bots/test/$_->[0]"), $_->[1], "newer $_->[0] retained")
+    for ['fake.db', 'newer'], ['.added', 'later file'];
+
+# Step 3 runs the exact commands from the guide.
+my @commands = read_data("$FindBin::Bin/../docs/momo-backup.md") =~ /^```sh\n(.*?)^```/ms
+    ? split(/\n/, $1) : ();
+is(scalar(@commands), 2, 'guide has both bot folder commands');
+sub restore_bots {
+    my $cwd = getcwd();
+    chdir $_[0] or die $!;
+    my @results = map { system('/bin/sh', '-c', $_) } @commands;
+    chdir $cwd or die $!;
+    return @results;
+}
+my $live = inventory("$home/.momo")->{digest};
+{
+    open my $stderr, '>&', \*STDERR or die $!;
+    open STDERR, '>', '/dev/null' or die $!;
+    my ($result) = restore_bots($tmp);
+    open STDERR, '>&', $stderr or die $!;
+    isnt($result, 0, 'wrong folder is an error');
+}
+is(inventory("$home/.momo")->{digest}, $live, 'wrong folder deletes nothing');
+is_deeply([restore_bots($copy)], [0, 0], 'bot folder commands');
+is(identity($_), $kept{$_}, "same folder identity $_") for sort keys %kept;
+ok(-d $gone, 'missing bot folder comes back');
+isnt(identity($gone), $lost, 'but as a new folder');
+
+# Step 4 moves every other live folder aside and copies to a vacant path.
 my $roots = roots($home);
 is_deeply([sort keys %$roots],
     [qw(ai-memory chats dot-momo omp-agent omp-bots omp-work profile webkit webkit-old)], 'all default locations');
 for my $label (sort keys %$roots) {
     my $path = $roots->{$label};
-    rename($path, "$path.saved") or die $!;
-    is(system('/bin/cp', '-Rp', "$copy/$label", $path), 0, "restore $label");
-    is(inventory($path)->{digest}, inventory("$copy/$label")->{digest}, 'restored inventory');
+    if ($label !~ /^(?:dot-momo|omp-bots)$/) {
+        rename($path, "$path.saved") or die $!;
+        is(system('/bin/cp', '-Rp', "$copy/$label", $path), 0, "restore $label");
+    }
+    is(inventory($path)->{digest}, inventory("$copy/$label")->{digest}, "restored inventory $label");
 }
-is(read_data("$home/.momo.saved/bots/test/fake.db"), 'newer', 'newer data retained');
 ok(-S "$profile.saved/control/control.sock", 'old socket left with moved-aside profile');
 ok(!lstat("$profile/control/control.sock"), 'no socket restored');
 is(read_data("$profile/control/ordinary.sock"), 'regular file', 'regular .sock file restored');

@@ -21,21 +21,44 @@ Momo와 별도로 실행되는 서비스입니다. 본인 계정의 기본 설�
 ### 두 기기 함께 복원하기
 
 1. 양쪽 앱과 서비스를 다시 완전히 종료하세요. 각 기기에서 **그 기기의 같은 사용자 계정**으로 만든 이전 직전의 복원본을 선택하세요. 맥 키체인과 Windows 계정에 연결된 정보는 다른 컴퓨터에서 열리지 않을 수 있습니다.
-2. 아래 표의 원래 위치에 현재 폴더가 있으면 각각 같은 자리에서 이름 끝에 `.복원전-날짜`를 붙여 보관하세요. 기존 이름과 겹치면 다른 이름을 쓰세요. 복사할 여유 공간이 없거나 원래 위치에 링크가 있으면 중단하세요.
-3. 복원본 안에 있는 폴더만 **폴더째 복사**해 표의 원래 이름과 위치로 돌려놓으세요. 예를 들어 맥의 `dot-momo`는 홈 폴더에 복사한 뒤 `.momo`로 이름을 바꿉니다. 맥 Finder에서 ⌘⇧G로 원래 상위 폴더를 열고 ⌘⇧.으로 숨김 파일을 볼 수 있습니다. Windows는 탐색기 주소창에 상위 경로를 입력하세요. 병합이나 덮어쓰기 창이 뜨면 취소하세요.
-4. 양쪽 모두 폴더별 파일 수와 크기를 확인한 뒤 Momo를 켜세요. 봇과 작업 기록을 확인할 때까지 옮겨 둔 폴더와 복원본을 보관하세요.
+2. 도구를 다시 실행하고 **1**을 선택해 **현재 상태의 복원본**을 하나 더 만드세요. 되돌릴 복원본과 헷갈리지 않게 두 폴더 이름을 적어 두세요. **성공**이 나오지 않거나 원래 위치에 링크가 있으면 중단하세요.
+3. `.momo`와 `.omp/bots`는 이름을 바꾸거나 지우지 마세요. 아래 [봇 폴더 되돌리기](#봇-폴더-되돌리기)의 명령으로 안의 내용만 맞추세요.
+4. 표의 **나머지 폴더**가 원래 위치에 있으면 같은 자리에서 이름 끝에 `.복원전-날짜`를 붙여 보관하세요. 그다음 복원본 안에 있는 폴더를 **폴더째 복사**해 표의 원래 이름과 위치로 돌려놓으세요. 예를 들어 맥의 `profile`은 `~/Library/Application Support`에 복사한 뒤 `momo`로 이름을 바꿉니다. 맥 Finder에서 ⌘⇧G로 원래 상위 폴더를 열고 ⌘⇧.으로 숨김 파일을 볼 수 있습니다. Windows는 탐색기 주소창에 상위 경로를 입력하세요. 병합이나 덮어쓰기 창이 뜨면 취소하세요.
+5. 양쪽 모두 폴더별 파일 수와 크기를 확인한 뒤 Momo를 켜세요. 봇과 작업 기록을 확인할 때까지 이름을 바꾼 폴더와 두 복원본을 보관하세요.
 
 | 복원본 안의 이름 | 맥 원래 위치 | Windows 원래 위치 |
 | --- | --- | --- |
 | `profile` | `~/Library/Application Support/momo` | `%APPDATA%\momo` |
-| `dot-momo` | `~/.momo` | `%USERPROFILE%\.momo` |
+| `dot-momo` (명령 사용) | `~/.momo` | `%USERPROFILE%\.momo` |
 | `ai-memory` | `~/Library/Application Support/ai-memory` | `%LOCALAPPDATA%\ai-memory` |
 | `chats` | `~/momo/chats` | `%USERPROFILE%\momo\chats` |
 | `omp-agent` | `~/.omp/agent` | `%USERPROFILE%\.omp\agent` |
-| `omp-bots` | `~/.omp/bots` | `%USERPROFILE%\.omp\bots` |
+| `omp-bots` (명령 사용) | `~/.omp/bots` | `%USERPROFILE%\.omp\bots` |
 | `omp-work` | `~/.omp/work` | `%USERPROFILE%\.omp\work` |
 | `webkit` | `~/Library/WebKit/com.seuput.momo/WebsiteDataStore` | 프로필에 포함 |
 | `webkit-old` | `~/Library/WebKit/momo-shell/WebsiteDataStore` | 해당 없음 |
+
+### 봇 폴더 되돌리기
+
+Momo는 봇 폴더를 이름과 함께 폴더 고유 번호와 생성 시각으로 확인합니다. 폴더를 새로 만들면 이름과 내용이 같아도 다른 폴더로 봅니다. 표의 나머지 폴더에는 이 확인이 없어 새로 복사해도 됩니다. 아래 명령은 기존 폴더를 그대로 둔 채 내용을 복원본과 똑같이 맞춥니다. **복원본을 만든 뒤 생긴 파일과 봇 폴더는 지워지므로** 2단계의 복원본이 있을 때만 실행하세요. 옵션을 바꾸거나 빼지 마세요.
+
+복원본을 만든 뒤 봇 이름을 바꿨다면 `bots` 안의 폴더 이름을 먼저 예전 이름으로 되돌리세요.
+
+**맥** 터미널에 `cd `를 입력하고 되돌릴 복원본 폴더를 끌어다 놓은 뒤 Enter를 누르세요. 이어서 아래 두 줄을 실행하세요. 오류가 표시되면 Momo를 켜지 마세요.
+
+```sh
+/usr/bin/rsync -acO --delete ./dot-momo/ "$HOME/.momo/"
+[ ! -d omp-bots ] || /usr/bin/rsync -acO --delete ./omp-bots/ "$HOME/.omp/bots/"
+```
+
+**Windows** PowerShell이 아닌 명령 프롬프트에서 `cd /d "되돌릴 복원본 폴더의 전체 경로"`를 실행하세요. 이어서 아래 두 줄을 실행하세요. 결과 표의 **실패(FAILED)** 열이 모두 0이어야 합니다. 이 명령은 Microsoft 문서를 기준으로 작성했으며 실제 Windows에서는 아직 시험하지 않았습니다.
+
+```bat
+if exist dot-momo robocopy dot-momo "%USERPROFILE%\.momo" /E /PURGE /IS /COPY:DAT /DCOPY:DA /R:1 /W:1
+if exist omp-bots robocopy omp-bots "%USERPROFILE%\.omp\bots" /E /PURGE /IS /COPY:DAT /DCOPY:DA /R:1 /W:1
+```
+
+백업 뒤에 봇 폴더가 없어졌다면 명령이 내용을 되살리지만 새 폴더가 됩니다. 작업 보드, 기억 파일과 홈 대화는 그대로 쓸 수 있습니다. 다만 작업을 마칠 때 봇 폴더의 `memory/journal`에 한 줄 기록이 더는 추가되지 않습니다. 봇 이름을 바꿔도 폴더 이름은 그대로이고, 봇을 삭제해도 폴더가 남습니다. Momo가 스스로 고치지는 않습니다.
 
 ### 확인 범위
 
