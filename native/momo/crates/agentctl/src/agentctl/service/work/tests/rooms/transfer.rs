@@ -231,6 +231,10 @@ impl Pair {
                     .bots_from(request, "from", "from", None)
                     .await
                     .map_err(|e| e.message())?;
+                if first && cut == "ask-duplicate" {
+                    // The original reached the host but only its quota answer came back.
+                    return Err("[quota_duplicate] already reserved".into());
+                }
                 if first && cut == "ask-reply" {
                     return Err("[rpc_delivery_unknown] reply lost".into());
                 }
@@ -2026,6 +2030,7 @@ async fn group_folder_final_ask_waits_before_acceptance_or_recovers_the_receipt(
         ("ask-roster", false),
         ("ask-roster", true),
         ("ask-reply", false),
+        ("ask-duplicate", false),
     ] {
         let mut pair = Pair::new().await;
         pair.reopen_source(cut).await;
@@ -2075,7 +2080,7 @@ async fn group_folder_final_ask_waits_before_acceptance_or_recovers_the_receipt(
             asks.iter()
                 .all(|ask| ask["mailId"] == mail && ask["id"] == *cy)
         );
-        if cut == "ask-reply" {
+        if cut != "ask-roster" {
             assert!(
                 win.asked_there("roomAskState")
                     .iter()

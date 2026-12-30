@@ -570,6 +570,56 @@ async fn a_paired_computers_changes_to_a_group_here_are_charged_by_whom_they_ask
     let gone = wire.request("host.bots.command", gone).await;
     assert_eq!(gone["ok"], true, "{gone}");
     assert!(host.rooms().all().is_empty());
+
+    // Spend the second slot on a folder question while this host is waiting
+    // for the group's current listing. The first post still owns its slot.
+    devices::instance(wire.id)
+        .unwrap()
+        .set_peer_limits(&json!({"deviceId":wire.peer,"limits":{"requestsPerDay":2}}))
+        .unwrap();
+    host.bots_remote(&json!({"device":wire.peer,"online":false,
+        "change":{"version":"1","state":{"bots":[],"items":[]}}}));
+    let question = json!({"action":"roomAsk","id":rex,"room":"other","mailId":"pending",
+        "chat":null,"whole":true,"text":"inspect","files":[null],
+        "groupFolders":{"author":"owner","receipts":["receipt"]}});
+    let mut send = async |request: Value| {
+        wire.request("host.bots.command", json!({"request":request}))
+            .await
+    };
+    let waiting = send(question.clone()).await;
+    assert_eq!(
+        waiting["error"]["code"], "room_wait_for_roster",
+        "{waiting}"
+    );
+    for (field, value) in [
+        ("id", json!("another")),
+        ("text", json!("different")),
+        ("whole", json!(false)),
+        (
+            "groupFolders",
+            json!({"author":"owner","receipts":["changed"]}),
+        ),
+    ] {
+        let mut changed = question.clone();
+        changed[field] = value;
+        let refused = send(changed).await;
+        assert_eq!(refused["error"]["code"], "invalid_params", "{refused}");
+    }
+    let mut next = question.clone();
+    next["mailId"] = json!("another");
+    assert_eq!(send(next).await["error"]["code"], "remote_limit_reached");
+    let again = send(question.clone()).await;
+    assert_eq!(again["error"]["code"], "room_wait_for_roster", "{again}");
+    host.bots().change(&rex, |bot| bot.all_paired = Some(false));
+    let denied = send(question.clone()).await;
+    assert_eq!(denied["error"]["code"], "tool_error", "{denied}");
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("does not take messages")
+    );
+    assert_eq!(send(question).await["error"]["code"], "quota_duplicate");
 }
 
 /// The files a bot names in a group (`~bots::<id>`) are read on its own computer, by a page there and by a paired
