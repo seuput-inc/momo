@@ -868,6 +868,21 @@ impl AgentControl {
             self.room_watched(ask, device);
             return Ok(true);
         }
+        // A roster refusal precedes acceptance. Release only this send under
+        // the room gate. The next pass rechecks the original route and files.
+        // A lost reply above must instead be watched under the same mail id.
+        if folders.is_some()
+            && answer
+                .as_ref()
+                .is_err_and(|error| error.has_code(super::room_files::WAIT_FOR_ROSTER))
+            && wanted()
+        {
+            if self.room_attempt(ask, |turn| turn.awaiting_receipt = false) {
+                self.mem().room_runs.runs.remove(ask);
+            } else {
+                self.room_watched(ask, device);
+            }
+        }
         let taken = answer.and_then(|answer| {
             if let Some(why) = answer["refused"].as_str() {
                 return fail(why);

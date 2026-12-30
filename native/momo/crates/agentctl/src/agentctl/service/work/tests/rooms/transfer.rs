@@ -201,6 +201,7 @@ impl Pair {
     /// Reopen from the original files with a link that can lose a request *or* just its reply.
     async fn reopen_source(&mut self, cut: &str) {
         let cut = cut.to_owned();
+        let asks = AtomicU64::new(0);
         self.release(true).await;
         let link = self.link.clone();
         let chats = Chats::default();
@@ -211,7 +212,17 @@ impl Pair {
             let target = link.lock().unwrap().get("to").cloned()?;
             let request = args["request"].clone();
             let cut = cut.clone();
+            let first = request["action"] == "roomAsk" && asks.fetch_add(1, Ordering::Relaxed) == 0;
             Some(Box::pin(async move {
+                if first && cut == "ask-roster" {
+                    target.bots_remote(&json!({"device":"from","name":"from","online":false}));
+                    let error = target
+                        .bots_from(request, "from", "from", None)
+                        .await
+                        .unwrap_err();
+                    assert!(error.has_code("room_wait_for_roster"));
+                    return Err(format!("[room_wait_for_roster] {}", error.message()));
+                }
                 let activate = request["step"] == "activate";
                 if activate && matches!(cut.as_str(), "request" | "installing") {
                     return Err("connection lost".into());
@@ -220,6 +231,9 @@ impl Pair {
                     .bots_from(request, "from", "from", None)
                     .await
                     .map_err(|e| e.message())?;
+                if first && cut == "ask-reply" {
+                    return Err("[rpc_delivery_unknown] reply lost".into());
+                }
                 if activate && cut == "answer" {
                     return Err("reply lost".into());
                 }
@@ -2004,6 +2018,82 @@ async fn group_folder_one_way_requires_a_live_question_and_its_own_receipt() {
     let messages = mac.mailed(&tab_id(&chat));
     assert_eq!(messages.len(), 1);
     assert!(messages[0].contains("received-attachments"));
+}
+
+#[tokio::test]
+async fn group_folder_final_ask_waits_before_acceptance_or_recovers_the_receipt() {
+    for (cut, revoked) in [
+        ("ask-roster", false),
+        ("ask-roster", true),
+        ("ask-reply", false),
+    ] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source(cut).await;
+        let (win, mac) = (&pair.win, &pair.mac);
+        let cy = &mac.ids["Cy"];
+        let home = win.home("Ada").await;
+        let root = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        win.tool(
+            &home,
+            json!({"action":"post","room":win.room,"text":"@Cy inspect",
+            "attachments":[{"path":"docs"}]}),
+        )
+        .await;
+        let mail = win.mail(2, cy);
+        win.until("final ask", |team| !team.asked_there("roomAsk").is_empty())
+            .await;
+        if cut == "ask-roster" {
+            let gate = win.control.room_gate(&win.room, cy).lock_owned().await;
+            let waiting = win.turn_of(2);
+            assert!(waiting.open() && !waiting.awaiting_receipt && !waiting.delivered);
+            assert!(!mac.kept(&mail));
+            assert!(mac.control.across().asked.is_empty());
+            if revoked {
+                mac.control.bots().change(cy, |bot| {
+                    bot.all_paired = Some(false);
+                    bot.reach = vec!["other".into()];
+                });
+            }
+            mac.follows("to", "from", win).await;
+            drop(gate);
+            win.control.settle_rooms().await;
+        }
+        if revoked {
+            win.until("permission changed", |team| !team.turn_of(2).open())
+                .await;
+            assert_eq!(win.turn_of(2).state, "failed");
+            assert_eq!(win.asked_there("roomAsk").len(), 1);
+            assert!(mac.control.across().asked.is_empty());
+            continue;
+        }
+        win.until("confirmed receipt", |team| team.turn_of(2).delivered)
+            .await;
+        let asks = win.asked_there("roomAsk");
+        assert_eq!(asks.len(), if cut == "ask-roster" { 2 } else { 1 });
+        assert!(
+            asks.iter()
+                .all(|ask| ask["mailId"] == mail && ask["id"] == *cy)
+        );
+        if cut == "ask-reply" {
+            assert!(
+                win.asked_there("roomAskState")
+                    .iter()
+                    .any(|state| state["mailId"] == mail)
+            );
+        }
+        let chat = win.record().threads[cy].clone();
+        let messages = mac.mailed(&tab_id(&chat));
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("received-attachments"));
+        mac.change_chat(&chat, |row| row.last = json!({"id":1,"stopReason":"stop"}));
+        win.post("@Cy follow up").await;
+        win.until("following question", |team| team.turn_of(3).delivered)
+            .await;
+        let messages = mac.mailed(&tab_id(&chat));
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].contains("follow up"));
+    }
 }
 
 #[tokio::test]
