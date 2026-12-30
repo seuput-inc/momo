@@ -491,7 +491,31 @@ fn abandoned_slot(profile: &Path) -> PathBuf {
     let root = private_root(profile);
     let slot = root.join(format!("{}-{}", exited_owner(), "a".repeat(worker::RANDOM)));
     fs::create_dir_all(slot.join("work")).unwrap();
+    fs::write(slot.join(worker::CLOSED), worker::identity(&slot).unwrap()).unwrap();
     slot
+}
+
+#[test]
+fn worker_scratch_restart_does_not_prove_an_unidentified_session_finished() {
+    let temp = tempfile::tempdir().unwrap();
+    let profile = temp.path();
+    let root = private_root(profile);
+    let slot = root.join(format!("{}-{}", exited_owner(), "r".repeat(worker::RANDOM)));
+    fs::create_dir_all(slot.join("work")).unwrap();
+    let progress = slot.join("work/progress");
+    fs::write(&progress, "in flight").unwrap();
+    for pressure in [true, false] {
+        assert!(scan(profile, profile, later(), pressure).is_empty());
+        assert_eq!(fs::read_to_string(&progress).unwrap(), "in flight");
+    }
+    let closed = slot.join(worker::CLOSED);
+    fs::write(&closed, "0".repeat(64)).unwrap();
+    assert!(scan(profile, profile, later(), true).is_empty());
+    fs::write(&closed, worker::identity(&slot).unwrap()).unwrap();
+    let selected = scan(profile, profile, later(), true).pop().unwrap();
+    fs::remove_file(closed).unwrap();
+    assert!(!selected.retire());
+    assert_eq!(fs::read_to_string(progress).unwrap(), "in flight");
 }
 
 #[test]
@@ -657,6 +681,7 @@ fn pressure_reclaims_only_the_abandoned_workers_internal_cargo_links() {
     assert!(key.exists() && artifact.exists());
     fs::remove_file(key).unwrap();
     let expected = [
+        slot.join(worker::CLOSED),
         artifact,
         target.join("CACHEDIR.TAG"),
         target.join("debug/.cargo-build-lock"),
@@ -725,6 +750,11 @@ fn stale_worker_needs_a_private_root_an_exited_owner_and_only_disposable_content
     let slot = |pid, code: &str| {
         let folder = root.join(format!("{pid}-{}", code.repeat(worker::RANDOM)));
         fs::create_dir_all(folder.join("work/verification")).unwrap();
+        fs::write(
+            folder.join(worker::CLOSED),
+            worker::identity(&folder).unwrap(),
+        )
+        .unwrap();
         fs::write(folder.join("work/verification/review.log"), b"report").unwrap();
         folder
     };

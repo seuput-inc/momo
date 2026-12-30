@@ -3351,6 +3351,7 @@ impl AgentBackend {
         );
         self.stamp_worker_on(&mut handle);
         SessionTitle::stamp(self.title.as_ref(), &mut handle);
+        self.bind_scratch(&handle.native_id);
         self.resume_handle = Some(handle.clone());
         self.handle_changed = false;
         handle
@@ -3417,13 +3418,60 @@ impl AgentBackend {
         )
     }
 
+    fn scratch_key(&self, session: &str) -> Option<String> {
+        let profile = self.accounts_override.as_ref()?.user_data();
+        (!session.is_empty())
+            .then(|| json!([profile, self.backend, self.account_id, session]).to_string())
+    }
+
+    pub(super) fn bind_scratch(&self, session: &str) {
+        if let Some(dir) = &self.scratch
+            && let Some(key) = self.scratch_key(session)
+            && let Err(error) = dir.bind(&key)
+        {
+            eprintln!("Worker scratch binding failed: {error}");
+        }
+    }
+
+    pub(super) fn remove_scratch_on_drop(&self, remove: bool) {
+        if let Some(dir) = &self.scratch {
+            dir.remove_on_drop(remove);
+        }
+    }
+
+    fn detach_scratch(&mut self, remove: bool) {
+        self.remove_scratch_on_drop(remove);
+        self.scratch = None;
+        self.control_env.remove(crate::agent::worker_scratch::ENV);
+    }
+
+    // Switching away from a saved stock session does not close that conversation.
+    pub(super) fn switch_stock_scratch(&mut self, cwd: &str, session: Option<&str>) {
+        if self.scratch.is_some() && self.accounts_override.is_some() {
+            self.detach_scratch(false);
+            self.prepare_scratch(cwd, session);
+        }
+    }
+
     // Issued before the adapter starts, even when the worker contract arrives later.
-    pub(super) fn prepare_scratch(&mut self, cwd: &str) {
+    pub(super) fn prepare_scratch(&mut self, cwd: &str, session: Option<&str>) {
+        use crate::agent::worker_scratch::Scratch;
         if self.scratch.is_none()
             && !self.bot_folder(cwd)
             && crate::agentctl::service::bot_host_mcp(cwd).is_none()
         {
-            match crate::agent::worker_scratch::Scratch::new() {
+            let dir = if self.accounts_override.is_some() {
+                let key = self
+                    .resume_handle
+                    .as_ref()
+                    .map(|h| h.native_id.as_str())
+                    .or(session)
+                    .and_then(|id| self.scratch_key(id));
+                Scratch::for_session(key.as_deref())
+            } else {
+                Scratch::new()
+            };
+            match dir {
                 Ok(dir) => {
                     self.control_env
                         .insert(crate::agent::worker_scratch::ENV.into(), dir.path());
@@ -3437,7 +3485,7 @@ impl AgentBackend {
     /// Marks the chat a worker (`agent_control_worker`). A backend without an instruction channel gets the contract
     /// ahead of its prompts until one is delivered: its conversation keeps it from there on.
     pub(super) fn mark_worker(&mut self, cwd: &str) {
-        self.prepare_scratch(cwd);
+        self.prepare_scratch(cwd, None);
         if !self.worker {
             self.worker = true;
             self.worker_contract_pending = !super::bot_rules::takes_instructions(self.backend);
@@ -7549,8 +7597,7 @@ impl AgentBackend {
         self.transcript.clear_conversation();
         self.mcp_context = None;
         self.worker = false;
-        self.scratch = None;
-        self.control_env.remove(crate::agent::worker_scratch::ENV);
+        self.detach_scratch(true);
         self.plain_worker = false;
         self.bots_worker = false;
         self.worker_contract_pending = false;

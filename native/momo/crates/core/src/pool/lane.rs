@@ -195,7 +195,7 @@ impl Ctx {
         }
         if let (Some(seq), Some(grace)) = (stop["seq"].as_u64(), stop["stdinGraceMs"].as_u64()) {
             match entry.local_lane.take() {
-                Some(lane) => lane.dispose(&id, seq, grace),
+                Some(lane) => lane.dispose(&id, seq, grace, stop["quitting"] == true),
                 None => crate::sidecar::cancel_unopened(&id),
             }
         }
