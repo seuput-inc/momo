@@ -19,8 +19,10 @@ use serde_json::{Value, json};
 
 use super::super::AgentControl;
 use super::super::fail::{R, fail};
+use super::room_runs::asked_by;
+use super::rooms::Member;
 use crate::agentctl::journal::attachments::{AttachedSet, AttachmentRef, sha256_hex};
-use crate::agentctl::journal::rooms::{FILES_MAX, RoomFile};
+use crate::agentctl::journal::rooms::{FILES_MAX, MemberFiles, RoomFile, RoomRecord};
 use momo_remote::remote::upload_parts;
 use momo_remote::web::uploads;
 
@@ -72,7 +74,185 @@ pub(super) fn file_line(file: &RoomFile, path: Option<&str>) -> String {
     }
 }
 
+/// Append paths only to the selected member's mail. Room history and earlier
+/// context are shared with other members and must never include these paths.
+pub(super) fn member_file_lines(paths: &[String]) -> String {
+    let mut lines = String::new();
+    for path in paths {
+        lines.push_str(&format!("\n[Attached path: {}]", json!(path)));
+    }
+    lines
+}
+
+impl MemberFiles {
+    pub(super) fn valid_paths(&self) -> bool {
+        (1..=FILES_MAX).contains(&self.paths.len())
+            && self
+                .paths
+                .iter()
+                .all(|path| Path::new(path).is_absolute() && !path.contains(char::is_control))
+    }
+}
+
 impl AgentControl {
+    /// Ask the actual owner before sending anything. This action cannot post, charge
+    /// a question or open a chat, including when an older host does not know it.
+    pub(super) fn room_attachment_check(
+        &self,
+        request: &Value,
+        device: &str,
+        device_name: &str,
+    ) -> R<Value> {
+        let field = |key: &str| {
+            request[key]
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 512 && !s.contains(char::is_control))
+        };
+        let (Some(room), Some(bot), Some(id)) = (field("room"), field("bot"), field("id")) else {
+            return fail("A group attachment needs the group, bot and request ids.");
+        };
+        self.room_writable(room)?;
+        let mut answer = json!({"room":room,"bot":bot,"id":id,"kind":request["kind"],"ready":true});
+        match field("kind") {
+            Some("post") => {
+                let Some(record) = self.rooms().find(room).filter(|r| r.id == room).cloned() else {
+                    return fail("That group is gone.");
+                };
+                let members = self.room_members_of(&record);
+                if !members
+                    .iter()
+                    .any(|m| m.id == bot && m.device.as_deref() == Some(device) && !m.offline)
+                    || !self
+                        .across()
+                        .copies
+                        .current_bots(device)
+                        .is_some_and(|rows| rows.iter().any(|(member, _)| *member == bot))
+                {
+                    return fail("That bot is not in the group on this computer.");
+                }
+                let Some(key) = field("request") else {
+                    return fail("Missing group attachment request.");
+                };
+                if let Some(post) = record.messages.iter().find(|p| p.id == id) {
+                    if post.author != bot
+                        || !post.member_files.as_ref().is_some_and(|files| {
+                            files.sender.as_deref() == Some(device) && files.request == key
+                        })
+                    {
+                        return fail("That attachment request already belongs to another post.");
+                    }
+                    answer["posted"] = json!(true);
+                } else if request.get("mailId").is_some() {
+                    let seq = field("mailId").and_then(|mail| asked_by(&record, bot, mail));
+                    if !record.messages.iter().any(|post| {
+                        Some(post.seq) == seq
+                            && post.turns.iter().any(|turn| {
+                                turn.bot == bot && (turn.open() || turn.state == "replied")
+                            })
+                    }) {
+                        return fail("That question is no longer accepting attachments.");
+                    }
+                } else if field("said") != Some("unasked") {
+                    return fail(
+                        "The attachment sender must belong to this question or post independently.",
+                    );
+                }
+                // Compare again after transfer. A rename, new host or a changed leader
+                // could otherwise retarget mentions or the automatic report.
+                answer["roster"] = json!(super::rooms::version((
+                    &record.members,
+                    &record.reply_mode,
+                    members
+                )));
+            }
+            Some("ask") => {
+                let recipient = self.bot_named(bot)?;
+                if recipient.id != bot || recipient.moving.is_some() {
+                    return fail("The group attachment recipient changed.");
+                }
+                Self::takes_messages(&recipient, Some(device), Some(device_name))?;
+                let across = self.across();
+                if across.copies.current_bots(device).is_none() {
+                    return fail("The group's computer has not confirmed its current members.");
+                }
+                let Some((_, _, group)) = across
+                    .copies
+                    .rooms_of(bot)
+                    .find(|(host, _, r)| *host == device && r["id"] == room)
+                else {
+                    return fail("The sending computer does not host this bot's group.");
+                };
+                let Some(author) = field("author").and_then(|author| {
+                    group["roster"]
+                        .as_array()?
+                        .iter()
+                        .find(|m| m["id"] == author && author != bot)
+                }) else {
+                    return fail("The attachment author is not in this group.");
+                };
+                if let Some(origin) = author["device"].as_str().filter(|origin| *origin != device) {
+                    Self::takes_messages(&recipient, Some(origin), Some("the sending computer"))?;
+                }
+                if across
+                    .asked_by(bot, room)
+                    .is_some_and(|owner| owner != device)
+                {
+                    return fail("That question belongs to another computer.");
+                }
+            }
+            _ => return fail("Invalid group attachment destination."),
+        }
+        Ok(answer)
+    }
+
+    pub(super) fn member_files_for<'a>(
+        &self,
+        room: &'a RoomRecord,
+        seq: u64,
+        bot: &Member,
+    ) -> R<Option<&'a MemberFiles>> {
+        let Some(post) = room.messages.iter().find(|m| m.seq == seq) else {
+            return fail("The group no longer has that question.");
+        };
+        let Some(files) = &post.member_files else {
+            return Ok(None);
+        };
+        self.room_writable(&room.id)?;
+        let members = self.room_members_of(room);
+        if !files.valid_paths()
+            || files.targets.get(&bot.id) != Some(&bot.device)
+            || !post
+                .turns
+                .iter()
+                .any(|turn| turn.bot == bot.id && turn.open())
+            || !members
+                .iter()
+                .any(|m| m.id == bot.id && m.device == bot.device)
+            || !members
+                .iter()
+                .any(|m| m.id == post.author && m.device == files.sender)
+        {
+            return fail("The group attachment sender or recipient changed.");
+        }
+        if let Some(device) = &files.sender
+            && bot.device.is_some()
+        {
+            self.takes_all(std::slice::from_ref(bot), device, "the sending computer")?;
+        }
+        if bot.device.is_none() {
+            let recipient = self.bot_named(&bot.id)?;
+            if recipient.id != bot.id || recipient.moving.is_some() {
+                return fail("The group attachment recipient changed.");
+            }
+            Self::takes_messages(
+                &recipient,
+                files.sender.as_deref(),
+                Some("the sending computer"),
+            )?;
+        }
+        Ok(Some(files))
+    }
+
     /// The folder of the room files; refused where nothing is kept on disk.
     fn room_files(&self) -> R<PathBuf> {
         match self.rooms().files() {

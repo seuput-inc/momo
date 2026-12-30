@@ -172,6 +172,13 @@ fn validate(room: &RoomRecord) -> Result<(), String> {
     let mut last = 0;
     let mut ids = HashSet::new();
     for post in room.messages.iter() {
+        // This transfer format only carries room-owned uploads. Never export local
+        // member paths or switch hosts with only the text of such a post.
+        if post.member_files.is_some() {
+            return Err(
+                "This group has member attachments that cannot move to another computer.".into(),
+            );
+        }
         if post.id.trim().is_empty()
             || !ids.insert(&post.id)
             || post.seq <= last

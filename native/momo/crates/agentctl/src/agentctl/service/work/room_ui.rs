@@ -190,6 +190,7 @@ impl RoomUi {
     pub(super) fn show_post(post: &RoomMessage) -> bool {
         !post.text.is_empty()
             || !post.attachments.is_empty()
+            || post.member_files.is_some()
             || !post.turns.is_empty()
             || !post
                 .ui_messages

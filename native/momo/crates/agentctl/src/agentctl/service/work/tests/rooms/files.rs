@@ -494,3 +494,141 @@ fn a_chat_made_the_home_while_its_pictures_are_read_is_not_asked() {
         assert_eq!(team.mailed(&tab).len(), 1);
     });
 }
+
+fn with_folder(path: &str, request: &str) -> crate::agentctl::service::work::room_runs::MemberPost {
+    use crate::agentctl::journal::rooms::MemberFiles;
+    use crate::agentctl::service::work::room_runs::MemberPost;
+    MemberPost {
+        id: Some("folder-post".into()),
+        files: Some(MemberFiles {
+            paths: vec![path.into()],
+            sender: None,
+            request: request.into(),
+            targets: BTreeMap::new(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_member_folder_goes_only_with_the_addressed_task_and_stays_private_on_retry() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let folder = root.0.join("private-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.to_str().unwrap();
+    team.post("@Ada check").await;
+    team.working(&["Ada"], 1).await;
+    let ada = team.control.room_members_of(&team.record()).remove(0);
+    let post = |request| {
+        team.control.member_post(
+            &team.room,
+            &ada,
+            "Ready.\n\n@Bo take this",
+            Said::Answer(1),
+            with_folder(path, request),
+        )
+    };
+    assert_eq!(post("same").unwrap().len(), 1);
+    assert!(post("same").unwrap().is_empty());
+    assert!(post("changed").is_err());
+    team.working(&["Bo"], 1).await;
+    let record = team.record();
+    assert_eq!(record.messages.len(), 3);
+    assert!(record.messages[1].member_files.is_none());
+    assert_eq!(
+        record.messages[2].member_files.as_ref().unwrap().paths,
+        [path]
+    );
+    assert_eq!(
+        record.messages[2].member_files.as_ref().unwrap().targets,
+        BTreeMap::from([(team.ids["Bo"].clone(), None)])
+    );
+    assert_eq!(team.questions("Bo")[0].matches("private-folder").count(), 1);
+    for view in [team.control.rooms_view(), team.control.bots_share()] {
+        assert!(!view.to_string().contains("private-folder"));
+        assert!(!view.to_string().contains("memberFiles"));
+    }
+    let saved: RoomRecord = serde_json::from_value(json!(record)).unwrap();
+    assert_eq!(saved, record);
+    team.says("Ada", "Posted.").await;
+    team.says("Bo", "@Cy see previous").await;
+    team.working(&["Cy"], 1).await;
+    assert!(!team.questions("Cy")[0].contains("private-folder"));
+    team.says("Cy", "NO_REPLY").await;
+    assert!(
+        team.control
+            .rooms()
+            .export_room(&team.room)
+            .unwrap_err()
+            .contains("attachments")
+    );
+    team.command(json!({"action":"roomDelete", "id":team.room}))
+        .await;
+    assert!(folder.is_dir());
+}
+
+#[tokio::test]
+async fn a_stopped_member_cannot_attach_a_late_answer_or_trigger_a_report() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("@Bo check").await;
+    team.working(&["Bo"], 1).await;
+    let bo = team.control.room_members_of(&team.record()).remove(1);
+    team.command(json!({"action":"roomStop","id":team.room}))
+        .await;
+    assert!(
+        team.control
+            .member_post(
+                &team.room,
+                &bo,
+                "@Ada done",
+                Said::Answer(1),
+                with_folder(root.0.to_str().unwrap(), "late")
+            )
+            .is_err()
+    );
+    assert_eq!(team.record().messages.len(), 1);
+    assert!(team.questions("Ada").is_empty());
+}
+
+#[tokio::test]
+async fn a_member_folder_report_cannot_move_to_a_different_leader_before_the_turn_ends() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    team.post("@Bo check").await;
+    team.working(&["Bo"], 1).await;
+    let bo = team.control.room_members_of(&team.record()).remove(1);
+    team.control
+        .member_post(
+            &team.room,
+            &bo,
+            "Done.",
+            Said::Answer(1),
+            with_folder(root.0.to_str().unwrap(), "report"),
+        )
+        .unwrap();
+    let files = team.last().member_files.unwrap();
+    assert_eq!(
+        files.targets,
+        BTreeMap::from([(team.ids["Ada"].clone(), None)])
+    );
+    team.update(json!({"replyMode":format!("bot:{}",team.ids["Cy"])}))
+        .await;
+    team.says("Bo", "Posted.").await;
+    team.until("changed leader", |team| {
+        team.last()
+            .turns
+            .first()
+            .is_some_and(|turn| turn.state == "failed")
+    })
+    .await;
+    assert!(team.questions("Cy").is_empty());
+    assert_eq!(team.last().member_files, Some(files));
+}

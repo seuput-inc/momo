@@ -1836,3 +1836,45 @@ async fn cached_home_handle_is_inaccessible_while_reserved_or_sealed() {
         assert!(ctl.saved_native_bot_handle(id, path).is_err());
     }
 }
+
+#[tokio::test]
+async fn group_attachment_checks_require_the_live_owner_member_and_reach_without_posting() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let cy = &mac.ids["Cy"];
+    let probe = json!({"action":"roomAttachmentCheck","room":win.room,"bot":cy,
+        "kind":"post","id":"folder-post","request":"same","said":"unasked","device":"to"});
+    let check = |request, device| win.control.bots_from(request, device, "to", None);
+    for invalid in ["", "other", "from"] {
+        assert!(check(probe.clone(), invalid).await.is_err());
+    }
+    let ack = check(probe.clone(), "to").await.unwrap();
+    assert_eq!(ack["ready"], true);
+    assert_eq!(ack["room"], win.room);
+    assert_eq!(ack["bot"], *cy);
+    assert!(ack["roster"].is_string());
+    for (field, value) in [
+        ("bot", &mac.ids["Dee"]),
+        ("room", &win.record().name),
+        ("mailId", &"stale".to_owned()),
+    ] {
+        let mut bad = probe.clone();
+        bad[field] = json!(value);
+        assert!(check(bad, "to").await.is_err());
+    }
+    let ask = json!({"action":"roomAttachmentCheck","kind":"ask","id":"mail","room":win.room,
+        "bot":cy,"author":win.ids["Ada"],"device":"from"});
+    let permission = |device| mac.control.bots_from(ask.clone(), device, "from", None);
+    assert!(permission("other").await.is_err());
+    assert_eq!(permission("from").await.unwrap()["ready"], true);
+    mac.control.bots().change(cy, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = vec!["other".into()];
+    });
+    assert!(permission("from").await.is_err());
+    assert!(mac.control.across().asked.is_empty());
+    win.update(json!({"bots":[win.ids["Ada"],win.ids["Bo"]]}))
+        .await;
+    assert!(check(probe, "to").await.is_err());
+    assert_eq!(win.record().messages.len(), 1);
+}

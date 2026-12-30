@@ -36,12 +36,15 @@ use super::super::host::Deadline;
 use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
 use super::super::types::{ControlTab, RunOutcome, TabStatus};
 use super::bots::{WAKING, new_id, session_mail_details};
+use super::room_files::member_file_lines;
 use super::room_reviews::ReviewState;
 use super::room_ui::RoomUi;
 use super::rooms::{GONE, Member, POST_MAX, ask_text, refuse, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
-use crate::agentctl::journal::rooms::{RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD};
+use crate::agentctl::journal::rooms::{
+    MemberFiles, RoomFile, RoomMessage, RoomRecord, RoomTurn, TOO_OLD,
+};
 use crate::agentctl::rules::mail::mail_text;
 use crate::agentctl::rules::pickup::says_finished;
 use crate::agentctl::rules::rooms::{
@@ -251,6 +254,13 @@ fn last_ask(room: &RoomRecord, bot: &str) -> Option<Base> {
         let turn = turns.find(|turn| turn.bot == bot && turn.delivered)?;
         Some(base_of(message, turn))
     })
+}
+
+#[derive(Default)]
+pub(super) struct MemberPost {
+    pub id: Option<String>,
+    pub ui: RoomUi,
+    pub files: Option<MemberFiles>,
 }
 
 /// Where a member's post comes from, and which of its questions it ends.
@@ -740,6 +750,9 @@ impl AgentControl {
         let Some(room) = self.rooms().find(&ask.room).cloned() else {
             return Ok(true);
         };
+        if self.member_files_for(&room, ask.seq, bot)?.is_some() {
+            return fail("The paired computer must confirm the group attachments first.");
+        }
         let files: Vec<RoomFile> = room
             .question_files(ask.seq, &bot.id)
             .into_iter()
@@ -1128,6 +1141,9 @@ impl AgentControl {
     /// Asks a bot of this computer in its chat for the room. False: the chat still runs a turn (one just stopped, or the
     /// person's own), and the question goes in after it (`settle_rooms`).
     async fn ask_chat(&self, ask: &RoomAsk, member: &Member) -> R<bool> {
+        if let Some(room) = self.room_with_member_files(ask) {
+            self.member_files_for(&room, ask.seq, member)?;
+        }
         let (chat, handle) = self.room_thread(&ask.room, member).await?;
         let tab = self.reach_bot_chat(&chat, handle.as_ref()).await?;
         let chat = self
@@ -1161,6 +1177,9 @@ impl AgentControl {
         let Some(mut prompt) = ask_text(&room, ask.seq, member, &members, &place) else {
             return fail("Its question is no longer kept.");
         };
+        if let Some(files) = self.member_files_for(&room, ask.seq, member)? {
+            prompt.text.push_str(&member_file_lines(&files.paths));
+        }
         let files = room.question_files(ask.seq, &member.id);
         let paths: Vec<String> = files.into_iter().filter_map(place).collect();
         let media = self.room_media(&paths, &chat).await;
@@ -1264,6 +1283,28 @@ impl AgentControl {
         other && !mine
     }
 
+    fn room_with_member_files(&self, ask: &RoomAsk) -> Option<RoomRecord> {
+        self.rooms()
+            .find(&ask.room)
+            .filter(|room| {
+                room.messages
+                    .iter()
+                    .any(|p| p.seq == ask.seq && p.member_files.is_some())
+            })
+            .cloned()
+    }
+
+    fn check_local_recipient(&self, room: &RoomRecord, ask: &RoomAsk) -> R<()> {
+        let Some(bot) = self
+            .room_members_of(room)
+            .into_iter()
+            .find(|m| m.id == ask.bot && m.device.is_none())
+        else {
+            return fail("The group attachment recipient changed.");
+        };
+        self.member_files_for(room, ask.seq, &bot).map(drop)
+    }
+
     /// Hands a kept question to the tab `tab_id` of its chat, under the member's gate. Its answer, when the chat took it:
     /// from then on the turn is `delivered`. A turn stopped before is never sent, one stopped meanwhile is stopped now.
     async fn room_hand(
@@ -1294,6 +1335,14 @@ impl AgentControl {
         };
         // While they were read the owner may have made the chat the home chat, stopped the room or begun a turn.
         let (turn, tab) = self.room_ready(ask, tab_id, mail)?;
+        if !turn.delivered
+            && let Some(room) = self.room_with_member_files(ask)
+            && let Err(error) = self.check_local_recipient(&room, ask)
+        {
+            self.room_end(ask, "failed", Some(error.message()));
+            self.bots_changed();
+            return None;
+        }
         if (turn.restored || !turn.delivered && !turn.awaiting_receipt)
             && !self.room_attempt(ask, |turn| {
                 turn.retried |= turn.restored;
@@ -1501,11 +1550,20 @@ impl AgentControl {
         room_id: &str,
         bot: &Member,
         text: &str,
-        id: Option<String>,
         said: Said,
-        mut ui: RoomUi,
+        post: MemberPost,
     ) -> R<Vec<Member>> {
-        let Some(room) = self.rooms().find(room_id).cloned() else {
+        let MemberPost {
+            id,
+            mut ui,
+            mut files,
+        } = post;
+        let Some(room) = self
+            .rooms()
+            .find(room_id)
+            .filter(|room| room.id == room_id)
+            .cloned()
+        else {
             return fail("That group is gone.");
         };
         self.room_writable(&room.id)?;
@@ -1518,7 +1576,13 @@ impl AgentControl {
             &[]
         };
         let called = mentions_with_cards(text, &names, positions);
-        let author = members.iter().position(|member| member.id == bot.id);
+        let author = members
+            .iter()
+            .position(|member| member.id == bot.id && member.device == bot.device);
+        if files.is_some() && (author.is_none() || !matches!(said, Said::Unasked | Said::Answer(_)))
+        {
+            return fail("The attachment sender no longer matches this group.");
+        }
         let at = iso(self.now().max(0.0) as u64);
         let mut posted = None;
         let mut updated = false;
@@ -1533,11 +1597,38 @@ impl AgentControl {
         };
         // One change: members answering at the same moment share the chain.
         let mut rooms = self.rooms();
-        if !rooms
+        let Some(current) = rooms
             .find(&room.id)
-            .is_some_and(|current| current.id == room.id && current.members.contains(&bot.id))
-        {
+            .filter(|current| current.id == room.id && current.members.contains(&bot.id))
+        else {
             return fail("That bot is not in the group.");
+        };
+        if let Some(files) = &files {
+            if let Some(old) = current.messages.iter().find(|post| post.id == id) {
+                if old.author == bot.id
+                    && old.member_files.as_ref().is_some_and(|saved| {
+                        saved.sender == files.sender && saved.request == files.request
+                    })
+                {
+                    return Ok(Vec::new());
+                }
+                return fail("That attachment request already belongs to another post.");
+            }
+            if current.members != room.members
+                || current.reply_mode != room.reply_mode
+                || !files.valid_paths()
+                || files.sender != bot.device
+            {
+                return fail("The group or its attachments changed.");
+            }
+            if let Said::Answer(seq) = said
+                && !ask_at(current, &bot.id, seq).is_some_and(|base| {
+                    base.turn.state == "replied"
+                        || base.turn.open() && (base.turn.with_member() || with_it.contains(&seq))
+                })
+            {
+                return fail("That question is no longer accepting attachments.");
+            }
         }
         rooms.change(&room.id, |record| {
             let duplicate = record.messages.iter().find(|message| message.id == id);
@@ -1625,7 +1716,8 @@ impl AgentControl {
                 return;
             }
             let goes_on = matches!(said, Said::During | Said::Answer(_)) && in_turn;
-            let reporting = can_ask && !text.is_empty() && handed.is_empty() && !goes_on;
+            let reporting =
+                can_ask && (!text.is_empty() || files.is_some()) && handed.is_empty() && !goes_on;
             if reporting {
                 handed.extend(report(record, &members, author, base.as_ref()));
             }
@@ -1712,11 +1804,27 @@ impl AgentControl {
                     report: reporting
                         && !names_lead
                         && says_finished(text)
+                        && files.is_none()
                         && ui.messages.is_empty(),
                     ..turn_of(member, &at)
                 })
                 .collect();
-            record.post(post(id, text.to_owned(), turns, ui));
+            // Only the hand-off owns the files when prose and an addressed task split.
+            // A report with files always gets its own delivery and admission check.
+            if let Some(files) = &mut files {
+                // A delayed report is still for the leader selected at post time.
+                let later = (goes_on && handed.is_empty())
+                    .then(|| report(record, &members, author, base.as_ref()))
+                    .flatten();
+                files.targets = handed
+                    .iter()
+                    .chain(&later)
+                    .map(|m| (m.id.clone(), m.device.clone()))
+                    .collect();
+            }
+            let mut message = post(id, text.to_owned(), turns, ui);
+            message.member_files = files;
+            record.post(message);
             posted = Some(handed);
         });
         drop(rooms);
@@ -2084,7 +2192,17 @@ impl AgentControl {
         }
         let id = format!("reply-{}-{}-{}", ask.room, ask.seq, ask.bot);
         let said = Said::Final(ask.seq);
-        match self.member_post(&ask.room, member, &words, Some(id), said, ui) {
+        match self.member_post(
+            &ask.room,
+            member,
+            &words,
+            said,
+            MemberPost {
+                id: Some(id),
+                ui,
+                files: None,
+            },
+        ) {
             // The address after a tool post did not reach anyone. Finish with the post we already have.
             Ok(asked) if turn.posted && asked.is_empty() => end("replied"),
             Ok(_) => {}
@@ -2455,13 +2573,14 @@ fn report_turn(
         .iter_mut()
         .rev()
         .find(|post| reply_to(post, &ask.bot, &base))?;
-    if !post.turns.is_empty() || post.text.is_empty() {
+    if !post.turns.is_empty() || (post.text.is_empty() && post.member_files.is_none()) {
         return None;
     }
     let names: Vec<&str> = members.iter().map(|member| member.name.as_str()).collect();
     let called = mentions_with_cards(&post.text, &names, &post.ui_offsets);
     let plain = !names_leader(&mode, members, &called)
         && says_finished(&post.text)
+        && post.member_files.is_none()
         && post.ui_messages.is_empty();
     post.turns.push(RoomTurn {
         admit: author.is_some_and(|at| members[at].device.is_some()),

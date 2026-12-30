@@ -44,7 +44,7 @@ const SHARED_MAX: usize = 4 * 1024 * 1024;
 const ID_MAX: usize = 200;
 
 pub(super) fn is_room_action(action: &str) -> bool {
-    ACTIONS.contains(&action)
+    action == "roomAttachmentCheck" || ACTIONS.contains(&action)
 }
 
 /// Trim references before copying the public posts. On equal byte counts the last
@@ -99,6 +99,10 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
             .into_iter()
             .flatten()
         {
+            // Only the owning journal can supply member delivery paths.
+            if let Some(fields) = post.as_object_mut() {
+                fields.remove("memberFiles");
+            }
             if let Some(ui) = post.get("uiMessages")
                 && (post["author"] == "owner" || RoomUi::visibility(ui).is_none())
                 && let Some(fields) = post.as_object_mut()
@@ -513,6 +517,9 @@ impl AgentControl {
     ) -> R<Value> {
         if device.is_empty() {
             return fail("The computer did not say which device this is.");
+        }
+        if request["action"] == "roomAttachmentCheck" {
+            return self.room_attachment_check(&request, device, device_name);
         }
         let Some(fields) = request.as_object_mut() else {
             return fail("Not a change to a group.");

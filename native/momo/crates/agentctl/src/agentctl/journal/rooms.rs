@@ -187,6 +187,18 @@ impl RoomFile {
     }
 }
 
+/// Private delivery data on the computer holding the group. Unlike an owner upload,
+/// these paths are never relative to room-files and never belong to the room's sweeper.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemberFiles {
+    pub paths: Vec<String>,
+    pub sender: Option<String>,
+    pub request: String,
+    /// A queued question cannot follow a bot to a different computer.
+    pub targets: BTreeMap<String, Option<String>>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct RoomMessage {
@@ -208,6 +220,8 @@ pub struct RoomMessage {
     /// The files the owner attached.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<RoomFile>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_files: Option<MemberFiles>,
     /// The members this post asked to reply.
     pub turns: Vec<RoomTurn>,
     /// Replies from the owner's post to this one; `rules::rooms::Chain` ends the chain by it.
@@ -342,13 +356,16 @@ impl Post {
     }
 
     fn public_message(&self) -> Cow<'_, RoomMessage> {
-        if self.turns.iter().any(|turn| {
-            !turn.pending_ui.is_empty()
-                || !turn.pending_layout.is_empty()
-                || turn.can_retry_start()
-                || turn.error.as_deref().is_some_and(|e| e.contains("acc_"))
-        }) {
+        if self.member_files.is_some()
+            || self.turns.iter().any(|turn| {
+                !turn.pending_ui.is_empty()
+                    || !turn.pending_layout.is_empty()
+                    || turn.can_retry_start()
+                    || turn.error.as_deref().is_some_and(|e| e.contains("acc_"))
+            })
+        {
             let mut shown = self.0.message.clone();
+            shown.member_files = None;
             for turn in &mut shown.turns {
                 turn.retryable = shown.review.is_none() && turn.can_retry_start();
                 if turn.error.as_deref().is_some_and(|e| e.contains("acc_")) {

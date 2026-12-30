@@ -29,7 +29,7 @@ use super::bots::new_id;
 use super::bots_share::Across;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
-use super::room_runs::{RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
+use super::room_runs::{MemberPost, RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
 use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{
@@ -109,7 +109,7 @@ fn away_groups(across: &Across, bot: &Member) -> Vec<AwayGroup> {
     shared.chain(legacy).collect()
 }
 
-fn version(data: impl Serialize) -> String {
+pub(super) fn version(data: impl Serialize) -> String {
     crate::sha256_hex(&serde_json::to_vec(&data).expect("room context"))
 }
 
@@ -991,7 +991,16 @@ impl AgentControl {
                     RoomUi::default()
                 };
                 let text = ui.complete(text);
-                let handed = self.member_post(&room.id, &bot, &text, None, said, ui)?;
+                let handed = self.member_post(
+                    &room.id,
+                    &bot,
+                    &text,
+                    said,
+                    MemberPost {
+                        ui,
+                        ..Default::default()
+                    },
+                )?;
                 Ok(match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
@@ -1248,7 +1257,17 @@ impl AgentControl {
             "" if ui.visible => "",
             text => post_text(Some(text))?,
         };
-        self.member_post(&room.id, &member, body, id, said, ui)?;
+        self.member_post(
+            &room.id,
+            &member,
+            body,
+            said,
+            MemberPost {
+                id,
+                ui,
+                files: None,
+            },
+        )?;
         Ok(json!({ "posted": true }))
     }
 }
