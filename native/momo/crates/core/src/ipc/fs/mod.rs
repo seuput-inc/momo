@@ -821,11 +821,13 @@ pub(super) fn media_release(ctx: IpcContext, args: Vec<Value>) -> Handled {
 }
 
 pub(crate) fn window_closed(win: i64) {
+    super::bot_folders::window_closed(win);
     notebook::window_closed(win);
     peer::window_closed(win);
 }
 
 pub(crate) fn tab_released(tab: &str) {
+    super::bot_folders::tab_released(tab);
     notebook::tab_released(tab);
 }
 
