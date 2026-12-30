@@ -669,6 +669,26 @@ describe("a room's reading position", () => {
 		expect(writes).toBe(before);
 	});
 
+	it("keeps only the tail and overscan when a live answer fills the viewport (#1320)", async () => {
+		const history = Array.from({ length: 200 }, (_, i) => post(i + 1, "ada", `Answer ${i + 1}`));
+		height = 1080;
+		content = history.length * 108 + 1200; // The live answer follows the virtualized posts.
+		await draw(<BotRoom room={room({ messages: history, lastSeq: 200, ownerSeen: 200 })} />);
+		const follow = async () => {
+			await resize(scroller());
+			await act(async () => {
+				scroller().dispatchEvent(new Event("scroll") as never);
+			});
+			expect(scroller().scrollTop).toBe(content - height);
+		};
+		await follow();
+		expect($$("[data-bot-room-post]")).toHaveLength(9);
+		expect($('[data-bot-room-post="200"]')).not.toBeNull();
+		content -= 1200;
+		await follow();
+		expect($('[data-bot-room-post="191"]')).not.toBeNull();
+	});
+
 	it("windows a long log with one fold observer and restores a reader away from the live edge", async () => {
 		const history = Array.from({ length: 200 }, (_, i) =>
 			post(i + 1, "ada", "@Rex hello\nnext\nmore", [turn("rex", "passed")]),
