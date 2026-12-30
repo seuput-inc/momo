@@ -112,19 +112,49 @@ pub(super) fn command(ctx: IpcContext, args: Vec<Value>) -> Handled {
 
 async fn inventory(ctx: &IpcContext, profile: &Path) -> Result<Value> {
     let records = Store::new(profile).list(&ctx.caller).await?;
-    let items: Vec<_> = records.into_iter().map(|item| {
-        let status = match item.status {
-            StoredStatus::Incoming => "incoming",
-            StoredStatus::Extracting => "extracting",
-            StoredStatus::Complete => "complete",
-            StoredStatus::Missing => "missing",
-            StoredStatus::CleanupPending => "cleanupPending",
-            StoredStatus::Corrupt => "corrupt",
-        };
-        json!({"key":item.key, "directory":item.directory, "status":status,
-            "storedBytes":item.stored_bytes, "diskBytes":item.disk_bytes, "reservedBytes":item.reserved_bytes})
-    }).collect();
-    Ok(json!({"ok":true,"items":items}))
+    tokio::task::spawn_blocking(move || {
+        let mut items = Vec::with_capacity(records.len());
+        for item in records {
+            let status = match item.status {
+                StoredStatus::Incoming => "incoming",
+                StoredStatus::Extracting => "extracting",
+                StoredStatus::Complete => "complete",
+                StoredStatus::Missing => "missing",
+                StoredStatus::CleanupPending => "cleanupPending",
+                StoredStatus::Corrupt => "corrupt",
+            };
+            let mut row = json!({
+                "key":item.key, "directory":item.directory, "status":status,
+                "storedBytes":item.stored_bytes, "diskBytes":item.disk_bytes,
+                "reservedBytes":item.reserved_bytes
+            });
+            if let Some(label) = item.directory.as_deref().and_then(received_label) {
+                row["label"] = label.into();
+            }
+            items.push(row);
+        }
+        let mut answer = json!({"ok":true});
+        answer["items"] = Value::Array(items);
+        answer
+    })
+    .await
+    .map_err(|_| Refusal::Io)
+}
+
+// Only Store can provide a completed payload directory. A display name is
+// never used to locate a copy or authorize cleanup.
+fn received_label(path: &Path) -> Option<String> {
+    use crate::fs::disk::{Kind, directory_identity, entries};
+    let before = directory_identity(path).ok()?;
+    let name = entries(path)
+        .ok()?
+        .into_iter()
+        .filter(|entry| {
+            matches!(entry.kind, Kind::Dir) && !entry.name.chars().any(char::is_control)
+        })
+        .map(|entry| entry.name)
+        .min()?;
+    (directory_identity(path).ok()? == before).then_some(name)
 }
 
 #[derive(Clone, PartialEq, Eq)]

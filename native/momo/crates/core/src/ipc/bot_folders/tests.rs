@@ -143,6 +143,7 @@ async fn inventory_exposes_only_completed_paths_and_retries_only_the_chosen_key(
     assert_eq!(pending["status"], "incoming");
     assert!(pending["reservedBytes"].as_u64().unwrap() > 0);
     assert!(pending["directory"].is_null());
+    assert!(pending.get("label").is_none());
     let copy = deliver(
         &mut packed,
         &Loopback(store),
@@ -163,6 +164,7 @@ async fn inventory_exposes_only_completed_paths_and_retries_only_the_chosen_key(
         .find(|item| item["status"] == "complete")
         .unwrap();
     assert_eq!(complete["directory"], copy.directory);
+    assert_eq!(complete["label"], "tree");
     assert_eq!(complete["storedBytes"], 4);
     assert_eq!(complete["reservedBytes"], 0);
     assert!(complete["diskBytes"].is_u64());
@@ -186,7 +188,8 @@ async fn inventory_exposes_only_completed_paths_and_retries_only_the_chosen_key(
             .iter()
             .any(|item| item["key"] == complete["key"]
                 && item["status"] == "cleanupPending"
-                && item["directory"].is_null())
+                && item["directory"].is_null()
+                && item.get("label").is_none())
     );
     fs::remove_dir(&archive).unwrap();
     assert_eq!(invoke(&ctx, remove).await["ok"], true);

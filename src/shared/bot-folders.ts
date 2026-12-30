@@ -81,6 +81,8 @@ export type FolderStatus =
 
 export interface ReceivedFolder {
 	key: string;
+	/** First received folder name when available. Use key for cleanup. */
+	label?: string;
 	status: "incoming" | "extracting" | "complete" | "missing" | "cleanupPending" | "corrupt";
 	directory: string | null;
 	storedBytes: number;
