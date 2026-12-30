@@ -4,6 +4,8 @@ pub(in crate::pool) mod merged;
 mod orphans;
 pub(in crate::pool) mod retired;
 pub(in crate::pool) mod rules;
+#[cfg(all(test, unix))]
+mod unfinished_tests;
 
 use super::{Fault, R, Value, desktop_launch, json};
 use crate::{
@@ -680,7 +682,7 @@ async fn worker_worktree_on(
     }
     let path = Path::new(&path);
     let session = args["session"].as_str().map(str::to_owned);
-    let users = BuildSweep::for_control(ctx, control).await?;
+    let users = BuildSweep::holding(ctx, control, |control| control.checkout_users()).await?;
     if !momo_base::paths::same_folder(path, Path::new(&tree.path))
         || users.working.uses_branch(&tree.branch)
         || session
@@ -779,7 +781,8 @@ async fn remove_worker(
     }
     // The hook takes apart what a reopened session would use.
     if checkout::archives(&tree.base_cwd, &tree.path) {
-        if !go() {
+        // Git would refuse a locked one only after the hook had already emptied it.
+        if crate::disk::removal::locked(git, &tree.base_cwd, &tree.path).await? || !go() {
             return Ok(Value::Null);
         }
         if checkout::archive(git, &tree.base_cwd, &tree.path)
@@ -840,26 +843,38 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
 /// Held by the one reclaim that runs.
 static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+type Holds = fn(
+    &crate::agentctl::service::AgentControl,
+) -> Option<crate::agentctl::service::work::BuildUsers>;
+
 /// Open items hold incremental builds. Even an idle tab holds the checkout itself.
 struct BuildSweep<'a> {
     ctx: &'a super::Ctx,
+    holds: Holds,
     control: crate::agentctl::service::AgentControl,
     working: crate::agentctl::service::work::BuildUsers,
     occupied: HashSet<String>,
 }
 
 impl<'a> BuildSweep<'a> {
+    /// Before build output goes.
     async fn read(ctx: &'a super::Ctx) -> R<Self> {
         let control = crate::agentctl::service::instance(desktop_control::PORT)?;
-        Self::for_control(ctx, control).await
+        Self::holding(ctx, control, |control| control.build_users()).await
     }
 
-    async fn for_control(
+    /// Before a whole checkout or its branch goes: any unfinished item keeps it, a planned one too.
+    async fn checkouts(ctx: &'a super::Ctx) -> R<Self> {
+        let control = crate::agentctl::service::instance(desktop_control::PORT)?;
+        Self::holding(ctx, control, |control| control.checkout_users()).await
+    }
+
+    async fn holding(
         ctx: &'a super::Ctx,
         control: crate::agentctl::service::AgentControl,
+        holds: Holds,
     ) -> R<Self> {
-        let working = control
-            .build_users()
+        let working = holds(&control)
             .ok_or_else(|| Fault::new("items_unknown", "Cannot check worker assignments"))?;
         if working.damaged_receipts {
             static DIAGNOSED: std::sync::Once = std::sync::Once::new();
@@ -885,6 +900,7 @@ impl<'a> BuildSweep<'a> {
         occupied.extend(real);
         Ok(Self {
             ctx,
+            holds,
             control,
             working,
             occupied,
@@ -900,14 +916,14 @@ impl<'a> BuildSweep<'a> {
     }
 
     fn current(&self) -> bool {
-        self.control.build_users().as_ref() == Some(&self.working)
+        (self.holds)(&self.control).as_ref() == Some(&self.working)
     }
 
     /// The final git check can run off the pool thread. Only take the item bindings with it.
     fn recheck(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
-        let control = self.control.clone();
+        let (control, holds) = (self.control.clone(), self.holds);
         let working = self.working.clone();
-        move || control.build_users().as_ref() == Some(&working)
+        move || holds(&control).as_ref() == Some(&working)
     }
 
     /// Check the same turns on the pool thread before each move and at confirmation. An unfamiliar path means

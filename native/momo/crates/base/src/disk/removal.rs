@@ -345,6 +345,17 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
     inspect(git, identity, keep_branch, Protect::All).await
 }
 
+/// Whether git lists the worktree at `path` as locked, whatever name the caller has for the folder.
+pub async fn locked(git: &Git, repo: &str, path: &str) -> Result<bool, Fault> {
+    let listing = git
+        .text(repo, &["worktree", "list", "--porcelain", "-z"])
+        .await?;
+    let path = real(path);
+    Ok(super::cleanup::locked_paths(&listing)
+        .iter()
+        .any(|listed| real(listed) == path))
+}
+
 async fn inspect(
     git: &Git,
     identity: &Identity,
@@ -384,15 +395,7 @@ async fn inspect(
     let operation = super::facts::in_progress(git, path)
         .await?
         .map(str::to_owned);
-    let listing = git
-        .text(
-            &identity.primary,
-            &["worktree", "list", "--porcelain", "-z"],
-        )
-        .await?;
-    let locked = super::cleanup::locked_paths(&listing)
-        .iter()
-        .any(|listed| real(listed) == identity.path);
+    let locked = locked(git, &identity.primary, path).await?;
     // Commits HEAD has that nothing else keeps once the folder (and, when it goes, the branch) is gone.
     let mut args = vec!["rev-list", "HEAD", "--not", "--remotes", "--tags"];
     let exclude;

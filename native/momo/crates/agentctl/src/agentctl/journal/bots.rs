@@ -760,6 +760,11 @@ impl Bots {
         &self.bots
     }
 
+    /// Every bot whose links a deletion must respect, also one being moved away. None: the registry was not read whole.
+    pub fn linked(&self) -> Option<impl Iterator<Item = &BotRecord>> {
+        self.complete.then(|| self.bots.iter().chain(&self.fenced))
+    }
+
     pub fn can_reconcile(&self) -> bool {
         self.complete
             && self.fenced.is_empty()

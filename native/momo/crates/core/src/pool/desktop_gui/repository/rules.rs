@@ -50,7 +50,7 @@ fn sidebar(profile: &Path) -> R<Value> {
 
 impl<'ctx> Snapshot<'ctx> {
     async fn read(ctx: &'ctx Ctx, profile: &Path) -> R<Self> {
-        let users = BuildSweep::read(ctx).await?;
+        let users = BuildSweep::checkouts(ctx).await?;
         let dir = profile.to_owned();
         let (mut context, mut facts, saved, sidebar) = read::blocking(move || -> R<_> {
             let mut context = Context::default();
@@ -202,7 +202,7 @@ struct Pass<'a> {
     now: u64,
 }
 
-async fn sweep(
+pub(super) async fn sweep(
     ctx: &Ctx,
     profile: PathBuf,
     scope: Scope,

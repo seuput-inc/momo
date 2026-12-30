@@ -209,6 +209,73 @@ async fn working_items_keep_builds_after_their_tabs_close() {
     }
 }
 
+/// #1337: a planned item held neither its worker's folder nor its branch, so a merged one went.
+#[tokio::test]
+async fn every_unfinished_item_keeps_its_checkout_and_a_planned_one_not_its_builds() {
+    use crate::agentctl::journal::bots::{BotRecord, BotWorker};
+    let root = Scratch::new();
+    let (control, _) = rig_files(
+        json!({"enabled":true,"tabs":[]}),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(|_, _| None),
+    );
+    finished_item(&control, "item", "planned", work("worker", "tab"));
+    control.bots().add(BotRecord {
+        id: "bot-ada".into(),
+        name: "Ada".into(),
+        workers: vec![BotWorker {
+            session: "worker".into(),
+            cwd: "/worker".into(),
+            branch: Some("momo/agent/worker".into()),
+            ..Default::default()
+        }],
+        ..Default::default()
+    });
+    for (status, checkout, builds) in [
+        ("planned", true, false),
+        ("working", true, true),
+        ("waiting", true, true),
+        ("needs_you", true, true),
+        ("done", false, false),
+        ("canceled", false, false),
+    ] {
+        control
+            .items()
+            .change("item", |item| item.status = status.into())
+            .unwrap();
+        for (users, held) in [
+            (control.checkout_users().unwrap(), checkout),
+            (control.build_users().unwrap(), builds),
+        ] {
+            assert_eq!(users.uses_session("worker"), held, "{status}");
+            assert_eq!(users.uses_branch("momo/agent/worker"), held, "{status}");
+            let folders = control.working_folders(&users, &[]);
+            assert_eq!(folders.contains("/worker"), held, "{status}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn links_that_cannot_be_read_let_no_checkout_go() {
+    for name in ["bots", "fates"] {
+        let root = Scratch::new();
+        let file = root.0.join(format!("{name}.json"));
+        let mut files = retire_files(&root);
+        match name {
+            "bots" => files.bots = Some(file.clone()),
+            _ => files.fates = Some(file.clone()),
+        }
+        for (text, known) in [("[]", true), ("[{", false)] {
+            std::fs::write(&file, text).unwrap();
+            let state = json!({"enabled":true,"tabs":[]});
+            let (control, _) = rig_files(state, Caps::default(), &files, main_of(|_, _| None));
+            assert_eq!(control.checkout_users().is_some(), known, "{name}: {text}");
+            control.items().retire().unwrap();
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_file_link_alone_keeps_the_checkout_until_the_item_closes() {
     use crate::agentctl::journal::items::ItemLink;

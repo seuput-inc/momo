@@ -372,7 +372,7 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
     };
     let runner = local_runner(runner);
     let git = Git::new(runner.clone(), scope.clone());
-    let mut users = BuildSweep::read(ctx).await?;
+    let mut users = BuildSweep::checkouts(ctx).await?;
     for entry in folders {
         crate::disk::tree::live(scope)?;
         if !ctx.out.open() || ctx.with(|pool| pool.quitting) {
@@ -386,7 +386,7 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
             }
         };
         if !users.current() {
-            match BuildSweep::read(ctx).await {
+            match BuildSweep::checkouts(ctx).await {
                 Ok(current) => users = current,
                 Err(error) => {
                     total.fail_at("worker-assignments", &tree.path, Some(&tree.branch), &error);

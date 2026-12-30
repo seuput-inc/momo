@@ -240,7 +240,7 @@ pub(crate) fn sweep_worktrees(
     })
 }
 
-async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
+pub(super) async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
     let (events, profile) = ctx
         .with(|p| {
             p.desktop
@@ -273,7 +273,7 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
     if repos.is_empty() {
         return Ok(total);
     }
-    let mut users = BuildSweep::read(ctx).await?;
+    let mut users = BuildSweep::checkouts(ctx).await?;
     let mut visited = HashSet::new();
     for path in repos {
         crate::disk::tree::live(&scope)?;
@@ -574,7 +574,7 @@ impl Pass<'_, '_> {
             // A changed board vetoes the checkout under inspection. Refresh
             // the bindings before judging the next one.
             if !self.users.current() {
-                match BuildSweep::read(self.ctx).await {
+                match BuildSweep::checkouts(self.ctx).await {
                     Ok(users) => *self.users = users,
                     Err(error) => {
                         total.fail_at("worker-assignments", target, Some(name), &error);
@@ -760,7 +760,9 @@ mod tests {
 
     async fn board(ctx: &Ctx) -> BuildSweep<'_> {
         let control = super::super::tests::own_control(ctx, None);
-        BuildSweep::for_control(ctx, control).await.unwrap()
+        BuildSweep::holding(ctx, control, |control| control.checkout_users())
+            .await
+            .unwrap()
     }
 
     /// One landed worker's worktree nobody uses as the pass begins. `before` runs before the pass claims it, `meanwhile`
@@ -963,7 +965,7 @@ mod tests {
         };
         let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let _service = build_control(&ctx);
-        let mut users = BuildSweep::read(&ctx).await.unwrap();
+        let mut users = BuildSweep::checkouts(&ctx).await.unwrap();
         let control = users.control.clone();
         let mut pass = Pass {
             ctx: &ctx,

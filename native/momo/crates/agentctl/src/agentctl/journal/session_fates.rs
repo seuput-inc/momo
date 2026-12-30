@@ -148,6 +148,8 @@ pub struct SessionFates {
     now: Clock,
     /// Oldest first.
     fates: Vec<SessionFate>,
+    /// The file was there and could not be read: a session it named has no folder here.
+    pub damaged: bool,
     pub changed: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
@@ -161,7 +163,14 @@ impl SessionFates {
             .as_deref()
             .map(|file| read_array(file).iter().filter_map(parse_fate).collect())
             .unwrap_or_default();
+        let damaged = file
+            .as_deref()
+            .is_some_and(|file| match std::fs::read(file) {
+                Ok(bytes) => serde_json::from_slice::<Vec<Value>>(&bytes).is_err(),
+                Err(error) => error.kind() != std::io::ErrorKind::NotFound,
+            });
         SessionFates {
+            damaged,
             file,
             now,
             fates,

@@ -255,6 +255,15 @@ impl ItemWork {
         workers
     }
 
+    /// Every tab and session of this computer the item bound, also those it later withdrew.
+    pub fn local_sessions(&self) -> impl Iterator<Item = &String> {
+        let own = [&self.accepted_tab, &self.session];
+        let own = own.into_iter().filter(|_| self.device.is_none());
+        let earlier = self.revoked_workers.iter().filter(|w| w.device.is_none());
+        own.chain(earlier.flat_map(|w| [&w.tab, &w.session]))
+            .flatten()
+    }
+
     pub fn authorized(&self) -> bool {
         !self.released && !self.revoked
     }
