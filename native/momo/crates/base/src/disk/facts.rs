@@ -1238,8 +1238,18 @@ pub(super) mod tests {
     }
 
     #[cfg(unix)]
-    #[tokio::test]
-    async fn disk_care_drops_only_tagged_idle_cargo_targets_in_unlocked_linked_checkouts() {
+    #[test]
+    fn disk_care_drops_only_tagged_idle_cargo_targets_in_unlocked_linked_checkouts() {
+        // A sibling's fork can keep the Cargo lock descriptor open after our drop.
+        #[cfg(target_os = "macos")]
+        crate::disk::temp_cleanup::tests::isolated_fixture_test(check_idle_cargo_targets);
+        #[cfg(not(target_os = "macos"))]
+        check_idle_cargo_targets();
+    }
+
+    #[cfg(unix)]
+    #[tokio::main(flavor = "current_thread")]
+    async fn check_idle_cargo_targets() {
         use crate::git::{repo_at, run::test_support::git, sh};
         use std::fs;
         let root = tempfile::tempdir().unwrap();

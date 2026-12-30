@@ -414,7 +414,15 @@ async fn a_waiting_question_follows_the_chat_its_switch_renames() {
     team.post("Again?").await;
     let mail = format!("room-{}-{}-{}", team.room, team.last().seq, team.ids["Ada"]);
     team.until("kept", |team| team.kept(&mail)).await;
+    // The outbox entry is visible before room_next releases the member's gate.
+    // Exercise a sweep during that window, then the next sweep after release.
+    let gate = team.control.room_gate(&team.room, &team.ids["Ada"]);
+    let entry = gate.lock().await;
     team.change_chat(&old, |chat| chat.starting = false);
+    team.control.redeliver_mail_now().await;
+    assert!(team.kept(&mail));
+    assert!(!team.got(&tab_id(&old)).contains(&mail));
+    drop(entry);
     let pass = team.control.clone();
     let pass = tokio::spawn(async move { pass.redeliver_mail_now().await });
     team.until("asked", |team| {
@@ -431,11 +439,12 @@ async fn a_waiting_question_follows_the_chat_its_switch_renames() {
     );
     let named = |args: &Value| args["details"]["itemSession"].clone();
     let asked = team.asked.lock().unwrap();
-    let mut mails = asked.iter().filter(|(method, _)| method == "mail");
-    let (_, sent) = mails
-        .find(|(_, args)| args["details"]["id"] == json!(mail))
-        .unwrap();
+    let mut mails = asked
+        .iter()
+        .filter(|(method, args)| method == "mail" && args["details"]["id"] == json!(mail));
+    let (_, sent) = mails.next().unwrap();
     assert_eq!(named(sent), json!(chat));
+    assert!(mails.next().is_none(), "the question was sent twice");
     // What is kept goes to that name too, until its journal has it.
     let outbox = team.control.host.outbox().unwrap();
     let kept = outbox.kept_for(&chat);

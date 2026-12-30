@@ -193,6 +193,7 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
     let large = crate::agentctl::journal::attachments::ATTACHMENT_MAX_BYTES as u64 + 1;
     let made = fs::File::create(work.join("large.bin")).unwrap();
     made.set_len(large).unwrap();
+    drop(made);
     let before = slots(root).len();
     let both = args(sender(), r1(), &["docs", "large.bin"]);
     let mixed = hand(both.clone()).await.unwrap();
