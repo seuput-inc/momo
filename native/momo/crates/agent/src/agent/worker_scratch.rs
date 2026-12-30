@@ -114,11 +114,12 @@ fn remove_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn remove_slot(slot: &Path, identity: &str) {
+fn remove_slot(slot: &Path, identity: &str, after_check: impl FnOnce()) {
     let closed = slot.join(worker::CLOSED);
     if intact(slot, &closed, identity) && fs::read_to_string(closed).is_ok_and(|id| id == identity)
     {
-        match remove_directory(slot) {
+        after_check();
+        match worker::remove_closed(slot, identity) {
             Ok(()) => worker::removed(slot, "session-closed"),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => eprintln!("Worker scratch cleanup failed: {error}"),
@@ -361,7 +362,7 @@ impl Drop for Scratch {
         {
             drop(lease.lock.take());
             let identity = lease.identity.clone();
-            cleanup(move || remove_slot(&slot, &identity));
+            cleanup(move || remove_slot(&slot, &identity, || {}));
         }
     }
 }
@@ -489,6 +490,29 @@ mod tests {
         dir.remove_on_drop(true);
         drop(dir);
         assert!(!work.exists());
+    }
+
+    #[test]
+    fn worker_scratch_replacement_after_the_final_check_survives_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = Scratch::open(temp.path(), Some("old"), false).unwrap();
+        let slot = old.work.parent().unwrap().to_owned();
+        let identity = worker::identity(&slot).unwrap();
+        let marker = old.lease.relock().marker.clone();
+        drop(old);
+        fs::rename(marker, slot.join(worker::CLOSED)).unwrap();
+        let other = Scratch::open(temp.path(), Some("other"), false).unwrap();
+        let other_slot = other.work.parent().unwrap().to_owned();
+        fs::write(other.work.join("progress"), "unrelated").unwrap();
+        drop(other);
+        remove_slot(&slot, &identity, || {
+            fs::rename(&slot, temp.path().join("moved")).unwrap();
+            fs::rename(&other_slot, &slot).unwrap();
+        });
+        assert!(
+            slot.join("work/progress").is_file(),
+            "deleted a replacement slot"
+        );
     }
 
     #[test]

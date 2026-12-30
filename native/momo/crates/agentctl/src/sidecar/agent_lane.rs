@@ -3439,6 +3439,20 @@ impl AgentBackend {
         }
     }
 
+    fn detach_scratch(&mut self, remove: bool) {
+        self.remove_scratch_on_drop(remove);
+        self.scratch = None;
+        self.control_env.remove(crate::agent::worker_scratch::ENV);
+    }
+
+    // Switching away from a saved stock session does not close that conversation.
+    pub(super) fn switch_stock_scratch(&mut self, cwd: &str, session: Option<&str>) {
+        if self.scratch.is_some() && self.accounts_override.is_some() {
+            self.detach_scratch(false);
+            self.prepare_scratch(cwd, session);
+        }
+    }
+
     // Issued before the adapter starts, even when the worker contract arrives later.
     pub(super) fn prepare_scratch(&mut self, cwd: &str, session: Option<&str>) {
         use crate::agent::worker_scratch::Scratch;
@@ -7583,9 +7597,7 @@ impl AgentBackend {
         self.transcript.clear_conversation();
         self.mcp_context = None;
         self.worker = false;
-        self.remove_scratch_on_drop(true);
-        self.scratch = None;
-        self.control_env.remove(crate::agent::worker_scratch::ENV);
+        self.detach_scratch(true);
         self.plain_worker = false;
         self.bots_worker = false;
         self.worker_contract_pending = false;

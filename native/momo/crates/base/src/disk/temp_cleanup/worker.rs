@@ -1,5 +1,6 @@
 //! Slot layout issued by agent/src/agent/worker_scratch.rs. Never accept
 //! MOMO_SCRATCH_DIR or any other client-provided path as proof.
+use crate::disk::saved::entry::{Entry, Kind};
 use crate::fs::disk::{directory_identity, linked};
 use std::{fs, io, path::Path};
 
@@ -20,6 +21,74 @@ pub fn identity(slot: &Path) -> io::Result<String> {
 
 pub fn receipt(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == 64)
+}
+
+fn changed() -> io::Error {
+    io::Error::other("Worker scratch directory changed")
+}
+
+// Never recursively remove the slot by path. Entry walks relative to the
+// checked handles on Unix and denies renames while held on Windows.
+pub fn remove_closed(slot: &Path, expected: &str) -> io::Result<()> {
+    use std::io::Read;
+    let root = slot
+        .parent()
+        .filter(|p| private_root(p))
+        .ok_or_else(changed)?;
+    if owner(slot).is_none() {
+        return Err(changed());
+    }
+    let entry = Entry::at(
+        root,
+        Path::new(slot.file_name().ok_or_else(changed)?),
+        false,
+    )?;
+    let held = entry.open_directory()?;
+    let work = Entry::in_dir(held.try_clone()?, Path::new("work"), false)?;
+    let dir = work.open_directory()?;
+    let closed = Entry::in_dir(held.try_clone()?, Path::new(CLOSED), false)?;
+    let mut marker = closed.file_to_remove()?;
+    let mut saved = [0; 64];
+    marker.read_exact(&mut saved)?;
+    if marker.metadata()?.len() != 64
+        || saved != expected.as_bytes()
+        || identity(slot)? != expected
+        || !entry.still_names(&held)?
+        || !work.still_names(&dir)?
+        || !closed.still_names(&marker)?
+    {
+        return Err(changed());
+    }
+    empty(&dir)?;
+    remove_empty(work, dir)?;
+    if !closed.still_names(&marker)? {
+        return Err(changed());
+    }
+    closed.remove_held(marker)?;
+    drop(closed);
+    remove_empty(entry, held)
+}
+
+fn remove_empty(entry: Entry<'_>, dir: fs::File) -> io::Result<()> {
+    if !entry.still_names(&dir)? {
+        return Err(changed());
+    }
+    drop(dir);
+    entry.remove_empty_directory()
+}
+
+fn empty(dir: &fs::File) -> io::Result<()> {
+    for name in super::plan::children(dir).ok_or_else(changed)? {
+        let child = Entry::in_dir(dir.try_clone()?, &name, false)?;
+        if child.kind()? == Kind::Directory {
+            let held = child.open_directory()?;
+            empty(&held)?;
+            remove_empty(child, held)?;
+        } else {
+            child.remove()?;
+        }
+    }
+    Ok(())
 }
 
 /// The desktop captures core stderr. Only log an issued basename, never

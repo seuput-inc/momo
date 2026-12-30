@@ -2045,10 +2045,14 @@ impl Lane {
         if self.session_path == path && self.is_new == is_new {
             return;
         }
-        if let Some(path) = &path {
-            if self.agent.is_omp() {
+        if self.agent.is_omp() && self.session_path != path {
+            if self.session_path.is_some() {
+                self.agent.switch_stock_scratch(&self.cwd, path.as_deref());
+            } else if let Some(path) = &path {
                 self.agent.bind_scratch(path);
             }
+        }
+        if let Some(path) = &path {
             crate::agent::ipc::keep_saved_session(path.clone());
         }
         self.session_path = path;
@@ -8440,6 +8444,62 @@ mod codex_r10_lane_tests {
         runtime.block_on(async { restored.dispose(Duration::ZERO) });
         drop(restored);
         assert!(!work.exists());
+    }
+
+    #[test]
+    fn worker_scratch_switching_saved_stock_sessions_does_not_transfer_the_old_folder() {
+        let profile = tempfile::tempdir().unwrap();
+        let session = |name: &str| profile.path().join(name).to_string_lossy().into_owned();
+        let (a, b) = (session("a.jsonl"), session("b.jsonl"));
+        let open = |tab, file: Option<&str>| {
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.session_path = file.map(str::to_owned);
+            lane.agent.prepare_scratch(&lane.cwd, file);
+            lane
+        };
+        let work = |lane: &Lane| {
+            std::path::PathBuf::from(&lane.agent.control_env[crate::agent::worker_scratch::ENV])
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut lane = open("first", None);
+        let original = work(&lane);
+        std::fs::write(original.join("progress"), "worker A").unwrap();
+        let state = CommandInfo {
+            ty: "get_state".into(),
+            ..Default::default()
+        };
+        let named = json!({"success":true,"data":{"sessionFile":a}}).to_string();
+        lane.observe(&state, &named, false).unwrap();
+        assert_eq!(
+            work(&lane),
+            original,
+            "first naming keeps the issued folder"
+        );
+        let switch = CommandInfo {
+            ty: "switch_session".into(),
+            session_path: Some(b),
+            ..Default::default()
+        };
+        lane.observe(&switch, r#"{"success":true}"#, false).unwrap();
+        let switched = work(&lane);
+        runtime.block_on(async { lane.dispose(Duration::ZERO) });
+        drop(lane);
+        assert!(
+            original.join("progress").is_file(),
+            "closing B deleted A's work"
+        );
+        assert_ne!(switched, original);
+        assert!(!switched.exists());
+        let mut resumed = open("resumed", Some(&a));
+        assert_eq!(work(&resumed), original);
+        assert_eq!(
+            std::fs::read_to_string(original.join("progress")).unwrap(),
+            "worker A"
+        );
+        runtime.block_on(async { resumed.dispose(Duration::ZERO) });
+        drop(resumed);
+        assert!(!original.exists());
     }
 
     #[test]
