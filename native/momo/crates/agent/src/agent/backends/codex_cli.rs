@@ -157,7 +157,7 @@ pub struct CodexThreadPolicy {
 /// what leaves the sandbox and runs workspace writes without a card).
 ///
 /// FullAccess is `on-request` without a sandbox (the owner's decision, #982): commands run at
-/// once except the ones Codex wants approved even then, which wait on a card. Those are its own
+/// once except for Codex approvals (see #1272 in `accept_command_once`). Those cover its own
 /// dangerous list (`rm -rf`, `Remove-Item -Force`, `rd /s /q`, on Windows also opening a URL with
 /// `Start-Process`) and what the person's Codex `prompt` rules name. Under `never` Codex refuses
 /// them outright ("blocked by policy"). `on-request` also asks about MCP calls, which
@@ -1201,6 +1201,65 @@ fn full_access_mcp_accept(line: &str) -> Option<(Value, Value)> {
     Some((id, answer))
 }
 
+// Only accept known, literal allow lines written by Codex. Rules are executable Starlark,
+// so searching for the words "prompt" and "forbidden" cannot prove their absence.
+fn clear_command_rules(config: Value) -> Option<()> {
+    use super::codex_shared::PROXY_MARKER;
+    let layers = config["layers"].as_array()?;
+    let marker = |k: &String| k.eq_ignore_ascii_case(PROXY_MARKER);
+    for source in std::iter::once(&config).chain(layers) {
+        let policy = source["config"]
+            .as_object()?
+            .get("shell_environment_policy");
+        if let Some(policy) = policy.filter(|v| !v.is_null())
+            && let Some(set) = policy.as_object()?.get("set").filter(|v| !v.is_null())
+            && set.as_object()?.keys().any(marker)
+        {
+            return None;
+        }
+    }
+    let (mut user, mut system) = (false, false);
+    for layer in layers {
+        let name = &layer["name"];
+        let folder = match name["type"].as_str()? {
+            "sessionFlags" => continue,
+            "system" | "user" => {
+                if name["type"] == "system" && !layer["config"].as_object()?.is_empty() {
+                    return None;
+                }
+                system |= name["type"] == "system";
+                user |= name["type"] == "user";
+                Path::new(name["file"].as_str()?).parent()?
+            }
+            "project" => Path::new(name["dotCodexFolder"].as_str()?),
+            _ => return None,
+        };
+        let dir = folder.is_absolute().then(|| folder.join("rules"))?;
+        let entries = match std::fs::read_dir(dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other.ok()?,
+        };
+        for entry in entries {
+            let entry = entry.ok()?;
+            let path = entry.path();
+            if path.extension().is_none_or(|e| e != "rules") {
+                continue;
+            }
+            entry.file_type().ok()?.is_file().then_some(())?;
+            for line in std::fs::read_to_string(path).ok()?.lines().map(str::trim) {
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                let pattern = line
+                    .strip_prefix("prefix_rule(pattern=")?
+                    .strip_suffix(r#", decision="allow")"#)?;
+                serde_json::from_str::<Vec<String>>(pattern).ok()?;
+            }
+        }
+    }
+    (user && system).then_some(())
+}
+
 /// The immediate answer to a server request that is no approval: Momo has no surface for it, so
 /// an MCP elicitation is declined and anything else is answered with a JSON-RPC error.
 pub fn app_server_refusal_frame(
@@ -1742,6 +1801,7 @@ struct CodexSessionRuntime {
     journal: CliJournal,
     active_cancel: TurnCancelSlot,
     app_server_gen: AtomicU64,
+    verified_full_thread: StdMutex<Option<String>>,
     app_server_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     exec_turn_task: StdMutex<Option<tokio::task::JoinHandle<()>>>,
     app_server_lease: StdMutex<Option<Arc<CodexServerLease>>>,
@@ -1811,6 +1871,7 @@ impl CodexSessionRuntime {
             journal: CliJournal::new(resume, transcript),
             active_cancel: TurnCancelSlot::new(),
             app_server_gen: AtomicU64::new(0),
+            verified_full_thread: StdMutex::new(None),
             app_server_task: StdMutex::new(None),
             exec_turn_task: StdMutex::new(None),
             app_server_lease: StdMutex::new(None),
@@ -2277,7 +2338,57 @@ impl CodexSessionRuntime {
                 "[codex] CLI {version} opened an Ask thread with a narrower sandbox: {reported}"
             );
         }
+        *self.verified_full_thread.relock() =
+            (policy == codex_thread_policy(ApprovalMode::FullAccess)).then(|| id.clone());
         Ok(id)
+    }
+
+    // Codex 0.180.0 cc8ab2ea derives a nonempty reason for every matched prompt
+    // (core/src/exec_policy.rs). Recheck current host settings before accepting once.
+    async fn accept_command_once(&self, line: &str) -> Option<()> {
+        let frame: Value = serde_json::from_str(line).ok()?;
+        let id = frame.get("id")?;
+        let p = &frame["params"];
+        let lease = self.current_lease()?;
+        if frame["method"] != "item/commandExecution/requestApproval"
+            || !self.spec.cwd.is_absolute()
+            || p["kind"] != "command"
+            || p["environmentId"] != "local"
+            || p["command"].as_str()?.trim().is_empty()
+            || !p["availableDecisions"].is_array()
+            || !offers(p, "accept")
+            || !p["reason"].is_null()
+            || !p["approvalId"].is_null()
+            || !p["additionalPermissions"].is_null()
+            || !p["networkApprovalContext"].is_null()
+            || !p["proposedNetworkPolicyAmendments"].is_null()
+            || !lease.own_command(id, p)
+        {
+            return None;
+        }
+        let config = lease.request(json!({"id":lease.next_id(),"method":"config/read",
+            "params":{"cwd":self.spec.cwd,"includeLayers":true,"excludeOrigins":true}}));
+        let managed =
+            lease.request(json!({"id":lease.next_id(),"method":"configRequirements/read"}));
+        let (config, managed) = tokio::join!(config, managed);
+        if !managed.ok()?.get("requirements")?.is_null() {
+            return None;
+        }
+        let scan = tokio::task::spawn_blocking(move || clear_command_rules(config.ok()?));
+        let result = tokio::time::timeout(STEER_TIMEOUT, scan).await.ok()?;
+        result.ok()??;
+        if self.verified_full_thread.relock().as_deref()? != p["threadId"].as_str()?
+            || self.current_approval_mode() != ApprovalMode::FullAccess
+            || !lease.own_command(id, p)
+        {
+            return None;
+        }
+        let kind = CodexServerRequest::CommandApproval;
+        let answer =
+            app_server_approval_response_frame(id.clone(), kind, p, &ApprovalDecision::AllowOnce);
+        lease.send_frame(&answer).ok()?;
+        lease.clear_server_req(&codex_request_key(id));
+        Some(())
     }
 
     /// A persisted digest alone cannot prove the provider still has this turn.
@@ -2729,6 +2840,7 @@ async fn acquire_and_attach_app_server(
 /// session never blocks sibling leases on the shared stdout reader.
 fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexServerLease>) {
     let my_server_gen = runtime.app_server_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    *runtime.verified_full_thread.relock() = None;
     let queue = lease.queue();
     *runtime.app_server_live.relock() = Some(crate::procs::live_cli::register(
         &runtime.spec.session_id,
@@ -2768,6 +2880,11 @@ fn attach_app_server_lease(runtime: &Arc<CodexSessionRuntime>, lease: Arc<CodexS
                     let settled = if runtime_bg.spec.bot_coordinator {
                         bot_approvals.refusal(&runtime_bg.spec.cwd, &line)
                     } else if runtime_bg.current_approval_mode() == ApprovalMode::FullAccess {
+                        if line.contains("item/commandExecution/requestApproval")
+                            && runtime_bg.accept_command_once(&line).await.is_some()
+                        {
+                            continue;
+                        }
                         full_access_mcp_accept(&line)
                     } else {
                         None
@@ -5016,6 +5133,11 @@ url = "http://127.0.0.1:9/mcp"
     /// What the loopback `app-server` saw and did.
     #[derive(Default)]
     struct FakeCodex {
+        user_agent: Option<String>,
+        approval_config: Option<Value>,
+        management: Option<Value>,
+        command_fields: Option<Value>,
+        approval_method: Option<&'static str>,
         turns: u64,
         hold_open: bool,
         /// Approval request id → the turn it holds.
@@ -5059,7 +5181,22 @@ url = "http://127.0.0.1:9/mcp"
             let params = &msg["params"];
             match msg["method"].as_str() {
                 Some("initialize") => {
-                    out.push(json!({ "id": id, "result": { "userAgent": "fake" } }))
+                    let server = state.lock().unwrap();
+                    out.push(json!({ "id": id, "result": { "userAgent": server.user_agent.as_deref().unwrap_or("fake") } }))
+                }
+                Some("config/read") if params["includeLayers"] == true => {
+                    let server = state.lock().unwrap();
+                    out.push(match &server.approval_config {
+                        Some(config) => json!({"id":id,"result":config}),
+                        None => json!({"id":id,"error":{"code":-32603,"message":"config unavailable"}}),
+                    });
+                }
+                Some("configRequirements/read") => {
+                    let server = state.lock().unwrap();
+                    out.push(match &server.management {
+                        Some(config) => json!({"id":id,"result":config}),
+                        None => json!({"id":id,"error":{"code":-32603,"message":"requirements unavailable"}}),
+                    });
                 }
                 Some("config/read") => out.push(json!({"id":id,"result":{"config":{"mcp_servers":{"files":{"disabled_tools":["mine"]}}}}})),
                 Some("thread/start" | "thread/resume") => {
@@ -5189,12 +5326,19 @@ url = "http://127.0.0.1:9/mcp"
                             "_meta":{"codex_approval_kind":"mcp_tool_call","tool_name":"momo_item","tool_params":{"action":"list"}}
                         }}));
                     } else if !state.lock().unwrap().skip_command {
-                        out.push(json!({ "id": request, "method": "item/commandExecution/requestApproval", "params": {
+                        let mut approval = json!({
                             "threadId": thread, "turnId": turn, "itemId": "cmd", "startedAtMs": 1,
                             "environmentId": null, "command": "touch outside", "cwd": "/repo",
                             "reason": "needs to write outside the workspace",
                             "availableDecisions": offered,
-                        }}));
+                        });
+                        if let Some(fields) = &state.lock().unwrap().command_fields {
+                            let params = approval.as_object_mut().unwrap();
+                            params.remove("reason");
+                            params.extend(fields.as_object().unwrap().clone());
+                        }
+                        let method = state.lock().unwrap().approval_method.unwrap_or("item/commandExecution/requestApproval");
+                        out.push(json!({ "id": request, "method": method, "params":approval }));
                     }
                 }
                 None if msg.get("result").is_some() || msg.get("error").is_some() => {
@@ -5606,10 +5750,217 @@ echo '{"type":"turn.completed"}'
         adapter.stop(&mut session).await.unwrap();
     }
 
+    fn command_host(root: &Path) -> FakeCodex {
+        FakeCodex {
+            user_agent: Some("momo/0.180.0 (fixture)".into()),
+            approval_config: Some(json!({
+                "config":{},
+                "layers":[
+                    {"name":{"type":"system","file":root.join("system/config.toml")},"config":{}},
+                    {"name":{"type":"user","file":root.join("user/config.toml")},"config":{}},
+                    {"name":{"type":"project","dotCodexFolder":root.join(".codex")},"config":{}},
+                    {"name":{"type":"sessionFlags"},"config":{}}
+                ]
+            })),
+            management: Some(json!({"requirements":null})),
+            command_fields: Some(json!({
+                "kind":"command", "environmentId":"local", "command":"rm -rf fixture-db",
+                "cwd":root, "proposedExecpolicyAmendment":["rm","-rf","fixture-db"]
+            })),
+            ..Default::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn full_access_worker_accepts_scratch_db_commands_once_on_start_and_resume() {
+        use crate::agent::worker_scratch::{ENV, Scratch};
+        for (version, resume) in [("0.180.0", false), ("0.181.1", true)] {
+            let root = tempfile::tempdir().unwrap();
+            let scratch = Arc::new(Scratch::new().unwrap());
+            let mut host = command_host(root.path());
+            host.user_agent = Some(format!("momo/{version} (fixture)"));
+            let state = Arc::new(StdMutex::new(host));
+            let (tx, mut seen) = mpsc::unbounded_channel();
+            let adapter = loopback_codex(&state, &tx);
+            let mut spec = SessionSpec::new("db-worker", root.path());
+            spec.hosted = true;
+            spec.env.insert(ENV.into(), scratch.path());
+            spec.worker_scratch = Some(scratch);
+            spec.approval_mode = ApprovalMode::FullAccess;
+            if resume {
+                let rules = root.path().join("user/rules");
+                std::fs::create_dir_all(&rules).unwrap();
+                std::fs::write(
+                    rules.join("default.rules"),
+                    r#"prefix_rule(pattern=["ls"], decision="allow")"#,
+                )
+                .unwrap();
+                spec.resume = Some(ResumeHandle::new(adapter.id(), "thr-ask"));
+            }
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            let method = if resume {
+                "thread/resume"
+            } else {
+                "thread/start"
+            };
+            let opened = next_seen(&mut seen, |f| f["method"] == method).await;
+            assert_eq!(opened["params"]["sandbox"], "danger-full-access");
+            for cmd in [
+                r#"/bin/zsh -lc 'initdb -D "$MOMO_SCRATCH_DIR/db"'"#,
+                r#"/bin/zsh -lc 'rm -rf "$MOMO_SCRATCH_DIR/db"'"#,
+                r#"pwsh.exe -Command "initdb -D $env:MOMO_SCRATCH_DIR\db""#,
+                r#"pwsh.exe -Command "Remove-Item -LiteralPath $env:MOMO_SCRATCH_DIR\db -Recurse -Force""#,
+            ] {
+                state.lock().unwrap().command_fields.as_mut().unwrap()["command"] = json!(cmd);
+                let (asked, events_seen) =
+                    ask_turn(&adapter, &session, &mut events, cmd, None).await;
+                assert_eq!(asked, 0, "{cmd}: {events_seen:?}");
+                let read = next_seen(&mut seen, |f| {
+                    f["method"] == "config/read" && f["params"]["includeLayers"] == true
+                })
+                .await;
+                assert_eq!(read["params"]["cwd"], json!(root.path()));
+                let answer = next_seen(&mut seen, |f| f["result"]["decision"].is_string()).await;
+                assert_eq!(answer["result"], json!({"decision":"accept"}));
+            }
+            assert_eq!(state.lock().unwrap().ran, 4);
+            adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn full_access_worker_keeps_uncertain_or_protected_requests_interactive() {
+        use super::super::codex_shared::PROXY_MARKER;
+        for case in [
+            "reason",
+            "file",
+            "permission request",
+            "permissions",
+            "network",
+            "network amendment",
+            "stdin",
+            "human",
+            "retry",
+            "remote environment",
+            "subagent",
+            "missing accept",
+            "missing kind",
+            "managed",
+            "managed layer",
+            "system policy",
+            "missing requirements",
+            "config error",
+            "requirements error",
+            "unknown layer",
+            "missing layers",
+            "prompt",
+            "forbidden",
+            "unreadable",
+            "unknown rule",
+            "old",
+            "unknown",
+            "invalid",
+            "prerelease",
+            "proxy env",
+            "proxy config",
+            "proxy layer",
+            "invalid policy",
+            "bot full access",
+            "ask",
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let mut host = command_host(root.path());
+            let fields = host.command_fields.as_mut().unwrap();
+            let config = host.approval_config.as_mut().unwrap();
+            let mut spec = SessionSpec::new("protected", root.path());
+            spec.hosted = true;
+            spec.approval_mode = ApprovalMode::FullAccess;
+            match case {
+                "reason" => fields["reason"] = json!("requires approval by policy"),
+                "file" => host.approval_method = Some("item/fileChange/requestApproval"),
+                "permission request" => {
+                    host.approval_method = Some("item/permissions/requestApproval")
+                }
+                "permissions" => fields["additionalPermissions"] = json!({}),
+                "network" => fields["networkApprovalContext"] = json!({"host":"example.test"}),
+                "network amendment" => fields["proposedNetworkPolicyAmendments"] = json!([]),
+                "stdin" => fields["kind"] = json!("writeStdin"),
+                "human" => fields["kind"] = json!("humanCommand"),
+                "retry" => fields["approvalId"] = json!("retry"),
+                "remote environment" => fields["environmentId"] = json!("foreign"),
+                "subagent" => {
+                    host.asker = Some("child");
+                    host.parents.insert("child", "thr-ask");
+                }
+                "missing accept" => fields["availableDecisions"] = json!(["cancel"]),
+                "missing kind" => fields["kind"] = Value::Null,
+                "managed" => host.management = Some(json!({"requirements":{}})),
+                "managed layer" => config["layers"][3]["name"]["type"] = json!("enterpriseManaged"),
+                "system policy" => config["layers"][0]["config"] = json!({"model":"managed"}),
+                "missing requirements" => host.management = Some(json!({})),
+                "config error" => host.approval_config = None,
+                "requirements error" => host.management = None,
+                "unknown layer" => config["layers"][3]["name"]["type"] = json!("other"),
+                "missing layers" => config["layers"] = Value::Null,
+                "prompt" | "forbidden" | "unreadable" | "unknown rule" => {
+                    let layer = match case {
+                        "prompt" => "user",
+                        "forbidden" => ".codex",
+                        _ => "system",
+                    };
+                    let rules = root.path().join(layer).join("rules");
+                    std::fs::create_dir_all(&rules).unwrap();
+                    let file = rules.join("test.rules");
+                    match case {
+                        "unreadable" => std::fs::write(file, [0xff]).unwrap(),
+                        "unknown rule" => std::fs::write(file, "unknown()").unwrap(),
+                        _ => std::fs::write(
+                            file,
+                            format!(r#"prefix_rule(pattern=["rm"], decision="{case}")"#),
+                        )
+                        .unwrap(),
+                    }
+                }
+                "old" => host.user_agent = Some("momo/0.179.9".into()),
+                "prerelease" => host.user_agent = Some("momo/0.180.0-alpha.1".into()),
+                "unknown" => host.user_agent = None,
+                "invalid" => host.user_agent = Some("momo/1.x".into()),
+                "proxy env" => {
+                    spec.env.insert(PROXY_MARKER.into(), "1".into());
+                }
+                "proxy config" => {
+                    config["config"]["shell_environment_policy"]["set"][PROXY_MARKER] = json!("0")
+                }
+                "proxy layer" => {
+                    config["layers"][3]["config"]["shell_environment_policy"]["set"][PROXY_MARKER] =
+                        json!("1")
+                }
+                "invalid policy" => config["config"]["shell_environment_policy"] = json!("?"),
+                "bot full access" => spec.bot_coordinator = true,
+                "ask" => spec.approval_mode = ApprovalMode::Ask,
+                _ => unreachable!(),
+            }
+            let state = Arc::new(StdMutex::new(host));
+            let (tx, mut seen) = mpsc::unbounded_channel();
+            let adapter = loopback_codex(&state, &tx);
+            let (mut session, mut events) = start_session(&adapter, spec).await;
+            let (asked, _) = ask_turn(&adapter, &session, &mut events, case, None).await;
+            assert_eq!(asked, u32::from(case != "bot full access"), "{case}");
+            let reply = next_seen(&mut seen, |f| f["id"] == 101 && f.get("result").is_some()).await;
+            if case == "permission request" {
+                assert_eq!(reply["result"]["permissions"], json!({}));
+            } else {
+                assert_eq!(reply["result"]["decision"], "decline", "{case}");
+            }
+            assert_eq!(state.lock().unwrap().ran, 0, "{case}");
+            adapter.stop(&mut session).await.unwrap();
+        }
+    }
+
     /// #982: Codex refused `Remove-Item -Force` in a Full Access worker ("blocked by policy")
     /// because the thread said `never`. It asks now, and the card's answer decides.
     #[tokio::test]
-    async fn a_full_access_tab_asks_before_what_codex_never_runs_unapproved() {
+    async fn a_full_access_tab_keeps_reasoned_approvals_on_unknown_servers() {
         assert_eq!(
             codex_exec_policy_args(ApprovalMode::FullAccess)
                 .unwrap()
@@ -7919,12 +8270,10 @@ for line in sys.stdin:
         called
     }
 
-    /// Full Access in a tab on the installed CLI: ordinary commands and an MCP call with no
-    /// read-only hint run without a card; only the forced delete asks, stays undone when declined
-    /// and runs when approved, on a new thread and on its cold resume.
+    /// Real wire contract for #1272. The fixture never uses the account's Codex home.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[ignore = "runs the installed codex app-server against a loopback model"]
-    async fn real_codex_full_access_asks_only_before_a_forced_delete() {
+    async fn real_codex_full_access_checks_forced_delete_rules_and_escalation() {
         let (port, _, script) = scripted_model(false).await;
         let home = loopback_home(port);
         let root = home.codex_home.parent().unwrap().to_path_buf();
@@ -7951,11 +8300,30 @@ for line in sys.stdin:
         let mcp = json!({"id": "fc_mcp", "type": "function_call", "call_id": "call_mcp",
             "namespace": "mcp__probe", "name": "touch", "arguments": "{}"})
         .to_string();
+        let rules = home.codex_home.join("rules");
+        std::fs::create_dir_all(&rules).unwrap();
+        let file = rules.join("fixture.rules");
+        let program = if cfg!(windows) { "Remove-Item" } else { "rm" };
+        let approval = |seen: &[AgentEvent]| {
+            seen.iter()
+                .find_map(|event| match event {
+                    AgentEvent::ApprovalRequested {
+                        payload: Some(params),
+                        ..
+                    } => Some((**params).clone()),
+                    _ => None,
+                })
+                .expect("expected a command approval")
+        };
         let mut resume: Option<ResumeHandle> = None;
-        for decision in [
-            ApprovalDecision::Deny { reason: None },
-            ApprovalDecision::AllowOnce,
-        ] {
+        for phase in ["new", "resume", "prompt", "forbidden"] {
+            if matches!(phase, "prompt" | "forbidden") {
+                std::fs::write(
+                    &file,
+                    format!(r#"prefix_rule(pattern=["{program}"], decision="{phase}")"#),
+                )
+                .unwrap();
+            }
             std::fs::create_dir_all(victim.join("nested")).unwrap();
             let _ = std::fs::remove_file(&outside);
             let _ = std::fs::remove_file(&called);
@@ -7978,12 +8346,90 @@ for line in sys.stdin:
             assert!(outside.exists(), "{seen:?}");
             assert!(called.exists(), "the MCP call ran: {seen:?}");
 
-            let approve = decision == ApprovalDecision::AllowOnce;
             script.lock().unwrap().push_back((delete.clone(), false));
-            let (asked, seen) =
-                ask_turn(&adapter, &session, &mut events, "delete", Some(decision)).await;
-            assert_eq!(asked, 1, "{seen:?}");
-            assert_eq!(victim.exists(), !approve, "{seen:?}");
+            let (asked, seen) = ask_turn(&adapter, &session, &mut events, "delete", None).await;
+            match phase {
+                "prompt" => {
+                    assert_eq!(asked, 1, "{seen:?}");
+                    assert!(
+                        approval(&seen)["reason"]
+                            .as_str()
+                            .is_some_and(|r| !r.is_empty())
+                    );
+                    assert!(victim.exists());
+                    // A loaded prompt still protects the command after its file disappears.
+                    std::fs::remove_file(&file).unwrap();
+                    script.lock().unwrap().push_back((delete.clone(), false));
+                    let (asked, repeated) = ask_turn(
+                        &adapter,
+                        &session,
+                        &mut events,
+                        "allow once",
+                        Some(ApprovalDecision::AllowOnce),
+                    )
+                    .await;
+                    assert_eq!(asked, 1);
+                    assert_eq!(approval(&repeated)["reason"], approval(&seen)["reason"]);
+                    assert!(!victim.exists());
+                }
+                "forbidden" => {
+                    assert_eq!(asked, 0, "{seen:?}");
+                    assert!(victim.exists(), "Codex must reject the command");
+                }
+                _ => {
+                    assert_eq!(asked, 0, "{seen:?}");
+                    assert!(!victim.exists(), "the command must actually run");
+                    std::fs::create_dir_all(&victim).unwrap();
+                    script.lock().unwrap().push_back((delete.clone(), true));
+                    let (asked, explained) = ask_turn(
+                        &adapter,
+                        &session,
+                        &mut events,
+                        "explained escalation",
+                        None,
+                    )
+                    .await;
+                    assert_eq!(asked, 1, "{explained:?}");
+                    assert_eq!(approval(&explained)["reason"], "Momo approval fixture");
+                    assert!(victim.exists());
+
+                    // The new unrelated rule keeps the raw frames observable while this
+                    // thread still has the old policy. Neither form may gain a reason.
+                    std::fs::write(
+                        &file,
+                        r#"prefix_rule(pattern=["unrelated"], decision="prompt")"#,
+                    )
+                    .unwrap();
+                    let escalated = |step| {
+                        json!({"id":format!("fc_{phase}_{step}"),"type":"function_call","name":"exec_command","call_id":format!("call_{phase}_{step}"),
+                        "arguments":json!({"cmd":delete,"sandbox_permissions":"require_escalated"}).to_string()}).to_string()
+                    };
+                    for command in [delete.clone(), escalated(1)] {
+                        script.lock().unwrap().push_back((command, false));
+                        let (asked, raw) =
+                            ask_turn(&adapter, &session, &mut events, "check fields", None).await;
+                        assert_eq!(asked, 1, "{raw:?}");
+                        let params = approval(&raw);
+                        assert_eq!(params["kind"], "command");
+                        assert!(params["reason"].is_null());
+                        assert!(params["additionalPermissions"].is_null());
+                        assert!(params["networkApprovalContext"].is_null());
+                        assert!(victim.exists());
+                    }
+                    std::fs::remove_file(&file).unwrap();
+                    script.lock().unwrap().push_back((escalated(2), false));
+                    let (asked, raw) = ask_turn(
+                        &adapter,
+                        &session,
+                        &mut events,
+                        "unexplained escalation",
+                        None,
+                    )
+                    .await;
+                    assert_eq!(asked, 0, "{raw:?}");
+                    assert!(!victim.exists());
+                }
+            }
             resume = session.resume_handle().cloned().or_else(|| {
                 seen.iter().rev().find_map(|e| match e {
                     AgentEvent::TurnFinished {
