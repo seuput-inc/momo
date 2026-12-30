@@ -427,8 +427,6 @@ async fn integration_bases(
             bases.push(name.to_owned());
         }
     }
-    let renamed = crate::disk::cleanup::renamed_copies(git, cwd, &bases).await?;
-    bases.retain(|name| !renamed.contains(name));
     Ok(bases)
 }
 

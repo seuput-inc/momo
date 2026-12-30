@@ -422,9 +422,9 @@ fn reasons_of(evidence: Option<&GitEvidence>) -> Vec<Reason> {
 }
 
 /// Orca's default base probes (`DEFAULT_BASE_REF_PROBES`, `git-default-base-ref.ts`), after `refs/remotes/origin/HEAD`.
-/// Without `origin/master`: only `origin/HEAD` proves that one the default, and a guess must not delete (#1337).
-const DEFAULT_PROBES: [&str; 3] = [
+const DEFAULT_PROBES: [&str; 4] = [
     "refs/remotes/origin/main",
+    "refs/remotes/origin/master",
     "refs/heads/main",
     "refs/heads/master",
 ];
@@ -438,72 +438,20 @@ pub async fn default_base(git: &Git, primary: &str) -> Result<Option<String>, Fa
     ];
     args.extend(DEFAULT_PROBES);
     let listed = git.text(primary, &args).await?;
-    let mut head = None;
     let mut present = Vec::new();
     for line in listed.lines() {
         let Some((name, target)) = line.split_once('\0') else {
             continue;
         };
         if name == "refs/remotes/origin/HEAD" && !target.is_empty() {
-            head = Some(target.to_owned());
-            present.push(target.to_owned());
-        } else {
-            present.push(name.to_owned());
+            return Ok(Some(target.to_owned()));
         }
-    }
-    let renamed = renamed_copies(git, primary, &present).await?;
-    present.retain(|name| !renamed.contains(name));
-    if head.as_ref().is_some_and(|head| present.contains(head)) {
-        return Ok(head);
+        present.push(name.to_owned());
     }
     Ok(DEFAULT_PROBES
         .iter()
         .find(|probe| present.iter().any(|name| name == *probe))
         .map(|probe| (*probe).to_owned()))
-}
-
-/// Which of the remote-tracking `refs` a fetch setting fills from a branch of another name: `origin/main` that holds the
-/// remote's `feature` says nothing about `main` (#1337).
-pub async fn renamed_copies(git: &Git, cwd: &str, refs: &[String]) -> Result<Vec<String>, Fault> {
-    if !refs.iter().any(|name| name.starts_with("refs/remotes/")) {
-        return Ok(Vec::new());
-    }
-    let listed = git
-        .raw(
-            cwd,
-            &["config", "-z", "--get-regexp", r"^remote\..*\.fetch$"],
-        )
-        .await?;
-    // 1: no remote says what it fetches.
-    if !matches!(listed.code, 0 | 1) || listed.truncated {
-        return Err(Fault::new(
-            "git_failed",
-            "Could not read what the remotes fetch",
-        ));
-    }
-    let text = listed.text();
-    let renames = |spec: &str, name: &str| {
-        let Some((from, to)) = spec.trim_start_matches('+').split_once(':') else {
-            return false;
-        };
-        let source = match to.split_once('*') {
-            Some((before, after)) => name
-                .strip_prefix(before)
-                .and_then(|rest| rest.strip_suffix(after))
-                .map(|star| from.replacen('*', star, 1)),
-            None => (to == name).then(|| from.to_owned()),
-        };
-        source.is_some_and(|source| {
-            let branch = source.strip_prefix("refs/heads/").unwrap_or(&source);
-            !name.ends_with(&format!("/{branch}"))
-        })
-    };
-    let specs: Vec<&str> = text
-        .split_terminator('\0')
-        .filter_map(|entry| Some(entry.split_once('\n')?.1))
-        .collect();
-    let renamed = |name: &&String| specs.iter().any(|spec| renames(spec, name));
-    Ok(refs.iter().filter(renamed).cloned().collect())
 }
 
 async fn oid(git: &Git, cwd: &str, reference: &str) -> Result<Option<String>, Fault> {

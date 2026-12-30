@@ -264,7 +264,6 @@ async fn every_unfinished_item_keeps_its_checkout_and_a_planned_one_not_its_buil
 
 #[tokio::test]
 async fn links_that_cannot_be_read_let_no_checkout_go() {
-    use crate::agentctl::journal::session_fates::{FatedSession, SessionFates};
     for name in ["bots", "fates"] {
         let root = Scratch::new();
         let file = root.0.join(format!("{name}.json"));
@@ -273,22 +272,11 @@ async fn links_that_cannot_be_read_let_no_checkout_go() {
             "bots" => files.bots = Some(file.clone()),
             _ => files.fates = Some(file.clone()),
         }
-        for (text, known) in [("[]", true), ("[{", false), (r#"[{"ids":["a"]}]"#, false)] {
+        for (text, known) in [("[]", true), ("[{", false)] {
             std::fs::write(&file, text).unwrap();
             let state = json!({"enabled":true,"tabs":[]});
             let (control, _) = rig_files(state, Caps::default(), &files, main_of(|_, _| None));
             assert_eq!(control.checkout_users().is_some(), known, "{name}: {text}");
-            if name == "fates" {
-                // The next close writes the file: what it could not read is still there after a relaunch.
-                let session = FatedSession {
-                    ids: vec!["next".into()],
-                    ..Default::default()
-                };
-                control.fates().closed(session, "person");
-                let again = SessionFates::new(Some(file.clone()));
-                assert_eq!(!again.damaged, known, "{text}");
-                assert!(again.find("next").is_some());
-            }
             control.items().retire().unwrap();
         }
     }
