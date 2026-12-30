@@ -2851,6 +2851,17 @@ describe("a room's members", () => {
 		expect(useItemsUi.getState().open.r1).toContain("i4");
 	});
 
+	it("orders the stages chosen by different members without worker tabs or review evidence", async () => {
+		await showItems([
+			item(1, "ada", "working", { stage: "merge" }),
+			item(2, "rex", "working", { stage: "review" }),
+			item(3, "mina", "working"),
+		]);
+		expect(numbers("data-inspector-items")).toEqual(["#3", "#2", "#1"]);
+		expect(row("i2")?.textContent).toContain("In review");
+		expect(row("i1")?.textContent).toContain("Ready to merge");
+	});
+
 	it("puts questions ahead of waits, keeps reminders timed and excludes canceled rows across members", async () => {
 		const snoozedUntil = "2999-01-01T00:00:00Z";
 		await showItems([

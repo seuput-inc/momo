@@ -547,7 +547,10 @@ fn desktop_plan_open_stays_invalid_and_explains_both_supported_modes() {
 fn desktop_item_add_preserves_done_means_and_every_published_status() {
     use crate::agentctl::service::types::ItemArgs;
     let run = |args: Value| parse(&json!({"tool":"momo_item", "args":args, "loose":true}));
-    for status in crate::agentctl::journal::items::STATUSES {
+    for status in crate::agentctl::journal::items::STATUSES
+        .into_iter()
+        .chain(["review", "merge"])
+    {
         let reply = run(json!({
             "action":"add", "title":"회귀 수정", "done_means":"테스트 통과\n검토 완료", "status":status,
             "after":null

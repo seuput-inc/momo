@@ -40,6 +40,15 @@ pub const STATUSES: [&str; 6] = [
     "done",
     "canceled",
 ];
+
+/// Bot-selected display stage. Keep the lifecycle and paired board status as `working`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemStage {
+    Review,
+    Merge,
+}
+
 /// `ITEM_OPEN_STATUSES`.
 pub const OPEN_STATUSES: [&str; 4] = ["planned", "working", "waiting", "needs_you"];
 /// How long a closed item appears in v1.
@@ -366,6 +375,8 @@ pub struct ItemRecord {
     pub evidence: Vec<ItemEvidence>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ItemStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ItemQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<ItemWait>,
@@ -403,6 +414,14 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
+    pub fn bot_status(&self) -> &str {
+        match self.stage {
+            Some(ItemStage::Review) => "review",
+            Some(ItemStage::Merge) => "merge",
+            None => &self.status,
+        }
+    }
+
     pub fn evidence_generation(&self) -> u64 {
         self.work.as_ref().map_or(0, |w| w.generation)
     }
@@ -511,6 +530,7 @@ impl ItemRecord {
                 })
                 .collect(),
             status: self.status.clone(),
+            stage: self.stage,
             question: self.question.clone(),
             wait: self.wait.clone(),
             links: self.links.clone(),

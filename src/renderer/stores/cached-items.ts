@@ -15,6 +15,7 @@ import {
 	ITEM_EVIDENCE_STATUSES,
 	ITEM_LINK_KINDS,
 	ITEM_LINK_STATES,
+	ITEM_STAGES,
 	ITEM_STATUSES,
 	WORKER_STARTS,
 } from "../../shared/bots";
@@ -90,6 +91,7 @@ const row: Fields = {
 	session: text,
 	title: text,
 	status: is(...ITEM_STATUSES),
+	stage: maybe(is(...ITEM_STAGES)),
 	version: nat,
 	createdAt: text,
 	updatedAt: text,

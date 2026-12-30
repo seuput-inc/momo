@@ -14,7 +14,7 @@ import { reorderProjects } from "../../lib/project-order";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
 import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
-import { displayStatus, isSnoozed } from "./items/item-status";
+import { boardWork, displayStatus, isSnoozed } from "./items/item-status";
 
 export { botChatHome };
 
@@ -323,7 +323,7 @@ export function botWorkCounts(
 		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
 		const found = findWorker?.(item, refs) ?? NO_ITEM_WORKERS;
 		for (const guest of found.guests) linked.add(guest);
-		count(listedItemWork(item, found), item);
+		count(boardWork(item, listedItemWork(item, found)), item);
 	}
 	for (const worker of workers) {
 		if (worker.itemId || worker.itemNumber || linked.has(worker)) continue;

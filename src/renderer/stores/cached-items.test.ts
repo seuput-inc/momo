@@ -14,6 +14,7 @@ const row = {
 	usageTotal: 42,
 	startup: "queued",
 	reviewPassed: true,
+	stage: "merge",
 	id: "i1",
 	bot: "one",
 	number: 1,
