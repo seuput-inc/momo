@@ -59,11 +59,12 @@ export function Inbox({ close }: { close: () => void }) {
 		const api = window.omp.bots.folders;
 		const result = await api.list();
 		if (!result.ok) throw result.error;
-		return result.items.map(({ key, status, directory, diskBytes, reservedBytes }): ReceivedRow => {
+		return result.items.map(({ key, label, status, directory, diskBytes, reservedBytes }): ReceivedRow => {
 			const group = status === "complete" ? "complete" : status === "cleanupPending" ? "pending" : "incomplete";
+			const id = key.slice(0, 12);
 			return {
 				id: key,
-				label: t("folders.receipt", { id: key.slice(0, 12) }),
+				label: label ? `${label} · ${id}` : t("folders.receipt", { id }),
 				group,
 				disk: diskBytes,
 				detail: [

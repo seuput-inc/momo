@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { BotFoldersApi, FolderStatus } from "../../../shared/bot-folders";
 import { createDomRoot, mountWithI18n } from "../../test-support/dom-fixture";
 import { FolderReview, type ReviewRow } from "./FolderReview";
-import FolderTransfer from "./FolderTransfer";
+import FolderTransfer, { Inbox } from "./FolderTransfer";
 import { ReceivedFiles, type ReceivedRow } from "./ReceivedFiles";
 
 const { document, window, Event, HTMLElement, Element, Node } = parseHTML("<html><body></body></html>");
@@ -154,6 +154,28 @@ describe("native selections", () => {
 	afterEach(() => {
 		vi.clearAllMocks();
 		Reflect.deleteProperty(window, "omp");
+	});
+	it("distinguishes same-name receipts and cleans up by the full selected key", async () => {
+		const keys = ["a".repeat(64), "b".repeat(64)];
+		const remove = vi.fn(async () => ({ ok: true }));
+		const list = async () => ({
+			ok: true,
+			items: keys.map(key => ({
+				key,
+				label: "Design",
+				status: "complete",
+				directory: null,
+				storedBytes: 50,
+				diskBytes: 100,
+				reservedBytes: 0,
+			})),
+		});
+		Object.assign(window, { omp: { bots: { folders: { list, remove } } } });
+		await mountWithI18n(view.root, <Inbox close={close} />);
+		await click("Delete received copy of Design · bbbbbbbbbbbb");
+		expect(document.body.textContent).toContain("Design · bbbbbbbbbbbb");
+		await click("Delete");
+		expect(remove).toHaveBeenCalledExactlyOnceWith(keys[1]);
 	});
 	it("binds approval to one preview and destination, attaching only the host result", async () => {
 		const result = {
