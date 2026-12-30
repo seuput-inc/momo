@@ -480,7 +480,7 @@ struct Preview {
 }
 
 enum Bound {
-    Tab(Destination, Option<OwnerTarget>),
+    Tab(Destination, Option<Box<OwnerTarget>>),
     Room(Plan),
 }
 
@@ -655,7 +655,11 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
             target.authorize(ctx).await?;
             let chat = target.owner_route().await?;
             let previous = target.previous(&request.previous_paths);
-            (Bound::Tab(target, chat), tab.device.is_some(), previous)
+            (
+                Bound::Tab(target, chat.map(Box::new)),
+                tab.device.is_some(),
+                previous,
+            )
         }
         Route::Room(room) => {
             let plan = Plan::pin(ctx, room).await?;
