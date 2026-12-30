@@ -154,9 +154,13 @@ fn plain(path: &Path, directory: bool) -> Result<bool, Refusal> {
 
 fn directory(path: &Path) -> Result<Dir, Refusal> {
     if !plain(path, true)? {
-        let mut builder = fs::DirBuilder::new();
+        let builder = fs::DirBuilder::new();
         #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        let builder = {
+            let mut builder = builder;
+            std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+            builder
+        };
         if let Err(e) = builder.create(path)
             && e.kind() != io::ErrorKind::AlreadyExists
         {
