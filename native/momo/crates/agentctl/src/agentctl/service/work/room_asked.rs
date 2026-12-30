@@ -368,12 +368,25 @@ impl AgentControl {
         if let Some(saved) = &asked.folders {
             let request = json!({"room":asked.room,"id":asked.bot,"mailId":mail.id,
                 "chat":chat,"files":[null],"groupFolders":{"author":saved.author,"receipts":saved.receipts,"omitted":saved.omitted}});
-            if self.across().asked_by(&asked.bot, &asked.room) != Some(saved.device.as_str())
-                || !self
+            let same_route =
+                || self.across().asked_by(&asked.bot, &asked.room) == Some(saved.device.as_str());
+            let valid = if same_route() {
+                match self
                     .question_folder_lines(&request, &saved.device, "the group's computer")
                     .await
-                    .is_ok_and(|lines| super::rooms::version(&lines) == saved.lines_hash)
-            {
+                {
+                    Err(error)
+                        if error.has_code(super::room_files::WAIT_FOR_ROSTER) && same_route() =>
+                    {
+                        return None;
+                    }
+                    Ok(lines) => same_route() && super::rooms::version(&lines) == saved.lines_hash,
+                    Err(_) => false,
+                }
+            } else {
+                false
+            };
+            if !valid {
                 if !with_it {
                     self.host.outbox()?.discard(&mail.id);
                 }

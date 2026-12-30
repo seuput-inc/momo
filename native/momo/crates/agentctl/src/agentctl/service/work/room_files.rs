@@ -20,11 +20,13 @@ use serde_json::{Value, json};
 use super::super::AgentControl;
 use super::super::fail::{R, fail};
 use super::room_runs::asked_by;
-use super::rooms::Member;
+use super::rooms::{Member, refuse};
 use crate::agentctl::journal::attachments::{AttachedSet, AttachmentRef, sha256_hex};
 use crate::agentctl::journal::rooms::{FILES_MAX, MemberFiles, RoomFile, RoomRecord};
 use momo_remote::remote::upload_parts;
 use momo_remote::web::uploads;
+
+pub(super) const WAIT_FOR_ROSTER: &str = "room_wait_for_roster";
 
 /// One part of a file on its way to a paired host. A slow link answers it well within the request's minute.
 const PART: u64 = 2 * 1024 * 1024;
@@ -184,9 +186,6 @@ impl AgentControl {
                 }
                 Self::takes_messages(&recipient, Some(device), Some(device_name))?;
                 let across = self.across();
-                if across.copies.current_bots(device).is_none() {
-                    return fail("The group's computer has not confirmed its current members.");
-                }
                 let Some((_, _, group)) = across
                     .copies
                     .rooms_of(bot)
@@ -199,6 +198,14 @@ impl AgentControl {
                     .is_some_and(|owner| owner != device)
                 {
                     return fail("That question belongs to another computer.");
+                }
+                // A cached roster identifies the route while offline, but only a
+                // fresh one may authorize a handoff. A missing route fails above.
+                if across.copies.current_bots(device).is_none() {
+                    return refuse(
+                        WAIT_FOR_ROSTER,
+                        "The group's computer has not confirmed its current members.",
+                    );
                 }
                 if field("author") == Some("owner") {
                     return Ok(answer);

@@ -1954,6 +1954,60 @@ async fn group_folder_crosses_only_to_the_selected_room_chat_and_back() {
 }
 
 #[tokio::test]
+async fn group_folder_waits_for_the_original_hosts_fresh_membership() {
+    for removed in [false, true] {
+        let pair = Pair::new().await;
+        let (win, mac) = (&pair.win, &pair.mac);
+        let cy = &mac.ids["Cy"];
+        let gate = mac.control.room_gate(&win.room, cy).lock_owned().await;
+        let home = win.home("Ada").await;
+        let root = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        win.tool(
+            &home,
+            json!({"action":"post","room":win.room,"text":"@Cy inspect",
+            "attachments":[{"path":"docs"}]}),
+        )
+        .await;
+        let mail = win.mail(2, cy);
+        win.until("queued question", |_| mac.kept(&mail)).await;
+        let state = json!({"action":"roomAskState","room":win.room,"id":cy,"mailId":mail});
+        let poll = |device| mac.control.bots_from(state.clone(), device, "from", None);
+        mac.show();
+        mac.goes_offline("from");
+        drop(gate);
+        assert!(poll("other").await.is_err());
+        let chat = poll("from").await.unwrap()["chat"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(mac.kept(&mail));
+        assert!(mac.mailed(&tab_id(&chat)).is_empty());
+        mac.control
+            .bots_remote(&json!({"device":"from","name":"from","online":true}));
+        poll("from").await.unwrap();
+        assert!(mac.kept(&mail));
+        assert!(mac.mailed(&tab_id(&chat)).is_empty());
+        if removed {
+            win.control
+                .rooms()
+                .change(&win.room, |room| room.members.retain(|id| id != cy));
+        }
+        mac.follows("to", "from", win).await;
+        poll("from").await.unwrap();
+        poll("from").await.unwrap();
+        if removed {
+            assert!(!mac.kept(&mail));
+            assert!(mac.mailed(&tab_id(&chat)).is_empty());
+        } else {
+            let messages = mac.mailed(&tab_id(&chat));
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].contains("received-attachments"));
+        }
+    }
+}
+
+#[tokio::test]
 async fn group_folder_retry_binds_the_remote_post_to_the_packed_contents() {
     let pair = Pair::new().await;
     let (win, mac) = (&pair.win, &pair.mac);
