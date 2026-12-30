@@ -320,3 +320,245 @@ async fn an_item_worker_s_done_that_failed_to_arrive_is_sent_again_and_frees_its
     assert_eq!(control.busy_workers(), Vec::<String>::new());
     control.host.port().close();
 }
+
+// The queue, its reservations and the service registry are process-wide.
+#[tokio::test(start_paused = true)]
+async fn a_slow_open_holds_only_its_own_slot_while_queued_siblings_start() {
+    use super::{Tuning, isolated, play_main_of, port_for, system_clock, tab};
+    use crate::agentctl::service::{host_worker_load, test_register, test_unregister};
+    use std::time::Duration;
+    use tokio::sync::{Semaphore, mpsc};
+
+    if !isolated("MOMO_TEST_BATCH_WORKER_SLOTS") {
+        return;
+    }
+    let mut state = silent_family(json!({}));
+    state["tabs"].as_array_mut().unwrap().truncate(1);
+    state["parents"] = json!({});
+    let (port, lines) = port_for(state.clone());
+    let (started, mut setup) = mpsc::unbounded_channel();
+    let fast = Arc::new(Semaphore::new(0));
+    let slow = Arc::new(Semaphore::new(0));
+    let (two, one) = (fast.clone(), slow.clone());
+    let host = port.clone();
+    let world = Mutex::new(state);
+    let _asked = play_main_of(
+        port.clone(),
+        lines,
+        main_of(move |method, args| {
+            if method != "spawn" {
+                return None;
+            }
+            let id = args["request"]["folder"]
+                .as_str()
+                .unwrap()
+                .trim_start_matches('/');
+            let mut state = world.lock().unwrap();
+            state["tabs"].as_array_mut().unwrap().push(tab(
+                id,
+                json!({
+                    "sessionPath": format!("/s/{id}.jsonl"), "openedBySession": "/s/boss.jsonl"
+                }),
+            ));
+            state["parents"][id] = json!({"callerTabId":"main0001"});
+            state["windowOf"][id] = json!("w");
+            crate::ports::apply_state(
+                &host,
+                state["tabs"].as_array().unwrap().len() as u64,
+                &state.to_string(),
+            )
+            .unwrap();
+            Some(json!({"tabId":id}))
+        }),
+        move |method, args| {
+            if method != "command" || args["command"]["type"] != "agent_control_worker" {
+                return None;
+            }
+            let id = args["tabId"].as_str().unwrap();
+            started.send(id.to_owned()).unwrap();
+            let gate = if id == "slow" {
+                one.clone()
+            } else {
+                two.clone()
+            };
+            Some(Box::pin(async move {
+                gate.acquire().await.unwrap().forget();
+                Ok(json!({"success":true}))
+            }))
+        },
+    );
+    let tuning = Tuning {
+        worker_budget: Some(3),
+        ..Tuning::default()
+    };
+    let control = AgentControl::new(
+        port.clone(),
+        Caps::default(),
+        &Files::default(),
+        tuning,
+        system_clock(),
+    )
+    .unwrap();
+    test_register(port.id(), control.clone());
+    let batch = run(
+        &control,
+        "momo_session_open",
+        json!({"sessions":[
+            {"folder":"/slow"}, {"folder":"/first"}, {"folder":"/second"},
+            {"folder":"/next"}, {"folder":"/last"}
+        ]}),
+    );
+    tokio::pin!(batch);
+    let exercise = async {
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            ids.push(setup.recv().await.unwrap());
+        }
+        ids.sort();
+        assert_eq!(ids, ["first", "second", "slow"]);
+        assert_eq!(
+            host_worker_load(),
+            3,
+            "a tab and its reservation count once"
+        );
+        fast.add_permits(2);
+        let mut queued = [setup.recv().await.unwrap(), setup.recv().await.unwrap()];
+        queued.sort();
+        assert_eq!(queued, ["last", "next"]);
+        assert_eq!(host_worker_load(), 3);
+    };
+    tokio::select! {
+        result = &mut batch => panic!("the slow open is still pending: {result:?}"),
+        result = tokio::time::timeout(Duration::from_secs(10), exercise) => result.unwrap(),
+    }
+    fast.add_permits(2);
+    slow.add_permits(1);
+    let (text, error) = batch.await;
+    assert!(!error, "{text}");
+    // Let the queued opens finish on the paused clock.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(host_worker_load(), 0);
+    test_unregister(port.id());
+    port.close();
+}
+
+#[tokio::test]
+async fn cancelling_spawn_clears_the_openers_pending_child() {
+    let mut state = silent_family(json!({}));
+    state["tabs"].as_array_mut().unwrap().truncate(1);
+    state["parents"] = json!({});
+    let spawned = Arc::new(tokio::sync::Notify::new());
+    let signal = spawned.clone();
+    let (control, _) = super::rig_away(
+        state,
+        Caps::default(),
+        &Files::default(),
+        super::system_clock(),
+        main_of(|_, _| None),
+        move |method, _| {
+            if method != "spawn" {
+                return None;
+            }
+            signal.notify_one();
+            Some(Box::pin(std::future::pending()))
+        },
+    );
+    {
+        let open = run(&control, "momo_session_open", json!({"folder":"/slow"}));
+        tokio::pin!(open);
+        tokio::select! {
+            result = &mut open => panic!("spawn has not replied: {result:?}"),
+            () = spawned.notified() => assert!(!control.dispatches_settled("main0001", false)),
+        }
+    }
+    assert!(control.dispatches_settled("main0001", false));
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_restored_ready_worker_releases_only_the_delivered_dispatch_to_its_opener() {
+    use super::{Mails, Scratch, ada, bot_world, retire::World, worktree};
+
+    let root = Scratch::new();
+    let (control, asked, bot) = ada(&root, Mails::default(), |method, _| match method {
+        "storedMessages" => Some(json!([
+            {"role":"user","attribution":"agent","content":"[momo dispatch d1: task]"},
+            {"role":"assistant","content":"Complete.\nResult: ok","stopReason":"stop"}
+        ])),
+        "landing" => Some(json!({"hasWork":true,"landed":false,"clean":true})),
+        _ => None,
+    })
+    .await;
+    let mut state = bot_world(&control.bot_named("Ada").unwrap().folder);
+    state["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    let child = &mut state["tabs"][3];
+    child["agentWorker"] = json!(true);
+    child["autoClosable"] = json!(true);
+    child["openedBySession"] = json!("/s/bot.jsonl");
+    child["worktree"] = worktree("momo/agent/work1");
+    child["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Complete.\nResult: ok"});
+    let world = World::new(&control, state);
+    let worker = serde_json::from_value(
+        json!({"session":"/s/work.jsonl","origin":"opened","openedBySession":"/s/bot.jsonl"}),
+    )
+    .unwrap();
+    control.bots().observe_worker(Some(&bot), "work1", worker);
+    control.mailbox.seed("work1", 1);
+    control.auto_close("bot1").await.unwrap();
+    assert!(control.mailbox.dispatch_finished("work1", "bot1"));
+    let mails = || mails_to(&asked, "bot1").len();
+    let before = mails();
+
+    // Lose the in-memory mailbox as on restart. The unmerged worker stays open.
+    control.mailbox.forget("work1");
+    world.change(|s| {
+        s["tabs"][3]["restored"] = json!(true);
+        s["tabs"][3]["lastRun"] = Value::Null;
+    });
+    assert_eq!(control.busy_workers(), ["work1"]);
+    control.auto_close("bot1").await.unwrap();
+    assert!(control.busy_workers().is_empty());
+    assert_eq!(mails(), before, "the receipt must not send another report");
+
+    world.change(|s| s["tabs"][3]["sessionPath"] = json!("/s/other.jsonl"));
+    assert_eq!(control.busy_workers(), ["work1"]);
+    world.change(|s| {
+        s["tabs"][3]["sessionPath"] = json!("/s/work.jsonl");
+        s["tabs"][1]["sessionPath"] = json!("/s/other-parent.jsonl");
+        s["tabs"][3]["openedBySession"] = json!("/s/other-parent.jsonl");
+    });
+    control.auto_close("bot1").await.unwrap();
+    assert_eq!(control.busy_workers(), ["work1"]);
+    world.change(|s| {
+        s["tabs"][1]["sessionPath"] = json!("/s/bot.jsonl");
+        s["tabs"][3]["openedBySession"] = json!("/s/bot.jsonl");
+    });
+    control.auto_close("bot1").await.unwrap();
+    assert!(control.busy_workers().is_empty());
+    control.mailbox.issue("work1", 2);
+    assert_eq!(control.busy_workers(), ["work1"]);
+    control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_saved_verdict_without_a_delivery_keeps_the_restored_workers_slot() {
+    let state = silent_family(json!({
+        "openedBySession": "/s/boss.jsonl", "agentWorker": true,
+        "restored": true, "lastRun": null
+    }));
+    let (control, _) = super::rig(
+        state,
+        Caps::default(),
+        main_of(|method, _| {
+            (method == "storedMessages").then(|| {
+                json!([
+                    {"role":"user","attribution":"agent","content":"[momo dispatch d1: task]"},
+                    {"role":"assistant","content":"Complete.\nResult: ok","stopReason":"stop"}
+                ])
+            })
+        }),
+    );
+    control.auto_close("main0001").await.unwrap();
+    assert_eq!(control.busy_workers(), ["kid00001"]);
+    control.host.port().close();
+}

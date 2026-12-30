@@ -8,6 +8,7 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use tokio::time::Instant;
 
+use super::queue::{Admission, Slot};
 use super::{CloseHow, TabClose};
 use crate::agent::{CapabilityGap, HarnessCapability, RequiredCapabilities};
 use crate::agentctl::journal::items::ItemWork;
@@ -249,6 +250,14 @@ pub struct OpenCommand<'a> {
 
 static RESERVED: AtomicU64 = AtomicU64::new(0);
 
+struct PendingOpen<'a>(&'a AgentControl, &'a str, String);
+
+impl Drop for PendingOpen<'_> {
+    fn drop(&mut self) {
+        self.0.opened_delete(self.1, &self.2);
+    }
+}
+
 impl AgentControl {
     pub(in crate::agentctl::service) fn accept_item_open(
         &self,
@@ -466,12 +475,12 @@ impl AgentControl {
         &self,
         caller: &ControlTab,
         tabs: &[ControlTab],
-        items: &[OpenOne],
+        items: Vec<(&OpenOne, Option<Slot>)>,
         show: Option<&str>,
     ) -> R<Vec<OpenResult>> {
         if items
             .iter()
-            .any(|item| item.mode.as_deref().is_some_and(|mode| mode != "goal"))
+            .any(|(item, _)| item.mode.as_deref().is_some_and(|mode| mode != "goal"))
         {
             return fail(
                 r#"Plan mode was removed from Momo: open the session with mode "goal" (the message becomes its goal) or with no mode (a plain first message)."#,
@@ -483,29 +492,20 @@ impl AgentControl {
         // Read for what it records (the tabs main kept the opener of), before the reservations are added.
         let _ = self.opened_by(&self.host.state(), &caller.tab_id, tabs);
         // Marked before the first await, so "opened by you" covers sessions still starting.
-        let reservations: Vec<String> = items
-            .iter()
-            .map(|_| {
-                format!(
-                    "pending:{}-{}",
-                    RESERVED.fetch_add(1, Ordering::Relaxed),
-                    self.now()
-                )
-            })
-            .collect();
-        for key in &reservations {
-            self.opened_add(&caller.tab_id, key);
-        }
         let outcomes = crate::agentctl::service::util::join::all(
             items
-                .iter()
-                .zip(&reservations)
-                .map(|(item, reservation)| {
-                    crate::agentctl::service::util::join::boxed(async move {
-                        let outcome = self.open_one(caller, item, reservation).await;
-                        self.opened_delete(&caller.tab_id, reservation);
-                        outcome
-                    })
+                .into_iter()
+                .map(|(item, slot)| {
+                    let key = format!(
+                        "pending:{}-{}",
+                        RESERVED.fetch_add(1, Ordering::Relaxed),
+                        self.now()
+                    );
+                    self.opened_add(&caller.tab_id, &key);
+                    let pending = PendingOpen(self, &caller.tab_id, key);
+                    crate::agentctl::service::util::join::boxed(
+                        self.open_one(caller, item, pending, slot),
+                    )
                 })
                 .collect(),
         )
@@ -756,7 +756,8 @@ impl AgentControl {
         &self,
         caller: &ControlTab,
         args: &OpenOne,
-        reservation: &str,
+        pending: PendingOpen<'_>,
+        slot: Option<Slot>,
     ) -> R<OpenResult> {
         let owner = if args.reopen.as_deref().is_none_or(str::is_empty)
             && caller.device.is_none()
@@ -1002,7 +1003,6 @@ impl AgentControl {
         let mut assignment = if let Some(id) = &owner {
             let guard = self.bot_moves.write().await;
             if !self.bot_caller_holds(caller, id) {
-                self.opened_delete(&caller.tab_id, reservation);
                 return fail("The bot chat that asked to open this worker changed or was deleted.");
             }
             Some(guard)
@@ -1273,8 +1273,9 @@ impl AgentControl {
         }
         let spawned = self
             .host
-            .spawn(
+            .spawn_with_slot(
                 &caller.tab_id,
+                slot.as_ref(),
                 &SpawnRequest {
                     resume_handle: None,
                     item_open: opening_item.as_ref().map(|open| open.effect.clone()),
@@ -1295,7 +1296,7 @@ impl AgentControl {
                 },
             )
             .await;
-        self.opened_delete(&caller.tab_id, reservation);
+        drop(pending);
         if let Some(open) = opening_item.as_mut().filter(|o| o.pending_local) {
             open.pending_local = false;
             if let Err(error) = &spawned
@@ -2254,25 +2255,27 @@ impl AgentControl {
         }
         // The host's worker budget: what fits starts now, the rest waits in the host queue and starts by itself.
         ptc::writing(self)?;
-        let admissions = self.admit_opens(caller, &items);
-        let starting: Vec<OpenOne> = items
+        let mut admissions = self.admit_opens(caller, &items);
+        let starting: Vec<_> = items
             .iter()
-            .zip(&admissions)
-            .filter(|(_, admission)| matches!(admission, super::queue::Admission::Now { .. }))
-            .map(|(item, _)| item.clone())
+            .zip(&mut admissions)
+            .filter_map(|(item, admission)| match admission {
+                Admission::Now { slot } => Some((item, slot.take())),
+                Admission::Queued(_) => None,
+            })
             .collect();
         let mut opened = if starting.is_empty() {
             Vec::new()
         } else {
-            self.open_many(caller, tabs, &starting, show.as_deref())
+            self.open_many(caller, tabs, starting, show.as_deref())
                 .await?
         }
         .into_iter();
         let mut results: Vec<OpenResult> = admissions
             .into_iter()
             .map(|admission| match admission {
-                super::queue::Admission::Now { .. } => opened.next().unwrap_or_default(),
-                super::queue::Admission::Queued(line) => OpenResult {
+                Admission::Now { .. } => opened.next().unwrap_or_default(),
+                Admission::Queued(line) => OpenResult {
                     queued: Some(line),
                     ..OpenResult::default()
                 },
