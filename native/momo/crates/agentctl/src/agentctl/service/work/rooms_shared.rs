@@ -68,6 +68,8 @@ fn fit_for_link(rooms: &mut [VecDeque<&Post>], max: usize) {
 pub(super) fn mark_yours(feed: &mut Value, peer: &str) {
     let rooms = feed.get_mut("rooms").and_then(Value::as_array_mut);
     for room in rooms.into_iter().flatten() {
+        // Older owners check membership too, but only accept the one-way post notice.
+        room["memberPostReceipt"] = Value::Bool(true);
         for member in room["roster"].as_array_mut().into_iter().flatten() {
             if member["device"] == peer
                 && let Some(member) = member.as_object_mut()
@@ -141,6 +143,9 @@ pub(super) fn from_host(rooms: Option<&Value>, device: &str) -> Option<Vec<Value
             })
             .collect();
         let mut shown = serde_json::to_value(record).ok()?;
+        if room["memberPostReceipt"] == true {
+            shown["memberPostReceipt"] = Value::Bool(true);
+        }
         shown["device"] = json!(device);
         shown["roster"] = Value::Array(roster);
         Some(shown)
