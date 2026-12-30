@@ -6,6 +6,7 @@ pub use momo_base::ipc::{BinOutcome, Caller, Handled, HandledBin, IpcContext};
 use momo_base::relock::Relock;
 mod aimemory_os;
 mod bot_connectors;
+mod bot_folders;
 pub(crate) mod fs;
 pub(crate) mod mac_permissions;
 pub(crate) mod preview;

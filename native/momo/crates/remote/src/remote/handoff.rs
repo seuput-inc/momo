@@ -134,7 +134,7 @@ fn aborted() -> Fault {
     Fault::new("handoff_aborted", "This hand-over was called off")
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     (8..=64).contains(&id.len()) && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 

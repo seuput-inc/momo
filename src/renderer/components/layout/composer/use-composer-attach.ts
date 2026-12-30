@@ -4,17 +4,16 @@
  */
 import type { ChangeEvent, RefObject } from "react";
 import { useCallback, useRef, useState } from "react";
-import { UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import { useFileDrop } from "../../../hooks/use-file-drop";
 import { trackFilePick } from "../../../lib/file-pick";
 import { useT } from "../../../lib/i18n";
-import { overLink } from "../../../lib/outbox-delivery";
+import { botOfTab, useBotsStore } from "../../../stores/bots";
 import { useComposerStore } from "../../../stores/composer";
 import { useHostView } from "../../../stores/remote";
+import { tabChipLabel, useTabsStore } from "../../../stores/tabs";
 import { toast } from "../../../stores/toast";
-import { webRuntime } from "../../../web/runtime";
-import { intakeComposerFiles } from "./composer-files";
-import { attachedImage } from "./input-area-utils";
+import { useFolderAttach } from "../../attachments/use-folder-attach";
+import { loadFileIntake } from "./composer-files";
 
 /** A file on its way to the computer, shown as a chip until it lands. */
 export interface SendingFile {
@@ -27,6 +26,7 @@ export interface SendingFile {
 }
 
 export interface ComposerAttach {
+	folders: ReturnType<typeof useFolderAttach>;
 	/** The hidden `<input type="file">` the chooser opens. */
 	fileInputRef: RefObject<HTMLInputElement | null>;
 	/** The hidden input's `onChange`: its pick goes in, and the tracked pick ends once it landed. */
@@ -42,9 +42,6 @@ export interface ComposerAttach {
 	/** Files are dragged over the session pane: the composer shows its drop overlay. */
 	dragActive: boolean;
 }
-
-/** Why a file the person stopped did not arrive: nothing to say about it. */
-const CANCELLED = new DOMException("Stopped", "AbortError");
 
 export function useComposerAttach({
 	cwd,
@@ -69,6 +66,7 @@ export function useComposerAttach({
 }): ComposerAttach {
 	const t = useT();
 	const attachDraftFiles = useComposerStore(s => s.attachFiles);
+	const draftFiles = useComposerStore(s => s.files);
 	const attachImages = useComposerStore(s => s.attachImages);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	/** Ends the file pick in flight (lib/file-pick.ts) once its files landed in the composer. */
@@ -78,6 +76,28 @@ export function useComposerAttach({
 	const [attachingCount, setAttachingCount] = useState(0);
 	const [attachFailures, setAttachFailures] = useState(0);
 	const hostName = useHostView(historyDevice)?.name ?? historyDevice ?? "";
+
+	// A paired Home can identify the chat by its registered session without a dedicated botChatId.
+	const tab = useTabsStore(state => state.tabs.find(tab => tab.id === runtimeTabId));
+	const bot = useBotsStore(state => botOfTab(tab, state.state.bots, "chat"));
+	const botId = tab?.botChatId ?? bot?.id ?? null;
+	const folders = useFolderAttach(
+		tab
+			? {
+					scope: JSON.stringify([tab.id, botId, historyDevice]),
+					target: () => ({ tabId: tab.id, botId, device: historyDevice ?? null }),
+					label: () =>
+						[bot?.name ?? botId ?? tabChipLabel(tab, useTabsStore.getState().tabs), hostName]
+							.filter(Boolean)
+							.join(" · "),
+					previousPaths: () => draftFiles.filter(file => typeof file === "string"),
+					onComplete: result => {
+						if ("path" in result && result.path) attachDraftFiles([result.path]);
+					},
+				}
+			: null,
+		() => textareaRef.current?.focus(),
+	);
 
 	/** Shows a file's chip while `send` runs, whatever it ends with. */
 	const withSendingChip = <T>(
@@ -97,49 +117,6 @@ export function useComposerAttach({
 	};
 
 	/**
-	 * A file the tab's computer cannot read by a path (a remote tab's .docx, PDF or large file; a local tab's pasted
-	 * one) goes to the computer the tab runs on, this one included; its path there is the mention.
-	 */
-	const sendToHost = async (file: File): Promise<string> => {
-		const local = historyDevice === undefined;
-		const reason = (key: Parameters<typeof t>[0], extra: Record<string, string> = {}) =>
-			new Error(t(key, { name: file.name, device: hostName, ...extra }));
-		const failed = local ? "input.files.localFailed" : "input.files.hostFailed";
-		if (!runtimeTabId) throw reason(failed, { reason: "no tab" });
-		const stop = new AbortController();
-		const result = await withSendingChip(
-			file.name,
-			onProgress => window.omp.fs.uploadToHost(runtimeTabId, file, { onProgress, signal: stop.signal }),
-			// Only a file of several parts has a moment to stop at.
-			file.size > UPLOAD_PART_BYTES && !webRuntime() ? () => stop.abort(CANCELLED) : undefined,
-		);
-		if (result.ok && result.path) return result.path;
-		if (result.code === "disk_full") throw reason(local ? "input.files.localDiskFull" : "input.files.hostDiskFull");
-		// Only a Momo from before files of any size still has a limit.
-		if (result.code === "file_too_large" && !local) throw reason("input.files.hostTooLarge");
-		if (result.code === "upload_refused")
-			throw reason(local ? "input.files.localRefused" : "input.files.hostRefused");
-		if (result.code === "unsupported" && !local) throw reason("input.files.remoteBinary");
-		throw reason(failed, { reason: result.error ?? "" });
-	};
-
-	/**
-	 * The full picture behind a smaller copy, on the tab's computer; its chip never shows (the picture is attached).
-	 * One the link cut, or that was attached while it was down, goes again once it is back.
-	 */
-	const keepOriginal = async (file: File): Promise<string> => {
-		const send = async () => {
-			const path = historyDevice === undefined ? await window.omp.fs.pathForFile(file) : "";
-			if (path) return path;
-			if (!runtimeTabId) throw new Error("no tab");
-			const result = await window.omp.fs.uploadToHost(runtimeTabId, file);
-			if (!result.path) throw result;
-			return result.path;
-		};
-		return overLink(runtimeTabId, send);
-	};
-
-	/**
 	 * Picker, drop and clipboard files (composer-files.ts): images attach, other
 	 * files and folders become `@path` mentions stock reads at send time (PDF and
 	 * Office through its read tool), and a file this tab's machine cannot reach by
@@ -149,68 +126,29 @@ export function useComposerAttach({
 	 * chip shows each one on its way, and one that failed says why. Settles once
 	 * everything has landed, with the field focused.
 	 */
-	const attachFiles = async (
-		files: readonly File[],
-		options?: { directories?: ReadonlySet<File>; asFiles?: ReadonlySet<File> },
-	): Promise<void> => {
+	const attachFiles = async (files: readonly File[], options?: { directories?: ReadonlySet<File> }): Promise<void> => {
 		if (files.length === 0) return;
 		setAttachingCount(count => count + 1);
 		try {
-			const intake = await intakeComposerFiles(files, {
-				cwd,
-				pathFor: file => {
-					const path = window.omp.fs.pathForFile(file);
-					// This machine's own path answers at once; an upload shows its chip until it lands.
-					return typeof path === "string" ? path : withSendingChip(file.name, () => path);
-				},
-				remote: historyDevice !== undefined,
-				sendToHost,
-				directories: options?.directories,
-				asFiles: options?.asFiles,
-			});
+			const { attachComposerFiles } = await loadFileIntake();
 			if (!mountedRef.current) return;
-			let duplicates = intake.duplicates + attachDraftFiles([...intake.paths, ...intake.texts]);
-			const reasons = {
-				empty: "input.files.empty",
-				unreadable: "input.files.unreadable",
-				remoteFolder: "input.files.remoteFolder",
-			} as const;
-			if (intake.rejected.length > 0) setAttachFailures(count => count + intake.rejected.length);
-			for (const rejection of intake.rejected) {
-				if (rejection.cancelled) continue;
-				if (rejection.reason === "notSent")
-					toast({ variant: "error", message: rejection.message ?? rejection.name });
-				else
-					toast({
-						variant: "warning",
-						message: t(reasons[rejection.reason], { name: rejection.name, device: hostName }),
-					});
-			}
-			if (intake.images.length > 0) {
-				// A picture that cannot be read as one here (HEIC in Chromium, a damaged file) is attached as a file.
-				const notImages = new Set<File>();
-				const read = await Promise.all(
-					intake.images.map(file =>
-						attachedImage(file, keepOriginal).then(
-							// The name lets a picture a saved draft lost be attached again in its place.
-							image => ({ ...image, name: file.name }),
-							() => {
-								notImages.add(file);
-								return null;
-							},
-						),
-					),
-				);
-				if (notImages.size > 0 && mountedRef.current) await attachFiles([...notImages], { asFiles: notImages });
-				const added = read.filter(image => image !== null);
-				// The same picture twice (same bytes) is one attachment.
-				if (mountedRef.current && added.length > 0) {
-					const attached = attachImages(added);
-					duplicates += attached.duplicates;
-					if (attached.references.length) insertAtCaret(attached.references.join(" "));
-				}
-			}
-			if (duplicates > 0) toast({ variant: "info", message: t("input.files.duplicates", { count: duplicates }) });
+			await attachComposerFiles(files, {
+				runtimeTabId,
+				historyDevice,
+				hostName,
+				t,
+				withSendingChip,
+				cwd,
+				mountedRef,
+				attachDraftFiles,
+				attachImages,
+				insertAtCaret,
+				setAttachFailures,
+				directories: options?.directories,
+			});
+		} catch {
+			setAttachFailures(count => count + 1);
+			toast({ variant: "error", message: t("newTask.fileNotSent", { name: files[0]?.name ?? "" }) });
 		} finally {
 			if (mountedRef.current) setAttachingCount(count => count - 1);
 			// However the files went in, typing goes on in the field (the picker's button kept focus otherwise).
@@ -239,7 +177,8 @@ export function useComposerAttach({
 	const dragActive = useFileDrop({
 		regionRef,
 		pane: ".omp-session-pane",
-		onFiles: (files, directories) => void attachFiles(files, { directories }),
+		onFiles: (files, directories) =>
+			folders.drop(files, directories, regular => void attachFiles(regular, { directories })),
 		onRow: path => {
 			attachDraftFiles([path]);
 			textareaRef.current?.focus();
@@ -247,6 +186,7 @@ export function useComposerAttach({
 	});
 
 	return {
+		folders,
 		fileInputRef,
 		onFilesPicked,
 		openFilePicker,

@@ -6,7 +6,7 @@
  * above the field until they are posted. Words and files stay in the room's draft (`room-drafts.ts`) while its view is
  * away.
  */
-import { ArrowUp, AtSign, ChevronDown, Cpu, Paperclip, Square, UsersRound } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, Cpu, FolderPlus, Paperclip, Square, UsersRound } from "lucide-react";
 import {
 	type ClipboardEvent,
 	lazy,
@@ -21,7 +21,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { Bot, Room, RoomMember } from "../../../../shared/bots";
+import { type Bot, ROOM_FILES_MAX, type Room, type RoomMember } from "../../../../shared/bots";
 import { useFileDrop } from "../../../hooks/use-file-drop";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -32,8 +32,11 @@ import { isImeKeyEvent } from "../../../lib/ime";
 import { textBesideFiles } from "../../../lib/pasted-files";
 import { roomKey } from "../../../lib/rooms";
 import { focusIsAdrift } from "../../../lib/tab-focus";
+import { useHostView } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
-import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
+import { folderMenu } from "../../attachments/folder-menu";
+import { useFolderAttach } from "../../attachments/use-folder-attach";
+import { Button, IconButton, InlineNotice, MenuButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
 import { chipIndexForCode, NextPromptChips, type NextPromptChipsHandle } from "../../layout/composer/NextPromptChips";
@@ -45,7 +48,16 @@ import { BotAvatar } from "../BotAvatar";
 import { groupRuns, useRunsLabel } from "./bot-runs";
 import { RoomDraftFiles } from "./RoomDraftFiles";
 import { RoomRail } from "./RoomRail";
-import { attachRoomFiles, removeRoomFile, setRoomMention, setRoomText, useRoomDraft } from "./room-drafts";
+import {
+	attachRoomFiles,
+	attachRoomFolder,
+	removeRoomFile,
+	reviewRoomFolders,
+	roomFolderTarget,
+	setRoomMention,
+	setRoomText,
+	useRoomDraft,
+} from "./room-drafts";
 import { useRoomLive } from "./room-live";
 import { type MentionOption, mentionAt, mentionOptions, putMention, withMention } from "./room-mentions";
 
@@ -134,7 +146,7 @@ export function RoomBox({
 	const t = useT();
 	const korean = useCurrentLang() === "ko";
 	const touch = useShellInput() === "touch";
-	const { text, files, posting, mention } = useRoomDraft(room);
+	const { text, files, posting, mention, retryFolders } = useRoomDraft(room);
 	const key = roomKey(room);
 	const suggestion = useRoomLive(state => (state.room === key ? state.suggestion : undefined));
 	const chips =
@@ -151,6 +163,36 @@ export function RoomBox({
 	const picker = useRef<HTMLInputElement>(null);
 	const endPick = useRef<(() => void) | null>(null);
 	const focusField = useCallback(() => field.current?.focus(), []);
+	const host = useHostView(room.device)?.name ?? room.device;
+	const audience = useMemo(
+		() => JSON.stringify([room.name, room.replyMode, members.map(({ id, name, device }) => [id, name, device])]),
+		[room.name, room.replyMode, members],
+	);
+	const changed = files.some(file => file.folder && !file.folder.stale && file.folder.audience !== audience);
+	useLayoutEffect(() => {
+		if (changed) reviewRoomFolders(room);
+	}, [changed, room]);
+	const stale = files.filter(file => file.folder?.stale);
+	const folders = useFolderAttach(
+		{
+			scope: key,
+			target: () => roomFolderTarget(room),
+			text,
+			audience,
+			label: () => [room.name, host].filter(Boolean).join(" · "),
+			previousPaths: () =>
+				files.flatMap(file => (file.folder && !file.folder.stale ? [file.folder.selectionId] : [])),
+			blocked: name =>
+				files.length >= ROOM_FILES_MAX && !stale.some(file => file.name === name)
+					? t("bots.groups.files.max", { max: ROOM_FILES_MAX })
+					: undefined,
+			onComplete: (result, name, target) => {
+				if ("roomId" in target && "selectionId" in result && result.selectionId)
+					attachRoomFolder(target, name, result.selectionId, audience);
+			},
+		},
+		focusField,
+	);
 	const attach = async (picked: readonly File[], directories?: ReadonlySet<File>) => {
 		if (away !== undefined)
 			return void toast({ variant: "warning", message: t("bots.groups.away", { device: away }) });
@@ -171,7 +213,10 @@ export function RoomBox({
 	const dropping = useFileDrop({
 		regionRef: boxRef,
 		pane: "[data-bot-room]",
-		onFiles: (dropped, directories) => void attach(dropped, directories),
+		onFiles: (dropped, directories) => {
+			if (away !== undefined) return void attach(dropped, directories);
+			folders.drop(dropped, directories, regular => void attach(regular, directories));
+		},
 	});
 	const drop = useOverlayPresence(dropping, "fast");
 	const query = mentionAt(text, caret);
@@ -240,7 +285,14 @@ export function RoomBox({
 		write(next.text, next.caret);
 	};
 	const hasDraft = text.trim() !== "" || files.length > 0;
-	const ready = !posting && away === undefined && hasDraft;
+	const ready =
+		!posting &&
+		!folders.pending &&
+		!changed &&
+		!stale.length &&
+		files.length <= ROOM_FILES_MAX &&
+		away === undefined &&
+		hasDraft;
 	const pick = (value: string) => {
 		place.current = value.length;
 		write(value, value.length);
@@ -335,6 +387,33 @@ export function RoomBox({
 						{t("bots.groups.files.drop")}
 					</div>
 				)}
+				{folders.view}
+				{!folders.pending && (stale.length > 0 || retryFolders) && (
+					<InlineNotice
+						live
+						tone="warning"
+						title={t(
+							retryFolders
+								? "folders.retryPost"
+								: stale.some(file => file.folder?.audience !== audience)
+									? "folders.destinationChanged"
+									: "folders.postChanged",
+						)}
+						action={
+							<Button
+								size="sm"
+								onClick={() => {
+									if (retryFolders) reviewRoomFolders(room);
+									folders.begin(
+										(retryFolders ? files.filter(file => file.folder) : stale).map(file => file.name),
+									);
+								}}
+							>
+								{t("folders.reviewAgain")}
+							</Button>
+						}
+					/>
+				)}
 				<RoomDraftFiles
 					device={room.device}
 					files={files}
@@ -420,6 +499,15 @@ export function RoomBox({
 							input.click();
 						}}
 					/>
+					{folders.actions && (
+						<MenuButton
+							className="omp-composer-add"
+							icon={<FolderPlus />}
+							side="above"
+							label={t("folders.menu")}
+							items={folderMenu(t, folders.actions, away !== undefined)}
+						/>
+					)}
 					<input
 						className="hidden"
 						multiple

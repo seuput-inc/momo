@@ -33,6 +33,55 @@ function recording() {
 }
 
 describe("createOmpApi", () => {
+	it("keeps a folder pick, one confirmation and owner cleanup separate from bot messages", async () => {
+		const { api, invoked } = recording();
+		const target = { tabId: "tab", botId: "maple", device: "studio" };
+		const scan = { selectionId: "pick", target, includeDirs: ["tree/dist"] };
+		const start = { id: "preview", target, secrets: ["tree/.env"] };
+		const folders = api.bots.folders;
+		await folders.pick();
+		await folders.pick("tree");
+		await folders.scan(scan);
+		await folders.start(start);
+		await folders.status(start.id);
+		await folders.cancel(start.id);
+		await folders.list();
+		await folders.remove("copy");
+		expect(invoked).toEqual(
+			[
+				{ action: "folderPick" },
+				{ action: "folderPick", dropped: "tree" },
+				{ action: "folderScan", request: scan },
+				{ action: "folderStart", request: start },
+				{ action: "folderStatus", id: start.id },
+				{ action: "folderCancel", id: start.id },
+				{ action: "folderList" },
+				{ action: "folderRemove", key: "copy" },
+			].map(request => ({ channel: BOTS_COMMAND, args: [request] })),
+		);
+	});
+
+	it("passes completed room selections separately from ordinary uploads", async () => {
+		const { api, invoked } = recording();
+		const target = { roomId: "crew", device: "desk", messageId: "post", text: "draft" };
+		const start = { id: "preview", target, secrets: [] };
+		await api.bots.folders.start(start);
+		const post = {
+			action: "roomPost" as const,
+			id: target.roomId,
+			device: target.device,
+			messageId: target.messageId,
+			text: target.text,
+			attachments: [{ path: "upload" }],
+			folders: [{ selectionId: start.id }],
+		};
+		await api.bots.command(post);
+		expect(invoked).toEqual([
+			{ channel: BOTS_COMMAND, args: [{ action: "folderStart", request: start }] },
+			{ channel: BOTS_COMMAND, args: [post] },
+		]);
+	});
+
 	it("keeps home reads, administration, saves and subscription lifetimes separate", async () => {
 		const { api, invoked, emit } = recording();
 		const changed = vi.fn();

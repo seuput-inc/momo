@@ -190,7 +190,7 @@ async fn the_journal_rechecks_a_post_id_even_after_both_requests_prepared_their_
         };
         let inserted = team
             .control
-            .room_ask(&team.room, post, asked.clone())
+            .room_ask(&team.record(), post, asked.clone())
             .unwrap();
         assert_eq!(inserted, expected);
     }
@@ -493,4 +493,324 @@ fn a_chat_made_the_home_while_its_pictures_are_read_is_not_asked() {
         assert_eq!(team.pictures("Ada")[0], ["plan.png"]);
         assert_eq!(team.mailed(&tab).len(), 1);
     });
+}
+
+fn with_folder(path: &str, request: &str) -> crate::agentctl::service::work::room_runs::MemberPost {
+    use crate::agentctl::journal::rooms::MemberFiles;
+    use crate::agentctl::service::work::room_runs::MemberPost;
+    MemberPost {
+        id: Some("folder-post".into()),
+        files: Some(MemberFiles {
+            paths: vec![path.into()],
+            sender: None,
+            receipt: None,
+            kept_sender: None,
+            owner: None,
+            omitted: Default::default(),
+            request: request.into(),
+            targets: BTreeMap::new(),
+        }),
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn a_member_folder_goes_only_with_the_addressed_task_and_stays_private_on_retry() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let folder = PathBuf::from(team.control.bot_named("Ada").unwrap().folder)
+        .canonicalize()
+        .unwrap()
+        .join("private-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let path = folder.to_str().unwrap();
+    team.post("@Ada check").await;
+    team.working(&["Ada"], 1).await;
+    let ada = team.control.room_members_of(&team.record()).remove(0);
+    let post = |request| {
+        team.control.member_post(
+            &team.room,
+            &ada,
+            "Ready.\n\n@Bo take this",
+            Said::Answer(1),
+            with_folder(path, request),
+        )
+    };
+    assert_eq!(post("same").unwrap().len(), 1);
+    assert!(post("same").unwrap().is_empty());
+    assert!(post("changed").is_err());
+    team.working(&["Bo"], 1).await;
+    let record = team.record();
+    assert_eq!(record.messages.len(), 3);
+    assert!(record.messages[1].member_files.is_none());
+    assert_eq!(
+        record.messages[2].member_files.as_ref().unwrap().paths,
+        [path]
+    );
+    assert_eq!(
+        record.messages[2].member_files.as_ref().unwrap().targets,
+        BTreeMap::from([(team.ids["Bo"].clone(), None)])
+    );
+    assert_eq!(team.questions("Bo")[0].matches("private-folder").count(), 1);
+    for view in [team.control.rooms_view(), team.control.bots_share()] {
+        assert!(!view.to_string().contains("private-folder"));
+        assert!(!view.to_string().contains("memberFiles"));
+    }
+    let saved: RoomRecord = serde_json::from_value(json!(record)).unwrap();
+    assert_eq!(saved, record);
+    team.says("Ada", "Posted.").await;
+    team.says("Bo", "@Cy see previous").await;
+    team.working(&["Cy"], 1).await;
+    assert!(!team.questions("Cy")[0].contains("private-folder"));
+    team.says("Cy", "NO_REPLY").await;
+    assert!(
+        team.control
+            .rooms()
+            .export_room(&team.room)
+            .unwrap_err()
+            .contains("attachments")
+    );
+    team.command(json!({"action":"roomDelete", "id":team.room}))
+        .await;
+    assert!(folder.is_dir());
+}
+
+#[tokio::test]
+async fn a_stopped_member_cannot_attach_a_late_answer_or_trigger_a_report() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    team.post("@Bo check").await;
+    team.working(&["Bo"], 1).await;
+    let bo = team.control.room_members_of(&team.record()).remove(1);
+    team.command(json!({"action":"roomStop","id":team.room}))
+        .await;
+    assert!(
+        team.control
+            .member_post(
+                &team.room,
+                &bo,
+                "@Ada done",
+                Said::Answer(1),
+                with_folder(root.0.to_str().unwrap(), "late")
+            )
+            .is_err()
+    );
+    assert_eq!(team.record().messages.len(), 1);
+    assert!(team.questions("Ada").is_empty());
+}
+
+#[tokio::test]
+async fn a_member_folder_report_cannot_move_to_a_different_leader_before_the_turn_ends() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    team.post("@Bo check").await;
+    team.working(&["Bo"], 1).await;
+    let bo = team.control.room_members_of(&team.record()).remove(1);
+    team.control
+        .member_post(
+            &team.room,
+            &bo,
+            "Done.",
+            Said::Answer(1),
+            with_folder(&team.control.bot_named("Bo").unwrap().folder, "report"),
+        )
+        .unwrap();
+    let files = team.last().member_files.unwrap();
+    assert_eq!(
+        files.targets,
+        BTreeMap::from([(team.ids["Ada"].clone(), None)])
+    );
+    team.update(json!({"replyMode":format!("bot:{}",team.ids["Cy"])}))
+        .await;
+    team.says("Bo", "Posted.").await;
+    team.until("changed leader", |team| {
+        team.last()
+            .turns
+            .first()
+            .is_some_and(|turn| turn.state == "failed")
+    })
+    .await;
+    assert!(team.questions("Cy").is_empty());
+    assert_eq!(team.last().member_files, Some(files));
+}
+
+#[tokio::test]
+async fn a_queued_member_folder_is_checked_again_before_its_mail_is_handed_over() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let work = PathBuf::from(team.control.bot_named("Ada").unwrap().folder);
+    let folder = work.canonicalize().unwrap().join("queued-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let ada = team.control.room_members_of(&team.record()).remove(0);
+    let gate = team.control.room_gate(&team.room, &team.ids["Bo"]);
+    let held = gate.lock().await;
+    team.control
+        .member_post(
+            &team.room,
+            &ada,
+            "@Bo inspect",
+            Said::Unasked,
+            with_folder(folder.to_str().unwrap(), "queued"),
+        )
+        .unwrap();
+    std::fs::rename(&folder, work.join("saved")).unwrap();
+    std::fs::write(&folder, b"not a directory").unwrap();
+    drop(held);
+    team.until("folder changed", |team| {
+        team.last().turns[0].state == "failed"
+    })
+    .await;
+    assert!(team.questions("Bo").is_empty());
+    let post = team.last();
+    assert_eq!(post.text, "@Bo inspect");
+    assert!(post.member_files.is_some());
+    assert!(
+        !post.turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("queued-folder")
+    );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_folder_keeps_the_post_without_delivering_text_or_retrying() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let work = PathBuf::from(team.control.bot_named("Ada").unwrap().folder);
+    let folder = work.canonicalize().unwrap().join("unconfirmed");
+    std::fs::create_dir(&folder).unwrap();
+    let ada = team.control.room_members_of(&team.record()).remove(0);
+    let post = || {
+        team.control.member_post(
+            &team.room,
+            &ada,
+            "@Bo inspect",
+            Said::Unasked,
+            with_folder(folder.to_str().unwrap(), "unconfirmed"),
+        )
+    };
+    assert_eq!(post().unwrap().len(), 1);
+    team.until("receipt missing", |team| {
+        team.last().turns[0].state == "failed"
+    })
+    .await;
+    assert!(post().unwrap().is_empty());
+    team.settles().await;
+    let saved = team.last();
+    assert_eq!(team.record().messages.len(), 1);
+    assert!(
+        saved.turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("did not confirm")
+    );
+    assert_eq!(
+        saved.member_files.unwrap().paths,
+        [folder.to_str().unwrap()]
+    );
+    assert!(team.questions("Bo").is_empty());
+    let asked = team.asked.lock().unwrap();
+    let checks: Vec<_> = asked
+        .iter()
+        .filter(|(method, _)| method == "folderHeld")
+        .collect();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].1["expected"]["sessionPath"], team.thread("Bo"));
+    assert_eq!(checks[0].1["copied"], false);
+    assert_eq!(checks[0].1["file"], false);
+}
+
+#[tokio::test]
+async fn a_group_folder_tool_post_opens_only_the_named_members_first_room_chat() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let ada = team.home("Ada").await;
+    let unrelated = team.home("Cy").await;
+    let folder = PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(team.record().threads.is_empty());
+    let post = json!({"action":"post","room":team.room,"text":"@Bo inspect","request_id":"first",
+        "attachments":[{"path":"docs"}]});
+    let parsed = crate::agentctl::service::desktop::args::parse(
+        &json!({"tool":"momo_room","args":post,"loose":true}),
+    );
+    assert_eq!(parsed["ok"], true, "{parsed}");
+    team.tool(&ada, parsed["args"].clone()).await;
+    team.working(&["Bo"], 1).await;
+    team.tool(&ada, post.clone()).await;
+    assert_eq!(team.record().threads.len(), 1);
+    assert!(team.mailed(&tab_id(&unrelated)).is_empty());
+    assert!(team.mailed(&tab_id(&ada)).is_empty());
+    assert_eq!(team.questions("Bo").len(), 1);
+    let path = folder.canonicalize().unwrap();
+    assert!(team.questions("Bo")[0].contains(&json!(path).to_string()));
+    let mut invalid = post;
+    invalid["attachments"] = json!([{"path":"../elsewhere"}]);
+    team.room_error(&ada, invalid).await;
+    assert_eq!(team.record().last_seq, 1);
+    team.says("Bo", "NO_REPLY").await;
+}
+
+#[tokio::test]
+async fn owner_group_folder_is_bound_to_the_picked_directory_draft_and_members() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let path = root.0.canonicalize().unwrap().join("owner-private");
+    std::fs::create_dir(&path).unwrap();
+    let draft = json!({"action":"roomFolderPlan","id":team.room,"text":"@Bo inspect","messageId":"owner-1"});
+    let plan = team.control.bots_command(draft.clone()).await.unwrap();
+    assert_eq!(plan["remote"], false);
+    let pick = || {
+        AgentControl::room_folder_selection(
+            plan["plan"].as_str().unwrap(),
+            path.clone(),
+            crate::fs::disk::directory_identity(&path).unwrap(),
+        )
+    };
+    let mut post = draft;
+    post["action"] = json!("roomPost");
+    post["folderPlan"] = plan["plan"].clone();
+    post["folders"] = json!([{"selectionId":pick()}]);
+    for (field, value) in [
+        ("text", json!("@Cy inspect")),
+        ("messageId", json!("other")),
+        ("folders", json!([{"path":path}])),
+        ("folders", json!([{"selectionId":"unknown"}])),
+        ("folders", json!([])),
+    ] {
+        let mut other = post.clone();
+        other[field] = value;
+        assert!(team.control.bots_command(other).await.is_err(), "{field}");
+    }
+    std::fs::rename(&path, root.0.join("before")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(team.control.bots_command(post.clone()).await.is_err());
+    assert_eq!(team.record().last_seq, 0);
+    post["folders"] = json!([{"selectionId":pick()}]);
+    post["uploader"] = json!(LOCAL_DEVICE);
+    post["attachments"] = json!([{"path":upload(&root.0,LOCAL_DEVICE,"extra.png",b"png").await}]);
+    let state = team.control.bots_command(post.clone()).await.unwrap();
+    assert!(!state.to_string().contains("owner-private"));
+    team.working(&["Bo"], 1).await;
+    team.control.bots_command(post.clone()).await.unwrap();
+    assert_eq!(team.record().last_seq, 1);
+    assert!(team.questions("Ada").is_empty() && team.questions("Cy").is_empty());
+    assert_eq!(team.questions("Bo").len(), 1);
+    assert!(team.questions("Bo")[0].contains("owner-private"));
+    assert_eq!(team.pictures("Bo")[0], ["extra.png"]);
+    post["text"] = json!("@Cy inspect");
+    assert!(team.control.bots_command(post).await.is_err());
+    team.says("Bo", "NO_REPLY").await;
 }

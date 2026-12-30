@@ -34,6 +34,21 @@ pub struct AwayAsk {
     /// once the owner made it one.
     #[serde(default)]
     room_chat: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folders: Option<AskedFolders>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct AskedFolders {
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    route: Value,
+    #[serde(default)]
+    one_way: bool,
+    device: String,
+    author: String,
+    receipts: Vec<String>,
+    omitted: momo_remote::remote::attachments::Omissions,
+    lines_hash: String,
 }
 
 impl AwayAsk {
@@ -60,6 +75,10 @@ impl AgentControl {
         if room.is_empty() || text("mailId").is_empty() {
             return fail("roomAsk needs room and mailId.");
         }
+        // Even an already acknowledged mail must present its own receipts.
+        let folders = self
+            .question_folder_lines(request, device, device_name)
+            .await?;
         {
             let mut across = self.across();
             if across
@@ -77,7 +96,12 @@ impl AgentControl {
                 });
             }
         }
-        let files = self.asked_files(request, device).await?;
+        let files = if folders.is_empty() {
+            self.asked_files(request, device).await?
+        } else {
+            self.asked_files(&json!({"files":request["uploadedFiles"]}), device)
+                .await?
+        };
         let own = request.get("chat").is_some();
         let (chat, handle) = if own {
             match self.away_chat(&bot, request).await? {
@@ -143,7 +167,7 @@ impl AgentControl {
         let chat = chat.as_str();
         let media = self.room_media(&files, chat).await;
         let from = format!("the group {name} on {device_name}");
-        let words = format!("{}{}", text("text"), media.note);
+        let words = format!("{}{folders}{}", text("text"), media.note);
         let mut mail = room_mail(text("mailId"), &from, &words, self.now());
         mail.attachments.clone_from(&media.set);
         mail.instruction = Some(format!(
@@ -155,6 +179,20 @@ impl AgentControl {
             room: room.to_owned(),
             bot: bot.id.clone(),
             room_chat: own,
+            folders: (!folders.is_empty()).then(|| AskedFolders {
+                route: request["groupFolders"]["folderRoute"].clone(),
+                one_way: self.across().copies.host(device).is_none(),
+                device: device.to_owned(),
+                author: request["groupFolders"]["author"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .into(),
+                receipts: serde_json::from_value(request["groupFolders"]["receipts"].clone())
+                    .unwrap_or_default(),
+                omitted: serde_json::from_value(request["groupFolders"]["omitted"].clone())
+                    .unwrap_or_default(),
+                lines_hash: super::rooms::version(&folders),
+            }),
         };
         let mut details = session_mail_details(&mail, chat);
         details[AWAY_FIELD] = json!(asked);
@@ -197,7 +235,15 @@ impl AgentControl {
             outbox.keep(kept.clone());
         }
         if let Some(tab) = tab
-            && let Some(answer) = self.away_hand(&asked, &tab, &kept, false).await
+            && let Some(answer) = self
+                .away_hand(
+                    &asked,
+                    &tab,
+                    &kept,
+                    false,
+                    &request["groupFolders"]["folderRoute"],
+                )
+                .await
             && answer.duplicate
             && answer.journaled
             && let Some(outbox) = self.host.outbox()
@@ -261,7 +307,8 @@ impl AgentControl {
         {
             return None;
         }
-        self.away_hand(asked, tab_id, mail, false).await
+        self.away_hand(asked, tab_id, mail, false, &Value::Null)
+            .await
     }
 
     async fn away_hand(
@@ -270,6 +317,7 @@ impl AgentControl {
         tab_id: &str,
         mail: &OutboxMail,
         confirmed: bool,
+        live_route: &Value,
     ) -> Option<MailAnswer> {
         let gate = self.room_gate(&asked.room, &asked.bot);
         let _entry = gate.try_lock().ok()?;
@@ -333,6 +381,45 @@ impl AgentControl {
                 return None;
             }
         };
+        let pin = self.host.pin_at(tab_id, chat, None);
+        if let Some(saved) = &asked.folders {
+            // A one-way link has no subscription. Its original owner must
+            // confirm the same open question now, including after a restart.
+            let subscribed = self.across().copies.host(&saved.device).is_some();
+            if !subscribed && saved.one_way && live_route.is_null() {
+                return None;
+            }
+            let request = json!({"room":asked.room,"id":asked.bot,"mailId":mail.id,
+                "chat":chat,"files":[null],"groupFolders":{"folderRoute":saved.route,"author":saved.author,"receipts":saved.receipts,"omitted":saved.omitted}});
+            let same_route = || {
+                let across = self.across();
+                across.asked_by(&asked.bot, &asked.room) == Some(saved.device.as_str())
+                    && (across.copies.host(&saved.device).is_some()
+                        || (saved.one_way && !live_route.is_null() && live_route == &saved.route))
+            };
+            let valid = if same_route() {
+                match self
+                    .question_folder_lines(&request, &saved.device, "the group's computer")
+                    .await
+                {
+                    Err(error)
+                        if error.has_code(super::room_files::WAIT_FOR_ROSTER) && same_route() =>
+                    {
+                        return None;
+                    }
+                    Ok(lines) => same_route() && super::rooms::version(&lines) == saved.lines_hash,
+                    Err(_) => false,
+                }
+            } else {
+                false
+            };
+            if !valid {
+                if !with_it {
+                    self.host.outbox()?.discard(&mail.id);
+                }
+                return None;
+            }
+        }
         // Its pictures took time to read: the chat may have become the home meanwhile.
         if !still(self, chat) {
             return None;
@@ -357,7 +444,6 @@ impl AgentControl {
             }
             was
         };
-        let pin = self.host.pin_at(tab_id, chat, None);
         let (content, details) = (&mail.content, &mail.details);
         let sent = self
             .host
@@ -424,7 +510,7 @@ impl AgentControl {
 
     /// Only an authenticated poll for a still-open question can restart its mail. An old outbox on its
     /// own does not tell us whether the owner stopped or deleted the room while disconnected.
-    async fn resume_asked(&self, bot: &BotRecord, room: &str, turn: &AskedTurn) {
+    async fn resume_asked(&self, bot: &BotRecord, room: &str, turn: &AskedTurn, route: &Value) {
         if turn.retried
             || turn.posted
             || turn.stopped
@@ -455,7 +541,7 @@ impl AgentControl {
             return;
         };
         if let Ok(Some(tab)) = self.reach_bot_chat(&chat, handle.as_ref()).await {
-            self.away_hand(&asked, &tab, &mail, true).await;
+            self.away_hand(&asked, &tab, &mail, true, route).await;
         }
     }
 
@@ -488,8 +574,7 @@ impl AgentControl {
         let mut result = if let Some(end) = &known.result {
             end.clone()
         } else {
-            self.asked_result(&bot, room, &known, request["observeOnly"] != true)
-                .await
+            self.asked_result(&bot, room, &known, request).await
         };
         if self.host.port().is_closed() {
             return fail(INTERRUPTED);
@@ -537,8 +622,9 @@ impl AgentControl {
         bot: &BotRecord,
         room: &str,
         known: &AskedTurn,
-        resume: bool,
+        request: &Value,
     ) -> Value {
+        let resume = request["observeOnly"] != true;
         let ended = |state: &str, error: Option<&str>| {
             let error = error.map(|error| {
                 if error.contains("[needs_auth]") {
@@ -611,7 +697,8 @@ impl AgentControl {
                     && (!known.sent || last.is_none())
                     && !bot.paused
                 {
-                    self.resume_asked(bot, room, known).await;
+                    self.resume_asked(bot, room, known, &request["folderRoute"])
+                        .await;
                 }
                 json!({ "over": false })
             }

@@ -239,6 +239,10 @@ pub(super) async fn dispatch(ctx: &Ctx, method: &str, args: &Value) -> R<Value> 
             )
             .await;
         }
+        "folderCheck" => return pool::attachments::check(ctx, args).await,
+        "folders" => return pool::attachments::hand_over(ctx, args).await,
+        "folderKeep" => return pool::attachments::keep(ctx, args).await,
+        "folderHeld" => return pool::attachments::held(ctx, args).await,
         "roomMedia" => {
             let profile = stored::profile(ctx)?.user_data.ok_or_else(no_desktop)?;
             let files = args["files"].as_array().into_iter().flatten();

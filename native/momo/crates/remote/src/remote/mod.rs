@@ -10,6 +10,7 @@
 //! encoding's methods are `events`'; a host link's tab events and read answers are `host_tabs`'.
 
 pub mod address;
+pub mod attachments;
 pub mod codec;
 pub mod crypto;
 pub mod devices;

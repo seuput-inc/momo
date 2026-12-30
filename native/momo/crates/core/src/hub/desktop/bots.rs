@@ -20,7 +20,16 @@ pub(super) struct State {
     readers: Mutex<Readers>,
     hosts: Mutex<HashMap<String, mirror::Source>>,
     claims: Mutex<HashSet<(String, String)>>,
+    roster_waits: Mutex<HashMap<String, RosterWait>>,
     pub(super) homes_changed: tokio::sync::Notify,
+}
+
+// Only the host can mark an already charged question as not yet accepted.
+// Losing this in-memory proof leaves the durable quota receipt non-replayable.
+struct RosterWait {
+    input: String,
+    since: std::time::Instant,
+    waiting: bool,
 }
 
 #[derive(Default)]
@@ -118,16 +127,8 @@ pub(super) async fn request(
                     .ok_or_else(invalid);
             }
             let access = !compact && request["action"] == "access";
-            let mut answer = command(
-                &control,
-                &svc.profile,
-                &peer,
-                &name,
-                &wire.key,
-                request,
-                compact,
-            )
-            .await?;
+            let mut answer =
+                command(&control, &svc, &peer, &name, &wire.key, request, compact).await?;
             if access {
                 // The devices paired with this computer, whom `reach` names.
                 answer["peers"] = links.paired_peers();
@@ -247,7 +248,7 @@ fn reservation(request: &Value, wire: &str, asks: u64) -> Option<(String, bool)>
 
 async fn command(
     control: &AgentControl,
-    profile: &Path,
+    svc: &Services,
     peer: &str,
     name: &str,
     wire: &str,
@@ -276,9 +277,30 @@ async fn command(
         1
     };
     let charge = reservation(&request, wire, asks);
+    let profile = &svc.profile;
     let mut refund = None;
+    let mut question = None;
+    let mut retry = false;
+    if !compact && request["action"] == "roomAsk" && request["mailId"].is_string() {
+        let key = momo_base::sha256_hex(json!([peer, request["mailId"]]).to_string().as_bytes());
+        let mut waits = svc.bots.roster_waits.relock();
+        // Same recovery window as RoomTurn::recent. Never extend it on a retry.
+        waits.retain(|_, entry| entry.since.elapsed().as_secs() < 3600);
+        if request.get("groupFolders").is_some() || waits.contains_key(&key) {
+            let input = momo_base::sha256_hex(request.to_string().as_bytes());
+            if let Some(entry) = waits.get_mut(&key) {
+                if entry.input != input {
+                    return Err(Fault::invalid_params("The pending group question changed"));
+                }
+                // Consume before dispatch. A concurrent or accepted duplicate must
+                // probe roomAskState via the normal quota_duplicate response.
+                retry = std::mem::take(&mut entry.waiting);
+            }
+            question = Some((key, input));
+        }
+    }
     if let Some((id, replay)) = &charge
-        && reserve_requests(profile, peer, id, asks, *replay)?
+        && (reserve_requests(profile, peer, id, asks, *replay || retry)? || retry)
     {
         refund = Some(id);
     }
@@ -290,6 +312,30 @@ async fn command(
             .await
     }
     .map_err(|e| service::fault_of(&e));
+    if let Some((key, input)) = question {
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == "room_wait_for_roster")
+        {
+            let mut waits = svc.bots.roster_waits.relock();
+            if retry {
+                if let Some(entry) = waits.get_mut(&key)
+                    && entry.input == input
+                {
+                    entry.waiting = true;
+                }
+            } else {
+                waits.entry(key).or_insert_with(|| RosterWait {
+                    input,
+                    since: std::time::Instant::now(),
+                    waiting: true,
+                });
+            }
+        } else if retry && result.as_ref().is_ok_and(|r| r["fromStart"] == true) {
+            // The existing whole-room fallback uses its own reservation.
+            svc.bots.roster_waits.relock().remove(&key);
+        }
+    }
     let refused = result
         .as_ref()
         .is_ok_and(|reply| reply.get("refused").is_some());

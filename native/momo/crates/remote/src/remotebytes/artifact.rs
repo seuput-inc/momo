@@ -58,21 +58,28 @@ pub fn is_sha256(text: &str) -> bool {
 
 /// The plain parts of a relative name a peer gave, or None when it could leave the folder it is read from.
 pub fn safe_parts(name: &str) -> Option<Vec<&str>> {
-    if name.is_empty() || name.len() > MAX_NAME_BYTES || name.contains(['\\', ':', '\0']) {
+    if name.len() > MAX_NAME_BYTES {
+        return None;
+    }
+    relative_parts(name).filter(|parts| parts.len() <= MAX_PARTS)
+}
+
+/// Lexical checks shared with attachment manifests. Each caller supplies its own length and depth policy.
+pub(crate) fn relative_parts(name: &str) -> Option<Vec<&str>> {
+    if name.is_empty() || name.contains(['\\', ':', '\0']) {
         return None;
     }
     let parts: Vec<&str> = name.split('/').collect();
-    let plain = parts.len() <= MAX_PARTS
-        && parts.iter().all(|part| {
-            !part.is_empty()
-                && *part != "."
-                && *part != ".."
-                && !part.chars().any(char::is_control)
-                && matches!(
-                    Path::new(part).components().collect::<Vec<_>>().as_slice(),
-                    [Component::Normal(_)]
-                )
-        });
+    let plain = parts.iter().all(|part| {
+        !part.is_empty()
+            && *part != "."
+            && *part != ".."
+            && !part.chars().any(char::is_control)
+            && matches!(
+                Path::new(part).components().collect::<Vec<_>>().as_slice(),
+                [Component::Normal(_)]
+            )
+    });
     plain.then_some(parts)
 }
 

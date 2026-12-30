@@ -201,6 +201,7 @@ impl Pair {
     /// Reopen from the original files with a link that can lose a request *or* just its reply.
     async fn reopen_source(&mut self, cut: &str) {
         let cut = cut.to_owned();
+        let asks = AtomicU64::new(0);
         self.release(true).await;
         let link = self.link.clone();
         let chats = Chats::default();
@@ -211,7 +212,17 @@ impl Pair {
             let target = link.lock().unwrap().get("to").cloned()?;
             let request = args["request"].clone();
             let cut = cut.clone();
+            let first = request["action"] == "roomAsk" && asks.fetch_add(1, Ordering::Relaxed) == 0;
             Some(Box::pin(async move {
+                if first && cut == "ask-roster" {
+                    target.bots_remote(&json!({"device":"from","name":"from","online":false}));
+                    let error = target
+                        .bots_from(request, "from", "from", None)
+                        .await
+                        .unwrap_err();
+                    assert!(error.has_code("room_wait_for_roster"));
+                    return Err(format!("[room_wait_for_roster] {}", error.message()));
+                }
                 let activate = request["step"] == "activate";
                 if activate && matches!(cut.as_str(), "request" | "installing") {
                     return Err("connection lost".into());
@@ -220,6 +231,13 @@ impl Pair {
                     .bots_from(request, "from", "from", None)
                     .await
                     .map_err(|e| e.message())?;
+                if first && cut == "ask-duplicate" {
+                    // The original reached the host but only its quota answer came back.
+                    return Err("[quota_duplicate] already reserved".into());
+                }
+                if first && cut == "ask-reply" {
+                    return Err("[rpc_delivery_unknown] reply lost".into());
+                }
                 if activate && cut == "answer" {
                     return Err("reply lost".into());
                 }
@@ -353,6 +371,17 @@ async fn a_member_sends_once_to_an_older_owner_with_or_without_a_question() {
     );
     let update = json!({"device":"from","name":"from","online":true,"feed":feed});
     assert_eq!(mac.control.bots_remote(&update)["applied"], true);
+    let before = win.record().last_seq;
+    let error = mac
+        .room_error(
+            &home,
+            json!({"action":"post","room":win.room,"text":"@Ada inspect",
+        "attachments":[{"path":"docs"}],"requestId":"legacy"}),
+        )
+        .await;
+    assert!(error.to_lowercase().contains("update"), "{error}");
+    assert_eq!(win.record().last_seq, before);
+    assert!(mac.asked_there("roomAttachmentStep").is_empty());
     for text in ["Before", "After"] {
         if text == "After" {
             pair.ask_cy().await;
@@ -1834,5 +1863,922 @@ async fn cached_home_handle_is_inaccessible_while_reserved_or_sealed() {
             assert_eq!(bots.fenced_records(&claim), [bot]);
         }
         assert!(ctl.saved_native_bot_handle(id, path).is_err());
+    }
+}
+
+#[tokio::test]
+async fn group_attachment_checks_require_the_live_owner_member_and_reach_without_posting() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let cy = &mac.ids["Cy"];
+    let probe = json!({"action":"roomAttachmentCheck","room":win.room,"bot":cy,
+        "kind":"post","id":"folder-post","request":"same","said":"unasked","device":"to"});
+    let check = |request, device| win.control.bots_from(request, device, "to", None);
+    for invalid in ["", "other", "from"] {
+        assert!(check(probe.clone(), invalid).await.is_err());
+    }
+    let ack = check(probe.clone(), "to").await.unwrap();
+    assert_eq!(ack["ready"], true);
+    assert_eq!(ack["room"], win.room);
+    assert_eq!(ack["bot"], *cy);
+    assert!(ack["roster"].is_string());
+    for (field, value) in [
+        ("bot", &mac.ids["Dee"]),
+        ("room", &win.record().name),
+        ("mailId", &"stale".to_owned()),
+    ] {
+        let mut bad = probe.clone();
+        bad[field] = json!(value);
+        assert!(check(bad, "to").await.is_err());
+    }
+    let ask = json!({"action":"roomAttachmentCheck","kind":"ask","id":"mail","room":win.room,
+        "bot":cy,"author":win.ids["Ada"],"device":"from"});
+    let permission = |device| mac.control.bots_from(ask.clone(), device, "from", None);
+    assert!(permission("other").await.is_err());
+    assert_eq!(permission("from").await.unwrap()["ready"], true);
+    mac.control.bots().change(cy, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = vec!["other".into()];
+    });
+    assert!(permission("from").await.is_err());
+    assert!(mac.control.across().asked.is_empty());
+    win.update(json!({"bots":[win.ids["Ada"],win.ids["Bo"]]}))
+        .await;
+    assert!(check(probe, "to").await.is_err());
+    assert_eq!(win.record().messages.len(), 1);
+}
+
+#[tokio::test]
+async fn group_folder_crosses_only_to_the_selected_room_chat_and_back() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let ada = win.home("Ada").await;
+    let other = mac.home("Dee").await;
+    let seed = |team: &Team, name: &str| {
+        let dir =
+            std::path::PathBuf::from(team.control.bot_named(name).unwrap().folder).join("docs");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("readme.txt"), b"ok").unwrap();
+        std::fs::write(dir.join(".env"), b"excluded").unwrap();
+        dir
+    };
+    let source = seed(win, "Ada");
+    let post = |text: &str| {
+        json!({"action":"post","room":win.room,"text":text,
+        "attachments":[{"path":"docs"}],"request_id":"folder-one"})
+    };
+    let notice = win.tool(&ada, post("@Cy inspect")).await;
+    assert!(
+        notice.contains(".env") && notice.contains("may hold a secret"),
+        "{notice}"
+    );
+    win.until("folder delivered", |team| team.last().turns[0].delivered)
+        .await;
+    let chat = win.record().threads[&mac.ids["Cy"]].clone();
+    assert_ne!(chat, other);
+    assert!(mac.mailed(&tab_id(&other)).is_empty());
+    let mail = &mac.mailed(&tab_id(&chat))[0];
+    assert!(mail.contains("received-attachments") && !mail.contains(".env"));
+    assert!(!mail.contains(source.to_str().unwrap()));
+    let ask = win.asked_there("roomAsk").remove(0);
+    assert!(ask["groupFolders"]["receipts"][0].is_string());
+    assert!(mail.contains("1 possible secret"));
+    assert!(!ask.to_string().contains("received-attachments"));
+    let mut wrong = ask.clone();
+    wrong["mailId"] = json!("different");
+    assert!(
+        mac.control
+            .bots_from(wrong, "from", "from", None)
+            .await
+            .is_err()
+    );
+    mac.show();
+    let reply = seed(mac, "Cy");
+    let answer = mac.tool(&chat, post("@Bo answer")).await;
+    assert!(answer.contains(".env") && answer.contains("may hold a secret"));
+    win.working(&["Bo"], 1).await;
+    mac.tool(&chat, post("@Bo answer")).await;
+    assert_eq!(win.record().last_seq, 3);
+    assert_eq!(win.questions("Bo").len(), 1);
+    let received = std::path::PathBuf::from(&win.last().member_files.unwrap().paths[0]);
+    assert_ne!(received, reply);
+    assert_eq!(std::fs::read(received.join("readme.txt")).unwrap(), b"ok");
+    assert!(!received.join(".env").exists());
+    assert!(!win.questions("Bo")[0].contains(reply.to_str().unwrap()));
+    assert!(
+        win.questions("Bo")[0].contains("1 possible secret")
+            && !win.questions("Bo")[0].contains(".env")
+    );
+}
+
+#[tokio::test]
+async fn group_folder_one_way_requires_a_live_question_and_its_own_receipt() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let cy = &mac.ids["Cy"];
+    mac.control
+        .bots_remote(&json!({"device":"from","forget":true}));
+    assert!(mac.control.across().copies.host("from").is_none());
+    let home = win.home("Ada").await;
+    let root = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder);
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/note"), b"one way").unwrap();
+    let gate = mac.control.room_gate(&win.room, cy).lock_owned().await;
+    win.tool(&home, json!({"action":"post","room":win.room,"text":"@Cy inspect","attachments":[{"path":"docs"}]})).await;
+    let mail = win.mail(2, cy);
+    win.until("owner confirmed the queued question", |team| {
+        mac.kept(&mail) && !team.asked_there("roomAskState").is_empty()
+    })
+    .await;
+    let live = win.asked_there("roomAskState").remove(0);
+    // Drive each subsequent poll explicitly while the automatic watcher is offline.
+    win.goes_offline("to");
+    let original = win.asked_there("roomAsk").remove(0);
+    let receive = |request, device| mac.control.bots_from(request, device, "from", None);
+    assert!(receive(original.clone(), "other").await.is_err());
+    for key in ["folderRoute", "receipts", "author"] {
+        let mut bad = original.clone();
+        bad["groupFolders"][key] = Value::Null;
+        assert!(receive(bad, "from").await.is_err());
+    }
+    let mut wrong = original.clone();
+    wrong["groupFolders"]["receipts"][0] = json!("different");
+    assert!(receive(wrong, "from").await.is_err());
+    let mut changed = original.clone();
+    changed["id"] = json!(mac.ids["Dee"]);
+    assert!(receive(changed, "from").await.is_err());
+    let state = json!({"action":"roomAskState","room":win.room,"id":cy,"mailId":mail});
+    mac.show();
+    drop(gate);
+    let chat = receive(state.clone(), "from").await.unwrap()["chat"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(mac.kept(&mail));
+    assert!(mac.mailed(&tab_id(&chat)).is_empty());
+    assert_eq!(live["folderRoute"], original["groupFolders"]["folderRoute"]);
+    receive(live.clone(), "from").await.unwrap();
+    receive(live, "from").await.unwrap();
+    let messages = mac.mailed(&tab_id(&chat));
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("received-attachments"));
+}
+
+#[tokio::test]
+async fn group_folder_final_ask_waits_before_acceptance_or_recovers_the_receipt() {
+    for (cut, revoked) in [
+        ("ask-roster", false),
+        ("ask-roster", true),
+        ("ask-reply", false),
+        ("ask-duplicate", false),
+    ] {
+        let mut pair = Pair::new().await;
+        pair.reopen_source(cut).await;
+        let (win, mac) = (&pair.win, &pair.mac);
+        let cy = &mac.ids["Cy"];
+        let home = win.home("Ada").await;
+        let root = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        win.tool(
+            &home,
+            json!({"action":"post","room":win.room,"text":"@Cy inspect",
+            "attachments":[{"path":"docs"}]}),
+        )
+        .await;
+        let mail = win.mail(2, cy);
+        win.until("final ask", |team| !team.asked_there("roomAsk").is_empty())
+            .await;
+        if cut == "ask-roster" {
+            let gate = win.control.room_gate(&win.room, cy).lock_owned().await;
+            let waiting = win.turn_of(2);
+            assert!(waiting.open() && !waiting.awaiting_receipt && !waiting.delivered);
+            assert!(!mac.kept(&mail));
+            assert!(mac.control.across().asked.is_empty());
+            if revoked {
+                mac.control.bots().change(cy, |bot| {
+                    bot.all_paired = Some(false);
+                    bot.reach = vec!["other".into()];
+                });
+            }
+            mac.follows("to", "from", win).await;
+            drop(gate);
+            win.control.settle_rooms().await;
+        }
+        if revoked {
+            win.until("permission changed", |team| !team.turn_of(2).open())
+                .await;
+            assert_eq!(win.turn_of(2).state, "failed");
+            assert_eq!(win.asked_there("roomAsk").len(), 1);
+            assert!(mac.control.across().asked.is_empty());
+            continue;
+        }
+        win.until("confirmed receipt", |team| team.turn_of(2).delivered)
+            .await;
+        let asks = win.asked_there("roomAsk");
+        assert_eq!(asks.len(), if cut == "ask-roster" { 2 } else { 1 });
+        assert!(
+            asks.iter()
+                .all(|ask| ask["mailId"] == mail && ask["id"] == *cy)
+        );
+        if cut != "ask-roster" {
+            assert!(
+                win.asked_there("roomAskState")
+                    .iter()
+                    .any(|state| state["mailId"] == mail)
+            );
+        }
+        let chat = win.record().threads[cy].clone();
+        let messages = mac.mailed(&tab_id(&chat));
+        assert_eq!(messages.len(), 1);
+        assert!(messages[0].contains("received-attachments"));
+        mac.change_chat(&chat, |row| row.last = json!({"id":1,"stopReason":"stop"}));
+        win.post("@Cy follow up").await;
+        win.until("following question", |team| team.turn_of(3).delivered)
+            .await;
+        let messages = mac.mailed(&tab_id(&chat));
+        assert_eq!(messages.len(), 2);
+        assert!(messages[1].contains("follow up"));
+    }
+}
+
+#[tokio::test]
+async fn group_folder_waits_for_the_original_hosts_fresh_membership() {
+    for removed in [false, true] {
+        let pair = Pair::new().await;
+        let (win, mac) = (&pair.win, &pair.mac);
+        let cy = &mac.ids["Cy"];
+        let gate = mac.control.room_gate(&win.room, cy).lock_owned().await;
+        let home = win.home("Ada").await;
+        let root = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder);
+        std::fs::create_dir(root.join("docs")).unwrap();
+        win.tool(
+            &home,
+            json!({"action":"post","room":win.room,"text":"@Cy inspect",
+            "attachments":[{"path":"docs"}]}),
+        )
+        .await;
+        let mail = win.mail(2, cy);
+        win.until("queued question", |team| {
+            mac.kept(&mail) && team.last().turns[0].delivered
+        })
+        .await;
+        win.goes_offline("to");
+        let state = json!({"action":"roomAskState","room":win.room,"id":cy,"mailId":mail});
+        let poll = |device| mac.control.bots_from(state.clone(), device, "from", None);
+        mac.show();
+        mac.goes_offline("from");
+        drop(gate);
+        assert!(poll("other").await.is_err());
+        let chat = poll("from").await.unwrap()["chat"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(mac.kept(&mail));
+        assert!(mac.mailed(&tab_id(&chat)).is_empty());
+        mac.control
+            .bots_remote(&json!({"device":"from","name":"from","online":true}));
+        poll("from").await.unwrap();
+        assert!(mac.kept(&mail));
+        assert!(mac.mailed(&tab_id(&chat)).is_empty());
+        if removed {
+            win.control
+                .rooms()
+                .change(&win.room, |room| room.members.retain(|id| id != cy));
+        }
+        mac.follows("to", "from", win).await;
+        poll("from").await.unwrap();
+        poll("from").await.unwrap();
+        if removed {
+            assert!(!mac.kept(&mail));
+            assert!(mac.mailed(&tab_id(&chat)).is_empty());
+        } else {
+            let messages = mac.mailed(&tab_id(&chat));
+            assert_eq!(messages.len(), 1);
+            assert!(messages[0].contains("received-attachments"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn group_folder_answer_retries_keep_the_first_handoff_and_question() {
+    for explicit in [false, true] {
+        let pair = Pair::new().await;
+        let win = &pair.win;
+        win.post("@Ada first").await;
+        win.working(&["Ada"], 1).await;
+        let chat = win.thread("Ada");
+        let docs =
+            std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder).join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let file = docs.join("note");
+        std::fs::write(&file, b"one").unwrap();
+        let mut post = json!({"action":"post","room":win.room,"text":"@Cy inspect",
+            "attachments":[{"path":"docs"}]});
+        if explicit {
+            post["request_id"] = json!("reply");
+        }
+        win.tool(&chat, post.clone()).await;
+        win.until("first handoff", |team| team.last().turns[0].delivered)
+            .await;
+        let first = win.last();
+        assert_eq!(first.root, 2);
+        assert_eq!(first.turns[0].bot, pair.mac.ids["Cy"]);
+        assert!(first.member_files.as_ref().unwrap().request.contains('.'));
+        win.tool(&chat, post.clone()).await;
+        assert_eq!(win.record().last_seq, first.seq);
+        assert_eq!(win.asked_there("roomAsk").len(), 1);
+
+        std::fs::write(&file, b"two").unwrap();
+        let tab = tab_id(&chat);
+        let changed = win.control.run(&tab, "momo_room", post.clone(), None).await;
+        assert_eq!(changed.is_error, explicit, "{}", changed.text);
+        if !explicit {
+            assert_ne!(win.last().id, first.id);
+            win.tool(&chat, post.clone()).await;
+        }
+        assert_eq!(win.record().last_seq, first.seq + u64::from(!explicit));
+        std::fs::write(&file, b"one").unwrap();
+        win.tool(&chat, post.clone()).await;
+        assert_eq!(win.record().last_seq, first.seq + u64::from(!explicit));
+
+        win.says("Ada", "NO_REPLY").await;
+        win.post("@Ada second").await;
+        win.working(&["Ada"], 2).await;
+        let second = win.last().seq;
+        let other = win.control.run(&tab, "momo_room", post, None).await;
+        assert_eq!(other.is_error, explicit, "{}", other.text);
+        assert_eq!(win.record().last_seq, second + u64::from(!explicit));
+        assert_eq!(win.last().root, second);
+    }
+}
+
+#[tokio::test]
+async fn group_folder_host_posts_new_contents_only_for_an_implicit_request() {
+    let pair = Pair::new().await;
+    let win = &pair.win;
+    let home = win.home("Ada").await;
+    let tab = tab_id(&home);
+    let docs = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder).join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let file = docs.join("note");
+    std::fs::write(&file, b"one").unwrap();
+    let mut post = json!({"action":"post","room":win.room,"text":"@Cy inspect","attachments":[{"path":"docs"}]});
+    win.tool(&home, post.clone()).await;
+    win.until("initial copy", |team| team.last().turns[0].delivered)
+        .await;
+    win.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 2);
+    std::fs::write(&file, b"two").unwrap();
+    win.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 3);
+    post["request_id"] = json!("pinned");
+    win.tool(&home, post.clone()).await;
+    win.tool(&home, post.clone()).await;
+    std::fs::write(&file, b"new").unwrap();
+    assert!(
+        win.control
+            .run(&tab, "momo_room", post.clone(), None)
+            .await
+            .is_error
+    );
+    std::fs::write(&file, b"two").unwrap();
+    post["text"] = json!("@Cy different");
+    assert!(
+        win.control
+            .run(&tab, "momo_room", post, None)
+            .await
+            .is_error
+    );
+    assert_eq!(win.record().last_seq, 4);
+}
+
+#[tokio::test]
+async fn group_folder_retry_binds_the_remote_post_to_the_packed_contents() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let home = mac.home("Cy").await;
+    let docs = std::path::PathBuf::from(mac.control.bot_named("Cy").unwrap().folder).join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let file = docs.join("note");
+    std::fs::write(&file, b"one").unwrap();
+    let mut post =
+        json!({"action":"post","room":win.room,"text":"review","attachments":[{"path":"docs"}]});
+    mac.tool(&home, post.clone()).await;
+    mac.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 2);
+    std::fs::write(&file, b"two").unwrap();
+    mac.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 3);
+    let copy = |post: RoomMessage| {
+        std::path::PathBuf::from(&post.member_files.unwrap().paths[0]).join("note")
+    };
+    assert_eq!(std::fs::read(copy(win.last())).unwrap(), b"two");
+    post["request_id"] = json!("pinned");
+    mac.tool(&home, post.clone()).await;
+    mac.tool(&home, post.clone()).await;
+    let mut replay = mac.asked_there("roomAttachmentPost").pop().unwrap();
+    let receive = |request| win.control.bots_from(request, "to", "to", None);
+    assert_eq!(receive(replay.clone()).await.unwrap()["posted"], true);
+    replay["receipt"] = json!("another-copy");
+    assert!(receive(replay).await.is_err());
+    let tab = tab_id(&home);
+    let send = |args| mac.control.run(&tab, "momo_room", args, None);
+    let mut changed = post.clone();
+    changed["text"] = json!("different");
+    assert!(send(changed).await.is_error);
+    std::fs::write(&file, b"new").unwrap();
+    assert!(send(post.clone()).await.is_error);
+    std::fs::write(&file, b"two").unwrap();
+    std::fs::create_dir(docs.join("empty")).unwrap();
+    assert!(send(post).await.is_error);
+    assert_eq!(win.record().last_seq, 4);
+    assert_eq!(std::fs::read(copy(win.last())).unwrap(), b"two");
+}
+
+#[tokio::test]
+async fn interrupted_group_folder_cannot_publish_text_from_an_incomplete_receipt() {
+    use momo_remote::remote::attachments::{Answer, Command, Folders, Reply, Request, Source};
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let root = std::path::PathBuf::from(mac.control.bot_named("Cy").unwrap().folder);
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/readme.txt"), b"still here").unwrap();
+    let folders = Folders::pack(root.clone(), vec!["docs".into()])
+        .await
+        .unwrap();
+    let offer = folders.packed.offer().clone();
+    let mut target = json!({"action":"roomAttachmentCheck","kind":"post","said":"unasked",
+        "room":win.room,"bot":mac.ids["Cy"],"id":"interrupted","request":"one"});
+    let send = |request| win.control.bots_from(request, "to", "to", None);
+    target["roster"] = send(target.clone()).await.unwrap()["roster"].clone();
+    let receipt = "a".repeat(40);
+    let step = |command| {
+        let mut request = target.clone();
+        request["action"] = json!("roomAttachmentStep");
+        request["step"] = json!(Request {
+            id: receipt.clone(),
+            command
+        });
+        send(request)
+    };
+    let before = win.record().last_seq;
+    for command in [
+        Command::Begin {
+            offer: offer.clone(),
+        },
+        Command::Resume { offer },
+        Command::Cancel,
+    ] {
+        let cancelled = matches!(command, Command::Cancel);
+        let answer: Answer = serde_json::from_value(step(command).await.unwrap()).unwrap();
+        assert_eq!(
+            answer.reply,
+            if cancelled {
+                Reply::Cancelled
+            } else {
+                Reply::Ready { received: 0 }
+            }
+        );
+        let mut post = target.clone();
+        post["action"] = json!("roomAttachmentPost");
+        post["receipt"] = json!(receipt);
+        post["text"] = json!("@Ada inspect");
+        assert!(send(post).await.is_err());
+        assert_eq!(win.record().last_seq, before);
+        assert!(win.record().threads.is_empty());
+    }
+    assert_eq!(
+        std::fs::read(root.join("docs/readme.txt")).unwrap(),
+        b"still here"
+    );
+}
+
+#[tokio::test]
+async fn owner_group_folder_checks_the_host_receipt_before_posting_or_forwarding() {
+    use momo_remote::remote::attachments::{self as wire, Folders};
+    #[derive(Clone)]
+    struct Owner(AgentControl, Value);
+    impl wire::Sink for Owner {
+        async fn ask(&self, step: wire::Request) -> Result<wire::Answer, wire::Refusal> {
+            let mut request = self.1.clone();
+            request["action"] = json!("roomAttachmentStep");
+            request["kind"] = json!("owner");
+            request["step"] = json!(step);
+            let answer = self.0.bots_from(request, "to", "to", None).await.unwrap();
+            assert!(!answer.to_string().contains("received-attachments"));
+            Ok(serde_json::from_value(answer).unwrap())
+        }
+    }
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let root = pair.roots[1].0.canonicalize().unwrap();
+    let source = root.join("manuals");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::write(source.join("intro.txt"), b"test").unwrap();
+    std::fs::write(source.join(".env"), b"excluded").unwrap();
+    let mut draft = json!({"action":"roomFolderPlan","id":win.room,"device":"from","messageId":"owner-mac","text":"@Bo instructions"});
+    let confirmed = mac.control.bots_command(draft.clone()).await.unwrap();
+    assert_eq!(confirmed["remote"], true);
+    let plan = confirmed["plan"].as_str().unwrap();
+    draft["plan"] = json!(plan);
+    let mut post = draft.clone();
+    post["action"] = json!("roomPost");
+    post["folderPlan"] = json!(plan);
+    post["folders"] = json!([{"transferId":"not-ready","omitted":wire::Omissions::default()}]);
+    assert!(mac.control.bots_command(post.clone()).await.is_err());
+    assert_eq!(win.record().last_seq, 1);
+    post["folders"] = json!([{"path":source}]);
+    assert!(mac.control.bots_command(post.clone()).await.is_err());
+    assert!(mac.asked_there("roomPost").is_empty());
+    let mut folders = Folders::pack(root, vec!["manuals".into()]).await.unwrap();
+    let done = wire::deliver(
+        &mut folders.packed,
+        &Owner(win.control.clone(), draft.clone()),
+        "to",
+        plan,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    post["folders"] = json!([{"transferId":done.id,"omitted":done.omitted}]);
+    let mut changed = post.clone();
+    changed["text"] = json!("@Ada instructions");
+    assert!(mac.control.bots_command(changed.clone()).await.is_err());
+    assert!(win.record().threads.is_empty());
+    changed["folderPlan"]=mac.control.bots_command(json!({"action":"roomFolderPlan","device":"from","id":win.room,"messageId":"owner-mac","text":"@Ada instructions"})).await.unwrap()["plan"].clone();
+    assert!(mac.control.bots_command(changed).await.is_err());
+    assert!(win.record().threads.is_empty());
+    mac.control.bots_command(post.clone()).await.unwrap();
+    win.working(&["Bo"], 1).await;
+    mac.control.bots_command(post).await.unwrap();
+    assert_eq!(win.record().last_seq, 2);
+    let questions = win.questions("Bo");
+    assert_eq!(questions.len(), 1);
+    assert!(
+        questions[0].contains("received-attachments") && questions[0].contains("1 possible secret")
+    );
+    assert!(!questions[0].contains(".env") && !questions[0].contains(source.to_str().unwrap()));
+    assert!(win.questions("Ada").is_empty());
+    assert!(
+        mac.asked_there("roomPost")
+            .iter()
+            .all(|p| p["attachments"] == json!([null]))
+    );
+}
+
+#[tokio::test]
+async fn owner_group_folder_reaches_a_remote_member_only_from_completed_copies() {
+    use momo_remote::remote::attachments::{self as wire, Folders};
+    use momo_remote::web::uploads::LOCAL_DEVICE;
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let root = pair.roots[0].0.canonicalize().unwrap();
+    let mut post = json!({"action":"roomFolderPlan","id":win.room,"messageId":"owner-win","text":"@Cy inspect"});
+    let check = win.control.bots_command(post.clone()).await.unwrap();
+    assert_eq!(check["remote"], true);
+    let plan = check["plan"].as_str().unwrap();
+    let sink = LocalStore(
+        wire::Store::new(&pair.roots[0].0),
+        plan.into(),
+        LOCAL_DEVICE.into(),
+    );
+    let mut receipts = Vec::new();
+    for name in ["manuals", "drawings"] {
+        std::fs::create_dir(root.join(name)).unwrap();
+        std::fs::write(root.join(name).join("readme.txt"), b"test").unwrap();
+        std::fs::write(root.join(name).join(".env"), b"excluded").unwrap();
+        let mut folders = Folders::pack(root.clone(), vec![name.into()])
+            .await
+            .unwrap();
+        let done = wire::deliver(
+            &mut folders.packed,
+            &sink,
+            LOCAL_DEVICE,
+            plan,
+            wire::Timing::default(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        receipts.push(json!({"transferId":done.id,"omitted":done.omitted}));
+        std::fs::rename(root.join(name), root.join(format!("moved-{name}"))).unwrap();
+    }
+    post["action"] = json!("roomPost");
+    post["folderPlan"] = json!(plan);
+    post["folders"] = json!(receipts);
+    let mut bad = post.clone();
+    bad["folders"][1]["transferId"] = json!("not-confirmed");
+    assert!(win.control.bots_command(bad).await.is_err());
+    assert!(win.asked_there("roomAsk").is_empty());
+    assert_eq!(win.record().last_seq, 1);
+    win.control.bots_command(post.clone()).await.unwrap();
+    win.until("folder delivered", |team| team.last().turns[0].delivered)
+        .await;
+    win.control.bots_command(post).await.unwrap();
+    let chat = &win.record().threads[&mac.ids["Cy"]];
+    let mail = mac.mailed(&tab_id(chat));
+    assert_eq!(mail.len(), 1);
+    assert!(
+        mail[0].contains("manuals")
+            && mail[0].contains("drawings")
+            && mail[0].contains("2 possible secrets")
+    );
+    assert!(!mail[0].contains(root.to_str().unwrap()) && !mail[0].contains(".env"));
+    assert!(win.questions("Ada").is_empty() && win.questions("Bo").is_empty());
+    assert_eq!(win.asked_there("roomAsk").len(), 1);
+}
+
+#[derive(Clone)]
+struct LocalStore(momo_remote::remote::attachments::Store, String, String);
+impl momo_remote::remote::attachments::Sink for LocalStore {
+    async fn ask(
+        &self,
+        step: momo_remote::remote::attachments::Request,
+    ) -> Result<momo_remote::remote::attachments::Answer, momo_remote::remote::attachments::Refusal>
+    {
+        Ok(self.0.answer(&self.2, &self.1, step).await)
+    }
+}
+#[tokio::test]
+async fn a_paired_tab_group_folder_is_kept_by_the_host_before_posting() {
+    use momo_remote::remote::attachments::{self as wire, Folders};
+    let root = Scratch::new();
+    accounts(&root);
+    let chats = Chats::default();
+    let answer = Arc::new(Mutex::new(json!({"ok":false})));
+    let response = answer.clone();
+    let ordinary = fake(&chats);
+    let (control, asked) = rig_files(
+        world(&chats),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), move |method, args| {
+            if method == "folderKeep" {
+                Some(response.lock().unwrap().clone())
+            } else {
+                ordinary(method, args)
+            }
+        }),
+    );
+    let team = Team::over(control, asked, chats, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    let world = json!({"enabled":true,"manageEnabled":true,"scheduleDevices":[""],
+        "tabs":[tab("home",json!({"cwd":"/h/rex","device":"dev-a","sessionPath":"/h/rex.jsonl"}))],
+        "windowOf":{"home":"w"}});
+    crate::ports::apply_state(team.control.host.port(), 50, &world.to_string()).unwrap();
+    let args = json!({"action":"post","room":"Team","text":"@Ada look","attachments":[{"path":"docs"}],"request_id":"paired-post"});
+    let send = || team.control.run("home", "momo_room", args.clone(), None);
+    let failed = send().await;
+    assert!(failed.is_error);
+    assert_eq!(team.record().last_seq, 0);
+    let call = team
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(method, _)| method == "folderKeep")
+        .map(|(_, args)| args.clone())
+        .expect(&failed.text);
+    assert_eq!(call["callerExpected"]["device"], "dev-a");
+    assert_eq!(call["foldersOnly"], true);
+    let sender = json!(["dev-a", "session-digest"]).to_string();
+    let destination = json!(["group", call["destination"]]).to_string();
+    let source = Scratch::new();
+    std::fs::create_dir(source.0.join("docs")).unwrap();
+    std::fs::write(source.0.join("docs/a.txt"), b"contents").unwrap();
+    std::fs::write(source.0.join("docs/.env"), b"excluded").unwrap();
+    let mut folders = Folders::pack(source.0.clone(), vec!["docs".into()])
+        .await
+        .unwrap();
+    let sink = LocalStore(
+        wire::Store::new(&root.0),
+        destination.clone(),
+        sender.clone(),
+    );
+    let done = wire::deliver(
+        &mut folders.packed,
+        &sink,
+        &sender,
+        &destination,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    *answer.lock().unwrap() = json!({"ok":true,"copied":true,"sender":sender,"destination":destination,
+        "folders":[{"file":false}],"id":done.id,"omitted":done.omitted});
+    let posted = send().await;
+    assert!(!posted.is_error, "{}", posted.text);
+    team.working(&["Ada"], 1).await;
+    let mail = &team.questions("Ada")[0];
+    assert!(mail.contains("received-attachments") && !mail.contains("/h/rex"));
+    assert!(mail.contains("1 possible secret") && !mail.contains(".env"));
+    assert!(!send().await.is_error);
+    std::fs::write(source.0.join("docs/a.txt"), b"modified").unwrap();
+    let mut changed = Folders::pack(source.0.clone(), vec!["docs".into()])
+        .await
+        .unwrap();
+    let changed = wire::deliver(
+        &mut changed.packed,
+        &sink,
+        &sender,
+        &destination,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_ne!(changed.id, done.id);
+    answer.lock().unwrap()["id"] = json!(changed.id);
+    assert!(send().await.is_error);
+    assert_eq!(team.record().last_seq, 1);
+}
+
+/// The desktop selection is the only approval in this test. The room receives
+/// an opaque receipt, never the list of names or an approval capability.
+async fn selected_owner_folder(pair: &Pair, approve: bool) -> (Value, std::path::PathBuf) {
+    use momo_remote::remote::attachments::{self as wire, Selection};
+    use momo_remote::web::uploads::LOCAL_DEVICE;
+    let win = &pair.win;
+    let root = pair.roots[0].0.canonicalize().unwrap();
+    let folder = root.join("project");
+    std::fs::create_dir_all(folder.join("target")).unwrap();
+    std::fs::create_dir(folder.join("node_modules")).unwrap();
+    for (name, data) in [
+        ("readme", "original"),
+        (".env", "approved"),
+        ("target/output", "included"),
+        ("node_modules/cache", "unselected"),
+    ] {
+        std::fs::write(folder.join(name), data).unwrap();
+    }
+    let mut post = json!({"action":"roomFolderPlan","id":win.room,"messageId":"owner-selection","text":"@Cy review"});
+    let checked = win.control.bots_command(post.clone()).await.unwrap();
+    let plan = checked["plan"].as_str().unwrap();
+    let id = "preview-owner";
+    let included = if approve {
+        vec!["project/target".to_string()]
+    } else {
+        Vec::new()
+    };
+    let selection = Selection::scan(
+        root,
+        vec!["project".into()],
+        included.into_iter().collect(),
+        id.into(),
+        plan.into(),
+    )
+    .await
+    .unwrap();
+    let mut packed = if approve {
+        let desktop =
+            serde_json::from_value(json!({"window":1,"key":"w1","nativeWindow":true})).unwrap();
+        selection
+            .pack_confirmed(&desktop, id, plan, &["project/.env".into()])
+            .await
+            .unwrap()
+    } else {
+        selection.pack().await.unwrap()
+    };
+    let sink = LocalStore(
+        wire::Store::new(&pair.roots[0].0),
+        plan.into(),
+        LOCAL_DEVICE.into(),
+    );
+    let done = wire::deliver(
+        &mut packed,
+        &sink,
+        LOCAL_DEVICE,
+        plan,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let copy = std::path::PathBuf::from(done.directory).join("project");
+    assert_eq!(copy.join(".env").exists(), approve);
+    assert_eq!(copy.join("target/output").exists(), approve);
+    assert!(!copy.join("node_modules").exists());
+    post["action"] = json!("roomPost");
+    post["folderPlan"] = json!(plan);
+    post["folders"] = json!([{"transferId":done.id,"omitted":done.omitted}]);
+    (post, copy)
+}
+
+#[tokio::test]
+async fn owner_selection_survives_the_group_host_without_approving_anything_else() {
+    let pair = Pair::new().await;
+    let (post, _) = selected_owner_folder(&pair, true).await;
+    let win = &pair.win;
+    win.control.bots_command(post).await.unwrap();
+    win.until("owner selection settled", |team| {
+        let last = team.last();
+        let t = &last.turns[0];
+        t.delivered || !t.open()
+    })
+    .await;
+    assert!(
+        win.last().turns[0].delivered,
+        "{:?}",
+        win.last().turns[0].error
+    );
+    let chat = &win.record().threads[&pair.mac.ids["Cy"]];
+    let mail = pair.mac.mailed(&tab_id(chat));
+    assert_eq!(mail.len(), 1);
+    assert!(mail[0].contains("1 regenerable folder") && !mail[0].contains(".env"));
+    let desktop =
+        serde_json::from_value(json!({"window":1,"key":"w1","nativeWindow":true})).unwrap();
+    let items = momo_remote::remote::attachments::Store::new(&pair.roots[1].0)
+        .list(&desktop)
+        .await
+        .unwrap();
+    let received = items
+        .iter()
+        .find_map(|item| item.directory.as_ref())
+        .unwrap()
+        .join("project");
+    assert_eq!(std::fs::read(received.join(".env")).unwrap(), b"approved");
+    assert_eq!(
+        std::fs::read(received.join("target/output")).unwrap(),
+        b"included"
+    );
+    assert!(!received.join("node_modules").exists());
+}
+
+#[tokio::test]
+async fn owner_selection_never_relays_a_changed_received_file() {
+    let pair = Pair::new().await;
+    let (post, copy) = selected_owner_folder(&pair, false).await;
+    std::fs::write(copy.join("readme"), b"modified").unwrap();
+    let win = &pair.win;
+    if win.control.bots_command(post).await.is_ok() {
+        win.until("changed copy settled", |team| {
+            let last = team.last();
+            let t = &last.turns[0];
+            t.delivered || !t.open()
+        })
+        .await;
+        assert!(!win.last().turns[0].delivered);
+    }
+    assert!(win.asked_there("roomAttachmentStep").is_empty());
+    assert!(win.asked_there("roomAsk").is_empty());
+}
+
+#[tokio::test]
+async fn group_folder_bot_relay_preserves_counts_and_rejects_a_changed_copy() {
+    for changed in [false, true] {
+        let mut three = super::paired::Three::new().await;
+        let home = three.mini.home("Rex").await;
+        three.mac.follows("Mac", "Mini", &three.mini).await;
+        three.mac.follows("Mac", "Desk", &three.desk).await;
+        three.mac.group(&["Rex", "Uma"]).await;
+        let (host, sender, recipient) = (&three.mac, &three.mini, &three.desk);
+        sender.follows("Mini", "Mac", host).await;
+        recipient.follows("Desk", "Mac", host).await;
+        let root =
+            std::path::PathBuf::from(sender.control.bot_named("Rex").unwrap().folder).join("docs");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("plain"), b"original").unwrap();
+        std::fs::write(root.join(".env"), b"excluded").unwrap();
+        let hold = host
+            .control
+            .room_gate(&host.room, &recipient.ids["Uma"])
+            .lock_owned()
+            .await;
+        let post = json!({"action":"post","room":host.room,"text":"@Uma review","request_id":"relay","attachments":[{"path":"docs"}]});
+        let result = sender.tool(&home, post).await;
+        assert!(result.contains(".env"));
+        let files = host.last().member_files.unwrap();
+        let copy = std::path::Path::new(&files.paths[0]);
+        assert!(!copy.join(".env").exists());
+        if changed {
+            std::fs::write(copy.join("plain"), b"modified").unwrap();
+        }
+        drop(hold);
+        host.until("relay result", |t| {
+            let last = t.last();
+            let turn = &last.turns[0];
+            turn.delivered || !turn.open()
+        })
+        .await;
+        if changed {
+            assert_eq!(host.last().turns[0].state, "failed");
+            assert!(host.asked_there("roomAttachmentStep").is_empty());
+            assert!(host.asked_there("roomAsk").is_empty());
+        } else {
+            assert!(
+                host.last().turns[0].delivered,
+                "{:?}",
+                host.last().turns[0].error
+            );
+            let (_, mail) = three.asked("Uma").await;
+            assert_eq!(mail.matches("1 possible secret").count(), 1);
+            assert!(!mail.contains(".env") && !mail.contains(copy.to_str().unwrap()));
+            assert_eq!(
+                host.asked_there("roomAsk")[0]["groupFolders"]["omitted"]["secrets"],
+                1
+            );
+        }
     }
 }

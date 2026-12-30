@@ -1898,6 +1898,162 @@ describe("InputArea file intake", () => {
 		(window.omp.fs as unknown as Record<string, unknown>).pathForFile = (file: File) => paths[file.name] ?? "";
 	}
 
+	it.each([null, "ada"])(
+		"holds the whole draft after a dropped folder is refused, then sends the verified path with existing files (bot %s)",
+		async botId => {
+			await import("../../attachments/FolderTransfer");
+			await mountWithPaths({ "notes.md": "/tmp/notes.md" });
+			const scan = vi
+				.fn()
+				.mockResolvedValueOnce({ ok: false, error: { reason: "updateRequired" } })
+				.mockResolvedValueOnce({
+					ok: true,
+					id: "new",
+					kind: "local",
+					excluded: [],
+					problems: [],
+					totals: { entries: 1, bytes: 0 },
+				});
+			const start = vi.fn(async () => ({ ok: true }));
+			Object.assign(window.omp, {
+				bots: {
+					folders: {
+						pick: async () => ({ selectionId: "pick", name: "reports", path: "/local/reports" }),
+						scan,
+						start,
+						status: async () => ({
+							phase: "complete",
+							kind: "local",
+							path: "/tmp/reports",
+							omitted: { secrets: 0, regenerable: 0, links: 0 },
+						}),
+						cancel: async () => ({ ok: true }),
+					},
+				},
+			});
+			await act(async () =>
+				useTabsStore.setState(state => ({
+					tabs: state.tabs.map(tab => ({ ...tab, botChatId: botId ?? undefined })),
+				})),
+			);
+			await typeInto(findTextarea(), "Read both");
+			await act(async () =>
+				dropFiles(
+					[new File([], "reports"), new File(["a"], "notes.md")],
+					[{ webkitGetAsEntry: () => ({ isDirectory: true }) }, {}],
+				),
+			);
+			await flush();
+			expect(document.body.textContent).toContain("Update Momo");
+			await pressEnter(findTextarea());
+			expect(steer).not.toHaveBeenCalled();
+			expect(prompt).not.toHaveBeenCalled();
+			expect(useComposerStore.getState().draft).toBe("Read both");
+			await click(buttonWithText("Retry")!);
+			await click(buttonWithText("Attach")!);
+			expect(start).toHaveBeenCalledWith({
+				id: "new",
+				target: { tabId: "t0", botId, device: null },
+				secrets: [],
+			});
+			expect([...useComposerStore.getState().files].sort()).toEqual(["/tmp/reports", "notes.md"]);
+			await pressEnter(findTextarea());
+			await flush();
+			const [body, paths] = steer.mock.calls[0][0].split("\n");
+			expect(body).toBe("Read both");
+			expect(paths.split(" ").sort()).toEqual(["@/tmp/reports", "@notes.md"]);
+		},
+	);
+
+	it("discards a late selection when the same composer changes recipient", async () => {
+		await import("../../attachments/FolderTransfer");
+		await mountWithPaths({});
+		const picked = Promise.withResolvers<{ selectionId: string; name: string; path: string }>();
+		const pick = vi.fn(() => picked.promise);
+		const scan = vi.fn();
+		const cancel = vi.fn(async () => ({ ok: true }));
+		Object.assign(window.omp, { bots: { folders: { pick, scan, cancel } } });
+		await typeInto(findTextarea(), "Keep this draft");
+		await act(async () =>
+			dropFiles([new File([], "reports")], [{ webkitGetAsEntry: () => ({ isDirectory: true }) }]),
+		);
+		await flush();
+		expect(pick).toHaveBeenCalledWith("reports");
+		await act(async () =>
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, botChatId: "other" })) })),
+		);
+		await act(async () => picked.resolve({ selectionId: "old", name: "reports", path: "/local/reports" }));
+		expect(cancel).toHaveBeenCalledWith("old");
+		expect(scan).not.toHaveBeenCalled();
+		expect(useComposerStore.getState().files).toEqual([]);
+		expect(useComposerStore.getState().draft).toBe("Keep this draft");
+		expect(prompt).not.toHaveBeenCalled();
+		expect(steer).not.toHaveBeenCalled();
+	});
+
+	it("rescans the next drop with the first verified path and holds the draft on an aggregate limit", async () => {
+		await import("../../attachments/FolderTransfer");
+		await mountWithPaths({});
+		const pick = vi
+			.fn()
+			.mockRejectedValueOnce({ code: "invalid_path" })
+			.mockImplementation(async (name: string) => ({ selectionId: name, name, path: `/local/${name}` }));
+		const scan = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				id: "preview",
+				kind: "remote",
+				totals: { entries: 4, bytes: 12 },
+				excluded: [],
+				problems: [],
+			})
+			.mockResolvedValueOnce({
+				ok: false,
+				error: { reason: "limitExceeded", totals: { entries: 100001, bytes: 42 } },
+			});
+		const start = vi.fn(async () => ({ ok: true }));
+		const status = async () => ({
+			phase: "complete",
+			kind: "remote",
+			path: "/verified/one",
+			omitted: { links: 0, secrets: 0, regenerable: 0 },
+		});
+		Object.assign(window.omp, {
+			bots: { folders: { pick, scan, start, status, cancel: async () => ({ ok: true }) } },
+		});
+		await act(async () =>
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, device: "studio" })) })),
+		);
+		await typeInto(findTextarea(), "Both folders");
+		const files = ["one", "two"].map(name => new File([], name));
+		await act(async () =>
+			dropFiles(
+				files,
+				files.map(() => ({ webkitGetAsEntry: () => ({ isDirectory: true }) })),
+			),
+		);
+		await flush();
+		expect(document.body.textContent).toContain("Choose the same folder");
+		expect(scan).not.toHaveBeenCalled();
+		await click(buttonWithText("Retry")!);
+		await click(buttonWithText("Attach")!);
+		expect(pick.mock.calls.map(call => call[0])).toEqual(["one", "one", "two"]);
+		expect(scan).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				selectionId: "two",
+				previousPaths: ["/verified/one"],
+				target: { tabId: "t0", botId: null, device: "studio" },
+			}),
+		);
+		expect(start).toHaveBeenCalledOnce();
+		expect(document.body.textContent).toContain("10 GiB");
+		await pressEnter(findTextarea());
+		expect(steer).not.toHaveBeenCalled();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(useComposerStore.getState().draft).toBe("Both folders");
+	});
+
 	it("turns files and folders dropped from the OS into @path mentions, relative inside the project", async () => {
 		await mountWithPaths({
 			"spec.pdf": "/tmp/docs/spec.pdf",

@@ -668,7 +668,7 @@ impl LocalLane {
     pub async fn side_channel(&self, frame: Value, expected_spawn: u64) -> Result<(), Fault> {
         if !matches!(
             frame["type"].as_str(),
-            Some("extension_ui_response" | "host_tool_result")
+            Some("extension_ui_response" | "host_tool_result" | "host_tool_update")
         ) {
             return Err(Fault::invalid_params("Expected a host answer"));
         }

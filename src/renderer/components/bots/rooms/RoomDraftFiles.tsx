@@ -3,7 +3,7 @@
  * size, the rest as chips that open the file's preview, and those still arriving with how far they are. One tab stop,
  * arrow keys and Delete as the composer's strips (`strip-roving.ts`).
  */
-import { X } from "lucide-react";
+import { Folder, X } from "lucide-react";
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { botFilesTab, roomFilesTab } from "../../../../shared/ipc-types";
 import { uiLocale } from "../../../lib/format";
@@ -104,6 +104,27 @@ function DraftFile({ file, number, onRemove }: { file: RoomDraftFile; number?: n
 	/** A picture this page cannot draw (HEIC in Chromium) is a chip like any file. */
 	const [undrawn, setUndrawn] = useState(false);
 	const failed = useCallback(() => setUndrawn(true), []);
+	if (file.folder) {
+		const folder = {
+			className: "max-w-full",
+			tooltip: name,
+			tone: file.folder.stale ? ("warning" as const) : ("default" as const),
+			"data-room-draft-file": file.folder.stale ? "stale" : "ready",
+			"data-strip-item": "",
+			icon: <Folder aria-hidden />,
+			children: <bdi className="truncate">{name}</bdi>,
+		};
+		return onRemove ? (
+			<Chip
+				{...folder}
+				onRemove={onRemove}
+				removeAttrs={{ "data-strip-remove": "", "data-strip-stop": "" }}
+				removeLabel={t("fileCard.remove", { name })}
+			/>
+		) : (
+			<Chip {...folder} />
+		);
+	}
 	if (preview && number && !undrawn)
 		return (
 			<span className="relative shrink-0" data-room-draft-file={path ? "ready" : "sending"} data-strip-item="">

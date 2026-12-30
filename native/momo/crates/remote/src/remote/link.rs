@@ -95,6 +95,7 @@ impl ReceiveError {
 
 /// A socket in its handshake.
 pub struct Conn {
+    pub(super) attachment_manifest: bool,
     reader: OwnedReadHalf,
     writer: OwnedWriteHalf,
     decoder: FrameDecoder,
@@ -112,6 +113,7 @@ impl Conn {
         let _ = stream.set_nodelay(true);
         let (reader, writer) = stream.into_split();
         Conn {
+            attachment_manifest: false,
             reader,
             writer,
             decoder: FrameDecoder::new(),
@@ -244,7 +246,8 @@ impl Conn {
         liveness: Liveness,
         options: LinkOptions,
     ) -> (Link, impl FnOnce(u64)) {
-        let (link, receiver) = channel();
+        let (mut link, receiver) = channel();
+        link.attachment_manifest = self.attachment_manifest;
         let signals = link.signals.clone();
         (link, move |id| {
             let (task, writer) = self.task(id, events, liveness, options);
@@ -273,6 +276,7 @@ impl Conn {
         options: LinkOptions,
     ) -> (Task, OwnedWriteHalf) {
         let Conn {
+            attachment_manifest: _,
             reader,
             writer,
             decoder,
@@ -365,6 +369,7 @@ pub fn channel() -> (Link, mpsc::UnboundedReceiver<Command>) {
     let (commands, receiver) = mpsc::unbounded_channel();
     (
         Link {
+            attachment_manifest: false,
             commands,
             stream: Default::default(),
             signals: Default::default(),
@@ -392,6 +397,7 @@ struct PendingSignals {
 /// A running link's handle.
 #[derive(Clone)]
 pub struct Link {
+    pub(super) attachment_manifest: bool,
     commands: mpsc::UnboundedSender<Command>,
     stream: Arc<Mutex<host_tabs::StreamQueue>>,
     signals: Arc<Signals>,

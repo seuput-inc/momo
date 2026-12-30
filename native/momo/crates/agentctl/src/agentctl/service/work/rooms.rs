@@ -14,7 +14,9 @@
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
 //! - Stop (`roomStop {id, bot?}`) stops active queues. Only `{id, bot, seq}` cancels a saved question.
 
+mod folders;
 mod membership;
+pub(super) mod owner_folders;
 
 use std::path::Path;
 
@@ -29,7 +31,7 @@ use super::bots::new_id;
 use super::bots_share::Across;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
-use super::room_runs::{RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
+use super::room_runs::{MemberPost, RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
 use super::room_ui::RoomUi;
 use crate::agentctl::journal::bots::{BotRecord, specialty};
 use crate::agentctl::journal::rooms::{
@@ -109,7 +111,7 @@ fn away_groups(across: &Across, bot: &Member) -> Vec<AwayGroup> {
     shared.chain(legacy).collect()
 }
 
-fn version(data: impl Serialize) -> String {
+pub(super) fn version(data: impl Serialize) -> String {
     crate::sha256_hex(&serde_json::to_vec(&data).expect("room context"))
 }
 
@@ -767,6 +769,10 @@ impl AgentControl {
         let Some(room_id) = self.rooms().find(id).map(|room| room.id.clone()) else {
             return refuse(GONE, "That group is gone.");
         };
+        let folders = request.get("folders").is_some();
+        if folders && (room_id != id || message_id.is_none()) {
+            return fail("Missing group folder destination.");
+        }
         // Only one request may take these uploads. A retry can arrive after the move
         // but before the post exists. Never hold the journal across an await.
         let _posting = match &message_id {
@@ -778,16 +784,45 @@ impl AgentControl {
             let Some(room) = rooms.find(&room_id) else {
                 return refuse(GONE, "That group is gone.");
             };
-            if message_id.as_ref().is_some_and(|id| room.has_post(id)) {
+            if let Some(id) = &message_id
+                && room.has_post(id)
+            {
+                let old = room
+                    .messages
+                    .iter()
+                    .find(|post| post.id == *id)
+                    .and_then(|post| post.member_files.as_ref());
+                if folders != old.is_some()
+                    || old.is_some_and(|files| {
+                        files.owner.is_none()
+                            || files.request != owner_folders::fingerprint(request, from)
+                    })
+                {
+                    return fail("This message id already belongs to a different post.");
+                }
                 return Ok(false);
             }
             room.clone()
         };
         // Before its files leave the uploads: a refused post can be sent again.
+        let asked = self.asked_members(&room, text);
         if let Some((device, name)) = from {
-            self.takes_all(&self.asked_members(&room, text), device, name)?;
+            self.takes_all(&asked, device, name)?;
         }
+        let member_files = if folders {
+            Some(self.owner_post_folders(request, from, &asked).await?)
+        } else {
+            None
+        };
         let attachments = self.take_room_files(&room.id, request).await?;
+        let current = self.asked_members(&room, text);
+        if folders
+            && (self.owner_folder_plan(request, from)?["plan"] != request["folderPlan"]
+                || version(&asked) != version(&current))
+        {
+            return fail("The group changed before posting the folders.");
+        }
+        let asked = current;
         let now = self.now();
         let message = RoomMessage {
             id: message_id.unwrap_or_else(|| new_id("post")),
@@ -795,13 +830,13 @@ impl AgentControl {
             author: "owner".to_owned(),
             text: text.to_owned(),
             attachments,
+            member_files,
             ..RoomMessage::default()
         };
-        let asked = self.asked_members(&room, text);
         if let Some((device, name)) = from {
             self.takes_all(&asked, device, name)?;
         }
-        self.room_ask(&room.id, message, asked)
+        self.room_ask(&room, message, asked)
     }
 
     /// The room's members, in member order: this computer's bots, and a paired host's from the copy kept of it.
@@ -854,6 +889,13 @@ impl AgentControl {
         let Some(bot) = member else {
             return fail("momo_room works in a bot's chat");
         };
+        let attached = args
+            .attachments
+            .as_ref()
+            .is_some_and(|list| !list.is_empty());
+        if (attached || args.request_id.is_some()) && args.action != "post" {
+            return fail("Only a group post can carry attachments or a request id.");
+        }
         if matches!(args.action.as_str(), "create" | "invite") {
             return self.room_membership(caller, &bot, &args).await;
         }
@@ -925,6 +967,9 @@ impl AgentControl {
         }
         let Some(room) = room else {
             if let Some(group) = group {
+                if attached {
+                    return self.post_folders_away(&bot, caller, &group, &args).await;
+                }
                 return self.room_tool_away(&bot, caller, &group, &args).await;
             }
             return fail(format!(
@@ -970,6 +1015,12 @@ impl AgentControl {
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
+                let (said, mut post) = if attached {
+                    self.local_folder_post(&room, caller, &bot, said, &args)
+                        .await?
+                } else {
+                    (said, MemberPost::default())
+                };
                 let mut ui = if own
                     && let Some((ask, _)) = self.room_current(&room, &bot.id)
                     && let Some(turn) = self.room_turn(&ask)
@@ -991,8 +1042,10 @@ impl AgentControl {
                     RoomUi::default()
                 };
                 let text = ui.complete(text);
-                let handed = self.member_post(&room.id, &bot, &text, None, said, ui)?;
-                Ok(match handed.len() {
+                post.ui = ui;
+                let id = post.id.clone();
+                let handed = self.member_post(&room.id, &bot, &text, said, post)?;
+                let mut answer = match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
                         room.name
@@ -1008,7 +1061,15 @@ impl AgentControl {
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
-                })
+                };
+                if let Some(id) = id
+                    && let Some(notice) =
+                        self.local_folder_notice(&room.id, &id, &bot, caller).await
+                {
+                    answer.push('\n');
+                    answer.push_str(&notice);
+                }
+                Ok(answer)
             }
             other => fail(format!("momo_room has no action {other}.")),
         }
@@ -1248,7 +1309,17 @@ impl AgentControl {
             "" if ui.visible => "",
             text => post_text(Some(text))?,
         };
-        self.member_post(&room.id, &member, body, id, said, ui)?;
+        self.member_post(
+            &room.id,
+            &member,
+            body,
+            said,
+            MemberPost {
+                id,
+                ui,
+                ..Default::default()
+            },
+        )?;
         Ok(json!({ "posted": true }))
     }
 }
@@ -1256,7 +1327,21 @@ impl AgentControl {
 /// The text of the owner's post `request`, trimmed: refused when it says nothing, or more than a post holds.
 pub(super) fn owner_post(request: &Value) -> R<&str> {
     let text = request["text"].as_str().unwrap_or("").trim();
-    let files = request["attachments"].as_array().map_or(0, Vec::len);
+    let mut files = request["attachments"].as_array().map_or(0, Vec::len);
+    if request.get("folders").is_some() || request.get("folderPlan").is_some() {
+        let Some(folders) = request["folders"].as_array().filter(|f| !f.is_empty()) else {
+            return fail("Missing group folders.");
+        };
+        if !request["folderPlan"].is_string() || !request["messageId"].is_string() {
+            return fail("Missing group folder confirmation.");
+        }
+        files = if request["attachments"] == json!([null]) {
+            request["uploadedFiles"].as_array().map_or(0, Vec::len)
+        } else {
+            files
+        };
+        files += folders.len();
+    }
     if text.is_empty() && files == 0 {
         return fail("A post needs text or a file.");
     }

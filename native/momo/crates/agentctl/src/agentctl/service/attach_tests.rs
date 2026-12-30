@@ -20,7 +20,7 @@ fn b64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
-fn rig(
+pub(super) fn rig(
     id: u64,
     state: Value,
     caps: Caps,
@@ -44,7 +44,7 @@ const PDF: &[u8] = b"%PDF-1.4 a report";
 
 /// A caller's omp: `/w/shot.png` and `image 1` are the picture, `/w/doc.pdf` the file, `/w/same.pdf` the same bytes
 /// again, `/w/big.bin` is over the limit, anything else is missing.
-fn omp(method: &str, args: &Value) -> Result<Value, String> {
+pub(super) fn omp(method: &str, args: &Value) -> Result<Value, String> {
     match method {
         "args.parse" => Ok(json!({ "ok": true, "args": args["args"] })),
         "command" => {
@@ -98,7 +98,7 @@ fn omp(method: &str, args: &Value) -> Result<Value, String> {
     }
 }
 
-fn commands(asked: &Asked, kind: &str) -> Vec<Value> {
+pub(super) fn commands(asked: &Asked, kind: &str) -> Vec<Value> {
     asked_with(asked, "command")
         .into_iter()
         .map(|args| args["command"].clone())
@@ -106,7 +106,7 @@ fn commands(asked: &Asked, kind: &str) -> Vec<Value> {
         .collect()
 }
 
-fn files_in(dir: &std::path::Path) -> Files {
+pub(super) fn files_in(dir: &std::path::Path) -> Files {
     Files {
         send_outbox: Some(JournalFile {
             file: Some(dir.join("send-outbox.json")),
@@ -119,7 +119,7 @@ fn files_in(dir: &std::path::Path) -> Files {
     }
 }
 
-fn temp(name: &str) -> tempfile::TempDir {
+pub(super) fn temp(name: &str) -> tempfile::TempDir {
     // Keep the PID and nonce recognizable by disk care if the runner is killed.
     tempfile::Builder::new()
         .prefix(&format!("attach-{name}-{}-", std::process::id()))

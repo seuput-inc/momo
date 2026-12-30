@@ -11,6 +11,7 @@
  */
 import type { BotAppearance } from "./bot-avatar";
 import type { BotDecisionTrace } from "./bot-decision-trace";
+import type { BotFoldersApi } from "./bot-folders";
 import type { IpcAgentBackendId } from "./ipc-types";
 import type { ItemsV2Reply, ItemsV2Request } from "./items-v2";
 import type { SpeedMode } from "./orchestration";
@@ -756,6 +757,8 @@ export type BotsRequest =
 	/** The owner's post; `messageId` makes a resend post once. `attachments`: finished uploads of this page's device. */
 	| {
 			action: "roomPost";
+			/** Completed desktop previews bound to this post. */
+			folders?: { selectionId: string }[];
 			id: string;
 			device?: string;
 			text: string;
@@ -991,6 +994,7 @@ export type BotsAnswer<C extends BotsCall> = C extends {
 											: BotsState;
 
 export interface BotsApi {
+	folders: BotFoldersApi;
 	/** Native owner only. Reads never opt in. Starting is idempotent for the life of this profile's service. */
 	decisionTrace(after?: number): Promise<BotDecisionTrace>;
 	startDecisionTrace(): Promise<BotDecisionTrace>;

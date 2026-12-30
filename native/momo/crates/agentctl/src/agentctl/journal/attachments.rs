@@ -55,7 +55,22 @@ pub struct LandedFile {
     pub file: AttachmentRef,
     pub path: String,
     pub landed_at: f64,
+    /// A folder or a large file instead: Momo holds no bytes of it and never deletes the receiver's copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<Folder>,
 }
+
+/// What another session handed over whole (`service/attach.rs`).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Folder {
+    /// A copy on the receiver's computer. Otherwise both sessions share that computer and the sender's own path.
+    pub copied: bool,
+    /// How much of the selection stayed with the sender, by count. Never a name.
+    pub left_out: Option<String>,
+}
+
+/// What the receiver's file listing calls a folder.
+pub const FOLDER_TYPE: &str = "inode/directory";
 
 /// What a stored message carries: the pictures by reference, and the files as landed.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -108,9 +123,14 @@ impl AttachedSet {
 
     /// The lines of a text that name the files landed for its receiver.
     pub fn attached_lines(&self) -> Vec<String> {
+        let left_out = self
+            .files
+            .iter()
+            .filter_map(|file| file.folder.as_ref()?.left_out.as_deref());
         self.files
             .iter()
             .map(|file| format!("Attached: {}", file.path))
+            .chain(left_out.map(|left| format!("Left out by the sender: {left}")))
             .collect()
     }
 
@@ -125,29 +145,32 @@ impl AttachedSet {
             let n = self.images.len();
             parts.push(format!("{n} image{} inline", if n == 1 { "" } else { "s" }));
         }
-        if !self.files.is_empty() {
-            let n = self.files.len();
-            let paths: Vec<&str> = self.files.iter().map(|file| file.path.as_str()).collect();
-            parts.push(format!(
-                "{n} file{} at {}",
-                if n == 1 { "" } else { "s" },
-                paths.join(", ")
-            ));
+        for (kind, folders) in [("file", false), ("folder", true)] {
+            let paths: Vec<&str> = self
+                .files
+                .iter()
+                .filter(|file| (file.file.mime_type == FOLDER_TYPE) == folders)
+                .map(|file| file.path.as_str())
+                .collect();
+            if !paths.is_empty() {
+                parts.push(format!(
+                    "{} {kind}{} at {}",
+                    paths.len(),
+                    if paths.len() == 1 { "" } else { "s" },
+                    paths.join(", ")
+                ));
+            }
         }
         format!("attached: {count} ({})", parts.join(", "))
     }
 }
 
 /// `text` followed by one `Attached:` line per landed file.
-pub fn with_attached(text: &str, files: &[LandedFile]) -> String {
-    if files.is_empty() {
+pub fn with_attached(text: &str, set: &AttachedSet) -> String {
+    if set.files.is_empty() {
         return text.to_owned();
     }
-    let lines: Vec<String> = files
-        .iter()
-        .map(|file| format!("Attached: {}", file.path))
-        .collect();
-    format!("{text}\n\n{}", lines.join("\n"))
+    format!("{text}\n\n{}", set.attached_lines().join("\n"))
 }
 
 /// What identifies a set of attachments: their SHA-256s, sorted and unique.
@@ -174,12 +197,25 @@ impl AttachmentRef {
 }
 
 impl LandedFile {
+    /// Whether the receiver's copy is surely still there: an upload goes after a day, a folder never.
+    pub fn fresh(&self, now: f64) -> bool {
+        self.folder.is_some() || LandedCache::fresh(self.landed_at, now)
+    }
+
     pub fn to_json(&self) -> Value {
         let Value::Object(mut map) = self.file.to_json() else {
             unreachable!("a ref is an object")
         };
         map.insert("path".into(), self.path.clone().into());
         map.insert("landedAt".into(), js_number(self.landed_at));
+        if let Some(folder) = &self.folder {
+            let mut one = Map::new();
+            one.insert("copied".into(), folder.copied.into());
+            if let Some(left) = &folder.left_out {
+                one.insert("leftOut".into(), left.clone().into());
+            }
+            map.insert("folder".into(), Value::Object(one));
+        }
         Value::Object(map)
     }
 }
@@ -218,10 +254,24 @@ fn read_landed(value: &Value) -> Option<LandedFile> {
     let fields = object(value)?;
     let path = string(fields, "path").filter(|path| chars_between(path, 1, 4096))?;
     let landed_at = fields.get("landedAt")?.as_f64()?;
+    let folder = match fields.get("folder") {
+        None => None,
+        Some(folder) => {
+            let folder = object(folder)?;
+            Some(Folder {
+                copied: folder.get("copied")?.as_bool()?,
+                left_out: match folder.get("leftOut") {
+                    None => None,
+                    Some(left) => Some(left.as_str()?.to_owned()),
+                },
+            })
+        }
+    };
     Some(LandedFile {
         file,
         path: path.to_owned(),
         landed_at,
+        folder,
     })
 }
 

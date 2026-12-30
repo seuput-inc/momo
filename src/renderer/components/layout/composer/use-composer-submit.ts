@@ -51,6 +51,7 @@ export function useComposerSubmit({
 	images,
 	sending,
 	attaching,
+	folderPending,
 	attachFailures,
 	status,
 	isStreaming,
@@ -68,6 +69,7 @@ export function useComposerSubmit({
 	sending: boolean;
 	/** Files are still on their way into the draft, and how many so far did not make it. */
 	attaching: boolean;
+	folderPending?: boolean;
 	attachFailures: number;
 	status: string;
 	isStreaming: boolean;
@@ -103,6 +105,7 @@ export function useComposerSubmit({
 		// `overrideText` sends a freshly computed value (voice dictation submit
 		// trigger) instead of the rendered `text` state, which lags a setText.
 		(overrideText?: string) => {
+			if (folderPending) return;
 			const message = (overrideText ?? text).trim();
 			// A file still landing belongs to this message: the send goes once it is there.
 			if (attaching) {
@@ -528,6 +531,7 @@ export function useComposerSubmit({
 			setFiles,
 			sending,
 			attaching,
+			folderPending,
 			attachFailures,
 			menuLoading,
 			status,
@@ -552,6 +556,10 @@ export function useComposerSubmit({
 	latestSend.current = send;
 	useEffect(() => {
 		const held = heldSend.current;
+		if (folderPending) {
+			heldSend.current = null;
+			return;
+		}
 		if (sending || attaching || menuLoading || !held) return;
 		heldSend.current = null;
 		const landed = held.failures !== undefined;
@@ -559,7 +567,7 @@ export function useComposerSubmit({
 		const words = landed ? withoutReferences : (value: string) => value.trim();
 		if (held.overrideText === undefined && words(text) !== words(held.message)) return;
 		latestSend.current(held.overrideText);
-	}, [sending, attaching, menuLoading, attachFailures, text, files]);
+	}, [sending, attaching, folderPending, menuLoading, attachFailures, text, files]);
 
 	return send;
 }

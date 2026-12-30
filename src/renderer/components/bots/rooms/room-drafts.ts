@@ -7,6 +7,7 @@
  * (`service/work/room_files.rs`).
  */
 import { create } from "zustand";
+import type { FolderTarget } from "../../../../shared/bot-folders";
 import { ROOM_FILES_MAX } from "../../../../shared/bots";
 import { roomFilesTab, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import type { useT } from "../../../lib/i18n";
@@ -20,6 +21,7 @@ import { insertAtSelection } from "../../layout/composer/input-area-utils";
 import { viewerKind } from "../../panels/viewers/file-kind";
 
 type Translate = ReturnType<typeof useT>;
+type RoomTarget = Extract<FolderTarget, { roomId: string }>;
 
 export interface RoomDraftFile {
 	id: string;
@@ -32,6 +34,8 @@ export interface RoomDraftFile {
 	video: boolean;
 	/** Where it landed; absent while it is on its way. */
 	path?: string;
+	/** Owner-approved reference, never a path or an ordinary upload. */
+	folder?: { selectionId: string; messageId: string; text: string; audience: string; stale?: boolean };
 	/** How much of it has landed, 0 to 1; absent for one that goes whole. */
 	share?: number;
 	/** Its way here cannot be cut short. */
@@ -43,6 +47,8 @@ export interface RoomDraft {
 	files: readonly RoomDraftFile[];
 	/** The post on its way, until the core has it. */
 	posting: { messageId: string; text: string; files: readonly RoomDraftFile[] } | null;
+	/** An unchanged failed post can retry its grants or explicitly request new ones. */
+	retryFolders?: boolean;
 	/** A member's name to put in where the caret is, picked outside the box; the box takes it. */
 	mention?: string;
 }
@@ -64,6 +70,21 @@ const draftOf = (room: string): RoomDraft => useRoomDrafts.getState()[room] ?? E
 
 function change(room: string, part: Partial<RoomDraft>): void {
 	const draft = { ...draftOf(room), ...part };
+	// An edit (including a picture reference or a restored post) revokes consent even when later undone.
+	if (draft.files.some(file => file.folder && !file.folder.stale)) {
+		const text = draft.text.trim();
+		const before = returned.get(room);
+		const changedPost = before && before.content !== postContent(text, draft.files);
+		if (changedPost) returned.delete(room);
+		draft.files = draft.files.map(file =>
+			file.folder &&
+			!file.folder.stale &&
+			((changedPost && file.folder.messageId === before.messageId) || file.folder.text !== text)
+				? revokeFolder(file)
+				: file,
+		);
+		if (changedPost) draft.retryFolders = false;
+	} else if (draft.retryFolders) draft.retryFolders = false;
 	const { [room]: _, ...others } = useRoomDrafts.getState();
 	const kept = draft.text || draft.files.length > 0 || draft.posting || draft.mention;
 	useRoomDrafts.setState(kept ? { ...others, [room]: draft } : others, true);
@@ -80,6 +101,30 @@ export function setRoomMention(room: RoomRef, name: string | undefined): void {
 
 export function roomPictures(files: readonly RoomDraftFile[]) {
 	return files.filter(file => file.preview);
+}
+
+function postContent(text: string, files: readonly RoomDraftFile[]) {
+	return JSON.stringify([text, files.map(file => file.id)]);
+}
+
+export function roomFolderTarget(room: RoomRef): RoomTarget {
+	const { text, files } = draftOf(roomKey(room));
+	const bound = files.find(file => file.folder && !file.folder.stale)?.folder;
+	return {
+		roomId: room.id,
+		device: room.device ?? null,
+		messageId: bound?.messageId ?? crypto.randomUUID(),
+		text: text.trim(),
+	};
+}
+
+export function attachRoomFolder(target: RoomTarget, name: string, selectionId: string, audience: string): void {
+	const id = roomKey({ id: target.roomId, device: target.device ?? undefined });
+	const { files } = draftOf(id);
+	const replace = files.find(file => file.folder?.stale && file.name === name);
+	const folder = { selectionId, messageId: target.messageId, text: target.text, audience };
+	const entry = { id: crypto.randomUUID(), key: selectionId, name, folder, whole: true, video: false };
+	change(id, { files: replace ? files.map(file => (file === replace ? entry : file)) : [...files, entry] });
 }
 
 /** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */
@@ -99,8 +144,22 @@ function changeFile(room: string, id: string, next: (file: RoomDraftFile) => Roo
 	change(room, post ? { posting: { ...post, ...part } } : part);
 }
 
-function release({ preview }: RoomDraftFile): void {
+function release({ preview, folder }: RoomDraftFile): void {
 	if (preview) URL.revokeObjectURL(preview);
+	// A completed room grant outlives its picker. Releasing it never deletes a received copy.
+	if (folder && !folder.stale) void window.omp.bots.folders.cancel(folder.selectionId).catch(() => {});
+}
+
+function revokeFolder(file: RoomDraftFile): RoomDraftFile {
+	if (!file.folder || file.folder.stale) return file;
+	release(file);
+	return { ...file, folder: { ...file.folder, stale: true } };
+}
+
+export function reviewRoomFolders(room: RoomRef): void {
+	const key = roomKey(room);
+	returned.delete(key);
+	change(key, { files: draftOf(key).files.map(revokeFolder), retryFolders: false });
 }
 
 /** Takes the file out; one on its way stops, and a post that waited for it comes back to the box. */
@@ -206,12 +265,14 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 	const room = roomKey(to);
 	const { text: written, files, posting } = draftOf(room);
 	const text = written.trim();
-	if (posting || (!text && files.length === 0)) return false;
-	const content = JSON.stringify([text, files.map(file => file.id)]);
+	if (posting || (!text && files.length === 0) || files.length > ROOM_FILES_MAX) return false;
+	const content = postContent(text, files);
 	const before = returned.get(room);
-	const messageId = before?.content === content ? before.messageId : crypto.randomUUID();
+	const bound = files.flatMap(file => file.folder ?? []);
+	const messageId = before?.content === content ? before.messageId : (bound[0]?.messageId ?? crypto.randomUUID());
+	if (bound.some(folder => folder.stale || folder.text !== text || folder.messageId !== messageId)) return false;
 	returned.delete(room);
-	change(room, { text: "", files: [], posting: { messageId, text, files } });
+	change(room, { text: "", files: [], posting: { messageId, text, files }, retryFolders: false });
 	const back = () => {
 		const { text: since, files: added, posting: left } = draftOf(room);
 		returned.set(room, { messageId, content });
@@ -219,7 +280,7 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 		const kept = left?.files ?? [];
 		const next = offsetPictureReferences(since, roomPictures(added).length, roomPictures(kept).length);
 		const both = prependToDraft(left?.text ?? text, next);
-		change(room, { text: both, files: [...kept, ...added], posting: null });
+		change(room, { text: both, files: [...kept, ...added], posting: null, retryFolders: bound.length > 0 });
 		return false;
 	};
 	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));
@@ -230,12 +291,14 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 		const end = ready.findLastIndex(file => file.preview) + 1;
 		const ordered = ready.slice(0, end).sort((a, b) => Number(a.video) - Number(b.video));
 		const attachments = ordered.concat(ready.slice(end)).flatMap(({ path }) => (path ? [{ path }] : []));
+		const folders = bound.map(({ selectionId }) => ({ selectionId }));
 		await useBotsStore.getState().command({
 			action: "roomPost",
 			...toRoom(to),
 			text,
 			messageId,
 			...(attachments.length > 0 && { attachments }),
+			...(folders.length > 0 && { folders }),
 		});
 		change(room, { posting: null });
 		files.forEach(release);

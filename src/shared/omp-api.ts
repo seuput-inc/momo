@@ -311,6 +311,15 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 			},
 		},
 		bots: {
+			folders: {
+				pick: dropped => invoke(BOTS_COMMAND, { action: "folderPick", ...(dropped !== undefined && { dropped }) }),
+				scan: request => invoke(BOTS_COMMAND, { action: "folderScan", request }),
+				start: request => invoke(BOTS_COMMAND, { action: "folderStart", request }),
+				status: id => invoke(BOTS_COMMAND, { action: "folderStatus", id }),
+				cancel: id => invoke(BOTS_COMMAND, { action: "folderCancel", id }),
+				list: () => invoke(BOTS_COMMAND, { action: "folderList" }),
+				remove: key => invoke(BOTS_COMMAND, { action: "folderRemove", key }),
+			},
 			decisionTrace: (after = 0) => invoke(BOTS_COMMAND, { action: "decisionTrace", after }),
 			startDecisionTrace: () => invoke(BOTS_COMMAND, { action: "startDecisionTrace" }),
 			itemsV2: call(ITEMS_V2_QUERY),
