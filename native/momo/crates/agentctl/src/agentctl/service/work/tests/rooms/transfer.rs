@@ -334,6 +334,41 @@ async fn a_member_posts_on_the_new_owner_before_its_first_question() {
 }
 
 #[tokio::test]
+async fn a_member_sends_once_to_an_older_owner_with_or_without_a_question() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let home = mac.home("Cy").await;
+    // v0.18.67 shares the roster but accepts member posts only as notices.
+    let mut feed = win
+        .control
+        .items_answer_to(&json!({"protocol":2,"action":"itemsFeed"}), "to")
+        .await
+        .unwrap();
+    assert_eq!(
+        feed["rooms"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("memberPostReceipt"),
+        Some(json!(true))
+    );
+    let update = json!({"device":"from","name":"from","online":true,"feed":feed});
+    assert_eq!(mac.control.bots_remote(&update)["applied"], true);
+    for text in ["Before", "After"] {
+        if text == "After" {
+            pair.ask_cy().await;
+        }
+        let sent = mac
+            .tool(&home, json!({"action":"post","room":win.room,"text":text}))
+            .await;
+        assert!(sent.contains("cannot confirm"), "{sent}");
+        assert_eq!(win.last().author, mac.ids["Cy"]);
+        assert_eq!(win.last().text, text);
+    }
+    assert!(mac.asked_there("roomMemberPost").is_empty());
+    assert_eq!(win.record().messages.len(), 3);
+}
+
+#[tokio::test]
 async fn a_roster_cannot_authorize_a_wrong_or_removed_member() {
     let pair = Pair::new().await;
     let (win, mac) = (&pair.win, &pair.mac);

@@ -68,7 +68,7 @@ struct AwayGroup {
     name: String,
     device: String,
     device_name: String,
-    shared: bool,
+    confirms_posts: bool,
 }
 
 fn away_groups(across: &Across, bot: &Member) -> Vec<AwayGroup> {
@@ -84,7 +84,7 @@ fn away_groups(across: &Across, bot: &Member) -> Vec<AwayGroup> {
                 name: room["name"].as_str()?.into(),
                 device: device.into(),
                 device_name: host.into(),
-                shared: true,
+                confirms_posts: room["memberPostReceipt"] == true,
             })
         });
     // Older peers only name their groups with a question. Never let a past question
@@ -104,7 +104,7 @@ fn away_groups(across: &Across, bot: &Member) -> Vec<AwayGroup> {
             name: asked.name.clone(),
             device: asked.device.clone(),
             device_name: asked.device_name.clone(),
-            shared: false,
+            confirms_posts: false,
         });
     shared.chain(legacy).collect()
 }
@@ -1156,16 +1156,17 @@ impl AgentControl {
                     }
                     now.or_else(|| across.answered(&bot.id, &group.room, chat))
                 });
-                let elsewhere = answers.is_none() && self.speaks_for_a_group(&bot.id, caller);
+                let standalone = answers.is_none();
+                let elsewhere = standalone && self.speaks_for_a_group(&bot.id, caller);
                 match answers {
                     Some(mail) => post["mailId"] = json!(mail),
                     None => {
                         post["said"] = json!(if elsewhere { "elsewhere" } else { "unasked" });
                     }
                 }
-                // A standalone post has no question receipt. Ask the owner to confirm the
-                // write and its current membership check. Never also send a one-way notice.
-                let sent = if group.shared && post.get("mailId").is_none() {
+                // Pick one transport before sending. A refusal or lost receipt must never
+                // turn into a second attempt through the older one-way notice.
+                let sent = if standalone && group.confirms_posts {
                     post["action"] = json!("roomMemberPost");
                     let reply = self.room_command_on(&group.device, post).await?;
                     if reply["room"] != group.room {
@@ -1192,10 +1193,16 @@ impl AgentControl {
                         group.device_name
                     ));
                 }
+                let receipt = if standalone && !group.confirms_posts {
+                    format!(
+                        "Sent to {} on {}. That version of Momo cannot confirm the post.",
+                        group.name, group.device_name
+                    )
+                } else {
+                    format!("Posted in {} on {}.", group.name, group.device_name)
+                };
                 Ok(format!(
-                    "Posted in {} on {}.{}",
-                    group.name,
-                    group.device_name,
+                    "{receipt}{}",
                     if elsewhere {
                         " A post from another group's question asks nobody."
                     } else {
