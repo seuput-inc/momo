@@ -1,16 +1,55 @@
-//! A private temporary root per lane. Only the host creates a Scratch.
+//! A private temporary root per worker conversation. Only the host creates a Scratch.
 //! Never recover deletion authority from a journal, tool arguments or environment.
-use momo_base::disk::temp_cleanup::worker::{RANDOM, ROOT, owner, private_root};
+use momo_base::disk::temp_cleanup::worker::{self, RANDOM, ROOT, owner, private_root};
 use momo_base::fs::disk::{linked, spelled};
+use momo_base::relock::Relock;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
+    sync::Mutex,
 };
 
 pub const ENV: &str = "MOMO_SCRATCH_DIR";
 
-#[derive(Debug, PartialEq, Eq)]
-pub struct Scratch(PathBuf);
+#[derive(Debug)]
+pub struct Scratch {
+    work: PathBuf,
+    lease: Mutex<Lease>,
+}
+
+#[derive(Debug)]
+struct Lease {
+    marker: PathBuf,
+    identity: String,
+    lock: Option<fs::File>,
+    remove_on_drop: bool,
+}
+
+impl PartialEq for Scratch {
+    fn eq(&self, other: &Self) -> bool {
+        self.work == other.work
+    }
+}
+
+impl Eq for Scratch {}
+
+fn marker_name(session: &str) -> String {
+    format!("session-{}", crate::sha256_hex(session.as_bytes()))
+}
+
+fn intact(slot: &Path, marker: &Path, identity: &str) -> bool {
+    slot.parent().is_some_and(private_root)
+        && owner(slot).is_some()
+        && directory(slot)
+        && directory(&slot.join("work"))
+        && worker::identity(slot).is_ok_and(|id| id == identity)
+        && worker::receipt(marker)
+        && fs::read_dir(slot).is_ok_and(|mut entries| {
+            entries
+                .all(|e| e.is_ok_and(|entry| entry.file_name() == "work" || entry.path() == marker))
+        })
+}
 
 fn directory(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !linked(&m))
@@ -75,14 +114,16 @@ fn remove_directory(path: &Path) -> io::Result<()> {
     }
 }
 
-fn remove_slot(slot: &Path) {
-    if slot.parent().is_some_and(private_root)
-        && owner(slot).is_some()
-        && directory(slot)
-        && let Err(error) = remove_directory(slot)
-        && error.kind() != io::ErrorKind::NotFound
+fn remove_slot(slot: &Path, identity: &str, after_check: impl FnOnce()) {
+    let closed = slot.join(worker::CLOSED);
+    if intact(slot, &closed, identity) && fs::read_to_string(closed).is_ok_and(|id| id == identity)
     {
-        eprintln!("Worker scratch cleanup failed: {error}");
+        after_check();
+        match worker::remove_closed(slot, identity) {
+            Ok(()) => worker::removed(slot, "session-closed"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("Worker scratch cleanup failed: {error}"),
+        }
     }
 }
 
@@ -92,13 +133,22 @@ impl Scratch {
     }
 
     pub(crate) fn remove_copy(&self, target: &Path) -> io::Result<()> {
-        if target.parent() != Some(&self.0) || !self.valid() {
+        if target.parent() != Some(&self.work) || !self.valid() {
             return Err(changed());
         }
         remove_directory(target)
     }
 
     fn new_in(temp: &Path) -> io::Result<Self> {
+        Self::open(temp, None, true)
+    }
+
+    /// Hosted lanes outlive the core. Only an explicit close releases them.
+    pub fn for_session(session: Option<&str>) -> io::Result<Self> {
+        Self::open(&std::env::temp_dir(), session, false)
+    }
+
+    fn open(temp: &Path, session: Option<&str>, remove_on_drop: bool) -> io::Result<Self> {
         let base = fs::canonicalize(temp)?.join(ROOT);
         #[cfg(unix)]
         let created = {
@@ -115,6 +165,43 @@ impl Scratch {
         if !private_root(&base) {
             return Err(changed());
         }
+        let name = session.map(marker_name);
+        if let Some(name) = &name {
+            let mut found = None;
+            for entry in fs::read_dir(&base)? {
+                let slot = entry?.path();
+                if owner(&slot).is_none() || !directory(&slot) {
+                    continue;
+                }
+                let marker = slot.join(name);
+                if !marker.try_exists()? {
+                    continue;
+                }
+                let identity = worker::identity(&slot)?;
+                if found.is_some() || !intact(&slot, &marker, &identity) {
+                    return Err(changed());
+                }
+                let mut file = fs::File::options().read(true).write(true).open(&marker)?;
+                file.try_lock()?;
+                let mut saved = [0; 64];
+                file.read_exact(&mut saved)?;
+                if saved != identity.as_bytes() || !intact(&slot, &marker, &identity) {
+                    return Err(changed());
+                }
+                found = Some(Self {
+                    work: slot.join("work"),
+                    lease: Mutex::new(Lease {
+                        marker,
+                        identity,
+                        lock: Some(file),
+                        remove_on_drop,
+                    }),
+                });
+            }
+            if let Some(dir) = found {
+                return Ok(dir);
+            }
+        }
         let prefix = format!("{}-", std::process::id());
         let mut builder = tempfile::Builder::new();
         builder.prefix(&prefix).rand_bytes(RANDOM);
@@ -124,21 +211,52 @@ impl Scratch {
         if path.to_str().is_none() || !directory(&path) {
             return Err(changed());
         }
+        let identity = worker::identity(root.path())?;
+        let marker = root.path().join(name.as_deref().unwrap_or("pending"));
+        let mut file = fs::File::create_new(&marker)?;
+        file.try_lock()?;
+        file.write_all(identity.as_bytes())?;
         let _ = root.keep();
-        // Other lanes belong to the desktop retirement sweep. Only it can
-        // check their age, policy, open tabs and surviving processes.
-        Ok(Self(path))
+        Ok(Self {
+            work: path,
+            lease: Mutex::new(Lease {
+                marker,
+                identity,
+                lock: Some(file),
+                remove_on_drop,
+            }),
+        })
+    }
+
+    /// The provider can name the conversation after its first prompt.
+    /// Move only the locked receipt, never the path handed to the worker.
+    pub fn bind(&self, session: &str) -> io::Result<()> {
+        let slot = self.work.parent().ok_or_else(changed)?;
+        let next = slot.join(marker_name(session));
+        let mut lease = self.lease.relock();
+        if lease.marker != next {
+            if !intact(slot, &lease.marker, &lease.identity) {
+                return Err(changed());
+            }
+            fs::rename(&lease.marker, &next)?;
+            lease.marker = next;
+        }
+        Ok(())
+    }
+
+    pub fn remove_on_drop(&self, remove: bool) {
+        self.lease.relock().remove_on_drop = remove;
     }
 
     pub fn path(&self) -> String {
-        spelled(&self.0)
+        spelled(&self.work)
     }
 
     pub(crate) fn valid(&self) -> bool {
-        self.0
+        let lease = self.lease.relock();
+        self.work
             .parent()
-            .is_some_and(|slot| slot.parent().is_some_and(private_root) && directory(slot))
-            && directory(&self.0)
+            .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity))
     }
 
     // A rejected deletion must not fall back to an AutoApprove shell. Look for
@@ -223,15 +341,29 @@ impl Scratch {
         {
             return None;
         }
-        let target = self.0.join(name);
+        let target = self.work.join(name);
         (self.valid() && directory(&target)).then_some(target)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let slot = self.0.parent().expect("issued scratch parent").to_owned();
-        cleanup(move || remove_slot(&slot));
+        let mut lease = self.lease.relock();
+        if !lease.remove_on_drop {
+            return;
+        }
+        let slot = self
+            .work
+            .parent()
+            .expect("issued scratch parent")
+            .to_owned();
+        if intact(&slot, &lease.marker, &lease.identity)
+            && fs::rename(&lease.marker, slot.join(worker::CLOSED)).is_ok()
+        {
+            drop(lease.lock.take());
+            let identity = lease.identity.clone();
+            cleanup(move || remove_slot(&slot, &identity, || {}));
+        }
     }
 }
 
@@ -254,12 +386,12 @@ mod tests {
         let keep = outside.path().join("keep");
         fs::create_dir(&keep).unwrap();
         let scratch = Scratch::new_in(temp.path()).unwrap();
-        let copy = scratch.0.join("copy");
+        let copy = scratch.work.join("copy");
         fs::create_dir(&copy).unwrap();
         directory_link(outside.path(), &copy.join("nested"));
         scratch.remove_copy(&copy).unwrap();
         assert!(keep.is_dir() && !copy.exists());
-        directory_link(outside.path(), &scratch.0.join("nested"));
+        directory_link(outside.path(), &scratch.work.join("nested"));
         drop(scratch);
         assert!(keep.is_dir());
         let root = temp.path().join(ROOT);
@@ -275,7 +407,7 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         let keep = outside.path().join("keep");
         fs::create_dir(&keep).unwrap();
-        let copy = scratch.0.join("copy");
+        let copy = scratch.work.join("copy");
         fs::create_dir(&copy).unwrap();
         let target = scratch.target("rm -rf $MOMO_SCRATCH_DIR/copy").unwrap();
         fs::remove_dir(&copy).unwrap();
@@ -284,7 +416,7 @@ mod tests {
         assert!(linked(&fs::symlink_metadata(&copy).unwrap()));
         assert!(keep.exists());
         assert!(scratch.remove_copy(&keep).is_err());
-        assert!(scratch.remove_copy(&scratch.0).is_err());
+        assert!(scratch.remove_copy(&scratch.work).is_err());
     }
 
     #[test]
@@ -323,11 +455,87 @@ mod tests {
     }
 
     #[test]
+    fn worker_scratch_restart_reclaims_the_lease_after_a_process_dies_without_drop() {
+        const CHILD: &str = "MOMO_TEST_SCRATCH_RESTART";
+        if let Some(temp) = std::env::var_os(CHILD) {
+            let dir = Scratch::open(Path::new(&temp), None, false).unwrap();
+            dir.bind("pending-thread").unwrap();
+            dir.bind("provider-thread").unwrap();
+            fs::write(dir.work.join("progress"), dir.path()).unwrap();
+            std::mem::forget(dir);
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .arg("--exact")
+            .arg(std::thread::current().name().unwrap())
+            .env(CHILD, temp.path())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        assert!(child.wait().unwrap().success());
+        let open = || Scratch::open(temp.path(), Some("provider-thread"), false);
+        let dir = open().unwrap();
+        assert_eq!(owner(dir.work.parent().unwrap()), Some(pid));
+        assert_eq!(
+            fs::read_to_string(dir.work.join("progress")).unwrap(),
+            dir.path()
+        );
+        assert!(open().is_err(), "a second lane cannot borrow the lease");
+        let other = Scratch::open(temp.path(), Some("pending-thread"), false).unwrap();
+        assert_ne!(other, dir);
+        other.remove_on_drop(true);
+        drop(other);
+        let work = dir.work.clone();
+        dir.remove_on_drop(true);
+        drop(dir);
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn worker_scratch_replacement_after_the_final_check_survives_cleanup() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = Scratch::open(temp.path(), Some("old"), false).unwrap();
+        let slot = old.work.parent().unwrap().to_owned();
+        let identity = worker::identity(&slot).unwrap();
+        let marker = old.lease.relock().marker.clone();
+        drop(old);
+        fs::rename(marker, slot.join(worker::CLOSED)).unwrap();
+        let other = Scratch::open(temp.path(), Some("other"), false).unwrap();
+        let other_slot = other.work.parent().unwrap().to_owned();
+        fs::write(other.work.join("progress"), "unrelated").unwrap();
+        drop(other);
+        remove_slot(&slot, &identity, || {
+            fs::rename(&slot, temp.path().join("moved")).unwrap();
+            fs::rename(&other_slot, &slot).unwrap();
+        });
+        assert!(
+            slot.join("work/progress").is_file(),
+            "deleted a replacement slot"
+        );
+    }
+
+    #[test]
+    fn worker_scratch_restart_never_adopts_or_deletes_a_replaced_work_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let open = || Scratch::open(temp.path(), Some("worker"), false);
+        let dir = open().unwrap();
+        let work = dir.work.clone();
+        fs::rename(&work, temp.path().join("original")).unwrap();
+        fs::create_dir(&work).unwrap();
+        fs::write(work.join("keep"), "unrelated").unwrap();
+        dir.remove_on_drop(true);
+        drop(dir);
+        assert!(open().is_err());
+        assert_eq!(fs::read_to_string(work.join("keep")).unwrap(), "unrelated");
+    }
+
+    #[test]
     fn creating_a_worker_leaves_exited_owners_to_the_guarded_sweep() {
         const CHILD: &str = "MOMO_TEST_WORKER_SCRATCH_CHILD";
         if let Some(temp) = std::env::var_os(CHILD) {
             let abandoned = Scratch::new_in(Path::new(&temp)).unwrap();
-            fs::create_dir(abandoned.0.join("abandoned")).unwrap();
+            fs::create_dir(abandoned.work.join("abandoned")).unwrap();
             std::mem::forget(abandoned);
             return;
         }
@@ -341,7 +549,7 @@ mod tests {
             .unwrap();
         let pid = child.id();
         assert!(child.wait().unwrap().success());
-        let root = live.0.parent().unwrap().parent().unwrap();
+        let root = live.work.parent().unwrap().parent().unwrap();
         let abandoned = fs::read_dir(root)
             .unwrap()
             .flatten()
@@ -366,10 +574,10 @@ mod tests {
     fn worker_scratch_replaced_by_a_link_never_authorizes_a_delete() {
         let scratch = Scratch::new().unwrap();
         let sibling = Scratch::new().unwrap();
-        let outside = sibling.0.join("copy");
+        let outside = sibling.work.join("copy");
         fs::create_dir(&outside).unwrap();
-        fs::remove_dir(&scratch.0).unwrap();
-        directory_link(&sibling.0, &scratch.0);
+        fs::remove_dir(&scratch.work).unwrap();
+        directory_link(&sibling.work, &scratch.work);
         let command = "rm -rf $MOMO_SCRATCH_DIR/copy";
         assert!(scratch.target(command).is_none());
         assert!(scratch.mentions_deletion(command));
@@ -381,7 +589,7 @@ mod tests {
     fn worker_scratch_cleanup_accepts_only_one_owned_directory() {
         let scratch = Scratch::new().unwrap();
         let other = Scratch::new().unwrap();
-        let child = scratch.0.join("copy");
+        let child = scratch.work.join("copy");
         fs::create_dir(&child).unwrap();
         for command in [
             r#"rm -rf -- "$MOMO_SCRATCH_DIR/copy""#.to_owned(),
@@ -402,15 +610,15 @@ mod tests {
             "Remove-Item -Recurse $env:TEMP",
             "Remove-Item -Recurse $env:MOMO_SCRATCH_DIR/../copy",
             "Remove-Item -Recurse $env:MOMO_SCRATCH_DIR/copy;exit",
-            &format!("rm -rf '{}'", other.0.display()),
+            &format!("rm -rf '{}'", other.work.display()),
         ] {
             assert!(scratch.target(command).is_none(), "{command}");
         }
-        let link = scratch.0.join("link");
-        directory_link(&other.0, &link);
+        let link = scratch.work.join("link");
+        directory_link(&other.work, &link);
         assert!(scratch.target("rm -rf $MOMO_SCRATCH_DIR/link").is_none());
         drop(scratch);
         assert!(!child.exists());
-        assert!(other.0.is_dir());
+        assert!(other.work.is_dir());
     }
 }

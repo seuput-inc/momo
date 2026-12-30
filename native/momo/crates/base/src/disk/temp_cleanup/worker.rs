@@ -1,9 +1,109 @@
 //! Slot layout issued by agent/src/agent/worker_scratch.rs. Never accept
 //! MOMO_SCRATCH_DIR or any other client-provided path as proof.
-use std::{fs, path::Path};
+use crate::disk::saved::entry::{Entry, Kind};
+use crate::fs::disk::{directory_identity, linked};
+use std::{fs, io, path::Path};
 
 pub const ROOT: &str = "momo-worker-scratch";
 pub const RANDOM: usize = 20;
+pub const CLOSED: &str = "closed";
+
+/// Bind the host's receipt to both directories. A replacement at the same
+/// path, or a filesystem without birth times, proves no ownership.
+pub fn identity(slot: &Path) -> io::Result<String> {
+    let id = directory_identity(slot)?;
+    let work = directory_identity(&slot.join("work"))?;
+    if id.ends_with(":?") || work.ends_with(":?") {
+        return Err(io::Error::other("Unknown scratch identity"));
+    }
+    Ok(crate::sha256_hex(format!("{id}/{work}").as_bytes()))
+}
+
+pub fn receipt(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == 64)
+}
+
+fn changed() -> io::Error {
+    io::Error::other("Worker scratch directory changed")
+}
+
+// Never recursively remove the slot by path. Entry walks relative to the
+// checked handles on Unix and denies renames while held on Windows.
+pub fn remove_closed(slot: &Path, expected: &str) -> io::Result<()> {
+    use std::io::Read;
+    let root = slot
+        .parent()
+        .filter(|p| private_root(p))
+        .ok_or_else(changed)?;
+    if owner(slot).is_none() {
+        return Err(changed());
+    }
+    let entry = Entry::at(
+        root,
+        Path::new(slot.file_name().ok_or_else(changed)?),
+        false,
+    )?;
+    let held = entry.open_directory()?;
+    let work = Entry::in_dir(held.try_clone()?, Path::new("work"), false)?;
+    let dir = work.open_directory()?;
+    let closed = Entry::in_dir(held.try_clone()?, Path::new(CLOSED), false)?;
+    let mut marker = closed.file_to_remove()?;
+    let mut saved = [0; 64];
+    marker.read_exact(&mut saved)?;
+    if marker.metadata()?.len() != 64
+        || saved != expected.as_bytes()
+        || identity(slot)? != expected
+        || !entry.still_names(&held)?
+        || !work.still_names(&dir)?
+        || !closed.still_names(&marker)?
+    {
+        return Err(changed());
+    }
+    empty(&dir)?;
+    remove_empty(work, dir)?;
+    if !closed.still_names(&marker)? {
+        return Err(changed());
+    }
+    closed.remove_held(marker)?;
+    drop(closed);
+    remove_empty(entry, held)
+}
+
+fn remove_empty(entry: Entry<'_>, dir: fs::File) -> io::Result<()> {
+    if !entry.still_names(&dir)? {
+        return Err(changed());
+    }
+    drop(dir);
+    entry.remove_empty_directory()
+}
+
+fn empty(dir: &fs::File) -> io::Result<()> {
+    for name in super::plan::children(dir).ok_or_else(changed)? {
+        let child = Entry::in_dir(dir.try_clone()?, &name, false)?;
+        if child.kind()? == Kind::Directory {
+            let held = child.open_directory()?;
+            empty(&held)?;
+            remove_empty(child, held)?;
+        } else {
+            child.remove()?;
+        }
+    }
+    Ok(())
+}
+
+/// The desktop captures core stderr. Only log an issued basename, never
+/// the user's temp path, account or conversation identity.
+pub fn removed(slot: &Path, reason: &str) {
+    use std::io::Write;
+    if owner(slot).is_some()
+        && let Some(name) = slot.file_name().and_then(|n| n.to_str())
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "[worker-scratch] removed {name} reason={reason}"
+        );
+    }
+}
 
 pub fn private_root(path: &Path) -> bool {
     let valid_root = path.file_name().is_some_and(|name| name == ROOT)
@@ -44,7 +144,14 @@ pub(super) fn pid(id: &str) -> Option<u32> {
 
 pub(super) fn abandoned(slot: &Path) -> bool {
     let Some(pid) = owner(slot) else { return false };
-    if pid == std::process::id() {
+    // A dead core (even one killed long ago) says nothing about its
+    // conversations. Retry only explicit closes, including at recheck.
+    let closed = slot.join(CLOSED);
+    if pid == std::process::id()
+        || !fs::symlink_metadata(slot).is_ok_and(|m| m.is_dir() && !linked(&m))
+        || !receipt(&closed)
+        || !identity(slot).is_ok_and(|id| fs::read_to_string(closed).is_ok_and(|s| s == id))
+    {
         return false;
     }
     #[cfg(unix)]
