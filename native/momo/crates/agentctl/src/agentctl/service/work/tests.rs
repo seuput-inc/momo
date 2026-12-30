@@ -1808,7 +1808,9 @@ struct Scratch(std::path::PathBuf);
 
 impl Scratch {
     fn new() -> Scratch {
-        Scratch(crate::fs::disk::make_temp_dir("momo-bots-").unwrap())
+        // macOS often spells the temporary directory through the /var symlink.
+        let root = crate::fs::disk::make_temp_dir("momo-bots-").unwrap();
+        Scratch(crate::fs::disk::spelled(&root.canonicalize().unwrap()).into())
     }
 }
 
