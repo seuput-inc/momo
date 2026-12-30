@@ -238,10 +238,12 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
         secrets: vec![],
     };
     let review = || Preview {
+        chat: None,
         at: Instant::now(),
         selection: None,
         previous: Totals::default(),
         target: Destination {
+            chat_id: None,
             win: owner.win,
             target: target(),
             session: "chat".into(),
@@ -391,6 +393,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let tree = root.join("tree");
     fs::create_dir(&tree).unwrap();
     fs::write(tree.join(".env"), b"fixture").unwrap();
+    fs::write(tree.join(".env.local"), b"excluded").unwrap();
     fs::write(tree.join("file"), b"ok").unwrap();
     let ctx = owner(&root);
     let source = Source {
@@ -467,7 +470,8 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let copy = Path::new(answer["path"].as_str().unwrap());
     assert_ne!(copy, source.path);
     assert_eq!(fs::read(copy.join(".env")).unwrap(), b"fixture");
-    assert_eq!(answer["omitted"]["secrets"], 0);
+    assert_eq!(answer["omitted"]["secrets"], 1);
+    assert!(!copy.join(".env.local").exists());
     let selection = select().await.unwrap().unwrap();
     fs::write(source.path.join(".env"), b"changed").unwrap();
     assert!(matches!(
@@ -480,6 +484,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
 fn draft_limits_include_only_the_completed_copies_still_attached_to_this_tab() {
     use crate::remote::attachments::{MAX_BYTES, MAX_ENTRIES};
     let mut dest = Destination {
+        chat_id: None,
         win: 9057,
         target: target(),
         session: "one".into(),
@@ -548,4 +553,33 @@ async fn a_room_never_falls_back_to_a_tab() {
         reply,
         json!({"ok":false,"error":{"reason":"updateRequired"}})
     );
+}
+
+#[tokio::test]
+async fn a_page_cannot_forward_private_room_grants_or_post_without_the_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = owner(root.path());
+    for request in [
+        json!({"action":"roomPost","folders":[{"transferId":"fake"}]}),
+        json!({"action":"roomPost","folderPlan":"fake"}),
+        json!({"action":"roomPost","folders":[{"selectionId":"stale"}]}),
+        json!({"action":"roomFolderPlan"}),
+        json!({"action":"roomAttachmentStep"}),
+    ] {
+        assert!(
+            super::super::bot_connectors::ipc_bots_command(ctx.clone(), vec![request])
+                .await
+                .is_err()
+        );
+    }
+    assert!(!handles(
+        &json!({"action":"roomPost","attachments":[{"path":"file"}]})
+    ));
+}
+
+#[test]
+fn only_portable_top_level_directories_can_label_a_copy() {
+    for name in ["..", "aux", "a/b", "a\\b", "bad?"] {
+        assert!(!Selection::valid_root_name(name));
+    }
 }

@@ -1,6 +1,7 @@
 //! A folder pick belongs to one desktop window. Only its current preview can be
 //! started, once. No page sends a path to open, a receiver path or a profile.
 use super::{Caller, Handled, IpcContext, shell_request};
+use crate::pool::attachments::{OwnerTarget, owner_target};
 use crate::remote::attachments::{
     Answer, Command, Omissions, Packed, Progress, Refusal, Request, Selection, Sink, Skip, Store,
     StoredStatus, Timing, Totals, deliver,
@@ -67,9 +68,12 @@ enum Action {
 }
 
 pub(super) fn handles(request: &Value) -> bool {
-    request["action"]
-        .as_str()
-        .is_some_and(|name| name.starts_with("folder"))
+    request["action"].as_str().is_some_and(|name| {
+        name.starts_with("folder")
+            || matches!(name, "roomFolderPlan" | "roomAttachmentStep")
+            || (name == "roomPost"
+                && (request.get("folderPlan").is_some() || request.get("folders").is_some()))
+    })
 }
 
 pub(super) fn command(ctx: IpcContext, args: Vec<Value>) -> Handled {
@@ -164,7 +168,9 @@ fn received_label(path: &Path) -> Option<String> {
         .ok()?
         .into_iter()
         .filter(|entry| {
-            matches!(entry.kind, Kind::Dir) && !entry.name.chars().any(char::is_control)
+            matches!(entry.kind, Kind::Dir)
+                && Selection::valid_root_name(&entry.name)
+                && !entry.name.chars().any(char::is_control)
         })
         .map(|entry| entry.name)
         .min()?;
@@ -445,12 +451,14 @@ fn start(owner: Owner, caller: Caller, request: Start) -> Result<Value> {
 struct Preview {
     at: Instant,
     selection: Option<Selection>,
+    chat: Option<OwnerTarget>,
     target: Destination,
     previous: Totals,
 }
 
 #[derive(Clone)]
 struct Destination {
+    chat_id: Option<String>,
     win: i64,
     target: Target,
     session: String,
@@ -500,6 +508,7 @@ impl Destination {
         })?;
         Some(Self {
             win,
+            chat_id: row["botChatId"].as_str().map(str::to_owned),
             target: target.clone(),
             session: match row["sessionPath"].as_str().filter(|s| !s.is_empty()) {
                 Some(path) => path.to_owned(),
@@ -566,7 +575,10 @@ impl Destination {
 
     async fn held(&self) -> Result<()> {
         let current = Self::pin(self.win, &self.target).await?;
-        if current.session != self.session || current.cwd != self.cwd {
+        if current.session != self.session
+            || current.cwd != self.cwd
+            || current.chat_id != self.chat_id
+        {
             return Err(Refusal::AccessDenied);
         }
         Ok(())
@@ -578,25 +590,41 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
     let source = begin(&owner, &request, &id)?;
     let target = Destination::pin(owner.win, &request.target).await?;
     target.authorize(ctx).await?;
+    let chat = match &target.chat_id {
+        Some(bot) => Some(
+            owner_target(
+                owner.win,
+                request.target.tab_id.clone(),
+                bot.clone(),
+                request.target.device.clone(),
+            )
+            .await?,
+        ),
+        None => None,
+    };
     let selection = inspect(&source, &request, &id).await?;
     target.held().await?;
-    let totals = selection
-        .as_ref()
-        .map(Selection::totals)
-        .unwrap_or_default();
     let previous = target.previous(&request.previous_paths);
-    if totals.entries != 0 {
-        previous.with_folder(totals).check()?;
-    }
     let preview_id = id.clone();
     let (selection, answer) = tokio::task::spawn_blocking(move || {
+        let totals = selection
+            .as_ref()
+            .map(Selection::totals)
+            .unwrap_or_default();
+        if totals.entries != 0 {
+            previous.with_folder(totals).check()?;
+        }
         let answer = preview(&preview_id, selection.as_ref(), totals);
-        (selection, answer)
+        Ok::<_, Refusal>((selection, answer))
     })
     .await
-    .map_err(|_| Refusal::Io)?;
+    .map_err(|_| Refusal::Io)??;
+    if let Some(chat) = &chat {
+        chat.held().await?;
+    }
     target.held().await?;
     let review = Preview {
+        chat,
         at: Instant::now(),
         selection,
         target,
@@ -638,6 +666,9 @@ impl Preview {
         report: impl Fn(Progress) + Send + Sync,
     ) -> Result<Value> {
         self.target.authorize(&ctx).await?;
+        if let Some(chat) = &self.chat {
+            chat.held().await?;
+        }
         source.check().await?;
         match self.selection {
             None if request.secrets.is_empty() && request.target.device.is_none() => Ok(
@@ -647,7 +678,12 @@ impl Preview {
             Some(selection) => {
                 let packed = pack(selection, &ctx.caller, &request, self.previous).await?;
                 let totals = packed.offer.totals;
-                let done = transmit(packed, &self.target, &source.name, report).await?;
+                let done = if let Some(chat) = self.chat {
+                    let (path, omitted) = chat.send(packed, source.name, report).await?;
+                    json!({"phase":"complete","kind":"remote","path":path,"omitted":omitted})
+                } else {
+                    transmit(packed, &self.target, &source.name, report).await?
+                };
                 self.target.held().await?;
                 let path = done["path"].as_str().ok_or(Refusal::Integrity)?;
                 self.target.record(path, totals);
