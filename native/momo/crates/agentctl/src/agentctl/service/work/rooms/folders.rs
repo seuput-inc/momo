@@ -90,21 +90,6 @@ impl RoomSink {
             .any(|(device, _, r)| device == self.device && r["id"] == room)
     }
 
-    async fn send(&self, cwd: PathBuf, paths: Vec<String>) -> R<(wire::Delivered, Option<String>)> {
-        if !self.current() {
-            return fail("The group attachment destination changed.");
-        }
-        let folders = Folders::pack(cwd, paths).await.map_err(|e| {
-            Fail::Tool(if self.caller.is_some() {
-                e.local_reason()
-            } else {
-                e.error.reason()
-            })
-        })?;
-        let notice = wire::left_out(&folders.excluded);
-        Ok((self.send_packed(folders.packed).await?, notice))
-    }
-
     async fn send_packed(&self, mut packed: wire::Packed) -> R<wire::Delivered> {
         let destination = scope(&self.target);
         let done = wire::deliver(
@@ -198,13 +183,6 @@ impl AgentControl {
             self.room_attachment_check(&target, device, "the posting computer")
         };
         let check = current()?;
-        if check["posted"] == true {
-            return self
-                .rooms()
-                .find(&room.id)
-                .and_then(|r| r.messages.iter().find(|p| p.id == id)?.member_files.clone())
-                .ok_or_else(|| Fail::other("The group no longer has that post."));
-        }
         let destination = scope(&target);
         let args = json!({"callerTabId":caller.tab_id,"callerExpected":caller.pin(),
             "paths":paths,"destination":destination,"foldersOnly":true});
@@ -336,7 +314,15 @@ impl AgentControl {
         let (Some(sender), Some(receipt)) = (&files.sender, &files.receipt) else {
             return fail("Missing received group folders.");
         };
-        let target = json!({"kind":"post","room":room,"bot":post.author,"id":post.id,"request":files.request});
+        let id = if files.kept_sender.is_some() {
+            post.id
+                .split_once('.')
+                .map_or(post.id.as_str(), |(base, _)| base)
+        } else {
+            &post.id
+        };
+        let target =
+            json!({"kind":"post","room":room,"bot":post.author,"id":id,"request":files.request});
         let destination = scope(&target);
         Ok(match &files.kept_sender {
             Some(kept) => (kept, json!(["group", destination]).to_string(), receipt),
@@ -455,30 +441,33 @@ impl AgentControl {
         } else {
             self.checked_post_paths(caller, bot, args).await?
         };
-        let (id, request) = post_key(
-            &room.id,
-            caller,
-            bot,
-            args,
-            &paths,
-            match said {
-                Said::Answer(seq) => Some(seq.to_string()),
-                _ => None,
-            },
-        )?;
+        let question = match said {
+            Said::Answer(seq) => Some(seq.to_string()),
+            _ => None,
+        };
+        let request = version((&args.text, &paths, question));
+        let mut id = post_id(&room.id, caller, bot, args, &request)?;
         let files = if let Some(device) = caller.device.as_deref() {
-            self.keep_tab_folders(
-                room,
-                caller,
-                bot,
-                device,
-                MemberPostInput {
-                    id: &id,
-                    request,
-                    paths,
-                },
-            )
-            .await?
+            let files = self
+                .keep_tab_folders(
+                    room,
+                    caller,
+                    bot,
+                    device,
+                    MemberPostInput {
+                        id: &id,
+                        request,
+                        paths,
+                    },
+                )
+                .await?;
+            // folderKeep needs a stable destination before it can return the
+            // content-bound receipt. Only implicit posts follow a new receipt.
+            if args.request_id.is_none() {
+                id.push('.');
+                id.push_str(&version(&files.receipt));
+            }
+            files
         } else {
             MemberFiles {
                 paths,
@@ -581,7 +570,13 @@ impl AgentControl {
             return fail("Attachments cannot go to a different group.");
         }
         let paths = self.checked_post_paths(caller, bot, args).await?;
-        let (id, key) = post_key(&group.room, caller, bot, args, &paths, mail.clone())?;
+        // Bind retries to the bytes we will send, including equal-length edits.
+        // The packer already hashes the archive. Keep that same archive for delivery.
+        let folders = Folders::pack(PathBuf::from(&caller.cwd), paths.clone())
+            .await
+            .map_err(|e| Fail::Tool(e.local_reason()))?;
+        let key = version((&args.text, &paths, &mail, &folders.packed.offer));
+        let id = post_id(&group.room, caller, bot, args, &key)?;
         let gate = self.room_post_gate(&group.room, &id);
         let _active = gate.lock().await;
         let mut target = json!({"action":"roomAttachmentCheck","kind":"post","room":group.room,"bot":bot.id,"id":id,"request":key});
@@ -602,8 +597,11 @@ impl AgentControl {
                 question: None,
                 caller: Some(caller.pin()),
             };
-            let (done, left_out) = sink.send(PathBuf::from(&caller.cwd), paths).await?;
-            notice = left_out;
+            if !sink.current() {
+                return fail("The group attachment destination changed.");
+            }
+            notice = wire::left_out(&folders.excluded);
+            let done = sink.send_packed(folders.packed).await?;
             target["omitted"] = json!(done.omitted);
             let receipt = done.id;
             if !self
@@ -860,19 +858,11 @@ fn confirm(target: &Value, answer: &Value) -> R<()> {
     Ok(())
 }
 
-fn post_key(
-    room: &str,
-    caller: &ControlTab,
-    bot: &Member,
-    args: &RoomArgs,
-    paths: &[String],
-    question: Option<String>,
-) -> R<(String, String)> {
-    let key = version((&args.text, paths, question));
-    let request = args.request_id.as_deref().unwrap_or(&key);
+fn post_id(room: &str, caller: &ControlTab, bot: &Member, args: &RoomArgs, key: &str) -> R<String> {
+    let request = args.request_id.as_deref().unwrap_or(key);
     if request.trim().is_empty() || request.len() > 512 {
         return fail("Invalid group attachment request id.");
     }
     let id = version((room, &bot.id, &caller.session_path, request));
-    Ok((format!("folder-{id}"), key))
+    Ok(format!("folder-{id}"))
 }

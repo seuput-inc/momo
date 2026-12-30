@@ -1673,7 +1673,10 @@ impl AgentControl {
             if let Some(old) = current.messages.iter().find(|post| post.id == id) {
                 if old.author == bot.id
                     && old.member_files.as_ref().is_some_and(|saved| {
-                        saved.sender == files.sender && saved.request == files.request
+                        saved.sender == files.sender
+                            && saved.request == files.request
+                            && saved.kept_sender == files.kept_sender
+                            && saved.receipt == files.receipt
                     })
                 {
                     return Ok(Vec::new());

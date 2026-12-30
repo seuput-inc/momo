@@ -1954,6 +1954,44 @@ async fn group_folder_crosses_only_to_the_selected_room_chat_and_back() {
 }
 
 #[tokio::test]
+async fn group_folder_retry_binds_the_remote_post_to_the_packed_contents() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let home = mac.home("Cy").await;
+    let docs = std::path::PathBuf::from(mac.control.bot_named("Cy").unwrap().folder).join("docs");
+    std::fs::create_dir(&docs).unwrap();
+    let file = docs.join("note");
+    std::fs::write(&file, b"one").unwrap();
+    let mut post =
+        json!({"action":"post","room":win.room,"text":"review","attachments":[{"path":"docs"}]});
+    mac.tool(&home, post.clone()).await;
+    mac.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 2);
+    std::fs::write(&file, b"two").unwrap();
+    mac.tool(&home, post.clone()).await;
+    assert_eq!(win.record().last_seq, 3);
+    let copy = |post: RoomMessage| {
+        std::path::PathBuf::from(&post.member_files.unwrap().paths[0]).join("note")
+    };
+    assert_eq!(std::fs::read(copy(win.last())).unwrap(), b"two");
+    post["request_id"] = json!("pinned");
+    mac.tool(&home, post.clone()).await;
+    mac.tool(&home, post.clone()).await;
+    let tab = tab_id(&home);
+    let send = |args| mac.control.run(&tab, "momo_room", args, None);
+    let mut changed = post.clone();
+    changed["text"] = json!("different");
+    assert!(send(changed).await.is_error);
+    std::fs::write(&file, b"new").unwrap();
+    assert!(send(post.clone()).await.is_error);
+    std::fs::write(&file, b"two").unwrap();
+    std::fs::create_dir(docs.join("empty")).unwrap();
+    assert!(send(post).await.is_error);
+    assert_eq!(win.record().last_seq, 4);
+    assert_eq!(std::fs::read(copy(win.last())).unwrap(), b"two");
+}
+
+#[tokio::test]
 async fn interrupted_group_folder_cannot_publish_text_from_an_incomplete_receipt() {
     use momo_remote::remote::attachments::{Answer, Command, Folders, Reply, Request, Source};
     let pair = Pair::new().await;
@@ -2232,6 +2270,25 @@ async fn a_paired_tab_group_folder_is_kept_by_the_host_before_posting() {
     let mail = &team.questions("Ada")[0];
     assert!(mail.contains("received-attachments") && !mail.contains("/h/rex"));
     assert!(mail.contains("1 possible secret") && !mail.contains(".env"));
+    assert!(!send().await.is_error);
+    std::fs::write(source.0.join("docs/a.txt"), b"modified").unwrap();
+    let mut changed = Folders::pack(source.0.clone(), vec!["docs".into()])
+        .await
+        .unwrap();
+    let changed = wire::deliver(
+        &mut changed.packed,
+        &sink,
+        &sender,
+        &destination,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_ne!(changed.id, done.id);
+    answer.lock().unwrap()["id"] = json!(changed.id);
+    assert!(send().await.is_error);
+    assert_eq!(team.record().last_seq, 1);
 }
 
 /// The desktop selection is the only approval in this test. The room receives
