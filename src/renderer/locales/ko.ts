@@ -718,6 +718,7 @@ export const ko: Record<string, string> = {
 	"folders.destinationChanged": "받는 대상이 바뀌었어요. 보내기 전에 폴더를 다시 확인하세요.",
 	"folders.retryPost": "다시 보내거나, 승인이 만료됐다면 폴더를 다시 확인하세요.",
 	"folders.unavailable": "이 채팅은 폴더를 받을 수 없어요.",
+	"folders.webDrop": "놓은 항목을 첨부하지 않았어요. 폴더는 Momo 데스크톱 앱에서 보내세요.",
 	"folders.include": "{name} 포함 · {reason}",
 	"folders.scanning": "폴더 확인 중…",
 	"folders.picking": "폴더 선택",

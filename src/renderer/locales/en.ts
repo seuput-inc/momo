@@ -721,6 +721,7 @@ export const en: Record<string, string> = {
 	"folders.destinationChanged": "The recipient changed. Review the folders again before sending.",
 	"folders.retryPost": "Try sending again, or review the folders if approval has expired.",
 	"folders.unavailable": "This chat can’t receive folders.",
+	"folders.webDrop": "Dropped items weren’t attached. Use the Momo desktop app to send folders.",
 	"folders.include": "Include {name} · {reason}",
 	"folders.scanning": "Checking folder…",
 	"folders.picking": "Choose a folder",

@@ -2053,6 +2053,59 @@ describe("a room's files", () => {
 		}
 	});
 
+	it.each(["directory entry", "missing entry", "relative path"])(
+		"rejects the entire web folder drop (%s) and holds the caption until the warning is closed",
+		async kind => {
+			const web = await import("../../../web/runtime");
+			const runtime = vi.spyOn(web, "webRuntime");
+			vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({ onConnectionState: () => () => {} });
+			const api = Reflect.get(window, "omp");
+			const upload = vi.spyOn(api.fs, "uploadToHost");
+			const pick = vi.fn();
+			Reflect.set(api.bots, "folders", { pick });
+			try {
+				await draw(<BotRoom room={room()} />);
+				await type("Check both");
+				expect(button("Folders and received files")).toBeUndefined();
+				await act(async () => {
+					const event = new Event("drop", { bubbles: true, cancelable: true });
+					const folder = kind === "missing entry" ? new File([], "자료") : named("사진.png");
+					if (kind === "relative path") Reflect.set(folder, "webkitRelativePath", "자료/사진.png");
+					Reflect.set(event, "dataTransfer", {
+						types: ["text/plain", "Files"],
+						files: [named("report.pdf"), folder],
+						items: [
+							{ kind: "string" },
+							{ kind: "file", webkitGetAsEntry: () => ({ isDirectory: false }) },
+							{
+								kind: "file",
+								webkitGetAsEntry: () => (kind === "directory entry" ? { isDirectory: true } : null),
+							},
+						],
+					});
+					$("[data-bot-room-messages]")?.dispatchEvent(event as never);
+				});
+				await key("Enter");
+				expect(pick).not.toHaveBeenCalled();
+				expect(upload).not.toHaveBeenCalled();
+				expect(command).not.toHaveBeenCalled();
+				expect(drafted()).toEqual([]);
+				expect(document.body.textContent).toContain("Dropped items weren’t attached");
+				await click($("[data-bot-room-box] [data-inline-notice] button"));
+				await drag("drop", [named("report.pdf")]);
+				expect(upload).toHaveBeenCalledOnce();
+				expect(drafted()).toEqual(["report.pdf"]);
+				await key("Enter");
+				await flush();
+				expect(command).toHaveBeenCalledWith(expect.objectContaining({ text: "Check both" }));
+			} finally {
+				Reflect.deleteProperty(api.bots, "folders");
+				upload.mockRestore();
+				runtime.mockRestore();
+			}
+		},
+	);
+
 	it("takes a drop anywhere on the room without a native folder bridge", async () => {
 		await draw(<BotRoom room={room()} />);
 		await drag("dragenter", []);

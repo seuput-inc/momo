@@ -5,6 +5,7 @@
  */
 import { type RefObject, useEffect, useRef, useState } from "react";
 import { FILE_DRAG_TYPE, readFileDrag } from "../lib/file-drag";
+import { webRuntime } from "../web/runtime";
 
 /** A drag over a field that takes text keeps the browser's own drop. */
 const overTextField = (event: DragEvent): boolean =>
@@ -78,8 +79,14 @@ export function useFileDrop({
 			}
 			const files = Array.from(transfer.files);
 			// A dropped folder reaches the page as a zero-byte file; only the drop's own entries tell it apart.
+			// DataTransfer.files skips text and URI items, even when they precede a folder.
+			const items = Array.from(transfer.items ?? []).filter(item => item.kind !== "string");
 			const directories = new Set(
-				files.filter((_, index) => transfer.items?.[index]?.webkitGetAsEntry?.()?.isDirectory === true),
+				files.filter((file, index) => {
+					const entry = items[index]?.webkitGetAsEntry?.();
+					// Without an entry a web page can't distinguish a dropped folder from an empty file.
+					return entry?.isDirectory ?? (!!webRuntime() && !file.size);
+				}),
 			);
 			handlers.current.onFiles(files, directories);
 		};
