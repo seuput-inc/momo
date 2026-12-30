@@ -575,9 +575,10 @@ impl AgentControl {
         device: Option<&str>,
         session: Option<&str>,
     ) -> String {
+        let trigger = self.removal_trigger(session);
         let removal = self
             .host
-            .remove_safe_worktree(worktree, device, session, None)
+            .remove_safe_worktree(worktree, device, session, None, trigger)
             .await
             .ok()
             .flatten();

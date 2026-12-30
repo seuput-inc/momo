@@ -228,7 +228,7 @@ async fn resolve(git: &Git, cwd: &str, rev: &str) -> Result<Option<String>, Faul
 /// ref can vouch for automatic removal. Read the remote default locally.
 pub async fn worker_bases(git: &Git, cwd: &str) -> Result<Vec<String>, Fault> {
     let default = crate::disk::cleanup::default_base(git, cwd).await?;
-    integration_bases(git, cwd, default.as_deref(), None).await
+    integration_bases(git, cwd, default.as_deref()).await
 }
 
 /// Enumerating candidates may include local delivery branches too. They
@@ -343,17 +343,15 @@ async fn reachable(git: &Git, repo: &str, tip: &str, base: &str) -> Result<bool,
     Ok(proof.code == 0 && !proof.truncated)
 }
 
-/// The bulk --merged filter takes the union of upstreams. The actual
-/// removal must use just this worker's upstream and the shared bases.
-/// A published copy of any worker is never an integration branch.
+/// Landed means in `dev`, `main` or the remote's default branch, locally or as last fetched. What a worker's own branch
+/// tracks never counts: a commit pushed to any other branch is published, not merged (#1337). The remote copy local
+/// `dev` or `main` tracks counts only under one of those names.
 async fn integration_bases(
     git: &Git,
     cwd: &str,
     default: Option<&str>,
-    worker: Option<&str>,
 ) -> Result<Vec<String>, Fault> {
-    const LOCAL: [&str; 2] = ["refs/heads/dev", "refs/heads/main"];
-    const WORKERS: &str = "refs/heads/momo/agent/";
+    const NAMES: [&str; 2] = ["dev", "main"];
     let safe = |name: &str| {
         !name.is_empty()
             && name != "HEAD"
@@ -371,32 +369,39 @@ async fn integration_bases(
     {
         remote_refs.insert(default.to_owned());
     }
-    let selected = worker.unwrap_or(WORKERS);
-    let local = git.raw(cwd, &[
-        "--no-replace-objects",
-        "for-each-ref",
-        "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remotename)%00%(upstream:remoteref)",
-        LOCAL[0], LOCAL[1], selected,
-    ]).await?;
+    let local = git
+        .raw(
+            cwd,
+            &[
+                "--no-replace-objects",
+                "for-each-ref",
+                "--format=%(refname)%00%(symref)%00%(upstream)%00%(upstream:remotename)",
+                "refs/heads/dev",
+                "refs/heads/main",
+            ],
+        )
+        .await?;
     if local.code != 0 || local.truncated {
-        return Err(branch_error("Could not verify worker upstreams"));
+        return Err(branch_error("Could not verify integration upstreams"));
     }
     let mut bases = Vec::new();
     for row in local.text().lines() {
         let fields: Vec<_> = row.split('\0').collect();
-        let [reference, "", upstream, remote, source] = fields.as_slice() else {
+        let [reference, "", upstream, remote] = fields.as_slice() else {
             continue;
         };
         // for-each-ref also matches nested names under a requested prefix.
-        if LOCAL.contains(reference) {
-            bases.push((*reference).to_owned());
-        } else if !reference.starts_with(WORKERS) || worker.is_some_and(|name| name != *reference) {
+        if !NAMES
+            .iter()
+            .any(|name| *reference == format!("refs/heads/{name}"))
+        {
             continue;
         }
+        bases.push((*reference).to_owned());
         if !matches!(*remote, "" | ".")
-            && let Some(name) = source.strip_prefix("refs/heads/")
-            && safe(name)
-            && *upstream == format!("refs/remotes/{remote}/{name}")
+            && NAMES
+                .iter()
+                .any(|name| *upstream == format!("refs/remotes/{remote}/{name}"))
         {
             remote_refs.insert((*upstream).to_owned());
         }
@@ -423,6 +428,11 @@ async fn integration_bases(
         }
     }
     Ok(bases)
+}
+
+/// The commit `branch` names in the repository at `repo`, or none when there is no such branch.
+pub async fn branch_tip(git: &Git, repo: &str, branch: &str) -> Result<Option<String>, Fault> {
+    resolve(git, repo, &format!("refs/heads/{branch}")).await
 }
 
 /// A freshly-created worker often already points at dev. Shared ancestry
@@ -500,7 +510,7 @@ async fn integrated(
     if row.code != 0 || row.truncated || row.text().trim() != format!("{reference}\0{tip}\0") {
         return Ok(false);
     }
-    for base in integration_bases(git, cwd, default.as_deref(), Some(&reference)).await? {
+    for base in integration_bases(git, cwd, default.as_deref()).await? {
         if reachable(git, cwd, tip, &base).await? {
             return Ok(true);
         }
@@ -3124,15 +3134,12 @@ pub mod tests {
             "refs/remotes/origin/dev",
             "refs/remotes/origin/main",
             "refs/remotes/origin/test",
-            "refs/remotes/central/release/stable",
+            "refs/remotes/central/main",
         ] {
             run(&repo, &["update-ref", base, tip]);
             if base.starts_with("refs/remotes/central/") {
                 assert!(!integrated().await, "unrelated remote");
-                run(
-                    &repo,
-                    &["branch", "--set-upstream-to=central/release/stable", "dev"],
-                );
+                run(&repo, &["branch", "--set-upstream-to=central/main", "dev"]);
             }
             assert!(
                 worker_bases(&git, cwd)
@@ -3148,39 +3155,33 @@ pub mod tests {
         }
     }
 
+    /// #1337: a push to a branch of another name read as a merge, for the worker that tracks it and for every worker
+    /// once local `dev` tracks it.
     #[tokio::test]
-    async fn worker_retirement_respects_only_the_workers_own_upstream() {
+    async fn a_tracked_branch_of_another_name_never_proves_a_merge() {
         use crate::disk::removal_tests_support::{repo_with, run};
         let root = tempfile::tempdir().unwrap();
         let worker = "momo/agent/feature";
-        let other = "momo/agent/unrelated";
         let (repo, tree) = repo_with(root.path(), "feature", worker);
         let git = crate::git::run::test_support::git();
         let cwd = repo.to_str().unwrap();
         let upstream = "refs/remotes/team/release/qa";
         run(&repo, &["remote", "add", "team", "."]);
+        run(&repo, &["branch", "dev"]);
         run(&tree, &["commit", "--allow-empty", "-qm", "feature"]);
         let tip = run(&tree, &["rev-parse", "HEAD"]);
         let tip = tip.trim();
-        run(&repo, &["branch", other, tip]);
         run(&repo, &["update-ref", upstream, tip]);
-        run(
-            &repo,
-            &["branch", "--set-upstream-to=team/release/qa", worker],
-        );
-        let bases = worker_bases(&git, cwd).await.unwrap();
-        assert!(bases.iter().any(|name| name == upstream));
+        for tracking in [worker, "dev"] {
+            let set = "--set-upstream-to=team/release/qa";
+            run(&repo, &["branch", set, tracking]);
+            let bases = worker_bases(&git, cwd).await.unwrap();
+            assert!(!bases.iter().any(|name| name == upstream), "{tracking}");
+            let landed = worker_integrated(&git, cwd, worker, tip).await.unwrap();
+            assert!(!landed, "{tracking}");
+        }
+        run(&repo, &["update-ref", "refs/heads/dev", tip]);
         assert!(worker_integrated(&git, cwd, worker, tip).await.unwrap());
-        assert!(!worker_integrated(&git, cwd, other, tip).await.unwrap());
-        run(&repo, &["update-ref", "-d", upstream]);
-        assert!(
-            !worker_bases(&git, cwd)
-                .await
-                .unwrap()
-                .iter()
-                .any(|name| name == upstream)
-        );
-        assert!(!worker_integrated(&git, cwd, worker, tip).await.unwrap());
     }
 
     #[tokio::test]
