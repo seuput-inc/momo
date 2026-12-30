@@ -321,6 +321,14 @@ it("distinguishes saved conversations, assigned workers and paired bot homes", (
 	}
 });
 
+it("keeps review and merge work distinct from external waits after an idle worker notice", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	const rule = bot.split("\n").find(line => line.includes("momo_item add"));
+	expect(rule).toContain("Use wait only for external blockers");
+	expect(rule).toContain("never change status on Check alone");
+	expect(rule).toContain("keep `working` after work and tests if only review or merge remains");
+});
+
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
 	for (const source of [cases.withSoul, guide("bots"), guide("orchestration"), guide("coordinator")]) {
 		const text = source.replaceAll("`", "");
