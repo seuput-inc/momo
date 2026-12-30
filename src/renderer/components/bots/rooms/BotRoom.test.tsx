@@ -1798,19 +1798,47 @@ describe("a room's files", () => {
 		await type("");
 	});
 
-	it("take a drop anywhere on the room, and never a folder", async () => {
-		await draw(<BotRoom room={room()} />);
-		const drag = (kind: string, files: File[], folder?: File) =>
-			act(async () => {
-				const event = new Event(kind, { bubbles: true, cancelable: true });
-				Reflect.set(event, "dataTransfer", {
-					types: ["Files"],
-					files,
-					items: files.map(file => ({ webkitGetAsEntry: () => ({ isDirectory: file === folder }) })),
-				});
-				$("[data-bot-room-messages]")?.dispatchEvent(event as never);
-				await flush();
+	const drag = (kind: string, files: File[], folder?: File) =>
+		act(async () => {
+			const event = new Event(kind, { bubbles: true, cancelable: true });
+			Reflect.set(event, "dataTransfer", {
+				types: ["Files"],
+				files,
+				items: files.map(file => ({ webkitGetAsEntry: () => ({ isDirectory: file === folder }) })),
 			});
+			$("[data-bot-room-messages]")?.dispatchEvent(event as never);
+			await flush();
+		});
+	it("holds the whole group draft when the computer has no supported group destination", async () => {
+		await import("../../attachments/FolderTransfer");
+		const bots = Reflect.get(window, "omp").bots;
+		const pick = vi.fn();
+		const list = vi.fn(async () => ({ ok: true, items: [] }));
+		Reflect.set(bots, "folders", { pick, list });
+		try {
+			await draw(<BotRoom room={room()} />);
+			await type("Check both");
+			const folder = named("src");
+			await drag("drop", [folder, named("a.csv")], folder);
+			await key("Enter");
+			expect(command).not.toHaveBeenCalled();
+			expect(pick).not.toHaveBeenCalled();
+			expect(drafted()).toEqual(["a.csv"]);
+			expect(document.body.textContent).toContain("can’t receive folders");
+			await click(button("Remove folder from draft"));
+			await click(button("Received files"));
+			expect(list).toHaveBeenCalledOnce();
+			expect(document.body.textContent).toContain("No received files");
+			await click(button("Close"));
+			await click(button("Remove a.csv"));
+			await type("");
+		} finally {
+			Reflect.deleteProperty(bots, "folders");
+		}
+	});
+
+	it("takes a drop anywhere on the room without a native folder bridge", async () => {
+		await draw(<BotRoom room={room()} />);
 		await drag("dragenter", []);
 		expect($(".omp-composer-drop")).not.toBeNull();
 		const folder = named("src");

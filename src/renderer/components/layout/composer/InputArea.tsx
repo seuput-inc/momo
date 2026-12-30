@@ -163,6 +163,7 @@ export function InputArea() {
 	const mountedRef = useRef(true);
 	const regionRef = useRef<HTMLDivElement>(null);
 	const {
+		folders,
 		fileInputRef,
 		onFilesPicked,
 		openFilePicker,
@@ -268,6 +269,7 @@ export function InputArea() {
 		text,
 		images,
 		sending,
+		folderPending: folders.pending,
 		attaching,
 		attachFailures,
 		status: sendStatus,
@@ -287,6 +289,7 @@ export function InputArea() {
 	 */
 	const send = useCallback(
 		(overrideText?: string): boolean => {
+			if (folders.pending) return false;
 			const composer = sessionRuntimeStore<ComposerStore>(runtimeTabId, "composer") ?? useComposerStore;
 			// Edit queued: Send saves the message back into the queue instead of sending the field.
 			if (composer.getState().editingQueued) return queueEdit.save(composer.getState().draft);
@@ -299,7 +302,7 @@ export function InputArea() {
 			if (sent) useNextPromptStore.getState().clear(nextPromptKey);
 			return sent;
 		},
-		[dispatchSend, queueEdit.save, runtimeTabId, nextPromptKey],
+		[dispatchSend, folders.pending, queueEdit.save, runtimeTabId, nextPromptKey],
 	);
 	/** The send of the latest render: a take transcribed later sends what the composer holds then (pictures, mode, run). */
 	const sendRef = useRef(send);
@@ -354,6 +357,7 @@ export function InputArea() {
 		!routeReady ||
 		(sendStatus !== "ready" && sendStatus !== "starting") ||
 		sending ||
+		folders.pending ||
 		pictureSlots.length !== images.length ||
 		!hasDraft;
 	// The toolbar is memoised: its handlers keep their identity while the draft changes.
@@ -494,6 +498,7 @@ export function InputArea() {
 						<ComposerEditBanner onCancel={cancelQueueEdit} />
 						<ComposerRestoredQueue onSettled={focusField} />
 						<ComposerOutbox onSettled={focusField} />
+						{folders.view}
 						<ComposerAttachments
 							onAttachAgain={openFilePicker}
 							pictureSlots={pictureSlots}
@@ -536,6 +541,7 @@ export function InputArea() {
 							composerExcluded={composerMode?.excluded}
 							dictationPhase={dictation.phase}
 							editingQueued={editingQueued !== null}
+							folders={folders.actions}
 							fileInputRef={fileInputRef}
 							onFilesPicked={filesPicked}
 							onMic={dictation.toggle}

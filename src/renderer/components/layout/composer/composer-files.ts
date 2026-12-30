@@ -15,51 +15,15 @@
  */
 
 import { extractFileMentions } from "../../../../shared/file-mentions";
+import { loadChunk } from "../../../lib/chunk-load";
 import type { DraftFile } from "../../../stores/composer";
-import { viewerKind } from "../../panels/viewers/file-kind";
 
-/** Stock auto-read ceiling for a mentioned text file (`MAX_AUTO_READ_TEXT_BYTES`). */
-export const MAX_INLINE_TEXT_BYTES = 5 * 1024 * 1024;
 /**
  * Pictures one message should carry. Neither stock omp nor the providers' APIs publish one number for every model,
  * so this is the point past which the composer warns (it never blocks): a request with more pictures than a
  * provider's per-message cap fails there, after the user hit send.
  */
 export const MAX_COMPOSER_IMAGES = 20;
-/** Bytes sniffed for a NUL to tell text from binary (stock `isProbablyBinary` reads a head too). */
-const BINARY_SNIFF_BYTES = 8000;
-
-/**
- * Documents stock reads through its read tool (markit), never as their bytes: a PDF can hold no NUL in its first
- * 8,000 bytes and would read as text. A remote tab sends them to its computer whatever their head looks like.
- */
-const DOCUMENT_EXTENSIONS = new Set([
-	"pdf",
-	"doc",
-	"docx",
-	"xls",
-	"xlsx",
-	"ppt",
-	"pptx",
-	"odt",
-	"ods",
-	"odp",
-	"rtf",
-	"epub",
-	"hwp",
-	"hwpx",
-]);
-
-/** A file that goes by its path whatever its bytes look like: a document, or a 3D model, often plain text itself. */
-function neverInline(file: File): boolean {
-	return isDocument(file) || viewerKind(file.name) === "model3d";
-}
-
-function isDocument(file: File): boolean {
-	const extension = /\.([^.]+)$/.exec(file.name)?.[1]?.toLowerCase();
-	return file.type === "application/pdf" || (extension !== undefined && DOCUMENT_EXTENSIONS.has(extension));
-}
-
 export type ComposerFileRejection = "empty" | "unreadable" | "notSent" | "remoteFolder";
 
 export interface ComposerFileIntake {
@@ -101,11 +65,6 @@ export interface ComposerFileIntakeOptions {
 	asFiles?: ReadonlySet<File>;
 }
 
-/** An SVG is text the agent reads (a picture attachment of it is no format any provider takes). */
-function attachesAsImage(file: File, options: ComposerFileIntakeOptions): boolean {
-	return file.type.startsWith("image/") && file.type !== "image/svg+xml" && options.asFiles?.has(file) !== true;
-}
-
 const LEADING_PUNCTUATION = /^[`"'([{<]/;
 const TRAILING_PUNCTUATION = /[)\]}>.,;:!?"'`]$/;
 
@@ -121,96 +80,20 @@ export function fileMentionFor(path: string, cwd: string): string {
 	return target.includes('"') ? `@'${target}'` : `@"${target}"`;
 }
 
-function attachmentPath(path: string, cwd: string): string {
+export function attachmentPath(path: string, cwd: string): string {
 	const windows = /^[A-Za-z]:[\\/]|^\\\\/.test(path);
 	const comparable = (value: string) => (windows ? value.replace(/\\/g, "/").toLowerCase() : value);
 	const base = cwd.replace(/[\\/]+$/, "");
 	return base && comparable(path).startsWith(`${comparable(base)}/`) ? path.slice(base.length + 1) : path;
 }
 
-async function readText(file: File): Promise<string | "empty" | "tooLarge" | "binary" | "unreadable"> {
-	if (file.size === 0) return "empty";
-	if (file.size > MAX_INLINE_TEXT_BYTES) return "tooLarge";
-	try {
-		const head = new Uint8Array(await file.slice(0, BINARY_SNIFF_BYTES).arrayBuffer());
-		if (head.includes(0)) return "binary";
-		return await file.text();
-	} catch {
-		return "unreadable";
-	}
-}
+export const loadFileIntake = () => loadChunk(() => import("./composer-file-intake"));
 
-/** Sort files into image attachments, path mentions, inline texts and refusals. */
 export async function intakeComposerFiles(
 	files: readonly File[],
 	options: ComposerFileIntakeOptions,
 ): Promise<ComposerFileIntake> {
-	const intake: ComposerFileIntake = {
-		images: [],
-		paths: [],
-		texts: [],
-		rejected: [],
-		duplicates: 0,
-		get mentions() {
-			return this.paths.map(path => fileMentionFor(path, ""));
-		},
-	};
-	const seen = new Set<string>();
-	for (const file of files) {
-		// A file with no bytes is refused whether it has a path or not (a folder reports zero bytes: it is not a file).
-		if (file.size === 0 && !options.directories?.has(file)) {
-			intake.rejected.push({ name: file.name, reason: "empty" });
-			continue;
-		}
-		if (attachesAsImage(file, options)) {
-			intake.images.push(file);
-			continue;
-		}
-		const mention = (path: string): void => {
-			const target = attachmentPath(path, options.cwd);
-			// The same file twice in one drop or pick is one mention.
-			if (seen.has(target)) intake.duplicates++;
-			else intake.paths.push(target);
-			seen.add(target);
-		};
-		const notSent = (error: unknown): void => {
-			intake.rejected.push({
-				name: file.name,
-				reason: "notSent",
-				message: error instanceof Error ? error.message : String(error),
-				...(error instanceof DOMException && error.name === "AbortError" && { cancelled: true }),
-			});
-		};
-		// A folder on this computer cannot reach a tab running on another one (its path means nothing there).
-		if (options.remote && options.directories?.has(file)) {
-			intake.rejected.push({ name: file.name, reason: "remoteFolder" });
-			continue;
-		}
-		let path: string;
-		try {
-			path = options.remote ? "" : await options.pathFor(file);
-		} catch (error) {
-			notSent(error);
-			continue;
-		}
-		if (path) {
-			mention(path);
-			continue;
-		}
-		// No path to name it by: a document, a 3D model, a binary or an oversized file goes to the computer the tab runs on.
-		const text = neverInline(file) ? "binary" : await readText(file);
-		if (text === "binary" || text === "tooLarge") {
-			try {
-				mention(await options.sendToHost(file));
-			} catch (error) {
-				notSent(error);
-			}
-			continue;
-		}
-		if (text === "empty" || text === "unreadable") intake.rejected.push({ name: file.name, reason: text });
-		else intake.texts.push({ name: file.name, content: text });
-	}
-	return intake;
+	return (await loadFileIntake()).intakeComposerFiles(files, options);
 }
 
 /** Attachment block for a file's text (the TUI paste wrapper, with the file name). */

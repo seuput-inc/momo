@@ -50,6 +50,7 @@ import { useSettingsStore } from "../../../stores/settings";
 import { useTabsStore } from "../../../stores/tabs";
 import { useUiStore } from "../../../stores/ui";
 import { OmpMark } from "../../agent-backends/OmpMark";
+import { type FolderActions, folderMenu } from "../../attachments/folder-menu";
 import { Badge, Button, IconButton, MenuButton, Tooltip } from "../../common";
 import { ModelSpeedIcon, speedNameKey } from "../../settings/ModelLabel";
 import { ProviderMark } from "../../settings/providers/ProviderMark";
@@ -120,6 +121,7 @@ export interface ComposerToolbarProps {
 	touchInput: boolean;
 	/** Open the file chooser for any file (a phone's chooser also offers its photo library and camera). */
 	onOpenFilePicker: () => void;
+	folders?: FolderActions;
 	fileInputRef: RefObject<HTMLInputElement | null>;
 	onFilesPicked: (event: ChangeEvent<HTMLInputElement>) => void;
 	onOpenHistory: () => void;
@@ -154,6 +156,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 	routeReady,
 	touchInput,
 	onOpenFilePicker,
+	folders,
 	fileInputRef,
 	onFilesPicked,
 	onOpenHistory,
@@ -438,6 +441,7 @@ export const ComposerToolbar = memo(function ComposerToolbar({
 						icon: Paperclip,
 						onSelect: () => onOpenFilePicker(),
 					},
+					...(folders ? folderMenu(t, folders) : []),
 					{
 						id: "history",
 						label: t("input.history.title"),

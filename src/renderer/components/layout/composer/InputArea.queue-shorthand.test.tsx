@@ -1898,6 +1898,68 @@ describe("InputArea file intake", () => {
 		(window.omp.fs as unknown as Record<string, unknown>).pathForFile = (file: File) => paths[file.name] ?? "";
 	}
 
+	it("holds the whole draft after a dropped folder is refused, then sends the verified path with existing files", async () => {
+		await import("../../attachments/FolderTransfer");
+		await mountWithPaths({ "notes.md": "/tmp/notes.md" });
+		const scan = vi
+			.fn()
+			.mockResolvedValueOnce({ ok: false, error: { reason: "updateRequired" } })
+			.mockResolvedValueOnce({
+				ok: true,
+				id: "new",
+				kind: "local",
+				excluded: [],
+				problems: [],
+				totals: { entries: 1, bytes: 0 },
+			});
+		const start = vi.fn(async () => ({ ok: true }));
+		Object.assign(window.omp, {
+			bots: {
+				folders: {
+					pick: async () => ({ selectionId: "pick", name: "reports", path: "/local/reports" }),
+					scan,
+					start,
+					status: async () => ({
+						phase: "complete",
+						kind: "local",
+						path: "/tmp/reports",
+						omitted: { secrets: 0, regenerable: 0, links: 0 },
+					}),
+					cancel: async () => ({ ok: true }),
+				},
+			},
+		});
+		await act(async () =>
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, botChatId: "ada" })) })),
+		);
+		await typeInto(findTextarea(), "Read both");
+		await act(async () =>
+			dropFiles(
+				[new File([], "reports"), new File(["a"], "notes.md")],
+				[{ webkitGetAsEntry: () => ({ isDirectory: true }) }, {}],
+			),
+		);
+		await flush();
+		expect(document.body.textContent).toContain("Update Momo");
+		await pressEnter(findTextarea());
+		expect(steer).not.toHaveBeenCalled();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(useComposerStore.getState().draft).toBe("Read both");
+		await click(buttonWithText("Retry")!);
+		await click(buttonWithText("Attach")!);
+		expect(start).toHaveBeenCalledWith({
+			id: "new",
+			target: { tabId: "t0", botId: "ada", device: null },
+			secrets: [],
+		});
+		expect([...useComposerStore.getState().files].sort()).toEqual(["/tmp/reports", "notes.md"]);
+		await pressEnter(findTextarea());
+		await flush();
+		const [body, paths] = steer.mock.calls[0][0].split("\n");
+		expect(body).toBe("Read both");
+		expect(paths.split(" ").sort()).toEqual(["@/tmp/reports", "@notes.md"]);
+	});
+
 	it("turns files and folders dropped from the OS into @path mentions, relative inside the project", async () => {
 		await mountWithPaths({
 			"spec.pdf": "/tmp/docs/spec.pdf",

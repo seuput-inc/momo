@@ -6,7 +6,7 @@
  * above the field until they are posted. Words and files stay in the room's draft (`room-drafts.ts`) while its view is
  * away.
  */
-import { ArrowUp, AtSign, ChevronDown, Cpu, Paperclip, Square, UsersRound } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, Cpu, Inbox, Paperclip, Square, UsersRound } from "lucide-react";
 import {
 	type ClipboardEvent,
 	lazy,
@@ -33,6 +33,7 @@ import { textBesideFiles } from "../../../lib/pasted-files";
 import { roomKey } from "../../../lib/rooms";
 import { focusIsAdrift } from "../../../lib/tab-focus";
 import { toast } from "../../../stores/toast";
+import { useFolderAttach } from "../../attachments/use-folder-attach";
 import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
@@ -151,6 +152,7 @@ export function RoomBox({
 	const picker = useRef<HTMLInputElement>(null);
 	const endPick = useRef<(() => void) | null>(null);
 	const focusField = useCallback(() => field.current?.focus(), []);
+	const folders = useFolderAttach(null, focusField);
 	const attach = async (picked: readonly File[], directories?: ReadonlySet<File>) => {
 		if (away !== undefined)
 			return void toast({ variant: "warning", message: t("bots.groups.away", { device: away }) });
@@ -158,7 +160,7 @@ export function RoomBox({
 		const start = place.current ?? field.current?.selectionStart ?? caret;
 		const end = place.current ?? field.current?.selectionEnd ?? start;
 		focusField();
-		await attachRoomFiles(room, picked, t, directories, {
+		await attachRoomFiles(room, directories ? folders.drop(picked, directories) : picked, t, directories, {
 			start,
 			end,
 			place: next => {
@@ -240,7 +242,7 @@ export function RoomBox({
 		write(next.text, next.caret);
 	};
 	const hasDraft = text.trim() !== "" || files.length > 0;
-	const ready = !posting && away === undefined && hasDraft;
+	const ready = !posting && !folders.pending && away === undefined && hasDraft;
 	const pick = (value: string) => {
 		place.current = value.length;
 		write(value, value.length);
@@ -335,6 +337,7 @@ export function RoomBox({
 						{t("bots.groups.files.drop")}
 					</div>
 				)}
+				{folders.view}
 				<RoomDraftFiles
 					device={room.device}
 					files={files}
@@ -420,6 +423,14 @@ export function RoomBox({
 							input.click();
 						}}
 					/>
+					{folders.actions && (
+						<IconButton
+							className="omp-composer-add"
+							icon={<Inbox />}
+							label={t("folders.inbox")}
+							onClick={folders.actions.inbox}
+						/>
+					)}
 					<input
 						className="hidden"
 						multiple
