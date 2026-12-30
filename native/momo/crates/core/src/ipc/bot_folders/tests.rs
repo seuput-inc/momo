@@ -665,19 +665,40 @@ async fn a_preview_uses_only_the_snapshot_and_never_starts_a_transfer() {
     assert!(matches!(snapshot.pack().await, Err(Refusal::SourceChanged)));
 }
 
-#[tokio::test]
-async fn a_local_tab_id_is_never_used_as_a_remote_handle() {
-    for bot_id in [None, Some("home".into())] {
-        let target = Target {
-            tab_id: "desktop-tab".into(),
-            device: Some("studio".into()),
-            bot_id,
-        };
-        let rows = json!([{"tabId":"desktop-tab","device":"studio","sessionPath":"session","cwd":"/work"}]);
-        let dest = Destination::from_rows(42, &target, &rows).unwrap();
-        assert!(matches!(
-            dest.owner_route().await,
-            Err(Refusal::UpdateRequired)
-        ));
-    }
+#[test]
+fn home_and_ordinary_tabs_keep_their_actual_chat_identity() {
+    let home = Target {
+        tab_id: "window-tab".into(),
+        device: Some("studio".into()),
+        bot_id: Some("ada".into()),
+    };
+    let plain = Target {
+        bot_id: None,
+        ..home.clone()
+    };
+    let state = json!({"remote":[{"device":"studio","bots":[{"id":"ada","home":"session","folder":"/work"}]}]});
+    let mut row =
+        json!({"tabId":"window-tab","device":"studio","sessionPath":"session","cwd":"/work"});
+    let dest = Destination::from_rows(42, &home, &json!([row])).unwrap();
+    assert!(dest.registered(&state));
+    assert_eq!(dest.chat_id, None);
+    assert!(
+        !Destination::from_rows(42, &plain, &json!([row]))
+            .unwrap()
+            .registered(&state)
+    );
+    row["botChatId"] = json!("ada");
+    let chat = Destination::from_rows(42, &home, &json!([row])).unwrap();
+    assert_eq!(chat.chat_id.as_deref(), Some("ada"));
+    assert!(Destination::from_rows(42, &plain, &json!([row])).is_none());
+    row["botChatId"] = Value::Null;
+    row["sessionPath"] = json!("ordinary");
+    let ordinary = Destination::from_rows(42, &plain, &json!([row])).unwrap();
+    assert_eq!(ordinary.chat_id, None);
+    assert!(ordinary.registered(&state));
+    assert!(
+        !Destination::from_rows(42, &home, &json!([row]))
+            .unwrap()
+            .registered(&state)
+    );
 }

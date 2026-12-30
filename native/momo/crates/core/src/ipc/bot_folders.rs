@@ -488,9 +488,7 @@ impl Bound {
     async fn check(&self, ctx: &IpcContext) -> Result<()> {
         match self {
             Self::Tab(target, chat) => {
-                if let Some(chat) = chat {
-                    chat.held().await?;
-                }
+                chat.as_ref().ok_or(Refusal::AccessDenied)?.held().await?;
                 target.held().await
             }
             Self::Room(plan) => plan.check(ctx).await,
@@ -614,24 +612,17 @@ impl Destination {
         self.held().await
     }
 
-    async fn owner_route(&self) -> Result<Option<OwnerTarget>> {
-        // The local tab ID is not a host address. Only the pool can resolve
-        // the remote handle and bind it to the original session generation.
-        let Some(bot) = &self.chat_id else {
-            return if self.target.device.is_none() {
-                Ok(None)
-            } else {
-                Err(Refusal::UpdateRequired)
-            };
-        };
+    async fn owner_route(&self) -> Result<OwnerTarget> {
+        // Home may identify a bot by its registered session alone. Pin the
+        // tab's actual botChatId (None in that case), never the display bot.
+        // The pool owns the remote handle and conversation generation.
         owner_target(
             self.win,
             self.target.tab_id.clone(),
-            bot.clone(),
+            self.chat_id.clone(),
             self.target.device.clone(),
         )
         .await
-        .map(Some)
     }
 
     async fn held(&self) -> Result<()> {
@@ -656,7 +647,7 @@ async fn scan(ctx: &IpcContext, owner: Owner, request: Scan) -> Result<Value> {
             let chat = target.owner_route().await?;
             let previous = target.previous(&request.previous_paths);
             (
-                Bound::Tab(target, chat.map(Box::new)),
+                Bound::Tab(target, Some(Box::new(chat))),
                 tab.device.is_some(),
                 previous,
             )
@@ -746,15 +737,16 @@ impl Preview {
                 .await
                 .map(Completion::Room),
             Bound::Tab(target, chat) => {
+                let chat = chat.ok_or(Refusal::AccessDenied)?;
                 let Some(packed) = packed else {
                     if target.target.device.is_some() {
                         return Err(Refusal::AccessDenied);
                     }
+                    chat.held().await?;
                     return Ok(Completion::Tab(
                         json!({"phase":"complete","kind":"local","path":source.path,"omitted":Omissions::default()}),
                     ));
                 };
-                let chat = chat.ok_or(Refusal::AccessDenied)?;
                 let totals = packed.offer.totals;
                 let (path, omitted) = chat.send(packed, source.name, report).await?;
                 target.held().await?;
