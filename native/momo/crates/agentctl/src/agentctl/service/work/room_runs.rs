@@ -1294,7 +1294,7 @@ impl AgentControl {
             .cloned()
     }
 
-    fn check_local_recipient(&self, room: &RoomRecord, ask: &RoomAsk) -> R<()> {
+    async fn check_local_recipient(&self, room: &RoomRecord, ask: &RoomAsk) -> R<()> {
         let Some(bot) = self
             .room_members_of(room)
             .into_iter()
@@ -1302,7 +1302,15 @@ impl AgentControl {
         else {
             return fail("The group attachment recipient changed.");
         };
-        self.member_files_for(room, ask.seq, &bot).map(drop)
+        let Some(files) = self.member_files_for(room, ask.seq, &bot)? else {
+            return fail("The question lost its attachments.");
+        };
+        // An outbox entry can outlive the folder, the caller's grant or the
+        // original chat. Never resolve a peer's path in a local bot folder.
+        let Some(post) = room.messages.iter().find(|post| post.seq == ask.seq) else {
+            return fail("The group no longer has that question.");
+        };
+        self.check_member_folders(&post.author, files).await
     }
 
     /// Hands a kept question to the tab `tab_id` of its chat, under the member's gate. Its answer, when the chat took it:
@@ -1333,16 +1341,16 @@ impl AgentControl {
                 return None;
             }
         };
-        // While they were read the owner may have made the chat the home chat, stopped the room or begun a turn.
-        let (turn, tab) = self.room_ready(ask, tab_id, mail)?;
         if !turn.delivered
             && let Some(room) = self.room_with_member_files(ask)
-            && let Err(error) = self.check_local_recipient(&room, ask)
+            && let Err(error) = self.check_local_recipient(&room, ask).await
         {
             self.room_end(ask, "failed", Some(error.message()));
             self.bots_changed();
             return None;
         }
+        // While the files were checked the owner may have stopped the room or changed the chat.
+        let (turn, tab) = self.room_ready(ask, tab_id, mail)?;
         if (turn.restored || !turn.delivered && !turn.awaiting_receipt)
             && !self.room_attempt(ask, |turn| {
                 turn.retried |= turn.restored;

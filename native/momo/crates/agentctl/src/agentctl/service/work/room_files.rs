@@ -205,6 +205,29 @@ impl AgentControl {
         Ok(answer)
     }
 
+    /// Check the original local sender's scope again at delivery, including a
+    /// recovered mail. A directory replaced by a link must not reach a model.
+    pub(super) async fn check_member_folders(&self, author: &str, files: &MemberFiles) -> R<()> {
+        if files.sender.is_some() {
+            return fail("The group needs a confirmed copy of the remote folders.");
+        }
+        let sender = self.bot_named(author)?;
+        if sender.id != author || sender.moving.is_some() || sender.paused {
+            return fail("The group attachment sender changed.");
+        }
+        for path in &files.paths {
+            let checked = momo_remote::remote::attachments::is_folder(
+                PathBuf::from(&sender.folder),
+                path.clone(),
+            )
+            .await;
+            if !checked.is_ok_and(|actual| actual == Path::new(path)) {
+                return fail("A folder is missing or no longer available to the sending bot.");
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn member_files_for<'a>(
         &self,
         room: &'a RoomRecord,

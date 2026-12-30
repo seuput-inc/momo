@@ -516,7 +516,10 @@ async fn a_member_folder_goes_only_with_the_addressed_task_and_stays_private_on_
 
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
-    let folder = root.0.join("private-folder");
+    let folder = PathBuf::from(team.control.bot_named("Ada").unwrap().folder)
+        .canonicalize()
+        .unwrap()
+        .join("private-folder");
     std::fs::create_dir(&folder).unwrap();
     let path = folder.to_str().unwrap();
     team.post("@Ada check").await;
@@ -611,7 +614,7 @@ async fn a_member_folder_report_cannot_move_to_a_different_leader_before_the_tur
             &bo,
             "Done.",
             Said::Answer(1),
-            with_folder(root.0.to_str().unwrap(), "report"),
+            with_folder(&team.control.bot_named("Bo").unwrap().folder, "report"),
         )
         .unwrap();
     let files = team.last().member_files.unwrap();
@@ -631,4 +634,45 @@ async fn a_member_folder_report_cannot_move_to_a_different_leader_before_the_tur
     .await;
     assert!(team.questions("Cy").is_empty());
     assert_eq!(team.last().member_files, Some(files));
+}
+
+#[tokio::test]
+async fn a_queued_member_folder_is_checked_again_before_its_mail_is_handed_over() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let work = PathBuf::from(team.control.bot_named("Ada").unwrap().folder);
+    let folder = work.canonicalize().unwrap().join("queued-folder");
+    std::fs::create_dir(&folder).unwrap();
+    let ada = team.control.room_members_of(&team.record()).remove(0);
+    let gate = team.control.room_gate(&team.room, &team.ids["Bo"]);
+    let held = gate.lock().await;
+    team.control
+        .member_post(
+            &team.room,
+            &ada,
+            "@Bo inspect",
+            Said::Unasked,
+            with_folder(folder.to_str().unwrap(), "queued"),
+        )
+        .unwrap();
+    std::fs::rename(&folder, work.join("saved")).unwrap();
+    std::fs::write(&folder, b"not a directory").unwrap();
+    drop(held);
+    team.until("folder changed", |team| {
+        team.last().turns[0].state == "failed"
+    })
+    .await;
+    assert!(team.questions("Bo").is_empty());
+    let post = team.last();
+    assert_eq!(post.text, "@Bo inspect");
+    assert!(post.member_files.is_some());
+    assert!(
+        !post.turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("queued-folder")
+    );
 }
