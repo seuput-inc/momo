@@ -14,12 +14,21 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod archive;
+mod export;
 mod files;
+mod folders;
+mod notice;
+mod receiver;
 mod selection;
 mod store;
+mod transfer;
 pub use archive::Packed;
+pub use export::{ExportCommand, ExportReply, ExportRequest, Exported, Exports};
+pub use folders::{Folders, Unsent, is_folder};
+pub use notice::left_out;
 pub use selection::{Excluded, Problem, Selection, Skip};
 pub use store::{Received, Store, StoredItem, StoredStatus};
+pub use transfer::{Answer, Delivered, Progress, Sink, Source, Timing, deliver, transfer_id};
 
 impl From<std::io::Error> for Refusal {
     fn from(_: std::io::Error) -> Self {
@@ -117,8 +126,9 @@ impl Refusal {
     pub fn from_peer_code(code: &str) -> Self {
         match code {
             "unsupported" => Self::UpdateRequired,
-            "remote_offline" | "remote_timeout" => Self::Disconnected,
-            "access_denied" => Self::AccessDenied,
+            // A reconnected host reopens its tabs only after the link is up.
+            "remote_offline" | "remote_timeout" | "timeout" | "unknown_tab" => Self::Disconnected,
+            "access_denied" | "remote_blocked" => Self::AccessDenied,
             _ => Self::Io,
         }
     }
@@ -343,11 +353,13 @@ impl Request {
 }
 
 /// The request id on the link correlates the reply. Received offsets count compressed bytes.
+/// Extracting answers any request while the receiver still unpacks. The sender asks Finish again.
 /// Complete identifies the durable receipt by the transfer id, including on a lost final reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "camelCase", deny_unknown_fields)]
 pub enum Reply {
     Ready { received: u64 },
+    Extracting { written: u64 },
     Complete { sha256: String, omitted: Omissions },
     Cancelled,
     Refused { error: Refusal },

@@ -27,6 +27,9 @@ use crate::server::{Call, Fault, Registry, Reply};
 /// `remote:accounts`' deadline on the host (`pairedAccounts`: a sign-in or a model probe can take a while).
 pub const ACCOUNTS_TIMEOUT_MS: u64 = 120_000;
 
+/// One part of an attachment on a slow link. Packing and unpacking answer sooner and are asked again.
+const ATTACHMENT_STEP_MS: u64 = 120_000;
+
 /// The code a port answer without one reads as (`From<PortError> for Fault`): a plain `Error` in main.
 const UNCODED: &str = "port_error";
 
@@ -108,6 +111,28 @@ pub async fn request(
     timeout_ms: Option<u64>,
 ) -> Result<Value, Fault> {
     on(find(device), method, params, timeout_ms).await
+}
+
+/// One step of an attachment on the link `device` has now. Every reconnect negotiates again, so
+/// the contract is checked for the very link that carries the step. A lost or late answer reads as
+/// Disconnected: the sender then asks what arrived instead of assuming.
+pub async fn attachment_step(
+    device: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, crate::remote::attachments::Refusal> {
+    use crate::remote::attachments::{Refusal, require_contract};
+    let client = match find(device) {
+        Found::Client(client, _) => client,
+        Found::Offline(_) => return Err(Refusal::Disconnected),
+        Found::Unknown => return Err(Refusal::AccessDenied),
+    };
+    let link = client.current_link().ok_or(Refusal::Disconnected)?;
+    require_contract(link)?;
+    client
+        .request_on(Some(link), method, params, Some(ATTACHMENT_STEP_MS))
+        .await
+        .map_err(|error| Refusal::from_peer_code(&error.code))
 }
 
 /// The exception a page used to receive from RemoteDevices.request, including its typed error marker.
