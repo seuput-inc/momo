@@ -1954,6 +1954,59 @@ async fn group_folder_crosses_only_to_the_selected_room_chat_and_back() {
 }
 
 #[tokio::test]
+async fn group_folder_one_way_requires_a_live_question_and_its_own_receipt() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let cy = &mac.ids["Cy"];
+    mac.control
+        .bots_remote(&json!({"device":"from","forget":true}));
+    assert!(mac.control.across().copies.host("from").is_none());
+    let home = win.home("Ada").await;
+    let root = std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder);
+    std::fs::create_dir(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/note"), b"one way").unwrap();
+    let gate = mac.control.room_gate(&win.room, cy).lock_owned().await;
+    win.tool(&home, json!({"action":"post","room":win.room,"text":"@Cy inspect","attachments":[{"path":"docs"}]})).await;
+    let mail = win.mail(2, cy);
+    win.until("owner confirmed the queued question", |team| {
+        mac.kept(&mail) && !team.asked_there("roomAskState").is_empty()
+    })
+    .await;
+    let live = win.asked_there("roomAskState").remove(0);
+    // Drive each subsequent poll explicitly while the automatic watcher is offline.
+    win.goes_offline("to");
+    let original = win.asked_there("roomAsk").remove(0);
+    let receive = |request, device| mac.control.bots_from(request, device, "from", None);
+    assert!(receive(original.clone(), "other").await.is_err());
+    for key in ["folderRoute", "receipts", "author"] {
+        let mut bad = original.clone();
+        bad["groupFolders"][key] = Value::Null;
+        assert!(receive(bad, "from").await.is_err());
+    }
+    let mut wrong = original.clone();
+    wrong["groupFolders"]["receipts"][0] = json!("different");
+    assert!(receive(wrong, "from").await.is_err());
+    let mut changed = original.clone();
+    changed["id"] = json!(mac.ids["Dee"]);
+    assert!(receive(changed, "from").await.is_err());
+    let state = json!({"action":"roomAskState","room":win.room,"id":cy,"mailId":mail});
+    mac.show();
+    drop(gate);
+    let chat = receive(state.clone(), "from").await.unwrap()["chat"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(mac.kept(&mail));
+    assert!(mac.mailed(&tab_id(&chat)).is_empty());
+    assert_eq!(live["folderRoute"], original["groupFolders"]["folderRoute"]);
+    receive(live.clone(), "from").await.unwrap();
+    receive(live, "from").await.unwrap();
+    let messages = mac.mailed(&tab_id(&chat));
+    assert_eq!(messages.len(), 1);
+    assert!(messages[0].contains("received-attachments"));
+}
+
+#[tokio::test]
 async fn group_folder_waits_for_the_original_hosts_fresh_membership() {
     for removed in [false, true] {
         let pair = Pair::new().await;
@@ -1970,7 +2023,11 @@ async fn group_folder_waits_for_the_original_hosts_fresh_membership() {
         )
         .await;
         let mail = win.mail(2, cy);
-        win.until("queued question", |_| mac.kept(&mail)).await;
+        win.until("queued question", |team| {
+            mac.kept(&mail) && team.last().turns[0].delivered
+        })
+        .await;
+        win.goes_offline("to");
         let state = json!({"action":"roomAskState","room":win.room,"id":cy,"mailId":mail});
         let poll = |device| mac.control.bots_from(state.clone(), device, "from", None);
         mac.show();

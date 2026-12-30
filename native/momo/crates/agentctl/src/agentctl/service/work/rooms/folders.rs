@@ -1,7 +1,7 @@
 //! A room exists before any of its chats. The authenticated group command routes
 //! the shared attachment driver to that room or to one member's pending question.
 //! Only the receiving device resolves the receipt into paths.
-use super::super::room_files::member_file_lines;
+use super::super::room_files::{WAIT_FOR_ROSTER, member_file_lines};
 use super::super::room_runs::uncertain_room_ask;
 use super::owner_folders::AddCounts;
 use super::*;
@@ -10,7 +10,7 @@ use momo_remote::remote::attachments::{self as wire, Folders, Refusal, Store};
 use std::path::PathBuf;
 
 fn scope(target: &Value) -> String {
-    version((
+    let base = version((
         "room-folders",
         &target["kind"],
         &target["room"],
@@ -19,7 +19,12 @@ fn scope(target: &Value) -> String {
         &target["author"],
         &target["request"],
         &target["part"],
-    ))
+    ));
+    if target["folderRoute"].is_null() {
+        base
+    } else {
+        version((base, &target["folderRoute"]))
+    }
 }
 
 #[derive(Clone)]
@@ -32,12 +37,12 @@ struct RoomSink {
 }
 
 impl RoomSink {
-    fn current(&self) -> bool {
+    fn current(&self) -> R<bool> {
         let Some(room) = self.target["room"].as_str() else {
-            return false;
+            return Ok(false);
         };
         if self.control.room_writable(room).is_err() || self.control.host.port().is_closed() {
-            return false;
+            return Ok(false);
         }
         if let Some(ask) = &self.question {
             let record = self
@@ -46,31 +51,26 @@ impl RoomSink {
                 .find(room)
                 .filter(|r| r.id == room)
                 .cloned();
-            return record.is_some_and(|r| {
-                self.control.room_turn(ask).is_some_and(|turn| turn.open())
-                    && self.control.room_members_of(&r).iter().any(|m| {
-                        m.id == self.target["bot"]
-                            && m.device.as_ref() == Some(&self.device)
-                            && self
-                                .control
-                                .member_files_for(
-                                    &r,
-                                    self.target["seq"].as_u64().unwrap_or_default(),
-                                    m,
-                                )
-                                .is_ok_and(|files| files.is_some())
-                    })
-            });
+            let Some(record) = record else {
+                return Ok(false);
+            };
+            let route = self.control.folder_route(
+                &record,
+                self.target["seq"].as_u64().unwrap_or_default(),
+                ask,
+                &self.device,
+            )?;
+            return Ok(route == self.target["folderRoute"]);
         }
         let Some(bot) = self.target["bot"].as_str() else {
-            return false;
+            return Ok(false);
         };
         let Some(pin) = &self.caller else {
-            return false;
+            return Ok(false);
         };
         let state = self.control.host.state();
         let Some(tab) = state.tabs.iter().find(|t| pin.held_by(t)) else {
-            return false;
+            return Ok(false);
         };
         let mut across = self.control.across();
         if let Some(mail) = self.target["mailId"].as_str()
@@ -82,12 +82,12 @@ impl RoomSink {
                         && Some(&turn.chat) == tab.session_path.as_ref()
                 }))
         {
-            return false;
+            return Ok(false);
         }
-        across
+        Ok(across
             .copies
             .rooms_of(bot)
-            .any(|(device, _, r)| device == self.device && r["id"] == room)
+            .any(|(device, _, r)| device == self.device && r["id"] == room))
     }
 
     async fn send_packed(&self, mut packed: wire::Packed) -> R<wire::Delivered> {
@@ -102,7 +102,7 @@ impl RoomSink {
         )
         .await
         .map_err(|e| Fail::Tool(e.reason()))?;
-        if !self.current() {
+        if !self.current()? {
             return fail("The group attachment destination changed.");
         }
         Ok(done)
@@ -111,8 +111,12 @@ impl RoomSink {
 
 impl wire::Sink for RoomSink {
     async fn ask(&self, step: wire::Request) -> Result<wire::Answer, Refusal> {
-        if !matches!(step.command, wire::Command::Cancel) && !self.current() {
-            return Err(Refusal::Cancelled);
+        if !matches!(step.command, wire::Command::Cancel) {
+            match self.current() {
+                Ok(true) => {}
+                Err(error) if error.has_code(WAIT_FOR_ROSTER) => return Err(Refusal::Disconnected),
+                _ => return Err(Refusal::Cancelled),
+            }
         }
         let mut request = self.target.clone();
         request["action"] = json!("roomAttachmentStep");
@@ -248,7 +252,12 @@ impl AgentControl {
             }
             return Ok(json!(answer));
         }
-        let check = self.room_attachment_check(&request, device, name)?;
+        let check = match self.room_attachment_check(&request, device, name) {
+            Err(error) if error.has_code(WAIT_FOR_ROSTER) => {
+                return Ok(json!(wire::Answer::from(Refusal::Disconnected)));
+            }
+            result => result?,
+        };
         if request["kind"] == "post"
             && (check["roster"] != request["roster"] || check["posted"] == true)
         {
@@ -610,7 +619,7 @@ impl AgentControl {
                 question: None,
                 caller: Some(caller.pin()),
             };
-            if !sink.current() {
+            if !sink.current()? {
                 return fail("The group attachment destination changed.");
             }
             notice = wire::left_out(&folders.excluded);
@@ -755,8 +764,12 @@ impl AgentControl {
             .iter()
             .find(|m| m.seq == seq)
             .ok_or_else(|| Fail::other("That question is gone."))?;
-        let target = json!({"action":"roomAttachmentCheck","kind":"ask","id":ask.mail_id(),"seq":seq,"room":room.id,"bot":bot.id,"author":post.author});
+        let route = self.folder_route(room, seq, ask, device)?;
+        let target = json!({"action":"roomAttachmentCheck","kind":"ask","id":ask.mail_id(),"seq":seq,"room":room.id,"bot":bot.id,"author":post.author,"folderRoute":route});
         let check = self.room_command_on(device, target.clone()).await?;
+        if check["waitingForRoster"] == true {
+            return refuse(WAIT_FOR_ROSTER, "Waiting for the group's current members.");
+        }
         confirm(&target, &check)?;
         // Repack all copies before sending any part. Only the first sender
         // selected files. Each receipt preserves that selection and its counts.
@@ -830,7 +843,7 @@ impl AgentControl {
             receipts.push(sink.send_packed(archive).await?.id);
         }
         Ok(Some(
-            json!({"author":post.author,"receipts":receipts,"omitted":omitted}),
+            json!({"author":post.author,"receipts":receipts,"omitted":omitted,"folderRoute":route}),
         ))
     }
 
@@ -846,7 +859,7 @@ impl AgentControl {
         if request.get("chat").is_none() || request["files"] != json!([null]) {
             return fail("Group attachments need a dedicated group chat.");
         }
-        let target = json!({"kind":"ask","id":request["mailId"],"room":request["room"],"bot":request["id"],"author":marker["author"]});
+        let target = json!({"kind":"ask","id":request["mailId"],"room":request["room"],"bot":request["id"],"author":marker["author"],"folderRoute":marker["folderRoute"]});
         self.room_attachment_check(&target, device, name)?;
         let receipts = marker["receipts"]
             .as_array()

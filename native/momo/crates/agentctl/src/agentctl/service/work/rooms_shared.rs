@@ -558,7 +558,12 @@ impl AgentControl {
                 request["attachments"] = request["uploadedFiles"].take();
             }
             Some("roomAttachmentCheck") => {
-                return self.room_attachment_check(&request, device, device_name);
+                return match self.room_attachment_check(&request, device, device_name) {
+                    Err(error) if error.has_code(super::room_files::WAIT_FOR_ROSTER) => {
+                        Ok(json!({"room":request["room"],"waitingForRoster":true}))
+                    }
+                    result => result,
+                };
             }
             Some("roomAttachmentStep") => {
                 return self

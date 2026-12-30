@@ -14,12 +14,12 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::fail::{R, fail};
-use super::room_runs::asked_by;
+use super::super::fail::{Fail, R, fail};
+use super::room_runs::{RoomAsk, asked_by};
 use super::rooms::{Member, refuse};
 use crate::agentctl::journal::attachments::{AttachedSet, AttachmentRef, sha256_hex};
 use crate::agentctl::journal::rooms::{FILES_MAX, MemberFiles, RoomFile, RoomRecord};
@@ -27,6 +27,17 @@ use momo_remote::remote::upload_parts;
 use momo_remote::web::uploads;
 
 pub(super) const WAIT_FOR_ROSTER: &str = "room_wait_for_roster";
+
+/// The owning computer's live projection of one open question. Only the
+/// addressed member is marked as local, as in the paired group feed.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FolderRoute {
+    ask: RoomAsk,
+    yours: String,
+    author: String,
+    origin: Option<String>,
+}
 
 /// One part of a file on its way to a paired host. A slow link answers it well within the request's minute.
 const PART: u64 = 2 * 1024 * 1024;
@@ -109,6 +120,57 @@ impl MemberFiles {
 }
 
 impl AgentControl {
+    pub(super) fn folder_route(
+        &self,
+        room: &RoomRecord,
+        seq: u64,
+        ask: &RoomAsk,
+        device: &str,
+    ) -> R<Value> {
+        let Some(post) = room.messages.iter().find(|p| p.seq == seq) else {
+            return fail("That group question is gone.");
+        };
+        let Some(turn) = post
+            .turns
+            .iter()
+            .find(|t| RoomAsk::new(&room.id, seq, t) == *ask && t.open())
+        else {
+            return fail("That group question is no longer open.");
+        };
+        let Some(member) = self
+            .room_members_of(room)
+            .into_iter()
+            .find(|m| m.id == turn.bot && m.device.as_deref() == Some(device))
+        else {
+            return fail("The group attachment recipient changed.");
+        };
+        let Some(files) = self.member_files_for(room, seq, &member)? else {
+            return fail("That group question has no attachments.");
+        };
+        let across = self.across();
+        let current = |host: &str, bot: &str| -> R<()> {
+            let Some(rows) = across.copies.current_bots(host) else {
+                return refuse(WAIT_FOR_ROSTER, "Waiting for the group's current members.");
+            };
+            if !rows.iter().any(|(id, _)| *id == bot) {
+                return fail("The group attachment member changed.");
+            }
+            Ok(())
+        };
+        current(device, &member.id)?;
+        if post.author != "owner"
+            && let Some(origin) = &files.sender
+        {
+            current(origin, &post.author)?;
+        }
+        Ok(json!(FolderRoute {
+            ask: ask.clone(),
+            yours: member.id,
+            author: post.author.clone(),
+            origin: files.sender.clone().filter(|source| source != device)
+        }))
+    }
+
     /// Ask the actual owner before sending anything. This action cannot post, charge
     /// a question or open a chat, including when an older host does not know it.
     pub(super) fn room_attachment_check(
@@ -190,41 +252,72 @@ impl AgentControl {
                     return fail("The group attachment recipient changed.");
                 }
                 Self::takes_messages(&recipient, Some(device), Some(device_name))?;
-                let across = self.across();
-                let Some((_, _, group)) = across
-                    .copies
-                    .rooms_of(bot)
-                    .find(|(host, _, r)| *host == device && r["id"] == room)
-                else {
-                    return fail("The sending computer does not host this bot's group.");
+                let Some(author) = field("author").filter(|a| *a != bot) else {
+                    return fail("Missing group attachment author.");
                 };
+                let route = if request["folderRoute"].is_null() {
+                    None
+                } else {
+                    let route: FolderRoute = serde_json::from_value(request["folderRoute"].clone())
+                        .map_err(|_| Fail::other("Invalid group question route."))?;
+                    if route.yours != bot
+                        || route.author != author
+                        || !route.ask.matches_destination(room, bot, id)
+                        || route
+                            .origin
+                            .as_ref()
+                            .is_some_and(|s| s.trim().is_empty() || s.contains(char::is_control))
+                    {
+                        return fail("The group attachment route changed.");
+                    }
+                    Some(route)
+                };
+                let across = self.across();
                 if across
                     .asked_by(bot, room)
                     .is_some_and(|owner| owner != device)
                 {
                     return fail("That question belongs to another computer.");
                 }
-                // A cached roster identifies the route while offline, but only a
-                // fresh one may authorize a handoff. A missing route fails above.
-                if across.copies.current_bots(device).is_none() {
-                    return refuse(
-                        WAIT_FOR_ROSTER,
-                        "The group's computer has not confirmed its current members.",
-                    );
+                let mut origin = route.as_ref().and_then(|r| r.origin.clone());
+                if across.copies.host(device).is_some() {
+                    if across.copies.current_bots(device).is_none() {
+                        return refuse(
+                            WAIT_FOR_ROSTER,
+                            "The group's computer has not confirmed its current members.",
+                        );
+                    }
+                    let Some((_, _, group)) = across
+                        .copies
+                        .rooms_of(bot)
+                        .find(|(host, _, r)| *host == device && r["id"] == room)
+                    else {
+                        return fail("The sending computer does not host this bot's group.");
+                    };
+                    if author != "owner" {
+                        let Some(sender) = group["roster"]
+                            .as_array()
+                            .and_then(|rows| rows.iter().find(|m| m["id"] == author))
+                        else {
+                            return fail("The attachment author is not in this group.");
+                        };
+                        let mapped = sender["device"].as_str().filter(|source| *source != device);
+                        if route.is_some() && mapped != origin.as_deref() {
+                            return fail("The group attachment author changed computers.");
+                        }
+                        origin = mapped.map(str::to_owned);
+                    }
+                } else {
+                    // Without a reverse subscription the authenticated owner supplies
+                    // the live turn. A remembered question alone cannot authorize it.
+                    if route.is_none() {
+                        return fail("Missing group membership for this question.");
+                    }
+                    drop(across);
+                    self.free_for(Some(device), room, &[bot.to_owned()])?;
                 }
-                if field("author") == Some("owner") {
-                    return Ok(answer);
-                }
-                let Some(author) = field("author").and_then(|author| {
-                    group["roster"]
-                        .as_array()?
-                        .iter()
-                        .find(|m| m["id"] == author && author != bot)
-                }) else {
-                    return fail("The attachment author is not in this group.");
-                };
-                if let Some(origin) = author["device"].as_str().filter(|origin| *origin != device) {
-                    Self::takes_messages(&recipient, Some(origin), Some("the sending computer"))?;
+                if let Some(origin) = origin {
+                    Self::takes_messages(&recipient, Some(&origin), Some("the sending computer"))?;
                 }
             }
             _ => return fail("Invalid group attachment destination."),

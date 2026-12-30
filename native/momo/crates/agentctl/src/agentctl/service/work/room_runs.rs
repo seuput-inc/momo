@@ -118,6 +118,10 @@ impl RoomAsk {
         serde_json::from_value(mail.details.get(ASK_FIELD)?.clone()).ok()
     }
 
+    pub(super) fn matches_destination(&self, room: &str, bot: &str, mail: &str) -> bool {
+        self.room == room && self.bot == bot && self.seq > 0 && self.mail_id() == mail
+    }
+
     /// The mail id of the question: handed over again it is the same mail.
     pub(super) fn mail_id(&self) -> String {
         let suffix = if self.retry { "-retry" } else { "" };
@@ -425,6 +429,13 @@ impl AgentControl {
             let went = match asked {
                 Ok(went) => went,
                 Err(error) => {
+                    if error.has_code(super::room_files::WAIT_FOR_ROSTER)
+                        && self
+                            .room_turn(&ask)
+                            .is_some_and(|turn| turn.recent(self.now()))
+                    {
+                        return;
+                    }
                     // Retiring the service fails outstanding RPCs. Leave the journal for the next one.
                     if self.host.port().is_closed() || error.has_code("port_closed") {
                         return;
@@ -1020,6 +1031,22 @@ impl AgentControl {
                 .collect();
             if !received.is_empty() {
                 state["received"] = json!(received);
+            }
+        }
+        // An unsent one-way question needs fresh evidence on each wake.
+        let pending = self
+            .rooms()
+            .find(&ask.room)
+            .filter(|room| {
+                room.messages
+                    .iter()
+                    .any(|post| post.seq == ask.seq && post.member_files.is_some())
+            })
+            .cloned();
+        if let Some(room) = pending {
+            match self.folder_route(&room, ask.seq, ask, device) {
+                Ok(route) => state["folderRoute"] = route,
+                Err(_) => state["observeOnly"] = json!(true),
             }
         }
         // Continue observing a running leader, but a closed or unconfirmed item review cannot wake it.
