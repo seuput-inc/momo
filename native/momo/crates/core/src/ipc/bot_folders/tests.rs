@@ -583,3 +583,59 @@ fn only_portable_top_level_directories_can_label_a_copy() {
         assert!(!Selection::valid_root_name(name));
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_preview_uses_only_the_snapshot_and_never_starts_a_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let tree = root.join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("file"), b"sample").unwrap();
+    let owner = Owner {
+        win: 9059,
+        profile: root.join("profile"),
+    };
+    let pick = remember(owner.clone(), tree.to_str().unwrap().into())
+        .await
+        .unwrap();
+    let scan = Scan {
+        selection_id: pick["selectionId"].as_str().unwrap().into(),
+        target: target(),
+        previous_paths: vec![],
+        include_dirs: vec![],
+    };
+    let id = uuid();
+    let source = begin(&owner, &scan, &id).unwrap();
+    let plan = inspect(&source, &scan, &id).await.unwrap().unwrap();
+    // Rendering the totals cannot reopen the source, even to create a temporary archive.
+    fs::rename(&tree, root.join("moved")).unwrap();
+    let answer = preview(&id, Some(&plan), plan.totals());
+    assert_eq!(answer["totals"], json!({"entries":2,"bytes":6}));
+    assert!(answer.get("path").is_none());
+    let review = Preview {
+        at: Instant::now(),
+        selection: Some(plan),
+        previous: Totals::default(),
+        chat: None,
+        target: Destination {
+            chat_id: None,
+            win: owner.win,
+            target: target(),
+            session: "chat".into(),
+            cwd: "dummy".into(),
+        },
+    };
+    publish(&owner, &id, review).unwrap();
+    tokio::task::yield_now().await;
+    let snapshot = {
+        let mut picks = PICKS.relock();
+        let mut pick = picks.remove(&scan.selection_id).unwrap();
+        let current = pick.current.as_mut().unwrap();
+        let State::Preview(review) = &mut current.state else {
+            panic!("preview advanced without owner confirmation");
+        };
+        review.selection.take().unwrap()
+    };
+    assert!(!owner.profile.exists());
+    assert!(matches!(snapshot.pack().await, Err(Refusal::SourceChanged)));
+}
