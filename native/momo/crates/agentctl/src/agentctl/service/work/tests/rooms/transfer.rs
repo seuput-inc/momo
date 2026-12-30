@@ -2199,6 +2199,7 @@ async fn a_paired_tab_group_folder_is_kept_by_the_host_before_posting() {
         .map(|(_, args)| args.clone())
         .expect(&failed.text);
     assert_eq!(call["callerExpected"]["device"], "dev-a");
+    assert_eq!(call["foldersOnly"], true);
     let sender = json!(["dev-a", "session-digest"]).to_string();
     let destination = json!(["group", call["destination"]]).to_string();
     let source = Scratch::new();
@@ -2224,7 +2225,7 @@ async fn a_paired_tab_group_folder_is_kept_by_the_host_before_posting() {
     .await
     .unwrap();
     *answer.lock().unwrap() = json!({"ok":true,"copied":true,"sender":sender,"destination":destination,
-        "folders":[{"file":false}],"id":done.id,"leftOut":done.omitted.summary()});
+        "folders":[{"file":false}],"id":done.id,"omitted":done.omitted});
     let posted = send().await;
     assert!(!posted.is_error, "{}", posted.text);
     team.working(&["Ada"], 1).await;
@@ -2305,9 +2306,9 @@ async fn selected_owner_folder(pair: &Pair, approve: bool) -> (Value, std::path:
 }
 
 #[tokio::test]
-async fn owner_selection_never_delivers_only_part_of_a_confirmed_folder() {
+async fn owner_selection_survives_the_group_host_without_approving_anything_else() {
     let pair = Pair::new().await;
-    let (post, copy) = selected_owner_folder(&pair, true).await;
+    let (post, _) = selected_owner_folder(&pair, true).await;
     let win = &pair.win;
     win.control.bots_command(post).await.unwrap();
     win.until("owner selection settled", |team| {
@@ -2316,21 +2317,32 @@ async fn owner_selection_never_delivers_only_part_of_a_confirmed_folder() {
         t.delivered || !t.open()
     })
     .await;
-    let last = win.last();
-    assert_eq!(last.turns[0].state, "failed");
-    assert_eq!(
-        last.turns[0].error.as_deref(),
-        Some("The confirmed folders cannot be forwarded intact.")
+    assert!(
+        win.last().turns[0].delivered,
+        "{:?}",
+        win.last().turns[0].error
     );
-    assert!(!last.turns[0].delivered);
-    assert!(win.asked_there("roomAttachmentStep").is_empty());
-    assert!(win.asked_there("roomAsk").is_empty());
-    assert_eq!(std::fs::read(copy.join(".env")).unwrap(), b"approved");
+    let chat = &win.record().threads[&pair.mac.ids["Cy"]];
+    let mail = pair.mac.mailed(&tab_id(chat));
+    assert_eq!(mail.len(), 1);
+    assert!(mail[0].contains("1 regenerable folder") && !mail[0].contains(".env"));
+    let desktop =
+        serde_json::from_value(json!({"window":1,"key":"w1","nativeWindow":true})).unwrap();
+    let items = momo_remote::remote::attachments::Store::new(&pair.roots[1].0)
+        .list(&desktop)
+        .await
+        .unwrap();
+    let received = items
+        .iter()
+        .find_map(|item| item.directory.as_ref())
+        .unwrap()
+        .join("project");
+    assert_eq!(std::fs::read(received.join(".env")).unwrap(), b"approved");
     assert_eq!(
-        std::fs::read(copy.join("target/output")).unwrap(),
+        std::fs::read(received.join("target/output")).unwrap(),
         b"included"
     );
-    assert!(!copy.join("node_modules").exists());
+    assert!(!received.join("node_modules").exists());
 }
 
 #[tokio::test]
@@ -2350,4 +2362,62 @@ async fn owner_selection_never_relays_a_changed_received_file() {
     }
     assert!(win.asked_there("roomAttachmentStep").is_empty());
     assert!(win.asked_there("roomAsk").is_empty());
+}
+
+#[tokio::test]
+async fn group_folder_bot_relay_preserves_counts_and_rejects_a_changed_copy() {
+    for changed in [false, true] {
+        let mut three = super::paired::Three::new().await;
+        let home = three.mini.home("Rex").await;
+        three.mac.follows("Mac", "Mini", &three.mini).await;
+        three.mac.follows("Mac", "Desk", &three.desk).await;
+        three.mac.group(&["Rex", "Uma"]).await;
+        let (host, sender, recipient) = (&three.mac, &three.mini, &three.desk);
+        sender.follows("Mini", "Mac", host).await;
+        recipient.follows("Desk", "Mac", host).await;
+        let root =
+            std::path::PathBuf::from(sender.control.bot_named("Rex").unwrap().folder).join("docs");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("plain"), b"original").unwrap();
+        std::fs::write(root.join(".env"), b"excluded").unwrap();
+        let hold = host
+            .control
+            .room_gate(&host.room, &recipient.ids["Uma"])
+            .lock_owned()
+            .await;
+        let post = json!({"action":"post","room":host.room,"text":"@Uma review","request_id":"relay","attachments":[{"path":"docs"}]});
+        let result = sender.tool(&home, post).await;
+        assert!(result.contains(".env"));
+        let files = host.last().member_files.unwrap();
+        let copy = std::path::Path::new(&files.paths[0]);
+        assert!(!copy.join(".env").exists());
+        if changed {
+            std::fs::write(copy.join("plain"), b"modified").unwrap();
+        }
+        drop(hold);
+        host.until("relay result", |t| {
+            let last = t.last();
+            let turn = &last.turns[0];
+            turn.delivered || !turn.open()
+        })
+        .await;
+        if changed {
+            assert_eq!(host.last().turns[0].state, "failed");
+            assert!(host.asked_there("roomAttachmentStep").is_empty());
+            assert!(host.asked_there("roomAsk").is_empty());
+        } else {
+            assert!(
+                host.last().turns[0].delivered,
+                "{:?}",
+                host.last().turns[0].error
+            );
+            let (_, mail) = three.asked("Uma").await;
+            assert_eq!(mail.matches("1 possible secret").count(), 1);
+            assert!(!mail.contains(".env") && !mail.contains(copy.to_str().unwrap()));
+            assert_eq!(
+                host.asked_there("roomAsk")[0]["groupFolders"]["omitted"]["secrets"],
+                1
+            );
+        }
+    }
 }
