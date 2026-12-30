@@ -23,6 +23,7 @@
 use crate::relock::Relock;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
@@ -173,6 +174,7 @@ impl CodexRoutes {
 pub struct CodexSharedServer {
     state: ServerState<Self>,
     cli_version: Option<String>,
+    can_accept_commands: OnceLock<bool>,
     rpc_waiters: StdMutex<HashMap<u64, oneshot::Sender<Result<Value, AgentError>>>>,
     routes: StdMutex<CodexRoutes>,
 }
@@ -228,6 +230,7 @@ impl CodexSharedServer {
         Arc::new(Self {
             state: ServerState::new(key, &NEXT_SERVER_ID),
             cli_version,
+            can_accept_commands: OnceLock::new(),
             rpc_waiters: StdMutex::new(HashMap::new()),
             routes: StdMutex::new(CodexRoutes::default()),
         })
@@ -262,7 +265,10 @@ impl CodexSharedServer {
         let timeout = if method == "turn/settings/update" {
             // Optional effort update. Never hold a steer behind an older server.
             std::time::Duration::from_millis(250)
-        } else if method == "turn/steer" {
+        } else if method == "turn/steer"
+            || method == "configRequirements/read"
+            || (method == "config/read" && frame["params"]["includeLayers"] == true)
+        {
             STEER_TIMEOUT
         } else if method == "mcpServer/tool/call" {
             MCP_TOOL_TIMEOUT
@@ -350,6 +356,9 @@ impl CodexSharedServer {
                 };
                 let mut cmd = build_tokio_command(&cmd_spec, Some(&neutral_cwd), env, remove);
                 self.key().restart.apply(&mut cmd);
+                if std::env::var_os(PROXY_MARKER).is_some() {
+                    let _ = self.can_accept_commands.set(false);
+                }
                 let (mut child, tree) = spawn_cli_child(
                     &mut cmd,
                     "codex app-server",
@@ -758,8 +767,18 @@ impl CodexSharedServer {
     }
 
     async fn run_initialize(&self) -> Result<(), AgentError> {
-        self.request(app_server_initialize_frame(self.next_id()))
+        let hello = self
+            .request(app_server_initialize_frame(self.next_id()))
             .await?;
+        // Check the running server, including when a launcher or update changed the binary.
+        let agent = hello["userAgent"].as_str().unwrap_or_default();
+        let product = agent.split_whitespace().next().unwrap_or_default();
+        let env = &self.key().env;
+        let eligible = product.split_once('/').is_some_and(|(_, v)| {
+            crate::agent::cli_manager::recipes::is_plain_version(v)
+                && momo_base::tailscale::compare_versions(v, "0.180.0").is_some_and(|o| o.is_ge())
+        }) && !env.keys().any(|k| k.eq_ignore_ascii_case(PROXY_MARKER));
+        self.can_accept_commands.get_or_init(|| eligible);
         self.send_frame(&app_server_initialized_frame())?;
         if self.key().env.contains_key("CODEX_HOME")
             && let Some(id) = &self.key().account_id
@@ -832,7 +851,18 @@ fn resolve_lease_id(
 /// Active lease held by one `CodexSessionRuntime` on a [`CodexSharedServer`].
 pub type CodexServerLease = ServerLease<CodexSharedServer>;
 
+pub(super) const PROXY_MARKER: &str = "CODEX_NETWORK_PROXY_ACTIVE";
+
 impl ServerLease<CodexSharedServer> {
+    /// Consult the original request. A child's thread id is rewritten for delivery only.
+    pub(super) fn own_command(&self, id: &Value, params: &Value) -> bool {
+        let routes = self.server.routes.relock();
+        let held = routes.by_server_req.get(&codex_request_key(id));
+        self.server.can_accept_commands.get() == Some(&true)
+            && held
+                .is_some_and(|h| h.lease_id == self.lease_id && h.id == *id && h.params == *params)
+    }
+
     pub fn send_frame(&self, frame: &Value) -> Result<(), AgentError> {
         self.check_active()?;
         self.server.send_frame(frame)
