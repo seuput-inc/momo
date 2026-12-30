@@ -330,3 +330,68 @@ async fn a_closing_worker_leaves_a_folder_a_planned_item_links() {
         assert_eq!(remove().await.unwrap()["removal"], "removed", "{name}");
     }
 }
+
+/// #1355: a commit that is only pushed stays, folder and branch, on every way a cleanup takes one, until a ref that is
+/// known to be the integration branch holds it.
+#[tokio::test]
+async fn an_unproven_remote_copy_lets_no_folder_go_on_any_path() {
+    if !isolated("an_unproven_remote_copy_lets_no_folder_go_on_any_path") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let base = &fixture.base;
+    let (main, master) = ("refs/remotes/origin/main", "refs/remotes/origin/master");
+    let own = "+refs/heads/*:refs/remotes/origin/*";
+    let fetch = |remote: &str, map: &str| {
+        let key = format!("remote.{remote}.fetch");
+        sh(base, &["config", "--replace-all", &key, map]);
+    };
+    sh(base, &["remote", "add", "fork", "."]);
+    for path in ["hourly", "pressure", "close"] {
+        for case in ["unmapped", "renamed", "elsewhere", "guessed"] {
+            let name = format!("{path}-{case}");
+            let tree = fixture.worker(&name);
+            let branch = format!("momo/agent/{name}");
+            let tip = sh(&tree, &["rev-parse", "HEAD"]);
+            let reference = if case == "guessed" { master } else { main };
+            sh(base, &["update-ref", reference, tip.trim()]);
+            match case {
+                "unmapped" => {
+                    sh(base, &["config", "--unset-all", "remote.origin.fetch"]);
+                }
+                "renamed" => fetch("origin", "+refs/heads/feature:refs/remotes/origin/main"),
+                "elsewhere" => fetch("fork", "+refs/heads/main:refs/remotes/origin/main"),
+                _ => {}
+            }
+            let clean = async || match path {
+                "hourly" => fixture.hourly().await,
+                "pressure" => fixture.pressure().await,
+                _ => {
+                    let worktree = json!({"baseCwd":base,"branch":branch,"path":tree});
+                    let args = json!({"session":"worker","worktree":worktree});
+                    let close = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
+                    close.await.unwrap();
+                }
+            };
+            clean().await;
+            assert!(there(&tree) && fixture.has_branch(&name), "{name}");
+            // The same commit, once the ref is what its name says.
+            fetch("origin", own);
+            fetch("fork", "+refs/heads/*:refs/remotes/fork/*");
+            if case == "guessed" {
+                sh(base, &["symbolic-ref", "refs/remotes/origin/HEAD", master]);
+            }
+            clean().await;
+            assert!(!there(&tree) && !fixture.has_branch(&name), "{name}");
+            if case == "guessed" {
+                sh(base, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+            }
+            sh(base, &["update-ref", "-d", reference]);
+        }
+    }
+    // A real merge into local `dev` needs no remote.
+    let tree = fixture.worker("dev");
+    sh(base, &["branch", "dev", "momo/agent/dev"]);
+    fixture.pressure().await;
+    assert!(!there(&tree) && !fixture.has_branch("dev"));
+}
