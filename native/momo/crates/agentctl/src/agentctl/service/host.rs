@@ -1421,12 +1421,27 @@ impl Host {
     /// worker whose pinned backend is no longer the one it would start on fails with code [`BACKEND_CHANGED`], main
     /// having made nothing for it.
     pub async fn spawn(&self, caller_tab_id: &str, request: &SpawnRequest) -> R<Spawned> {
-        let answer: Value = self
-            .ask(
-                "spawn",
-                json!({ "callerTabId": caller_tab_id, "request": request }),
-            )
-            .await?;
+        self.spawn_with_slot(caller_tab_id, None, request).await
+    }
+
+    pub(super) async fn spawn_with_slot(
+        &self,
+        caller_tab_id: &str,
+        slot: Option<&super::sessions::queue::Slot>,
+        request: &SpawnRequest,
+    ) -> R<Spawned> {
+        let mut args = json!({ "callerTabId": caller_tab_id, "request": request });
+        if let Some(slot) = slot
+            && self.caps().services == Services::Desktop
+        {
+            args["request"]["workerSlot"] = json!(slot.0);
+        }
+        let answer: Value = self.ask("spawn", args).await?;
+        if let Some(slot) = slot
+            && let Some(tab) = answer["tabId"].as_str()
+        {
+            super::sessions::queue::bind_slot(slot.0, tab);
+        }
         if let Some(missing) = answer.get("folderMissing") {
             return Err(Fail::FolderMissing {
                 folder: missing

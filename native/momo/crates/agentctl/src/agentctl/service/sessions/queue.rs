@@ -8,7 +8,7 @@ use crate::relock::Relock;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -28,29 +28,46 @@ const RECHECK: Duration = Duration::from_secs(3);
 /// How long the host line of a bot's context is reused: the heavy pool's status reads files and the disks.
 const HOST_LINE_TTL: Duration = Duration::from_secs(5);
 
-/// Opens admitted past the budget check that are not a tab yet: counted as running so two opens at once never both
-/// take the last slot.
-static INFLIGHT: AtomicUsize = AtomicUsize::new(0);
+/// Each local open keeps one reservation through setup. Once the tab is known,
+/// the reservation and the live worker share its identity.
+static NEXT_SLOT: AtomicU64 = AtomicU64::new(0);
+static INFLIGHT: Mutex<BTreeMap<u64, Option<String>>> = Mutex::new(BTreeMap::new());
 static QUEUE: LazyLock<Mutex<HostQueue<Queued>>> = LazyLock::new(Default::default);
 static KICK: LazyLock<tokio::sync::Notify> = LazyLock::new(tokio::sync::Notify::new);
 
-/// A place taken in the budget until the open it admitted made its tab (or failed).
-pub(in crate::agentctl::service) struct Slot(());
+pub(in crate::agentctl::service) struct Slot(pub(in crate::agentctl::service) u64);
+
+/// Bind before the desktop publishes the first snapshot containing this tab.
+pub fn bind_slot(id: u64, tab: &str) {
+    if let Some(entry) = INFLIGHT.relock().get_mut(&id) {
+        *entry = Some(tab.to_owned());
+    }
+}
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+        INFLIGHT.relock().remove(&self.0);
         KICK.notify_one();
     }
 }
 
 fn take_slot() -> Slot {
-    INFLIGHT.fetch_add(1, Ordering::AcqRel);
-    Slot(())
+    let id = NEXT_SLOT.fetch_add(1, Ordering::Relaxed);
+    INFLIGHT.relock().insert(id, None);
+    Slot(id)
 }
 
 pub fn inflight() -> usize {
-    INFLIGHT.load(Ordering::Acquire)
+    INFLIGHT.relock().len()
+}
+
+/// Read the tabs under the same lock that binds and releases slots. A scan
+/// crossing the handoff must always count a worker exactly once.
+pub(in crate::agentctl::service) fn worker_load(workers: impl Iterator<Item = String>) -> usize {
+    let opens = INFLIGHT.relock();
+    let mut tabs: HashSet<_> = workers.collect();
+    tabs.extend(opens.values().flatten().cloned());
+    tabs.len() + opens.values().filter(|tab| tab.is_none()).count()
 }
 
 /// Something settled (a worker reported, closed, or an open finished): the queue looks at the host now.
@@ -517,7 +534,7 @@ fn slots_text(budget: &HostWorkerBudget) -> String {
 pub(in crate::agentctl::service) enum Admission {
     /// Starts now, holding its slot (none for a paired host's) until the open made its tab.
     Now {
-        _slot: Option<Slot>,
+        slot: Option<Slot>,
     },
     Queued(String),
 }
@@ -583,7 +600,7 @@ impl AgentControl {
             let label = &labels[at];
             let priority = priority[at];
             if open.device.is_some() {
-                return Admission::Now { _slot: None };
+                return Admission::Now { slot: None };
             }
             if let Some(item) = open.item.as_deref()
                 && let Some(at) = queue.position(&lane, item)
@@ -596,7 +613,7 @@ impl AgentControl {
             let light = light(open);
             if queue.waiting() == 0 && budget.admits(light) {
                 return Admission::Now {
-                    _slot: Some(take_slot()),
+                    slot: Some(take_slot()),
                 };
             }
             let receipt = Receipt {
@@ -1110,7 +1127,7 @@ impl AgentControl {
             }
         };
         let what = what(&queued.open, self);
-        let open = self.open_many(&caller, &tabs, std::slice::from_ref(&queued.open), None);
+        let open = self.open_many(&caller, &tabs, vec![(&queued.open, Some(slot))], None);
         let open = async {
             match &queued.plan {
                 Some(plan) => ptc::resume_queued(plan, open).await,
@@ -1121,7 +1138,6 @@ impl AgentControl {
             Some(request) => ITEM_OPEN_REQUEST.scope(request, open).await,
             None => open.await,
         };
-        drop(slot);
         let wake = queued.receipt.bot.is_some()
             && !results
                 .as_ref()
@@ -1198,9 +1214,10 @@ fn ensure_draining(queue: &mut HostQueue<Queued>) {
 /// at a time. Ends when nothing waits.
 async fn drain() {
     loop {
-        let base = host_budget();
         let (opens, wakes) = {
             let mut queue = QUEUE.relock();
+            // Serialize the snapshot with immediate admissions taking the last slot.
+            let base = host_budget();
             let mut opens = Vec::new();
             let mut admitted = 0usize;
             while let Some(next) = queue.pop_with(|queued| {

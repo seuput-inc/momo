@@ -9,7 +9,6 @@ use std::time::SystemTime;
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use super::super::AgentControl;
 use super::super::fail::{Fail, R};
 use super::super::host::Deadline;
 use super::super::js::{cut, trim};
@@ -19,6 +18,7 @@ use super::super::text::{TranscriptEnding, label, transcript_ending, transcript_
 use super::super::types::{
     AgentMessage, ClosedChild, ControlTab, ReportArgs, SessionStateInfo, StoredSession, TabStatus,
 };
+use super::super::{AgentControl, RestoredReport};
 use super::retire::{Receipts, WorkerLink};
 use super::review::{Children, Stamp};
 use super::{EVIDENCE_MESSAGES, MESSAGE_MAX_CHARS};
@@ -816,9 +816,10 @@ impl AgentControl {
             // A message still owed to it (sent, not yet in its journal: a relaunch ended the omp that held it unread)
             // is work it has not done; the redelivery starts its next turn.
             if self.owed(tab) {
+                self.mem().restored_reports.remove(&tab.tab_id);
                 continue;
             }
-            let (mut facts, answer, saved_done) = self
+            let (mut facts, answer, saved_done, receipt) = self
                 .auto_close_facts(
                     caller,
                     tab,
@@ -871,6 +872,20 @@ impl AgentControl {
             // the run moved; a tab that moved is judged by a later pass.
             if self.moved(tab) {
                 continue;
+            }
+            if tab.restored {
+                let mut mem = self.mem();
+                if let Some(receipt) = receipt.filter(|_| facts.idle && facts.settled) {
+                    if mem
+                        .restored_reports
+                        .insert(tab.tab_id.clone(), receipt)
+                        .is_none()
+                    {
+                        super::super::sessions::queue::kick();
+                    }
+                } else {
+                    mem.restored_reports.remove(&tab.tab_id);
+                }
             }
             // A bot may close an item or merge while its worker is still
             // running. Neither operation is a delivery receipt for that turn.
@@ -1426,6 +1441,65 @@ impl AgentControl {
         })
     }
 
+    // Retirement may find a receipt addressed to a previous opener. For the
+    // worker budget, require delivery of this assignment to this exact chat.
+    fn restored_delivery(
+        &self,
+        caller: &ControlTab,
+        tab: &ControlTab,
+        saved: &SavedEnding,
+        answer: &str,
+        receipts: &Receipts,
+    ) -> bool {
+        use crate::agentctl::journal::items::worker_session_key;
+
+        let (Some(worker), Some(opener)) =
+            (tab.session_path.as_deref(), caller.session_path.as_deref())
+        else {
+            return false;
+        };
+        if saved.dispatch == 0
+            || tab.device.is_some()
+            || caller.device.is_some()
+            || tab.opened_by_session.as_deref() != Some(opener)
+            || self.host.state().parent_of(&tab.tab_id) != Some(caller.tab_id.as_str())
+            || self.owed(tab)
+        {
+            return false;
+        }
+        if saved.ending.delivered {
+            // A tool result alone does not identify the recipient after a handoff.
+            return self.bots().all().iter().any(|bot| {
+                bot.workers.iter().any(|w| {
+                    w.device.is_none()
+                        && self.worker_opened_by_bot(bot, w)
+                        && same_worker_session(tab, &w.session)
+                        && w.opened_by_session.as_deref() == Some(opener)
+                })
+            }) || self
+                .send_outbox
+                .as_ref()
+                .is_some_and(|outbox| outbox.opened_worker(opener, None, worker));
+        }
+        let dispatch = format!("d{}", saved.dispatch);
+        let text = cut(answer, MESSAGE_MAX_CHARS);
+        let report = |sender: &str, receiver: &str| {
+            super::super::messages::report_id(&[sender, receiver, "done", &dispatch, &text])
+        };
+        let id = report(worker, opener);
+        self.host
+            .outbox()
+            .is_some_and(|outbox| outbox.delivered_done_id(&id))
+            || receipts
+                .get(&worker_session_key(None, opener))
+                .is_some_and(|ids| ids.contains(&id))
+            || self
+                .items()
+                .worker_reported(worker, |sender, receiver, id| {
+                    same_worker_session(caller, receiver) && report(sender, receiver) == id
+                })
+    }
+
     /// `#autoCloseFacts`.
     async fn auto_close_facts(
         &self,
@@ -1435,7 +1509,7 @@ impl AgentControl {
         disposable: bool,
         down: bool,
         receipts: &mut Receipts,
-    ) -> (AutoCloseFacts, String, bool) {
+    ) -> (AutoCloseFacts, String, bool, Option<RestoredReport>) {
         let asleep = tab.status == TabStatus::Asleep;
         let session = if asleep || down {
             None
@@ -1545,6 +1619,16 @@ impl AgentControl {
                 s.last.dispatch == dispatch
                     && matches!(s.last.kind, MailKind::Done | MailKind::Review)
             });
+        let receipt = (saved_done
+            && tab.last_run.is_none()
+            && transcript.as_ref().is_some_and(|saved| {
+                self.restored_delivery(caller, tab, saved, &answer, receipts)
+            }))
+        .then(|| RestoredReport {
+            worker: tab.pin(),
+            opener: caller.pin(),
+            turn: tab.close_turn.clone(),
+        });
         let collected = opener_idle || self.mem().collected.contains(&tab.tab_id);
         (
             AutoCloseFacts {
@@ -1586,6 +1670,7 @@ impl AgentControl {
             },
             answer,
             saved_done,
+            receipt,
         )
     }
 

@@ -799,6 +799,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
         .get("device")
         .map_or(origin.as_deref(), Value::as_str);
     let paired = device.zip(effect);
+    // Local admission belongs to the open until setup returns. Give it the
+    // tab ID before any pool snapshot can also count that worker.
+    let slot = request["workerSlot"].as_u64().filter(|_| device.is_none());
     // An agent's message or reopen wants a closed session as a person's click does: an automatic retirement leaves it
     // alone from here on, and after a refusal.
     let opening = request["sessionPath"]
@@ -962,6 +965,11 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
                 descriptor.chat_home.clone_from(&descriptor.cwd);
             }
         }
+        if let Some(slot) = slot {
+            let tab = ctx.with(|pool| pool.mint_tab_id());
+            service::sessions::queue::bind_slot(slot, &tab);
+            descriptor.tab = Some(tab);
+        }
         let opened = pool::spawn_page_tab(Some(DESKTOP), win, descriptor)
             .await
             .and_then(|reply| reply.ok_or_else(gone));
@@ -1040,6 +1048,9 @@ async fn spawn(ctx: &Ctx, caller: &str, request: &Value) -> R<Value> {
     } else {
         ctx.with(|p| p.mint_tab_id())
     };
+    if let Some(slot) = slot {
+        service::sessions::queue::bind_slot(slot, &tab);
+    }
     if let Some(effect) = effect
         && let Err(error) = desktop::accept_item(caller, effect.clone(), &tab)
     {

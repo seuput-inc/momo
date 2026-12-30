@@ -135,8 +135,17 @@ pub struct SettleOwed {
 pub(super) const CLOSED_OPENERS_KEPT: usize = 1000;
 pub(super) const CLOSED_TURNS_KEPT: usize = 128;
 
+// A verified report from before the relaunch. This is only a settlement
+// receipt: it must not re-post mail or authorize collection or deletion.
+struct RestoredReport {
+    worker: host::SessionPin,
+    opener: host::SessionPin,
+    turn: Option<crate::close_turn::AutoCloseTurn>,
+}
+
 #[derive(Default)]
 pub struct Mem {
+    restored_reports: HashMap<String, RestoredReport>,
     ptc_running: HashSet<String>,
     pub role_slots: HashMap<(Option<String>, String), u32>,
     /// Tabs each calling tab opened, for the "opened by you" marks (`#opened`).
@@ -669,9 +678,14 @@ impl AgentControl {
 
     pub fn dispatches_settled(&self, tab: &str, worker: bool) -> bool {
         let state = self.host.state();
-        if !state.parent_of(tab).map_or(!worker, |parent| {
-            self.mailbox.dispatch_finished(tab, parent)
-        }) {
+        let finished = |child: &str, parent: &str| {
+            self.mailbox.dispatch_finished(child, parent)
+                || self.restored_report_matches(&state, child, parent)
+        };
+        if !state
+            .parent_of(tab)
+            .map_or(!worker, |parent| finished(tab, parent))
+        {
             return false;
         }
         let pending_open = self
@@ -685,7 +699,38 @@ impl AgentControl {
                 .parents
                 .iter()
                 .filter(|(_, parent)| parent.caller_tab_id == tab)
-                .all(|(child, _)| self.mailbox.dispatch_finished(child, tab))
+                .all(|(child, _)| finished(child, tab))
+    }
+
+    fn restored_report_matches(&self, state: &HostState, child: &str, parent: &str) -> bool {
+        let mem = self.mem();
+        let Some(saved) = mem.restored_reports.get(child) else {
+            return false;
+        };
+        let Some(tab) = state.tabs.iter().find(|t| t.tab_id == child) else {
+            return false;
+        };
+        let matches = tab.restored
+            && matches!(
+                tab.status,
+                types::TabStatus::Ready | types::TabStatus::Asleep
+            )
+            && tab.last_run.is_none()
+            && tab.close_turn == saved.turn
+            && !tab.busy
+            && !tab.setup_pending
+            && !tab.session_moved
+            && !tab.user_touched
+            && !tab.recovering()
+            && tab.pin() == saved.worker
+            && state.tabs.iter().any(|t| {
+                t.tab_id == parent
+                    && t.pin() == saved.opener
+                    && t.session_path == tab.opened_by_session
+            });
+        drop(mem);
+        // Once a new dispatch is issued, only its live receipt can settle it.
+        matches && !self.mailbox.knows(child) && self.mailbox.state(child, parent).is_none()
     }
 
     /// `released`: a tab closed. `session`: the saved session it held, when nobody closed it through the control tools
@@ -747,6 +792,7 @@ impl AgentControl {
             mem.sweeping.remove(tab_id);
             mem.throwaway.remove(tab_id);
             mem.auto_done_for.remove(tab_id);
+            mem.restored_reports.remove(tab_id);
             mem.settle_owed.remove(tab_id);
             mem.dispatch_turn.remove(tab_id);
             mem.closing.remove(tab_id);
@@ -3070,11 +3116,7 @@ pub(crate) fn blocking_checks(tag: &str) -> bool {
 /// worker that reported and idles holds no slot (#146 puts it to sleep).
 pub fn host_worker_load() -> usize {
     let controls: Vec<_> = INSTANCES.relock().values().cloned().collect();
-    let mut workers = HashSet::new();
-    for ctl in &controls {
-        workers.extend(ctl.busy_workers());
-    }
-    workers.len() + sessions::queue::inflight()
+    sessions::queue::worker_load(controls.iter().flat_map(AgentControl::busy_workers))
 }
 
 impl AgentControl {
