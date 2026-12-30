@@ -311,3 +311,54 @@ async fn a_file_over_the_cap_goes_the_folders_way_beside_a_small_one() {
         control.host.port().close();
     }
 }
+
+#[tokio::test]
+async fn a_folder_a_large_and_a_small_file_go_in_one_message_and_a_repeat_sends_nothing() {
+    const LARGE: &str = "/there/received-attachments/k/payload/data.bin";
+    let dir = temp("mixed");
+    let (control, asked) = open(9_483, dir.path(), move |method, args| match method {
+        "command"
+            if args["command"]["type"] == "agent_control_attachment"
+                && args["command"]["path"] == "docs" =>
+        {
+            Ok(json!({"success":false,"error":"/w/docs is not a file"}))
+        }
+        "command"
+            if args["command"]["type"] == "agent_control_attachment"
+                && args["command"]["path"] == "data.bin" =>
+        {
+            Ok(json!({"success":false,"error":"An attachment is at most 10 MiB"}))
+        }
+        "folderCheck" => Ok(json!({"ok":true})),
+        "folders" => Ok(json!({"ok":true,"copied":true,"bytes":10_485_773,
+            "leftOut":"1 possible secret","note":NOTE,"folders":[
+                {"name":"docs","path":COPY,"sha256":"d".repeat(64)},
+                {"name":"data.bin","path":LARGE,"sha256":"e".repeat(64),"file":true}]})),
+        _ => omp(method, args),
+    });
+    let args = json!({"session":"b","message":"look","attachments":[
+        {"path":"docs"},{"path":"/w/doc.pdf"},{"path":"data.bin"},{"image":1}]});
+    let sent = control
+        .run("a", "momo_session_send", args.clone(), None)
+        .await;
+    assert!(!sent.is_error, "{}", sent.text);
+    // One transfer holds both, so its limits count them together. The small file keeps its own way.
+    let asks = asked_with(&asked, "folders");
+    assert_eq!(asks.len(), 1);
+    assert_eq!(asks[0]["paths"], json!(["docs", "data.bin"]));
+    let landed = asked_with(&asked, "land");
+    assert_eq!(landed.len(), 1);
+    assert_eq!(landed[0]["name"], "doc.pdf");
+    let prompts = commands(&asked, "prompt");
+    assert_eq!(prompts[0]["images"].as_array().unwrap().len(), 1);
+    let text = prompts[0]["message"].as_str().unwrap();
+    for path in ["/up/doc.pdf", COPY, LARGE] {
+        let line = format!("Attached: {path}");
+        assert_eq!(text.matches(&line).count(), 1, "{text}");
+    }
+    assert!(!text.contains(".env"), "{text}");
+    let again = control.run("a", "momo_session_send", args, None).await;
+    assert!(again.text.contains("nothing sent again"), "{}", again.text);
+    assert_eq!(commands(&asked, "prompt").len(), 1);
+    control.host.port().close();
+}
