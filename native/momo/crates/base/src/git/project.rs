@@ -699,6 +699,7 @@ mod tests {
                 branch: None,
                 toplevel: None,
                 primary: primary.map(str::to_owned),
+                listing_failure: None,
                 commit: None,
             };
             assert_eq!(serde_json::to_value(project(facts)).unwrap(), expected);

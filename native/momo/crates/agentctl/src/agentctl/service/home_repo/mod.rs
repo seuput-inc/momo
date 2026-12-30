@@ -12,12 +12,19 @@ mod tools;
 
 use std::{
     collections::{HashMap, VecDeque},
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, OnceLock},
+    time::Instant,
 };
 
 use momo_base::{
-    git::{origin, parse::remote_web_base, project::default_git_runner, run::Git},
+    git::{
+        origin::{self, ProjectFailure},
+        parse::remote_web_base,
+        project::default_git_runner,
+        run::Git,
+    },
     run::{Opts, without_selectors},
     server::Scope,
     sha256_hex,
@@ -258,9 +265,7 @@ impl AgentControl {
             return Err(Error::Forbidden);
         }
         let page = checked_window(self, caller, false, explicit)?;
-        if !Path::new(&caller.cwd).is_absolute() {
-            return Err(AgentDenial::Project.into());
-        }
+        check_cwd(&caller.cwd).map_err(deny_project)?;
         let (home, (binding, epoch, authorized)) = grant?;
         Ok(HomeTurn {
             control: self.clone(),
@@ -382,7 +387,7 @@ impl HomeTurn {
         }
         let (project, cwd) = project(&self.caller.cwd, self.home.owner_device())
             .await
-            .map_err(|_| AgentDenial::Project)?;
+            .map_err(deny_project)?;
         self.grant(project, cwd, Default::default())
     }
 
@@ -611,19 +616,53 @@ pub(in crate::agentctl::service) fn digest_label(hex: &str) -> String {
         .join("_")
 }
 
+fn deny_project(failure: ProjectFailure) -> Error {
+    report_project_failure(failure, std::io::stderr().lock())
+}
+
+fn report_project_failure(failure: ProjectFailure, mut log: impl Write) -> Error {
+    // The desktop collects core stderr. A failed log write must not change the denial.
+    let _ = writeln!(log, "[home-project] {failure}");
+    AgentDenial::Project.into()
+}
+
+fn check_cwd(cwd: &str) -> std::result::Result<(), ProjectFailure> {
+    let started = Instant::now();
+    if !Path::new(cwd).is_absolute() {
+        return Err(ProjectFailure::new("cwd", "not_absolute", started));
+    }
+    Ok(())
+}
+
 // A folder name alone must never unite two unrelated projects. Prefer the
 // repository identity shared by linked checkouts and machines. A local-only
 // directory gets an opaque name scoped to this device, never a published path.
-async fn project(cwd: &str, device: &str) -> Result<(String, PathBuf)> {
-    let local = tokio::fs::canonicalize(cwd)
-        .await
-        .map_err(|_| Error::Forbidden)?;
+async fn project(
+    cwd: &str,
+    device: &str,
+) -> std::result::Result<(String, PathBuf), ProjectFailure> {
+    let started = Instant::now();
+    let local = tokio::fs::canonicalize(cwd).await.map_err(|error| {
+        let kind = match error.kind() {
+            ErrorKind::NotFound => "not_found",
+            ErrorKind::PermissionDenied => "permission_denied",
+            ErrorKind::NotADirectory => "not_directory",
+            ErrorKind::InvalidInput => "invalid_input",
+            ErrorKind::TimedOut => "timeout",
+            _ => "path_error",
+        };
+        ProjectFailure::new("canonicalize", kind, started)
+    })?;
     let mut root = local;
-    let mut runner = default_git_runner().await.ok_or(Error::Forbidden)?;
+    let started = Instant::now();
+    let mut runner = default_git_runner()
+        .await
+        .ok_or_else(|| ProjectFailure::new("git_lookup", "unavailable", started))?;
     runner.env = without_selectors(runner.env);
     let git = Git::new(runner, Scope::detached());
     // Most workspaces have a remote. Resolve that identity with a single
     // local config read before falling back to worktree discovery.
+    let started = Instant::now();
     let remote = git
         .run(
             cwd,
@@ -640,23 +679,24 @@ async fn project(cwd: &str, device: &str) -> Result<(String, PathBuf)> {
             },
         )
         .await
-        .map_err(|_| Error::Forbidden)?;
+        .map_err(|fault| ProjectFailure::git("git_config", &fault, started))?;
     if remote.code == 0
         && !remote.truncated
         && let Some(id) = hosted_project(remote.text().trim())
     {
         return Ok((id, PathBuf::from(cwd)));
     }
+    let started = Instant::now();
     if let Some(facts) = origin::read(&git, cwd, 500)
         .await
-        .map_err(|_| Error::Forbidden)?
+        .map_err(|fault| ProjectFailure::git("git_discovery", &fault, started))?
     {
-        root = facts
-            .project_root(&git, 500)
-            .await
-            .ok_or(Error::Forbidden)?;
+        root = facts.try_project_root(&git, 500).await?;
     }
-    let digest = sha256_hex(&serde_json::to_vec(&(device, root)).map_err(|_| Error::Forbidden)?);
+    let started = Instant::now();
+    let key = serde_json::to_vec(&(device, root))
+        .map_err(|_| ProjectFailure::new("project_key", "encode_failed", started))?;
+    let digest = sha256_hex(&key);
     Ok((
         format!("local-{}", digest_label(&digest[..32])),
         PathBuf::from(cwd),
