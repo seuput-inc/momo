@@ -61,6 +61,27 @@ describe("createOmpApi", () => {
 		);
 	});
 
+	it("passes completed room selections separately from ordinary uploads", async () => {
+		const { api, invoked } = recording();
+		const target = { roomId: "crew", device: "desk", messageId: "post", text: "draft" };
+		const start = { id: "preview", target, secrets: [] };
+		await api.bots.folders.start(start);
+		const post = {
+			action: "roomPost" as const,
+			id: target.roomId,
+			device: target.device,
+			messageId: target.messageId,
+			text: target.text,
+			attachments: [{ path: "upload" }],
+			folders: [{ selectionId: start.id }],
+		};
+		await api.bots.command(post);
+		expect(invoked).toEqual([
+			{ channel: BOTS_COMMAND, args: [{ action: "folderStart", request: start }] },
+			{ channel: BOTS_COMMAND, args: [post] },
+		]);
+	});
+
 	it("keeps home reads, administration, saves and subscription lifetimes separate", async () => {
 		const { api, invoked, emit } = recording();
 		const changed = vi.fn();

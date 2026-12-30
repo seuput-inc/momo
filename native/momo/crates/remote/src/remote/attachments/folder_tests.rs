@@ -317,3 +317,82 @@ async fn project_names_and_design_tokens_are_not_credential_files() {
         })
     ));
 }
+
+#[tokio::test]
+async fn reviewing_one_secret_includes_its_parents_but_never_its_siblings() {
+    let source = tempfile::tempdir().unwrap();
+    let root = source.path();
+    fs::create_dir_all(root.join("repo/.ssh")).unwrap();
+    for name in ["public", ".ssh/one", ".ssh/two", ".env"] {
+        fs::write(root.join("repo").join(name), b"test").unwrap();
+    }
+    let plan = || async { scan(root, &["repo"], &[]).await };
+    let name = "repo/.ssh/one".to_owned();
+    for bad in [
+        vec![name.clone(), name.clone()],
+        vec!["repo/public".into()],
+        vec!["repo/other".into()],
+    ] {
+        assert!(matches!(
+            plan()
+                .await
+                .pack_selected(&desktop(), "transfer-1", "room-a", &bad, Totals::default())
+                .await,
+            Err(Refusal::AccessDenied)
+        ));
+    }
+    let review = plan().await;
+    assert_eq!(
+        review.totals(),
+        Totals {
+            entries: 2,
+            bytes: 4
+        }
+    );
+    let previous = Totals {
+        entries: 1,
+        bytes: MAX_BYTES - 4,
+    };
+    assert!(matches!(
+        plan()
+            .await
+            .pack_selected(
+                &desktop(),
+                "transfer-1",
+                "room-a",
+                std::slice::from_ref(&name),
+                previous
+            )
+            .await,
+        Err(Refusal::LimitExceeded { .. })
+    ));
+    let packed = review
+        .pack_selected(
+            &desktop(),
+            "transfer-1",
+            "room-a",
+            &[name],
+            Totals::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        packed.offer.totals,
+        Totals {
+            entries: 4,
+            bytes: 8
+        }
+    );
+    assert_eq!(packed.offer.omitted.secrets, 2);
+    let dest = tempfile::tempdir().unwrap();
+    unpack(
+        packed.archive.into_std().await,
+        packed.offer,
+        dest.path().canonicalize().unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(dest.path().join("repo/.ssh/one").is_file());
+    assert!(!dest.path().join("repo/.ssh/two").exists());
+    assert!(!dest.path().join("repo/.env").exists());
+}

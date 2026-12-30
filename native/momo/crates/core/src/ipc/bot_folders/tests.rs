@@ -70,6 +70,14 @@ async fn native_pick_is_scoped_to_the_window_and_original_directory() {
     let answer = serde_json::to_string(&chosen).unwrap();
     crate::ports::apply_answer(&port, request["data"]["ask"].as_u64().unwrap(), Ok(&answer));
     let response = pick.await.unwrap().unwrap().unwrap();
+    let mismatch = tokio::spawn(command(
+        ctx.clone(),
+        vec![json!({"action":"folderPick","dropped":"another"})],
+    ));
+    let frame = frames.recv().await.unwrap();
+    let request: Value = serde_json::from_slice(frame.parts().0).unwrap();
+    crate::ports::apply_answer(&port, request["data"]["ask"].as_u64().unwrap(), Ok(&answer));
+    assert_eq!(mismatch.await.unwrap().unwrap_err().code, "invalid_path");
     crate::ipc::windows::SHELL.send_replace(None);
     assert_eq!(response["path"], json!(chosen));
     assert_eq!(response["name"], "chosen");
@@ -200,7 +208,7 @@ async fn inventory_exposes_only_completed_paths_and_retries_only_the_chosen_key(
 fn target() -> Target {
     Target {
         tab_id: "synthetic-tab".into(),
-        bot_id: "bot".into(),
+        bot_id: Some("bot".into()),
         device: Some("test-device".into()),
     }
 }
@@ -219,24 +227,30 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
         .unwrap();
     let selection_id = response["selectionId"].as_str().unwrap().to_owned();
     let args = Scan {
-        target: target(),
+        target: Route::Tab(target()),
         selection_id: selection_id.clone(),
+        previous_paths: vec![],
         include_dirs: vec![],
     };
     let start_for = |id: &str| Start {
         id: id.into(),
-        target: target(),
+        target: Route::Tab(target()),
         secrets: vec![],
     };
     let review = || Preview {
         at: Instant::now(),
         selection: None,
-        target: Destination {
-            win: owner.win,
-            target: target(),
-            session: "chat".into(),
-            cwd: "dummy".into(),
-        },
+        previous: Totals::default(),
+        bound: Bound::Tab(
+            Destination {
+                chat_id: None,
+                win: owner.win,
+                target: target(),
+                session: "chat".into(),
+                cwd: "dummy".into(),
+            },
+            None,
+        ),
     };
     let first = uuid();
     let second = uuid();
@@ -245,7 +259,10 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
     assert_eq!(publish(&owner, &first, review()), Err(Refusal::Cancelled));
     publish(&owner, &second, review()).unwrap();
     let mut changed = start_for(&second);
-    changed.target.device = None;
+    changed.target = Route::Tab(Target {
+        device: None,
+        ..target()
+    });
     assert_eq!(
         start(owner.clone(), ctx.caller.clone(), changed),
         Err(Refusal::AccessDenied)
@@ -294,11 +311,15 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
     };
     let args = |include_dirs| Scan {
         selection_id: uuid(),
-        target: target(),
+        target: Route::Tab(target()),
+        previous_paths: vec![],
         include_dirs,
     };
     let id = uuid();
-    let selection = inspect(&source, &args(vec![]), &id).await.unwrap().unwrap();
+    let selection = inspect(&source, &args(vec![]), &id, true)
+        .await
+        .unwrap()
+        .unwrap();
     let response = preview(&id, Some(&selection), Totals::default());
     assert_eq!(
         response["excluded"],
@@ -308,7 +329,7 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
         ])
     );
     let id = uuid();
-    let selection = inspect(&source, &args(vec!["tree/node_modules".into()]), &id)
+    let selection = inspect(&source, &args(vec!["tree/node_modules".into()]), &id, true)
         .await
         .unwrap()
         .unwrap();
@@ -325,8 +346,16 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
         Err(Refusal::SourceChanged)
     ));
     let mut local = args(vec![]);
-    local.target.device = None;
-    assert!(inspect(&source, &local, &uuid()).await.unwrap().is_none());
+    local.target = Route::Tab(Target {
+        device: None,
+        ..target()
+    });
+    assert!(
+        inspect(&source, &local, &uuid(), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -380,6 +409,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let tree = root.join("tree");
     fs::create_dir(&tree).unwrap();
     fs::write(tree.join(".env"), b"fixture").unwrap();
+    fs::write(tree.join(".env.local"), b"excluded").unwrap();
     fs::write(tree.join("file"), b"ok").unwrap();
     let ctx = owner(&root);
     let source = Source {
@@ -389,14 +419,15 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     };
     let args = Scan {
         selection_id: uuid(),
-        target: target(),
+        target: Route::Tab(target()),
+        previous_paths: vec![],
         include_dirs: vec![],
     };
     let id = uuid();
-    let select = || inspect(&source, &args, &id);
+    let select = || inspect(&source, &args, &id, true);
     let plan = select().await.unwrap();
     assert_eq!(
-        measure(&source, &args, &id, plan.as_ref()).await.unwrap(),
+        plan.unwrap().totals(),
         Totals {
             entries: 2,
             bytes: 2
@@ -404,30 +435,57 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     );
     let mut start = Start {
         id: id.clone(),
-        target: target(),
+        target: Route::Tab(target()),
         secrets: vec!["tree/.env".into()],
     };
-    start.target.device = Some("different".into());
+    start.target = Route::Tab(Target {
+        device: Some("different".into()),
+        ..target()
+    });
     assert!(matches!(
-        pack(select().await.unwrap().unwrap(), &ctx.caller, &start).await,
+        pack(
+            select().await.unwrap().unwrap(),
+            &ctx.caller,
+            &start,
+            Totals::default()
+        )
+        .await,
         Err(Refusal::AccessDenied)
     ));
-    start.target = target();
+    start.target = Route::Tab(target());
     start.secrets.push("tree/file".into());
     assert!(matches!(
-        pack(select().await.unwrap().unwrap(), &ctx.caller, &start).await,
+        pack(
+            select().await.unwrap().unwrap(),
+            &ctx.caller,
+            &start,
+            Totals::default()
+        )
+        .await,
         Err(Refusal::AccessDenied)
     ));
     start.secrets.pop();
-    let packed = pack(select().await.unwrap().unwrap(), &ctx.caller, &start)
-        .await
-        .unwrap();
-    let seen = Mutex::new(vec![]);
-    let answer = transmit(packed, &Loopback(Store::new(&root)), &source.name, |p| {
-        seen.relock().push(p)
-    })
+    let mut packed = pack(
+        select().await.unwrap().unwrap(),
+        &ctx.caller,
+        &start,
+        Totals::default(),
+    )
     .await
     .unwrap();
+    let seen = Mutex::new(vec![]);
+    let done = deliver(
+        &mut packed,
+        &Loopback(Store::new(&root)),
+        "synthetic",
+        "bot",
+        Timing::default(),
+        |p| seen.relock().push(p),
+    )
+    .await
+    .unwrap();
+    let path = Path::new(&done.directory).join(&source.name);
+    let answer = remote_copy(path.to_str().unwrap().into(), done.omitted);
     assert!(
         seen.relock()
             .iter()
@@ -438,11 +496,188 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     let copy = Path::new(answer["path"].as_str().unwrap());
     assert_ne!(copy, source.path);
     assert_eq!(fs::read(copy.join(".env")).unwrap(), b"fixture");
-    assert_eq!(answer["omitted"]["secrets"], 0);
+    assert_eq!(answer["omitted"]["secrets"], 1);
+    assert!(!copy.join(".env.local").exists());
     let selection = select().await.unwrap().unwrap();
     fs::write(source.path.join(".env"), b"changed").unwrap();
     assert!(matches!(
-        pack(selection, &ctx.caller, &start).await,
+        pack(selection, &ctx.caller, &start, Totals::default()).await,
         Err(Refusal::SourceChanged)
     ));
+}
+
+#[test]
+fn draft_limits_include_only_the_completed_copies_still_attached_to_this_tab() {
+    use crate::remote::attachments::{MAX_BYTES, MAX_ENTRIES};
+    let mut dest = Destination {
+        chat_id: None,
+        win: 9057,
+        target: target(),
+        session: "one".into(),
+        cwd: "/bot".into(),
+    };
+    let paths = vec!["copy-a".into(), "ordinary".into(), "copy-b".into()];
+    let each = Totals {
+        entries: MAX_ENTRIES / 2,
+        bytes: MAX_BYTES / 2,
+    };
+    dest.record("copy-a", each);
+    dest.record("copy-b", each);
+    let sum = dest.previous(&paths);
+    assert_eq!(
+        sum,
+        Totals {
+            entries: MAX_ENTRIES,
+            bytes: MAX_BYTES
+        }
+    );
+    assert!(dest.previous(&paths[..2]).with_folder(each).check().is_ok());
+    for extra in [
+        Totals {
+            entries: 1,
+            bytes: 0,
+        },
+        Totals {
+            entries: 0,
+            bytes: 1,
+        },
+    ] {
+        assert!(matches!(
+            sum.with_folder(extra).check(),
+            Err(Refusal::LimitExceeded { .. })
+        ));
+    }
+    dest.session = "other".into();
+    assert_eq!(dest.previous(&paths), Totals::default());
+    window_closed(dest.win);
+    dest.session = "one".into();
+    assert_eq!(dest.previous(&paths), Totals::default());
+}
+
+#[test]
+fn ordinary_tabs_need_an_explicit_null_and_cannot_claim_bot_chats() {
+    let mut request = json!({"tabId":"plain","device":null});
+    assert!(serde_json::from_value::<Target>(request.clone()).is_err());
+    request["botId"] = Value::Null;
+    let plain: Target = serde_json::from_value(request).unwrap();
+    let mut row = json!({"tabId":"plain","cwd":"/workspace","sessionPath":"ordinary"});
+    let dest = Destination::from_rows(42, &plain, &json!([row])).unwrap();
+    assert!(dest.registered(&json!({"bots":[]})));
+    assert!(
+        !dest.registered(&json!({"bots":[{"home":"ordinary","folder":"/workspace","id":"bot"}]}))
+    );
+    row["botChatId"] = json!("bot");
+    assert!(Destination::from_rows(42, &plain, &json!([row])).is_none());
+}
+
+#[tokio::test]
+async fn a_room_never_falls_back_to_a_tab() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = owner(root.path());
+    let request = json!({"action":"folderScan","request":{"selectionId":"stale","includeDirs":[],"target":{"roomId":"r","messageId":"draft","text":"","tabId":"tab","botId":null,"device":null}}});
+    assert!(command(ctx, vec![request]).await.is_err());
+}
+
+#[tokio::test]
+async fn a_page_cannot_forward_private_room_grants_or_post_without_the_folder() {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = owner(root.path());
+    for request in [
+        json!({"action":"roomPost","folders":[{"transferId":"fake"}]}),
+        json!({"action":"roomPost","folderPlan":"fake"}),
+        json!({"action":"roomPost","folders":[{"selectionId":"stale"}]}),
+        json!({"action":"roomFolderPlan"}),
+        json!({"action":"roomAttachmentStep"}),
+    ] {
+        assert!(
+            super::super::bot_connectors::ipc_bots_command(ctx.clone(), vec![request])
+                .await
+                .is_err()
+        );
+    }
+    assert!(!handles(
+        &json!({"action":"roomPost","attachments":[{"path":"file"}]})
+    ));
+}
+
+#[test]
+fn only_portable_top_level_directories_can_label_a_copy() {
+    for name in ["..", "aux", "a/b", "a\\b", "bad?"] {
+        assert!(!Selection::valid_root_name(name));
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_preview_uses_only_the_snapshot_and_never_starts_a_transfer() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let tree = root.join("tree");
+    fs::create_dir(&tree).unwrap();
+    fs::write(tree.join("file"), b"sample").unwrap();
+    let owner = Owner {
+        win: 9059,
+        profile: root.join("profile"),
+    };
+    let pick = remember(owner.clone(), tree.to_str().unwrap().into())
+        .await
+        .unwrap();
+    let scan = Scan {
+        selection_id: pick["selectionId"].as_str().unwrap().into(),
+        target: Route::Tab(target()),
+        previous_paths: vec![],
+        include_dirs: vec![],
+    };
+    let id = uuid();
+    let source = begin(&owner, &scan, &id).unwrap();
+    let plan = inspect(&source, &scan, &id, true).await.unwrap().unwrap();
+    // Rendering the totals cannot reopen the source, even to create a temporary archive.
+    fs::rename(&tree, root.join("moved")).unwrap();
+    let answer = preview(&id, Some(&plan), plan.totals());
+    assert_eq!(answer["totals"], json!({"entries":2,"bytes":6}));
+    assert!(answer.get("path").is_none());
+    let review = Preview {
+        at: Instant::now(),
+        selection: Some(plan),
+        previous: Totals::default(),
+        bound: Bound::Tab(
+            Destination {
+                chat_id: None,
+                win: owner.win,
+                target: target(),
+                session: "chat".into(),
+                cwd: "dummy".into(),
+            },
+            None,
+        ),
+    };
+    publish(&owner, &id, review).unwrap();
+    tokio::task::yield_now().await;
+    let snapshot = {
+        let mut picks = PICKS.relock();
+        let mut pick = picks.remove(&scan.selection_id).unwrap();
+        let current = pick.current.as_mut().unwrap();
+        let State::Preview(review) = &mut current.state else {
+            panic!("preview advanced without owner confirmation");
+        };
+        review.selection.take().unwrap()
+    };
+    assert!(!owner.profile.exists());
+    assert!(matches!(snapshot.pack().await, Err(Refusal::SourceChanged)));
+}
+
+#[tokio::test]
+async fn a_local_tab_id_is_never_used_as_a_remote_handle() {
+    for bot_id in [None, Some("home".into())] {
+        let target = Target {
+            tab_id: "desktop-tab".into(),
+            device: Some("studio".into()),
+            bot_id,
+        };
+        let rows = json!([{"tabId":"desktop-tab","device":"studio","sessionPath":"session","cwd":"/work"}]);
+        let dest = Destination::from_rows(42, &target, &rows).unwrap();
+        assert!(matches!(
+            dest.owner_route().await,
+            Err(Refusal::UpdateRequired)
+        ));
+    }
 }

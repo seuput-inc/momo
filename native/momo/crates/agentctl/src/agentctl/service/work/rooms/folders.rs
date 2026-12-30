@@ -3,6 +3,7 @@
 //! Only the receiving device resolves the receipt into paths.
 use super::super::room_files::member_file_lines;
 use super::super::room_runs::uncertain_room_ask;
+use super::owner_folders::AddCounts;
 use super::*;
 use crate::agentctl::journal::rooms::MemberFiles;
 use momo_remote::remote::attachments::{self as wire, Folders, Refusal, Store};
@@ -17,6 +18,7 @@ fn scope(target: &Value) -> String {
         &target["id"],
         &target["author"],
         &target["request"],
+        &target["part"],
     ))
 }
 
@@ -88,16 +90,25 @@ impl RoomSink {
             .any(|(device, _, r)| device == self.device && r["id"] == room)
     }
 
-    async fn send(&self, cwd: PathBuf, paths: Vec<String>) -> R<String> {
+    async fn send(&self, cwd: PathBuf, paths: Vec<String>) -> R<(wire::Delivered, Option<String>)> {
         if !self.current() {
             return fail("The group attachment destination changed.");
         }
-        let mut folders = Folders::pack(cwd, paths)
-            .await
-            .map_err(|e| Fail::Tool(e.error.reason()))?;
+        let folders = Folders::pack(cwd, paths).await.map_err(|e| {
+            Fail::Tool(if self.caller.is_some() {
+                e.local_reason()
+            } else {
+                e.error.reason()
+            })
+        })?;
+        let notice = wire::left_out(&folders.excluded);
+        Ok((self.send_packed(folders.packed).await?, notice))
+    }
+
+    async fn send_packed(&self, mut packed: wire::Packed) -> R<wire::Delivered> {
         let destination = scope(&self.target);
         let done = wire::deliver(
-            &mut folders.packed,
+            &mut packed,
             self,
             &destination,
             &version((&self.device, &destination)),
@@ -109,7 +120,7 @@ impl RoomSink {
         if !self.current() {
             return fail("The group attachment destination changed.");
         }
-        Ok(done.id)
+        Ok(done)
     }
 }
 
@@ -140,8 +151,133 @@ impl wire::Sink for RoomSink {
     }
 }
 
+// The first folderKeep callback returns only the common summary. Rebuild
+// counts with that same formatter. Never relay arbitrary text as a notice.
+fn kept_counts(answer: &Value) -> Option<wire::Omissions> {
+    if let Some(counts) = answer.get("omitted") {
+        return serde_json::from_value(counts.clone()).ok();
+    }
+    let mut counts = wire::Omissions::default();
+    if answer["leftOut"].is_null() {
+        return Some(counts);
+    }
+    let summary = answer["leftOut"].as_str()?;
+    for part in summary.split(", ") {
+        let n = part.split_once(' ')?.0.parse().ok()?;
+        if (wire::Omissions {
+            secrets: n,
+            ..Default::default()
+        })
+        .summary()
+            == part
+        {
+            counts.secrets = n;
+        } else if (wire::Omissions {
+            links: n,
+            ..Default::default()
+        })
+        .summary()
+            == part
+        {
+            counts.links = n;
+        } else {
+            counts.regenerable = n;
+        }
+    }
+    (counts.summary() == summary).then_some(counts)
+}
+
+struct MemberPostInput<'a> {
+    id: &'a str,
+    request: String,
+    paths: Vec<String>,
+}
+
 impl AgentControl {
-    fn group_store(&self) -> R<Store> {
+    async fn keep_tab_folders(
+        &self,
+        room: &RoomRecord,
+        caller: &ControlTab,
+        bot: &Member,
+        device: &str,
+        input: MemberPostInput<'_>,
+    ) -> R<MemberFiles> {
+        let MemberPostInput { id, request, paths } = input;
+        let gate = self.room_post_gate(&room.id, id);
+        let _guard = gate.lock().await;
+        let target = json!({"kind":"post","room":room.id,"bot":bot.id,"id":id,"request":request,"said":"unasked"});
+        let current = || {
+            let live = self.host.state();
+            if !(1..=FILES_MAX).contains(&paths.len())
+                || caller.session_path.is_none()
+                || live.outside_callers.contains_key(&caller.tab_id)
+                || !live
+                    .tabs
+                    .iter()
+                    .any(|t| caller.pin().held_by(t) && t.cwd == caller.cwd)
+                || !self
+                    .across()
+                    .copies
+                    .bot_in_folder(device, &caller.cwd)
+                    .is_some_and(|b| {
+                        b["id"] == bot.id
+                            && b["paused"] != true
+                            && b["sessions"].as_array().is_some_and(|sessions| {
+                                sessions.iter().any(|s| {
+                                    s == caller.session_path.as_deref().unwrap_or_default()
+                                })
+                            })
+                    })
+            {
+                return fail("The paired posting chat changed.");
+            }
+            self.room_attachment_check(&target, device, "the posting computer")
+        };
+        let check = current()?;
+        if check["posted"] == true {
+            return self
+                .rooms()
+                .find(&room.id)
+                .and_then(|r| r.messages.iter().find(|p| p.id == id)?.member_files.clone())
+                .ok_or_else(|| Fail::other("The group no longer has that post."));
+        }
+        let destination = scope(&target);
+        let args = json!({"callerTabId":caller.tab_id,"callerExpected":caller.pin(),
+            "paths":paths,"destination":destination});
+        let answer: Value = self.host.ask("folderKeep", args).await?;
+        let failed = || Fail::other("The group did not confirm the paired folders.");
+        let sender = answer["sender"].as_str().ok_or_else(failed)?;
+        let bound: Value = serde_json::from_str(sender).map_err(|_| failed())?;
+        let place = json!(["group", destination]).to_string();
+        if answer["ok"] != true
+            || answer["copied"] != true
+            || bound[0] != device
+            || answer["destination"] != place
+            || !answer["folders"].as_array().is_some_and(|rows| {
+                rows.len() == paths.len() && rows.iter().all(|f| f["file"] == false)
+            })
+        {
+            return Err(failed());
+        }
+        let receipt = answer["id"].as_str().ok_or_else(failed)?;
+        let (_, received) = self.received_at(sender, &place, receipt).await?;
+        if received.len() != paths.len() || current()?["roster"] != check["roster"] {
+            return Err(failed());
+        }
+        let omitted = kept_counts(&answer).ok_or_else(failed)?;
+        Ok(MemberFiles {
+            paths: received,
+            request,
+            sender: Some(device.into()),
+            receipt: Some(receipt.into()),
+            kept_sender: Some(sender.into()),
+            owner: None,
+            omitted,
+            targets: Default::default(),
+        })
+    }
+
+    pub(super) fn group_store(&self) -> R<Store> {
         let root = self.room_files()?;
         Ok(Store::new(root.parent().ok_or_else(|| {
             Fail::other("No group attachment store.")
@@ -156,6 +292,20 @@ impl AgentControl {
     ) -> R<Value> {
         let step: wire::Request = serde_json::from_value(request["step"].take())
             .map_err(|_| Fail::other("Invalid group attachment step."))?;
+        if request["kind"] == "owner" {
+            let plan = self.owner_folder_plan(&request, Some((device, name)))?;
+            if request["plan"] != plan["plan"] {
+                return fail("The group attachment destination changed.");
+            }
+            let mut answer = self
+                .group_store()?
+                .answer(device, plan["plan"].as_str().unwrap_or_default(), step)
+                .await;
+            if answer.directory.is_some() {
+                answer.directory = Some("received".into());
+            }
+            return Ok(json!(answer));
+        }
         let check = self.room_attachment_check(&request, device, name)?;
         if request["kind"] == "post"
             && (check["roster"] != request["roster"] || check["posted"] == true)
@@ -179,9 +329,18 @@ impl AgentControl {
         target: &Value,
         receipt: &str,
     ) -> R<(PathBuf, Vec<String>)> {
+        self.received_at(device, &scope(target), receipt).await
+    }
+
+    pub(super) async fn received_at(
+        &self,
+        device: &str,
+        destination: &str,
+        receipt: &str,
+    ) -> R<(PathBuf, Vec<String>)> {
         let received = self
             .group_store()?
-            .delivered(device, &scope(target), receipt)
+            .delivered(device, destination, receipt)
             .await
             .map_err(|_| Fail::other("The group attachment receipt is not available."))?;
         let root = received.directory;
@@ -215,7 +374,13 @@ impl AgentControl {
             return fail("Missing received group folders.");
         };
         let target = json!({"kind":"post","room":room,"bot":post.author,"id":post.id,"request":files.request});
-        let (root, paths) = self.received_folders(sender, &target, receipt).await?;
+        let (root, paths) = match &files.kept_sender {
+            Some(kept) => {
+                self.received_at(kept, &json!(["group", scope(&target)]).to_string(), receipt)
+                    .await?
+            }
+            None => self.received_folders(sender, &target, receipt).await?,
+        };
         if paths != files.paths {
             return fail("The received group folders changed.");
         }
@@ -304,7 +469,21 @@ impl AgentControl {
             }
             _ => return fail("Post attachments from this group's own chat or the bot's Home."),
         };
-        let paths = self.checked_post_paths(caller, bot, args).await?;
+        let paths = if caller.device.is_some() {
+            args.attachments
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|item| {
+                    item.path
+                        .clone()
+                        .filter(|p| !p.trim().is_empty() && item.image.is_none())
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| Fail::other("A group folder attachment needs one path."))?
+        } else {
+            self.checked_post_paths(caller, bot, args).await?
+        };
         let (id, request) = post_key(
             &room.id,
             caller,
@@ -316,6 +495,31 @@ impl AgentControl {
                 _ => None,
             },
         )?;
+        let files = if let Some(device) = caller.device.as_deref() {
+            self.keep_tab_folders(
+                room,
+                caller,
+                bot,
+                device,
+                MemberPostInput {
+                    id: &id,
+                    request,
+                    paths,
+                },
+            )
+            .await?
+        } else {
+            MemberFiles {
+                paths,
+                request,
+                sender: None,
+                receipt: None,
+                kept_sender: None,
+                owner: None,
+                omitted: Default::default(),
+                targets: Default::default(),
+            }
+        };
         let current = self.rooms().find(&room.id).cloned();
         if !current.is_some_and(|r| {
             r.id == room.id
@@ -329,16 +533,55 @@ impl AgentControl {
             said,
             MemberPost {
                 id: Some(id),
-                files: Some(MemberFiles {
-                    paths,
-                    request,
-                    sender: None,
-                    receipt: None,
-                    targets: Default::default(),
-                }),
+                files: Some(files),
                 ..Default::default()
             },
         ))
+    }
+
+    // Local room delivery runs independently (including a queued report to
+    // the leader). The originating tool can show the selection's exclusions
+    // without waiting for a member or putting the names in the room journal.
+    pub(super) async fn local_folder_notice(
+        &self,
+        room: &str,
+        id: &str,
+        bot: &Member,
+        caller: &ControlTab,
+    ) -> Option<String> {
+        let files = self
+            .rooms()
+            .find(room)?
+            .messages
+            .iter()
+            .find(|m| m.id == id && m.author == bot.id)?
+            .member_files
+            .clone()?;
+        if !files.targets.values().any(Option::is_some)
+            || files.sender.is_some()
+            || self.bot_named(&bot.id).ok()?.folder != caller.cwd
+        {
+            return None;
+        }
+        self.check_member_folders(&bot.id, &files).await.ok()?;
+        let mut excluded = Vec::new();
+        for path in files.paths {
+            let path = Path::new(&path);
+            let selection = wire::Selection::scan(
+                path.parent()?.into(),
+                vec![path.file_name()?.to_str()?.into()],
+                Default::default(),
+                "room-preview".into(),
+                id.into(),
+            )
+            .await
+            .ok()?;
+            excluded.extend(selection.excluded().iter().map(|item| wire::Excluded {
+                source: item.source.clone(),
+                reason: item.reason,
+            }));
+        }
+        wire::left_out(&excluded)
     }
 
     pub(super) async fn post_folders_away(
@@ -378,6 +621,7 @@ impl AgentControl {
         }
         let check = self.room_command_on(&group.device, target.clone()).await?;
         confirm(&target, &check)?;
+        let mut notice = None;
         if check["posted"] != true {
             target["roster"] = check["roster"].clone();
             let sink = RoomSink {
@@ -387,7 +631,10 @@ impl AgentControl {
                 question: None,
                 caller: Some(caller.pin()),
             };
-            let receipt = sink.send(PathBuf::from(&caller.cwd), paths).await?;
+            let (done, left_out) = sink.send(PathBuf::from(&caller.cwd), paths).await?;
+            notice = left_out;
+            target["omitted"] = json!(done.omitted);
+            let receipt = done.id;
             if !self
                 .host
                 .state()
@@ -432,10 +679,12 @@ impl AgentControl {
                 across.save_asked();
             }
         }
-        Ok(format!(
-            "Posted in {} on {}.",
-            group.name, group.device_name
-        ))
+        let mut answer = format!("Posted in {} on {}.", group.name, group.device_name);
+        if let Some(left_out) = notice {
+            answer.push('\n');
+            answer.push_str(&left_out);
+        }
+        Ok(answer)
     }
 
     pub(in crate::agentctl::service::work) async fn receive_folder_post(
@@ -485,6 +734,10 @@ impl AgentControl {
             sender: Some(device.into()),
             paths,
             receipt: Some(receipt.into()),
+            kept_sender: None,
+            owner: None,
+            omitted: serde_json::from_value(request["omitted"].clone())
+                .map_err(|_| Fail::other("Missing attachment counts."))?,
             request: request["request"].as_str().unwrap_or_default().into(),
             targets: Default::default(),
         };
@@ -522,21 +775,95 @@ impl AgentControl {
         let target = json!({"action":"roomAttachmentCheck","kind":"ask","id":ask.mail_id(),"seq":seq,"room":room.id,"bot":bot.id,"author":post.author});
         let check = self.room_command_on(device, target.clone()).await?;
         confirm(&target, &check)?;
-        let root = if files.sender.is_some() {
-            self.received_post_root(&room.id, post, files).await?
+        let sources = if files.owner.is_some() {
+            self.owner_folder_sources(files).await?
+        } else if files.sender.is_some() {
+            vec![(
+                self.received_post_root(&room.id, post, files).await?,
+                files.paths.clone(),
+            )]
         } else {
             self.check_member_folders(&post.author, files).await?;
-            PathBuf::from(self.bot_named(&post.author)?.folder)
+            vec![(
+                PathBuf::from(self.bot_named(&post.author)?.folder),
+                files.paths.clone(),
+            )]
         };
-        let sink = RoomSink {
-            control: self.clone(),
-            device: device.into(),
-            target,
-            question: Some(ask.clone()),
-            caller: None,
-        };
-        let receipt = sink.send(root, files.paths.clone()).await?;
-        Ok(Some(json!({"author":post.author,"receipt":receipt})))
+        if sources.is_empty() {
+            return fail("There is no confirmed folder copy for this computer.");
+        }
+        // Check every received archive before the first member receives bytes.
+        // The very same open archives go to deliver, with no second path lookup.
+        let mut verified = Vec::new();
+        let mut omitted = wire::Omissions::default();
+        if let Some(owner) = &files.owner {
+            let sender = files
+                .sender
+                .as_deref()
+                .unwrap_or(momo_remote::web::uploads::LOCAL_DEVICE);
+            let store = self.group_store()?;
+            for ((root, paths), id) in sources.iter().zip(&owner.proofs) {
+                let failed = || Fail::other("The confirmed folders cannot be forwarded intact.");
+                let folders = Folders::pack(root.clone(), paths.clone())
+                    .await
+                    .map_err(|_| failed())?;
+                let wire::Reply::Complete {
+                    sha256,
+                    omitted: counts,
+                } = store
+                    .receive(
+                        sender,
+                        &owner.plan,
+                        wire::Request {
+                            id: id.clone(),
+                            command: wire::Command::Finish,
+                        },
+                    )
+                    .await
+                    .map_err(|_| failed())?
+                else {
+                    return Err(failed());
+                };
+                if !folders.excluded.is_empty() || folders.packed.offer.sha256 != sha256 {
+                    return Err(failed());
+                }
+                omitted.add_counts(counts);
+                verified.push(folders.packed);
+            }
+            if omitted != files.omitted {
+                return fail("The group attachment counts changed.");
+            }
+        } else {
+            omitted = files.omitted;
+        }
+        let mut verified = verified.into_iter();
+        let mut receipts = Vec::new();
+        for (part, (root, paths)) in sources.into_iter().enumerate() {
+            let mut route = target.clone();
+            route["part"] = json!(part);
+            let sink = RoomSink {
+                control: self.clone(),
+                device: device.into(),
+                target: route,
+                question: Some(ask.clone()),
+                caller: None,
+            };
+            let done = if files.owner.is_some() {
+                sink.send_packed(
+                    verified
+                        .next()
+                        .ok_or_else(|| Fail::other("Missing verified group folder."))?,
+                )
+                .await?
+            } else {
+                sink.send(root, paths).await?.0
+            };
+            receipts.push(done.id);
+            omitted.add_counts(done.omitted);
+        }
+        Ok(Some(
+            json!({"author":post.author,"receipts":receipts,"omitted":omitted}),
+        ))
     }
 
     pub(in crate::agentctl::service::work) async fn question_folder_lines(
@@ -553,12 +880,27 @@ impl AgentControl {
         }
         let target = json!({"kind":"ask","id":request["mailId"],"room":request["room"],"bot":request["id"],"author":marker["author"]});
         self.room_attachment_check(&target, device, name)?;
-        let receipt = marker["receipt"]
-            .as_str()
+        let receipts = marker["receipts"]
+            .as_array()
+            .filter(|list| (1..=FILES_MAX).contains(&list.len()))
             .ok_or_else(|| Fail::other("Missing folder receipt."))?;
-        let (_, paths) = self.received_folders(device, &target, receipt).await?;
+        let omitted = serde_json::from_value(marker["omitted"].clone())
+            .map_err(|_| Fail::other("Missing attachment counts."))?;
+        let mut paths = Vec::new();
+        for (part, id) in receipts.iter().enumerate() {
+            let receipt = id
+                .as_str()
+                .ok_or_else(|| Fail::other("Invalid folder receipt."))?;
+            let mut route = target.clone();
+            route["part"] = json!(part);
+            let (_, received) = self.received_folders(device, &route, receipt).await?;
+            paths.extend(received);
+            if paths.len() > FILES_MAX {
+                return fail("Too many folders.");
+            }
+        }
         self.room_attachment_check(&target, device, name)?;
-        Ok(member_file_lines(&paths))
+        Ok(member_file_lines(&paths, omitted))
     }
 }
 

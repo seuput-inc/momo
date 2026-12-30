@@ -196,9 +196,29 @@ pub struct MemberFiles {
     pub sender: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<String>,
+    /// A remote caller tab held by the room host. The pool pins this sender
+    /// to both the authenticated device and its original conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_sender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<OwnerFolders>,
+    #[serde(
+        default,
+        skip_serializing_if = "momo_remote::remote::attachments::Omissions::is_empty"
+    )]
+    pub omitted: momo_remote::remote::attachments::Omissions,
     pub request: String,
     /// A queued question cannot follow a bot to a different computer.
     pub targets: BTreeMap<String, Option<String>>,
+}
+
+/// Local selections keep their directory identities. A copy keeps its transfer
+/// id and must still be in the receiving store when a queued question is sent.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnerFolders {
+    pub plan: String,
+    pub copied: bool,
+    pub proofs: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

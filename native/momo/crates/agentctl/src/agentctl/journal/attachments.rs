@@ -55,12 +55,12 @@ pub struct LandedFile {
     pub file: AttachmentRef,
     pub path: String,
     pub landed_at: f64,
-    /// A folder instead: Momo holds no bytes of it and never deletes the receiver's copy.
+    /// A folder or a large file instead: Momo holds no bytes of it and never deletes the receiver's copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<Folder>,
 }
 
-/// A folder another session handed over (`service/attach.rs`).
+/// What another session handed over whole (`service/attach.rs`).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Folder {
     /// A copy on the receiver's computer. Otherwise both sessions share that computer and the sender's own path.
@@ -149,7 +149,7 @@ impl AttachedSet {
             let paths: Vec<&str> = self
                 .files
                 .iter()
-                .filter(|file| file.folder.is_some() == folders)
+                .filter(|file| (file.file.mime_type == FOLDER_TYPE) == folders)
                 .map(|file| file.path.as_str())
                 .collect();
             if !paths.is_empty() {
