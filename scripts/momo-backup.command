@@ -33,9 +33,12 @@ sub volume {
     my ($device, $free) = $df =~ m{^(/dev/disk\S+)\s+\d+\s+\d+\s+(\d+)\s+}m;
     die "로컬 Mac 디스크를 선택하세요.\n" unless $device;
     my $info = command('/usr/sbin/diskutil', 'info', '-plist', $device);
-    die "소유권이 활성화된 APFS 또는 Mac OS 확장 디스크가 필요합니다. exFAT는 사용할 수 없습니다.\n"
-        unless $info =~ m{<key>FilesystemType</key>\s*<string>(?:apfs|hfs)</string>}
-            && $info =~ m{<key>GlobalPermissionsEnabled</key>\s*<true/>};
+    die "exFAT 등에서는 사용자 전용 권한을 보장할 수 없습니다. APFS 또는 Mac OS 확장 디스크를 선택하세요.\n"
+        unless $info =~ m{<key>FilesystemType</key>\s*<string>(?:apfs|hfs)</string>};
+    die "디스크 소유권이 꺼져 있어 다른 사용자의 접근을 막을 수 없습니다. 소유권이 켜진 디스크를 선택하거나 소유자에게 소유권 활성화를 요청하세요.\n"
+        if $info =~ m{<key>GlobalPermissionsEnabled</key>\s*<false/>};
+    die "소유권 설정을 확인할 수 없습니다. 소유권이 켜진 디스크를 선택하세요.\n"
+        unless $info =~ m{<key>GlobalPermissionsEnabled</key>\s*<true/>};
     my ($block) = $info =~ m{<key>VolumeAllocationBlockSize</key>\s*<integer>(\d+)</integer>};
     die "디스크 할당 단위를 확인할 수 없습니다.\n" unless $block;
     return ($free * 1024, $block);
@@ -108,6 +111,11 @@ sub walk {
     my ($state, $from, $relative, $to) = @_;
     my @s = lstat $from or die "$from 확인 실패 — $!\n";
     my ($mode, $size) = @s[2, 7];
+    # A forced shutdown can leave a socket inode. It has no restorable data.
+    if (S_ISSOCK($mode)) {
+        $state->{sockets}++;
+        return;
+    }
     my $digest = $state->{digest};
     $digest->add($relative, "\0");
     $state->{entries}++;
@@ -138,9 +146,6 @@ sub walk {
         if (defined $to) {
             symlink($link, $to) or die "$to 링크 보존 실패 — $!\n";
         }
-    } elsif (S_ISSOCK($mode)) {
-        # Runtime sockets such as control/control.sock can be present during --size.
-        $state->{sockets}++;
     } else {
         die "복사할 수 없는 특수 파일 — $from\n";
     }
@@ -177,15 +182,15 @@ sub backup {
         check_destination($folder, $roots);
     }
 
-    my (%before, $bytes, $files, $entries);
+    my (%before, $bytes, $files, $entries, $sockets);
     print "파일 수와 크기를 확인하고 있습니다.\n";
     for my $name (sort keys %$roots) {
         my $s = $before{$name} = inventory($roots->{$name});
         $files += $s->{files};
         $bytes += $s->{bytes};
         $entries += $s->{entries};
+        $sockets += $s->{sockets};
         print "$name  파일 $s->{files}개  $s->{bytes} B  링크 $s->{links}개\n";
-        die "$name 복사 불가 — 통신 소켓이 남아 있습니다.\n" if $copy && $s->{sockets};
         print "임시 통신 소켓 $s->{sockets}개 제외\n" if $s->{sockets};
     }
     my ($free, $block) = defined $folder ? volume($folder) : (undef, 4096);
@@ -194,7 +199,7 @@ sub backup {
     printf " / 사용 가능 %.2f GiB (%d B)", $free / 2**30, $free if defined $free;
     print "\n";
     die "저장 공간이 부족합니다. 다른 드라이브를 선택하세요.\n" if defined $free && $free < $needed;
-    return "용량 확인 완료 — 파일 $files개, $bytes B" unless $copy;
+    return "용량 확인 완료 — 파일 $files개, $bytes B, 통신 소켓 $sockets개 제외" unless $copy;
 
     check_stopped();
     my $final = "$folder/Momo-Mac-" . strftime('%Y%m%d-%H%M%S', localtime) . '-' . command('/usr/bin/uuidgen');
@@ -206,9 +211,12 @@ sub backup {
     die "사용자 전용 권한을 설정할 수 없습니다.\n"
         unless @s && S_ISDIR($s[2]) && ($s[2] & 0777) == 0700 && $s[4] == $>;
     print "복사와 검증이 끝날 때까지 Momo를 실행하지 마세요.\n";
+    my $skipped = 0;
     for my $name (sort keys %$roots) {
         check_stopped();
-        verify($name, $before{$name}, inventory($roots->{$name}, "$partial/$name"));
+        my $copied = inventory($roots->{$name}, "$partial/$name");
+        verify($name, $before{$name}, $copied);
+        $skipped += $copied->{sockets};
     }
     my $now = roots($home);
     die "원본 폴더 구성이 변경됐습니다.\n" unless keys %$now == keys %$roots;
@@ -220,7 +228,7 @@ sub backup {
     check_stopped();
     die "같은 이름의 복원본이 있습니다.\n" if lstat($final) || !$!{ENOENT};
     rename($partial, $final) or die "저장 완료 실패 — $!\n";
-    return "복사 및 검증 성공 — 파일 $files개, $bytes B — $final";
+    return "복사 및 검증 성공 — 파일 $files개, $bytes B, 통신 소켓 $skipped개 제외 — $final";
 }
 
 sub main {
