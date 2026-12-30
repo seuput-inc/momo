@@ -229,6 +229,7 @@ pub enum Command {
     Wake(oneshot::Sender<WakeResult>),
     Dispose {
         stdin_grace: Duration,
+        quitting: bool,
     },
     Cwd(String),
     Gate,
@@ -3173,7 +3174,15 @@ impl Lane {
                 let result = self.wake();
                 let _ = reply.send(result);
             }
-            Command::Dispose { stdin_grace } => self.dispose(stdin_grace),
+            Command::Dispose {
+                stdin_grace,
+                quitting,
+            } => {
+                // Window close can reach this lane before stopAll finishes
+                // notifying earlier lanes. The desktop already knows why.
+                self.quit |= quitting;
+                self.dispose(stdin_grace);
+            }
             Command::Cwd(cwd) => {
                 if !self.on_reserved_session() {
                     if self.cwd != cwd {
@@ -8413,10 +8422,19 @@ mod codex_r10_lane_tests {
         let (mut first, work) = open("first", None);
         first.set_tab_session(Some(file.clone()), false);
         runtime.block_on(async {
-            first.stop_all(false);
-            first.dispose(Duration::ZERO);
+            first.command(Command::Dispose {
+                stdin_grace: Duration::ZERO,
+                quitting: true,
+            });
         });
         drop(first);
+        let (mut second, again) = open("second", Some(&file));
+        assert_eq!(work, again);
+        runtime.block_on(async {
+            second.stop_all(false);
+            second.dispose(Duration::ZERO);
+        });
+        drop(second);
         let (mut restored, again) = open("restored", Some(&file));
         assert_eq!(work, again);
         runtime.block_on(async { restored.dispose(Duration::ZERO) });

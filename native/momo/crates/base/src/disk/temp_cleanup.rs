@@ -300,7 +300,12 @@ impl Candidate {
             return Ok(());
         }
         match tree.remove(&dir) {
-            Ok(()) => report.add(inspection.bytes, 1),
+            Ok(()) => {
+                if matches!(self.origin, Origin::Worker { .. }) {
+                    worker::removed(&self.path, "disk-care-retry");
+                }
+                report.add(inspection.bytes, 1);
+            }
             Err(error) => removal_failed(report, self.kind(), &self.path, error),
         }
         Ok(())

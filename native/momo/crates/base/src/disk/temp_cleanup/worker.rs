@@ -22,6 +22,20 @@ pub fn receipt(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == 64)
 }
 
+/// The desktop captures core stderr. Only log an issued basename, never
+/// the user's temp path, account or conversation identity.
+pub fn removed(slot: &Path, reason: &str) {
+    use std::io::Write;
+    if owner(slot).is_some()
+        && let Some(name) = slot.file_name().and_then(|n| n.to_str())
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "[worker-scratch] removed {name} reason={reason}"
+        );
+    }
+}
+
 pub fn private_root(path: &Path) -> bool {
     let valid_root = path.file_name().is_some_and(|name| name == ROOT)
         && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !crate::fs::disk::linked(&m))

@@ -116,12 +116,13 @@ fn remove_directory(path: &Path) -> io::Result<()> {
 
 fn remove_slot(slot: &Path, identity: &str) {
     let closed = slot.join(worker::CLOSED);
-    if intact(slot, &closed, identity)
-        && fs::read_to_string(closed).is_ok_and(|id| id == identity)
-        && let Err(error) = remove_directory(slot)
-        && error.kind() != io::ErrorKind::NotFound
+    if intact(slot, &closed, identity) && fs::read_to_string(closed).is_ok_and(|id| id == identity)
     {
-        eprintln!("Worker scratch cleanup failed: {error}");
+        match remove_directory(slot) {
+            Ok(()) => worker::removed(slot, "session-closed"),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("Worker scratch cleanup failed: {error}"),
+        }
     }
 }
 
