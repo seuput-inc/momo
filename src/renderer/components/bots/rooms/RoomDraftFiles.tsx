@@ -118,7 +118,7 @@ function DraftFile({ file, number, onRemove }: { file: RoomDraftFile; number?: n
 			<Chip
 				{...folder}
 				onRemove={onRemove}
-				removeAttrs={{ "data-strip-remove": "" }}
+				removeAttrs={{ "data-strip-remove": "", "data-strip-stop": "" }}
 				removeLabel={t("fileCard.remove", { name })}
 			/>
 		) : (

@@ -1855,6 +1855,9 @@ describe("a room's files", () => {
 			expect(start).toHaveBeenCalledWith({ id: "scan", target, secrets: [] });
 			expect(start.mock.calls[0]).toEqual([{ id: "scan", target: scan.mock.calls[1][0].target, secrets: [] }]);
 			expect(drafted()).toEqual(["a.csv", "src"]);
+			expect(
+				$('[data-room-draft-file="ready"] [data-strip-stop][data-strip-remove]')?.getAttribute("aria-label"),
+			).toBe("Remove src");
 			command.mockRejectedValueOnce(new Error("offline"));
 			await click(button("Send"));
 			await flush();

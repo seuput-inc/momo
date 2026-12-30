@@ -68,7 +68,7 @@ export function Inbox({ close }: { close: () => void }) {
 			const id = key.slice(0, 12);
 			return {
 				id: key,
-				label: label ? `${label} · ${id}` : t("folders.receipt", { id }),
+				label: status === "complete" && label?.trim() ? `${label} · ${id}` : t("folders.receipt", { id }),
 				group,
 				disk: diskBytes,
 				detail: [
@@ -331,7 +331,7 @@ export default function FolderTransfer({
 		return (
 			<FolderReview
 				key={preview.id}
-				title={name ?? ""}
+				title={(dropped && pick.current?.path) || name || ""}
 				target={label}
 				rows={rows}
 				summary={summary}

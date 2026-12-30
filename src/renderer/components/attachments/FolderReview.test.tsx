@@ -149,7 +149,7 @@ describe("native selections", () => {
 	};
 	const complete = vi.fn();
 	const close = vi.fn();
-	function mount(status: () => Promise<FolderStatus>) {
+	function mount(status: () => Promise<FolderStatus>, dropped?: string) {
 		const api = {
 			pick: vi.fn(async () => ({ selectionId: "pick", name: "draft", path: "/local/draft" })),
 			scan: vi.fn(async () => preview),
@@ -162,12 +162,38 @@ describe("native selections", () => {
 		Object.assign(window, { omp: { bots: { folders: api } } });
 		return mountWithI18n(
 			view.root,
-			<FolderTransfer label="Maple · Desk" target={target} close={close} complete={complete} />,
+			<FolderTransfer label="Maple · Desk" target={target} dropped={dropped} close={close} complete={complete} />,
 		).then(() => api);
 	}
 	afterEach(() => {
 		vi.clearAllMocks();
 		Reflect.deleteProperty(window, "omp");
+	});
+	it("uses only the transfer ID for incomplete or failed receipts even if a label is present", async () => {
+		const list = async () => ({
+			ok: true,
+			items: ["incoming", "extracting", "missing", "corrupt", "cleanupPending"].map(status => ({
+				key: status,
+				status,
+				label: "Temporary name",
+				directory: null,
+				storedBytes: 50,
+				diskBytes: 100,
+				reservedBytes: 0,
+			})),
+		});
+		Object.assign(window, { omp: { bots: { folders: { list } } } });
+		await mountWithI18n(view.root, <Inbox close={close} />);
+		expect(document.body.textContent).not.toContain("Temporary name");
+		expect(document.body.textContent).toContain("Transfer incoming");
+		expect(document.body.textContent).toContain("Transfer corrupt");
+	});
+	it("shows the native choice locally and sends its selection ID instead of a guessed drop path", async () => {
+		const api = await mount(async () => ({ phase: "packing" }), "draft");
+		expect(api.pick).toHaveBeenCalledWith("draft");
+		expect(api.scan).toHaveBeenCalledWith({ selectionId: "pick", target, includeDirs: [], previousPaths: undefined });
+		expect(document.body.textContent).toContain("/local/draft");
+		expect(api.start).not.toHaveBeenCalled();
 	});
 	it("distinguishes same-name receipts and cleans up by the full selected key", async () => {
 		const keys = ["a".repeat(64), "b".repeat(64)];
