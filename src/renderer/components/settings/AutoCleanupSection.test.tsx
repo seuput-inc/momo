@@ -109,7 +109,7 @@ describe("Automatic cleanup settings", () => {
 		await click(one("[data-cleanup-history] button"));
 		const rows = all("[data-cleanup-history] li");
 		expect(rows).toHaveLength(4);
-		expect(rows[0].querySelector("time")?.getAttribute("datetime")).toBe(new Date(at).toISOString());
+		expect(rows[0].querySelector("time")?.getAttribute("dateTime")).toBe(new Date(at).toISOString());
 		for (const fragment of [
 			path,
 			commit,
