@@ -1,6 +1,7 @@
 import { X } from "lucide-react";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { FolderError, FolderPreview, FolderStatus, FolderTarget, PickedFolder } from "../../../shared/bot-folders";
+import { ipcErrorCode } from "../../../shared/ipc-error-codes";
 import { THIS_COMPUTER_PATH_TAB } from "../../../shared/ipc-types";
 import { formatBytes, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
@@ -160,8 +161,10 @@ export default function FolderTransfer({
 					}))
 				: answer.excluded.map(({ source, reason }) => ({ name: source, reason }));
 			setReview({ preview: answer, rows });
-		} catch {
-			if (current === attempt.current) setFailure(t("folders.failed"));
+		} catch (error) {
+			if (current !== attempt.current) return;
+			const invalidPick = !pick.current && ipcErrorCode(error) === "invalid_path";
+			setFailure(t(invalidPick ? (dropped ? "folders.mismatch" : "ipcError.invalid_path") : "folders.failed"));
 		}
 	};
 	// One instance belongs to one immutable target and drop. Never replay an approval after navigation.

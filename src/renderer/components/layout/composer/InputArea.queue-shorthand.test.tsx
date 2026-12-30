@@ -1965,6 +1965,69 @@ describe("InputArea file intake", () => {
 		},
 	);
 
+	it("rescans the next drop with the first verified path and holds the draft on an aggregate limit", async () => {
+		await import("../../attachments/FolderTransfer");
+		await mountWithPaths({});
+		const pick = vi
+			.fn()
+			.mockRejectedValueOnce({ code: "invalid_path" })
+			.mockImplementation(async (name: string) => ({ selectionId: name, name, path: `/local/${name}` }));
+		const scan = vi
+			.fn()
+			.mockResolvedValueOnce({
+				ok: true,
+				id: "preview",
+				kind: "remote",
+				totals: { entries: 4, bytes: 12 },
+				excluded: [],
+				problems: [],
+			})
+			.mockResolvedValueOnce({
+				ok: false,
+				error: { reason: "limitExceeded", totals: { entries: 100001, bytes: 42 } },
+			});
+		const start = vi.fn(async () => ({ ok: true }));
+		const status = async () => ({
+			phase: "complete",
+			kind: "remote",
+			path: "/verified/one",
+			omitted: { links: 0, secrets: 0, regenerable: 0 },
+		});
+		Object.assign(window.omp, {
+			bots: { folders: { pick, scan, start, status, cancel: async () => ({ ok: true }) } },
+		});
+		await act(async () =>
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, device: "studio" })) })),
+		);
+		await typeInto(findTextarea(), "Both folders");
+		const files = ["one", "two"].map(name => new File([], name));
+		await act(async () =>
+			dropFiles(
+				files,
+				files.map(() => ({ webkitGetAsEntry: () => ({ isDirectory: true }) })),
+			),
+		);
+		await flush();
+		expect(document.body.textContent).toContain("Choose the same folder");
+		expect(scan).not.toHaveBeenCalled();
+		await click(buttonWithText("Retry")!);
+		await click(buttonWithText("Attach")!);
+		expect(pick.mock.calls.map(call => call[0])).toEqual(["one", "one", "two"]);
+		expect(scan).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				selectionId: "two",
+				previousPaths: ["/verified/one"],
+				target: { tabId: "t0", botId: null, device: "studio" },
+			}),
+		);
+		expect(start).toHaveBeenCalledOnce();
+		expect(document.body.textContent).toContain("10 GiB");
+		await pressEnter(findTextarea());
+		expect(steer).not.toHaveBeenCalled();
+		expect(prompt).not.toHaveBeenCalled();
+		expect(useComposerStore.getState().draft).toBe("Both folders");
+	});
+
 	it("turns files and folders dropped from the OS into @path mentions, relative inside the project", async () => {
 		await mountWithPaths({
 			"spec.pdf": "/tmp/docs/spec.pdf",
