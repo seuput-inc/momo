@@ -1,9 +1,6 @@
 /** Desktop owner calls only. Paths and exclusions in a preview stay on the picking computer. */
-export interface FolderTarget {
-	tabId: string;
-	botId: string;
-	device: string | null;
-}
+export type FolderTarget =
+	{ tabId: string; botId: string | null; device: string | null } | { roomId: string; device: string | null };
 
 export interface PickedFolder {
 	selectionId: string;
@@ -54,6 +51,8 @@ export interface FolderScan {
 	target: FolderTarget;
 	/** Exact source names from earlier scans of this selection. */
 	includeDirs: string[];
+	/** Current draft paths, for counting previous folder copies in this send. */
+	previousPaths?: string[];
 }
 
 export interface FolderPreview {
@@ -91,7 +90,7 @@ export interface ReceivedFolder {
 }
 
 export interface BotFoldersApi {
-	pick(): Promise<PickedFolder | null>;
+	pick(dropped?: string): Promise<PickedFolder | null>;
 	/** Retry and changes to includeDirs both require a fresh scan and confirmation. */
 	scan(request: FolderScan): Promise<FolderResult<FolderPreview>>;
 	start(request: FolderConfirmation): Promise<FolderResult>;
