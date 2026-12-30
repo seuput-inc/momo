@@ -1386,8 +1386,8 @@ impl AgentControl {
         }
         // Use the same session pin for the folder check and the mail.
         for path in &files.paths {
-            let args =
-                json!({"tabId":tab_id, "expected":pin, "path":path, "copied":files.copied()});
+            let args = json!({"tabId":tab_id, "expected":pin, "path":path,
+                "copied":files.copied(), "file":false});
             if !self
                 .host
                 .ask::<Value>("folderHeld", args)

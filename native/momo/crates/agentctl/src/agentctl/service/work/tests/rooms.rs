@@ -203,6 +203,8 @@ fn fake(chats: &Chats) -> impl Fn(&str, &Value) -> Option<Value> + Send + 'stati
             Some(json!({"ok":known}))
         }
         "folderHeld" => {
+            assert_eq!(args["file"], false);
+            assert!(args["copied"].is_boolean());
             let chat = args["expected"]["sessionPath"].as_str().unwrap();
             let known = chats.lock().unwrap().contains_key(chat) && args["tabId"] == tab_id(chat);
             let path = std::path::Path::new(args["path"].as_str().unwrap());

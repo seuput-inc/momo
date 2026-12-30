@@ -729,6 +729,7 @@ async fn an_unconfirmed_folder_keeps_the_post_without_delivering_text_or_retryin
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].1["expected"]["sessionPath"], team.thread("Bo"));
     assert_eq!(checks[0].1["copied"], false);
+    assert_eq!(checks[0].1["file"], false);
 }
 
 #[tokio::test]
