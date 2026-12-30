@@ -3,7 +3,7 @@
 use super::{Ctx, Key, R, Scope, TABS, View, blocked, invalid, missing};
 use crate::agentctl::service::{self, AgentControl, CallId, desktop::PORT, types::ToolOutcome};
 use crate::hub::desktop::sessions_changed;
-use crate::pool::{desktop_control, desktop_paired};
+use crate::pool::{attachments, desktop_control, desktop_paired};
 use serde_json::{Value, json};
 use std::{
     cell::{Cell, RefCell},
@@ -163,6 +163,7 @@ pub(super) fn ended(view: &View) {
     if view.owner {
         cancel_active(&view.tab, None);
     }
+    attachments::forget(view.id);
     // A thread may be tearing down both the view book and this map.
     let _ = CALLS.try_with(|calls| calls.borrow_mut().retain(|(id, _), _| *id != view.id));
 }
@@ -197,36 +198,73 @@ pub(super) fn answer(key: &Key, frame: &Value) -> R<Value> {
         })
         .ok_or_else(blocked)?;
     let ticket = (view, frame["id"].clone());
-    let result = serde_json::from_value(frame["result"].clone()).map_err(|_| invalid())?;
+    let mut result: ToolOutcome =
+        serde_json::from_value(frame["result"].clone()).map_err(|_| invalid())?;
     CALLS.with_borrow_mut(|calls| {
         let call = calls.get(&ticket).ok_or_else(blocked)?;
         if !matches!(&*call.state.borrow(), State::Handed(s) if !s.cancelled()) {
             return Err(blocked());
         }
         let call = calls.remove(&ticket).unwrap();
+        // The other computer knows only how many files stayed here. Their names are added here.
+        if let Some(note) = attachments::left_here(view, attachment_list(&ticket.1, &call.payload))
+        {
+            result.text.push_str("\n\n");
+            result.text.push_str(&note);
+        }
         call.state.send_replace(State::Answer(result));
         Ok(Value::Null)
     })
 }
 
-pub(super) fn requested_attachment(view: u64, item: &Value) -> bool {
+fn attachment_list<'a>(token: &Value, payload: &'a Value) -> &'a [Value] {
+    let args = if token.is_number() {
+        &payload["args"]
+    } else if payload["toolName"] == "momo_session_send" {
+        &payload["arguments"]
+    } else {
+        return &[];
+    };
+    args["attachments"].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// Whether a call of this view names an attachment.
+pub(in crate::pool) enum Named {
+    /// The call is with the device now. The id is its own session's, for progress.
+    Now(Option<String>),
+    /// The link is down or was just replaced. The call goes on once it is handed again.
+    Later,
+    No,
+}
+
+pub(super) fn named_attachment(view: u64, item: &Value) -> Named {
     CALLS.with_borrow(|calls| {
-        calls.iter().any(|((id, token), c)| {
-            if *id != view || !matches!(&*c.state.borrow(), State::Handed(s) if !s.cancelled()) {
-                return false;
+        let mut found = Named::No;
+        for ((id, token), call) in calls {
+            if *id != view || !attachment_list(token, &call.payload).contains(item) {
+                continue;
             }
-            let args = if token.is_number() {
-                &c.payload["args"]
-            } else if c.payload["toolName"] == "momo_session_send" {
-                &c.payload["arguments"]
-            } else {
-                return false;
-            };
-            args["attachments"]
-                .as_array()
-                .is_some_and(|items| items.contains(item))
-        })
+            match &*call.state.borrow() {
+                State::Handed(link) if !link.cancelled() => {
+                    return Named::Now(call.cancel_id.clone());
+                }
+                State::Handed(_) | State::Away => found = Named::Later,
+                State::Answer(_) => {}
+            }
+        }
+        found
     })
+}
+
+pub(super) fn requested_attachment(view: u64, item: &Value) -> bool {
+    matches!(named_attachment(view, item), Named::Now(_))
+}
+
+/// The tool call this work runs for: its id in its own session, and what a stop of it cancels.
+pub(in crate::pool) fn current() -> Option<(String, Scope)> {
+    HOST_CALL
+        .try_with(|call| (call.key.1.clone(), call.scope.clone()))
+        .ok()
 }
 
 pub(super) fn notice(ctx: &Ctx) -> Duration {

@@ -9,7 +9,7 @@ pub(crate) use item::{abort_item, item_link};
 mod preview;
 mod reports;
 use super::{
-    Ctx, DESKTOP, R, no_desktop, on_pool,
+    Ctx, DESKTOP, R, attachments, no_desktop, on_pool,
     windows::{Acquire, AcquireRefusal},
 };
 use crate::remote::{
@@ -270,6 +270,22 @@ fn blocked() -> Fault {
 }
 fn invalid() -> Fault {
     Fault::invalid_params("Invalid remote tab request")
+}
+
+/// A session here hands its folder to the device that runs its call. That very call has to name it
+/// at every step, so a stopped call gives nothing more away.
+async fn export(
+    ctx: &Ctx,
+    key: &Key,
+    tab: &str,
+    view: u64,
+    cwd: Option<String>,
+    params: &Value,
+) -> R<Value> {
+    attachments::export(ctx, view, tab, cwd, params, |path| {
+        reports::named_folder(key, path)
+    })
+    .await
 }
 
 fn lookup(key: &Key, link: u64) -> R<(String, u64, bool)> {
@@ -1324,6 +1340,18 @@ async fn serve(
         .ok_or_else(missing)?;
     let lane = || lane.as_ref().ok_or_else(missing);
     match method.as_str() {
+        attachments::EXPORT => {
+            drop(guard);
+            return export(&ctx, &key, &tab, id, cwd, &params)
+                .await
+                .map_err(Into::into);
+        }
+        attachments::RECEIVE => {
+            drop(guard);
+            return attachments::receive(&ctx, &key.0, &tab, session.as_deref(), &params)
+                .await
+                .map_err(Into::into);
+        }
         name if name.starts_with("fs.")
             || name.starts_with("host.fs.")
             || name.starts_with("host.files.") =>
@@ -2028,6 +2056,31 @@ pub(crate) async fn test_owner_state(
 pub(super) fn test_view(tab: &str, peer: &str, rtab: &str, owner: bool) {
     let view = View::new(tab, remote::next_id(), None, owner);
     TABS.with_borrow_mut(|b| b.views.insert((peer.into(), rtab.into()), view));
+}
+
+/// The owner's view of a tab here on `link`, under the same id across links as a reopened tab keeps it.
+#[cfg(test)]
+pub(super) fn test_linked_view(tab: &str, peer: &str, rtab: &str, link: u64) -> u64 {
+    TABS.with_borrow_mut(|b| {
+        let view = b
+            .views
+            .entry((peer.into(), rtab.into()))
+            .or_insert_with(|| View::new(tab, remote::next_id(), None, true));
+        view.link = Some(link);
+        view.scope = Scope::detached();
+        view.host_tools = true;
+        away::replay(view, rtab);
+        view.id
+    })
+}
+
+/// A call of the session behind a view, handed to the viewing device.
+#[cfg(test)]
+pub(super) fn test_call(peer: &str, rtab: &str, payload: Value) -> impl Sized {
+    TABS.with_borrow(|b| {
+        let view = &b.views[&(peer.to_owned(), rtab.to_owned())];
+        away::start(view, rtab, payload).unwrap()
+    })
 }
 
 /// A window here closed the tab `rtab` of `peer` only watched, while the device was away.

@@ -100,6 +100,22 @@ impl Exports {
         held.retain(|_, export| export.used.elapsed() < IDLE);
     }
 
+    /// The folders a read is for, so that its caller can check again that they are still asked for.
+    pub fn paths(&self, scope: &str, id: &str) -> Option<Vec<String>> {
+        let held = self.0.relock();
+        let export = held.get(&(scope.to_owned(), id.to_owned()))?;
+        Some(export.paths.clone())
+    }
+
+    /// The bytes of a packed archive, for progress.
+    pub fn size(&self, scope: &str, id: &str) -> Option<u64> {
+        let held = self.0.relock();
+        let export = held.get(&(scope.to_owned(), id.to_owned()))?;
+        let outcome = export.outcome.borrow();
+        let ready = outcome.as_ref()?.as_ref().ok()?;
+        Some(ready.offer.archive_bytes)
+    }
+
     pub fn release(&self, scope: &str, id: &str) {
         self.0.relock().remove(&(scope.to_owned(), id.to_owned()));
     }
