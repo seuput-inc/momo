@@ -59,8 +59,8 @@ struct Pin {
     tab: String,
     rtab: String,
     generation: u64,
-    /// The window and the bot a person sends from. Both must still be the tab's.
-    shown: Option<(i64, String)>,
+    /// The window a person sends from and the bot of its tab, None for any other tab. Both must still fit.
+    shown: Option<(i64, Option<String>)>,
 }
 
 fn rtab(entry: &super::state::Entry) -> String {
@@ -78,9 +78,10 @@ impl Pin {
                 ctx?.with(|p| {
                     p.entry(&pin.tab)
                         .filter(|e| {
-                            let shown = pin.shown.as_ref().is_none_or(|(win, bot)| {
-                                e.shown_in(*win) && e.bot_chat_id.as_ref() == Some(bot)
-                            });
+                            let shown = pin
+                                .shown
+                                .as_ref()
+                                .is_none_or(|(win, bot)| e.shown_in(*win) && e.bot_chat_id == *bot);
                             shown && e.in_session(pin.generation) && !e.hosted_view
                         })
                         .map(rtab)
@@ -532,10 +533,10 @@ pub(super) async fn hand_over(ctx: &Ctx, args: &Value) -> R<Value> {
     Ok(result.unwrap_or_else(refused))
 }
 
-/// `{callerTabId, callerExpected, destination, paths}`: a permanent copy on this computer that belongs
+/// `{callerTabId, callerExpected, destination, paths, foldersOnly?}`: a permanent copy on this computer that belongs
 /// to no session here, for a group this computer keeps. `destination` comes from the group's own
 /// record, never from the caller's arguments. The answer also holds what finds the copy again
-/// (`Store::delivered`): `sender`, `destination` and `id`.
+/// (`Store::delivered`, `Store::repack`): `sender`, `destination` and `id`.
 pub(super) async fn keep(ctx: &Ctx, args: &Value) -> R<Value> {
     let from = end(ctx, &args["callerTabId"], &args["callerExpected"]).await?;
     let paths: Vec<String> = parse(&args["paths"])?;
@@ -543,6 +544,18 @@ pub(super) async fn keep(ctx: &Ctx, args: &Value) -> R<Value> {
         .as_str()
         .filter(|place| !place.is_empty())
         .ok_or_else(|| Fault::invalid_params("Expected the group's destination"))?;
+    if args["foldersOnly"] == true {
+        match located(ctx, &from, paths.clone()).await? {
+            Ok(found) if found.files.is_empty() => {}
+            Ok(_) => {
+                return Ok(
+                    json!({"ok":false,"error":"only a folder can be sent here, not a single file",
+                        "note":null,"lost":false}),
+                );
+            }
+            Err(error) => return Ok(refused(error.into())),
+        }
+    }
     // No session's path reads like this, so neither can stand in for the other.
     let destination = json!(["group", place]).to_string();
     let sender = json!([from.device, from.sender()]).to_string();
@@ -561,6 +574,7 @@ pub(super) async fn keep(ctx: &Ctx, args: &Value) -> R<Value> {
             kept["sender"] = json!(sender);
             kept["destination"] = json!(destination);
             kept["directory"] = json!(handed.done.directory);
+            kept["omitted"] = json!(handed.done.omitted);
             Ok(kept)
         })
         .unwrap_or_else(refused))
@@ -635,7 +649,7 @@ async fn carried(
     }
 }
 
-/// Where a person's own send goes: the bot chat their window shows, on whichever device it runs. The
+/// Where a person's own send goes: the tab their window shows, a bot's chat or any other, on whichever device it runs. The
 /// caller has checked that a person sends, and packs only what that person chose.
 #[allow(dead_code, reason = "the composer's folder send (#1328) is the caller")]
 pub(crate) struct OwnerTarget {
@@ -648,7 +662,7 @@ pub(crate) struct OwnerTarget {
 pub(crate) async fn owner_target(
     win: i64,
     tab: String,
-    bot: String,
+    bot: Option<String>,
     device: Option<String>,
 ) -> Result<OwnerTarget, Refusal> {
     on_pool(Some(DESKTOP), move |ctx| {
@@ -657,10 +671,7 @@ pub(crate) async fn owner_target(
             let profile = profile(&ctx).map_err(|_| Refusal::AccessDenied)?;
             ctx.with(|p| {
                 let e = p.entry(&tab).filter(|e| {
-                    e.shown_in(win)
-                        && !e.hosted_view
-                        && e.device == device
-                        && e.bot_chat_id.as_ref() == Some(&bot)
+                    e.shown_in(win) && !e.hosted_view && e.device == device && e.bot_chat_id == bot
                 })?;
                 let session = conversation(&tab, e.session_file.as_deref());
                 let pin = Pin {
@@ -699,7 +710,7 @@ pub(crate) async fn owner_target(
 
 #[allow(dead_code, reason = "the composer's folder send (#1328) is the caller")]
 impl OwnerTarget {
-    /// Whether the window still shows that very conversation of the bot.
+    /// Whether the window still shows that very conversation.
     pub(crate) async fn held(&self) -> Result<(), Refusal> {
         let pin = match &self.receiver {
             Receiver::Here { pin, .. } => pin.as_ref().ok_or(Refusal::AccessDenied)?,
@@ -708,7 +719,7 @@ impl OwnerTarget {
         pin.held().await.map(drop)
     }
 
-    /// `name` in the finished copy on the bot's device, and how much stayed here. Dropping the call
+    /// `name` in the finished copy on the tab's device, and how much stayed here. Dropping the call
     /// discards the unfinished copy. The same content sent again finds its own copy.
     pub(crate) async fn send(
         self,

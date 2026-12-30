@@ -125,6 +125,9 @@ enum Status {
 struct Receipt {
     offer: Offer,
     status: Status,
+    /// `archive::contents` of the finished payload, for `Store::repack`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contents: Option<String>,
 }
 
 pub(super) fn key(sender: &str, destination: &str, id: &str) -> Result<String, Refusal> {
@@ -202,6 +205,7 @@ impl Receipt {
         Self {
             offer: offer.clone(),
             status: Status::Incoming(0),
+            contents: None,
         }
     }
 
@@ -574,11 +578,13 @@ impl Store {
                 receipt.save(&dir)?;
                 fs::create_dir(&staging)?;
                 let progress = Extraction::start(&dir);
-                if let Err(e) = archive::extract(file, &receipt.offer, &staging, &progress.written)
-                {
-                    drop(progress);
-                    fs::remove_dir_all(staging)?;
-                    return Err(e);
+                match archive::extract(file, &receipt.offer, &staging, &progress.written) {
+                    Ok(contents) => receipt.contents = Some(contents),
+                    Err(e) => {
+                        drop(progress);
+                        fs::remove_dir_all(staging)?;
+                        return Err(e);
+                    }
                 }
                 receipt.status = Status::Complete;
                 receipt.save(&dir)?;
@@ -651,6 +657,31 @@ impl Store {
                 directory,
                 totals: receipt.offer.totals,
             })
+        })
+        .await
+    }
+
+    /// A finished copy as the source of another transfer, for the group that keeps it. It holds what
+    /// the first sender sent, secrets a person approved included, and the first count of what was
+    /// left out. A file changed, added or missing since refuses it. This approves nothing: the
+    /// caller hands it only to those the first send was for, which `destination` names.
+    pub async fn repack(
+        &self,
+        sender: &str,
+        destination: &str,
+        id: &str,
+    ) -> Result<super::Packed, Refusal> {
+        let dir = self.root.join(key(sender, destination, id)?);
+        blocking(move || {
+            let receipt = {
+                let _guard = Dir::open(&dir)?;
+                let _slot = lock(&dir)?;
+                Receipt::load(&dir)?.ok_or(Refusal::RestartRequired)?
+            };
+            let (Status::Complete, Some(contents)) = (&receipt.status, &receipt.contents) else {
+                return Err(Refusal::RestartRequired);
+            };
+            archive::repack(&dir.join(PAYLOAD), &receipt.offer, contents)
         })
         .await
     }
