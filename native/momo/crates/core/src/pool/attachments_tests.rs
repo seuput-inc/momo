@@ -189,6 +189,24 @@ pub(crate) async fn test_folders(net: &mut LoopbackNetwork, root: &Path) {
         .unwrap();
     assert_eq!(near["folders"][0]["file"], true, "{near}");
 
+    // A file just over what one message carries goes in parts beside a folder, as one transfer.
+    let large = crate::agentctl::journal::attachments::ATTACHMENT_MAX_BYTES as u64 + 1;
+    let made = fs::File::create(work.join("large.bin")).unwrap();
+    made.set_len(large).unwrap();
+    let before = slots(root).len();
+    let both = args(sender(), r1(), &["docs", "large.bin"]);
+    let mixed = hand(both.clone()).await.unwrap();
+    assert_eq!(mixed["leftOut"], "1 possible secret", "{mixed}");
+    assert_eq!(mixed["folders"][0]["file"], false, "{mixed}");
+    assert_eq!(mixed["folders"][1]["file"], true, "{mixed}");
+    assert_eq!(mixed["bytes"], large + 5, "the note and the file");
+    let path = PathBuf::from(mixed["folders"][1]["path"].as_str().unwrap());
+    assert_eq!(fs::metadata(&path).unwrap().len(), large);
+    assert!(!path.with_file_name("docs").join(".env").exists());
+    let again = hand(both).await.unwrap();
+    assert_eq!(again["folders"], mixed["folders"]);
+    assert_eq!(slots(root).len(), before + 1, "a repeat finds its copy");
+
     pull(net, root, id, r1(), r2(), sender()).await;
     kept_for_a_group(root, sender(), r1()).await;
     owner_sends(net, root, &device).await;

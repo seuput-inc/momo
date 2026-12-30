@@ -185,11 +185,17 @@ mod tests {
         assert_eq!(file(root.path().to_str(), "결과.md").unwrap(), expected);
         assert!(file(None, "결과.md").is_err());
         assert!(file(root.path().to_str(), ".").is_err());
-        std::fs::File::create(&path)
-            .unwrap()
-            .set_len(ATTACHMENT_MAX_BYTES as u64 + 1)
-            .unwrap();
-        assert!(file(None, absolute).is_err());
+        let sized = |bytes: usize| {
+            let made = std::fs::File::create(&path).unwrap();
+            made.set_len(bytes as u64).unwrap();
+            file(None, absolute)
+        };
+        let whole = sized(ATTACHMENT_MAX_BYTES).unwrap();
+        let encoded = whole["dataBase64"].as_str().unwrap().len();
+        assert_eq!(encoded, ATTACHMENT_MAX_BYTES.div_ceil(3) * 4);
+        // `resolve_attachments` knows by these words that the file goes in parts instead.
+        let over = sized(ATTACHMENT_MAX_BYTES + 1).unwrap_err();
+        assert!(over.message.contains("attachment is at most"), "{over:?}");
     }
 
     #[test]
