@@ -430,7 +430,7 @@
               "properties": {
                 "path": {
                   "type": "string",
-                  "description": "File on your device or folder inside your working folder, absolute or relative to it."
+                  "description": "File on your device, or folder inside your working folder. Absolute or relative to it."
                 },
                 "image": {
                   "type": "integer",
@@ -440,7 +440,7 @@
               },
               "additionalProperties": false
             },
-            "description": "Any number of {path} or {image} items, one key each. Files max 10 MiB each, folders 10 GiB in all, without secrets, links and regenerable folders. Pictures inline, the rest by receiver-local path. Any failure cancels delivery."
+            "description": "Any number of {path} or {image} items, one key each. Files over 10 MiB must lie inside your working folder too. These and folders: 10 GiB and 100,000 entries in all, without secrets, links and regenerable folders. Pictures inline, the rest by receiver-local path. Any failure cancels delivery."
           }
         },
         "required": [
@@ -485,7 +485,7 @@
               "properties": {
                 "path": {
                   "type": "string",
-                  "description": "File on your device or folder inside your working folder, absolute or relative to it."
+                  "description": "File on your device, or folder inside your working folder. Absolute or relative to it."
                 },
                 "image": {
                   "type": "integer",
@@ -495,7 +495,7 @@
               },
               "additionalProperties": false
             },
-            "description": "Any number of {path} or {image} items, one key each. Files max 10 MiB each, folders 10 GiB in all, without secrets, links and regenerable folders. Pictures inline, the rest by receiver-local path. Any failure cancels delivery."
+            "description": "Any number of {path} or {image} items, one key each. Files over 10 MiB must lie inside your working folder too. These and folders: 10 GiB and 100,000 entries in all, without secrets, links and regenerable folders. Pictures inline, the rest by receiver-local path. Any failure cancels delivery."
           },
           "checks": {
             "type": "array",

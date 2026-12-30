@@ -220,7 +220,7 @@ async fn a_message_delivered_again_needs_the_copy_and_never_the_source() {
             assert!(commands(&asked, "prompt").is_empty());
             assert_eq!(notes.len(), 1, "told once");
             let note = notes[0]["content"].as_str().unwrap();
-            assert!(note.contains("the folder docs is no longer"), "{note}");
+            assert!(note.contains("docs is no longer"), "{note}");
             assert_eq!(control.send_outbox.as_ref().unwrap().pending().len(), 1);
         }
         assert!(asked_with(&asked, "land").is_empty());
@@ -262,4 +262,46 @@ async fn a_paired_bot_is_confirmed_before_its_folder_leaves() {
     assert!(asked_with(&asked, "folders").is_empty());
     assert!(commands(&asked, "prompt").is_empty());
     control.host.port().close();
+}
+
+#[tokio::test]
+async fn a_file_over_the_cap_goes_the_folders_way_beside_a_small_one() {
+    const LARGE: &str = "/there/received-attachments/k/payload/data.bin";
+    // What the stock bridge and a native session each say of such a file.
+    for (id, refusal) in [
+        (
+            9_469,
+            "it is 10485761 bytes; an attachment is at most 10485760 bytes (10 MiB)",
+        ),
+        (9_470, "An attachment is at most 10 MiB"),
+    ] {
+        let dir = temp("large-file");
+        let (control, asked) = open(id, dir.path(), move |method, args| match method {
+            "command"
+                if args["command"]["type"] == "agent_control_attachment"
+                    && args["command"]["path"] == "data.bin" =>
+            {
+                Ok(json!({"success":false,"error":refusal}))
+            }
+            "folderCheck" => Ok(json!({"ok":true})),
+            "folders" => Ok(json!({"ok":true,"copied":true,"bytes":10_485_761,
+                "folders":[{"name":"data.bin","path":LARGE,"sha256":"e".repeat(64),"file":true}]})),
+            _ => omp(method, args),
+        });
+        let args = json!({"session":"b","message":"look",
+            "attachments":[{"path":"data.bin"},{"image":1}]});
+        let sent = control.run("a", "momo_session_send", args, None).await;
+        assert!(!sent.is_error, "{}", sent.text);
+        let summary = format!("attached: 2 (1 image inline, 1 file at {LARGE}).");
+        assert!(sent.text.ends_with(&summary), "{}", sent.text);
+        assert_eq!(
+            asked_with(&asked, "folders")[0]["paths"],
+            json!(["data.bin"])
+        );
+        assert!(asked_with(&asked, "land").is_empty());
+        let prompts = commands(&asked, "prompt");
+        let text = prompts[0]["message"].as_str().unwrap();
+        assert!(text.contains(&format!("Attached: {LARGE}")), "{text}");
+        control.host.port().close();
+    }
 }

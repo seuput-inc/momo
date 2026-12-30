@@ -20,7 +20,7 @@ pub fn left_out(excluded: &[Excluded]) -> Option<String> {
         return None;
     }
     let mut lines = vec![format!(
-        "Left out of the folder ({}; only these counts reached the receiver):",
+        "Left out ({}; only these counts reached the receiver):",
         counts(excluded.iter().map(|item| item.reason))
     )];
     lines.extend(excluded.iter().take(LISTED).map(|item| {
@@ -39,17 +39,19 @@ pub fn left_out(excluded: &[Excluded]) -> Option<String> {
 
 fn counts(reasons: impl Iterator<Item = Skip>) -> String {
     let mut omitted = Omissions::default();
-    for reason in reasons {
-        match reason {
-            Skip::Secret => omitted.secrets += 1,
-            Skip::Regenerable => omitted.regenerable += 1,
-            Skip::Link => omitted.links += 1,
-        }
-    }
+    reasons.for_each(|reason| omitted.count(reason));
     omitted.summary()
 }
 
 impl Omissions {
+    pub(super) fn count(&mut self, reason: Skip) {
+        match reason {
+            Skip::Secret => self.secrets += 1,
+            Skip::Regenerable => self.regenerable += 1,
+            Skip::Link => self.links += 1,
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -82,11 +84,11 @@ impl Refusal {
     pub fn reason(&self) -> String {
         match self {
             Self::UpdateRequired => {
-                "Momo on both computers must be updated before a folder can be sent".into()
+                "Momo on both computers must be updated before a folder or a large file can be sent".into()
             }
-            Self::Disconnected => "the connection to that computer was lost. It keeps the part that arrived, and sending the same folder again continues from there".into(),
+            Self::Disconnected => "the connection to that computer was lost. It keeps the part that arrived, and sending the same again continues from there".into(),
             Self::AccessDenied => {
-                "a folder must be inside the working folder of the session that sends it, and the receiving session must still be open to it".into()
+                "a folder or a large file must be inside the working folder of the session that sends it, and the receiving session must still be open to it".into()
             }
             Self::InvalidManifest => "its list of files could not be made or read".into(),
             Self::LimitExceeded { totals } => format!(
@@ -94,7 +96,7 @@ impl Refusal {
                 amount(totals.bytes),
                 totals.entries
             ),
-            Self::UnsafePath => "it is not a plain folder".into(),
+            Self::UnsafePath => "it is not a plain file or folder".into(),
             Self::UnsupportedName => {
                 "a file name in it does not work on both macOS and Windows".into()
             }
@@ -115,7 +117,7 @@ impl Refusal {
                 "the free disk space could not be read".into()
             }
             Self::NothingToSend { omitted } => {
-                format!("everything in it is left out ({})", omitted.summary())
+                format!("what was named may not be sent ({})", omitted.summary())
             }
             Self::OutOfOrder { .. } | Self::Integrity => {
                 "what arrived did not match what was sent, so it was discarded".into()
@@ -133,14 +135,14 @@ impl Progress {
     /// One line for the running tool call. It names no file.
     pub fn text(&self) -> String {
         match self {
-            Self::Packing => "Reading and packing the folder".into(),
+            Self::Packing => "Reading and packing the attachment".into(),
             Self::Sending { sent, total } => format!(
-                "Sending the folder: {} of {}",
+                "Sending the attachment: {} of {}",
                 amount(*sent),
                 amount(*total)
             ),
             Self::Unpacking { written, total } => format!(
-                "The other computer checks and unpacks the folder: {} of {}",
+                "The other computer checks and unpacks the attachment: {} of {}",
                 amount(*written),
                 amount(*total)
             ),

@@ -387,8 +387,46 @@ async fn only_folders_inside_the_working_folder_are_read() {
         let error = Folders::pack(cwd.clone(), vec![path]).await.err().unwrap();
         assert_eq!(error.error, Refusal::AccessDenied);
     }
-    let file = Folders::pack(cwd.clone(), vec!["file.txt".into()]).await;
-    assert_eq!(file.err().unwrap().error, Refusal::UnsafePath);
+    // A single file goes the same way, but never as a folder.
+    let file = Folders::pack(cwd.clone(), vec!["file.txt".into(), "docs".into()])
+        .await
+        .unwrap();
+    assert_eq!(file.names, ["file.txt", "docs"]);
+    assert_eq!(file.files, ["file.txt"]);
+    let folder = super::super::is_folder(cwd.clone(), "file.txt".into()).await;
+    assert_eq!(folder, Err(Refusal::UnsafePath));
+    let found = super::super::sendable(cwd.clone(), "file.txt".into()).await;
+    assert_eq!(
+        found,
+        Ok((cwd.canonicalize().unwrap().join("file.txt"), true))
+    );
+    // Something left out must not be named beside what arrives.
+    fs::create_dir_all(cwd.join("node_modules/x")).unwrap();
+    fs::write(cwd.join("server.key"), "fixture").unwrap();
+    for (path, omitted) in [
+        (
+            "node_modules",
+            Omissions {
+                regenerable: 1,
+                ..Default::default()
+            },
+        ),
+        (
+            "server.key",
+            Omissions {
+                secrets: 1,
+                ..Default::default()
+            },
+        ),
+    ] {
+        let unsent = Folders::pack(cwd.clone(), vec!["docs".into(), path.into()])
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(unsent.error, Refusal::NothingToSend { omitted });
+        assert_eq!(unsent.excluded.len(), 1);
+        assert_eq!(unsent.excluded[0].source, path);
+    }
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(outer.path().join("work-other"), cwd.join("link")).unwrap();

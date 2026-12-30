@@ -9,8 +9,8 @@
 //! damaged record, bytes the store no longer holds and an expired upload that cannot land again are a `Problem`: the
 //! entry stays queued and retried, and the sender is told once per cause.
 //!
-//! A folder never passes through here. The pool hands it over (`pool/attachments.rs`, `folders`) before the message is
-//! prepared, and only a folder that is whole on the receiver's computer is named. Its copy stays there for good, so a
+//! A folder or a file over `ATTACHMENT_MAX_BYTES` never passes through here. The pool hands it over (`pool/attachments.rs`, `folders`) before the message is
+//! prepared, and only one that is whole on the receiver's computer is named. Its copy stays there for good, so a
 //! message delivered again checks that it is still there and never reads the source again.
 
 use crate::relock::Relock;
@@ -57,7 +57,7 @@ pub(super) struct Carried {
 #[derive(Clone, Default)]
 pub(super) struct Outgoing {
     pub files: Vec<Resolved>,
-    /// Folders still on the caller's computer.
+    /// Folders and large files still on the caller's computer.
     pub paths: Vec<String>,
     /// The same folders where the receiver reads them (`AgentControl::hand_folders`).
     pub folders: Vec<LandedFile>,
@@ -100,6 +100,8 @@ struct HandedFolder {
     name: String,
     path: String,
     sha256: String,
+    #[serde(default)]
+    file: bool,
 }
 
 /// A note that carries an answer's attachments ahead of the answer.
@@ -256,10 +258,10 @@ impl Host {
         match self.ask("folderHeld", expecting(tab_id, args)).await {
             Ok(Held { held: true }) => Ok(()),
             Ok(Held { held: false }) => Err(Problem(format!(
-                "the folder {name} is no longer where it was put for that session"
+                "{name} is no longer where it was put for that session"
             ))),
             Err(error) => Err(Problem(format!(
-                "whether the folder {name} is still on that session's computer could not be checked ({})",
+                "whether {name} is still on that session's computer could not be checked ({})",
                 one_line(&error.message(), 200)
             ))),
         }
@@ -503,10 +505,12 @@ impl AgentControl {
                 } else {
                     failure_text(response.error.as_deref())
                 };
-                // Both readers say so of anything that is not a plain file, a folder above all.
+                // Both readers say so of a folder and of a file over their cap. The pool hands both over.
                 let why = match &item.path {
                     Some(path)
-                        if why.contains("not a file") || why.contains("Not a regular file") =>
+                        if ["not a file", "Not a regular file", "attachment is at most"]
+                            .iter()
+                            .any(|refusal| why.contains(refusal)) =>
                     {
                         match self.folder_refused(caller, path).await? {
                             None => {
@@ -610,7 +614,7 @@ impl AgentControl {
         let note = handed.note.filter(|note| !note.is_empty());
         if !handed.ok || handed.folders.is_empty() {
             return fail(format!(
-                "Not sent: the attached folder ({}) was not handed over: {}. Nothing was delivered.{}",
+                "Not sent: the attachment ({}) was not handed over: {}. Nothing was delivered.{}",
                 one_line(&outgoing.paths.join(", "), 300),
                 handed.error,
                 note.map(|note| format!("\n{note}")).unwrap_or_default()
@@ -626,7 +630,12 @@ impl AgentControl {
                 file: AttachmentRef {
                     sha256: folder.sha256,
                     name: folder.name,
-                    mime_type: FOLDER_TYPE.to_owned(),
+                    mime_type: if folder.file {
+                        "application/octet-stream"
+                    } else {
+                        FOLDER_TYPE
+                    }
+                    .to_owned(),
                     size: handed.bytes,
                 },
                 path: folder.path,

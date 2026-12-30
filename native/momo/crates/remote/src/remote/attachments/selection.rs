@@ -339,6 +339,25 @@ impl Selection {
         &self.problems
     }
 
+    /// What `pack` would send, before compression.
+    pub fn totals(&self) -> Totals {
+        self.sum(false)
+    }
+
+    fn sum(&self, approved: bool) -> Totals {
+        let selected = || self.files.iter().filter(|f| approved || !f.secret);
+        Totals {
+            entries: selected().count() as u64,
+            bytes: selected()
+                .map(|s| s.before.bytes)
+                .fold(0, u64::saturating_add),
+        }
+    }
+
+    pub(super) fn into_excluded(self) -> Vec<Excluded> {
+        self.omitted
+    }
+
     pub(super) fn into_problems(self) -> Vec<Problem> {
         self.problems
     }
@@ -405,12 +424,7 @@ impl Selection {
             }
         }
         let selected = || self.files.iter().filter(|f| approved || !f.secret);
-        let totals = Totals {
-            entries: selected().count() as u64,
-            bytes: selected()
-                .map(|s| s.before.bytes)
-                .fold(0, u64::saturating_add),
-        };
+        let totals = self.sum(approved);
         if totals.entries == 0 && !self.omitted.is_empty() {
             return Err(Refusal::NothingToSend { omitted });
         }

@@ -1464,7 +1464,7 @@ impl AgentControl {
         if !resolved.paths.is_empty() {
             let Some(tab) = to_tab else {
                 return fail(
-                    "Not sent: a folder can only go to a session in Momo. Name its path in the report instead.",
+                    "Not sent: a folder or a file over 10 MiB can only go to a session in Momo. Name its path in the report instead.",
                 );
             };
             self.hand_folders(caller, tab, &mut resolved).await?;
@@ -1828,7 +1828,7 @@ impl AgentControl {
             .await?;
         if !resolved.paths.is_empty() {
             return fail(
-                "Not answered: an answer carries files and pictures, not a folder. Send the folder with momo_session_send first, then answer.",
+                "Not answered: an answer carries pictures and files up to 10 MiB, not a folder. Send it with momo_session_send first, then answer.",
             );
         }
         let title_of = |max| one_line(request.title.as_deref().unwrap_or("undefined"), max);

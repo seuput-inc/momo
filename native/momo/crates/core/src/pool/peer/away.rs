@@ -220,7 +220,9 @@ pub(super) fn answer(key: &Key, frame: &Value) -> R<Value> {
 fn attachment_list<'a>(token: &Value, payload: &'a Value) -> &'a [Value] {
     let args = if token.is_number() {
         &payload["args"]
-    } else if payload["toolName"] == "momo_session_send" {
+    } else if payload["toolName"] == "momo_session_send"
+        || payload["toolName"] == "momo_room" && payload["arguments"]["action"] == "post"
+    {
         &payload["arguments"]
     } else {
         return &[];
