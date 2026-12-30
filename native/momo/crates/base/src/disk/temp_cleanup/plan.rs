@@ -133,6 +133,7 @@ impl Layout {
     // arbitrary descendants. The transport names every other part.
     fn child(self, name: &str, directory: bool) -> Option<Self> {
         match (self, name, directory) {
+            (Self::Slot, super::worker::CLOSED, false) => Some(Self::Slot),
             (Self::Slot, "work", true) | (Self::Work, _, _) => Some(Self::Work),
             (Self::Transfer, "artifacts", true)
             | (Self::Transfer, "session.jsonl", false)

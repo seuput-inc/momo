@@ -1,9 +1,26 @@
 //! Slot layout issued by agent/src/agent/worker_scratch.rs. Never accept
 //! MOMO_SCRATCH_DIR or any other client-provided path as proof.
-use std::{fs, path::Path};
+use crate::fs::disk::{directory_identity, linked};
+use std::{fs, io, path::Path};
 
 pub const ROOT: &str = "momo-worker-scratch";
 pub const RANDOM: usize = 20;
+pub const CLOSED: &str = "closed";
+
+/// Bind the host's receipt to both directories. A replacement at the same
+/// path, or a filesystem without birth times, proves no ownership.
+pub fn identity(slot: &Path) -> io::Result<String> {
+    let id = directory_identity(slot)?;
+    let work = directory_identity(&slot.join("work"))?;
+    if id.ends_with(":?") || work.ends_with(":?") {
+        return Err(io::Error::other("Unknown scratch identity"));
+    }
+    Ok(crate::sha256_hex(format!("{id}/{work}").as_bytes()))
+}
+
+pub fn receipt(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !linked(&m) && m.len() == 64)
+}
 
 pub fn private_root(path: &Path) -> bool {
     let valid_root = path.file_name().is_some_and(|name| name == ROOT)
@@ -44,7 +61,14 @@ pub(super) fn pid(id: &str) -> Option<u32> {
 
 pub(super) fn abandoned(slot: &Path) -> bool {
     let Some(pid) = owner(slot) else { return false };
-    if pid == std::process::id() {
+    // A dead core (even one killed long ago) says nothing about its
+    // conversations. Retry only explicit closes, including at recheck.
+    let closed = slot.join(CLOSED);
+    if pid == std::process::id()
+        || !fs::symlink_metadata(slot).is_ok_and(|m| m.is_dir() && !linked(&m))
+        || !receipt(&closed)
+        || !identity(slot).is_ok_and(|id| fs::read_to_string(closed).is_ok_and(|s| s == id))
+    {
         return false;
     }
     #[cfg(unix)]

@@ -1573,7 +1573,7 @@ impl Lane {
             timing,
             status: "asleep",
             detail: Detail::default(),
-            session_path: params.session_path,
+            session_path: params.session_path.clone(),
             is_new: params.is_new.unwrap_or(params.fresh),
             restart_count: 0,
             restart_epoch: 0,
@@ -1653,7 +1653,7 @@ impl Lane {
                     if params.resume_worker && !is_omp {
                         agent.mark_worker(&params.cwd);
                     } else if params.worker_scratch || paired_worker || agent.worker {
-                        agent.prepare_scratch(&params.cwd);
+                        agent.prepare_scratch(&params.cwd, params.session_path.as_deref());
                     }
                 }
                 if let Some(speed) = params.speed {
@@ -2045,6 +2045,9 @@ impl Lane {
             return;
         }
         if let Some(path) = &path {
+            if self.agent.is_omp() {
+                self.agent.bind_scratch(path);
+            }
             crate::agent::ipc::keep_saved_session(path.clone());
         }
         self.session_path = path;
@@ -7455,6 +7458,10 @@ impl Lane {
 
     // formal/session-processes `Close`: the tab's tag ends only after the omps it stopped have exited.
     fn dispose(&mut self, stdin_grace: Duration) {
+        // Quit also releases the window's tabs. Their saved conversations
+        // survive stopAll and the core's final Shutdown.
+        self.agent
+            .remove_scratch_on_drop(!self.quit && !self.is_busy());
         self.disposed = true;
         // A title request still on its way stops with its tab, its throwaway session too.
         self.agent.cancel_title();
@@ -7510,6 +7517,7 @@ impl Lane {
     /// and the tab starts nothing again.
     fn stop_all(&mut self, end: bool) -> Stopped {
         self.quit = true;
+        self.agent.remove_scratch_on_drop(false);
         self.agent.cancel_title();
         self.suggest.cancel();
         self.stop_agent();
@@ -8382,6 +8390,74 @@ mod codex_r10_lane_tests {
             },
         ]);
         (lane, rx, frames_tx, frames_rx)
+    }
+
+    #[test]
+    fn worker_scratch_restart_stock_binds_the_first_session_file_and_keeps_it_on_quit() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile
+            .path()
+            .join("saved.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        let open = |tab, path: Option<&str>| {
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.agent.prepare_scratch(&lane.cwd, path);
+            let work = std::path::PathBuf::from(
+                &lane.agent.control_env[crate::agent::worker_scratch::ENV],
+            );
+            (lane, work)
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mut first, work) = open("first", None);
+        first.set_tab_session(Some(file.clone()), false);
+        runtime.block_on(async {
+            first.stop_all(false);
+            first.dispose(Duration::ZERO);
+        });
+        drop(first);
+        let (mut restored, again) = open("restored", Some(&file));
+        assert_eq!(work, again);
+        runtime.block_on(async { restored.dispose(Duration::ZERO) });
+        drop(restored);
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn worker_scratch_restart_restores_the_same_files_until_close() {
+        let profile = tempfile::tempdir().unwrap();
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let open = |tab: &str| {
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.agent = AgentBackend::new(backend, None, None, None);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.agent
+                .adopt_handle(crate::agent::ResumeHandle::new(backend, "worker-thread"));
+            lane.agent.mark_worker(&lane.cwd);
+            let work = std::path::PathBuf::from(
+                &lane.agent.control_env[crate::agent::worker_scratch::ENV],
+            );
+            (lane, work)
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mut first, work) = open("before");
+        std::fs::write(work.join("progress"), "in flight").unwrap();
+        runtime.block_on(async {
+            first.stop_all(false);
+            first.stop_all(true);
+        });
+        drop(first);
+        assert!(work.join("progress").is_file());
+        let (mut resumed, again) = open("after");
+        assert_eq!(again, work);
+        assert_eq!(
+            std::fs::read_to_string(again.join("progress")).unwrap(),
+            "in flight"
+        );
+        runtime.block_on(async { resumed.dispose(Duration::ZERO) });
+        drop(resumed);
+        assert!(!work.exists());
     }
 
     #[tokio::test]
