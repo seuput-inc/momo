@@ -503,6 +503,7 @@ fn with_folder(path: &str, request: &str) -> crate::agentctl::service::work::roo
         files: Some(MemberFiles {
             paths: vec![path.into()],
             sender: None,
+            receipt: None,
             request: request.into(),
             targets: BTreeMap::new(),
         }),
@@ -675,4 +676,81 @@ async fn a_queued_member_folder_is_checked_again_before_its_mail_is_handed_over(
             .unwrap()
             .contains("queued-folder")
     );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_folder_keeps_the_post_without_delivering_text_or_retrying() {
+    use crate::agentctl::service::work::room_runs::Said;
+
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let work = PathBuf::from(team.control.bot_named("Ada").unwrap().folder);
+    let folder = work.canonicalize().unwrap().join("unconfirmed");
+    std::fs::create_dir(&folder).unwrap();
+    let ada = team.control.room_members_of(&team.record()).remove(0);
+    let post = || {
+        team.control.member_post(
+            &team.room,
+            &ada,
+            "@Bo inspect",
+            Said::Unasked,
+            with_folder(folder.to_str().unwrap(), "unconfirmed"),
+        )
+    };
+    assert_eq!(post().unwrap().len(), 1);
+    team.until("receipt missing", |team| {
+        team.last().turns[0].state == "failed"
+    })
+    .await;
+    assert!(post().unwrap().is_empty());
+    team.settles().await;
+    let saved = team.last();
+    assert_eq!(team.record().messages.len(), 1);
+    assert!(
+        saved.turns[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("did not confirm")
+    );
+    assert_eq!(
+        saved.member_files.unwrap().paths,
+        [folder.to_str().unwrap()]
+    );
+    assert!(team.questions("Bo").is_empty());
+    let asked = team.asked.lock().unwrap();
+    let checks: Vec<_> = asked
+        .iter()
+        .filter(|(method, _)| method == "folderHeld")
+        .collect();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0].1["expected"]["sessionPath"], team.thread("Bo"));
+    assert_eq!(checks[0].1["copied"], false);
+}
+
+#[tokio::test]
+async fn a_group_folder_tool_post_opens_only_the_named_members_first_room_chat() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let ada = team.home("Ada").await;
+    let unrelated = team.home("Cy").await;
+    let folder = PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("docs");
+    std::fs::create_dir(&folder).unwrap();
+    assert!(team.record().threads.is_empty());
+    let post = json!({"action":"post","room":team.room,"text":"@Bo inspect","requestId":"first",
+        "attachments":[{"path":"docs"}]});
+    team.tool(&ada, post.clone()).await;
+    team.working(&["Bo"], 1).await;
+    team.tool(&ada, post.clone()).await;
+    assert_eq!(team.record().threads.len(), 1);
+    assert!(team.mailed(&tab_id(&unrelated)).is_empty());
+    assert!(team.mailed(&tab_id(&ada)).is_empty());
+    assert_eq!(team.questions("Bo").len(), 1);
+    let path = folder.canonicalize().unwrap();
+    assert!(team.questions("Bo")[0].contains(&json!(path).to_string()));
+    let mut invalid = post;
+    invalid["attachments"] = json!([{"path":"../elsewhere"}]);
+    team.room_error(&ada, invalid).await;
+    assert_eq!(team.record().last_seq, 1);
+    team.says("Bo", "NO_REPLY").await;
 }

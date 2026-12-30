@@ -40,6 +40,7 @@ describe("createOmpApi", () => {
 		const start = { id: "preview", target, secrets: ["tree/.env"] };
 		const folders = api.bots.folders;
 		await folders.pick();
+		await folders.pick("tree");
 		await folders.scan(scan);
 		await folders.start(start);
 		await folders.status(start.id);
@@ -49,6 +50,7 @@ describe("createOmpApi", () => {
 		expect(invoked).toEqual(
 			[
 				{ action: "folderPick" },
+				{ action: "folderPick", dropped: "tree" },
 				{ action: "folderScan", request: scan },
 				{ action: "folderStart", request: start },
 				{ action: "folderStatus", id: start.id },

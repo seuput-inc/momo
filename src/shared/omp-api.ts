@@ -312,7 +312,7 @@ export function createOmpApi(transport: OmpTransport, native?: OmpApi["windowChr
 		},
 		bots: {
 			folders: {
-				pick: () => invoke(BOTS_COMMAND, { action: "folderPick" }),
+				pick: dropped => invoke(BOTS_COMMAND, { action: "folderPick", ...(dropped !== undefined && { dropped }) }),
 				scan: request => invoke(BOTS_COMMAND, { action: "folderScan", request }),
 				start: request => invoke(BOTS_COMMAND, { action: "folderStart", request }),
 				status: id => invoke(BOTS_COMMAND, { action: "folderStatus", id }),

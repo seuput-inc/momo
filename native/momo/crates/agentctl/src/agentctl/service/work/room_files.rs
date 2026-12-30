@@ -277,7 +277,7 @@ impl AgentControl {
     }
 
     /// The folder of the room files; refused where nothing is kept on disk.
-    fn room_files(&self) -> R<PathBuf> {
+    pub(super) fn room_files(&self) -> R<PathBuf> {
         match self.rooms().files() {
             Some(root) => Ok(root),
             None => fail("This computer keeps no files."),

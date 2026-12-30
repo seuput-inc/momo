@@ -2250,6 +2250,7 @@ mod tests {
                     },
                     path: path.into(),
                     landed_at: sender.now() - UPLOAD_TTL_MS - 1.0,
+                    folder: None,
                 }],
                 ..Default::default()
             });

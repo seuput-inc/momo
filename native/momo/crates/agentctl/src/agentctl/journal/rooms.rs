@@ -194,6 +194,8 @@ impl RoomFile {
 pub struct MemberFiles {
     pub paths: Vec<String>,
     pub sender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<String>,
     pub request: String,
     /// A queued question cannot follow a bot to a different computer.
     pub targets: BTreeMap<String, Option<String>>,

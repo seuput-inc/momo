@@ -100,7 +100,9 @@ impl References {
         }
         for (_, mail) in &history.notices {
             let set = mail.attachments.as_ref().ok_or_else(invalid)?;
-            for file in set.images.iter().chain(set.files.iter().map(|f| &f.file)) {
+            // A folder is only named: its receiver's computer holds it, not this store.
+            let files = set.files.iter().filter(|f| f.folder.is_none());
+            for file in set.images.iter().chain(files.map(|f| &f.file)) {
                 if !image_digest(&file.sha256)
                     || file.size > ATTACHMENT_MAX_BYTES as u64
                     || refs

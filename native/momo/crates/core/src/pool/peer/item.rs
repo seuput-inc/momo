@@ -7,6 +7,7 @@ use super::{
 use crate::agentctl::service::{fault_of, paired_item::FirstReservation};
 use crate::hub::desktop::{bots, check_peer_item, item_receipt, require_item_peer};
 use crate::ipc::IpcContext;
+use crate::pool::attachments;
 use crate::remote::devices::{routes::WireRequest, tab::is_item_tab};
 use crate::server::Fault;
 use serde_json::{Value, json};
@@ -308,6 +309,11 @@ impl Target<'_> {
                 Ok(Route::Forward("tab.sideChannel"))
             }
             "tab.shown" => Ok(Route::Forward("tab.shown")),
+            // Its own report names what it hands over. It takes a folder once it takes messages.
+            attachments::EXPORT => Ok(Route::Forward(attachments::EXPORT)),
+            attachments::RECEIVE if effect["confirmed"] == true => {
+                Ok(Route::Forward(attachments::RECEIVE))
+            }
             _ => Err(blocked().into()),
         }
     }

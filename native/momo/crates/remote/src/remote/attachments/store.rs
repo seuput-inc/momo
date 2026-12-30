@@ -655,6 +655,30 @@ impl Store {
         .await
     }
 
+    /// Whether `directory`, as an earlier Complete named it, is still a finished copy of this store.
+    /// A path from anywhere else is simply not one.
+    pub async fn holds(&self, directory: &Path) -> bool {
+        let Some(dir) = directory.parent().filter(|dir| {
+            directory.file_name().is_some_and(|name| name == PAYLOAD)
+                && dir.parent() == Some(&self.root)
+                && dir
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_sha256)
+        }) else {
+            return false;
+        };
+        let dir = dir.to_owned();
+        blocking(move || {
+            let _guard = Dir::open(&dir)?;
+            let complete =
+                Receipt::load(&dir)?.is_some_and(|receipt| receipt.status == Status::Complete);
+            Ok(complete && plain(&dir.join(PAYLOAD), true)?)
+        })
+        .await
+        .unwrap_or(false)
+    }
+
     pub async fn delete(&self, caller: &Caller, key: &str) -> Result<(), Refusal> {
         owner(caller)?;
         if !is_sha256(key) {

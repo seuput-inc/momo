@@ -14,6 +14,7 @@
 //! - A member's question to the owner on one of its items goes to the group's leader first (`room_reviews.rs`).
 //! - Stop (`roomStop {id, bot?}`) stops active queues. Only `{id, bot, seq}` cancels a saved question.
 
+mod folders;
 mod membership;
 
 use std::path::Path;
@@ -854,6 +855,13 @@ impl AgentControl {
         let Some(bot) = member else {
             return fail("momo_room works in a bot's chat");
         };
+        let attached = args
+            .attachments
+            .as_ref()
+            .is_some_and(|list| !list.is_empty());
+        if (attached || args.request_id.is_some()) && args.action != "post" {
+            return fail("Only a group post can carry attachments or a request id.");
+        }
         if matches!(args.action.as_str(), "create" | "invite") {
             return self.room_membership(caller, &bot, &args).await;
         }
@@ -925,6 +933,9 @@ impl AgentControl {
         }
         let Some(room) = room else {
             if let Some(group) = group {
+                if attached {
+                    return self.post_folders_away(&bot, caller, &group, &args).await;
+                }
                 return self.room_tool_away(&bot, caller, &group, &args).await;
             }
             return fail(format!(
@@ -970,6 +981,12 @@ impl AgentControl {
                     (None, false) if self.speaks_for_a_group(&bot.id, caller) => Said::Elsewhere,
                     (None, false) => Said::Unasked,
                 };
+                let (said, mut post) = if attached {
+                    self.local_folder_post(&room, caller, &bot, said, &args)
+                        .await?
+                } else {
+                    (said, MemberPost::default())
+                };
                 let mut ui = if own
                     && let Some((ask, _)) = self.room_current(&room, &bot.id)
                     && let Some(turn) = self.room_turn(&ask)
@@ -991,16 +1008,8 @@ impl AgentControl {
                     RoomUi::default()
                 };
                 let text = ui.complete(text);
-                let handed = self.member_post(
-                    &room.id,
-                    &bot,
-                    &text,
-                    said,
-                    MemberPost {
-                        ui,
-                        ..Default::default()
-                    },
-                )?;
+                post.ui = ui;
+                let handed = self.member_post(&room.id, &bot, &text, said, post)?;
                 Ok(match handed.len() {
                     0 if said == Said::Elsewhere => format!(
                         "Posted in {}. A post from another group's question asks nobody.",
