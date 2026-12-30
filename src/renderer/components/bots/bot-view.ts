@@ -14,6 +14,7 @@ import { reorderProjects } from "../../lib/project-order";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
 import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
+import { displayStatus, isSnoozed } from "./items/item-status";
 
 export { botChatHome };
 
@@ -235,9 +236,16 @@ export function itemWork(
 }
 
 /** A queued item can still be Planned before it receives its first tab. */
-export function listedItemWork(item: ListedItem, workers: ItemWorkers): HomeWork | undefined {
-	if (item.status === "working") return itemWork(item, workers, itemLive(item));
-	if (item.status === "planned" || item.status === "waiting") return item.startup;
+export function listedItemWork(
+	item: ListedItem,
+	workers: ItemWorkers,
+	live: Parameters<typeof itemWork>[2] = itemLive(item),
+): HomeWork | undefined {
+	if (item.status === "working") return itemWork(item, workers, live);
+	if (item.status === "planned" || item.status === "waiting") {
+		const mark = workerMark(workers.worker);
+		return item.startup ?? (mark === "starting" || mark === "queued" ? mark : undefined);
+	}
 	return undefined;
 }
 
@@ -292,17 +300,19 @@ export function rowSession<W extends BotWorker & { live?: RowReading }>(
 
 /** Count an item once, even with several workers. The feed only lists open items, so a worker
  * naming an item outside the feed must not bring an archived item back as standalone work. */
-export function botWorkCounts(items: readonly ListedItem[], workers: readonly BotWorker[] = []) {
-	const counts = { needs_you: 0, review: 0, working: 0, waiting: 0, planned: 0 };
+export function botWorkCounts(
+	items: readonly ListedItem[],
+	workers: readonly BotWorker[] = [],
+	paused = false,
+	now = Date.now(),
+) {
+	const counts = { working: 0, review: 0, merge: 0, waiting: 0, planned: 0 };
 	const details = { starting: 0, queued: 0, reviewing: 0, merge: 0 };
-	function count(work: HomeWork | "working") {
-		if (work === "running" || work === "working") counts.working++;
-		else {
-			if (work !== "review") details[work]++;
-			if (work === "starting") counts.working++;
-			else if (work === "queued") counts.waiting++;
-			else counts.review++;
-		}
+	function count(work: HomeWork | undefined, item?: ListedItem) {
+		const status = displayStatus(item?.status ?? "working", work, item && isSnoozed(item, now), !!item && paused);
+		if (status === "done" || status === "canceled") return;
+		counts[status]++;
+		if (work && work !== "review" && work !== "running") details[work]++;
 	}
 	const findWorker = workers.length ? itemWorkerIndex(workers) : undefined;
 	const linkedTo = linkedWorkerIndex(workers);
@@ -313,14 +323,12 @@ export function botWorkCounts(items: readonly ListedItem[], workers: readonly Bo
 		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
 		const found = findWorker?.(item, refs) ?? NO_ITEM_WORKERS;
 		for (const guest of found.guests) linked.add(guest);
-		const work = listedItemWork(item, found);
-		if (work) count(work);
-		else counts[item.status]++;
+		count(listedItemWork(item, found), item);
 	}
 	for (const worker of workers) {
 		if (worker.itemId || worker.itemNumber || linked.has(worker)) continue;
 		const mark = workerMark(worker);
-		if (mark) count(mark);
+		if (mark) count(mark === "working" ? "running" : mark);
 	}
 	return { counts, details };
 }

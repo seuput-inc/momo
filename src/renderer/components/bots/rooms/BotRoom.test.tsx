@@ -2819,7 +2819,7 @@ describe("a room's members", () => {
 		expect(commits).toHaveBeenCalled();
 	});
 
-	it("have their items in one flat list: at work, then waiting, planned and the newest closed", async () => {
+	it("have their items in one flat list: waiting, then at work, planned and the newest done", async () => {
 		await showItems([
 			item(7, "ada", "planned", { project: "shop" }),
 			item(4, "rex", "waiting"),
@@ -2829,8 +2829,9 @@ describe("a room's members", () => {
 			closed(3, "mina", 3),
 			closed(5, "ada", 4),
 		]);
-		expect(numbers("data-inspector-items")).toEqual(["#9", "#4", "#7"]);
-		expect($("[data-room-items]")?.textContent).not.toMatch(/items|In progress/);
+		expect(numbers("data-inspector-items")).toEqual(["#4", "#9", "#7"]);
+		expect($("[data-room-items]")?.textContent).not.toMatch(/items|Working…/);
+		expect(row("i9")?.textContent).toContain("In progress");
 		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual([
 			"+1 more",
 		]);
@@ -2842,12 +2843,35 @@ describe("a room's members", () => {
 		expect(row("i2")?.querySelectorAll("[data-item-project-mark]")).toHaveLength(1);
 		expect(row("i4")?.querySelector("[data-inspector-item-project], [data-item-project-mark]")).toBeNull();
 		expect(numbers("data-inspector-done-items")).toEqual(["#2", "#5", "#3"]);
-		expect(row("i2")?.textContent).toMatch(/shop.*1\.2K/i);
+		expect(row("i2")?.textContent).toMatch(/shop.*Done.*1\.2K/i);
 		await click($("[data-inspector-done-more]"));
 		expect(numbers("data-inspector-done-earlier")).toEqual(["#1"]);
 		// An item opens in the list's place and comes back to it.
 		await click(row("i4")?.querySelector("button"));
 		expect(useItemsUi.getState().open.r1).toContain("i4");
+	});
+
+	it("puts questions ahead of waits, keeps reminders timed and excludes canceled rows across members", async () => {
+		const snoozedUntil = "2999-01-01T00:00:00Z";
+		await showItems([
+			item(7, "ada", "needs_you"),
+			item(1, "rex", "waiting"),
+			item(2, "mina", "working", { snoozedUntil }),
+			item(3, "ada", "planned", { startup: "queued" }),
+			item(4, "rex", "working", { stale: true }),
+			item(5, "mina", "canceled", { closedAt: AT }),
+			item(6, "rex", "needs_you", { snoozedUntil }),
+			closed(8, "ada", 1),
+		]);
+		expect(numbers("data-inspector-items")).toEqual(["#7", "#6", "#1", "#2", "#4", "#3"]);
+		expect(row("i7")?.querySelector('[data-item-glyph="needs_you"]')).not.toBeNull();
+		expect(row("i6")?.textContent).toMatch(/Until .*\d:\d\d/);
+		expect(row("i2")?.textContent).toContain("Waiting");
+		expect(row("i3")?.textContent).toContain("Planned");
+		expect(row("i3")?.textContent).toContain("Queued");
+		expect(row("i4")?.textContent).toContain("In progress");
+		expect(row("i5")).toBeNull();
+		expect(numbers("data-inspector-done-items")).toEqual(["#8"]);
 	});
 
 	it("are called into the box and have their items picked out from their row", async () => {

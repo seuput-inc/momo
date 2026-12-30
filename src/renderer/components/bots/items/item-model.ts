@@ -3,46 +3,33 @@
  * `bot-item-snooze.ts`, `bot-item-walk.ts`, `bot-item-ask.ts`, MIT, re-implemented over the core's item records,
  * `src/shared/bots.ts` `Item`). Pure: no store, no clock of its own.
  *
- * - Groups: Needs you, In progress, Waiting, Planned, Snoozed, Stale, Closed. Snoozed is any open item whose wake
- *   time has not come; Stale is the core's read (`Item.stale`). Rows changed by anyone but the owner since the tab was
- *   last opened come first (the unseen mark), then the latest activity; Snoozed soonest back first.
+ * - Questions lead Waiting. Snoozed items follow the other rows in their group.
  * - The walk is the list's order, group by group: the item page's previous and next.
  * - Several questions asked at once are answered in one comment, a line `Question → answer` each.
  */
-import type { Item, ItemDecision, ItemEvent, ItemQuestion, ItemStatus } from "../../../../shared/bots";
+import type { ItemDecision, ItemEvent, ItemQuestion } from "../../../../shared/bots";
 import { activityAt, othersLast } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { uiLocale } from "../../../lib/format";
+import type { HomeWork } from "../bot-home-order";
+import { displayStatus, ITEM_GROUPS, type ItemGroupId, isClosed, isSnoozed } from "./item-status";
 
-export const ITEM_GROUPS = ["needs_you", "working", "waiting", "planned", "snoozed", "stale", "closed"] as const;
-export type ItemGroupId = (typeof ITEM_GROUPS)[number];
+export { ITEM_GROUPS, type ItemGroupId, isClosed, isSnoozed };
 export type ItemGroups = Record<ItemGroupId, ListedItem[]>;
 /** Groups that start folded; the rest start open. */
 export const GROUP_FOLDED: Record<ItemGroupId, boolean> = {
-	needs_you: false,
+	review: false,
+	merge: false,
 	working: false,
 	waiting: false,
 	planned: true,
-	snoozed: true,
-	stale: true,
-	closed: true,
+	done: true,
 };
 /** Rows a group shows before "Show N more". */
 export const GROUP_ROWS = 5;
 
-export function isClosed(status: ItemStatus): boolean {
-	return status === "done" || status === "canceled";
-}
-
-/** Snoozed is derived, never a status: an open item whose wake time has not come. */
-export function isSnoozed(item: Pick<Item, "status" | "snoozedUntil">, now: number): boolean {
-	return !isClosed(item.status) && item.snoozedUntil !== undefined && Date.parse(item.snoozedUntil) > now;
-}
-
-export function itemGroupOf(item: ListedItem, now: number): ItemGroupId {
-	if (item.status === "done" || item.status === "canceled") return "closed";
-	if (isSnoozed(item, now)) return "snoozed";
-	return item.stale ? "stale" : item.status;
+export function itemGroupOf(item: ListedItem, now: number, work?: HomeWork, paused = false) {
+	return displayStatus(item.status, work ?? item.startup, isSnoozed(item, now), paused);
 }
 
 /** Changed by anyone but the owner since the owner last opened its bot's Items tab. */
@@ -55,24 +42,30 @@ export function groupItems(
 	items: readonly ListedItem[],
 	seenOf: (item: ListedItem) => number,
 	now: number,
+	workOf?: (item: ListedItem) => HomeWork | undefined,
+	pausedOf?: (item: ListedItem) => boolean,
 ): ItemGroups {
-	const groups: ItemGroups = {
-		needs_you: [],
-		working: [],
-		waiting: [],
-		planned: [],
-		snoozed: [],
-		stale: [],
-		closed: [],
-	};
-	for (const item of items) groups[itemGroupOf(item, now)].push(item);
+	const groups: ItemGroups = { waiting: [], working: [], review: [], merge: [], planned: [], done: [] };
+	for (const item of items) {
+		const group = itemGroupOf(item, now, workOf?.(item), pausedOf?.(item));
+		if (group !== "canceled") groups[group].push(item);
+	}
 	const unseen = (item: ListedItem) => Number(isUnseen(item, seenOf(item)));
 	for (const id of ITEM_GROUPS)
-		groups[id].sort(
-			id === "snoozed"
-				? (a, b) => Date.parse(a.snoozedUntil ?? "") - Date.parse(b.snoozedUntil ?? "") || b.number - a.number
-				: (a, b) => unseen(b) - unseen(a) || activityAt(b, now) - activityAt(a, now) || b.number - a.number,
-		);
+		groups[id].sort((a, b) => {
+			const priority = Number(b.status === "needs_you") - Number(a.status === "needs_you");
+			if (priority) return priority;
+			const laterA = isSnoozed(a, now),
+				laterB = isSnoozed(b, now);
+			if (laterA && laterB)
+				return Date.parse(a.snoozedUntil ?? "") - Date.parse(b.snoozedUntil ?? "") || b.number - a.number;
+			return (
+				Number(laterA) - Number(laterB) ||
+				unseen(b) - unseen(a) ||
+				activityAt(b, now) - activityAt(a, now) ||
+				b.number - a.number
+			);
+		});
 	return groups;
 }
 
@@ -85,7 +78,7 @@ export const NO_FILTER: ItemFilter = { needsYou: false };
 export const filterOn = (filter: ItemFilter): boolean => filter.needsYou;
 
 export function filterItems(items: readonly ListedItem[], filter: ItemFilter): ListedItem[] {
-	return items.filter(item => !filter.needsYou || item.status === "needs_you");
+	return items.filter(item => item.status !== "canceled" && (!filter.needsYou || item.status === "needs_you"));
 }
 
 /** The ids in the list's order: what previous and next step through. */

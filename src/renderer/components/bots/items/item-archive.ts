@@ -8,6 +8,7 @@ export interface ArchiveSlice {
 	rows: ListedItem[];
 	error?: string;
 	unreadTotal?: number;
+	doneTotal?: number;
 	unread?: Page["next"];
 	byTime?: Page["next"];
 }
@@ -23,8 +24,15 @@ export async function extendArchive(
 ): Promise<ArchiveSlice> {
 	const result: ArchiveSlice = { ...previous, error: undefined };
 	const rows = new Map(previous.rows.map(row => [row.id, row]));
+	// Remember canceled ids as well, so a stale open feed cannot bring them back.
+	let done = previous.rows.filter(row => row.status === "done").length;
 	for (const stream of ["unread", "byTime"] as const) {
-		while (result[stream] !== null && (rows.size < take || (stream === "unread" && result[stream] === undefined))) {
+		while (
+			result[stream] !== null &&
+			(done < Math.min(take, result.doneTotal ?? take) ||
+				(stream === "byTime" && result.doneTotal === undefined && !result.error) ||
+				(stream === "unread" && result[stream] === undefined))
+		) {
 			const before = result[stream];
 			let page: Page;
 			try {
@@ -46,9 +54,16 @@ export async function extendArchive(
 				result.error = error instanceof Error ? error.message : String(error);
 				break;
 			}
-			for (const row of page.closed) rows.set(row.id, device ? { ...row, device } : row);
+			for (const row of page.closed) {
+				if (row.status === "done" && !rows.has(row.id)) done++;
+				rows.set(row.id, device ? { ...row, device } : row);
+			}
+			result.doneTotal = page.doneTotal ?? (stream === "byTime" && !page.next ? done : undefined);
 			result[stream] = page.next;
-			if (stream === "unread") result.unreadTotal = page.unreadTotal;
+			if (stream === "unread") {
+				// Unread totals on the wire also include cancellations.
+				result.unreadTotal = page.doneTotal === page.closedTotal ? page.unreadTotal : page.next ? undefined : done;
+			}
 		}
 	}
 	result.rows = [...rows.values()];

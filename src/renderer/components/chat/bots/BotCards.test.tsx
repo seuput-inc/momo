@@ -214,6 +214,17 @@ describe("bot card surfaces", () => {
 		expect(action("Remove")).toBeUndefined();
 		expect(document.body.textContent).toContain("Removed tool");
 	});
+	it("describes a request as waiting and a cancellation as an action on a linked item", async () => {
+		const changes = [
+			"Item #1 “Test draft” [needs_you]: The owner set it to needs_you.",
+			"Item #2 “Test copy” [canceled]: The owner set it to canceled: duplicate",
+		].join("\n");
+		await render(<BotNote message={note("item-1", changes)} />);
+		expect(document.body.textContent).toContain("moved it to Waiting");
+		expect(document.body.textContent).toContain("canceled it · duplicate");
+		expect(document.querySelector('[data-bot-card-item="2"]')?.textContent).toContain("#2 Test copy");
+		expect(document.querySelector('[data-item-glyph="canceled"]')).toBeNull();
+	});
 	it("expands item mail and automation results and honors hidden kinds", async () => {
 		const changes = [1, 2, 3, 4].map(n => `Item #${n} “Docs” [done]: The owner commented: Thanks`).join("\n");
 		await render(

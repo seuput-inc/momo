@@ -537,6 +537,7 @@ it("only reads the owner's board, chats and questions on request, with no active
 				targetBot: "a",
 				paused: false,
 				items: [
+					{ sourceItem: "omitted", number: 1, title: "Abandoned draft", status: "canceled", events: [] },
 					{
 						sourceItem: "one",
 						number: 2,
@@ -565,6 +566,7 @@ it("only reads the owner's board, chats and questions on request, with no active
 	command.mockResolvedValueOnce({ roomArchive });
 	await click("Retry");
 	expect(document.body.textContent).toContain("Old item");
+	expect(document.body.textContent).not.toContain("Abandoned draft");
 	await press("button[aria-expanded=false]");
 	expect(document.body.textContent).toContain("Transfer note");
 	expect(document.body.textContent).toContain("Original ticket");

@@ -3,13 +3,12 @@
  * the bot's operations, in body type and two-line rows, under four sections parted by one hairline each
  * (`PanelSection`):
  *
- * - Needs you (N): its items waiting on the owner's answer, one line each (attention mark, number, the question's first line);
- *   left out while nothing waits. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
+ * - Waiting (N): questions always come first, one line each (attention mark, number, the question's first line);
+ *   the section appears when the bot needs a reply. A question opens its card over the chat's composer (`BotQuestionsDock`, one question
  *   at a time, its quick replies in full and Reply yourself); an item without one opens in place.
- * - Items (`할일목록` in Korean): open items by state, then by number (`homeItemOrder`, #899: running workers,
- *   other work in progress, items awaiting or under review, waiting, planned), any active unlinked worker
+ * - Items (`할일목록` in Korean): open items by display state, then by number (`homeItemOrder`), any active unlinked worker
  *   sessions that are not tied to an item (linked workers live solely inside their item row and are never duplicated;
- *   so does a session that reviews an item's branch, #762: the row says Reviewing and what the reviewer does),
+ *   so does a session that reviews an item's branch, #762: the row says In review and what the reviewer does),
  *   followed by done items in descending number order, with all but the first three folded into a scrollable list (#76).
  *   In-progress
  *   items render in two lines (#79) from the single host-authoritative live snapshot (`useBotHome`: tool/detail, plan
@@ -177,6 +176,7 @@ function HomeSection({
 	preview?: (more: () => void) => ReactNode;
 	children: ReactNode;
 }) {
+	if (headless && !children) return null;
 	return sheet ? (
 		<SheetFold icon={icon} label={label} name={name} preview={preview} summary={summary}>
 			{children}
@@ -371,7 +371,14 @@ export function BotInspectorHome({
 	const opened = useItemsUi(s => s.open[owner] ?? null);
 	const [earlier, setEarlier] = useState(false);
 	const list = useHomeItems(bot, { active: !opened, earlier });
-	const { epoch, home, needs, rest, done, unlinkedWorkers, unlinkedTitle, online, atWork: workingRow } = list;
+	const { epoch, home, needs, done, unlinkedWorkers, unlinkedTitle, online, atWork: workingRow } = list;
+	// Keep the entire Waiting group together when questions pin it above the phone's fold.
+	const firstOther = list.rest.findIndex(item => list.groupOf(item) !== "waiting");
+	const pinned =
+		needs.length > 0 || list.rest[0]?.status === "needs_you" || (sheet && list.rest.length > 0 && firstOther < 0);
+	const boundary = pinned ? (firstOther < 0 ? list.rest.length : firstOther) : 0;
+	const waiting = list.rest.slice(0, boundary);
+	const rest = boundary ? list.rest.slice(boundary) : list.rest;
 
 	// Show the three highest done numbers before the fold (#76, #899).
 	const doneRows = useMemo(() => homeItemOrder(done.rows), [done.rows]);
@@ -380,7 +387,7 @@ export function BotInspectorHome({
 	const earlierDone = useMemo(() => doneRows.slice(RECENT_DONE), [doneRows]);
 	const [openedBot, openedId] = opened ? parseItemPlace(botPageKey(bot.id, bot.device), opened) : ["", null];
 	if (openedId != null && openedBot === botPageKey(bot.id, bot.device)) {
-		const order = [...needs, ...rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
+		const order = [...needs, ...list.rest, ...recentDone, ...(earlier ? earlierDone : [])].map(item =>
 			itemPlace(bot.id, bot.device, item.id),
 		);
 		return (
@@ -458,7 +465,7 @@ export function BotInspectorHome({
 	const doneCount = done.total ?? "—";
 	// The phone sheet keeps what is at work in view under its closed Items line (#242), in Home's order; with nothing
 	// at work the line stands alone.
-	const atWork = sheet ? rest.filter(item => item.status === "needs_you" || workingRow(item)) : [];
+	const atWork = sheet ? rest.filter(workingRow) : [];
 	const workersAtWork = sheet ? unlinkedWorkers.filter(worker => worker.state === "working") : [];
 	const shownItems = atWork.slice(0, SHEET_AT_WORK);
 	const shownWorkers = workersAtWork.slice(0, SHEET_AT_WORK - shownItems.length);
@@ -501,13 +508,20 @@ export function BotInspectorHome({
 			data-inspector-sheet={sheet || undefined}
 		>
 			{sheetHead}
-			{needs.length > 0 && (
-				<PanelSection figure={needs.length} label={t("bots.needs.title")} name="needs">
-					<ul className="-mx-2 flex flex-col gap-0.5" data-inspector-needs>
-						{needs.map(item => (
-							<NeedRow bot={bot} item={item} key={item.id} onQuestion={onQuestion} />
-						))}
-					</ul>
+			{pinned && (
+				<PanelSection figure={needs.length + waiting.length} label={statusName("waiting", t)} name="needs">
+					{needs.length > 0 && (
+						<ul className="-mx-2 flex flex-col gap-0.5" data-inspector-needs>
+							{needs.map(item => (
+								<NeedRow bot={bot} item={item} key={item.id} onQuestion={onQuestion} />
+							))}
+						</ul>
+					)}
+					{waiting.length > 0 && (
+						<ul className="-mx-2 flex flex-col gap-0.5" data-inspector-waiting>
+							{waiting.map(itemRow)}
+						</ul>
+					)}
 				</PanelSection>
 			)}
 			{sheetWork}
@@ -520,12 +534,12 @@ export function BotInspectorHome({
 				sheet={sheet && hasRows}
 				summary={
 					<span data-inspector-done>
-						{rest.length + unlinkedWorkers.length} · {t("bots.inspector.itemsDone")} {doneCount}
+						{rest.length + unlinkedWorkers.length} · {statusName("done", t)} {doneCount}
 					</span>
 				}
 			>
 				{itemRows ??
-					(needs.length === 0 && (
+					(!pinned && (
 						<EmptyState
 							description={t("panel.inspector.emptyItems", { name: bot.name })}
 							icon={<ListChecks />}

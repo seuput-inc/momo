@@ -1,15 +1,18 @@
 /**
  * A bot's sidebar row reads its own counts, a group's row all of its members' together.
  */
+import { GitMerge } from "lucide-react";
 import { type ReactNode, useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import type { Bot } from "../../../shared/bots";
 import { useT } from "../../lib/i18n";
+import { useMinuteTick } from "../../lib/now-tick";
 import { listedBotItems, useBotsStore } from "../../stores/bots";
 import { botsLive, botWorkCounts } from "./bot-view";
-import { ItemStatusIcon, statusName, workName } from "./items/ItemStatusIcon";
+import { ItemStatusIcon } from "./items/ItemStatusGlyph";
+import { isSnoozed, statusName } from "./items/item-status";
 
-const WORK_ORDER = ["working", "needs_you", "review", "waiting", "planned"] as const;
+const WORK_ORDER = ["working", "review", "merge", "waiting", "planned"] as const;
 type Counts = Record<(typeof WORK_ORDER)[number], number>;
 
 export interface BotWork {
@@ -27,33 +30,21 @@ export function useBotWork(bots: readonly Bot[]): BotWork {
 	const t = useT();
 	// ItemFeed replaces individual slots in place. Keep these bots' snapshot between unrelated updates.
 	const items = useBotsStore(useShallow(s => bots.flatMap(bot => listedBotItems(s.state, bot.device, bot.id))));
+	// A snooze can expire without a feed update. As on Home, only those rows need a minute tick.
+	const now = Date.now();
+	const asOf = items.some(item => item.status === "working" && isSnoozed(item, now)) ? now : undefined;
+	useMinuteTick(asOf !== undefined);
 	return useMemo(() => {
-		const counts: Counts = { needs_you: 0, review: 0, working: 0, waiting: 0, planned: 0 };
-		const details = { starting: 0, queued: 0, reviewing: 0, merge: 0 };
+		const counts: Counts = { working: 0, review: 0, merge: 0, waiting: 0, planned: 0 };
 		for (const bot of bots) {
 			const own = items.filter(item => item.bot === bot.id && item.device === bot.device);
-			const work = botWorkCounts(own, bot.workers);
+			const work = botWorkCounts(own, bot.workers, bot.paused, asOf);
 			for (const status of WORK_ORDER) counts[status] += work.counts[status];
-			for (const key of ["starting", "queued", "reviewing", "merge"] as const) details[key] += work.details[key];
 		}
 		const active = WORK_ORDER.filter(status => counts[status] > 0);
-		// Keep one line at the sidebar's minimum width. Describe each phase under its own glyph.
-		const words: string[] = [];
-		function add(label: string, count: number) {
-			if (count) words.push(`${label} ${count}`);
-		}
-		add(t("bots.workers.state.working"), counts.working - details.starting);
-		add(workName("starting", t), details.starting);
-		add(statusName("needs_you", t), counts.needs_you);
-		add(workName("review", t), counts.review - details.reviewing - details.merge);
-		add(workName("reviewing", t), details.reviewing);
-		add(workName("merge", t), details.merge);
-		add(workName("queued", t), details.queued);
-		add(statusName("waiting", t), counts.waiting - details.queued);
-		add(statusName("planned", t), counts.planned);
-		const label = words.join(" · ");
+		const label = active.map(status => `${statusName(status, t)} ${counts[status]}`).join(" · ");
 		return { counts, active, live: botsLive(bots, items), label };
-	}, [bots, items, t]);
+	}, [bots, items, t, asOf]);
 }
 
 export function BotWorkCounts({
@@ -71,7 +62,11 @@ export function BotWorkCounts({
 		<span className="omp-sidebar-bot-counts" role="img" aria-label={label} title={label}>
 			{active.map(status => (
 				<span className="inline-flex items-center" data-bot-count={status} key={status}>
-					<ItemStatusIcon status={status} live={status === "working" && live} />
+					{status === "merge" ? (
+						<GitMerge aria-hidden className="bot-item-mark" data-item-glyph="merge" />
+					) : (
+						<ItemStatusIcon status={status} live={status === "working" && live} />
+					)}
 					{counts[status]}
 				</span>
 			))}

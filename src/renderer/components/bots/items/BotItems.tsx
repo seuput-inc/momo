@@ -6,8 +6,7 @@
  * The bot keeps this list; its owner reads it, opens an item and answers the bot's questions there, and changes nothing
  * here (work-board › The board is the bot's).
  *
- * - Groups: Needs you, In progress and Waiting open; Planned, Snoozed, Stale and Closed folded (a folded group says how
- *   many it holds and how many are new). Each shows five rows, then Show N more; Needs you shows them all.
+ * - Waiting leads with every question visible. Planned and Done start folded.
  * - A row: its status glyph, `#n` and title, the new mark and its age (a snoozed row its wake time), the same under the
  *   pointer. Its question or what it waits on is the row's tooltip. An item whose work runs in a project carries that
  *   project's name (the core's `project`) after its picture (`ItemProjectMark`).
@@ -26,6 +25,7 @@ import { activityAt } from "../../../../shared/item-activity";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { cx, formatTimeAgo } from "../../../lib/format";
 import { useT } from "../../../lib/i18n";
+import { useMinuteTick } from "../../../lib/now-tick";
 import { itemCounts, itemEpoch, listedBotItems, syncBotFeed, useBotsStore } from "../../../stores/bots";
 import {
 	Badge,
@@ -38,10 +38,10 @@ import {
 	MenuButton,
 } from "../../common";
 import { botPageKey } from "../bot-page";
-import { type ItemWorkers, itemWorkerIndex } from "../bot-view";
+import { type ItemWorkers, itemWorkerIndex, listedItemWork, NO_ITEM_WORKERS } from "../bot-view";
 import { WorkerModel } from "../WorkerModel";
 import { ItemProjectMark } from "./ItemProjectMark";
-import { ItemStatusIcon, ItemWorkBadge, itemIndicator } from "./ItemStatusIcon";
+import { ItemStatusIcon, ItemWorkBadge, itemIndicator, statusName } from "./ItemStatusIcon";
 import { ArchiveReader, type ArchiveSlice } from "./item-archive";
 import {
 	filterItems,
@@ -146,21 +146,26 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 		setPages(previous => ({ ...previous, [botPageKey(bot, device)]: { source, page } }));
 	}, []);
 	const now = Date.now();
+	useMinuteTick(active && items.some(item => isSnoozed(item, now)));
 	const byBot = new Map(
 		bots.map((bot, i) => {
 			const key = botPageKey(bot.id, bot.device);
 			const mark = seen?.get(key) ?? (hostOnline[i] === false ? (bot.itemsSeen ?? 0) : Number.POSITIVE_INFINITY);
-			return [key, { mark, find: bot.workers?.length ? itemWorkerIndex(bot.workers) : undefined }];
+			return [
+				key,
+				{ mark, paused: bot.paused, find: bot.workers?.length ? itemWorkerIndex(bot.workers) : undefined },
+			];
 		}),
 	);
 	const sourceOf = (item: ListedItem) => byBot.get(botPageKey(item.bot, item.device));
+	const pausedOf = (item: ListedItem) => sourceOf(item)?.paused ?? false;
 	const workersOf = (item: ListedItem) => sourceOf(item)?.find?.(item);
 	const seenOf = (item: ListedItem) => sourceOf(item)?.mark ?? Number.POSITIVE_INFINITY;
 	const archiveRows: ListedItem[] = [];
 	const closedPlaces = new Set<string>();
 	let closedTotal = 0;
 	let closedFresh = 0;
-	let allCount = items.length;
+	let allCount = items.filter(item => item.status !== "canceled").length;
 	let unreadKnown = true;
 	let totalKnown = true;
 	let error: string | undefined;
@@ -170,17 +175,19 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 		const online = !!hostOnline[i];
 		if (!online && !count && !items.some(row => row.bot === bot.id && row.device === bot.device && "events" in row))
 			totalKnown = false;
-		if (!count?.closedTotal) return null;
-		allCount += count.closedTotal;
-		if (filter.needsYou) return null;
-		closedTotal += count.closedTotal;
+		if (!count?.closedTotal || filter.needsYou) return null;
+
 		const mark = seen?.get(botKey) ?? bot.itemsSeen ?? 0;
 		const source = JSON.stringify([epochs[i], bot.device, bot.id, count.archiveRevision, mark]);
 		const loaded = pages[botKey];
+		if (loaded?.source !== source || loaded.page.doneTotal === undefined) totalKnown = false;
 		if (loaded?.source !== source || loaded.page.unreadTotal === undefined) unreadKnown = false;
 		if (loaded?.source === source) {
+			const done = loaded.page.doneTotal ?? loaded.page.rows.filter(row => row.status === "done").length;
+			allCount += done;
+			closedTotal += done;
 			for (const row of loaded.page.rows) {
-				archiveRows.push(row);
+				if (row.status === "done") archiveRows.push(row);
 				closedPlaces.add(rowPlace(row));
 			}
 			closedFresh += loaded.page.unreadTotal ?? 0;
@@ -231,7 +238,13 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 	closedTotal += filteredOpen.filter(item => isClosed(item.status)).length;
 	closedFresh += filteredOpen.filter(item => isClosed(item.status) && isUnseen(item, seenOf(item))).length;
 	const shown = [...filteredOpen, ...archiveRows];
-	const groups = groupItems(shown, seenOf, now);
+	const groups = groupItems(
+		shown,
+		seenOf,
+		now,
+		item => listedItemWork(item, workersOf(item) ?? NO_ITEM_WORKERS),
+		pausedOf,
+	);
 	const order = ITEM_GROUPS.flatMap(id => groups[id]);
 	const orderKeys = order.map(rowPlace);
 	const lastOrder = useRef<readonly string[] | undefined>(undefined);
@@ -271,8 +284,7 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 		allCount > 0 &&
 		!filterOn(filter) &&
 		bots.every(bot => !bot.paused) &&
-		groups.needs_you.length === 0 &&
-		groups.working.length === 0;
+		shown.length === groups.done.length;
 
 	return (
 		<div className="flex flex-col gap-1.5 px-4 py-2" data-bot-items>
@@ -282,7 +294,7 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 					{totalKnown &&
 						(allClear
 							? t("bots.items.allClear")
-							: t("bots.items.count", { count: shown.length - groups.closed.length + closedTotal }))}
+							: t("bots.items.count", { count: shown.length - groups.done.length + closedTotal }))}
 				</span>
 				<MenuButton
 					icon={<ListFilter />}
@@ -296,20 +308,20 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 				<div className="flex flex-wrap gap-1">
 					<Chip
 						onRemove={() => setFilter({ ...filter, needsYou: false })}
-						removeLabel={t("bots.items.filter.remove", { name: t("bots.items.status.needs_you") })}
+						removeLabel={t("bots.items.filter.remove", { name: t("bots.items.filter.needsYou") })}
 					>
-						{t("bots.items.status.needs_you")}
+						{t("bots.items.filter.needsYou")}
 					</Chip>
 				</div>
 			)}
-			{!totalKnown && !allCount ? null : allCount === 0 ? (
+			{!error && !totalKnown && !allCount ? null : !error && allCount === 0 && !filterOn(filter) ? (
 				<EmptyState
 					description={t("bots.items.empty.body", { bot: bots.length === 1 ? (bots[0]?.name ?? "") : "" })}
 					icon={<ListChecks />}
 					size="sm"
 					title={t("bots.items.empty.title")}
 				/>
-			) : shown.length === 0 && closedTotal === 0 ? (
+			) : !error && shown.length === 0 && closedTotal === 0 ? (
 				<EmptyState
 					actions={
 						<Button onClick={() => setFilter(NO_FILTER)} size="sm" variant="secondary">
@@ -324,8 +336,9 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 					{ITEM_GROUPS.map(id => (
 						<ItemGroup
 							workersOf={workersOf}
+							pausedOf={pausedOf}
 							archive={
-								id === "closed"
+								id === "done"
 									? {
 											total: closedTotal,
 											fresh: unreadKnown ? closedFresh : 0,
@@ -355,6 +368,7 @@ function ItemGroup({
 	groups,
 	seenOf,
 	now,
+	pausedOf,
 	workersOf,
 	onOpen,
 }: {
@@ -363,6 +377,7 @@ function ItemGroup({
 	groups: ItemGroups;
 	seenOf: (item: ListedItem) => number;
 	now: number;
+	pausedOf: (item: ListedItem) => boolean;
 	workersOf: (item: ListedItem) => ItemWorkers | undefined;
 	onOpen: (item: ListedItem) => void;
 }) {
@@ -371,11 +386,11 @@ function ItemGroup({
 	const [open, setOpen] = useState(!GROUP_FOLDED[id]);
 	const [rows, setRows] = useState(GROUP_ROWS);
 	const total = archive?.total ?? items.length;
-	if (!total) return null;
+	if (!total && !archive?.error) return null;
 	const fresh = archive?.fresh ?? items.filter(item => isUnseen(item, seenOf(item))).length;
-	const all = id === "needs_you";
-	const drawn = all ? items : items.slice(0, rows);
-	const title = t(`bots.items.group.${id}`);
+	const limit = Math.max(rows, id === "waiting" ? items.filter(item => item.status === "needs_you").length : 0);
+	const drawn = items.slice(0, limit);
+	const title = statusName(id, t);
 	return (
 		<section aria-label={title} className="flex flex-col gap-0.5" data-bot-items-group={id}>
 			<div className="flex min-h-(--sc-control-sm) items-center gap-1">
@@ -400,10 +415,11 @@ function ItemGroup({
 				<div className="@container/items flex flex-col gap-0.5" role="list">
 					{drawn.map(item => (
 						<ItemRow
-							workers={item.status === "working" ? workersOf(item) : undefined}
+							workers={isClosed(item.status) ? undefined : workersOf(item)}
 							item={item}
 							key={rowPlace(item)}
-							muted={id === "stale" || id === "snoozed"}
+							muted={isSnoozed(item, now)}
+							paused={pausedOf(item)}
 							now={now}
 							onOpen={onOpen}
 							unseen={isUnseen(item, seenOf(item))}
@@ -417,7 +433,7 @@ function ItemGroup({
 							</Button>
 						</div>
 					)}
-					{!all && total > drawn.length && (!archive || drawn.length >= rows) && (
+					{total > drawn.length && (!archive || drawn.length >= rows) && (
 						<Button
 							className="self-start"
 							onClick={() => {
@@ -439,6 +455,7 @@ function ItemGroup({
 
 function ItemRow({
 	item,
+	paused,
 	workers,
 	muted,
 	unseen,
@@ -447,6 +464,7 @@ function ItemRow({
 }: {
 	item: ListedItem;
 	workers?: ItemWorkers;
+	paused: boolean;
 	muted: boolean;
 	unseen: boolean;
 	now: number;
@@ -455,20 +473,18 @@ function ItemRow({
 	const t = useT();
 	const closed = isClosed(item.status);
 	const snoozed = isSnoozed(item, now);
-	const { status, live, label, badge, worker } = itemIndicator(item, workers, t);
+	const { status, live, label, badge, worker, reason } = itemIndicator(item, workers, t, now, paused);
 	const phase = snoozed ? undefined : badge;
 	const activity = !snoozed && (status === "working" || status === "reviewing") ? worker?.live : undefined;
 	const toned = badge !== undefined || status === "working" || status === "needs_you";
 	const tone = toned && !muted ? status : undefined;
 	const tip =
-		!muted && item.status === "needs_you" && item.question
+		item.status === "needs_you" && item.question
 			? [item.question.text, ...(item.question.decisions ?? []).map(decision => decision.question)]
 					.map(questionLine)
 					.filter(Boolean)
 					.join("\n")
-			: !snoozed && item.status === "waiting"
-				? item.wait?.text
-				: undefined;
+			: [reason, status === "waiting" ? item.wait?.text : undefined].filter(Boolean).join(" · ") || undefined;
 	return (
 		<div data-bot-item={item.number} role="listitem">
 			<ListRow
@@ -510,7 +526,7 @@ function ItemRow({
 							<span className="shrink-0 tabular-nums text-(--sc-text-subtle)">#{item.number}</span>
 							<span className={cx("min-w-0 truncate", tone && "font-medium")}>{item.title}</span>
 						</span>
-						{(item.project || phase || activity?.model) && (
+						{(item.project || phase || reason || activity?.model) && (
 							<span className="flex min-w-0 max-w-full items-center gap-1.5">
 								{item.project && (
 									<Badge
@@ -523,6 +539,7 @@ function ItemRow({
 										{item.project}
 									</Badge>
 								)}
+								{reason && <span className="truncate text-sc-xs text-(--sc-text-secondary)">{tip}</span>}
 								{phase && <ItemWorkBadge label={phase} status={status} />}
 								{activity?.model && (
 									<span className="max-w-40 min-w-0 text-sc-xs text-(--sc-text-secondary)">

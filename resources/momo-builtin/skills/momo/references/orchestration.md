@@ -6,7 +6,7 @@ The coordinator's and the child's rules, and the turnaround defaults every brief
 
 In bot chats, register the whole plan before dispatch. Immediately reuse or create an item for every task, plan step, follow-up and future batch. Use `momo_item add` with `status: "planned"` and a concrete `done_means` naming the target and checks. Assign disjoint files. Use `after` only for a required merge or file conflict. Record external blockers with `momo_item set`, `wait` and, when known, `until`. Put owner decisions on the item with `ask`.
 
-On a new chat, rollover or restart, read **Open items** and resume authorized `ready` work immediately. Use `momo_item list` if incomplete. For idle work and overdue or stale waits, check `momo_item show` for the holder, last result and next action. Resume existing workers by item. Leave queued opens and retries in place. See skill://momo/references/bots.md for recovery and dependency changes.
+On a new chat, rollover or restart, read **Open items** and resume authorized `ready` work immediately. An owner stop overrides this rule. Keep `status: "waiting"` with `wait: "일시정지"` until the owner explicitly asks to resume, even after an item check. Use `momo_item list` if incomplete. For idle work and overdue or stale waits, check `momo_item show` for the holder, last result and next action. Resume existing workers by item. Leave queued opens and retries in place. See skill://momo/references/bots.md for recovery and dependency changes.
 
 **Parallel by default.** Start all independent ready items in the same turn, never one at a time. Use one direct `momo_session_open { sessions: [...] }` call with `item`, `folder` and `message` per worker. Batch newly ready items immediately.
 

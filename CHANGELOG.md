@@ -10,7 +10,7 @@ Momo 데스크톱 앱에서 일반 채팅, 봇 대화, 그룹 채팅에 폴더�
 - **그룹 첨부** — 메시지나 받는 대상이 바뀌면 폴더를 다시 확인합니다. 봇끼리 주고받는 비공개 첨부는 원래 질문과 수신자를 확인한 뒤 전달합니다.
 - **그룹 채팅** — 다른 기기의 멤버가 최근 질문 없이도 글을 올릴 수 있도록 게시 확인 절차를 조정했습니다. 그룹 이전 화면에서는 리더 후보를 봇마다 한 번씩 표시합니다.
 - **메시지 입력** — 답변이 이어지는 동안 입력 지연을 줄이기 위해 화면 밖의 애니메이션과 작업 목록 갱신을 줄였습니다.
-- **작업 보드** — 봇이 검토나 병합만 남은 일을 ‘대기’로 바꾸지 않고 ‘작업 중’으로 두도록 안내를 수정했습니다.
+- **작업 보드** — 할 일 목록, 봇 홈, 그룹에서 상태를 예정, 진행중, 대기, 검토중, 병합대기, 완료로 통일했습니다. 답변이 필요한 질문은 대기 맨 위에 표시하고, 봇이 검토나 병합만 남은 일을 대기로 바꾸지 않도록 안내했습니다.
 - **작업자 탭** — 진행 중인 작업자 탭을 직접 닫으면 그 탭을 연 세션에 한 번만 알리도록 했습니다. 연결된 컴퓨터를 조회할 수 없을 때도 확인된 작업자는 목록에 표시하고 일부 결과임을 알립니다.
 - **탭 복원** — 이전 버전에서 연 작업자 탭도 대화 기록과 대조해 끝난 작업의 탭을 자동으로 닫도록 했습니다. 직접 글을 썼거나 초안이 남은 탭은 열어 둡니다.
 - **작업자 대기열** — 여러 작업자가 동시에 시작할 때 각 작업자에게 한 자리만 배정합니다. 복원된 작업자는 완료 보고가 원래 요청한 대화에 전달됐는지 확인한 뒤 자리를 비웁니다.
@@ -31,7 +31,7 @@ You can attach folders to regular chats, bot conversations and group chats in th
 - **Group attachments** — Momo asks you to review folders again if the message or recipients change. It checks the original question and recipients before delivering private attachments between bots.
 - **Group chats** — Adjusted post confirmation so members on paired computers can post without a recent question. Each eligible bot appears once in the list of potential leaders when moving a group.
 - **Typing** — To reduce typing delays while replies stream in, Momo skips more offscreen animations and updates task lists less often.
-- **Work board** — Updated the instructions for bots to keep items in “Working” instead of moving them to “Waiting” when only review or merging remains.
+- **Work board** — The task list, bot Home and groups now use six labels across all views (Planned, In progress, Waiting, In review, Ready to merge and Done). Questions appear first under Waiting. Bots are instructed to keep items out of Waiting when only review or merging remains.
 - **Worker tabs** — Manually closing an active worker tab now sends a single notice to the session that opened it. If a paired computer can’t be queried, Momo lists the workers it could confirm and marks the results as partial.
 - **Restoring tabs** — Momo checks conversation history to identify and close tabs for finished workers, including those opened in earlier versions. Tabs where you wrote a message or left a draft stay open.
 - **Worker queue** — Each worker counts once when several start together. A restored worker frees its slot after Momo confirms that the original chat received the completion report.

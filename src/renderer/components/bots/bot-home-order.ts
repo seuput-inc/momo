@@ -1,48 +1,55 @@
-import type { WorkerStartup } from "../../../shared/bots";
+import { ITEM_STATUSES, type WorkerStartup } from "../../../shared/bots";
+import { displayStatus, ITEM_GROUPS } from "./items/item-status";
 
 /** The worker's display state, independent of the item's stored status. */
 export type HomeWork = WorkerStartup | "review" | "reviewing" | "merge" | "running";
 
-/**
- * A bot Home lists items in this order (#899): needs you, running workers, other work in progress, items awaiting
- * or under review, waiting, planned, then closed (done and canceled together).
- */
-const GROUPS = ["needs_you", "running", "working", "review", "waiting", "planned", "closed"] as const;
-const GROUP_RANK = new Map<string, number>(GROUPS.map((group, index) => [group, index]));
-const CLOSED_RANK = GROUPS.indexOf("closed");
+type Ordered = { id: string; number: number; status: string; snoozedUntil?: string };
 
-type Ordered = { id: string; number: number; status: string };
-
-/**
- * The group an item reads in. Needs you and a closed status keep their own whatever a worker does; any other item
- * whose worker is at work or waits for its merge reads with those, the way its row is drawn. A status this build has
- * no rank for sorts last.
- */
-export function homeItemRank(status: string, work?: HomeWork): number {
-	if (status === "done" || status === "canceled") return CLOSED_RANK;
-	if (status === "needs_you") return 0;
-	// Keep a row in place throughout review, including after approval.
-	if (work === "reviewing" || work === "merge") work = "review";
-	if (work === "starting") work = "running";
-	return GROUP_RANK.get(work === "queued" ? "waiting" : (work ?? status)) ?? GROUPS.length;
+/** Keep questions first in Waiting, live work first in In progress, and reminders last in their own group. */
+export function homeItemRank(status: string, work?: HomeWork, snoozed = false, paused = false): number {
+	const known = ITEM_STATUSES.find(value => value === status);
+	if (!known) return Number.POSITIVE_INFINITY;
+	const group = displayStatus(known, work, snoozed, paused);
+	if (group === "canceled") return Number.POSITIVE_INFINITY;
+	const rank = ITEM_GROUPS.indexOf(group) * 4;
+	if (status === "needs_you") return rank + Number(snoozed);
+	if (snoozed) return rank + 3;
+	if (group === "working" && (work === "running" || work === "starting")) return rank;
+	return rank + 2;
 }
 
-const byId = (a: Ordered, b: Ordered): number => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+function place(item: Ordered, now: number, work?: HomeWork, paused?: boolean) {
+	const until = item.snoozedUntil && Date.parse(item.snoozedUntil);
+	const wake = until && until > now && item.status !== "done" ? until : 0;
+	return { rank: homeItemRank(item.status, work, wake > 0, paused), wake };
+}
 
-/**
- * Within each group, sort by number, ascending for open items and descending for closed items (#899).
- * The id breaks ties so rows keep their places between renders.
- */
+/** Rows of the same state keep their number order (newest first for Done), then their id breaks ties. */
+function compare(a: Ordered, b: Ordered, left: ReturnType<typeof place>, right: ReturnType<typeof place>): number {
+	return (
+		left.rank - right.rank ||
+		left.wake - right.wake ||
+		(a.status === "done" ? b.number - a.number : a.number - b.number) ||
+		(a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+	);
+}
+
 export function compareHomeItems<T extends Ordered>(a: T, b: T, workOf?: (item: T) => HomeWork | undefined): number {
-	const rank = homeItemRank(a.status, workOf?.(a));
-	const group = rank - homeItemRank(b.status, workOf?.(b));
-	if (group !== 0) return group;
-	if (rank === CLOSED_RANK) return b.number - a.number || byId(a, b);
-	return a.number - b.number || byId(a, b);
+	const now = Date.now();
+	return compare(a, b, place(a, now, workOf?.(a)), place(b, now, workOf?.(b)));
 }
 
-export function homeItemOrder<T extends Ordered>(items: readonly T[], workOf?: (item: T) => HomeWork | undefined): T[] {
+export function homeItemOrder<T extends Ordered>(
+	items: readonly T[],
+	workOf?: (item: T) => HomeWork | undefined,
+	pausedOf?: (item: T) => boolean,
+	now = Date.now(),
+): T[] {
 	// Read each item's work once: the answer must not change while the sort runs.
-	const work = new Map(items.map(item => [item, workOf?.(item)]));
-	return [...items].sort((a, b) => compareHomeItems(a, b, item => work.get(item)));
+	return items
+		.filter(item => item.status !== "canceled")
+		.map(item => ({ item, position: place(item, now, workOf?.(item), pausedOf?.(item)) }))
+		.sort((a, b) => compare(a.item, b.item, a.position, b.position))
+		.map(entry => entry.item);
 }

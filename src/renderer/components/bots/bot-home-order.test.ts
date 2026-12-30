@@ -6,12 +6,12 @@ const row = (id: string, status: string, number = 1, closedAt?: string) => ({ id
 const ids = (rows: readonly { id: string }[]) => rows.map(item => item.id);
 
 describe("a bot Home's item order (#323)", () => {
-	it("puts status first: needs you, in progress, waiting, planned, then the closed ones", () => {
+	it("puts questions first in Waiting and omits canceled rows", () => {
 		const rows = ITEM_STATUSES.map(status => row(status, status));
 		const order = homeItemOrder(rows).map(item => item.status);
-		expect(order.slice(0, 4)).toEqual(["needs_you", "working", "waiting", "planned"]);
-		// Done and canceled are one group, ordered by descending number.
-		expect(order.slice(4).sort()).toEqual(["canceled", "done"]);
+		expect(order.slice(0, 4)).toEqual(["needs_you", "waiting", "working", "planned"]);
+		expect(order.slice(4)).toEqual(["done"]);
+		expect(order).not.toContain("canceled");
 		// A status ranks over any number, and one this build does not know sorts last.
 		expect(
 			ids(
@@ -20,10 +20,11 @@ describe("a bot Home's item order (#323)", () => {
 		).toEqual(["w", "p", "d", "x"]);
 	});
 
-	it("ranks setup with active work, queued opens with waits and approval with review", () => {
+	it("ranks setup with active work, only queued work with waits and approval after review", () => {
 		expect(homeItemRank("working", "starting")).toBe(homeItemRank("working", "running"));
-		expect(homeItemRank("planned", "queued")).toBe(homeItemRank("waiting"));
-		expect(homeItemRank("working", "merge")).toBe(homeItemRank("working", "review"));
+		expect(homeItemRank("planned", "queued")).toBe(homeItemRank("planned"));
+		expect(homeItemRank("working", "queued")).toBe(homeItemRank("waiting"));
+		expect(homeItemRank("working", "merge")).toBeGreaterThan(homeItemRank("working", "review"));
 	});
 
 	it("lists running workers first, then other work in progress, then items under or awaiting review (#899)", () => {
@@ -44,20 +45,20 @@ describe("a bot Home's item order (#323)", () => {
 			row("ask", "needs_you", 400),
 			row("wait", "waiting", 100),
 		];
-		const expected = ["ask", "311", "318", "320", "317", "316", "319", "wait"];
+		const expected = ["ask", "wait", "311", "318", "320", "317", "316", "319"];
 		expect(ids(homeItemOrder(rows, item => work[item.id]))).toEqual(expected);
 		expect(ids(homeItemOrder([...rows].reverse(), item => work[item.id]))).toEqual(expected);
 	});
 
-	it("ranks a waiting or planned item a worker took with the ones at work, and never moves needs you or a closed one", () => {
-		expect(homeItemRank("planned", "running")).toBe(homeItemRank("working", "running"));
-		expect(homeItemRank("waiting", "review")).toBe(homeItemRank("working", "review"));
+	it("keeps waiting and planned items in place when a linked worker runs or awaits review", () => {
+		expect(homeItemRank("planned", "running")).toBe(homeItemRank("planned"));
+		expect(homeItemRank("waiting", "review")).toBe(homeItemRank("waiting"));
 		expect(homeItemRank("working")).toBeLessThan(homeItemRank("working", "review"));
 		expect(homeItemRank("working", "reviewing")).toBe(homeItemRank("working", "review"));
 		expect(homeItemRank("working", "running")).toBeLessThan(homeItemRank("working"));
 		expect(homeItemRank("needs_you", "running")).toBe(homeItemRank("needs_you"));
 		expect(homeItemRank("needs_you", "review")).toBeLessThan(homeItemRank("working", "review"));
-		expect(homeItemRank("done", "running")).toBe(homeItemRank("canceled"));
+		expect(homeItemRank("done", "running")).toBeLessThan(homeItemRank("canceled"));
 	});
 
 	it("reads an open status by number, lowest first, then id, whatever order they came in", () => {
@@ -68,16 +69,37 @@ describe("a bot Home's item order (#323)", () => {
 		expect(compareHomeItems(rows[0], rows[0])).toBe(0);
 	});
 
-	it("orders done and canceled by descending number even if a lower number closed later (#899)", () => {
+	it("orders done by descending number even if a lower number closed later, skipping canceled items", () => {
 		const rows = [
 			row("892", "done", 892, "2026-12-10T03:00:00Z"),
 			row("893-b", "canceled", 893, "2026-12-10T02:00:00Z"),
 			row("894", "done", 894, "2026-12-10T01:00:00Z"),
 			row("893-a", "done", 893),
 		];
-		const expected = ["894", "893-a", "893-b", "892"];
+		const expected = ["894", "893-a", "892"];
 		expect(ids(homeItemOrder(rows))).toEqual(expected);
 		expect(ids(homeItemOrder([...rows].reverse()))).toEqual(expected);
+	});
+
+	it("keeps reminders last in each group and honors the owning bot's pause", () => {
+		const snoozedUntil = "2999-01-01T00:00:00Z";
+		const rows = [
+			{ ...row("later", "needs_you", 1), snoozedUntil },
+			{ ...row("future", "planned", 2), snoozedUntil },
+			row("live", "working", 3),
+			row("paused", "working", 4),
+			row("ask", "needs_you", 5),
+			row("next", "planned", 6),
+			row("review", "working", 7),
+			row("approved", "working", 8),
+		];
+		const work: Record<string, HomeWork> = { review: "review", approved: "merge" };
+		const order = homeItemOrder(
+			rows,
+			item => work[item.id],
+			item => item.id !== "live",
+		);
+		expect(ids(order)).toEqual(["ask", "later", "paused", "live", "review", "approved", "next", "future"]);
 	});
 
 	it("leaves the list it was given as it was", () => {
