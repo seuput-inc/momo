@@ -5,6 +5,7 @@ use super::{Scope, json, retired, rules, worker_worktree};
 use crate::agentctl::journal::{
     bots::{BotRecord, BotWorker},
     items::{ItemLink, ItemRecord},
+    session_fates::{FatedSession, SessionFates},
 };
 use crate::disk::rules as policy;
 use crate::git::{repo_at, sh};
@@ -394,4 +395,54 @@ async fn an_unproven_remote_copy_lets_no_folder_go_on_any_path() {
     sh(base, &["branch", "dev", "momo/agent/dev"]);
     fixture.pressure().await;
     assert!(!there(&tree) && !fixture.has_branch("dev"));
+}
+
+/// #1355: only the session's own record says which folder a planned item means, and part of that record is damaged.
+#[tokio::test]
+async fn a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart() {
+    if !isolated("a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart") {
+        return;
+    }
+    for damage in ["state", "cwd"] {
+        let fixture = Fixture::new();
+        let (tree, unmerged) = (fixture.landed("held"), fixture.worker("unmerged"));
+        fixture.planned("item", "session", "tab");
+        let file = fixture.profile.path().join("agent-session-fates.json");
+        let mut row = json!({"ids":["tab"],"title":"","cwd":tree,"state":"closed","at":1,"by":""});
+        row[damage] = json!(7);
+        std::fs::write(&file, json!([row]).to_string()).unwrap();
+        let control = &fixture.control.0;
+        let sweep = || {
+            desktop_control::LISTED.scope(
+                Box::new(|| json!([])),
+                retired::sweep(&fixture.ctx, Scope::detached(), u64::MAX, "pressure"),
+            )
+        };
+        for stage in ["read", "saved", "restarted"] {
+            if stage == "saved" {
+                let next = FatedSession {
+                    ids: vec!["next".into()],
+                    ..Default::default()
+                };
+                control.fates().closed(next, "person");
+            } else {
+                *control.fates() = SessionFates::new(Some(file.clone()));
+            }
+            // Refused whole or folder by folder: nothing may go either way.
+            let _ = sweep().await;
+            assert!(
+                there(&tree) && fixture.has_branch("held"),
+                "{damage} {stage}"
+            );
+            assert!(there(&unmerged), "{damage} {stage}");
+        }
+        drop(fixture);
+        let home = paths::momo_home().canonicalize().unwrap();
+        for made in [
+            home.join("project"),
+            paths::workspaces_root(&home).join("project"),
+        ] {
+            std::fs::remove_dir_all(made).unwrap();
+        }
+    }
 }
