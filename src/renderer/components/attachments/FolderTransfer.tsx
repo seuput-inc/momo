@@ -101,8 +101,8 @@ export function FolderBatch({
 }) {
 	const t = useT();
 	const [index, setIndex] = useState(0);
-	const [target, setTarget] = useState(request.target);
-	const [changed, setChanged] = useState(false);
+	const [{ target, label, audience }, setReview] = useState(request);
+	const [changed, setChanged] = useState<"postChanged" | "destinationChanged">();
 	const previousPaths = useStableCallback(() => destination?.previousPaths() ?? []);
 	const blocked = useStableCallback((name?: string) => destination?.blocked?.(name));
 	const next = useStableCallback(() => {
@@ -117,13 +117,16 @@ export function FolderBatch({
 		if (count) toast({ variant: "info", message: t("folders.omitted", { count }) });
 		next();
 	});
-	if (target && "roomId" in target && !changed && target.text !== destination?.text?.trim()) setChanged(true);
+	if (target && destination && !changed) {
+		if (label !== destination.label() || audience !== destination.audience) setChanged("destinationChanged");
+		else if ("roomId" in target && target.text !== destination.text?.trim()) setChanged("postChanged");
+	}
 	if (changed && destination)
 		return (
 			<InlineNotice
 				live
 				tone="warning"
-				title={t("folders.postChanged")}
+				title={t(`folders.${changed}`)}
 				action={
 					<>
 						<Button size="sm" onClick={close}>
@@ -132,8 +135,13 @@ export function FolderBatch({
 						<Button
 							size="sm"
 							onClick={() => {
-								setTarget(destination.target());
-								setChanged(false);
+								setReview({
+									...request,
+									target: destination.target(),
+									label: destination.label(),
+									audience: destination.audience,
+								});
+								setChanged(undefined);
 							}}
 						>
 							{t("folders.reviewAgain")}
@@ -146,7 +154,7 @@ export function FolderBatch({
 		<FolderTransfer
 			key={index}
 			dropped={request.names[index]}
-			label={request.label}
+			label={label}
 			target={target}
 			previousPaths={previousPaths}
 			blocked={blocked}
@@ -189,6 +197,11 @@ export default function FolderTransfer({
 	const attempt = useRef(0);
 	const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 	const release = (id: string) => void api.cancel(id).catch(() => {});
+	// Navigation or a lost status reply can abandon a completed room grant before the draft takes it.
+	const releasePreview = () => {
+		if (previewId.current && target && "roomId" in target) release(previewId.current);
+		previewId.current = undefined;
+	};
 	const scan = async (add: string[] = []) => {
 		if (!target) return setFailure(t("folders.unavailable"));
 		const reason = blocked?.(dropped);
@@ -213,7 +226,7 @@ export default function FolderTransfer({
 				setName(picked.name);
 			}
 			const selectionId = pick.current.selectionId;
-			previewId.current = undefined;
+			releasePreview();
 			setProgress({ phase: "scanning" });
 			const includeDirs = [...included.current, ...add];
 			const answer = await api.scan({ selectionId, target, includeDirs, previousPaths: previousPaths?.() });
@@ -248,6 +261,7 @@ export default function FolderTransfer({
 			live = false;
 			attempt.current++;
 			clearTimeout(timer.current);
+			releasePreview();
 			if (pick.current) release(pick.current.selectionId);
 		};
 	}, []);
@@ -275,6 +289,7 @@ export default function FolderTransfer({
 							? "selectionId" in status && status.selectionId === id
 							: "path" in status && !!status.path;
 					if (!verified || status.kind !== review.preview.kind) return setFailure(t("folders.invalid"));
+					previewId.current = undefined;
 					complete(status, pick.current!.name);
 					return;
 				}
@@ -311,6 +326,7 @@ export default function FolderTransfer({
 			if (id) {
 				const result = await api.cancel(id);
 				if (!result.ok) throw result.error;
+				if (previewId.current === id) previewId.current = undefined;
 			}
 			if (current === attempt.current) setFailure(t("folders.cancelled"));
 		} catch {

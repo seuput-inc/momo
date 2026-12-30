@@ -35,7 +35,7 @@ export interface RoomDraftFile {
 	/** Where it landed; absent while it is on its way. */
 	path?: string;
 	/** Owner-approved reference, never a path or an ordinary upload. */
-	folder?: { selectionId: string; messageId: string; text: string; stale?: boolean };
+	folder?: { selectionId: string; messageId: string; text: string; audience: string; stale?: boolean };
 	/** How much of it has landed, 0 to 1; absent for one that goes whole. */
 	share?: number;
 	/** Its way here cannot be cut short. */
@@ -47,6 +47,8 @@ export interface RoomDraft {
 	files: readonly RoomDraftFile[];
 	/** The post on its way, until the core has it. */
 	posting: { messageId: string; text: string; files: readonly RoomDraftFile[] } | null;
+	/** An unchanged failed post can retry its grants or explicitly request new ones. */
+	retryFolders?: boolean;
 	/** A member's name to put in where the caret is, picked outside the box; the box takes it. */
 	mention?: string;
 }
@@ -78,10 +80,11 @@ function change(room: string, part: Partial<RoomDraft>): void {
 			file.folder &&
 			!file.folder.stale &&
 			((changedPost && file.folder.messageId === before.messageId) || file.folder.text !== text)
-				? { ...file, folder: { ...file.folder, stale: true } }
+				? revokeFolder(file)
 				: file,
 		);
-	}
+		if (changedPost) draft.retryFolders = false;
+	} else if (draft.retryFolders) draft.retryFolders = false;
 	const { [room]: _, ...others } = useRoomDrafts.getState();
 	const kept = draft.text || draft.files.length > 0 || draft.posting || draft.mention;
 	useRoomDrafts.setState(kept ? { ...others, [room]: draft } : others, true);
@@ -115,11 +118,11 @@ export function roomFolderTarget(room: RoomRef): RoomTarget {
 	};
 }
 
-export function attachRoomFolder(target: RoomTarget, name: string, selectionId: string): void {
+export function attachRoomFolder(target: RoomTarget, name: string, selectionId: string, audience: string): void {
 	const id = roomKey({ id: target.roomId, device: target.device ?? undefined });
 	const { files } = draftOf(id);
 	const replace = files.find(file => file.folder?.stale && file.name === name);
-	const folder = { selectionId, messageId: target.messageId, text: target.text };
+	const folder = { selectionId, messageId: target.messageId, text: target.text, audience };
 	const entry = { id: crypto.randomUUID(), key: selectionId, name, folder, whole: true, video: false };
 	change(id, { files: replace ? files.map(file => (file === replace ? entry : file)) : [...files, entry] });
 }
@@ -141,8 +144,22 @@ function changeFile(room: string, id: string, next: (file: RoomDraftFile) => Roo
 	change(room, post ? { posting: { ...post, ...part } } : part);
 }
 
-function release({ preview }: RoomDraftFile): void {
+function release({ preview, folder }: RoomDraftFile): void {
 	if (preview) URL.revokeObjectURL(preview);
+	// A completed room grant outlives its picker. Releasing it never deletes a received copy.
+	if (folder && !folder.stale) void window.omp.bots.folders.cancel(folder.selectionId).catch(() => {});
+}
+
+function revokeFolder(file: RoomDraftFile): RoomDraftFile {
+	if (!file.folder || file.folder.stale) return file;
+	release(file);
+	return { ...file, folder: { ...file.folder, stale: true } };
+}
+
+export function reviewRoomFolders(room: RoomRef): void {
+	const key = roomKey(room);
+	returned.delete(key);
+	change(key, { files: draftOf(key).files.map(revokeFolder), retryFolders: false });
 }
 
 /** Takes the file out; one on its way stops, and a post that waited for it comes back to the box. */
@@ -255,7 +272,7 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 	const messageId = before?.content === content ? before.messageId : (bound[0]?.messageId ?? crypto.randomUUID());
 	if (bound.some(folder => folder.stale || folder.text !== text || folder.messageId !== messageId)) return false;
 	returned.delete(room);
-	change(room, { text: "", files: [], posting: { messageId, text, files } });
+	change(room, { text: "", files: [], posting: { messageId, text, files }, retryFolders: false });
 	const back = () => {
 		const { text: since, files: added, posting: left } = draftOf(room);
 		returned.set(room, { messageId, content });
@@ -263,7 +280,7 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 		const kept = left?.files ?? [];
 		const next = offsetPictureReferences(since, roomPictures(added).length, roomPictures(kept).length);
 		const both = prependToDraft(left?.text ?? text, next);
-		change(room, { text: both, files: [...kept, ...added], posting: null });
+		change(room, { text: both, files: [...kept, ...added], posting: null, retryFolders: bound.length > 0 });
 		return false;
 	};
 	const landed = await Promise.all(files.map(file => uploads.get(file.id)?.landed ?? true));

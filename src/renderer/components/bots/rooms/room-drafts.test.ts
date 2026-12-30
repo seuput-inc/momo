@@ -8,6 +8,7 @@ import {
 	attachRoomFolder,
 	postRoomDraft,
 	removeRoomFile,
+	reviewRoomFolders,
 	roomFolderTarget,
 	setRoomText,
 	useRoomDrafts,
@@ -27,6 +28,7 @@ const toasts = () => useToastStore.getState().toasts.map(({ message, title }) =>
 
 const uploadToHost = vi.fn();
 const command = vi.fn();
+const cancel = vi.fn(async (_id: string) => ({ ok: true }));
 
 beforeEach(() => {
 	vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preview");
@@ -35,7 +37,8 @@ beforeEach(() => {
 		.mockReset()
 		.mockImplementation(async (_tab: string, sent: File) => ({ ok: true, path: `/up/${sent.name}` }));
 	command.mockReset().mockResolvedValue(undefined);
-	vi.stubGlobal("window", { omp: { fs: { pathForFile: () => "", uploadToHost } } });
+	cancel.mockClear();
+	vi.stubGlobal("window", { omp: { bots: { folders: { cancel } }, fs: { pathForFile: () => "", uploadToHost } } });
 	useBotsStore.setState({ command });
 	useRoomDrafts.setState({}, true);
 	useToastStore.setState({ toasts: [] });
@@ -43,24 +46,73 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("a group's draft", () => {
+	it("releases only the removed grant and holds the rest through retries with files and pictures", async () => {
+		await attachRoomFiles(R, [picture("diagram.png"), file("notes.txt")], t);
+		const target = roomFolderTarget(R);
+		attachRoomFolder(target, "First", "a", "Crew");
+		attachRoomFolder(target, "Second", "b", "Crew");
+		removeRoomFile(R, draft().files[2].id);
+		expect(cancel.mock.calls).toEqual([["a"]]);
+		command.mockRejectedValueOnce(new Error("offline"));
+		expect(await postRoomDraft(R, t)).toBe(false);
+		expect(draft().files.map(file => file.name)).toEqual(["diagram.png", "notes.txt", "Second"]);
+		expect(cancel.mock.calls).toEqual([["a"]]);
+		expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+		expect(await postRoomDraft(R, t)).toBe(true);
+		expect(command.mock.calls[1]).toEqual(command.mock.calls[0]);
+		expect(command.mock.calls[1][0]).toMatchObject({
+			messageId: target.messageId,
+			text: "[Image #1]",
+			attachments: [{ path: "/up/diagram.png" }, { path: "/up/notes.txt" }],
+			folders: [{ selectionId: "b" }],
+		});
+		expect(cancel.mock.calls).toEqual([["a"], ["b"]]);
+		expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:preview");
+	});
+
+	it("starts a fresh review for an expired grant without reusing a different device's draft", async () => {
+		const remote = { ...R, device: "other" };
+		setRoomText(R, "check");
+		setRoomText(remote, "check");
+		const old = roomFolderTarget(R);
+		attachRoomFolder(old, "First", "a", "Crew");
+		attachRoomFolder(roomFolderTarget(remote), "First", "b", "Crew");
+		command.mockRejectedValueOnce(new Error("expired"));
+		expect(await postRoomDraft(R, t)).toBe(false);
+		expect(draft().retryFolders).toBe(true);
+		reviewRoomFolders(R);
+		expect(cancel.mock.calls).toEqual([["a"]]);
+		expect(await postRoomDraft(R, t)).toBe(false);
+		expect(await postRoomDraft(remote, t)).toBe(true);
+		expect(command.mock.calls[1][0]).toMatchObject({ device: "other", folders: [{ selectionId: "b" }] });
+		const fresh = roomFolderTarget(R);
+		expect(fresh.messageId).not.toBe(old.messageId);
+		attachRoomFolder(fresh, "First", "c", "Crew");
+		expect(await postRoomDraft(R, t)).toBe(true);
+		expect(command.mock.calls[2][0]).toMatchObject({ messageId: fresh.messageId, folders: [{ selectionId: "c" }] });
+		expect(cancel.mock.calls).toEqual([["a"], ["b"], ["c"]]);
+	});
+
 	it("keeps approval bound to one trimmed post and never revives it after editing and undoing", async () => {
 		setRoomText(R, "  @Ada check ");
 		const first = roomFolderTarget(R);
 		expect(first).toEqual({ roomId: "r", device: null, text: "@Ada check", messageId: expect.any(String) });
-		attachRoomFolder(first, "Design", "a");
+		attachRoomFolder(first, "Design", "a", "Crew");
 		const second = roomFolderTarget(R);
 		expect(second).toEqual(first);
-		attachRoomFolder(second, "Images", "b");
+		attachRoomFolder(second, "Images", "b", "Crew");
 		setRoomText(R, "@Other check");
 		setRoomText(R, "@Ada check");
+		expect(cancel.mock.calls).toEqual([["a"], ["b"]]);
 		expect(await postRoomDraft(R, t)).toBe(false);
 		expect(command).not.toHaveBeenCalled();
 		const fresh = roomFolderTarget(R);
 		expect(fresh.messageId).not.toBe(first.messageId);
-		attachRoomFolder(fresh, "Design", "c");
+		attachRoomFolder(fresh, "Design", "c", "Crew");
 		expect(await postRoomDraft(R, t)).toBe(false);
-		attachRoomFolder(roomFolderTarget(R), "Images", "d");
+		attachRoomFolder(roomFolderTarget(R), "Images", "d", "Crew");
 		expect(await postRoomDraft(R, t)).toBe(true);
+		expect(cancel.mock.calls).toEqual([["a"], ["b"], ["c"], ["d"]]);
 		expect(command).toHaveBeenCalledExactlyOnceWith({
 			action: "roomPost",
 			id: "r",
@@ -73,7 +125,7 @@ describe("a group's draft", () => {
 	it("does not reuse a failed post's approvals for changed attachments or merged text", async () => {
 		setRoomText(R, "first");
 		const initial = roomFolderTarget(R);
-		attachRoomFolder(initial, "Design", "first");
+		attachRoomFolder(initial, "Design", "first", "Crew");
 		command.mockRejectedValueOnce(new Error("offline"));
 		expect(await postRoomDraft(R, t)).toBe(false);
 		await attachRoomFiles(R, [file("notes.txt")], t);
@@ -81,7 +133,7 @@ describe("a group's draft", () => {
 		expect(command).toHaveBeenCalledTimes(1);
 		const next = roomFolderTarget(R);
 		expect(next.messageId).not.toBe(initial.messageId);
-		attachRoomFolder(next, "Design", "second");
+		attachRoomFolder(next, "Design", "second", "Crew");
 		const response = Promise.withResolvers<void>();
 		command.mockReturnValueOnce(response.promise);
 		const posting = postRoomDraft(R, t);
@@ -96,7 +148,7 @@ describe("a group's draft", () => {
 
 	it("counts group folder references toward the file limit and keeps a folder-only post", async () => {
 		const target = roomFolderTarget(R);
-		for (let i = 0; i < ROOM_FILES_MAX; i++) attachRoomFolder(target, String(i), String(i));
+		for (let i = 0; i < ROOM_FILES_MAX; i++) attachRoomFolder(target, String(i), String(i), "Crew");
 		await attachRoomFiles(R, [file("extra.txt")], t);
 		expect(uploadToHost).not.toHaveBeenCalled();
 		expect(await postRoomDraft(R, t)).toBe(true);

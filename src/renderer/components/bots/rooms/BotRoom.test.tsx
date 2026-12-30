@@ -1809,6 +1809,120 @@ describe("a room's files", () => {
 			$("[data-bot-room-messages]")?.dispatchEvent(event as never);
 			await flush();
 		});
+	it("revokes consent after a rename or roster change and posts only freshly confirmed selections", async () => {
+		await import("../../attachments/FolderTransfer");
+		const { createOmpApi } = await import("../../../../shared/omp-api");
+		const bots = Reflect.get(window, "omp").bots;
+		const calls: { action: string; id?: string; request?: { target: { messageId: string } } }[] = [];
+		let revision = 0;
+		const api = createOmpApi({
+			send: vi.fn(),
+			on: () => () => {},
+			invoke: async <T,>(channel: string, ...args: unknown[]) => {
+				expect(channel).toBe("bots:command");
+				const call = args[0] as (typeof calls)[number];
+				calls.push(call);
+				switch (call.action) {
+					case "folderPick":
+						return { selectionId: "pick", name: "src", path: "/local/src" } as T;
+					case "folderScan":
+						return {
+							ok: true,
+							id: String(++revision),
+							kind: "remote",
+							excluded: ["src/.env", "src/.secret"].map(source => ({ source, reason: "secret" })),
+							problems: [],
+							totals: { entries: 1, bytes: 8 },
+						} as T;
+					case "folderStatus":
+						return {
+							phase: "complete",
+							kind: "remote",
+							selectionId: call.id,
+							omitted: { secrets: 1, links: 0, regenerable: 0 },
+						} as T;
+					case "roomPost":
+						if (revision === 3) throw new Error("expired");
+						return answer as T;
+					default:
+						return { ok: true } as T;
+				}
+			},
+		});
+		const original = bots.command;
+		Object.assign(bots, { folders: api.bots.folders, command: api.bots.command });
+		const check = async (index: number) => {
+			const box = $$("input[type=checkbox]")[index];
+			Reflect.set(box, "checked", true);
+			await click(box);
+		};
+		try {
+			const group = room({ id: "review" });
+			await draw(<BotRoom room={group} />);
+			await type("  Check  ");
+			const folder = named("src");
+			await drag("drop", [folder], folder);
+			await check(1);
+			await click(button("Review sensitive files"));
+			const renamed = { ...group, name: "Other" };
+			await draw(<BotRoom room={renamed} />);
+			expect(document.body.textContent).toContain("The recipient changed");
+			expect(calls).toContainEqual({ action: "folderCancel", id: "1" });
+			expect(calls.some(c => c.action === "folderStart")).toBe(false);
+			await click(button("Review changes"));
+			await click(button("Attach"));
+			expect(calls).not.toContainEqual({ action: "folderCancel", id: "2" });
+			await draw(<BotRoom room={{ ...renamed, members: ["ada"] }} />);
+			expect(calls).toContainEqual({ action: "folderCancel", id: "2" });
+			await key("Enter");
+			expect(calls.some(c => c.action === "roomPost")).toBe(false);
+			await click(button("Review changes"));
+			await check(1);
+			await click(button("Review sensitive files"));
+			await check(0);
+			await click(button("Attach"));
+			const target = calls.filter(c => c.action === "folderScan").at(-1)?.request?.target;
+			expect(target).toEqual({ roomId: "review", messageId: expect.any(String), text: "Check", device: null });
+			expect(calls).toContainEqual({
+				action: "folderStart",
+				request: { id: "3", target, secrets: ["src/.secret"] },
+			});
+			await key("Enter");
+			await flush();
+			expect(calls.filter(c => c.action === "roomPost")).toEqual([
+				{
+					action: "roomPost",
+					id: "review",
+					messageId: target?.messageId,
+					text: "Check",
+					folders: [{ selectionId: "3" }],
+				},
+			]);
+			expect(calls).not.toContainEqual({ action: "folderCancel", id: "3" });
+			expect(drafted()).toEqual(["src"]);
+			await click(button("Review changes"));
+			expect(calls).toContainEqual({ action: "folderCancel", id: "3" });
+			expect(calls.filter(c => c.action === "folderScan").at(-1)?.request?.target.messageId).not.toBe(
+				target?.messageId,
+			);
+			await click(button("Attach"));
+			expect(calls.filter(c => c.action === "folderStart").at(-1)).toMatchObject({
+				request: { id: "4", secrets: [] },
+			});
+			await key("Enter");
+			await flush();
+			expect(calls.filter(c => c.action === "roomPost").at(-1)).toMatchObject({
+				id: "review",
+				text: "Check",
+				folders: [{ selectionId: "4" }],
+			});
+			expect(calls).toContainEqual({ action: "folderCancel", id: "4" });
+			expect(drafted()).toEqual([]);
+		} finally {
+			bots.command = original;
+			Reflect.deleteProperty(bots, "folders");
+		}
+	});
 	it("holds a mixed group draft through refusal, retries a room-bound folder and restores a failed post", async () => {
 		await import("../../attachments/FolderTransfer");
 		const bots = Reflect.get(window, "omp").bots;

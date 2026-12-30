@@ -1965,6 +1965,32 @@ describe("InputArea file intake", () => {
 		},
 	);
 
+	it("discards a late selection when the same composer changes recipient", async () => {
+		await import("../../attachments/FolderTransfer");
+		await mountWithPaths({});
+		const picked = Promise.withResolvers<{ selectionId: string; name: string; path: string }>();
+		const pick = vi.fn(() => picked.promise);
+		const scan = vi.fn();
+		const cancel = vi.fn(async () => ({ ok: true }));
+		Object.assign(window.omp, { bots: { folders: { pick, scan, cancel } } });
+		await typeInto(findTextarea(), "Keep this draft");
+		await act(async () =>
+			dropFiles([new File([], "reports")], [{ webkitGetAsEntry: () => ({ isDirectory: true }) }]),
+		);
+		await flush();
+		expect(pick).toHaveBeenCalledWith("reports");
+		await act(async () =>
+			useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, botChatId: "other" })) })),
+		);
+		await act(async () => picked.resolve({ selectionId: "old", name: "reports", path: "/local/reports" }));
+		expect(cancel).toHaveBeenCalledWith("old");
+		expect(scan).not.toHaveBeenCalled();
+		expect(useComposerStore.getState().files).toEqual([]);
+		expect(useComposerStore.getState().draft).toBe("Keep this draft");
+		expect(prompt).not.toHaveBeenCalled();
+		expect(steer).not.toHaveBeenCalled();
+	});
+
 	it("rescans the next drop with the first verified path and holds the draft on an aggregate limit", async () => {
 		await import("../../attachments/FolderTransfer");
 		await mountWithPaths({});

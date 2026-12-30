@@ -715,6 +715,8 @@ export const ko: Record<string, string> = {
 	"tabs.kind.chat": "채팅 세션 (프로젝트 없음)",
 	"input.attach": "파일 첨부",
 	"folders.postChanged": "메시지가 바뀌었어요. 보내기 전에 폴더를 다시 확인하세요.",
+	"folders.destinationChanged": "받는 대상이 바뀌었어요. 보내기 전에 폴더를 다시 확인하세요.",
+	"folders.retryPost": "다시 보내거나, 승인이 만료됐다면 폴더를 다시 확인하세요.",
 	"folders.unavailable": "이 채팅은 폴더를 받을 수 없어요.",
 	"folders.include": "{name} 포함 · {reason}",
 	"folders.scanning": "폴더 확인 중…",

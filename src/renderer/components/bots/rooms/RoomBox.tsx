@@ -52,6 +52,7 @@ import {
 	attachRoomFiles,
 	attachRoomFolder,
 	removeRoomFile,
+	reviewRoomFolders,
 	roomFolderTarget,
 	setRoomMention,
 	setRoomText,
@@ -145,7 +146,7 @@ export function RoomBox({
 	const t = useT();
 	const korean = useCurrentLang() === "ko";
 	const touch = useShellInput() === "touch";
-	const { text, files, posting, mention } = useRoomDraft(room);
+	const { text, files, posting, mention, retryFolders } = useRoomDraft(room);
 	const key = roomKey(room);
 	const suggestion = useRoomLive(state => (state.room === key ? state.suggestion : undefined));
 	const chips =
@@ -163,12 +164,21 @@ export function RoomBox({
 	const endPick = useRef<(() => void) | null>(null);
 	const focusField = useCallback(() => field.current?.focus(), []);
 	const host = useHostView(room.device)?.name ?? room.device;
+	const audience = useMemo(
+		() => JSON.stringify([room.name, room.replyMode, members.map(({ id, name, device }) => [id, name, device])]),
+		[room.name, room.replyMode, members],
+	);
+	const changed = files.some(file => file.folder && !file.folder.stale && file.folder.audience !== audience);
+	useLayoutEffect(() => {
+		if (changed) reviewRoomFolders(room);
+	}, [changed, room]);
 	const stale = files.filter(file => file.folder?.stale);
 	const folders = useFolderAttach(
 		{
 			scope: key,
 			target: () => roomFolderTarget(room),
 			text,
+			audience,
 			label: () => [room.name, host].filter(Boolean).join(" · "),
 			previousPaths: () =>
 				files.flatMap(file => (file.folder && !file.folder.stale ? [file.folder.selectionId] : [])),
@@ -178,7 +188,7 @@ export function RoomBox({
 					: undefined,
 			onComplete: (result, name, target) => {
 				if ("roomId" in target && "selectionId" in result && result.selectionId)
-					attachRoomFolder(target, name, result.selectionId);
+					attachRoomFolder(target, name, result.selectionId, audience);
 			},
 		},
 		focusField,
@@ -276,7 +286,13 @@ export function RoomBox({
 	};
 	const hasDraft = text.trim() !== "" || files.length > 0;
 	const ready =
-		!posting && !folders.pending && !stale.length && files.length <= ROOM_FILES_MAX && away === undefined && hasDraft;
+		!posting &&
+		!folders.pending &&
+		!changed &&
+		!stale.length &&
+		files.length <= ROOM_FILES_MAX &&
+		away === undefined &&
+		hasDraft;
 	const pick = (value: string) => {
 		place.current = value.length;
 		write(value, value.length);
@@ -372,13 +388,27 @@ export function RoomBox({
 					</div>
 				)}
 				{folders.view}
-				{!folders.pending && stale.length > 0 && (
+				{!folders.pending && (stale.length > 0 || retryFolders) && (
 					<InlineNotice
 						live
 						tone="warning"
-						title={t("folders.postChanged")}
+						title={t(
+							retryFolders
+								? "folders.retryPost"
+								: stale.some(file => file.folder?.audience !== audience)
+									? "folders.destinationChanged"
+									: "folders.postChanged",
+						)}
 						action={
-							<Button size="sm" onClick={() => folders.begin(stale.map(file => file.name))}>
+							<Button
+								size="sm"
+								onClick={() => {
+									if (retryFolders) reviewRoomFolders(room);
+									folders.begin(
+										(retryFolders ? files.filter(file => file.folder) : stale).map(file => file.name),
+									);
+								}}
+							>
 								{t("folders.reviewAgain")}
 							</Button>
 						}

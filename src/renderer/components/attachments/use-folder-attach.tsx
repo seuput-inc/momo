@@ -14,6 +14,7 @@ export interface Destination {
 	scope: string;
 	target: () => FolderTarget;
 	text?: string;
+	audience?: string;
 	label: () => string;
 	previousPaths: () => string[];
 	blocked?: (name?: string) => string | undefined;
@@ -24,6 +25,7 @@ export interface FolderRequest {
 	scope?: string;
 	target: FolderTarget | null;
 	label: string;
+	audience?: string;
 	names: string[];
 }
 
@@ -36,7 +38,13 @@ export function useFolderAttach(destination: Destination | null, focus: () => vo
 	const begin = useStableCallback((names: string[] = []) => {
 		if (!enabled) return;
 		if (request) return toast({ variant: "warning", message: t("folders.multiple") });
-		setRequest({ scope, target: destination?.target() ?? null, label: destination?.label() ?? "", names });
+		setRequest({
+			scope,
+			target: destination?.target() ?? null,
+			label: destination?.label() ?? "",
+			audience: destination?.audience,
+			names,
+		});
 	});
 	const canPick = !!destination;
 	const actions = useMemo<FolderActions | undefined>(
