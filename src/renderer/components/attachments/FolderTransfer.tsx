@@ -41,6 +41,8 @@ function describe(error: FolderError, t: Translate) {
 			return t("folders.unsupportedName");
 		case "nameCollision":
 			return t("folders.collision");
+		case "fileInUse":
+			return t("folders.fileInUse");
 		case "sourceChanged":
 			return t("folders.changed");
 		case "nothingToSend":
@@ -188,7 +190,7 @@ export default function FolderTransfer({
 	const api = window.omp.bots.folders;
 	const [progress, setProgress] = useState<Progress>({ phase: "picking" });
 	const [review, setReview] = useState<Review>();
-	const [failure, setFailure] = useState<string>();
+	const [failure, setFailure] = useState<string | { error: FolderError }>();
 	const [name, setName] = useState(dropped);
 	const [stopping, setStopping] = useState(false);
 	const pick = useRef<PickedFolder | undefined>(undefined);
@@ -234,7 +236,7 @@ export default function FolderTransfer({
 				if (answer.ok) release(answer.id);
 				return;
 			}
-			if (!answer.ok) return setFailure(describe(answer.error, t));
+			if (!answer.ok) return setFailure({ error: answer.error });
 			included.current = includeDirs;
 			previewId.current = answer.id;
 			const rows: ReviewRow[] = answer.problems.length
@@ -280,7 +282,7 @@ export default function FolderTransfer({
 			try {
 				const status = await api.status(id);
 				if (current !== attempt.current) return;
-				if (status.phase === "failed") return setFailure(describe(status.error, t));
+				if (status.phase === "failed") return setFailure({ error: status.error });
 				if (status.phase === "complete") {
 					const reason = blocked?.(pick.current?.name);
 					if (reason) return setFailure(reason);
@@ -306,7 +308,7 @@ export default function FolderTransfer({
 				secrets: choices.filter(row => row.reason === "secret").map(row => row.name),
 			});
 			if (current !== attempt.current) return;
-			if (!answer.ok) return setFailure(describe(answer.error, t));
+			if (!answer.ok) return setFailure({ error: answer.error });
 			await poll();
 		} catch {
 			fail();
@@ -364,6 +366,8 @@ export default function FolderTransfer({
 				: undefined;
 	const phase =
 		progress.phase === "picking" && dropped ? t("folders.drop", { name: dropped }) : t(`folders.${progress.phase}`);
+	const message = typeof failure === "object" ? describe(failure.error, t) : failure;
+	const showName = name && (typeof failure !== "object" || failure.error.reason !== "fileInUse");
 	return (
 		<div className="flex items-center gap-2 px-3 pt-2" data-folder-transfer="">
 			<div className="min-w-0 flex-1">
@@ -372,12 +376,12 @@ export default function FolderTransfer({
 						live
 						tone="warning"
 						title={
-							name ? (
+							showName ? (
 								<>
-									<bdi>{name}</bdi> · {failure}
+									<bdi>{name}</bdi> · {message}
 								</>
 							) : (
-								failure
+								message
 							)
 						}
 						action={

@@ -109,6 +109,7 @@ pub enum Refusal {
     UnsupportedName,
     NameCollision,
     Link,
+    FileInUse,
     SourceChanged,
     InsufficientSpace { required: u64, available: u64 },
     SpaceUnknown,
