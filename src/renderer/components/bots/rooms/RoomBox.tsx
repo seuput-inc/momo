@@ -36,7 +36,7 @@ import { useHostView } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
 import { folderMenu } from "../../attachments/folder-menu";
 import { useFolderAttach } from "../../attachments/use-folder-attach";
-import { Button, IconButton, MenuButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
+import { Button, IconButton, InlineNotice, MenuButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
 import { chipIndexForCode, NextPromptChips, type NextPromptChipsHandle } from "../../layout/composer/NextPromptChips";
@@ -52,6 +52,7 @@ import {
 	attachRoomFiles,
 	attachRoomFolder,
 	removeRoomFile,
+	roomFolderTarget,
 	setRoomMention,
 	setRoomText,
 	useRoomDraft,
@@ -162,13 +163,23 @@ export function RoomBox({
 	const endPick = useRef<(() => void) | null>(null);
 	const focusField = useCallback(() => field.current?.focus(), []);
 	const host = useHostView(room.device)?.name ?? room.device;
+	const stale = files.filter(file => file.folder?.stale);
 	const folders = useFolderAttach(
 		{
-			target: { roomId: room.id, device: room.device ?? null },
+			scope: key,
+			target: () => roomFolderTarget(room),
+			text,
 			label: () => [room.name, host].filter(Boolean).join(" · "),
-			previousPaths: () => files.flatMap(file => file.path ?? []),
-			blocked: files.length >= ROOM_FILES_MAX ? t("bots.groups.files.max", { max: ROOM_FILES_MAX }) : undefined,
-			onComplete: (result, name) => attachRoomFolder(room, name, result.path),
+			previousPaths: () =>
+				files.flatMap(file => (file.folder && !file.folder.stale ? [file.folder.selectionId] : [])),
+			blocked: name =>
+				files.length >= ROOM_FILES_MAX && !stale.some(file => file.name === name)
+					? t("bots.groups.files.max", { max: ROOM_FILES_MAX })
+					: undefined,
+			onComplete: (result, name, target) => {
+				if ("roomId" in target && "selectionId" in result && result.selectionId)
+					attachRoomFolder(target, name, result.selectionId);
+			},
 		},
 		focusField,
 	);
@@ -179,7 +190,7 @@ export function RoomBox({
 		const start = place.current ?? field.current?.selectionStart ?? caret;
 		const end = place.current ?? field.current?.selectionEnd ?? start;
 		focusField();
-		await attachRoomFiles(room, directories ? folders.drop(picked, directories) : picked, t, directories, {
+		await attachRoomFiles(room, picked, t, directories, {
 			start,
 			end,
 			place: next => {
@@ -192,7 +203,10 @@ export function RoomBox({
 	const dropping = useFileDrop({
 		regionRef: boxRef,
 		pane: "[data-bot-room]",
-		onFiles: (dropped, directories) => void attach(dropped, directories),
+		onFiles: (dropped, directories) => {
+			if (away !== undefined) return void attach(dropped, directories);
+			folders.drop(dropped, directories, regular => void attach(regular, directories));
+		},
 	});
 	const drop = useOverlayPresence(dropping, "fast");
 	const query = mentionAt(text, caret);
@@ -261,7 +275,8 @@ export function RoomBox({
 		write(next.text, next.caret);
 	};
 	const hasDraft = text.trim() !== "" || files.length > 0;
-	const ready = !posting && !folders.pending && away === undefined && hasDraft;
+	const ready =
+		!posting && !folders.pending && !stale.length && files.length <= ROOM_FILES_MAX && away === undefined && hasDraft;
 	const pick = (value: string) => {
 		place.current = value.length;
 		write(value, value.length);
@@ -357,6 +372,18 @@ export function RoomBox({
 					</div>
 				)}
 				{folders.view}
+				{!folders.pending && stale.length > 0 && (
+					<InlineNotice
+						live
+						tone="warning"
+						title={t("folders.postChanged")}
+						action={
+							<Button size="sm" onClick={() => folders.begin(stale.map(file => file.name))}>
+								{t("folders.reviewAgain")}
+							</Button>
+						}
+					/>
+				)}
 				<RoomDraftFiles
 					device={room.device}
 					files={files}

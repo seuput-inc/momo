@@ -69,6 +69,20 @@ it("requires a second confirmation for just the chosen secrets, scoped to the re
 	expect(apply).toHaveBeenLastCalledWith([]);
 });
 
+it("confirms only the selected secrets in the native preview order", async () => {
+	const apply = vi.fn();
+	await mountWithI18n(
+		view.root,
+		<FolderReview title="draft" target="Desk" rows={rows} close={vi.fn()} apply={apply} />,
+	);
+	await check(1);
+	await check(0);
+	await click("Review sensitive files");
+	await check(0);
+	await click("Attach");
+	expect(apply).toHaveBeenCalledWith(rows.slice(0, 2));
+});
+
 it("requests a new scan before consent if regenerated contents could introduce secrets", async () => {
 	const apply = vi.fn();
 	await mountWithI18n(

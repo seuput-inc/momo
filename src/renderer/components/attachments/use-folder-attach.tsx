@@ -7,76 +7,63 @@ import { webRuntime } from "../../web/runtime";
 import { useStableCallback } from "../layout/composer/use-stable-callback";
 import type { FolderActions } from "./folder-menu";
 
-const Transfer = lazyChunk(() => import("./FolderTransfer"));
+const Batch = lazyChunk(() => import("./FolderTransfer").then(module => ({ default: module.FolderBatch })));
 const Inbox = lazyChunk(() => import("./FolderTransfer").then(module => ({ default: module.Inbox })));
 
-interface Destination {
-	target: FolderTarget;
+export interface Destination {
+	scope: string;
+	target: () => FolderTarget;
+	text?: string;
 	label: () => string;
 	previousPaths: () => string[];
-	blocked?: string;
-	onComplete: (result: Extract<FolderStatus, { phase: "complete" }>, name: string) => void;
+	blocked?: (name?: string) => string | undefined;
+	onComplete: (result: Extract<FolderStatus, { phase: "complete" }>, name: string, target: FolderTarget) => void;
+}
+
+export interface FolderRequest {
+	scope?: string;
+	target: FolderTarget | null;
+	label: string;
+	names: string[];
 }
 
 export function useFolderAttach(destination: Destination | null, focus: () => void) {
 	const t = useT();
-	const target = destination?.target ?? null;
+	const scope = destination?.scope;
 	const [inbox, setInbox] = useState(false);
-	const [request, setRequest] = useState<{ target: FolderTarget | null; label: string; names: string[] }>();
+	const [request, setRequest] = useState<FolderRequest>();
 	const enabled = !webRuntime() && typeof window.omp?.bots?.folders?.pick === "function";
-	const previousPaths = useStableCallback(() => destination?.previousPaths() ?? []);
-	const blocked = useStableCallback(() => destination?.blocked);
 	const begin = useStableCallback((names: string[] = []) => {
 		if (!enabled) return;
 		if (request) return toast({ variant: "warning", message: t("folders.multiple") });
-		setRequest({ target, label: destination?.label() ?? "", names });
+		setRequest({ scope, target: destination?.target() ?? null, label: destination?.label() ?? "", names });
 	});
-	const canPick = !!target;
+	const canPick = !!destination;
 	const actions = useMemo<FolderActions | undefined>(
 		() => (enabled ? { pick: canPick ? () => begin() : undefined, inbox: () => setInbox(true) } : undefined),
 		[begin, enabled, canPick],
 	);
 	const close = useStableCallback(() => {
-		if (request && request.names.length > 1) setRequest({ ...request, names: request.names.slice(1) });
-		else {
-			setRequest(undefined);
-			focus();
-		}
+		setRequest(undefined);
+		focus();
 	});
-	const complete = useStableCallback((result: Extract<FolderStatus, { phase: "complete" }>, name: string) => {
-		if (!destination) return;
-		destination.onComplete(result, name);
-		const { secrets, links, regenerable } = result.omitted;
-		const count = secrets + links + regenerable;
-		if (count) toast({ variant: "info", message: t("folders.omitted", { count }) });
-		close();
-	});
-	const drop = (files: readonly File[], directories: ReadonlySet<File>) => {
-		if (!enabled || !directories.size) return files;
+	const drop = (files: readonly File[], directories: ReadonlySet<File>, accept: (files: readonly File[]) => void) => {
+		if (!enabled || !directories.size) return accept(files);
+		// Include image markers in the group text before binding a folder to this post.
+		accept(files.filter(file => !directories.has(file)));
 		begin(Array.from(directories, file => file.name));
-		return files.filter(file => !directories.has(file));
 	};
-	const current = request && JSON.stringify(target) === JSON.stringify(request.target) ? request : undefined;
+	const current = request?.scope === scope ? request : undefined;
 	if (request && !current) setRequest(undefined);
 	return {
 		actions,
+		begin,
 		drop,
 		pending: !!current,
 		view:
 			current || inbox ? (
 				<Suspense fallback={null}>
-					{current && (
-						<Transfer
-							key={current.names.length}
-							dropped={current.names[0]}
-							label={current.label}
-							target={current.target}
-							previousPaths={previousPaths}
-							blocked={blocked}
-							close={close}
-							complete={complete}
-						/>
-					)}
+					{current && <Batch request={current} destination={destination} close={close} />}
 					{inbox && <Inbox close={() => setInbox(false)} />}
 				</Suspense>
 			) : null,

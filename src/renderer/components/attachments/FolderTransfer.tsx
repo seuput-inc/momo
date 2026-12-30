@@ -5,10 +5,13 @@ import { ipcErrorCode } from "../../../shared/ipc-error-codes";
 import { THIS_COMPUTER_PATH_TAB } from "../../../shared/ipc-types";
 import { formatBytes, uiLocale } from "../../lib/format";
 import { useT } from "../../lib/i18n";
+import { toast } from "../../stores/toast";
 import { Button, IconButton, InlineNotice, ProgressBar } from "../common";
+import { useStableCallback } from "../layout/composer/use-stable-callback";
 import { revealFolder } from "../tools/media/file-actions";
 import { FolderReview, type ReviewRow } from "./FolderReview";
 import { ReceivedFiles, type ReceivedRow } from "./ReceivedFiles";
+import type { Destination, FolderRequest } from "./use-folder-attach";
 
 type Translate = ReturnType<typeof useT>;
 type Complete = Extract<FolderStatus, { phase: "complete" }>;
@@ -86,6 +89,73 @@ export function Inbox({ close }: { close: () => void }) {
 	return <ReceivedFiles load={load} close={close} />;
 }
 
+/** Each pick is separate. Preserve the post identity across a drop, but never reuse its approval after an edit. */
+export function FolderBatch({
+	request,
+	destination,
+	close,
+}: {
+	request: FolderRequest;
+	destination: Destination | null;
+	close: () => void;
+}) {
+	const t = useT();
+	const [index, setIndex] = useState(0);
+	const [target, setTarget] = useState(request.target);
+	const [changed, setChanged] = useState(false);
+	const previousPaths = useStableCallback(() => destination?.previousPaths() ?? []);
+	const blocked = useStableCallback((name?: string) => destination?.blocked?.(name));
+	const next = useStableCallback(() => {
+		if (index + 1 < request.names.length) setIndex(index + 1);
+		else close();
+	});
+	const complete = useStableCallback((result: Complete, name: string) => {
+		if (!destination || !target || changed) return;
+		destination.onComplete(result, name, target);
+		const { secrets, links, regenerable } = result.omitted;
+		const count = secrets + links + regenerable;
+		if (count) toast({ variant: "info", message: t("folders.omitted", { count }) });
+		next();
+	});
+	if (target && "roomId" in target && !changed && target.text !== destination?.text?.trim()) setChanged(true);
+	if (changed && destination)
+		return (
+			<InlineNotice
+				live
+				tone="warning"
+				title={t("folders.postChanged")}
+				action={
+					<>
+						<Button size="sm" onClick={close}>
+							{t("common.cancel")}
+						</Button>
+						<Button
+							size="sm"
+							onClick={() => {
+								setTarget(destination.target());
+								setChanged(false);
+							}}
+						>
+							{t("folders.reviewAgain")}
+						</Button>
+					</>
+				}
+			/>
+		);
+	return (
+		<FolderTransfer
+			key={index}
+			dropped={request.names[index]}
+			label={request.label}
+			target={target}
+			previousPaths={previousPaths}
+			blocked={blocked}
+			close={next}
+			complete={complete}
+		/>
+	);
+}
+
 type Progress = Exclude<FolderStatus, { phase: "complete" | "failed" }> | { phase: "scanning" | "picking" };
 type Review = { preview: FolderPreview; rows: ReviewRow[] };
 
@@ -102,7 +172,7 @@ export default function FolderTransfer({
 	label: string;
 	dropped?: string;
 	previousPaths?: () => string[];
-	blocked?: () => string | undefined;
+	blocked?: (name?: string) => string | undefined;
 	close: () => void;
 	complete: (folder: Complete, name: string) => void;
 }) {
@@ -121,7 +191,7 @@ export default function FolderTransfer({
 	const release = (id: string) => void api.cancel(id).catch(() => {});
 	const scan = async (add: string[] = []) => {
 		if (!target) return setFailure(t("folders.unavailable"));
-		const reason = blocked?.();
+		const reason = blocked?.(dropped);
 		if (reason) return setFailure(reason);
 		const current = ++attempt.current;
 		setFailure(undefined);
@@ -198,9 +268,13 @@ export default function FolderTransfer({
 				if (current !== attempt.current) return;
 				if (status.phase === "failed") return setFailure(describe(status.error, t));
 				if (status.phase === "complete") {
-					const reason = blocked?.();
+					const reason = blocked?.(pick.current?.name);
 					if (reason) return setFailure(reason);
-					if (!status.path || status.kind !== review.preview.kind) return setFailure(t("folders.invalid"));
+					const verified =
+						"roomId" in target
+							? "selectionId" in status && status.selectionId === id
+							: "path" in status && !!status.path;
+					if (!verified || status.kind !== review.preview.kind) return setFailure(t("folders.invalid"));
 					complete(status, pick.current!.name);
 					return;
 				}

@@ -1828,7 +1828,7 @@ describe("a room's files", () => {
 		const status = async () => ({
 			phase: "complete",
 			kind: "local",
-			path: "/local/src",
+			selectionId: "scan",
 			omitted: { links: 0, regenerable: 0, secrets: 0 },
 		});
 		const list = vi.fn(async () => ({ ok: true, items: [] }));
@@ -1844,15 +1844,16 @@ describe("a room's files", () => {
 			expect(drafted()).toEqual(["a.csv"]);
 			expect(document.body.textContent).toContain("Update Momo");
 			await click(button("Retry"));
-			const target = { roomId: "r1", device: null };
+			const target = { roomId: "r1", device: null, messageId: expect.any(String), text: "Check both" };
 			expect(scan).toHaveBeenLastCalledWith({
 				selectionId: "pick",
 				includeDirs: [],
 				target,
-				previousPaths: ["/up/a.csv"],
+				previousPaths: [],
 			});
 			await click(button("Attach"));
 			expect(start).toHaveBeenCalledWith({ id: "scan", target, secrets: [] });
+			expect(start.mock.calls[0]).toEqual([{ id: "scan", target: scan.mock.calls[1][0].target, secrets: [] }]);
 			expect(drafted()).toEqual(["a.csv", "src"]);
 			command.mockRejectedValueOnce(new Error("offline"));
 			await click(button("Send"));
@@ -1866,7 +1867,9 @@ describe("a room's files", () => {
 				action: "roomPost",
 				id: "r1",
 				text: "Check both",
-				attachments: [{ path: "/up/a.csv" }, { path: "/local/src" }],
+				messageId: scan.mock.calls[1][0].target.messageId,
+				attachments: [{ path: "/up/a.csv" }],
+				folders: [{ selectionId: "scan" }],
 			});
 			expect(sent[1]).toEqual(sent[0]);
 			expect(drafted()).toEqual([]);
@@ -1874,6 +1877,60 @@ describe("a room's files", () => {
 			await click($$('[role="menuitem"]').find(item => item.textContent?.includes("Received files")));
 			expect(list).toHaveBeenCalledOnce();
 			expect(document.body.textContent).toContain("No received files");
+		} finally {
+			Reflect.deleteProperty(bots, "folders");
+		}
+	});
+
+	it("cancels a changed group target and accepts only a fresh receipt issued for the new preview", async () => {
+		await import("../../attachments/FolderTransfer");
+		const bots = Reflect.get(window, "omp").bots;
+		let revision = 0;
+		const pick = vi.fn(async () => ({ selectionId: "pick", name: "src", path: "/local/src" }));
+		const scan = vi.fn(async (_request: unknown) => ({
+			ok: true,
+			id: String(++revision),
+			kind: "local",
+			excluded: [],
+			problems: [],
+			totals: { entries: 0, bytes: 0 },
+		}));
+		const start = vi.fn(async () => ({ ok: true }));
+		const cancel = vi.fn(async () => ({ ok: true }));
+		const status = vi
+			.fn()
+			.mockResolvedValueOnce({ phase: "complete", kind: "local", path: "/unverified" })
+			.mockResolvedValueOnce({ phase: "complete", kind: "local", selectionId: "1" })
+			.mockResolvedValueOnce({
+				phase: "complete",
+				kind: "local",
+				selectionId: "4",
+				omitted: { links: 0, secrets: 0, regenerable: 0 },
+			});
+		Reflect.set(bots, "folders", { pick, scan, start, cancel, status });
+		try {
+			await draw(<BotRoom room={room()} />);
+			await type("First");
+			const folder = named("src");
+			await drag("drop", [folder], folder);
+			await type("Changed");
+			expect(cancel).toHaveBeenCalledWith("pick");
+			expect(document.body.textContent).toContain("The message changed");
+			await key("Enter");
+			expect(command).not.toHaveBeenCalled();
+			await click(button("Review changes"));
+			expect(scan.mock.calls[1][0]).toMatchObject({ target: { text: "Changed" } });
+			for (const _of of ["path", "wrong receipt"]) {
+				await click(button("Attach"));
+				expect(document.body.textContent).toContain("couldn’t be verified");
+				expect(drafted()).toEqual([]);
+				await click(button("Retry"));
+			}
+			await click(button("Attach"));
+			await key("Enter");
+			await flush();
+			expect(command.mock.calls[0][0]).toMatchObject({ text: "Changed", folders: [{ selectionId: "4" }] });
+			expect(command.mock.calls[0][0]).not.toHaveProperty("attachments");
 		} finally {
 			Reflect.deleteProperty(bots, "folders");
 		}

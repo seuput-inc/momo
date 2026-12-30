@@ -40,7 +40,8 @@ export function FolderReview({
 		() => rows.some(row => row.reason === "unsupportedName" || row.reason === "collision"),
 		[rows],
 	);
-	const choices = useMemo(() => Array.from(selected), [selected]);
+	// Confirmation uses the order in the preview, independently of the order the boxes were checked.
+	const choices = useMemo(() => rows.filter(row => selected.has(row)), [rows, selected]);
 	const rescan = choices.some(row => row.reason === "regenerable");
 	const secrets = useMemo(() => choices.filter(row => row.reason === "secret"), [choices]);
 	const confirmSecrets = !rescan && secrets.length > 0;

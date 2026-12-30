@@ -714,6 +714,7 @@ export const ko: Record<string, string> = {
 	"input.placeholder.chat": "무엇이든 물어보세요",
 	"tabs.kind.chat": "채팅 세션 (프로젝트 없음)",
 	"input.attach": "파일 첨부",
+	"folders.postChanged": "메시지가 바뀌었어요. 보내기 전에 폴더를 다시 확인하세요.",
 	"folders.unavailable": "이 채팅은 폴더를 받을 수 없어요.",
 	"folders.include": "{name} 포함 · {reason}",
 	"folders.scanning": "폴더 확인 중…",

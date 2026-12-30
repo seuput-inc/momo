@@ -7,6 +7,7 @@
  * (`service/work/room_files.rs`).
  */
 import { create } from "zustand";
+import type { FolderTarget } from "../../../../shared/bot-folders";
 import { ROOM_FILES_MAX } from "../../../../shared/bots";
 import { roomFilesTab, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import type { useT } from "../../../lib/i18n";
@@ -20,6 +21,7 @@ import { insertAtSelection } from "../../layout/composer/input-area-utils";
 import { viewerKind } from "../../panels/viewers/file-kind";
 
 type Translate = ReturnType<typeof useT>;
+type RoomTarget = Extract<FolderTarget, { roomId: string }>;
 
 export interface RoomDraftFile {
 	id: string;
@@ -32,6 +34,8 @@ export interface RoomDraftFile {
 	video: boolean;
 	/** Where it landed; absent while it is on its way. */
 	path?: string;
+	/** Owner-approved reference, never a path or an ordinary upload. */
+	folder?: { selectionId: string; messageId: string; text: string; stale?: boolean };
 	/** How much of it has landed, 0 to 1; absent for one that goes whole. */
 	share?: number;
 	/** Its way here cannot be cut short. */
@@ -64,6 +68,20 @@ const draftOf = (room: string): RoomDraft => useRoomDrafts.getState()[room] ?? E
 
 function change(room: string, part: Partial<RoomDraft>): void {
 	const draft = { ...draftOf(room), ...part };
+	// An edit (including a picture reference or a restored post) revokes consent even when later undone.
+	if (draft.files.some(file => file.folder && !file.folder.stale)) {
+		const text = draft.text.trim();
+		const before = returned.get(room);
+		const changedPost = before && before.content !== postContent(text, draft.files);
+		if (changedPost) returned.delete(room);
+		draft.files = draft.files.map(file =>
+			file.folder &&
+			!file.folder.stale &&
+			((changedPost && file.folder.messageId === before.messageId) || file.folder.text !== text)
+				? { ...file, folder: { ...file.folder, stale: true } }
+				: file,
+		);
+	}
 	const { [room]: _, ...others } = useRoomDrafts.getState();
 	const kept = draft.text || draft.files.length > 0 || draft.posting || draft.mention;
 	useRoomDrafts.setState(kept ? { ...others, [room]: draft } : others, true);
@@ -82,13 +100,28 @@ export function roomPictures(files: readonly RoomDraftFile[]) {
 	return files.filter(file => file.preview);
 }
 
-/** The native folder bridge already bound this path to the room. Keep the ordinary post/retry path. */
-export function attachRoomFolder(room: RoomRef, name: string, path: string): void {
-	const id = roomKey(room);
+function postContent(text: string, files: readonly RoomDraftFile[]) {
+	return JSON.stringify([text, files.map(file => file.id)]);
+}
+
+export function roomFolderTarget(room: RoomRef): RoomTarget {
+	const { text, files } = draftOf(roomKey(room));
+	const bound = files.find(file => file.folder && !file.folder.stale)?.folder;
+	return {
+		roomId: room.id,
+		device: room.device ?? null,
+		messageId: bound?.messageId ?? crypto.randomUUID(),
+		text: text.trim(),
+	};
+}
+
+export function attachRoomFolder(target: RoomTarget, name: string, selectionId: string): void {
+	const id = roomKey({ id: target.roomId, device: target.device ?? undefined });
 	const { files } = draftOf(id);
-	if (files.some(file => file.path === path)) return;
-	const folder = { id: crypto.randomUUID(), key: path, name, path, whole: true, video: false };
-	change(id, { files: [...files, folder] });
+	const replace = files.find(file => file.folder?.stale && file.name === name);
+	const folder = { selectionId, messageId: target.messageId, text: target.text };
+	const entry = { id: crypto.randomUUID(), key: selectionId, name, folder, whole: true, video: false };
+	change(id, { files: replace ? files.map(file => (file === replace ? entry : file)) : [...files, entry] });
 }
 
 /** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */
@@ -215,10 +248,12 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 	const room = roomKey(to);
 	const { text: written, files, posting } = draftOf(room);
 	const text = written.trim();
-	if (posting || (!text && files.length === 0)) return false;
-	const content = JSON.stringify([text, files.map(file => file.id)]);
+	if (posting || (!text && files.length === 0) || files.length > ROOM_FILES_MAX) return false;
+	const content = postContent(text, files);
 	const before = returned.get(room);
-	const messageId = before?.content === content ? before.messageId : crypto.randomUUID();
+	const bound = files.flatMap(file => file.folder ?? []);
+	const messageId = before?.content === content ? before.messageId : (bound[0]?.messageId ?? crypto.randomUUID());
+	if (bound.some(folder => folder.stale || folder.text !== text || folder.messageId !== messageId)) return false;
 	returned.delete(room);
 	change(room, { text: "", files: [], posting: { messageId, text, files } });
 	const back = () => {
@@ -239,12 +274,14 @@ export async function postRoomDraft(to: RoomRef, t: Translate): Promise<boolean>
 		const end = ready.findLastIndex(file => file.preview) + 1;
 		const ordered = ready.slice(0, end).sort((a, b) => Number(a.video) - Number(b.video));
 		const attachments = ordered.concat(ready.slice(end)).flatMap(({ path }) => (path ? [{ path }] : []));
+		const folders = bound.map(({ selectionId }) => ({ selectionId }));
 		await useBotsStore.getState().command({
 			action: "roomPost",
 			...toRoom(to),
 			text,
 			messageId,
 			...(attachments.length > 0 && { attachments }),
+			...(folders.length > 0 && { folders }),
 		});
 		change(room, { posting: null });
 		files.forEach(release);

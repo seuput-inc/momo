@@ -3,7 +3,15 @@ import { ROOM_FILES_MAX } from "../../../../shared/bots";
 import { ROOM_FILES_TAB, UPLOAD_PART_BYTES } from "../../../../shared/ipc-types";
 import { useBotsStore } from "../../../stores/bots";
 import { useToastStore } from "../../../stores/toast";
-import { attachRoomFiles, postRoomDraft, removeRoomFile, setRoomText, useRoomDrafts } from "./room-drafts";
+import {
+	attachRoomFiles,
+	attachRoomFolder,
+	postRoomDraft,
+	removeRoomFile,
+	roomFolderTarget,
+	setRoomText,
+	useRoomDrafts,
+} from "./room-drafts";
 
 const t = ((key: string, params?: Record<string, unknown>) =>
 	params ? `${key} ${JSON.stringify(params)}` : key) as never;
@@ -35,6 +43,66 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 describe("a group's draft", () => {
+	it("keeps approval bound to one trimmed post and never revives it after editing and undoing", async () => {
+		setRoomText(R, "  @Ada check ");
+		const first = roomFolderTarget(R);
+		expect(first).toEqual({ roomId: "r", device: null, text: "@Ada check", messageId: expect.any(String) });
+		attachRoomFolder(first, "Design", "a");
+		const second = roomFolderTarget(R);
+		expect(second).toEqual(first);
+		attachRoomFolder(second, "Images", "b");
+		setRoomText(R, "@Other check");
+		setRoomText(R, "@Ada check");
+		expect(await postRoomDraft(R, t)).toBe(false);
+		expect(command).not.toHaveBeenCalled();
+		const fresh = roomFolderTarget(R);
+		expect(fresh.messageId).not.toBe(first.messageId);
+		attachRoomFolder(fresh, "Design", "c");
+		expect(await postRoomDraft(R, t)).toBe(false);
+		attachRoomFolder(roomFolderTarget(R), "Images", "d");
+		expect(await postRoomDraft(R, t)).toBe(true);
+		expect(command).toHaveBeenCalledExactlyOnceWith({
+			action: "roomPost",
+			id: "r",
+			messageId: fresh.messageId,
+			text: "@Ada check",
+			folders: [{ selectionId: "c" }, { selectionId: "d" }],
+		});
+	});
+
+	it("does not reuse a failed post's approvals for changed attachments or merged text", async () => {
+		setRoomText(R, "first");
+		const initial = roomFolderTarget(R);
+		attachRoomFolder(initial, "Design", "first");
+		command.mockRejectedValueOnce(new Error("offline"));
+		expect(await postRoomDraft(R, t)).toBe(false);
+		await attachRoomFiles(R, [file("notes.txt")], t);
+		expect(await postRoomDraft(R, t)).toBe(false);
+		expect(command).toHaveBeenCalledTimes(1);
+		const next = roomFolderTarget(R);
+		expect(next.messageId).not.toBe(initial.messageId);
+		attachRoomFolder(next, "Design", "second");
+		const response = Promise.withResolvers<void>();
+		command.mockReturnValueOnce(response.promise);
+		const posting = postRoomDraft(R, t);
+		await vi.waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+		setRoomText(R, "next");
+		response.reject(new Error("lost"));
+		expect(await posting).toBe(false);
+		expect(draft().text).toBe("first\n\nnext");
+		expect(await postRoomDraft(R, t)).toBe(false);
+		expect(command).toHaveBeenCalledTimes(2);
+	});
+
+	it("counts group folder references toward the file limit and keeps a folder-only post", async () => {
+		const target = roomFolderTarget(R);
+		for (let i = 0; i < ROOM_FILES_MAX; i++) attachRoomFolder(target, String(i), String(i));
+		await attachRoomFiles(R, [file("extra.txt")], t);
+		expect(uploadToHost).not.toHaveBeenCalled();
+		expect(await postRoomDraft(R, t)).toBe(true);
+		expect(command.mock.calls[0][0].folders).toHaveLength(ROOM_FILES_MAX);
+		expect(command.mock.calls[0][0].attachments).toBeUndefined();
+	});
 	it("posts words and files, each file by where it landed", async () => {
 		setRoomText(R, " look ");
 		await attachRoomFiles(R, [file("a.png", "image/png"), file("part.glb")], t);

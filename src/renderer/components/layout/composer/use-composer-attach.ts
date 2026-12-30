@@ -84,13 +84,16 @@ export function useComposerAttach({
 	const folders = useFolderAttach(
 		tab
 			? {
-					target: { tabId: tab.id, botId, device: historyDevice ?? null },
+					scope: JSON.stringify([tab.id, botId, historyDevice]),
+					target: () => ({ tabId: tab.id, botId, device: historyDevice ?? null }),
 					label: () =>
 						[bot?.name ?? botId ?? tabChipLabel(tab, useTabsStore.getState().tabs), hostName]
 							.filter(Boolean)
 							.join(" · "),
 					previousPaths: () => draftFiles.filter(file => typeof file === "string"),
-					onComplete: result => attachDraftFiles([result.path]),
+					onComplete: result => {
+						if ("path" in result && result.path) attachDraftFiles([result.path]);
+					},
 				}
 			: null,
 		() => textareaRef.current?.focus(),
@@ -174,7 +177,8 @@ export function useComposerAttach({
 	const dragActive = useFileDrop({
 		regionRef,
 		pane: ".omp-session-pane",
-		onFiles: (files, directories) => void attachFiles(folders.drop(files, directories), { directories }),
+		onFiles: (files, directories) =>
+			folders.drop(files, directories, regular => void attachFiles(regular, { directories })),
 		onRow: path => {
 			attachDraftFiles([path]);
 			textareaRef.current?.focus();

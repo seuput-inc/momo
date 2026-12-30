@@ -717,6 +717,7 @@ export const en: Record<string, string> = {
 	"input.placeholder.chat": "Ask anything",
 	"tabs.kind.chat": "Chat session (no project)",
 	"input.attach": "Attach files",
+	"folders.postChanged": "The message changed. Review the folders again before sending.",
 	"folders.unavailable": "This chat can’t receive folders.",
 	"folders.include": "Include {name} · {reason}",
 	"folders.scanning": "Checking folder…",
