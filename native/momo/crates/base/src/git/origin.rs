@@ -6,6 +6,7 @@
 //! checkout identity; image discovery separately requires a non-bare root.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use serde::Serialize;
 
@@ -17,6 +18,45 @@ use crate::fs::order::js_trim;
 use crate::run::Opts;
 use crate::server::Fault;
 
+/// Only fixed labels and the failed step's duration can reach a project diagnostic.
+/// In particular, a spawn fault's message can contain both the executable and the cwd.
+#[derive(Clone, Copy, Debug)]
+pub struct ProjectFailure {
+    stage: &'static str,
+    kind: &'static str,
+    elapsed_ms: u128,
+}
+
+impl ProjectFailure {
+    pub fn new(stage: &'static str, kind: &'static str, started: Instant) -> Self {
+        Self {
+            stage,
+            kind,
+            elapsed_ms: started.elapsed().as_millis(),
+        }
+    }
+
+    pub fn git(stage: &'static str, fault: &Fault, started: Instant) -> Self {
+        let kind = match fault.code.as_ref() {
+            "git_timeout" => "timeout",
+            "spawn_failed" => "spawn_failed",
+            "cancelled" => "cancelled",
+            _ => "internal",
+        };
+        Self::new(stage, kind, started)
+    }
+}
+
+impl std::fmt::Display for ProjectFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "stage={} kind={} elapsed_ms={}",
+            self.stage, self.kind, self.elapsed_ms
+        )
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Facts {
@@ -25,6 +65,9 @@ pub struct Facts {
     pub(super) branch: Option<String>,
     pub(super) toplevel: Option<String>,
     pub(super) primary: Option<String>,
+    // Listing runs during discovery, before project_root can tell the caller why it failed.
+    #[serde(skip)]
+    pub(super) listing_failure: Option<ProjectFailure>,
     /// HEAD's commit when the one git read it; none when HEAD names no commit yet or a git per fact read the rest.
     #[serde(skip)]
     pub(super) commit: Option<String>,
@@ -45,15 +88,45 @@ impl Facts {
 
     /// Use mainRoot's candidate, but require Git to identify a relocated checkout rather than its storage.
     pub async fn project_root(&self, git: &Git, timeout_ms: u64) -> Option<PathBuf> {
+        self.try_project_root(git, timeout_ms).await.ok()
+    }
+
+    pub async fn try_project_root(
+        &self,
+        git: &Git,
+        timeout_ms: u64,
+    ) -> Result<PathBuf, ProjectFailure> {
+        let started = Instant::now();
         let common = Path::new(&self.common_dir);
         if common.file_name() == Some(std::ffi::OsStr::new(".git")) {
-            return real(common.parent()?).await;
+            let missing = || ProjectFailure::new("project_root", "path_error", started);
+            return real(common.parent().ok_or_else(missing)?)
+                .await
+                .ok_or_else(missing);
         }
-        let primary = self.primary.as_deref()?;
-        let checkout = out(git, primary, &["rev-parse", "--show-toplevel"], timeout_ms).await?;
-        let checkout = real(resolve(primary, &checkout)).await?;
-        let storage = real(common).await?;
-        (checkout != storage).then_some(checkout)
+        if let Some(failure) = self.listing_failure {
+            return Err(failure);
+        }
+        let primary = self
+            .primary
+            .as_deref()
+            .ok_or_else(|| ProjectFailure::new("git_worktrees", "primary_missing", started))?;
+        let checkout = root_output(git, primary, TOPLEVEL, timeout_ms, "git_toplevel").await?;
+        let started = Instant::now();
+        let checkout = real(resolve(primary, &checkout))
+            .await
+            .ok_or_else(|| ProjectFailure::new("project_root", "checkout_path", started))?;
+        let storage = real(common)
+            .await
+            .ok_or_else(|| ProjectFailure::new("project_root", "storage_path", started))?;
+        if checkout == storage {
+            return Err(ProjectFailure::new(
+                "project_root",
+                "same_as_storage",
+                started,
+            ));
+        }
+        Ok(checkout)
     }
 }
 
@@ -84,15 +157,31 @@ fn trimmed(text: &str) -> Option<String> {
 
 /// Trimmed stdout of a git that succeeded with some, else none.
 async fn out(git: &Git, cwd: &str, args: &[&str], timeout_ms: u64) -> Option<String> {
+    root_output(git, cwd, args, timeout_ms, "git_discovery")
+        .await
+        .ok()
+}
+
+async fn root_output(
+    git: &Git,
+    cwd: &str,
+    args: &[&str],
+    timeout_ms: u64,
+    stage: &'static str,
+) -> Result<String, ProjectFailure> {
+    let started = Instant::now();
     let opts = Opts {
         timeout_ms: Some(timeout_ms),
         ..Opts::default()
     };
-    let output = git.run(cwd, args, opts).await.ok()?;
+    let output = git
+        .run(cwd, args, opts)
+        .await
+        .map_err(|fault| ProjectFailure::git(stage, &fault, started))?;
     if output.code != 0 {
-        return None;
+        return Err(ProjectFailure::new(stage, "nonzero_exit", started));
     }
-    trimmed(&output.text())
+    trimmed(&output.text()).ok_or_else(|| ProjectFailure::new(stage, "empty_output", started))
 }
 
 /// The common git dir and the git dir of `cwd` from what `rev-parse --git-common-dir --git-dir` printed.
@@ -220,7 +309,7 @@ pub async fn read(git: &Git, cwd: &str, timeout_ms: u64) -> Result<Option<Facts>
     let listed = Path::new(&common_dir)
         .file_name()
         .is_some_and(|name| name == ".git");
-    let (branch, toplevel, listing) = tokio::join!(
+    let (branch, toplevel, (primary, listing_failure)) = tokio::join!(
         async {
             match &head {
                 Some((_, branch)) => branch.clone(),
@@ -240,17 +329,38 @@ pub async fn read(git: &Git, cwd: &str, timeout_ms: u64) -> Result<Option<Facts>
         git_dir,
         branch,
         toplevel: toplevel.map(|toplevel| resolve("", &toplevel)),
-        primary: listing.and_then(|listing| parse::first_worktree(&listing).map(str::to_owned)),
+        primary,
+        listing_failure,
         commit: head.map(|(commit, _)| commit),
     }))
 }
 
 /// The worktree list, which only a git dir that is not `<main>/.git` (bare, relocated) needs.
-async fn listing(git: &Git, cwd: &str, listed: bool, timeout_ms: u64) -> Option<String> {
+async fn listing(
+    git: &Git,
+    cwd: &str,
+    listed: bool,
+    timeout_ms: u64,
+) -> (Option<String>, Option<ProjectFailure>) {
     if listed {
-        return None;
+        return (None, None);
     }
-    out(git, cwd, &["worktree", "list", "--porcelain"], timeout_ms).await
+    let started = Instant::now();
+    let args = &["worktree", "list", "--porcelain"];
+    match root_output(git, cwd, args, timeout_ms, "git_worktrees").await {
+        Ok(text) => match parse::first_worktree(&text) {
+            Some(path) => (Some(path.to_owned()), None),
+            None => (
+                None,
+                Some(ProjectFailure::new(
+                    "git_worktrees",
+                    "primary_missing",
+                    started,
+                )),
+            ),
+        },
+        Err(failure) => (None, Some(failure)),
+    }
 }
 
 /// The facts read a git per fact, as before one git read them whole.
@@ -266,7 +376,7 @@ async fn apart(git: &Git, cwd: &str, timeout_ms: u64) -> Option<Facts> {
     let listed = Path::new(&common_dir)
         .file_name()
         .is_some_and(|name| name == ".git");
-    let (branch, toplevel, listing) = tokio::join!(
+    let (branch, toplevel, (primary, listing_failure)) = tokio::join!(
         out(git, cwd, BRANCH, timeout_ms),
         out(git, cwd, TOPLEVEL, timeout_ms),
         listing(git, cwd, listed, timeout_ms),
@@ -276,7 +386,8 @@ async fn apart(git: &Git, cwd: &str, timeout_ms: u64) -> Option<Facts> {
         git_dir,
         branch,
         toplevel: toplevel.map(|toplevel| resolve("", &toplevel)),
-        primary: listing.and_then(|listing| parse::first_worktree(&listing).map(str::to_owned)),
+        primary,
+        listing_failure,
         commit: None,
     })
 }
@@ -349,6 +460,40 @@ mod tests {
 
     fn text(path: &Path) -> String {
         path.to_string_lossy().into_owned()
+    }
+
+    #[tokio::test]
+    async fn project_root_keeps_the_failed_step_without_exposing_it_in_facts() {
+        let dir = temp();
+        let cwd = text(&dir.0);
+        let mut runner = crate::git::run::test_support::runner();
+        runner.bin = text(&dir.0.join("missing-private-git"));
+        let git = Git::new(runner, crate::server::Scope::detached());
+        let (primary, listing_failure) = listing(&git, &cwd, false, 10_000).await;
+        let mut facts = Facts {
+            common_dir: text(&dir.0.join("storage")),
+            git_dir: cwd.clone(),
+            primary,
+            listing_failure,
+            toplevel: None,
+            branch: None,
+            commit: None,
+        };
+        let error = facts.try_project_root(&git, 10_000).await.unwrap_err();
+        assert_eq!((error.stage, error.kind), ("git_worktrees", "spawn_failed"));
+        assert!(facts.project_root(&git, 10_000).await.is_none());
+        assert_eq!(
+            serde_json::to_value(&facts).unwrap(),
+            expected(&dir.0.join("storage"), &dir.0, None, None, None),
+        );
+        facts.listing_failure = None;
+        facts.primary = Some(cwd);
+        let error = facts.try_project_root(&git, 10_000).await.unwrap_err();
+        assert_eq!((error.stage, error.kind), ("git_toplevel", "spawn_failed"));
+        facts.common_dir = text(&dir.0.join("missing-private-folder/.git"));
+        let error = facts.try_project_root(&git, 10_000).await.unwrap_err();
+        assert_eq!((error.stage, error.kind), ("project_root", "path_error"));
+        assert!(facts.project_root(&git, 10_000).await.is_none());
     }
 
     fn expected(

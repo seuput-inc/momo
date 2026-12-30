@@ -383,6 +383,65 @@ async fn home_learning_before_first_connection_survives_restart() {
 }
 
 #[tokio::test]
+async fn home_project_diagnostics_keep_paths_and_git_errors_out_of_logs_and_replies() {
+    use momo_base::server::Fault;
+
+    let check = |diagnostic, stage: &str, kind: &str| {
+        let mut log = Vec::new();
+        let denial = report_project_failure(diagnostic, &mut log);
+        assert_eq!(
+            failure(denial),
+            "Private Home unavailable (project_unavailable) Reopen the project in an accessible folder."
+        );
+        let line = String::from_utf8(log).unwrap();
+        let prefix = format!("[home-project] stage={stage} kind={kind} elapsed_ms=");
+        let elapsed = line
+            .strip_prefix(&prefix)
+            .unwrap()
+            .strip_suffix('\n')
+            .unwrap();
+        assert!(!elapsed.is_empty() && elapsed.bytes().all(|b| b.is_ascii_digit()));
+    };
+
+    check(
+        check_cwd("private-folder").unwrap_err(),
+        "cwd",
+        "not_absolute",
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("private-folder");
+    check(
+        project(missing.to_str().unwrap(), "private-device")
+            .await
+            .unwrap_err(),
+        "canonicalize",
+        "not_found",
+    );
+    for (code, kind) in [
+        ("git_timeout", "timeout"),
+        ("spawn_failed", "spawn_failed"),
+        ("cancelled", "cancelled"),
+        ("unknown-private-code", "internal"),
+    ] {
+        let fault = Fault::new(code, "private-folder\nprivate-account/private-repo token");
+        for stage in ["git_config", "git_discovery"] {
+            check(
+                ProjectFailure::git(stage, &fault, Instant::now()),
+                stage,
+                kind,
+            );
+        }
+    }
+    let diagnostic = ProjectFailure::new("git_lookup", "unavailable", Instant::now());
+    // An exhausted writer must still produce the same denial.
+    let mut full = [0u8; 0];
+    assert!(matches!(
+        report_project_failure(diagnostic, &mut full[..]),
+        Error::AgentDenied(AgentDenial::Project)
+    ));
+}
+
+#[tokio::test]
 async fn home_tool_denials_match_recall_without_exposing_private_state() {
     let fixture = Fixture::new().await;
     let (ctl, mut tab) = fixture.owner();
