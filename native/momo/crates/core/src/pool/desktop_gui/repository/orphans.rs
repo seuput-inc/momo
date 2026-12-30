@@ -4,8 +4,8 @@
 //! whose contents match the integrated worker commit.
 
 use super::{
-    BuildSweep, Events, Fault, Git, R, Scope, branches, checkout, claim, default_git_runner, disk,
-    read, retired, unused,
+    BuildSweep, Events, Fault, Git, R, Removal, Scope, branches, checkout, claim,
+    default_git_runner, disk, note, read, retired, unused,
 };
 use crate::agentctl::journal::bots::WorkerOrigin;
 use crate::disk::{Confirmed, Sweep, removal};
@@ -101,7 +101,7 @@ struct Pass<'a> {
 
 enum Outcome {
     Kept(&'static str),
-    Removed(u64),
+    Removed(u64, String),
     Builds(Confirmed),
 }
 
@@ -227,7 +227,10 @@ impl Pass<'_> {
         {
             return Ok(kept);
         }
-        Ok(Some(Outcome::Removed(held.remove(self.scope).await?)))
+        Ok(Some(Outcome::Removed(
+            held.remove(self.scope).await?,
+            tip.into(),
+        )))
     }
 
     async fn examine(&self, tree: &Orphan) -> R<Outcome> {
@@ -302,7 +305,7 @@ impl Pass<'_> {
                 return Ok(Kept("orphan_changed"));
             }
             return Ok(if tree.remove_empty(self.home).map_err(Fault::io)? {
-                Outcome::Removed(0)
+                Outcome::Removed(0, tip)
             } else {
                 Kept("orphan_changed")
             });
@@ -348,7 +351,13 @@ impl Pass<'_> {
     }
 }
 
-pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff: u64) -> R<Sweep> {
+pub(super) async fn sweep(
+    ctx: &Ctx,
+    scope: &Scope,
+    cutoff: u64,
+    artifact_cutoff: u64,
+    trigger: &str,
+) -> R<Sweep> {
     let mut total = Sweep::default();
     let Some(home) = disk::real(paths::momo_home()).await else {
         total.keep("workspace_unverified");
@@ -372,7 +381,7 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
     };
     let runner = local_runner(runner);
     let git = Git::new(runner.clone(), scope.clone());
-    let mut users = BuildSweep::read(ctx).await?;
+    let mut users = BuildSweep::checkouts(ctx).await?;
     for entry in folders {
         crate::disk::tree::live(scope)?;
         if !ctx.out.open() || ctx.with(|pool| pool.quitting) {
@@ -386,7 +395,7 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
             }
         };
         if !users.current() {
-            match BuildSweep::read(ctx).await {
+            match BuildSweep::checkouts(ctx).await {
                 Ok(current) => users = current,
                 Err(error) => {
                     total.fail_at("worker-assignments", &tree.path, Some(&tree.branch), &error);
@@ -410,8 +419,21 @@ pub(super) async fn sweep(ctx: &Ctx, scope: &Scope, cutoff: u64, artifact_cutoff
                 total.keep(reason);
                 continue;
             }
-            Ok(Outcome::Removed(bytes)) => {
+            Ok(Outcome::Removed(bytes, tip)) => {
                 total.add(bytes, 1);
+                // The branch stays for the next pass.
+                let row = Removal {
+                    source: "worktree-landed",
+                    trigger: trigger.into(),
+                    reason: "merged".into(),
+                    repo: tree.primary.clone(),
+                    path: Some(tree.path.clone()),
+                    branch: Some(tree.branch.clone()),
+                    commit: Some(tip),
+                    folder_removed: true,
+                    ..Default::default()
+                };
+                note(&settings, row).await;
                 continue;
             }
             Ok(Outcome::Builds(builds)) => builds.free_report(scope).await,
@@ -465,7 +487,7 @@ mod tests {
         desktop_control::LISTED
             .scope(
                 Box::new(move || rows.clone()),
-                sweep(ctx, &Scope::detached(), cutoff, artifact_cutoff),
+                sweep(ctx, &Scope::detached(), cutoff, artifact_cutoff, "hourly"),
             )
             .await
             .unwrap()

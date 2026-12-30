@@ -4,8 +4,11 @@ pub(in crate::pool) mod merged;
 mod orphans;
 pub(in crate::pool) mod retired;
 pub(in crate::pool) mod rules;
+#[cfg(all(test, unix))]
+mod unfinished_tests;
 
 use super::{Fault, R, Value, desktop_launch, json};
+use crate::disk::rules::Removal;
 use crate::{
     disk::{Reclaim, Sweep},
     git::{branches, project::default_git_runner, read, run::Git, workspace_roots, worktree},
@@ -17,7 +20,10 @@ use momo_base::fs::disk;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 use tokio::sync::{Mutex, OnceCell, Semaphore};
@@ -680,7 +686,7 @@ async fn worker_worktree_on(
     }
     let path = Path::new(&path);
     let session = args["session"].as_str().map(str::to_owned);
-    let users = BuildSweep::for_control(ctx, control).await?;
+    let users = BuildSweep::holding(ctx, control, |control| control.checkout_users()).await?;
     if !momo_base::paths::same_folder(path, Path::new(&tree.path))
         || users.working.uses_branch(&tree.branch)
         || session
@@ -710,7 +716,42 @@ async fn worker_worktree_on(
     let saved = dir
         .to_str()
         .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
-    remove_worker(&git, &tree, Some(saved), &go).await
+    let commit = branches::branch_tip(&git, &primary, &tree.branch).await;
+    let removed = remove_worker(&git, &tree, Some(saved), &go).await;
+    let row = Removal {
+        source: "worker-retired",
+        trigger: args["trigger"].as_str().unwrap_or("worker-closed").into(),
+        reason: "merged".into(),
+        repo: primary,
+        path: Some(tree.path.clone()),
+        branch: Some(tree.branch.clone()),
+        commit: commit.ok().flatten(),
+        folder_removed: removed.as_ref().is_ok_and(|answer| !answer.is_null()),
+        ..Default::default()
+    };
+    note_gone(&git, &dir, row).await;
+    removed
+}
+
+/// Notes what is gone after a removal, whatever its last step answered: git may have failed once the folder went.
+async fn note_gone(git: &Git, dir: &Path, mut row: Removal) {
+    let path = row.path.as_deref().map(Path::new);
+    row.folder_removed |= path.is_some_and(|path| matches!(path.try_exists(), Ok(false)));
+    if !row.folder_removed {
+        return;
+    }
+    if let Some(branch) = &row.branch {
+        let tip = branches::branch_tip(git, &row.repo, branch).await;
+        row.branch_removed = matches!(tip, Ok(None));
+    }
+    note(dir, row).await;
+}
+
+/// The record in `cleanup.json` never changes what a cleanup decides or answers.
+async fn note(dir: &Path, mut row: Removal) {
+    row.at = momo_base::clock::now_ms();
+    let file = dir.join("cleanup.json");
+    let _ = read::blocking(move || crate::disk::rules::record_removal(&file, &row)).await;
 }
 
 /// Keep every veto inside the claim. Git may ask again after an archive
@@ -779,7 +820,15 @@ async fn remove_worker(
     }
     // The hook takes apart what a reopened session would use.
     if checkout::archives(&tree.base_cwd, &tree.path) {
-        if !go() {
+        // Judge it as the removal will, up to its last word: a lock, a hidden change or an ignored file no other copy
+        // holds would be found only after the hook had deleted it (#1337).
+        let removable = AtomicBool::new(false);
+        let judge = || {
+            removable.store(true, Ordering::Relaxed);
+            false
+        };
+        branches::retire_worker(git, tree, saved, &judge).await?;
+        if !removable.into_inner() || !go() {
             return Ok(Value::Null);
         }
         if checkout::archive(git, &tree.base_cwd, &tree.path)
@@ -840,26 +889,38 @@ pub(in crate::pool) async fn discard(ctx: &super::Ctx, worktree: &Value) -> R<Va
 /// Held by the one reclaim that runs.
 static FREEING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+type Holds = fn(
+    &crate::agentctl::service::AgentControl,
+) -> Option<crate::agentctl::service::work::BuildUsers>;
+
 /// Open items hold incremental builds. Even an idle tab holds the checkout itself.
 struct BuildSweep<'a> {
     ctx: &'a super::Ctx,
+    holds: Holds,
     control: crate::agentctl::service::AgentControl,
     working: crate::agentctl::service::work::BuildUsers,
     occupied: HashSet<String>,
 }
 
 impl<'a> BuildSweep<'a> {
+    /// Before build output goes.
     async fn read(ctx: &'a super::Ctx) -> R<Self> {
         let control = crate::agentctl::service::instance(desktop_control::PORT)?;
-        Self::for_control(ctx, control).await
+        Self::holding(ctx, control, |control| control.build_users()).await
     }
 
-    async fn for_control(
+    /// Before a whole checkout or its branch goes: any unfinished item keeps it, a planned one too.
+    async fn checkouts(ctx: &'a super::Ctx) -> R<Self> {
+        let control = crate::agentctl::service::instance(desktop_control::PORT)?;
+        Self::holding(ctx, control, |control| control.checkout_users()).await
+    }
+
+    async fn holding(
         ctx: &'a super::Ctx,
         control: crate::agentctl::service::AgentControl,
+        holds: Holds,
     ) -> R<Self> {
-        let working = control
-            .build_users()
+        let working = holds(&control)
             .ok_or_else(|| Fault::new("items_unknown", "Cannot check worker assignments"))?;
         if working.damaged_receipts {
             static DIAGNOSED: std::sync::Once = std::sync::Once::new();
@@ -885,6 +946,7 @@ impl<'a> BuildSweep<'a> {
         occupied.extend(real);
         Ok(Self {
             ctx,
+            holds,
             control,
             working,
             occupied,
@@ -900,14 +962,14 @@ impl<'a> BuildSweep<'a> {
     }
 
     fn current(&self) -> bool {
-        self.control.build_users().as_ref() == Some(&self.working)
+        (self.holds)(&self.control).as_ref() == Some(&self.working)
     }
 
     /// The final git check can run off the pool thread. Only take the item bindings with it.
     fn recheck(&self) -> impl Fn() -> bool + Send + Sync + 'static + use<> {
-        let control = self.control.clone();
+        let (control, holds) = (self.control.clone(), self.holds);
         let working = self.working.clone();
-        move || control.build_users().as_ref() == Some(&working)
+        move || holds(&control).as_ref() == Some(&working)
     }
 
     /// Check the same turns on the pool thread before each move and at confirmation. An unfamiliar path means

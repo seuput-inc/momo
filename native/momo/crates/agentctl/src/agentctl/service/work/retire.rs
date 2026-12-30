@@ -11,7 +11,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use crate::agentctl::journal::items::{lists_conversation, same_local_worker, worker_session_key};
+use crate::agentctl::journal::items::{
+    ItemRecord, lists_conversation, same_local_worker, worker_session_key,
+};
 use crate::relock::Relock;
 
 use super::super::AgentControl;
@@ -224,6 +226,44 @@ impl BuildUsers {
                 .is_some_and(|owned| !owned.iter().any(|(_, branch)| branch == name))
     }
 
+    /// The files and sessions `item` links to on this computer.
+    fn link(&mut self, item: &ItemRecord) {
+        for link in &item.links {
+            if link.kind == "file" && Path::new(&link.target).is_absolute() {
+                self.worktrees.insert(link.target.clone());
+            } else if link.kind == "session"
+                && !item
+                    .work
+                    .as_ref()
+                    .is_some_and(|work| work.device.is_some() && work.names(&link.target))
+            {
+                self.sessions.insert(link.target.clone());
+            }
+        }
+    }
+
+    /// The folders and branches of the local workers whose sessions are held.
+    fn locate<'a>(&mut self, bots: impl IntoIterator<Item = &'a BotRecord>) {
+        if self.sessions.is_empty() && self.local_only.is_none() {
+            return;
+        }
+        for worker in bots.into_iter().flat_map(|bot| &bot.workers) {
+            if let Some(owned) = &mut self.local_only
+                && worker.device.is_none()
+                && worker.origin == Some(WorkerOrigin::Opened)
+                && !worker.cwd.is_empty()
+                && let Some(branch) = &worker.branch
+                && branch.starts_with("momo/agent/")
+            {
+                owned.insert((worker.cwd.clone(), branch.clone()));
+            }
+            if worker.device.is_none() && self.uses_session(&worker.session) {
+                self.worktrees.insert(worker.cwd.clone());
+                self.branches.extend(worker.branch.iter().cloned());
+            }
+        }
+    }
+
     pub fn unverified_checkout(&self, path: &str) -> bool {
         self.local_only
             .as_ref()
@@ -249,54 +289,63 @@ impl HostState {
 }
 
 impl AgentControl {
-    /// Waiting for a dependency or an owner decision still holds the item's work. A linked file
+    /// What keeps build output. Waiting for a dependency or an owner decision still holds the item's work. A linked file
     /// can be the only remaining reference to a checkout after a worker's tab and catalog row are gone.
     pub fn build_users(&self) -> Option<BuildUsers> {
-        let mut users = BuildUsers::default();
-        let state = self.host.state();
-        self.peer_receipts
-            .relock()
-            .protect_builds(&mut users, &state)?;
-        let sessions = &mut users.sessions;
+        let mut users = self.receipt_users()?;
         for item in self
             .items()
             .all_open()
             .filter(|item| matches!(item.status.as_str(), "working" | "waiting" | "needs_you"))
         {
             if let Some(work) = item.work.as_ref().filter(|work| work.device.is_none()) {
-                sessions.extend(work.accepted_tab.iter().chain(&work.session).cloned());
+                let bound = work.accepted_tab.iter().chain(&work.session);
+                users.sessions.extend(bound.cloned());
             }
-            for link in &item.links {
-                if link.kind == "file" && Path::new(&link.target).is_absolute() {
-                    users.worktrees.insert(link.target.clone());
-                } else if link.kind == "session"
-                    && !item
-                        .work
-                        .as_ref()
-                        .is_some_and(|work| work.device.is_some() && work.names(&link.target))
-                {
-                    sessions.insert(link.target.clone());
-                }
-            }
+            users.link(item);
         }
-        if !users.sessions.is_empty() || users.local_only.is_some() {
-            for worker in self.bots().all().iter().flat_map(|bot| &bot.workers) {
-                if let Some(owned) = &mut users.local_only
-                    && worker.device.is_none()
-                    && worker.origin == Some(WorkerOrigin::Opened)
-                    && !worker.cwd.is_empty()
-                    && let Some(branch) = &worker.branch
-                    && branch.starts_with("momo/agent/")
-                {
-                    owned.insert((worker.cwd.clone(), branch.clone()));
-                }
-                if worker.device.is_none() && users.uses_session(&worker.session) {
-                    users.worktrees.insert(worker.cwd.clone());
-                    users.branches.extend(worker.branch.iter().cloned());
-                }
-            }
-        }
+        users.locate(self.bots().all());
         Some(users)
+    }
+
+    /// What keeps a whole checkout and its branch: everything any item that is neither done nor canceled is linked to,
+    /// a planned one too (#1337: it had sent its worker's folder to the cleanup). None: the links could not all be
+    /// read, and nothing may go.
+    pub fn checkout_users(&self) -> Option<BuildUsers> {
+        if self.fates().damaged {
+            return None;
+        }
+        let mut users = self.receipt_users()?;
+        for item in self.items().unfinished() {
+            let bound = item.work.iter().flat_map(|work| work.local_sessions());
+            users.sessions.extend(bound.cloned());
+            users.link(item);
+        }
+        users.locate(self.bots().linked()?);
+        Some(users)
+    }
+
+    fn receipt_users(&self) -> Option<BuildUsers> {
+        let mut users = BuildUsers::default();
+        let state = self.host.state();
+        self.peer_receipts
+            .relock()
+            .protect_builds(&mut users, &state)?;
+        Some(users)
+    }
+
+    /// What let a worker's checkout go, for the record of deleted folders: how its item ended, else its own close.
+    pub(in crate::agentctl::service) fn removal_trigger(
+        &self,
+        session: Option<&str>,
+    ) -> &'static str {
+        let items = self.items();
+        let item = session.and_then(|session| items.worked_for(session).last());
+        match item.map(|(item, _)| item.status.as_str()) {
+            Some("done") => "item-done",
+            Some("canceled") => "item-canceled",
+            _ => "worker-closed",
+        }
     }
 
     /// The local paths an active item can still name without a live tab. Missing records add no hold. A paired
@@ -1058,9 +1107,10 @@ impl AgentControl {
         if in_use || !free() {
             return false;
         }
+        let trigger = self.removal_trigger(Some(session));
         let removed = match self
             .host
-            .remove_safe_worktree(&worktree, None, Some(&row.path), None)
+            .remove_safe_worktree(&worktree, None, Some(&row.path), None, trigger)
             .await
         {
             Ok(removed) => removed.is_some(),
