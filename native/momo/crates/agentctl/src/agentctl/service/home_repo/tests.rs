@@ -502,3 +502,199 @@ async fn home_tool_denials_match_recall_without_exposing_private_state() {
     }
     ctl.host.port().close();
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn home_search_outside_git_survives_slow_config() {
+    // Give only this test a slow git. The fixture's own repository uses the real one.
+    const CHILD: &str = "MOMO_TEST_HOME_SLOW_CONFIG";
+    if std::env::var_os(CHILD).is_none() {
+        let bin = tempfile::tempdir().unwrap();
+        momo_base::test_script::write_script(
+            bin.path(),
+            "git",
+            r#"#!/bin/sh
+case "$*" in
+    *"config --local --no-includes --get remote.origin.url")
+        if test -f slow-config; then
+            touch git-started
+            exec sleep 30
+        fi ;;
+esac
+PATH=${PATH#*:}
+exec git "$@"
+"#,
+        );
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        for key in momo_base::run::GIT_SELECTOR_VARS {
+            child.env_remove(key);
+        }
+        let output = child
+            .args([
+                "--exact",
+                std::thread::current().name().unwrap(),
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    bin.path().display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success() && String::from_utf8_lossy(&output.stdout).contains("1 passed"),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let fixture = Fixture::new().await;
+    let (ctl, tab) = fixture.owner();
+    let cwd = Path::new(&tab.cwd);
+    let local = cwd.canonicalize().unwrap();
+    let digest = sha256_hex(&serde_json::to_vec(&(fixture.home.owner_device(), local)).unwrap());
+    let id = format!("local-{}", digest_label(&digest[..32]));
+    fixture
+        .save(
+            "lessons/local.md",
+            &format!("---\napplies_to: [project/{id}]\n---\n# QuartzCitrine\nLocal lesson.\n"),
+        )
+        .await;
+    fixture
+        .save(
+            "lessons/other.md",
+            "---\napplies_to: [project/other]\n---\n# QuartzCitrine\nOther lesson.\n",
+        )
+        .await;
+    fixture.manage(json!({"op":"sync"})).await.unwrap();
+    std::fs::write(cwd.join("slow-config"), "").unwrap();
+    for _ in 0..2 {
+        let out = ctl
+            .run(
+                "t",
+                "momo_home_search",
+                json!({"query":"QuartzCitrine"}),
+                None,
+            )
+            .await;
+        assert!(!out.is_error, "{}", out.text);
+        let hits: Value = serde_json::from_str(&out.text).unwrap();
+        assert_eq!(hits["hits"].as_array().unwrap().len(), 1, "{hits}");
+        let args = json!({"ref":hits["hits"][0]["ref"]});
+        let read = ctl.run("t", "momo_home_read", args, None).await;
+        assert!(read.text.contains("Local lesson."), "{}", read.text);
+    }
+    assert!(!cwd.join("git-started").exists());
+    // A possible repository must still run Git. A timeout must never
+    // grant a fallback to the local scope, even after a successful search.
+    std::fs::create_dir(cwd.join(".git")).unwrap();
+    let error = project(&tab.cwd, fixture.home.owner_device())
+        .await
+        .unwrap_err();
+    let log = error.to_string();
+    assert!(
+        log.starts_with("stage=git_config kind=timeout elapsed_ms="),
+        "{log}"
+    );
+    let fields = log
+        .split_whitespace()
+        .skip(2)
+        .map(|s| {
+            let (key, value) = s.split_once('=').unwrap();
+            value.parse::<u64>().unwrap();
+            key
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            "elapsed_ms",
+            "queue_ms",
+            "start_ms",
+            "run_ms",
+            "stop_ms",
+            "drain_ms"
+        ]
+    );
+    assert!(cwd.join("git-started").exists());
+    assert!(matches!(
+        deny_project(error),
+        Error::AgentDenied(AgentDenial::Project)
+    ));
+    ctl.host.port().close();
+}
+
+#[tokio::test]
+async fn home_project_rechecks_ancestors_origin_and_linked_worktrees() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("checkout");
+    let nested = root.join("한글");
+    std::fs::create_dir_all(&nested).unwrap();
+    let identify = async |path: &Path| project(path.to_str().unwrap(), "device").await.unwrap().0;
+    let git = |cwd: &Path, args: &[&str]| {
+        let mut cmd = std::process::Command::new("git");
+        for key in momo_base::run::GIT_SELECTOR_VARS {
+            cmd.env_remove(key);
+        }
+        let result = cmd
+            .current_dir(cwd)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", dir.path().join("empty"))
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(result.status.success(), "{args:?}");
+        String::from_utf8(result.stdout).unwrap().trim().to_owned()
+    };
+    let local = identify(&nested).await;
+    assert!(local.starts_with("local-"));
+    git(&root, &["init", "-b", "main"]);
+    let no_remote = identify(&nested).await;
+    assert_ne!(no_remote, local);
+    assert_eq!(no_remote, identify(&root).await);
+    let one = "https://github.com/sample/one.git";
+    let two = "https://github.com/sample/two.git";
+    git(&root, &["config", "remote.origin.url", one]);
+    assert_eq!(identify(&nested).await, "github.com/sample/one");
+    git(&root, &["config", "remote.origin.url", two]);
+    assert_eq!(identify(&nested).await, "github.com/sample/two");
+    git(&root, &["commit", "--allow-empty", "-m", "fixture"]);
+    git(&root, &["worktree", "add", "--detach", "../linked"]);
+    let linked = dir.path().join("linked");
+    git(&root, &["config", "extensions.worktreeConfig", "true"]);
+    git(&linked, &["config", "--worktree", "remote.origin.url", one]);
+    let expected = git(
+        &linked,
+        &[
+            "config",
+            "--local",
+            "--no-includes",
+            "--get",
+            "remote.origin.url",
+        ],
+    );
+    assert_eq!(identify(&linked).await, hosted_project(&expected).unwrap());
+    git(&linked, &["config", "--worktree", "remote.origin.url", two]);
+    assert_eq!(identify(&linked).await, "github.com/sample/two");
+    std::fs::rename(root.join(".git"), dir.path().join("old")).unwrap();
+    assert_eq!(identify(&nested).await, local);
+    git(&root, &["init", "-b", "main"]);
+    git(&root, &["config", "remote.origin.url", one]);
+    assert_eq!(identify(&nested).await, "github.com/sample/one");
+    let bare = dir.path().join("bare.git");
+    git(dir.path(), &["init", "--bare", "bare.git"]);
+    git(&bare, &["config", "remote.origin.url", two]);
+    assert_eq!(identify(&bare).await, "github.com/sample/two");
+}
