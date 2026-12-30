@@ -1098,6 +1098,16 @@ pub fn app_server_turn_interrupt_frame(
     })
 }
 
+impl CodexServerRequest {
+    /// Refusing an unsupported or unowned command must not interrupt the whole turn.
+    pub(super) fn refusal_decision(self) -> ApprovalDecision {
+        match self {
+            Self::CommandApproval => ApprovalDecision::Deny { reason: None },
+            _ => ApprovalDecision::Cancelled,
+        }
+    }
+}
+
 /// JSON-RPC 2.0 response answering one Codex approval request with the person's decision, in the
 /// shape its method takes (0.172.0 `ServerRequest` responses).
 pub fn app_server_approval_response_frame(
@@ -1147,6 +1157,13 @@ pub fn app_server_approval_response_frame(
                 json!({ "decision": "accept" })
             }
             ApprovalDecision::AllowSession => json!({ "decision": "acceptForSession" }),
+            ApprovalDecision::Cancelled
+                if request == CodexServerRequest::CommandApproval
+                    && params["availableDecisions"].is_array()
+                    && offers(params, "cancel") =>
+            {
+                json!({ "decision": "cancel" })
+            }
             ApprovalDecision::Deny { .. } | ApprovalDecision::Cancelled => {
                 json!({ "decision": "decline" })
             }
@@ -1972,7 +1989,7 @@ impl CodexSessionRuntime {
         }
     }
 
-    /// Stop: what the turn still asks is declined, then the running turn is interrupted by its
+    /// Stop: cancel pending requests, then interrupt the running turn by its
     /// id (`turn/interrupt` without `turnId` is refused with -32600 by 0.172.0). A turn whose id
     /// has not arrived yet is interrupted when it does.
     fn interrupt_app_server_turn(&self) {
@@ -2103,7 +2120,7 @@ impl CodexSessionRuntime {
             );
             // A session whose model may use no tool (`SessionSpec::disable_tools`) refuses at once: nobody answers.
             if self.spec.disable_tools {
-                let _ = self.answer_server_request(&key, &ApprovalDecision::Cancelled);
+                let _ = self.answer_server_request(&key, &request.refusal_decision());
             }
         } else {
             if let Some(lease) = self.current_lease() {
@@ -2132,12 +2149,12 @@ impl CodexSessionRuntime {
                 if !self.allows_session_grants()
                     || self.current_approval_mode() == ApprovalMode::ReadOnly =>
             {
-                ApprovalDecision::Cancelled
+                pending.request.refusal_decision()
             }
             ApprovalDecision::AllowOnce
                 if self.current_approval_mode() == ApprovalMode::ReadOnly =>
             {
-                ApprovalDecision::Cancelled
+                pending.request.refusal_decision()
             }
             other => other.clone(),
         };
@@ -2149,7 +2166,7 @@ impl CodexSessionRuntime {
         ))
     }
 
-    /// Declines every held approval: the session is going away and nobody can answer it.
+    /// Cancel every held approval when the user stops the turn or closes the session.
     fn decline_server_requests(&self) {
         let keys: Vec<String> = self.server_requests.relock().keys().cloned().collect();
         for key in keys {
@@ -5069,6 +5086,35 @@ url = "http://127.0.0.1:9/mcp"
     }
 
     #[test]
+    fn command_stop_uses_cancel_only_when_explicitly_offered() {
+        let command = CodexServerRequest::CommandApproval;
+        for (params, expected) in [
+            (json!({"availableDecisions":["accept","cancel"]}), "cancel"),
+            (
+                json!({"availableDecisions":["accept","decline","cancel"]}),
+                "cancel",
+            ),
+            (
+                json!({"availableDecisions":["accept","decline"]}),
+                "decline",
+            ),
+            (json!({}), "decline"),
+        ] {
+            let answer = |decision| {
+                app_server_approval_response_frame(json!(7), command, &params, &decision)
+            };
+            assert_eq!(
+                answer(ApprovalDecision::Cancelled)["result"],
+                json!({"decision":expected})
+            );
+            assert_eq!(
+                answer(ApprovalDecision::Deny { reason: None })["result"],
+                json!({"decision":"decline"})
+            );
+        }
+    }
+
+    #[test]
     fn approval_answers_take_the_shape_of_their_request() {
         let deny = ApprovalDecision::Deny { reason: None };
         let frame = |request, params: Value, decision: &ApprovalDecision| {
@@ -6345,7 +6391,7 @@ echo '{"type":"turn.completed"}'
             .unwrap();
         assert_eq!(state.lock().unwrap().ran, 1);
 
-        // Turn 3: the session stops while the request waits, so it is declined.
+        // Turn 3: the session stops while the request waits, so it is cancelled.
         send_text(&adapter, &session, "three").await;
         next_event(&mut events, |e| {
             matches!(e, AgentEvent::ApprovalRequested { .. })
@@ -6353,7 +6399,7 @@ echo '{"type":"turn.completed"}'
         .await;
         adapter.stop(&mut session).await.unwrap();
         let answer = next_seen(&mut seen, |f| f["id"] == 103).await;
-        assert_eq!(answer["result"]["decision"], "decline");
+        assert_eq!(answer["result"]["decision"], "cancel");
         assert_eq!(state.lock().unwrap().ran, 1);
 
         // Cold resume (a new adapter, as after an app restart) states the Ask policy again.
@@ -7343,7 +7389,7 @@ after restart"
         ));
     }
 
-    /// Stop while a card is open: the held request is declined and the turn is interrupted by
+    /// Stop while a card is open: the held request is cancelled and the turn is interrupted by
     /// its id (0.172.0 refuses `turn/interrupt` without `turnId` with -32600), the turn ends and
     /// the tab takes the next message.
     #[tokio::test]
@@ -7359,8 +7405,8 @@ after restart"
         })
         .await;
         adapter.interrupt(&session).await.unwrap();
-        let declined = next_seen(&mut seen, |f| f["id"] == 101).await;
-        assert_eq!(declined["result"]["decision"], "decline");
+        let cancelled = next_seen(&mut seen, |f| f["id"] == 101).await;
+        assert_eq!(cancelled["result"]["decision"], "cancel");
         let finished = next_event(&mut events, |e| {
             matches!(
                 e,
@@ -8253,7 +8299,7 @@ url = "http://127.0.0.1:9/mcp"
             "approved pwd did not run: {seen:?}"
         );
 
-        // Stop while the card is open: the request is declined, the turn is interrupted by its
+        // Stop while the card is open: the request is cancelled, the turn is interrupted by its
         // id and ends, and the tab takes the next message.
         send_text(&adapter, &session, "fixture").await;
         let stopped = tokio::time::timeout(Duration::from_secs(120), async {

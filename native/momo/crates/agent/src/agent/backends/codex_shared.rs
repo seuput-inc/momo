@@ -47,9 +47,7 @@ use super::shared_server::{
 use crate::agent::parsers::codex_stream::{
     CodexServerRequest, codex_request_key, fieldless_mcp_form,
 };
-use crate::agent::types::{
-    AgentError, AgentEvent, ApprovalDecision, BackendId, ProviderCliKind, SessionSpec,
-};
+use crate::agent::types::{AgentError, AgentEvent, BackendId, ProviderCliKind, SessionSpec};
 
 static NEXT_SERVER_ID: AtomicU64 = AtomicU64::new(1);
 static NEXT_LEASE_ID: AtomicU64 = AtomicU64::new(1);
@@ -533,7 +531,7 @@ impl CodexSharedServer {
     /// Answers a request no session takes, so the shared server never waits on a gone one.
     fn cancel_request(&self, id: Value, request: CodexServerRequest, params: &Value) {
         let frame = if request.approval_kind().is_some() {
-            app_server_approval_response_frame(id, request, params, &ApprovalDecision::Cancelled)
+            app_server_approval_response_frame(id, request, params, &request.refusal_decision())
         } else {
             app_server_refusal_frame(id, request, "")
         };
