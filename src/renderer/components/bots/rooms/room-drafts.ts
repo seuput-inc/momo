@@ -82,6 +82,15 @@ export function roomPictures(files: readonly RoomDraftFile[]) {
 	return files.filter(file => file.preview);
 }
 
+/** The native folder bridge already bound this path to the room. Keep the ordinary post/retry path. */
+export function attachRoomFolder(room: RoomRef, name: string, path: string): void {
+	const id = roomKey(room);
+	const { files } = draftOf(id);
+	if (files.some(file => file.path === path)) return;
+	const folder = { id: crypto.randomUUID(), key: path, name, path, whole: true, video: false };
+	change(id, { files: [...files, folder] });
+}
+
 /** Changes the file `id` where it is, in the box or in the post on its way; null takes it out. */
 function changeFile(room: string, id: string, next: (file: RoomDraftFile) => RoomDraftFile | null): void {
 	const draft = draftOf(room);

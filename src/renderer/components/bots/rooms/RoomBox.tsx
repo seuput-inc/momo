@@ -6,7 +6,7 @@
  * above the field until they are posted. Words and files stay in the room's draft (`room-drafts.ts`) while its view is
  * away.
  */
-import { ArrowUp, AtSign, ChevronDown, Cpu, Inbox, Paperclip, Square, UsersRound } from "lucide-react";
+import { ArrowUp, AtSign, ChevronDown, Cpu, FolderPlus, Paperclip, Square, UsersRound } from "lucide-react";
 import {
 	type ClipboardEvent,
 	lazy,
@@ -21,7 +21,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import type { Bot, Room, RoomMember } from "../../../../shared/bots";
+import { type Bot, ROOM_FILES_MAX, type Room, type RoomMember } from "../../../../shared/bots";
 import { useFileDrop } from "../../../hooks/use-file-drop";
 import { useOverlayPresence } from "../../../hooks/use-overlay-presence";
 import { useShellInput } from "../../../hooks/use-shell-mode";
@@ -32,9 +32,11 @@ import { isImeKeyEvent } from "../../../lib/ime";
 import { textBesideFiles } from "../../../lib/pasted-files";
 import { roomKey } from "../../../lib/rooms";
 import { focusIsAdrift } from "../../../lib/tab-focus";
+import { useHostView } from "../../../stores/remote";
 import { toast } from "../../../stores/toast";
+import { folderMenu } from "../../attachments/folder-menu";
 import { useFolderAttach } from "../../attachments/use-folder-attach";
-import { Button, IconButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
+import { Button, IconButton, MenuButton, OptionRow, PopoverSurface, Tooltip } from "../../common";
 import { FIELD_SIZING_SUPPORTED, fitFieldHeight } from "../../layout/composer/field-height";
 import { keepFocus } from "../../layout/composer/keep-focus";
 import { chipIndexForCode, NextPromptChips, type NextPromptChipsHandle } from "../../layout/composer/NextPromptChips";
@@ -46,7 +48,14 @@ import { BotAvatar } from "../BotAvatar";
 import { groupRuns, useRunsLabel } from "./bot-runs";
 import { RoomDraftFiles } from "./RoomDraftFiles";
 import { RoomRail } from "./RoomRail";
-import { attachRoomFiles, removeRoomFile, setRoomMention, setRoomText, useRoomDraft } from "./room-drafts";
+import {
+	attachRoomFiles,
+	attachRoomFolder,
+	removeRoomFile,
+	setRoomMention,
+	setRoomText,
+	useRoomDraft,
+} from "./room-drafts";
 import { useRoomLive } from "./room-live";
 import { type MentionOption, mentionAt, mentionOptions, putMention, withMention } from "./room-mentions";
 
@@ -152,7 +161,17 @@ export function RoomBox({
 	const picker = useRef<HTMLInputElement>(null);
 	const endPick = useRef<(() => void) | null>(null);
 	const focusField = useCallback(() => field.current?.focus(), []);
-	const folders = useFolderAttach(null, focusField);
+	const host = useHostView(room.device)?.name ?? room.device;
+	const folders = useFolderAttach(
+		{
+			target: { roomId: room.id, device: room.device ?? null },
+			label: () => [room.name, host].filter(Boolean).join(" · "),
+			previousPaths: () => files.flatMap(file => file.path ?? []),
+			blocked: files.length >= ROOM_FILES_MAX ? t("bots.groups.files.max", { max: ROOM_FILES_MAX }) : undefined,
+			onComplete: (result, name) => attachRoomFolder(room, name, result.path),
+		},
+		focusField,
+	);
 	const attach = async (picked: readonly File[], directories?: ReadonlySet<File>) => {
 		if (away !== undefined)
 			return void toast({ variant: "warning", message: t("bots.groups.away", { device: away }) });
@@ -424,11 +443,12 @@ export function RoomBox({
 						}}
 					/>
 					{folders.actions && (
-						<IconButton
+						<MenuButton
 							className="omp-composer-add"
-							icon={<Inbox />}
-							label={t("folders.inbox")}
-							onClick={folders.actions.inbox}
+							icon={<FolderPlus />}
+							side="above"
+							label={t("folders.menu")}
+							items={folderMenu(t, folders.actions, away !== undefined)}
 						/>
 					)}
 					<input

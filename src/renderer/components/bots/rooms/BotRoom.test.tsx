@@ -1809,12 +1809,30 @@ describe("a room's files", () => {
 			$("[data-bot-room-messages]")?.dispatchEvent(event as never);
 			await flush();
 		});
-	it("holds the whole group draft when the computer has no supported group destination", async () => {
+	it("holds a mixed group draft through refusal, retries a room-bound folder and restores a failed post", async () => {
 		await import("../../attachments/FolderTransfer");
 		const bots = Reflect.get(window, "omp").bots;
-		const pick = vi.fn();
+		const pick = vi.fn(async () => ({ selectionId: "pick", name: "src", path: "/local/src" }));
+		const scan = vi
+			.fn()
+			.mockResolvedValueOnce({ ok: false, error: { reason: "updateRequired" } })
+			.mockResolvedValue({
+				ok: true,
+				id: "scan",
+				kind: "local",
+				excluded: [],
+				problems: [],
+				totals: { entries: 0, bytes: 0 },
+			});
+		const start = vi.fn(async () => ({ ok: true }));
+		const status = async () => ({
+			phase: "complete",
+			kind: "local",
+			path: "/local/src",
+			omitted: { links: 0, regenerable: 0, secrets: 0 },
+		});
 		const list = vi.fn(async () => ({ ok: true, items: [] }));
-		Reflect.set(bots, "folders", { pick, list });
+		Reflect.set(bots, "folders", { pick, list, scan, start, status, cancel: async () => ({ ok: true }) });
 		try {
 			await draw(<BotRoom room={room()} />);
 			await type("Check both");
@@ -1822,16 +1840,40 @@ describe("a room's files", () => {
 			await drag("drop", [folder, named("a.csv")], folder);
 			await key("Enter");
 			expect(command).not.toHaveBeenCalled();
-			expect(pick).not.toHaveBeenCalled();
+			expect(pick).toHaveBeenCalledWith("src");
 			expect(drafted()).toEqual(["a.csv"]);
-			expect(document.body.textContent).toContain("can’t receive folders");
-			await click(button("Remove folder from draft"));
-			await click(button("Received files"));
+			expect(document.body.textContent).toContain("Update Momo");
+			await click(button("Retry"));
+			const target = { roomId: "r1", device: null };
+			expect(scan).toHaveBeenLastCalledWith({
+				selectionId: "pick",
+				includeDirs: [],
+				target,
+				previousPaths: ["/up/a.csv"],
+			});
+			await click(button("Attach"));
+			expect(start).toHaveBeenCalledWith({ id: "scan", target, secrets: [] });
+			expect(drafted()).toEqual(["a.csv", "src"]);
+			command.mockRejectedValueOnce(new Error("offline"));
+			await click(button("Send"));
+			await flush();
+			expect(drafted()).toEqual(["a.csv", "src"]);
+			await click(button("Send"));
+			await flush();
+			const sent = command.mock.calls.map(([request]) => request);
+			expect(sent).toHaveLength(2);
+			expect(sent[0]).toMatchObject({
+				action: "roomPost",
+				id: "r1",
+				text: "Check both",
+				attachments: [{ path: "/up/a.csv" }, { path: "/local/src" }],
+			});
+			expect(sent[1]).toEqual(sent[0]);
+			expect(drafted()).toEqual([]);
+			await click(button("Folders and received files"));
+			await click($$('[role="menuitem"]').find(item => item.textContent?.includes("Received files")));
 			expect(list).toHaveBeenCalledOnce();
 			expect(document.body.textContent).toContain("No received files");
-			await click(button("Close"));
-			await click(button("Remove a.csv"));
-			await type("");
 		} finally {
 			Reflect.deleteProperty(bots, "folders");
 		}

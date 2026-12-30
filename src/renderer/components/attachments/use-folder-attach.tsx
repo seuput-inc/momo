@@ -12,7 +12,9 @@ const Inbox = lazyChunk(() => import("./FolderTransfer").then(module => ({ defau
 
 interface Destination {
 	target: FolderTarget;
-	label: string;
+	label: () => string;
+	previousPaths: () => string[];
+	blocked?: string;
 	onComplete: (result: Extract<FolderStatus, { phase: "complete" }>, name: string) => void;
 }
 
@@ -22,10 +24,12 @@ export function useFolderAttach(destination: Destination | null, focus: () => vo
 	const [inbox, setInbox] = useState(false);
 	const [request, setRequest] = useState<{ target: FolderTarget | null; label: string; names: string[] }>();
 	const enabled = !webRuntime() && typeof window.omp?.bots?.folders?.pick === "function";
+	const previousPaths = useStableCallback(() => destination?.previousPaths() ?? []);
+	const blocked = useStableCallback(() => destination?.blocked);
 	const begin = useStableCallback((names: string[] = []) => {
 		if (!enabled) return;
 		if (request) return toast({ variant: "warning", message: t("folders.multiple") });
-		setRequest({ target, label: destination?.label ?? "", names });
+		setRequest({ target, label: destination?.label() ?? "", names });
 	});
 	const canPick = !!target;
 	const actions = useMemo<FolderActions | undefined>(
@@ -67,6 +71,8 @@ export function useFolderAttach(destination: Destination | null, focus: () => vo
 							dropped={current.names[0]}
 							label={current.label}
 							target={current.target}
+							previousPaths={previousPaths}
+							blocked={blocked}
 							close={close}
 							complete={complete}
 						/>

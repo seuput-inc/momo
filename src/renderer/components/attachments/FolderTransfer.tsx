@@ -92,12 +92,16 @@ export default function FolderTransfer({
 	target,
 	label,
 	dropped,
+	previousPaths,
+	blocked,
 	close,
 	complete,
 }: {
 	target: FolderTarget | null;
 	label: string;
 	dropped?: string;
+	previousPaths?: () => string[];
+	blocked?: () => string | undefined;
 	close: () => void;
 	complete: (folder: Complete, name: string) => void;
 }) {
@@ -116,13 +120,15 @@ export default function FolderTransfer({
 	const release = (id: string) => void api.cancel(id).catch(() => {});
 	const scan = async (add: string[] = []) => {
 		if (!target) return setFailure(t("folders.unavailable"));
+		const reason = blocked?.();
+		if (reason) return setFailure(reason);
 		const current = ++attempt.current;
 		setFailure(undefined);
 		setReview(undefined);
 		try {
 			if (!pick.current) {
 				setProgress({ phase: "picking" });
-				const picked = await api.pick();
+				const picked = await api.pick(dropped);
 				if (current !== attempt.current) {
 					if (picked) release(picked.selectionId);
 					return;
@@ -139,7 +145,7 @@ export default function FolderTransfer({
 			previewId.current = undefined;
 			setProgress({ phase: "scanning" });
 			const includeDirs = [...included.current, ...add];
-			const answer = await api.scan({ selectionId, target, includeDirs });
+			const answer = await api.scan({ selectionId, target, includeDirs, previousPaths: previousPaths?.() });
 			if (current !== attempt.current) {
 				if (answer.ok) release(answer.id);
 				return;
@@ -189,6 +195,8 @@ export default function FolderTransfer({
 				if (current !== attempt.current) return;
 				if (status.phase === "failed") return setFailure(describe(status.error, t));
 				if (status.phase === "complete") {
+					const reason = blocked?.();
+					if (reason) return setFailure(reason);
 					if (!status.path || status.kind !== review.preview.kind) return setFailure(t("folders.invalid"));
 					complete(status, pick.current!.name);
 					return;

@@ -10,7 +10,7 @@ import { useT } from "../../../lib/i18n";
 import { botOfTab, useBotsStore } from "../../../stores/bots";
 import { useComposerStore } from "../../../stores/composer";
 import { useHostView } from "../../../stores/remote";
-import { useTabsStore } from "../../../stores/tabs";
+import { tabChipLabel, useTabsStore } from "../../../stores/tabs";
 import { toast } from "../../../stores/toast";
 import { useFolderAttach } from "../../attachments/use-folder-attach";
 import { loadFileIntake } from "./composer-files";
@@ -66,6 +66,7 @@ export function useComposerAttach({
 }): ComposerAttach {
 	const t = useT();
 	const attachDraftFiles = useComposerStore(s => s.attachFiles);
+	const draftFiles = useComposerStore(s => s.files);
 	const attachImages = useComposerStore(s => s.attachImages);
 	const fileInputRef = useRef<HTMLInputElement>(null);
 	/** Ends the file pick in flight (lib/file-pick.ts) once its files landed in the composer. */
@@ -79,12 +80,16 @@ export function useComposerAttach({
 	// A paired Home can identify the chat by its registered session without a dedicated botChatId.
 	const tab = useTabsStore(state => state.tabs.find(tab => tab.id === runtimeTabId));
 	const bot = useBotsStore(state => botOfTab(tab, state.state.bots, "chat"));
-	const botId = tab?.botChatId ?? bot?.id;
+	const botId = tab?.botChatId ?? bot?.id ?? null;
 	const folders = useFolderAttach(
-		runtimeTabId && botId
+		tab
 			? {
-					target: { tabId: runtimeTabId, botId, device: historyDevice ?? null },
-					label: [bot?.name ?? botId, hostName].filter(Boolean).join(" · "),
+					target: { tabId: tab.id, botId, device: historyDevice ?? null },
+					label: () =>
+						[bot?.name ?? botId ?? tabChipLabel(tab, useTabsStore.getState().tabs), hostName]
+							.filter(Boolean)
+							.join(" · "),
+					previousPaths: () => draftFiles.filter(file => typeof file === "string"),
 					onComplete: result => attachDraftFiles([result.path]),
 				}
 			: null,
