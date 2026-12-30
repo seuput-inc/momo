@@ -253,6 +253,12 @@ async fn every_unfinished_item_keeps_its_checkout_and_a_planned_one_not_its_buil
             let folders = control.working_folders(&users, &[]);
             assert_eq!(folders.contains("/worker"), held, "{status}");
         }
+        let trigger = match status {
+            "done" => "item-done",
+            "canceled" => "item-canceled",
+            _ => "worker-closed",
+        };
+        assert_eq!(control.removal_trigger(Some("worker")), trigger);
     }
 }
 

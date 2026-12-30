@@ -180,7 +180,8 @@ pub(super) async fn git(method: &str, params: Value, peer: &str, link: u64) -> R
                 let step = json!({"op":"releaseCheckout","tree":tree,"session":params["session"]});
                 super::managed::item_receipt(peer, link, tab, step).await?;
             }
-            let args = json!({"worktree":tree,"session":params["session"]});
+            let args =
+                json!({"worktree":tree,"session":params["session"],"trigger":"paired-device"});
             return crate::pool::worker_worktree("removeSafeWorktree", args).await;
         }
         _ => {}

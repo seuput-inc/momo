@@ -1,8 +1,9 @@
 //! Automatic workspace cleanup. Only the owning desktop can identify busy
 //! workspaces and keep its removal claim until the final Git command exits.
 use super::{
-    BuildSweep, Events, Fault, Git, R, Scope, Value, call_in, checkout, claim, default_git_runner,
-    disk, json, last_word, open_folders, read, real_folders, retired,
+    BuildSweep, Events, Fault, Git, R, Removal, Scope, Value, call_in, checkout, claim,
+    default_git_runner, disk, json, last_word, note_gone, open_folders, read, real_folders,
+    retired,
 };
 use crate::disk::{
     cleanup::{Context, Target},
@@ -21,12 +22,21 @@ pub(crate) fn run(
     scope: Scope,
     state: State,
     now: u64,
+    trigger: &'static str,
 ) -> crate::server::Closing<'static, R<Vec<RunRow>>> {
     use crate::pool::{DESKTOP, on_pool};
     Box::pin(async move {
         on_pool(Some(DESKTOP), move |ctx| {
             Box::pin(async move {
-                sweep(&ctx.ok_or_else(no_desktop)?, profile, scope, state, now).await
+                sweep(
+                    &ctx.ok_or_else(no_desktop)?,
+                    profile,
+                    scope,
+                    state,
+                    now,
+                    trigger,
+                )
+                .await
             })
         })
         .await?
@@ -200,6 +210,7 @@ struct Pass<'a> {
     scope: &'a Scope,
     state: &'a State,
     now: u64,
+    trigger: &'static str,
 }
 
 pub(super) async fn sweep(
@@ -208,6 +219,7 @@ pub(super) async fn sweep(
     scope: Scope,
     state: State,
     now: u64,
+    trigger: &'static str,
 ) -> R<Vec<RunRow>> {
     live(&scope)?;
     let events = ctx
@@ -247,6 +259,7 @@ pub(super) async fn sweep(
         scope: &scope,
         state: &state,
         now,
+        trigger,
     };
     let mut rows = Vec::new();
     for repo in repos
@@ -417,7 +430,26 @@ impl Pass<'_> {
                     != Some(&expected)
                 || sidebar(&profile).as_ref().ok() != Some(&layout)
         });
-        let removed = row.remove(self.git, &dir, &state, self.now, &go).await?;
+        let commit = row.identity.as_ref().map(|identity| identity.head.clone());
+        let removed = row.remove(self.git, &dir, &state, self.now, &go).await;
+        let reason = report.reason.map(|reason| json!(reason));
+        let gone = Removal {
+            source: "workspace-rules",
+            trigger: self.trigger.into(),
+            reason: reason
+                .as_ref()
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            repo: repo.to_owned(),
+            path: Some(path.clone()),
+            branch: target.branch.clone(),
+            commit,
+            folder_removed: removed.is_ok(),
+            ..Default::default()
+        };
+        note_gone(self.git, &dir, gone).await;
+        let removed = removed?;
         report.outcome = "removed".to_owned();
         report.size_bytes = bytes["bytes"].as_u64();
         if !removed.branch_deleted {
@@ -531,7 +563,7 @@ mod tests {
             let active = active.clone();
             desktop_control::LISTED.scope(
                 Box::new(move || json!([{"path":"session","cwd":active.join("src"),"modified":clock::iso(now-1_000)}])),
-                sweep(&ctx, profile.path().to_owned(), Scope::detached(), state, now),
+                sweep(&ctx, profile.path().to_owned(), Scope::detached(), state, now, "hourly"),
             )
         };
         let rows = run(state.clone()).await.unwrap();

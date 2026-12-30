@@ -14,7 +14,7 @@
 //! person has seen what it would remove, and every workspace's last activity counts from no earlier than the upgrade.
 //!
 //! State lives in one file (`<userData>/disk-care/cleanup.json`): the rules, the projects' overrides, the upgrade
-//! time, the preview gate and the newest `RUN_LIMIT` runs.
+//! time, the preview gate, the newest `RUN_LIMIT` runs and every deletion (`removals.rs`).
 
 use crate::handle;
 use crate::relock::Relock;
@@ -33,8 +33,10 @@ use crate::server::{Fault, Registry, Reply, Scope};
 
 mod desktop;
 mod execution;
+mod removals;
 pub(super) use desktop::{DesktopCleanup, start_desktop};
 pub use desktop::{Local, bind_desktop, local};
+pub use removals::{Removal, record_removal};
 
 /// Orca's `WORKSPACE_CLEANUP_RULE_GRACE_MS`: a workspace used within this long stays.
 pub const GRACE_MS: f64 = 60.0 * 60.0 * 1000.0;
@@ -480,6 +482,10 @@ pub struct State {
     /// Newest first, at most `RUN_LIMIT`.
     #[serde(default)]
     pub runs: Vec<Run>,
+    /// Every folder and branch a cleanup deleted (`Removal`), oldest first, none ever dropped. Kept as written: a row
+    /// this Momo does not know must not make the switches unreadable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removals: Vec<Value>,
 }
 
 impl State {
@@ -491,6 +497,7 @@ impl State {
             rules: Rules::default(),
             projects: BTreeMap::new(),
             runs: Vec::new(),
+            removals: Vec::new(),
         }
     }
 
@@ -542,7 +549,14 @@ impl State {
     /// Keeps the newest `RUN_LIMIT` runs. The seen preview stays among them however old it gets, because the gate is
     /// believed only while the state holds that run (`validate`); the oldest other run goes in its place.
     fn record(&mut self, mut run: Run) {
-        run.rows.truncate(ROW_LIMIT);
+        // Kept rows give way, never a removed one.
+        let removed = |row: &RunRow| row.outcome == "removed";
+        let mut room = ROW_LIMIT.saturating_sub(run.rows.iter().filter(|row| removed(row)).count());
+        run.rows.retain(|row| {
+            let stays = removed(row) || room > 0;
+            room = room.saturating_sub(usize::from(!removed(row)));
+            stays
+        });
         self.runs.insert(0, run);
         while self.runs.len() > RUN_LIMIT {
             let Some(oldest) = self
@@ -655,9 +669,13 @@ fn update<T>(
     let _held = LOCK.relock();
     let mut state = read_locked(file, now)?;
     let answer = change(&mut state);
+    let waiting = removals::unsaved(file);
+    let count = waiting.len();
+    state.removals.extend(waiting);
     // Never write what the next read would find corrupt (a run without an id).
     validate(&state, now).map_err(|why| Fault::new("invalid_state", why))?;
     write_state(file, &state)?;
+    removals::saved(file, count);
     Ok((state, answer))
 }
 
@@ -1448,6 +1466,56 @@ mod tests {
         // A file that cannot be read is an error, never a silent reset of the switches and the gate.
         std::fs::write(&file, b"{").unwrap();
         assert!(read_state(&file, 9_000).is_err());
+    }
+
+    #[test]
+    fn a_removed_row_outlives_the_row_limit_the_run_limit_and_a_failed_write() {
+        let dir = temp("removals");
+        let file = dir.join("cleanup.json");
+        let row = |n: usize, outcome: &str| RunRow {
+            path: format!("/{outcome}/{n}"),
+            repo_name: None,
+            branch: None,
+            outcome: outcome.into(),
+            reason: None,
+            keep_cause: None,
+            kept_on_recheck: None,
+            branch_kept: None,
+            size_bytes: None,
+            error: None,
+        };
+        let removal = |path: &str| Removal {
+            source: "worktree-landed",
+            path: Some(path.into()),
+            folder_removed: true,
+            ..Default::default()
+        };
+        // A file from before the record, without the field.
+        read_state(&file, 1_000).unwrap();
+        assert!(!std::fs::read_to_string(&file).unwrap().contains("removals"));
+        record_removal(&file, &removal("/first"));
+        let mut long = run("long", false);
+        long.rows = (0..ROW_LIMIT + 50).map(|n| row(n, "kept")).collect();
+        long.rows.push(row(0, "removed"));
+        let (state, ()) = update(&file, 1_000, |state| state.record(long)).unwrap();
+        assert_eq!(state.runs[0].rows.len(), ROW_LIMIT);
+        assert_eq!(state.runs[0].rows.last().unwrap().path, "/removed/0");
+        for n in 0..=RUN_LIMIT {
+            let next = run(&format!("r{n}"), false);
+            update(&file, 1_000, |state| state.record(next)).unwrap();
+        }
+        // Nothing can be written while the file cannot be read. The row waits for the next write.
+        let good = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "{").unwrap();
+        record_removal(&file, &removal("/second"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"{");
+        std::fs::write(&file, good).unwrap();
+        record_removal(&file, &removal("/third"));
+        let state = read_state(&file, 1_000).unwrap();
+        assert!(state.runs.iter().all(|run| run.id != "long"));
+        let paths: Vec<_> = state.removals.iter().map(|row| &row["path"]).collect();
+        assert_eq!(paths, ["/first", "/second", "/third"]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// The file Momo up to 0.7.1 wrote after its twentieth run since the preview: a full history that lost the seen

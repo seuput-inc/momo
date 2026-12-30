@@ -8,6 +8,7 @@ pub(in crate::pool) mod rules;
 mod unfinished_tests;
 
 use super::{Fault, R, Value, desktop_launch, json};
+use crate::disk::rules::Removal;
 use crate::{
     disk::{Reclaim, Sweep},
     git::{branches, project::default_git_runner, read, run::Git, workspace_roots, worktree},
@@ -712,7 +713,42 @@ async fn worker_worktree_on(
     let saved = dir
         .to_str()
         .ok_or_else(|| Fault::internal("Invalid disk-care path"))?;
-    remove_worker(&git, &tree, Some(saved), &go).await
+    let commit = branches::branch_tip(&git, &primary, &tree.branch).await;
+    let removed = remove_worker(&git, &tree, Some(saved), &go).await;
+    let row = Removal {
+        source: "worker-retired",
+        trigger: args["trigger"].as_str().unwrap_or("worker-closed").into(),
+        reason: "merged".into(),
+        repo: primary,
+        path: Some(tree.path.clone()),
+        branch: Some(tree.branch.clone()),
+        commit: commit.ok().flatten(),
+        folder_removed: removed.as_ref().is_ok_and(|answer| !answer.is_null()),
+        ..Default::default()
+    };
+    note_gone(&git, &dir, row).await;
+    removed
+}
+
+/// Notes what is gone after a removal, whatever its last step answered: git may have failed once the folder went.
+async fn note_gone(git: &Git, dir: &Path, mut row: Removal) {
+    let path = row.path.as_deref().map(Path::new);
+    row.folder_removed |= path.is_some_and(|path| matches!(path.try_exists(), Ok(false)));
+    if !row.folder_removed {
+        return;
+    }
+    if let Some(branch) = &row.branch {
+        let tip = branches::branch_tip(git, &row.repo, branch).await;
+        row.branch_removed = matches!(tip, Ok(None));
+    }
+    note(dir, row).await;
+}
+
+/// The record in `cleanup.json` never changes what a cleanup decides or answers.
+async fn note(dir: &Path, mut row: Removal) {
+    row.at = momo_base::clock::now_ms();
+    let file = dir.join("cleanup.json");
+    let _ = read::blocking(move || crate::disk::rules::record_removal(&file, &row)).await;
 }
 
 /// Keep every veto inside the claim. Git may ask again after an archive

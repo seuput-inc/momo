@@ -92,7 +92,7 @@ impl Fixture {
         let state = policy::read_state(&self.file(), clock::now_ms()).unwrap();
         let now = clock::now_ms() + 2 * 86_400_000;
         let profile = self.profile.path().to_owned();
-        let sweep = rules::sweep(&self.ctx, profile, Scope::detached(), state, now);
+        let sweep = rules::sweep(&self.ctx, profile, Scope::detached(), state, now, "hourly");
         desktop_control::LISTED
             .scope(Box::new(|| json!([])), sweep)
             .await
@@ -100,7 +100,7 @@ impl Fixture {
     }
 
     async fn pressure(&self) {
-        let sweep = retired::sweep(&self.ctx, Scope::detached(), u64::MAX);
+        let sweep = retired::sweep(&self.ctx, Scope::detached(), u64::MAX, "pressure");
         let swept = desktop_control::LISTED
             .scope(Box::new(|| json!([])), sweep)
             .await
@@ -215,4 +215,55 @@ async fn a_locked_folder_never_runs_the_archive_hook() {
     sh(&fixture.base, &["worktree", "unlock", path]);
     assert_eq!(remove().await.unwrap()["removal"], "removed");
     assert!(!there(&tree) && fixture.base.join("archived").exists());
+}
+
+/// Each way a folder goes leaves a row that says which commit it held, and a kept folder leaves none.
+#[tokio::test]
+async fn every_deleted_folder_is_written_down() {
+    if !isolated("every_deleted_folder_is_written_down") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let kept = fixture.worker("unmerged");
+    let mut expected = Vec::new();
+    for (name, source, trigger, reason) in [
+        ("rules", "workspace-rules", "hourly", "unchanged"),
+        ("landed", "worktree-landed", "pressure", "merged"),
+        ("retired", "worker-retired", "item-done", "merged"),
+    ] {
+        let tree = fixture.landed(name);
+        let commit = sh(&tree, &["rev-parse", "HEAD"]);
+        let branch = format!("momo/agent/{name}");
+        match name {
+            "rules" => fixture.hourly().await,
+            "landed" => fixture.pressure().await,
+            _ => {
+                let worktree = json!({"baseCwd":fixture.base,"branch":branch,"path":tree});
+                let args = json!({"session":"worker","worktree":worktree,"trigger":trigger});
+                let removed = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args).await;
+                assert_eq!(removed.unwrap()["removal"], "removed");
+            }
+        }
+        assert!(!there(&tree), "{name}");
+        expected.push(json!({
+            "source":source, "trigger":trigger, "reason":reason, "repo":fixture.base, "path":tree,
+            "branch":branch, "commit":commit.trim(), "folderRemoved":true,
+            "branchRemoved":!fixture.has_branch(name)
+        }));
+    }
+    let state = policy::read_state(&fixture.file(), clock::now_ms()).unwrap();
+    let mut rows = state.removals;
+    for row in &mut rows {
+        assert!(row.as_object_mut().unwrap().remove("at").unwrap().as_u64() > Some(0));
+    }
+    assert_eq!(rows, expected);
+    assert!(there(&kept));
+    // The record is no part of the decision: one that cannot be written stops no removal.
+    let tree = fixture.landed("unrecorded");
+    std::fs::write(fixture.file(), "{").unwrap();
+    let worktree = json!({"baseCwd":fixture.base,"branch":"momo/agent/unrecorded","path":tree});
+    let args = json!({"session":"worker","worktree":worktree});
+    let removed = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args).await;
+    assert_eq!(removed.unwrap()["removal"], "removed");
+    assert!(!there(&tree));
 }
