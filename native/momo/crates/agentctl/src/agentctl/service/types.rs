@@ -1888,6 +1888,10 @@ pub struct RoomArgs {
     pub text: Option<String>,
     #[serde(default)]
     pub limit: Option<u32>,
+    #[serde(default)]
+    pub attachments: Option<Vec<Attachment>>,
+    #[serde(default, alias = "requestId")]
+    pub request_id: Option<String>,
 }
 
 /// The control tools' names (`AGENT_CONTROL_TOOLS`).

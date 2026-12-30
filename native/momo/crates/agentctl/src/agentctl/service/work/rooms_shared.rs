@@ -44,7 +44,10 @@ const SHARED_MAX: usize = 4 * 1024 * 1024;
 const ID_MAX: usize = 200;
 
 pub(super) fn is_room_action(action: &str) -> bool {
-    action == "roomAttachmentCheck" || ACTIONS.contains(&action)
+    matches!(
+        action,
+        "roomAttachmentCheck" | "roomAttachmentStep" | "roomAttachmentPost" | "roomFolderPlan"
+    ) || ACTIONS.contains(&action)
 }
 
 /// Trim references before copying the public posts. On equal byte counts the last
@@ -430,6 +433,12 @@ impl AgentControl {
             None | Some(Value::Null) => None,
             _ => return fail("Select a paired computer by its id."),
         };
+        if request["action"] == "roomFolderPlan" {
+            return match device {
+                Some(device) => self.room_command_on(&device, request).await,
+                None => self.owner_folder_plan(&request, None),
+            };
+        }
         let mut not_set = Value::Null;
         let made = match &device {
             Some(device) => {
@@ -491,6 +500,15 @@ impl AgentControl {
                 .collect();
             self.free_for(Some(device), id, &members)?;
         }
+        let folders = request["action"] == "roomPost"
+            && (request.get("folders").is_some() || request.get("folderPlan").is_some());
+        if folders {
+            owner_post(&request)?;
+            super::rooms::owner_folders::check_remote_references(&request)?;
+            // An old roomPost implementation must refuse before moving uploads or posting text.
+            request["uploadedFiles"] = request["attachments"].take();
+            request["attachments"] = json!([null]);
+        }
         // Whose files a post names is the owner's link to say.
         request.as_object_mut().map(|map| map.remove("uploader"));
         let answer = match self.host.bots_on(device, &request).await {
@@ -499,6 +517,15 @@ impl AgentControl {
             }
             answer => answer?,
         };
+        if folders
+            && (answer["room"] != request["id"]
+                || answer["folderPlan"] != request["folderPlan"]
+                || answer["messageId"] != request["messageId"])
+        {
+            return fail(
+                "The group did not confirm the attachment post. Check the same message id.",
+            );
+        }
         match answer["room"].as_str() {
             Some(_) => Ok(answer),
             None => Err(Fail::other(answer["refused"].as_str().map_or_else(
@@ -518,8 +545,32 @@ impl AgentControl {
         if device.is_empty() {
             return fail("The computer did not say which device this is.");
         }
-        if request["action"] == "roomAttachmentCheck" {
-            return self.room_attachment_check(&request, device, device_name);
+        match request["action"].as_str() {
+            Some("roomFolderPlan") => {
+                return self.owner_folder_plan(&request, Some((device, device_name)));
+            }
+            Some("roomPost")
+                if request.get("folders").is_some() || request.get("folderPlan").is_some() =>
+            {
+                if request["attachments"] != json!([null]) {
+                    return fail("Update Momo to post folders in this group.");
+                }
+                request["attachments"] = request["uploadedFiles"].take();
+            }
+            Some("roomAttachmentCheck") => {
+                return self.room_attachment_check(&request, device, device_name);
+            }
+            Some("roomAttachmentStep") => {
+                return self
+                    .room_attachment_step(request, device, device_name)
+                    .await;
+            }
+            Some("roomAttachmentPost") => {
+                return self
+                    .receive_folder_post(&request, device, device_name)
+                    .await;
+            }
+            _ => {}
         }
         let Some(fields) = request.as_object_mut() else {
             return fail("Not a change to a group.");
@@ -535,6 +586,11 @@ impl AgentControl {
         let made = self
             .owner_room(&request, Some((device, device_name)))
             .await?;
+        if request["action"] == "roomPost" && request.get("folders").is_some() {
+            return Ok(
+                json!({"room":id,"messageId":request["messageId"],"folderPlan":request["folderPlan"]}),
+            );
+        }
         Ok(json!({ "room": made.unwrap_or(id) }))
     }
 
