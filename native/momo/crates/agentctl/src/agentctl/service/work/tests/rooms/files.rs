@@ -190,7 +190,7 @@ async fn the_journal_rechecks_a_post_id_even_after_both_requests_prepared_their_
         };
         let inserted = team
             .control
-            .room_ask(&team.room, post, asked.clone())
+            .room_ask(&team.record(), post, asked.clone())
             .unwrap();
         assert_eq!(inserted, expected);
     }
@@ -504,6 +504,8 @@ fn with_folder(path: &str, request: &str) -> crate::agentctl::service::work::roo
             paths: vec![path.into()],
             sender: None,
             receipt: None,
+            owner: None,
+            omitted: Default::default(),
             request: request.into(),
             targets: BTreeMap::new(),
         }),
@@ -752,5 +754,57 @@ async fn a_group_folder_tool_post_opens_only_the_named_members_first_room_chat()
     invalid["attachments"] = json!([{"path":"../elsewhere"}]);
     team.room_error(&ada, invalid).await;
     assert_eq!(team.record().last_seq, 1);
+    team.says("Bo", "NO_REPLY").await;
+}
+
+#[tokio::test]
+async fn owner_group_folder_is_bound_to_the_picked_directory_draft_and_members() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo", "Cy"]).await;
+    let path = root.0.canonicalize().unwrap().join("owner-private");
+    std::fs::create_dir(&path).unwrap();
+    let draft = json!({"action":"roomFolderPlan","id":team.room,"text":"@Bo inspect","messageId":"owner-1"});
+    let plan = team.control.bots_command(draft.clone()).await.unwrap();
+    assert_eq!(plan["remote"], false);
+    let pick = || {
+        AgentControl::room_folder_selection(
+            plan["plan"].as_str().unwrap(),
+            path.clone(),
+            crate::fs::disk::directory_identity(&path).unwrap(),
+        )
+    };
+    let mut post = draft;
+    post["action"] = json!("roomPost");
+    post["folderPlan"] = plan["plan"].clone();
+    post["folders"] = json!([{"selectionId":pick()}]);
+    for (field, value) in [
+        ("text", json!("@Cy inspect")),
+        ("messageId", json!("other")),
+        ("folders", json!([{"path":path}])),
+        ("folders", json!([{"selectionId":"unknown"}])),
+        ("folders", json!([])),
+    ] {
+        let mut other = post.clone();
+        other[field] = value;
+        assert!(team.control.bots_command(other).await.is_err(), "{field}");
+    }
+    std::fs::rename(&path, root.0.join("before")).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    assert!(team.control.bots_command(post.clone()).await.is_err());
+    assert_eq!(team.record().last_seq, 0);
+    post["folders"] = json!([{"selectionId":pick()}]);
+    post["uploader"] = json!(LOCAL_DEVICE);
+    post["attachments"] = json!([{"path":upload(&root.0,LOCAL_DEVICE,"extra.png",b"png").await}]);
+    let state = team.control.bots_command(post.clone()).await.unwrap();
+    assert!(!state.to_string().contains("owner-private"));
+    team.working(&["Bo"], 1).await;
+    team.control.bots_command(post.clone()).await.unwrap();
+    assert_eq!(team.record().last_seq, 1);
+    assert!(team.questions("Ada").is_empty() && team.questions("Cy").is_empty());
+    assert_eq!(team.questions("Bo").len(), 1);
+    assert!(team.questions("Bo")[0].contains("owner-private"));
+    assert_eq!(team.pictures("Bo")[0], ["extra.png"]);
+    post["text"] = json!("@Cy inspect");
+    assert!(team.control.bots_command(post).await.is_err());
     team.says("Bo", "NO_REPLY").await;
 }

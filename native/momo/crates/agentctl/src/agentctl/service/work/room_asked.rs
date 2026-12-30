@@ -42,7 +42,8 @@ pub struct AwayAsk {
 struct AskedFolders {
     device: String,
     author: String,
-    receipt: String,
+    receipts: Vec<String>,
+    omitted: momo_remote::remote::attachments::Omissions,
     lines_hash: String,
 }
 
@@ -179,10 +180,10 @@ impl AgentControl {
                     .as_str()
                     .unwrap_or_default()
                     .into(),
-                receipt: request["groupFolders"]["receipt"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .into(),
+                receipts: serde_json::from_value(request["groupFolders"]["receipts"].clone())
+                    .unwrap_or_default(),
+                omitted: serde_json::from_value(request["groupFolders"]["omitted"].clone())
+                    .unwrap_or_default(),
                 lines_hash: super::rooms::version(&folders),
             }),
         };
@@ -366,7 +367,7 @@ impl AgentControl {
         let pin = self.host.pin_at(tab_id, chat, None);
         if let Some(saved) = &asked.folders {
             let request = json!({"room":asked.room,"id":asked.bot,"mailId":mail.id,
-                "chat":chat,"files":[null],"groupFolders":{"author":saved.author,"receipt":saved.receipt}});
+                "chat":chat,"files":[null],"groupFolders":{"author":saved.author,"receipts":saved.receipts,"omitted":saved.omitted}});
             if self.across().asked_by(&asked.bot, &asked.room) != Some(saved.device.as_str())
                 || !self
                     .question_folder_lines(&request, &saved.device, "the group's computer")

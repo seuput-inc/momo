@@ -76,15 +76,27 @@ pub(super) fn file_line(file: &RoomFile, path: Option<&str>) -> String {
 
 /// Append paths only to the selected member's mail. Room history and earlier
 /// context are shared with other members and must never include these paths.
-pub(super) fn member_file_lines(paths: &[String]) -> String {
+pub(super) fn member_file_lines(
+    paths: &[String],
+    omitted: momo_remote::remote::attachments::Omissions,
+) -> String {
     let mut lines = String::new();
     for path in paths {
         lines.push_str(&format!("\n[Attached path: {}]", json!(path)));
+    }
+    if !omitted.is_empty() {
+        lines.push_str(&format!("\nLeft out by the sender: {}", omitted.summary()));
     }
     lines
 }
 
 impl MemberFiles {
+    pub(super) fn copied(&self) -> bool {
+        self.owner
+            .as_ref()
+            .map_or(self.sender.is_some(), |owner| owner.copied)
+    }
+
     pub(super) fn valid_paths(&self) -> bool {
         (1..=FILES_MAX).contains(&self.paths.len())
             && self
@@ -182,6 +194,15 @@ impl AgentControl {
                 else {
                     return fail("The sending computer does not host this bot's group.");
                 };
+                if across
+                    .asked_by(bot, room)
+                    .is_some_and(|owner| owner != device)
+                {
+                    return fail("That question belongs to another computer.");
+                }
+                if field("author") == Some("owner") {
+                    return Ok(answer);
+                }
                 let Some(author) = field("author").and_then(|author| {
                     group["roster"]
                         .as_array()?
@@ -192,12 +213,6 @@ impl AgentControl {
                 };
                 if let Some(origin) = author["device"].as_str().filter(|origin| *origin != device) {
                     Self::takes_messages(&recipient, Some(origin), Some("the sending computer"))?;
-                }
-                if across
-                    .asked_by(bot, room)
-                    .is_some_and(|owner| owner != device)
-                {
-                    return fail("That question belongs to another computer.");
                 }
             }
             _ => return fail("Invalid group attachment destination."),
@@ -251,9 +266,14 @@ impl AgentControl {
             || !members
                 .iter()
                 .any(|m| m.id == bot.id && m.device == bot.device)
-            || !members
-                .iter()
-                .any(|m| m.id == post.author && m.device == files.sender)
+            || if post.author == "owner" {
+                files.owner.is_none()
+            } else {
+                files.owner.is_some()
+                    || !members
+                        .iter()
+                        .any(|m| m.id == post.author && m.device == files.sender)
+            }
         {
             return fail("The group attachment sender or recipient changed.");
         }

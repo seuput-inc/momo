@@ -338,17 +338,32 @@ impl AgentControl {
     /// Posts once and asks each member in its own task. False on a concurrent retry.
     pub(super) fn room_ask(
         &self,
-        room_id: &str,
+        original: &RoomRecord,
         mut message: RoomMessage,
         asked: Vec<Member>,
     ) -> R<bool> {
+        let room_id = &original.id;
         self.room_writable(room_id)?;
         message.turns = asked
             .iter()
             .map(|member| turn_of(member, &message.at))
             .collect();
-        let Some(inserted) = self.rooms().post_once(room_id, message) else {
-            return fail("That group is gone.");
+        let inserted = {
+            let mut rooms = self.rooms();
+            if message.member_files.is_some()
+                && !rooms.find(room_id).is_some_and(|room| {
+                    room.id == *room_id
+                        && room.created_at == original.created_at
+                        && room.members == original.members
+                        && room.reply_mode == original.reply_mode
+                })
+            {
+                return fail("The group changed before posting the folders.");
+            }
+            let Some(inserted) = rooms.post_once(room_id, message) else {
+                return fail("That group is gone.");
+            };
+            inserted
         };
         if inserted {
             self.room_ask_all(room_id, &asked);
@@ -1184,7 +1199,9 @@ impl AgentControl {
             return fail("Its question is no longer kept.");
         };
         if let Some(files) = self.member_files_for(&room, ask.seq, member)? {
-            prompt.text.push_str(&member_file_lines(&files.paths));
+            prompt
+                .text
+                .push_str(&member_file_lines(&files.paths, files.omitted));
         }
         let files = room.question_files(ask.seq, &member.id);
         let paths: Vec<String> = files.into_iter().filter_map(place).collect();
@@ -1322,14 +1339,17 @@ impl AgentControl {
         let Some(post) = room.messages.iter().find(|post| post.seq == ask.seq) else {
             return fail("The group no longer has that question.");
         };
-        if files.sender.is_some() {
+        if files.owner.is_some() {
+            self.owner_folder_sources(files).await?;
+        } else if files.sender.is_some() {
             self.received_post_root(&room.id, post, files).await?;
         } else {
             self.check_member_folders(&post.author, files).await?;
         }
         // Use the same session pin for the folder check and the mail.
         for path in &files.paths {
-            let args = json!({"tabId":tab_id, "expected":pin, "path":path, "copied":files.sender.is_some()});
+            let args =
+                json!({"tabId":tab_id, "expected":pin, "path":path, "copied":files.copied()});
             if !self
                 .host
                 .ask::<Value>("folderHeld", args)
