@@ -242,6 +242,16 @@ impl Pair {
         self.mac.follows("to", "from", &self.win).await;
     }
 
+    async fn ask_cy(&self) {
+        let ask = json!({"action":"roomAsk","id":self.mac.ids["Cy"],"room":self.win.room,
+            "roomName":"Team","mailId":"earlier","text":"Check","chat":null,"whole":true});
+        self.mac
+            .control
+            .bots_from(ask, "from", "from", None)
+            .await
+            .unwrap();
+    }
+
     async fn reopen_target(&mut self) {
         self.release(false).await;
         let mut mac = configured_computer(&self.roots[1], &self.link, "to", &[]).await;
@@ -249,6 +259,114 @@ impl Pair {
         mac.room = self.win.room.clone();
         self.mac = mac;
     }
+}
+
+#[tokio::test]
+async fn a_member_posts_after_restart_without_a_recent_question() {
+    let mut pair = Pair::new().await;
+    let id = pair.win.room.clone();
+    let home = pair.mac.home("Cy").await;
+    let chat = pair.mac.chats.lock().unwrap()[&home].clone();
+    pair.ask_cy().await;
+    {
+        let mut across = pair.mac.control.across();
+        across.asked[0].turns[0].at -= 3_600_001.0;
+        across.save_asked();
+    }
+    pair.reopen_target().await;
+    pair.mac.follows("to", "from", &pair.win).await;
+    assert!(pair.mac.control.across().asked.is_empty());
+    // Restore the original home tab. A fresh fixture would reuse the first chat id.
+    pair.mac.chats.lock().unwrap().insert(home.clone(), chat);
+    pair.mac.show();
+    let list = pair.mac.tool(&home, json!({"action":"list"})).await;
+    assert!(list.contains(&id), "{list}");
+    let read = pair
+        .mac
+        .room_error(&home, json!({"action":"read","room":"Team"}))
+        .await;
+    assert!(
+        read.contains("The group Team is on from: each question"),
+        "{read}"
+    );
+    pair.mac
+        .tool(
+            &home,
+            json!({"action":"post","room":id,"text":"After restart"}),
+        )
+        .await;
+    assert!(pair.mac.control.across().asked.is_empty());
+    let sent = pair.mac.asked_there("roomMemberPost");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["said"], "unasked");
+    assert!(sent[0].get("mailId").is_none());
+    // Replaying the same delivery after a lost receipt keeps one member post.
+    pair.win
+        .control
+        .bots_from(sent[0].clone(), "to", "to", None)
+        .await
+        .unwrap();
+    let room = pair.win.record();
+    assert_eq!(room.messages.len(), 2);
+    assert_eq!(room.messages[1].author, pair.mac.ids["Cy"]);
+    assert_eq!(room.messages[1].text, "After restart");
+}
+
+#[tokio::test]
+async fn a_member_posts_on_the_new_owner_before_its_first_question() {
+    let mut pair = Pair::new().await;
+    let approved = pair.confirm().await;
+    let answer = pair.win.control.room_transfer(approved).await.unwrap();
+    assert_eq!(answer["roomTransfer"]["phase"], "moved", "{answer}");
+    pair.reopen_target().await;
+    pair.win.follows("from", "to", &pair.mac).await;
+    pair.mac.follows("to", "from", &pair.win).await;
+    let bo = pair.win.home("Bo").await;
+    let cy = pair.mac.home("Cy").await;
+    let post = |room: &str| json!({"action":"post","room":room,"text":"Moved"});
+    assert!(pair.win.control.across().asked.is_empty());
+    pair.win.tool(&bo, post("team")).await;
+    assert_eq!(pair.mac.last().author, pair.win.ids["Bo"]);
+    pair.mac.tool(&cy, post(&pair.win.room)).await;
+    assert_eq!(pair.mac.last().author, pair.mac.ids["Cy"]);
+    assert_eq!(pair.mac.record().messages.len(), 3);
+    assert!(pair.win.control.rooms().find(&pair.win.room).is_none());
+}
+
+#[tokio::test]
+async fn a_roster_cannot_authorize_a_wrong_or_removed_member() {
+    let pair = Pair::new().await;
+    let (win, mac) = (&pair.win, &pair.mac);
+    let cy = mac.home("Cy").await;
+    let dee = mac.home("Dee").await;
+    let post = |room: &str| json!({"action":"post","room":room,"text":"Rejected"});
+    mac.room_error(&cy, post("room-two")).await;
+    mac.room_error(&dee, post(&win.room)).await;
+    mac.goes_offline("from");
+    let reason = mac.room_error(&cy, post(&win.room)).await;
+    assert!(reason.contains("from is offline"), "{reason}");
+    assert!(mac.asked_there("roomMemberPost").is_empty());
+    mac.follows("to", "from", win).await;
+    let forged = json!({"action":"roomMemberPost","room":win.room,"bot":mac.ids["Cy"],
+        "device":"to","id":"p2","said":"unasked","text":"Rejected"});
+    assert!(
+        win.control
+            .bots_from(forged, "other", "to", None)
+            .await
+            .is_err()
+    );
+    // Remove Cy while the other side still lists the group and remembers an earlier question.
+    pair.ask_cy().await;
+    win.update(json!({"bots":[win.ids["Ada"],win.ids["Bo"]]}))
+        .await;
+    let reason = mac.room_error(&cy, post(&win.room)).await;
+    assert!(reason.contains("not in the group"), "{reason}");
+    mac.follows("to", "from", win).await;
+    assert!(!mac.control.across().asked.is_empty());
+    let reason = mac.room_error(&cy, post("Team")).await;
+    assert!(reason.contains("no group"), "{reason}");
+    assert_eq!(mac.asked_there("roomMemberPost").len(), 1);
+    assert_eq!(win.record().messages.len(), 1);
 }
 
 #[tokio::test]

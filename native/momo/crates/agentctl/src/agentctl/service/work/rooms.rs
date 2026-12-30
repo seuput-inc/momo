@@ -26,7 +26,7 @@ use super::super::fail::{Fail, R, fail};
 use super::super::host::Deadline;
 use super::super::types::{ControlTab, RoomArgs};
 use super::bots::new_id;
-use super::bots_share::AskedRoom;
+use super::bots_share::Across;
 use super::room_files::file_line;
 use super::room_reviews::review_words;
 use super::room_runs::{RoomAsk, Said, UNPOSTED, asked_by, available_members, goes_on};
@@ -60,6 +60,53 @@ pub(super) struct Member {
     /// What it is for, in one line (`SOUL.md`'s first paragraph).
     pub role: Option<String>,
     pub access: String,
+}
+
+/// A member's destination, independent of any question or answer still held for that group.
+struct AwayGroup {
+    room: String,
+    name: String,
+    device: String,
+    device_name: String,
+    shared: bool,
+}
+
+fn away_groups(across: &Across, bot: &Member) -> Vec<AwayGroup> {
+    if bot.device.is_some() {
+        return Vec::new();
+    }
+    let shared = across
+        .copies
+        .rooms_of(&bot.id)
+        .filter_map(|(device, host, room)| {
+            Some(AwayGroup {
+                room: room["id"].as_str()?.into(),
+                name: room["name"].as_str()?.into(),
+                device: device.into(),
+                device_name: host.into(),
+                shared: true,
+            })
+        });
+    // Older peers only name their groups with a question. Never let a past question
+    // override a shared roster that no longer includes this member.
+    let legacy = across
+        .asked
+        .iter()
+        .filter(|asked| {
+            asked.bot == bot.id
+                && across
+                    .copies
+                    .host(&asked.device)
+                    .is_none_or(|host| host.rooms.is_none())
+        })
+        .map(|asked| AwayGroup {
+            room: asked.room.clone(),
+            name: asked.name.clone(),
+            device: asked.device.clone(),
+            device_name: asked.device_name.clone(),
+            shared: false,
+        });
+    shared.chain(legacy).collect()
 }
 
 fn version(data: impl Serialize) -> String {
@@ -817,6 +864,7 @@ impl AgentControl {
             .filter(|room| room.members.contains(&bot.id))
             .cloned()
             .collect();
+        let away = away_groups(&self.across(), &bot);
         if args.action == "list" {
             let mut lines: Vec<String> = rooms
                 .iter()
@@ -840,29 +888,11 @@ impl AgentControl {
                     )
                 })
                 .collect();
-            if bot.device.is_none() {
-                let across = self.across();
-                let mut away = |name: &str, id: &str, host: &str| {
-                    lines.push(format!(
-                        "- {name} (room {id}): on {host}. Each question brings its posts."
-                    ));
-                };
-                for (_, host, room) in across.copies.rooms_of(&bot.id) {
-                    if let (Some(name), Some(id)) = (room["name"].as_str(), room["id"].as_str()) {
-                        away(name, id, host);
-                    }
-                }
-                // Older peers only name their groups with a question. Listing a roster alone
-                // must not create a question or grant permission to post on another computer.
-                for asked in across.asked.iter().filter(|asked| asked.bot == bot.id) {
-                    if across
-                        .copies
-                        .host(&asked.device)
-                        .is_none_or(|host| host.rooms.is_none())
-                    {
-                        away(&asked.name, &asked.room, &asked.device_name);
-                    }
-                }
+            for group in away {
+                lines.push(format!(
+                    "- {} (room {}): on {}. Each question brings its posts.",
+                    group.name, group.room, group.device_name
+                ));
             }
             if lines.is_empty() {
                 return Ok("You are in no group.".to_owned());
@@ -877,22 +907,25 @@ impl AgentControl {
         else {
             return fail(format!("{} needs room (its id or name).", args.action));
         };
-        let named = |id: &str, name: &str| id == key || name.to_lowercase() == key.to_lowercase();
-        let Some(room) = rooms
-            .iter()
-            .find(|room| named(&room.id, &room.name))
-            .cloned()
-        else {
-            let away = self
-                .across()
-                .asked
-                .iter()
-                .find(|asked| {
-                    bot.device.is_none() && asked.bot == bot.id && named(&asked.room, &asked.name)
-                })
-                .cloned();
-            if let Some(asked) = away {
-                return self.room_tool_away(&bot, caller, &asked, &args).await;
+        let lower = key.to_lowercase();
+        let by_id = rooms.iter().any(|r| r.id == key) || away.iter().any(|r| r.room == key);
+        let matches = |id: &str, name: &str| {
+            if by_id {
+                id == key
+            } else {
+                name.to_lowercase() == lower
+            }
+        };
+        let mut local = rooms.into_iter().filter(|r| matches(&r.id, &r.name));
+        let mut remote = away.into_iter().filter(|r| matches(&r.room, &r.name));
+        let room = local.next();
+        let group = remote.next();
+        if room.is_some() && group.is_some() || local.next().is_some() || remote.next().is_some() {
+            return fail("Several groups match. Use a unique room id or group name.");
+        }
+        let Some(room) = room else {
+            if let Some(group) = group {
+                return self.room_tool_away(&bot, caller, &group, &args).await;
             }
             return fail(format!(
                 "You are in no group \"{key}\". momo_room {{\"action\":\"list\"}} lists yours."
@@ -1053,19 +1086,25 @@ impl AgentControl {
         &self,
         bot: &Member,
         caller: &ControlTab,
-        asked: &AskedRoom,
+        group: &AwayGroup,
         args: &RoomArgs,
     ) -> R<String> {
         match args.action.as_str() {
             "read" => fail(format!(
                 "The group {} is on {}: each question to you brings its posts since you last answered.",
-                asked.name, asked.device_name
+                group.name, group.device_name
             )),
             "post" => {
                 let text = post_text(args.text.as_deref())?;
                 // Only the chat for this question may export cards. A home chat or a different
                 // group's chat that posts here has no turn to export.
-                let first = asked.turns.iter().find(|turn| {
+                let asked = self
+                    .across()
+                    .asked
+                    .iter()
+                    .find(|a| a.bot == bot.id && a.room == group.room && a.device == group.device)
+                    .cloned();
+                let first = asked.iter().flat_map(|a| &a.turns).find(|turn| {
                     turn.room_chat
                         && turn.sent
                         && !turn.stopped
@@ -1081,7 +1120,7 @@ impl AgentControl {
                     RoomUi::default()
                 };
                 let mut post = json!({
-                    "room": asked.room,
+                    "room": group.room,
                     "bot": bot.id,
                     "text": text,
                     "id": new_id("post"),
@@ -1090,11 +1129,14 @@ impl AgentControl {
                 let mut queued = false;
                 let answers = caller.session_path.as_deref().and_then(|chat| {
                     let mut across = self.across();
-                    let now = across.answers(&bot.id, &asked.room, chat, last);
+                    if across.asked_by(&bot.id, &group.room) != Some(&group.device) {
+                        return None;
+                    }
+                    let now = across.answers(&bot.id, &group.room, chat, last);
                     // The one-way notice may be lost, even after send succeeds. Keep the very same
                     // post for a device that also collects its replies on roomAskState.
                     if let Some(mail) = &now
-                        && let Some(turn) = across.turn(&bot.id, &asked.room, mail)
+                        && let Some(turn) = across.turn(&bot.id, &group.room, mail)
                         && turn.room_chat
                         && !turn.stopped
                         && !turn.over
@@ -1112,7 +1154,7 @@ impl AgentControl {
                         queued = turn.keep_post(&post);
                         across.save_asked();
                     }
-                    now.or_else(|| across.answered(&bot.id, &asked.room, chat))
+                    now.or_else(|| across.answered(&bot.id, &group.room, chat))
                 });
                 let elsewhere = answers.is_none() && self.speaks_for_a_group(&bot.id, caller);
                 match answers {
@@ -1121,7 +1163,18 @@ impl AgentControl {
                         post["said"] = json!(if elsewhere { "elsewhere" } else { "unasked" });
                     }
                 }
-                let sent = self.host.room_post_to(&asked.device, &post).await;
+                // A standalone post has no question receipt. Ask the owner to confirm the
+                // write and its current membership check. Never also send a one-way notice.
+                let sent = if group.shared && post.get("mailId").is_none() {
+                    post["action"] = json!("roomMemberPost");
+                    let reply = self.room_command_on(&group.device, post).await?;
+                    if reply["room"] != group.room {
+                        return fail("The paired computer did not confirm the selected group.");
+                    }
+                    Ok(true)
+                } else {
+                    self.host.room_post_to(&group.device, &post).await
+                };
                 if queued
                     && (matches!(sent, Ok(false))
                         || sent
@@ -1130,19 +1183,19 @@ impl AgentControl {
                 {
                     return Ok(format!(
                         "Queued for {} on {}.",
-                        asked.name, asked.device_name
+                        group.name, group.device_name
                     ));
                 }
                 if !sent? {
                     return fail(format!(
                         "{} is not connected: post again once it is.",
-                        asked.device_name
+                        group.device_name
                     ));
                 }
                 Ok(format!(
                     "Posted in {} on {}.{}",
-                    asked.name,
-                    asked.device_name,
+                    group.name,
+                    group.device_name,
                     if elsewhere {
                         " A post from another group's question asks nobody."
                     } else {
@@ -1159,7 +1212,12 @@ impl AgentControl {
     /// answers the question `mailId`, or none (`said`); a host that names neither is an older one.
     pub async fn bots_room_post(&self, post: &Value) -> R<Value> {
         let text = |key: &str| post.get(key).and_then(Value::as_str).unwrap_or("");
-        let Some(room) = self.rooms().find(text("room")).cloned() else {
+        let Some(room) = self
+            .rooms()
+            .find(text("room"))
+            .filter(|r| r.id == text("room"))
+            .cloned()
+        else {
             return fail("That group is gone.");
         };
         let Some(member) = self.room_members_of(&room).into_iter().find(|member| {

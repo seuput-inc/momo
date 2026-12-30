@@ -2869,6 +2869,20 @@ impl AgentControl {
             "roomTransferPeer" => return self.receive_transfer(request, device).await,
             "roomCanJoin" => return self.room_can_join(&request, device, device_name),
             "roomInvite" => return self.room_invite_from(&request, device, device_name).await,
+            "roomMemberPost" => {
+                use momo_remote::remote::devices::notices::{BOTS_ROOM_EVENT, notice};
+                // Same bounds and authenticated sender as the one-way notice. Only a
+                // standalone member post can use this command, never an owner's post.
+                let Some((_, mut post)) = notice(BOTS_ROOM_EVENT, &request) else {
+                    return fail("Invalid group post.");
+                };
+                if device.is_empty() || post.get("mailId").is_some() || post.get("said").is_none() {
+                    return fail("Expected a member post outside a question.");
+                }
+                post["device"] = json!(device);
+                self.bots_room_post(&post).await?;
+                return Ok(json!({"room":post["room"]}));
+            }
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
             "roomFile" => return self.room_file_here(&request, device, device_name).await,
             "roomAskState" => return self.room_ask_state(&request, device).await,
