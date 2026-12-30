@@ -1718,6 +1718,32 @@
             "maxLength": 20000,
             "description": "post only. What you say in the room, up to 20,000 characters."
           },
+          "attachments": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "minLength": 1,
+                  "description": "Folder inside your working folder, absolute or relative to it."
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "description": "post only, with text. Folders for the members who read the post, 10 GiB and 100,000 entries in all, without secrets, links and regenerable folders. Any failure cancels the post."
+          },
+          "request_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "description": "post only. Repeating a post with the same id posts once."
+          },
           "limit": {
             "type": "integer",
             "minimum": 1,
@@ -3912,6 +3938,32 @@
           "minLength": 1,
           "maxLength": 20000,
           "x-trim": true
+        },
+        "attachments": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096,
+                "x-trim": true
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "request_id": {
+          "type": "string",
+          "x-trim": true,
+          "minLength": 1,
+          "maxLength": 512
         },
         "limit": {
           "type": "integer",
