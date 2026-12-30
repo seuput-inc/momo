@@ -15,7 +15,8 @@ const SETTINGS_MS: u64 = 10_000;
 
 use crate::disk::care::{FreeSpace, diagnostic};
 
-type Sweep = fn(PathBuf, Scope, State, u64) -> Closing<'static, Result<Vec<RunRow>, Fault>>;
+type Sweep =
+    fn(PathBuf, Scope, State, u64, &'static str) -> Closing<'static, Result<Vec<RunRow>, Fault>>;
 static SWEEP: OnceLock<Sweep> = OnceLock::new();
 
 pub fn bind_desktop(sweep: Sweep) {
@@ -230,6 +231,7 @@ impl Local {
             service.scope.clone(),
             state,
             started_at,
+            trigger,
         )
         .await;
         let (mut rows, error) = match result {
@@ -327,7 +329,7 @@ mod tests {
         let file = profile.path().join("disk-care/cleanup.json");
         static ENTERED: tokio::sync::Notify = tokio::sync::Notify::const_new();
         static PROCEED: tokio::sync::Notify = tokio::sync::Notify::const_new();
-        bind_desktop(|_, _, state, _| {
+        bind_desktop(|_, _, state, _, _| {
             Box::pin(async move {
                 ENTERED.notify_one();
                 PROCEED.notified().await;

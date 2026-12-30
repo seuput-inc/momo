@@ -274,7 +274,7 @@ type SessionFiles = fn(PathBuf) -> crate::server::Closing<'static, Option<Vec<St
 type Pass = crate::server::Closing<'static, Result<Sweep, Fault>>;
 struct DesktopHooks {
     artifacts: fn(Scope, u64) -> Pass,
-    worktrees: fn(Scope, u64, u64) -> Pass,
+    worktrees: fn(Scope, u64, u64, &'static str) -> Pass,
     temps: fn(Scope, bool) -> Pass,
     watch_merged: fn(Scope),
     sessions: SessionFiles,
@@ -287,7 +287,7 @@ static HOOKS: OnceLock<DesktopHooks> = OnceLock::new();
 pub fn bind_desktop(
     sessions: SessionFiles,
     artifacts: fn(Scope, u64) -> Pass,
-    worktrees: fn(Scope, u64, u64) -> Pass,
+    worktrees: fn(Scope, u64, u64, &'static str) -> Pass,
     temps: fn(Scope, bool) -> Pass,
     watch_merged: fn(Scope),
     paired: fn(&str, &Value),
@@ -608,7 +608,7 @@ impl Desktop {
         &self,
         hooks: &DesktopHooks,
         started: u64,
-        trigger: &str,
+        trigger: &'static str,
         tally: &mut Tally,
     ) -> Result<(), Fault> {
         let pressure = trigger == "pressure";
@@ -622,7 +622,7 @@ impl Desktop {
             ("temp-folders", (hooks.temps)(self.scope.clone(), pressure)),
             (
                 "worktree-landed",
-                (hooks.worktrees)(self.scope.clone(), cutoff, artifacts),
+                (hooks.worktrees)(self.scope.clone(), cutoff, artifacts, trigger),
             ),
             (
                 "artifacts",
@@ -648,7 +648,7 @@ impl Desktop {
         Ok(())
     }
 
-    async fn perform(&self, trigger: &str) -> Result<(), Fault> {
+    async fn perform(&self, trigger: &'static str) -> Result<(), Fault> {
         tree::live(&self.scope)?;
         let started = now_ms();
         let generation = self.state.relock().generation;
@@ -1080,7 +1080,7 @@ mod tests {
             paired: |_, _| {},
             watch_merged: |_| {},
             temps: |_, _| Box::pin(async { Err(Fault::internal("one unreadable folder")) }),
-            worktrees: |_, cutoff, _| {
+            worktrees: |_, cutoff, _, _| {
                 Box::pin(async move {
                     assert_eq!(START - cutoff, 7_200_000);
                     let mut landed = Sweep::default();

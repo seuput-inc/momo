@@ -106,6 +106,7 @@ pub fn register(registry: &mut Registry) {
     registry.add("sidecar.dispose", |call| {
         plain(call, |params: DisposeParams| Command::Dispose {
             stdin_grace: Duration::from_millis(params.stdin_grace_ms.unwrap_or(0)),
+            quitting: false,
         })
     });
     registry.add("sidecar.cwd", |call| {
@@ -365,12 +366,13 @@ pub fn local_lane(id: &str) -> Option<LocalLane> {
 impl LocalLane {
     /// Dispose this exact lane in the mirror's numbered order, after its exit waiter and any
     /// earlier command still on the wire. A stale pool entry cannot stop a replacement.
-    pub fn dispose(&self, id: &str, seq: u64, stdin_grace_ms: u64) {
+    pub fn dispose(&self, id: &str, seq: u64, stdin_grace_ms: u64, quitting: bool) {
         self.enqueue(
             id,
             seq,
             Command::Dispose {
                 stdin_grace: Duration::from_millis(stdin_grace_ms),
+                quitting,
             },
         );
     }

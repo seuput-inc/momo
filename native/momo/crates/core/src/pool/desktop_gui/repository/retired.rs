@@ -1,8 +1,8 @@
 //! Retry retirement even when the worker's tab and saved session have both
 //! gone. Only local refs participate. Never contact or prune a remote.
 use super::{
-    BuildSweep, Fault, Git, R, Scope, branches, call_in, checkout, claim, claim_folder,
-    default_git_runner, disk, json, read, unused,
+    BuildSweep, Fault, Git, R, Removal, Scope, branches, call_in, checkout, claim, claim_folder,
+    default_git_runner, disk, json, note, read, unused,
 };
 use crate::disk::{
     Sweep, cleanup_holds,
@@ -213,6 +213,7 @@ pub(crate) fn sweep_worktrees(
     scope: Scope,
     cutoff: u64,
     artifact_cutoff: u64,
+    trigger: &'static str,
 ) -> crate::server::Closing<'static, R<Sweep>> {
     use crate::pool::{DESKTOP, no_desktop, on_pool};
     Box::pin(async move {
@@ -224,12 +225,12 @@ pub(crate) fn sweep_worktrees(
                     result.fail("left-behind", &error);
                 }
                 crate::disk::tree::live(&scope)?;
-                match super::orphans::sweep(&ctx, &scope, cutoff, artifact_cutoff).await {
+                match super::orphans::sweep(&ctx, &scope, cutoff, artifact_cutoff, trigger).await {
                     Ok(orphaned) => result.merge(orphaned),
                     Err(error) => result.fail("orphan-worktrees", &error),
                 }
                 crate::disk::tree::live(&scope)?;
-                match sweep(&ctx, scope, cutoff).await {
+                match sweep(&ctx, scope, cutoff, trigger).await {
                     Ok(registered) => result.merge(registered),
                     Err(error) => result.fail("worktree-landed", &error),
                 }
@@ -240,7 +241,7 @@ pub(crate) fn sweep_worktrees(
     })
 }
 
-async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
+pub(super) async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64, trigger: &'static str) -> R<Sweep> {
     let (events, profile) = ctx
         .with(|p| {
             p.desktop
@@ -273,7 +274,7 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
     if repos.is_empty() {
         return Ok(total);
     }
-    let mut users = BuildSweep::read(ctx).await?;
+    let mut users = BuildSweep::checkouts(ctx).await?;
     let mut visited = HashSet::new();
     for path in repos {
         crate::disk::tree::live(&scope)?;
@@ -311,6 +312,7 @@ async fn sweep(ctx: &Ctx, scope: Scope, cutoff: u64) -> R<Sweep> {
             scope: &scope,
             saved: &saved,
             cutoff,
+            trigger,
         };
         match pass.run().await {
             Ok(complete) => total.merge(complete),
@@ -392,6 +394,7 @@ struct Pass<'a, 'ctx> {
     repo: &'a str,
     dir: &'a Path,
     cutoff: u64,
+    trigger: &'static str,
     home: &'a Path,
     users: &'a mut BuildSweep<'ctx>,
     scope: &'a Scope,
@@ -574,7 +577,7 @@ impl Pass<'_, '_> {
             // A changed board vetoes the checkout under inspection. Refresh
             // the bindings before judging the next one.
             if !self.users.current() {
-                match BuildSweep::read(self.ctx).await {
+                match BuildSweep::checkouts(self.ctx).await {
                     Ok(users) => *self.users = users,
                     Err(error) => {
                         total.fail_at("worker-assignments", target, Some(name), &error);
@@ -608,10 +611,27 @@ impl Pass<'_, '_> {
             };
             // The checkout is already gone. A protected branch or failed
             // housekeeping must not erase its successful removal from the run.
-            match self.drop_branch(reference, name, tip).await {
+            let dropped = self.drop_branch(reference, name, tip).await;
+            let branch_removed = matches!(dropped, Ok(branches::Removal::Removed));
+            match dropped {
                 Ok(branches::Removal::Removed) => {}
                 Ok(branches::Removal::BranchKept) => total.keep("held_branch"),
                 Err(error) => total.fail_at("worker-branch", self.repo, Some(name), &error),
+            }
+            if removed || branch_removed {
+                let row = Removal {
+                    source: "worktree-landed",
+                    trigger: self.trigger.into(),
+                    reason: "merged".into(),
+                    repo: self.repo.into(),
+                    path: removed.then(|| path.into()),
+                    branch: Some(name.into()),
+                    commit: Some(tip.into()),
+                    folder_removed: removed,
+                    branch_removed,
+                    ..Default::default()
+                };
+                note(self.dir, row).await;
             }
             if removed
                 && let Err(error) = crate::git::worktree::prune_retired(self.git, self.repo).await
@@ -760,7 +780,9 @@ mod tests {
 
     async fn board(ctx: &Ctx) -> BuildSweep<'_> {
         let control = super::super::tests::own_control(ctx, None);
-        BuildSweep::for_control(ctx, control).await.unwrap()
+        BuildSweep::holding(ctx, control, |control| control.checkout_users())
+            .await
+            .unwrap()
     }
 
     /// One landed worker's worktree nobody uses as the pass begins. `before` runs before the pass claims it, `meanwhile`
@@ -787,6 +809,7 @@ mod tests {
         let mut pass = Pass {
             ctx: &ctx,
             cutoff: momo_base::clock::now_ms() + 60_000,
+            trigger: "hourly",
             git: &git,
             repo: base.to_str().unwrap(),
             home: &home,
@@ -963,11 +986,12 @@ mod tests {
         };
         let (profile, ctx) = crate::pool::desktop_resume::test_desktop_without_omp();
         let _service = build_control(&ctx);
-        let mut users = BuildSweep::read(&ctx).await.unwrap();
+        let mut users = BuildSweep::checkouts(&ctx).await.unwrap();
         let control = users.control.clone();
         let mut pass = Pass {
             ctx: &ctx,
             cutoff: momo_base::clock::now_ms() + 60_000,
+            trigger: "hourly",
             git: &git(),
             repo: base.to_str().unwrap(),
             home: &home.0,
@@ -1123,7 +1147,7 @@ mod tests {
         let run = || {
             desktop_control::LISTED.scope(
                 Box::new(|| json!([])),
-                sweep(&ctx, Scope::detached(), u64::MAX),
+                sweep(&ctx, Scope::detached(), u64::MAX, "hourly"),
             )
         };
         // First prompt delivery is not completion. A missing tab or catalog row proves nothing.
@@ -1170,7 +1194,7 @@ mod tests {
         let run = |cutoff| {
             desktop_control::LISTED.scope(
                 Box::new(|| json!([])),
-                sweep(&ctx, Scope::detached(), cutoff),
+                sweep(&ctx, Scope::detached(), cutoff, "hourly"),
             )
         };
         assert_eq!(run(0).await.unwrap().totals(), (0, 0));
@@ -1251,7 +1275,7 @@ mod tests {
         let (at, go) = pause(path);
         let run = desktop_control::LISTED.scope(
             Box::new(|| json!([])),
-            sweep(&ctx, Scope::detached(), u64::MAX),
+            sweep(&ctx, Scope::detached(), u64::MAX, "hourly"),
         );
         let (report, ()) = tokio::join!(paused_at(path, run), async {
             at.await.unwrap();
@@ -1394,6 +1418,7 @@ mod tests {
         let mut pass = Pass {
             ctx: &ctx,
             cutoff: 0,
+            trigger: "hourly",
             git: &git,
             repo,
             home: &real_home,

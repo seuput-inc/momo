@@ -229,6 +229,7 @@ pub enum Command {
     Wake(oneshot::Sender<WakeResult>),
     Dispose {
         stdin_grace: Duration,
+        quitting: bool,
     },
     Cwd(String),
     Gate,
@@ -1573,7 +1574,7 @@ impl Lane {
             timing,
             status: "asleep",
             detail: Detail::default(),
-            session_path: params.session_path,
+            session_path: params.session_path.clone(),
             is_new: params.is_new.unwrap_or(params.fresh),
             restart_count: 0,
             restart_epoch: 0,
@@ -1653,7 +1654,7 @@ impl Lane {
                     if params.resume_worker && !is_omp {
                         agent.mark_worker(&params.cwd);
                     } else if params.worker_scratch || paired_worker || agent.worker {
-                        agent.prepare_scratch(&params.cwd);
+                        agent.prepare_scratch(&params.cwd, params.session_path.as_deref());
                     }
                 }
                 if let Some(speed) = params.speed {
@@ -2043,6 +2044,13 @@ impl Lane {
     fn set_tab_session(&mut self, path: Option<String>, is_new: bool) {
         if self.session_path == path && self.is_new == is_new {
             return;
+        }
+        if self.agent.is_omp() && self.session_path != path {
+            if self.session_path.is_some() {
+                self.agent.switch_stock_scratch(&self.cwd, path.as_deref());
+            } else if let Some(path) = &path {
+                self.agent.bind_scratch(path);
+            }
         }
         if let Some(path) = &path {
             crate::agent::ipc::keep_saved_session(path.clone());
@@ -3170,7 +3178,15 @@ impl Lane {
                 let result = self.wake();
                 let _ = reply.send(result);
             }
-            Command::Dispose { stdin_grace } => self.dispose(stdin_grace),
+            Command::Dispose {
+                stdin_grace,
+                quitting,
+            } => {
+                // Window close can reach this lane before stopAll finishes
+                // notifying earlier lanes. The desktop already knows why.
+                self.quit |= quitting;
+                self.dispose(stdin_grace);
+            }
             Command::Cwd(cwd) => {
                 if !self.on_reserved_session() {
                     if self.cwd != cwd {
@@ -7455,6 +7471,10 @@ impl Lane {
 
     // formal/session-processes `Close`: the tab's tag ends only after the omps it stopped have exited.
     fn dispose(&mut self, stdin_grace: Duration) {
+        // Quit also releases the window's tabs. Their saved conversations
+        // survive stopAll and the core's final Shutdown.
+        self.agent
+            .remove_scratch_on_drop(!self.quit && !self.is_busy());
         self.disposed = true;
         // A title request still on its way stops with its tab, its throwaway session too.
         self.agent.cancel_title();
@@ -7510,6 +7530,7 @@ impl Lane {
     /// and the tab starts nothing again.
     fn stop_all(&mut self, end: bool) -> Stopped {
         self.quit = true;
+        self.agent.remove_scratch_on_drop(false);
         self.agent.cancel_title();
         self.suggest.cancel();
         self.stop_agent();
@@ -8382,6 +8403,223 @@ mod codex_r10_lane_tests {
             },
         ]);
         (lane, rx, frames_tx, frames_rx)
+    }
+
+    #[test]
+    fn worker_scratch_restart_stock_binds_the_first_session_file_and_keeps_it_on_quit() {
+        let profile = tempfile::tempdir().unwrap();
+        let file = profile
+            .path()
+            .join("saved.jsonl")
+            .to_string_lossy()
+            .into_owned();
+        let open = |tab, path: Option<&str>| {
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.agent.prepare_scratch(&lane.cwd, path);
+            let work = std::path::PathBuf::from(
+                &lane.agent.control_env[crate::agent::worker_scratch::ENV],
+            );
+            (lane, work)
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mut first, work) = open("first", None);
+        first.set_tab_session(Some(file.clone()), false);
+        runtime.block_on(async {
+            first.command(Command::Dispose {
+                stdin_grace: Duration::ZERO,
+                quitting: true,
+            });
+        });
+        drop(first);
+        let (mut second, again) = open("second", Some(&file));
+        assert_eq!(work, again);
+        runtime.block_on(async {
+            second.stop_all(false);
+            second.dispose(Duration::ZERO);
+        });
+        drop(second);
+        let (mut restored, again) = open("restored", Some(&file));
+        assert_eq!(work, again);
+        runtime.block_on(async { restored.dispose(Duration::ZERO) });
+        drop(restored);
+        assert!(!work.exists());
+    }
+
+    #[test]
+    fn worker_scratch_switching_saved_stock_sessions_does_not_transfer_the_old_folder() {
+        let profile = tempfile::tempdir().unwrap();
+        let session = |name: &str| profile.path().join(name).to_string_lossy().into_owned();
+        let (a, b) = (session("a.jsonl"), session("b.jsonl"));
+        let open = |tab, file: Option<&str>| {
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.session_path = file.map(str::to_owned);
+            lane.agent.prepare_scratch(&lane.cwd, file);
+            lane
+        };
+        let work = |lane: &Lane| {
+            std::path::PathBuf::from(&lane.agent.control_env[crate::agent::worker_scratch::ENV])
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let mut lane = open("first", None);
+        let original = work(&lane);
+        std::fs::write(original.join("progress"), "worker A").unwrap();
+        let state = CommandInfo {
+            ty: "get_state".into(),
+            ..Default::default()
+        };
+        let named = json!({"success":true,"data":{"sessionFile":a}}).to_string();
+        lane.observe(&state, &named, false).unwrap();
+        assert_eq!(
+            work(&lane),
+            original,
+            "first naming keeps the issued folder"
+        );
+        let switch = CommandInfo {
+            ty: "switch_session".into(),
+            session_path: Some(b),
+            ..Default::default()
+        };
+        lane.observe(&switch, r#"{"success":true}"#, false).unwrap();
+        let switched = work(&lane);
+        runtime.block_on(async { lane.dispose(Duration::ZERO) });
+        drop(lane);
+        assert!(
+            original.join("progress").is_file(),
+            "closing B deleted A's work"
+        );
+        assert_ne!(switched, original);
+        assert!(!switched.exists());
+        let mut resumed = open("resumed", Some(&a));
+        assert_eq!(work(&resumed), original);
+        assert_eq!(
+            std::fs::read_to_string(original.join("progress")).unwrap(),
+            "worker A"
+        );
+        runtime.block_on(async { resumed.dispose(Duration::ZERO) });
+        drop(resumed);
+        assert!(!original.exists());
+    }
+
+    #[test]
+    fn worker_scratch_restart_after_update_survives_both_idle_limits() {
+        use crate::disk::temp_cleanup::{scan, worker};
+        use std::{fs, path::PathBuf, time::SystemTime};
+
+        // Each core gets a different PID and an isolated system temp root.
+        // Run disk care before the new core has opened the saved tab.
+        const PHASE: &str = "MOMO_TEST_WORKER_UPDATE_PHASE";
+        if let Ok(phase) = std::env::var(PHASE) {
+            let profile = PathBuf::from(std::env::var_os("MOMO_TEST_WORKER_PROFILE").unwrap());
+            assert_eq!(fs::canonicalize(std::env::temp_dir()).unwrap(), profile);
+            let (mut lane, ..) = omp_handoff_lane(&phase);
+            let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+            lane.agent = AgentBackend::new(backend, None, None, None);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(&profile));
+            lane.agent
+                .adopt_handle(crate::agent::ResumeHandle::new(backend, "unfinished"));
+            lane.agent.mark_worker(&lane.cwd);
+            let path = &lane.agent.control_env[crate::agent::worker_scratch::ENV];
+            let progress = PathBuf::from(path).join("progress");
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            if phase == "update" {
+                fs::write(&progress, path).unwrap();
+                runtime.block_on(async { lane.stop_all(false) });
+            } else {
+                assert_eq!(fs::read_to_string(&progress).unwrap(), *path);
+            }
+            runtime.block_on(async { lane.dispose(Duration::ZERO) });
+            drop(lane);
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let profile = fs::canonicalize(temp.path()).unwrap();
+        let run = |phase: &str| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env(PHASE, phase)
+                .env("MOMO_TEST_WORKER_PROFILE", &profile)
+                .env("TMPDIR", temp.path())
+                .env("TEMP", temp.path())
+                .env("TMP", temp.path())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            assert!(child.wait().unwrap().success());
+            pid
+        };
+        let pid = run("update");
+        let root = profile.join(worker::ROOT);
+        let slot = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(worker::owner(&slot), Some(pid));
+        let progress = slot.join("work/progress");
+        let contents = fs::read(&progress).unwrap();
+
+        // A closed sibling from that same core proves the idle cutoff and
+        // dead-PID checks actually admit a candidate in each pass.
+        let closed = root.join(format!("{pid}-{}", "x".repeat(worker::RANDOM)));
+        fs::create_dir_all(closed.join("work")).unwrap();
+        fs::write(
+            closed.join(worker::CLOSED),
+            worker::identity(&closed).unwrap(),
+        )
+        .unwrap();
+        let now = SystemTime::now();
+        for (pressure, seconds) in [(true, 15 * 60 + 1), (false, 2 * 60 * 60 + 1)] {
+            let candidates = scan(
+                &profile,
+                &profile,
+                now + Duration::from_secs(seconds),
+                pressure,
+            );
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].path(), closed);
+            assert_eq!(fs::read(&progress).unwrap(), contents);
+        }
+        run("resume");
+        assert!(
+            !slot.exists(),
+            "closing the resumed worker releases its slot"
+        );
+    }
+
+    #[test]
+    fn worker_scratch_restart_restores_the_same_files_until_close() {
+        let profile = tempfile::tempdir().unwrap();
+        let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
+        let open = |tab: &str| {
+            let (mut lane, ..) = omp_handoff_lane(tab);
+            lane.agent = AgentBackend::new(backend, None, None, None);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(profile.path()));
+            lane.agent
+                .adopt_handle(crate::agent::ResumeHandle::new(backend, "worker-thread"));
+            lane.agent.mark_worker(&lane.cwd);
+            let work = std::path::PathBuf::from(
+                &lane.agent.control_env[crate::agent::worker_scratch::ENV],
+            );
+            (lane, work)
+        };
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (mut first, work) = open("before");
+        std::fs::write(work.join("progress"), "in flight").unwrap();
+        runtime.block_on(async {
+            first.stop_all(false);
+            first.stop_all(true);
+        });
+        drop(first);
+        assert!(work.join("progress").is_file());
+        let (mut resumed, again) = open("after");
+        assert_eq!(again, work);
+        assert_eq!(
+            std::fs::read_to_string(again.join("progress")).unwrap(),
+            "in flight"
+        );
+        runtime.block_on(async { resumed.dispose(Duration::ZERO) });
+        drop(resumed);
+        assert!(!work.exists());
     }
 
     #[tokio::test]

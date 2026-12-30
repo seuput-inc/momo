@@ -1706,11 +1706,13 @@ impl Host {
         device: Option<&str>,
         session: Option<&str>,
         finished_item_tab: Option<&str>,
+        trigger: &str,
     ) -> R<Option<SafeRemoval>> {
         let mut args = json!({ "worktree": worktree, "device": device });
         // The exit receipt of the computer it ran on is keyed by saved session, not by the now absent tab.
         if self.native_services() {
             args["session"] = json!(session);
+            args["trigger"] = json!(trigger);
             if let Some(tab) = finished_item_tab {
                 args["finishedItemTab"] = json!(tab);
             }

@@ -869,7 +869,7 @@ fn a_desktop_lane_answers_turn_admission_while_the_hub_is_busy() {
             .await
             .expect("the desktop lane was stranded on the hub");
         assert_eq!(result.err().unwrap().code, "sidecar_not_connected");
-        lane.dispose(tab, 2, 0);
+        lane.dispose(tab, 2, 0, false);
         tokio::task::yield_now().await;
     });
 }
@@ -970,7 +970,7 @@ pub(crate) fn desktop_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFut
                     .unwrap_or_else(||tab.to_owned());
                 if q == "dispose" {
                     let seq = pool.desktop.as_mut().ok_or_else(no_desktop)?.next.remove(tab);
-                    return Ok(json!({"lane":lane,"seq":seq,"stdinGraceMs":2000}));
+                    return Ok(json!({"lane":lane,"seq":seq,"stdinGraceMs":2000,"quitting":pool.quitting}));
                 }
                 if let Some(cwd) = pool.entry(tab).and_then(|e| e.cwd.as_deref())
                     && pool.desktop.as_ref().is_some_and(|d| d.removing.moving_bot(cwd))

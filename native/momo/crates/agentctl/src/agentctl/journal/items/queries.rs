@@ -315,6 +315,13 @@ impl Items {
             .flat_map(|idx| idx.open.iter().map(|id| &self.items[self.by_id[id]]))
     }
 
+    /// Every item that is neither done nor canceled, also of a bot whose board is being moved or cannot be read now:
+    /// a deletion asks what is unfinished, not what this computer may show.
+    pub fn unfinished(&self) -> impl Iterator<Item = &ItemRecord> {
+        let open = self.feed.bots.values().flat_map(|index| &index.open);
+        open.map(|id| &self.items[self.by_id[id]])
+    }
+
     pub fn latest_event(&self, bot: &str) -> u64 {
         if self.access().blocked(bot) {
             return 0;

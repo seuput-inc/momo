@@ -1773,6 +1773,7 @@ impl AgentControl {
         } else {
             None
         };
+        let trigger = self.removal_trigger(tab.session_path.as_deref());
         match self
             .host
             .remove_safe_worktree(
@@ -1780,6 +1781,7 @@ impl AgentControl {
                 tab.device.as_deref(),
                 tab.session_path.as_deref(),
                 finished_item,
+                trigger,
             )
             .await
         {
