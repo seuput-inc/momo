@@ -38,6 +38,10 @@ pub(super) fn ipc_bots_command(ctx: IpcContext, args: Vec<Value>) -> Handled {
     if args.first().is_some_and(super::bot_folders::handles) {
         return super::bot_folders::command(ctx, args);
     }
+    forward(ctx, args)
+}
+
+pub(super) fn forward(ctx: IpcContext, args: Vec<Value>) -> Handled {
     crate::routines::ipc::ipc_bots_command_with(
         ctx,
         args,

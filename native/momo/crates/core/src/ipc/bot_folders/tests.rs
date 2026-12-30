@@ -227,28 +227,30 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
         .unwrap();
     let selection_id = response["selectionId"].as_str().unwrap().to_owned();
     let args = Scan {
-        target: target(),
+        target: Route::Tab(target()),
         selection_id: selection_id.clone(),
         previous_paths: vec![],
         include_dirs: vec![],
     };
     let start_for = |id: &str| Start {
         id: id.into(),
-        target: target(),
+        target: Route::Tab(target()),
         secrets: vec![],
     };
     let review = || Preview {
-        chat: None,
         at: Instant::now(),
         selection: None,
         previous: Totals::default(),
-        target: Destination {
-            chat_id: None,
-            win: owner.win,
-            target: target(),
-            session: "chat".into(),
-            cwd: "dummy".into(),
-        },
+        bound: Bound::Tab(
+            Destination {
+                chat_id: None,
+                win: owner.win,
+                target: target(),
+                session: "chat".into(),
+                cwd: "dummy".into(),
+            },
+            None,
+        ),
     };
     let first = uuid();
     let second = uuid();
@@ -257,7 +259,10 @@ async fn new_preview_revokes_the_old_one_and_bad_confirmation_burns_the_id() {
     assert_eq!(publish(&owner, &first, review()), Err(Refusal::Cancelled));
     publish(&owner, &second, review()).unwrap();
     let mut changed = start_for(&second);
-    changed.target.device = None;
+    changed.target = Route::Tab(Target {
+        device: None,
+        ..target()
+    });
     assert_eq!(
         start(owner.clone(), ctx.caller.clone(), changed),
         Err(Refusal::AccessDenied)
@@ -306,12 +311,15 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
     };
     let args = |include_dirs| Scan {
         selection_id: uuid(),
-        target: target(),
+        target: Route::Tab(target()),
         previous_paths: vec![],
         include_dirs,
     };
     let id = uuid();
-    let selection = inspect(&source, &args(vec![]), &id).await.unwrap().unwrap();
+    let selection = inspect(&source, &args(vec![]), &id, true)
+        .await
+        .unwrap()
+        .unwrap();
     let response = preview(&id, Some(&selection), Totals::default());
     assert_eq!(
         response["excluded"],
@@ -321,7 +329,7 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
         ])
     );
     let id = uuid();
-    let selection = inspect(&source, &args(vec!["tree/node_modules".into()]), &id)
+    let selection = inspect(&source, &args(vec!["tree/node_modules".into()]), &id, true)
         .await
         .unwrap()
         .unwrap();
@@ -338,8 +346,16 @@ async fn opt_in_is_per_directory_and_does_not_turn_on_secrets() {
         Err(Refusal::SourceChanged)
     ));
     let mut local = args(vec![]);
-    local.target.device = None;
-    assert!(inspect(&source, &local, &uuid()).await.unwrap().is_none());
+    local.target = Route::Tab(Target {
+        device: None,
+        ..target()
+    });
+    assert!(
+        inspect(&source, &local, &uuid(), false)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -403,12 +419,12 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     };
     let args = Scan {
         selection_id: uuid(),
-        target: target(),
+        target: Route::Tab(target()),
         previous_paths: vec![],
         include_dirs: vec![],
     };
     let id = uuid();
-    let select = || inspect(&source, &args, &id);
+    let select = || inspect(&source, &args, &id, true);
     let plan = select().await.unwrap();
     assert_eq!(
         plan.unwrap().totals(),
@@ -419,10 +435,13 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
     );
     let mut start = Start {
         id: id.clone(),
-        target: target(),
+        target: Route::Tab(target()),
         secrets: vec!["tree/.env".into()],
     };
-    start.target.device = Some("different".into());
+    start.target = Route::Tab(Target {
+        device: Some("different".into()),
+        ..target()
+    });
     assert!(matches!(
         pack(
             select().await.unwrap().unwrap(),
@@ -433,7 +452,7 @@ async fn only_the_confirmed_preview_reaches_a_permanent_copy() {
         .await,
         Err(Refusal::AccessDenied)
     ));
-    start.target = target();
+    start.target = Route::Tab(target());
     start.secrets.push("tree/file".into());
     assert!(matches!(
         pack(
@@ -555,11 +574,8 @@ fn ordinary_tabs_need_an_explicit_null_and_cannot_claim_bot_chats() {
 async fn a_room_never_falls_back_to_a_tab() {
     let root = tempfile::tempdir().unwrap();
     let ctx = owner(root.path());
-    let reply = invoke(&ctx,json!({"action":"folderScan","request":{"target":{"roomId":"r","tabId":"tab","device":null}}})).await;
-    assert_eq!(
-        reply,
-        json!({"ok":false,"error":{"reason":"updateRequired"}})
-    );
+    let request = json!({"action":"folderScan","request":{"selectionId":"stale","includeDirs":[],"target":{"roomId":"r","messageId":"draft","text":"","tabId":"tab","botId":null,"device":null}}});
+    assert!(command(ctx, vec![request]).await.is_err());
 }
 
 #[tokio::test]
@@ -607,13 +623,13 @@ async fn a_preview_uses_only_the_snapshot_and_never_starts_a_transfer() {
         .unwrap();
     let scan = Scan {
         selection_id: pick["selectionId"].as_str().unwrap().into(),
-        target: target(),
+        target: Route::Tab(target()),
         previous_paths: vec![],
         include_dirs: vec![],
     };
     let id = uuid();
     let source = begin(&owner, &scan, &id).unwrap();
-    let plan = inspect(&source, &scan, &id).await.unwrap().unwrap();
+    let plan = inspect(&source, &scan, &id, true).await.unwrap().unwrap();
     // Rendering the totals cannot reopen the source, even to create a temporary archive.
     fs::rename(&tree, root.join("moved")).unwrap();
     let answer = preview(&id, Some(&plan), plan.totals());
@@ -623,14 +639,16 @@ async fn a_preview_uses_only_the_snapshot_and_never_starts_a_transfer() {
         at: Instant::now(),
         selection: Some(plan),
         previous: Totals::default(),
-        chat: None,
-        target: Destination {
-            chat_id: None,
-            win: owner.win,
-            target: target(),
-            session: "chat".into(),
-            cwd: "dummy".into(),
-        },
+        bound: Bound::Tab(
+            Destination {
+                chat_id: None,
+                win: owner.win,
+                target: target(),
+                session: "chat".into(),
+                cwd: "dummy".into(),
+            },
+            None,
+        ),
     };
     publish(&owner, &id, review).unwrap();
     tokio::task::yield_now().await;
