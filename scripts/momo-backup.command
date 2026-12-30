@@ -28,17 +28,21 @@ sub check_stopped {
 }
 
 sub volume {
-    my ($folder) = @_;
+    my ($folder, $allow_unowned) = @_;
     my $df = command('/bin/df', '-kP', $folder);
     my ($device, $free) = $df =~ m{^(/dev/disk\S+)\s+\d+\s+\d+\s+(\d+)\s+}m;
     die "로컬 Mac 디스크를 선택하세요.\n" unless $device;
     my $info = command('/usr/sbin/diskutil', 'info', '-plist', $device);
     die "exFAT 등에서는 사용자 전용 권한을 보장할 수 없습니다. APFS 또는 Mac OS 확장 디스크를 선택하세요.\n"
         unless $info =~ m{<key>FilesystemType</key>\s*<string>(?:apfs|hfs)</string>};
-    die "디스크 소유권이 꺼져 있어 다른 사용자의 접근을 막을 수 없습니다. 소유권이 켜진 디스크를 선택하거나 소유자에게 소유권 활성화를 요청하세요.\n"
-        if $info =~ m{<key>GlobalPermissionsEnabled</key>\s*<false/>};
-    die "소유권 설정을 확인할 수 없습니다. 소유권이 켜진 디스크를 선택하세요.\n"
-        unless $info =~ m{<key>GlobalPermissionsEnabled</key>\s*<true/>};
+    if ($info =~ m{<key>GlobalPermissionsEnabled</key>\s*<false/>}) {
+        die "디스크 소유권이 꺼져 있어 다른 사용자의 접근을 막을 수 없습니다. 소유권이 켜진 디스크를 선택하세요.\n"
+            unless $allow_unowned && $info =~ m{<key>FilesystemType</key>\s*<string>apfs</string>};
+    } elsif ($info !~ m{<key>GlobalPermissionsEnabled</key>\s*<true/>}) {
+        die "소유권 설정을 확인할 수 없습니다. 소유권이 켜진 디스크를 선택하세요.\n";
+    } elsif ($allow_unowned) {
+        die "소유권이 켜져 있습니다. --allow-unowned 없이 다시 실행하세요.\n";
+    }
     my ($block) = $info =~ m{<key>VolumeAllocationBlockSize</key>\s*<integer>(\d+)</integer>};
     die "디스크 할당 단위를 확인할 수 없습니다.\n" unless $block;
     return ($free * 1024, $block);
@@ -106,11 +110,49 @@ sub copy_file {
     utime($mtime, $mtime, $to) or die "$to 수정 시각 보존 실패 — $!\n";
 }
 
+# Match only dedicated credentials at known roots. Never drop a namesake in
+# an attachment, a conversation or a bot. OMP agent.db also holds settings.
+sub login_file {
+    my ($path) = @_;
+    # A crash can leave the atomic writer's staged file (base/src/disk/tree.rs).
+    $path =~ s/\.\d+-\d+\.tmp\z//i;
+    return $path =~ m{\A(?:
+        profile/accounts/(?:
+            codex/[^/]+/(?:(?:\.reauth-login|login_[^/]+)/)?auth\.json
+          | claude_code/[^/]+/\.credentials\.json
+          | antigravity/[^/]+/(?:login_[^/]+/)?\.gemini/antigravity-cli/antigravity-oauth-token
+          | \.vault/(?:master\.key|[^/]+\.enc)
+          | omp/[^/]+/auth\.json
+        )
+      | profile/(?:control/token|remote-identity\.json|web-serve-secret\.json|update-token\.bin|safe-storage\.key)
+      | dot-momo/mcp-auth\.json
+      | omp-agent/auth\.json
+      | ai-memory/(?:auth\.json|auth-token|auth-header|auth-tokens/[^/]+)
+    )\z}ix;
+}
+
+sub write_exclusions {
+    my ($partial, $excluded) = @_;
+    my $path = "$partial/excluded-login-files.txt";
+    sysopen my $out, $path, O_WRONLY | O_CREAT | O_EXCL, 0600 or die "$path 생성 실패 — $!\n";
+    for my $name (@$excluded) {
+        # Keep one path per line even for unusual filenames.
+        my $line = $name;
+        $line =~ s/([\\\x00-\x1f\x7f])/sprintf("\\x%02X", ord $1)/ge;
+        print {$out} "$line\n" or die "$path 쓰기 실패 — $!\n";
+    }
+    close $out or die "$path 쓰기 실패 — $!\n";
+}
+
 # Stream a sorted inventory into a digest instead of writing a manifest to the system disk.
 sub walk {
     my ($state, $from, $relative, $to) = @_;
     my @s = lstat $from or die "$from 확인 실패 — $!\n";
     my ($mode, $size) = @s[2, 7];
+    if (defined $state->{filter} && !S_ISDIR($mode) && login_file($state->{filter} . $relative)) {
+        push @{$state->{excluded}}, $state->{filter} . $relative;
+        return;
+    }
     # A forced shutdown can leave a socket inode. It has no restorable data.
     if (S_ISSOCK($mode)) {
         $state->{sockets}++;
@@ -152,8 +194,9 @@ sub walk {
 }
 
 sub inventory {
-    my ($path, $to) = @_;
+    my ($path, $to, $filter) = @_;
     my $state = { files => 0, bytes => 0, entries => 0, links => 0, sockets => 0,
+                  filter => $filter, excluded => [],
                   digest => Digest::SHA->new(256) };
     walk($state, $path, '', $to);
     $state->{digest} = $state->{digest}->hexdigest;
@@ -167,9 +210,16 @@ sub verify {
     }
 }
 
+sub backup_name {
+    return 'Momo-Mac-' . strftime('%Y%m%d-%H%M%S', localtime) . '-' . command('/usr/bin/uuidgen');
+}
+
 sub backup {
-    my ($home, $mode, $folder) = @_;
+    my ($home, $mode, $folder, $option) = @_;
     my $copy = $mode eq '--backup';
+    my $allow_unowned = defined $option;
+    die "--backup /Volumes/BACKUP --allow-unowned 처럼 저장할 폴더의 전체 경로를 지정하세요.\n"
+        if $allow_unowned && !($copy && $option eq '--allow-unowned' && $folder =~ m{^/});
     check_stopped() if $copy;
     my $roots = roots($home);
     if ($copy && !defined $folder) {
@@ -182,10 +232,14 @@ sub backup {
         check_destination($folder, $roots);
     }
 
+    if ($allow_unowned) {
+        print "주의 — 이 드라이브를 연결할 수 있는 사람은 복원본을 읽을 수 있습니다 ($folder).\n";
+        print "인증 전용 파일은 제외하지만 OMP agent.db, 설정, 웹 데이터와 대화에 키나 토큰이 남을 수 있습니다.\n";
+    }
     my (%before, $bytes, $files, $entries, $sockets);
     print "파일 수와 크기를 확인하고 있습니다.\n";
     for my $name (sort keys %$roots) {
-        my $s = $before{$name} = inventory($roots->{$name});
+        my $s = $before{$name} = inventory($roots->{$name}, undef, $allow_unowned ? $name : undef);
         $files += $s->{files};
         $bytes += $s->{bytes};
         $entries += $s->{entries};
@@ -193,7 +247,7 @@ sub backup {
         print "$name  파일 $s->{files}개  $s->{bytes} B  링크 $s->{links}개\n";
         print "임시 통신 소켓 $s->{sockets}개 제외\n" if $s->{sockets};
     }
-    my ($free, $block) = defined $folder ? volume($folder) : (undef, 4096);
+    my ($free, $block) = defined $folder ? volume($folder, $allow_unowned) : (undef, 4096);
     my $needed = $bytes + $entries * ($block + 1024) + 64 * 1024 * 1024;
     printf "필요 공간 약 %.2f GiB (%d B, 여유분 포함)", $needed / 2**30, $needed;
     printf " / 사용 가능 %.2f GiB (%d B)", $free / 2**30, $free if defined $free;
@@ -202,28 +256,36 @@ sub backup {
     return "용량 확인 완료 — 파일 $files개, $bytes B, 통신 소켓 $sockets개 제외" unless $copy;
 
     check_stopped();
-    my $final = "$folder/Momo-Mac-" . strftime('%Y%m%d-%H%M%S', localtime) . '-' . command('/usr/bin/uuidgen');
+    my $final = "$folder/" . backup_name();
+    die "같은 이름의 복원본이 있습니다.\n" if lstat($final) || !$!{ENOENT};
     my $partial = "$final.partial";
     mkdir($partial, 0700) or die "저장 폴더 생성 실패 — $!\n";
     # An inherited ACL can grant more than mode 0700. Remove it before writing any user data.
     system('/bin/chmod', '-N', $partial) == 0 or die "상속 권한 제거 실패\n";
     my @s = lstat $partial;
-    die "사용자 전용 권한을 설정할 수 없습니다.\n"
-        unless @s && S_ISDIR($s[2]) && ($s[2] & 0777) == 0700 && $s[4] == $>;
+    die "저장 폴더 권한을 설정할 수 없습니다.\n"
+        unless @s && S_ISDIR($s[2]) && ($s[2] & 0777) == 0700 && ($allow_unowned || $s[4] == $>);
     print "복사와 검증이 끝날 때까지 Momo를 실행하지 마세요.\n";
     my $skipped = 0;
+    my @excluded;
     for my $name (sort keys %$roots) {
         check_stopped();
-        my $copied = inventory($roots->{$name}, "$partial/$name");
+        my $copied = inventory($roots->{$name}, "$partial/$name", $before{$name}{filter});
         verify($name, $before{$name}, $copied);
+        push @excluded, @{$copied->{excluded}};
         $skipped += $copied->{sockets};
     }
     my $now = roots($home);
     die "원본 폴더 구성이 변경됐습니다.\n" unless keys %$now == keys %$roots;
     for my $name (sort keys %$roots) {
         die "$name 원본 폴더가 사라졌습니다.\n" unless exists $now->{$name};
-        verify($name, $before{$name}, inventory($now->{$name}));
+        verify($name, $before{$name}, inventory($now->{$name}, undef, $before{$name}{filter}));
+        # Never filter the destination. An unexpected credential must fail verification.
         verify($name, $before{$name}, inventory("$partial/$name"));
+    }
+    if ($allow_unowned) {
+        write_exclusions($partial, \@excluded);
+        printf "로그인 관련 파일 %d개 제외 — excluded-login-files.txt\n", scalar @excluded;
     }
     check_stopped();
     die "같은 이름의 복원본이 있습니다.\n" if lstat($final) || !$!{ENOENT};
@@ -241,7 +303,7 @@ sub main {
         @ARGV = ($answer =~ /^1$/ ? '--backup' : $answer =~ /^2$/ ? '--size' : '');
     }
     my $result = eval {
-        die "1 또는 2를 선택하세요.\n" unless @ARGV <= 2 && $ARGV[0] =~ /^--(?:backup|size)$/;
+        die "1 또는 2를 선택하세요.\n" unless @ARGV <= 3 && $ARGV[0] =~ /^--(?:backup|size)$/;
         die "사용자 홈 폴더를 확인하세요.\n" unless ($ENV{HOME} // '') =~ m{^/} && -d $ENV{HOME};
         backup($ENV{HOME}, @ARGV);
     };
