@@ -119,6 +119,19 @@ pub async fn sendable(cwd: PathBuf, requested: String) -> Result<(PathBuf, bool)
     .await
 }
 
+/// Whether `path`, as an earlier message named it, is still a folder (or with `file`, a single file)
+/// that lies there itself. No part of it is followed through a link.
+pub async fn in_place(path: PathBuf, file: bool) -> bool {
+    super::blocking(move || {
+        let parent = Dir::open(path.parent().ok_or(Refusal::UnsafePath)?)?;
+        let name = path.file_name().and_then(|name| name.to_str());
+        let found = parent.child(name.ok_or(Refusal::UnsafePath)?)?;
+        Ok(stamp(&found)?.directory != file)
+    })
+    .await
+    .unwrap_or(false)
+}
+
 /// The last part of a `/`-separated source: its name in the payload.
 fn base(source: &str) -> String {
     source.rsplit('/').next().unwrap_or(source).to_owned()

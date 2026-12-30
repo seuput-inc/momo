@@ -189,15 +189,20 @@ async fn a_report_carries_the_folder_and_the_same_report_is_delivered_once() {
 
 #[tokio::test]
 async fn a_message_delivered_again_needs_the_copy_and_never_the_source() {
-    for (id, held) in [(9_466, true), (9_467, false)] {
+    for (id, held, copied, mime) in [
+        (9_466, true, true, "inode/directory"),
+        (9_467, false, true, "inode/directory"),
+        (9_481, true, false, "application/octet-stream"),
+        (9_482, false, false, "inode/directory"),
+    ] {
         let dir = temp("folder-again");
         let entry = json!([{
             "mark":"[momo dispatch d1:","dispatch":1,"sessionPath":"/s/b_1.jsonl",
             "from":"/s/a_1.jsonl","body":"look",
             "message":format!("[momo dispatch d1: x] look\n\nAttached: {COPY}"),
             "attachments":{"images":[],"files":[{"sha256":"d".repeat(64),"name":"docs",
-                "mimeType":"inode/directory","size":12,"path":COPY,
-                "landedAt":system_clock()() - 40.0 * 3_600_000.0,"folder":{"copied":true}}]},
+                "mimeType":mime,"size":12,"path":COPY,
+                "landedAt":system_clock()() - 40.0 * 3_600_000.0,"folder":{"copied":copied}}]},
             "streamingBehavior":"steer","at":system_clock()() - 40.0 * 3_600_000.0,
         }]);
         std::fs::write(dir.path().join("send-outbox.json"), entry.to_string()).unwrap();
@@ -205,7 +210,8 @@ async fn a_message_delivered_again_needs_the_copy_and_never_the_source() {
         let (control, asked) = open(id, dir.path(), move |method, args| {
             if method == "folderHeld" {
                 assert_eq!(args["path"], COPY);
-                assert_eq!(args["copied"], true);
+                assert_eq!(args["copied"], copied);
+                assert_eq!(args["file"], mime != "inode/directory");
                 return Ok(json!({"held":held}));
             }
             reply(method, args)
