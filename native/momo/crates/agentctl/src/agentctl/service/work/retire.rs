@@ -537,8 +537,8 @@ impl AgentControl {
                 && item.question.is_none()
                 && item.work.as_ref().is_some_and(|work| {
                     work.device.is_none()
-                        // A restored Windows path may have lost its verbatim prefix.
-                        && work.session.as_deref().is_some_and(|id| same_local_worker(id, path))
+                        // The layout can name the journal while the item names the conversation.
+                        && work.session.as_deref().is_some_and(|id| same_worker_session(tab, id))
                         && work.requested_by == opener
                         && work
                             .accepted_tab
@@ -548,14 +548,14 @@ impl AgentControl {
         };
         if path.is_empty()
             || opener.is_empty()
-            || same_local_worker(opener, path)
+            || same_worker_session(tab, opener)
             || !bound()
             || self.mailbox.knows(&tab.tab_id)
             || self.bots().all().iter().any(|bot| {
                 bot.home
                     .iter()
                     .chain(&bot.sessions)
-                    .any(|id| same_local_worker(id, path))
+                    .any(|id| same_worker_session(tab, id))
             })
         {
             return;

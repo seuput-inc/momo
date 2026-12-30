@@ -2399,6 +2399,144 @@ async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
     );
 }
 
+/// A legacy layout can name the journal while the assignment, report and bot
+/// registry still name the original conversation. Only the restored worker may go.
+#[tokio::test]
+async fn legacy_not_started_worker_matches_its_native_journal() {
+    use crate::agentctl::journal::bots::BotRecord;
+
+    let root = Scratch::new();
+    let cases = [
+        "finished",
+        "owner",
+        "draft",
+        "attachment",
+        "unknown",
+        "question",
+        "working",
+        "waiting",
+        "planned",
+        "needs_you",
+        "home",
+        "self",
+        "reopened",
+        "wrong-backend",
+    ];
+    let session = |id: &str| format!("thread-{id}");
+    let mut tabs = Vec::new();
+    let mut windows = serde_json::Map::new();
+    let mut history = std::collections::HashMap::new();
+    for id in cases {
+        let path = codex_ref(&session(id));
+        let mut t = restored_worker(id, &path, &root.0);
+        t.as_object_mut().unwrap().remove("agentWorker");
+        t["formerIds"] = json!([format!("old-{id}")]);
+        t["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::Codex));
+        let mut run = dispatch_run("Result: ok", "stop");
+        let messages = run.as_array_mut().unwrap();
+        match id {
+            "owner" => messages.insert(
+                1,
+                json!({"role":"user","attribution":"user","content":"Keep this."}),
+            ),
+            "attachment" => messages.insert(
+                1,
+                json!({"role":"user","content":[
+                    {"type":"image","data":"AA==","mimeType":"image/png"}
+                ]}),
+            ),
+            "question" => messages.insert(
+                1,
+                json!({"role":"assistant","content":[
+                    {"type":"toolCall","id":"q","name":"momo_report","arguments":{"kind":"question"}}
+                ]}),
+            ),
+            // The host sets both flags for an unsent draft.
+            "draft" => {
+                t["drafting"] = json!(true);
+                t["userTouched"] = json!(true);
+            }
+            "unknown" => messages[0]["attribution"] = Value::Null,
+            "self" => t["openedBySession"] = json!(session(id)),
+            "reopened" => t["formerIds"] = json!(["unrelated"]),
+            "wrong-backend" => {
+                t["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::ClaudeCode))
+            }
+            _ => {}
+        }
+        history.insert(path, run);
+        windows.insert(id.into(), json!("w"));
+        tabs.push(t);
+    }
+    let state = json!({"enabled":true,"tabs":tabs,"windowOf":windows});
+    let rows: Vec<_> = history.keys().map(|path| row(path, &root.0)).collect();
+    let (control, asked) = rig_files(
+        state.clone(),
+        Caps::default(),
+        &retire_files(&root),
+        main_of(move |method, args| match method {
+            "stored" => Some(json!(rows)),
+            "storedMessages" => history.get(args["session"]["path"].as_str()?).cloned(),
+            "exited" => Some(Value::Null),
+            _ => None,
+        }),
+    );
+    let world = World::new(&control, state);
+    control.bots().add(BotRecord {
+        id: "fixture".into(),
+        name: "Vela".into(),
+        home: Some(session("home")),
+        ..Default::default()
+    });
+    for id in cases {
+        let sender = session(id);
+        let mut binding = work(&sender, &format!("old-{id}"));
+        if id == "self" {
+            binding.requested_by = sender.clone();
+        }
+        let status = match id {
+            "working" | "waiting" | "planned" | "needs_you" => id,
+            _ => "done",
+        };
+        let report = super::super::super::messages::report_id(&[
+            &sender,
+            &binding.requested_by,
+            "done",
+            "d1",
+            "Result: ok",
+        ]);
+        finished_item(&control, id, status, binding);
+        control
+            .items()
+            .change(id, |item| {
+                let event = item.event("2026-12-08T00:00:00Z", "bot", "worker", None);
+                event.link = Some(sender);
+                event.state = Some("done".into());
+                event.report = Some(report);
+            })
+            .unwrap();
+    }
+    sweep_closing(&control, &world, &asked, 1).await;
+    assert_eq!(closes_of(&asked), ["finished"]);
+    assert_eq!(control.host.state().tabs.len(), cases.len() - 1);
+    let held = control.checkout_users().unwrap();
+    for id in ["working", "waiting", "planned", "needs_you"] {
+        assert!(held.uses_session(&codex_ref(&session(id))), "{id}");
+    }
+    let saved = control.host.stored(None, None).await.unwrap();
+    assert_eq!(saved.len(), cases.len());
+    for row in saved {
+        assert!(!control.host.stored_messages(&row).await.unwrap().is_empty());
+    }
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(method, _)| matches!(method.as_str(), "deleteStored" | "deleteSession"))
+    );
+}
+
 /// The reported counts with synthetic sessions only. All thirteen untouched workers
 /// have a saved result delivered to the opener. Thirty others contain a human prompt.
 #[tokio::test]
