@@ -16,8 +16,10 @@ use serde_json::Value;
 mod archive;
 mod files;
 mod selection;
+mod store;
 pub use archive::Packed;
 pub use selection::{Excluded, Problem, Selection, Skip};
+pub use store::{Received, Store};
 
 impl From<std::io::Error> for Refusal {
     fn from(_: std::io::Error) -> Self {

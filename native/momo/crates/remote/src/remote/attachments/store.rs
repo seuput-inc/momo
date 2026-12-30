@@ -1,0 +1,493 @@
+//! Persistent receive slots live directly under the native profile, outside
+//! upload, room, scratch, cache and bot retention trees. One receipt is the
+//! publication boundary. Only Complete makes a payload addressable.
+//!
+//! Serialize a slot through extraction, cancellation and owner deletion.
+//! Admission has its own short lock so two independent transfers cannot
+//! promise the same free bytes. Receipts, including partial reservations,
+//! survive reopening the profile and do not depend on a particular link.
+use super::{
+    Command, Offer, Refusal, Reply, Request, Totals, archive, blocking,
+    files::{Dir, stamp},
+    owner,
+};
+use crate::{
+    disk::{saves, tree},
+    ipc::Caller,
+    remotebytes::artifact::is_sha256,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs::{self, File},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+const FOLDER: &str = "received-attachments";
+const STATE: &str = "receipt.json";
+const ARCHIVE: &str = "incoming.zip";
+const PAYLOAD: &str = "payload";
+const RECORD_LIMIT: u64 = 64 * 1024;
+
+#[derive(Clone)]
+pub struct Store {
+    root: PathBuf,
+    space: fn(&Path) -> Option<(u64, u64)>,
+}
+
+/// The key is opaque and local. A peer never supplies a path, a key, or
+/// the authenticated sender and destination arguments to Store::receive.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Received {
+    pub key: String,
+    pub directory: PathBuf,
+    pub totals: Totals,
+}
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+enum Status {
+    Incoming(u64),
+    Extracting,
+    Complete,
+    Cancelled,
+    Deleted,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Receipt {
+    offer: Offer,
+    status: Status,
+}
+
+fn key(sender: &str, destination: &str, id: &str) -> Result<String, Refusal> {
+    if sender.is_empty() || destination.is_empty() || !super::super::handoff::valid_id(id) {
+        return Err(Refusal::AccessDenied);
+    }
+    Ok(crate::sha256_hex(
+        &serde_json::to_vec(&(sender, destination, id)).map_err(|_| Refusal::InvalidManifest)?,
+    ))
+}
+
+fn plain(path: &Path, directory: bool) -> Result<bool, Refusal> {
+    match fs::symlink_metadata(path) {
+        Ok(m)
+            if !crate::fs::disk::linked(&m) && if directory { m.is_dir() } else { m.is_file() } =>
+        {
+            Ok(true)
+        }
+        Ok(_) => Err(Refusal::UnsafePath),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn directory(path: &Path) -> Result<Dir, Refusal> {
+    if !plain(path, true)? {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+        if let Err(e) = builder.create(path)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
+            return Err(e.into());
+        }
+    }
+    Dir::open(path)
+}
+
+// Control files have fixed names inside private directories. Refuse even
+// hard links before writing or truncating a resumed archive.
+fn writable(path: &Path) -> Result<File, Refusal> {
+    let mut opts = File::options();
+    opts.create(true).read(true).write(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600)
+            .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::custom_flags(&mut opts, 0x0020_0000);
+    let file = opts.open(path)?;
+    if stamp(&file)?.directory {
+        return Err(Refusal::UnsafePath);
+    }
+    Ok(file)
+}
+
+fn lock(dir: &Path) -> Result<File, Refusal> {
+    let file = writable(&dir.join(".lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+fn durable(path: &Path, bytes: &[u8]) -> Result<(), crate::server::Fault> {
+    // Disk-full retries run after the initiating call has dropped its guards.
+    let _guard = Dir::open(path.parent().unwrap())
+        .map_err(|_| crate::server::Fault::new("io", "Invalid attachment directory"))?;
+    tree::write_durable(path, |out| out.write_all(bytes))
+}
+
+impl Receipt {
+    fn new(offer: &Offer) -> Self {
+        Self {
+            offer: offer.clone(),
+            status: Status::Incoming(0),
+        }
+    }
+
+    fn save(&self, dir: &Path) -> Result<(), Refusal> {
+        let data = serde_json::to_vec(self).map_err(|_| Refusal::Io)?;
+        saves::write_kept_with(&dir.join(STATE), &data, durable).map_err(|_| Refusal::Io)?;
+        Ok(())
+    }
+
+    fn load(dir: &Path) -> Result<Option<Self>, Refusal> {
+        let path = dir.join(STATE);
+        if saves::waiting_content(&path).is_some() {
+            return Err(Refusal::Io);
+        }
+        if !plain(&path, false)? {
+            return Ok(None);
+        }
+        let file = Dir::open(dir)?.child(STATE)?;
+        if stamp(&file)?.bytes > RECORD_LIMIT {
+            return Err(Refusal::Integrity);
+        }
+        let receipt: Self =
+            serde_json::from_reader(file.take(RECORD_LIMIT)).map_err(|_| Refusal::Integrity)?;
+        receipt.offer.required_bytes()?;
+        Ok(Some(receipt))
+    }
+
+    fn remaining(&self) -> Result<u64, Refusal> {
+        let received = match self.status {
+            Status::Incoming(n) => n,
+            Status::Extracting => self.offer.archive_bytes,
+            _ => return Ok(0),
+        };
+        // Free bytes already exclude the committed prefix. Leave room for
+        // block rounding, directory entries, the receipt and its replacement.
+        if received > self.offer.archive_bytes {
+            return Err(Refusal::Integrity);
+        }
+        let overhead = (self.offer.totals.entries + 8) * 8192;
+        self.offer
+            .required_bytes()?
+            .checked_sub(received)
+            .and_then(|n| n.checked_add(overhead))
+            .ok_or(Refusal::InvalidManifest)
+    }
+
+    fn complete(&self) -> Reply {
+        Reply::Complete {
+            sha256: self.offer.sha256.clone(),
+            omitted: self.offer.omitted,
+        }
+    }
+}
+
+fn remove_archive(dir: &Path) -> Result<(), Refusal> {
+    let archive = dir.join(ARCHIVE);
+    if plain(&archive, false)? {
+        fs::remove_file(archive)?
+    }
+    Ok(())
+}
+
+fn remove_payload(dir: &Path) -> Result<(), Refusal> {
+    let output = dir.join(PAYLOAD);
+    if plain(&output, true)? {
+        fs::remove_dir_all(output)?
+    }
+    Ok(())
+}
+
+impl Store {
+    /// Supply the host's own profile, never a request argument.
+    pub fn new(profile: &Path) -> Self {
+        Self {
+            root: profile.join(FOLDER),
+            space: crate::disk::volume_space,
+        }
+    }
+
+    fn init(&self) -> Result<Dir, Refusal> {
+        let _profile = Dir::open(self.root.parent().ok_or(Refusal::UnsafePath)?)?;
+        directory(&self.root)
+    }
+
+    fn records(
+        &self,
+        mut visit: impl FnMut(String, Receipt) -> Result<(), Refusal>,
+    ) -> Result<(), Refusal> {
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| Refusal::UnsafePath)?;
+            if !is_sha256(&name) {
+                continue;
+            }
+            let _guard = Dir::open(&entry.path())?;
+            if let Some(receipt) = Receipt::load(&entry.path())? {
+                visit(name, receipt)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn capacity(&self, mine: &str, receipt: &Receipt) -> Result<(), Refusal> {
+        let mut reserved = 0u64;
+        self.records(|key, other| {
+            if key != mine {
+                reserved = reserved.saturating_add(other.remaining()?);
+            }
+            Ok(())
+        })?;
+        let (free, total) = (self.space)(&self.root).ok_or(Refusal::SpaceUnknown)?;
+        // Keep the same volume headroom as web uploads.
+        let keep = (total / 100).clamp(512 * 1024 * 1024, 2 * 1024 * 1024 * 1024);
+        let available = free.saturating_sub(keep).saturating_sub(reserved);
+        let required = receipt.remaining()?;
+        if required > available {
+            return Err(Refusal::InsufficientSpace {
+                required,
+                available,
+            });
+        }
+        Ok(())
+    }
+
+    pub async fn receive(
+        &self,
+        sender: &str,
+        destination: &str,
+        request: Request,
+    ) -> Result<Reply, Refusal> {
+        let key = key(sender, destination, &request.id)?;
+        let store = self.clone();
+        blocking(move || store.apply(&key, request)).await
+    }
+
+    fn apply(&self, key: &str, request: Request) -> Result<Reply, Refusal> {
+        request.validate()?;
+        let _root = self.init()?;
+        let dir = self.root.join(key);
+        // Lock order is always admission, then slot. Parts and extraction
+        // need only the slot. A refused offer creates no per-transfer files.
+        let _admission = if matches!(
+            request.command,
+            Command::Begin { .. } | Command::Resume { .. }
+        ) {
+            Some(lock(&self.root)?)
+        } else {
+            None
+        };
+        if !plain(&dir, true)? {
+            let Command::Begin { offer } = &request.command else {
+                return Err(Refusal::RestartRequired);
+            };
+            let receipt = Receipt::new(offer);
+            self.capacity(key, &receipt)?;
+            let _guard = directory(&dir)?;
+            let _slot = lock(&dir)?;
+            receipt.save(&dir)?;
+            return Ok(Reply::Ready { received: 0 });
+        }
+        let _guard = directory(&dir)?;
+        let _slot = lock(&dir)?;
+        let existing = Receipt::load(&dir)?;
+        let fresh = existing.is_none();
+        let mut receipt = match existing {
+            Some(receipt) => receipt,
+            None => match &request.command {
+                Command::Begin { offer } => Receipt::new(offer),
+                _ => return Err(Refusal::RestartRequired),
+            },
+        };
+        if let Command::Begin { offer } | Command::Resume { offer } = &request.command
+            && *offer != receipt.offer
+        {
+            return Err(Refusal::Integrity);
+        }
+        let received = match receipt.status {
+            Status::Incoming(n) => n,
+            Status::Extracting => {
+                // Crash before the publication record. Only this state owns
+                // an unfinished output tree, never infer ownership by name.
+                remove_payload(&dir)?;
+                receipt.offer.archive_bytes
+            }
+            Status::Complete => {
+                Dir::open(&dir.join(PAYLOAD))?;
+                // A crash after publication can leave only the redundant ZIP.
+                remove_archive(&dir)?;
+                return Ok(receipt.complete());
+            }
+            Status::Cancelled => {
+                remove_archive(&dir)?;
+                return Ok(Reply::Cancelled);
+            }
+            Status::Deleted => return Err(Refusal::Cancelled),
+        };
+        if matches!(request.command, Command::Cancel) {
+            receipt.status = Status::Cancelled;
+            receipt.save(&dir)?;
+            remove_archive(&dir)?;
+            return Ok(Reply::Cancelled);
+        }
+        let path = dir.join(ARCHIVE);
+        if fresh && (plain(&path, false)? || plain(&dir.join(PAYLOAD), true)?) {
+            return Err(Refusal::Integrity);
+        }
+        if received > 0 && !plain(&path, false)? {
+            return Err(Refusal::RestartRequired);
+        }
+        let mut file = writable(&path)?;
+        let len = file.metadata()?.len();
+        if received > receipt.offer.archive_bytes || len < received {
+            return Err(Refusal::RestartRequired);
+        }
+        // Drop the unacknowledged tail of a write interrupted before journal commit.
+        if len > received {
+            file.set_len(received)?
+        }
+        match &request.command {
+            Command::Begin { .. } | Command::Resume { .. } => {
+                self.capacity(key, &receipt)?;
+                if fresh {
+                    receipt.save(&dir)?
+                }
+                Ok(Reply::Ready { received })
+            }
+            Command::Part { offset, .. } => {
+                if *offset > received {
+                    return Err(Refusal::OutOfOrder { expected: received });
+                }
+                let data = request.part_bytes(&receipt.offer, *offset)?;
+                let end = *offset + data.len() as u64;
+                file.seek(SeekFrom::Start(*offset))?;
+                if *offset < received {
+                    if end > received {
+                        return Err(Refusal::OutOfOrder { expected: received });
+                    }
+                    let mut old = vec![0; data.len()];
+                    file.read_exact(&mut old)?;
+                    if old != data {
+                        return Err(Refusal::Integrity);
+                    }
+                    return Ok(Reply::Ready { received });
+                }
+                file.write_all(&data)?;
+                file.sync_data()?;
+                receipt.status = Status::Incoming(end);
+                receipt.save(&dir)?;
+                Ok(Reply::Ready { received: end })
+            }
+            Command::Finish => {
+                if received != receipt.offer.archive_bytes {
+                    return Err(Refusal::OutOfOrder { expected: received });
+                }
+                let staging = dir.join(PAYLOAD);
+                if plain(&staging, true)? {
+                    return Err(Refusal::UnsafePath);
+                }
+                self.capacity(key, &receipt)?;
+                receipt.status = Status::Extracting;
+                receipt.save(&dir)?;
+                fs::create_dir(&staging)?;
+                if let Err(e) = archive::extract(file, &receipt.offer, &staging) {
+                    fs::remove_dir_all(staging)?;
+                    return Err(e);
+                }
+                receipt.status = Status::Complete;
+                receipt.save(&dir)?;
+                remove_archive(&dir)?;
+                Ok(receipt.complete())
+            }
+            Command::Cancel => unreachable!(),
+        }
+    }
+
+    pub async fn list(&self, caller: &Caller) -> Result<Vec<Received>, Refusal> {
+        owner(caller)?;
+        let store = self.clone();
+        blocking(move || {
+            let _root = store.init()?;
+            let mut results = Vec::new();
+            store.records(|key, receipt| {
+                if receipt.status == Status::Complete {
+                    let directory = store.root.join(&key).join(PAYLOAD);
+                    Dir::open(&directory)?;
+                    results.push(Received {
+                        key,
+                        directory,
+                        totals: receipt.offer.totals,
+                    });
+                }
+                Ok(())
+            })?;
+            Ok(results)
+        })
+        .await
+    }
+
+    /// Resolve only a completed receipt for the authenticated message scope.
+    pub async fn delivered(
+        &self,
+        sender: &str,
+        destination: &str,
+        id: &str,
+    ) -> Result<Received, Refusal> {
+        let key = key(sender, destination, id)?;
+        let dir = self.root.join(&key);
+        blocking(move || {
+            let _guard = Dir::open(&dir)?;
+            let _slot = lock(&dir)?;
+            let receipt = Receipt::load(&dir)?.ok_or(Refusal::RestartRequired)?;
+            if receipt.status != Status::Complete {
+                return Err(Refusal::RestartRequired);
+            }
+            let directory = dir.join(PAYLOAD);
+            Dir::open(&directory)?;
+            Ok(Received {
+                key,
+                directory,
+                totals: receipt.offer.totals,
+            })
+        })
+        .await
+    }
+
+    pub async fn delete(&self, caller: &Caller, key: &str) -> Result<(), Refusal> {
+        owner(caller)?;
+        if !is_sha256(key) {
+            return Err(Refusal::UnsafePath);
+        }
+        let dir = self.root.join(key);
+        blocking(move || {
+            let _guard = Dir::open(&dir)?;
+            let _slot = lock(&dir)?;
+            let mut receipt = Receipt::load(&dir)?.ok_or(Refusal::RestartRequired)?;
+            match receipt.status {
+                Status::Complete => {
+                    receipt.status = Status::Deleted;
+                    receipt.save(&dir)?;
+                }
+                Status::Deleted => (),
+                _ => return Err(Refusal::RestartRequired),
+            }
+            remove_archive(&dir)?;
+            remove_payload(&dir)
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+#[path = "store_tests.rs"]
+mod tests;
