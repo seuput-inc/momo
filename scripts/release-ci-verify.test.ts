@@ -1176,17 +1176,17 @@ describe("release-ci-verify", () => {
 			derived.push(expandJobDisplayName(ci.jobs.native?.name, "native", { name }));
 		}
 
-		// mac caller job prefix + mac-checks.yml split native (4 legs)
+		// mac-checks.yml runs two Clippy jobs and three jobs with unit tests.
 		expect(ci.jobs.mac?.uses).toBe("./.github/workflows/mac-checks.yml");
 		const macCallerName = expandJobDisplayName(ci.jobs.mac?.name, "mac");
 		const macNativeMatrix = macChecks.jobs.native?.strategy?.matrix?.include ?? [];
-		expect(macNativeMatrix.length).toBe(4);
+		expect(macNativeMatrix).toHaveLength(5);
 		for (const item of macNativeMatrix) {
 			derived.push(
 				`${macCallerName} / ${expandJobDisplayName(macChecks.jobs.native?.name, "native", { name: item.name })}`,
 			);
 		}
-		expect(REQUIRED_CI_JOBS).toHaveLength(23);
+		expect(REQUIRED_CI_JOBS).toHaveLength(24);
 		expect([...REQUIRED_CI_JOBS].sort()).toEqual([...derived].sort());
 	});
 
@@ -1208,6 +1208,15 @@ describe("release-ci-verify", () => {
 		);
 		const macLegs = macNative.strategy.matrix.include.map(leg => ({ ...leg, os: macNative["runs-on"] }));
 		expect(macLegs.map(leg => `mac / native (${leg.name})`).sort()).toEqual([...REQUIRED_MAC_CI_JOBS].sort());
+
+		// An unsplit unit job also covers each crate once, but exceeded the Mac runner's 25-minute limit.
+		const release = yaml("workflows/release.yml").jobs;
+		const releaseMac = [release.native, release["native-mac-rest"]]
+			.flatMap(job => job.strategy.matrix.include as Leg[])
+			.filter(leg => leg.os === "macos-latest");
+		const macTests = macLegs.filter(leg => leg.checks === "unit" || leg.checks === "integration");
+		expect(macTests).toHaveLength(releaseMac.length);
+		expect(macTests).toEqual(expect.arrayContaining(releaseMac));
 
 		const byOs = new Map<string, Leg[]>();
 		for (const [job, legs] of [
@@ -1932,11 +1941,13 @@ describe("release-ci-verify", () => {
 				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
 				expect(res.verified, `missing ${required}`).toBe(false);
 			}
-			for (const conclusion of ["skipped", "failure", "cancelled", "neutral"]) {
-				const jobs = makeGreenJobs([{ name: "mac / native (macos arm64 unit)", conclusion }]);
-				const { fetchImpl } = api([r.parent], { [r.parent]: jobs });
-				const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
-				expect(res.verified, `mac native ${conclusion}`).toBe(false);
+			for (const name of REQUIRED_MAC_CI_JOBS) {
+				for (const conclusion of ["skipped", "failure", "cancelled", "neutral"]) {
+					const jobs = makeGreenJobs([{ name, conclusion }]);
+					const { fetchImpl } = api([r.parent], { [r.parent]: jobs });
+					const res = await verifyReleaseCi({ repository: REPO, sha: r.sha, token: "tok", fetchImpl, git: r.git });
+					expect(res.verified, `${name} ${conclusion}`).toBe(false);
+				}
 			}
 			// Only the parent's own run counts: a green run of another commit does not.
 			const other = released(RELEASE);
@@ -1950,7 +1961,7 @@ describe("release-ci-verify", () => {
 		it("never asks the parent after the exact SHA's lookup failed: a transient error is not a missing run", async () => {
 			const r = released(RELEASE);
 			const healthy = api([r.parent]);
-			// The parent's run is green with all 12 jobs; only the exact SHA's request fails.
+			// The parent's run is green with all required jobs. Only the exact SHA's request fails.
 			const failures: Array<[string, () => Response | Promise<Response>]> = [
 				["503", () => new Response("unavailable", { status: 503 })],
 				["502", () => new Response("bad gateway", { status: 502 })],

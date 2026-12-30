@@ -1,6 +1,5 @@
 # The macOS checks of a push to main and of a dispatched landing gate (`ci.yml -f mac=true`), one unit with two callers:
-# mac-main.yml (every push to main) and ci.yml's `mac` job (on dispatch). The callers decide when to run these
-# four jobs; `inputs` in a called workflow are its own, not the caller's.
+# mac-main.yml (on push) and ci.yml's `mac` job (on dispatch). The callers decide when these checks run.
 name: mac-checks
 
 on:
@@ -58,10 +57,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-  # release.yml's `native` on macOS arm64 (Linux and Windows run in ci.yml): split into parallel clippy (tests),
-  # clippy (targets), unit and integration/doc legs (release.yml also splits the unit tests by crate across three legs;
-  # the job names here are release-ci-verify.mjs's REQUIRED_MAC_CI_JOBS), plus the message box layout test of
-  # crates/shell on integration (with its own rust-cache).
+  # Match release.yml's two Clippy jobs and three groups of unit tests. Integration already builds the libraries
+  # momo_core needs. Keep momo_agentctl on its own and let the remaining group pick up new crates.
+  # All five names are required by release-ci-verify.mjs. Integration also runs docs and the shell layout test.
   native:
     name: native (${{ matrix.name }})
     runs-on: macos-latest
@@ -77,15 +75,21 @@ jobs:
             checks: clippy-lib-test
           - name: macos arm64 clippy (targets)
             checks: clippy-targets
-          - name: macos arm64 unit
+          - name: macos arm64 unit (agentctl)
             checks: unit
+            unit-crates: momo_agentctl
+          - name: macos arm64 unit (remaining crates)
+            checks: unit
+            unit-crates: "!momo_core,momo_agentctl"
           - name: macos arm64 integration
             checks: integration
+            unit-crates: momo_core
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/native-check
         with:
           checks: ${{ matrix.checks }}
+          unit-crates: ${{ matrix.unit-crates }}
       # Cache crates/shell dependencies separately so mac_alert never recompiles them cold on every run.
       - if: ${{ !cancelled() && matrix.checks == 'integration' }}
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3

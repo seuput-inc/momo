@@ -52,7 +52,8 @@ export const REQUIRED_CORE_CI_JOBS = Object.freeze([
 export const REQUIRED_MAC_CI_JOBS = Object.freeze([
 	"mac / native (macos arm64 clippy (tests))",
 	"mac / native (macos arm64 clippy (targets))",
-	"mac / native (macos arm64 unit)",
+	"mac / native (macos arm64 unit (agentctl))",
+	"mac / native (macos arm64 unit (remaining crates))",
 	"mac / native (macos arm64 integration)",
 ]);
 
