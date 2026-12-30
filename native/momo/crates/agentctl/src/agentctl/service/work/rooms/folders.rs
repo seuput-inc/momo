@@ -455,8 +455,27 @@ impl AgentControl {
             _ => None,
         };
         let mut request = version((&args.text, &paths, question));
+        // A successful hand-off consumes the mention in this chain. Keep the
+        // original binding for this chat, text, paths and question, but always
+        // compute the offered contents again before comparing a packed post.
+        let previous = || {
+            room.messages.iter().rev().find_map(|post| {
+                let files = post.member_files.as_ref()?;
+                let (input, packed) = files
+                    .request
+                    .split_once('.')
+                    .map_or((files.request.as_str(), false), |(input, _)| (input, true));
+                (post.author == bot.id
+                    && files.sender.is_none()
+                    && input == request
+                    && post_id(&room.id, caller, bot, args, &files.request)
+                        .is_ok_and(|id| id == post.id))
+                .then_some(packed)
+            })
+        };
+        let text = post_text(args.text.as_deref())?;
         let packed = if caller.device.is_none()
-            && self.sends_folders_away(room, bot, said, post_text(args.text.as_deref())?)
+            && previous().unwrap_or_else(|| self.sends_folders_away(room, bot, said, text))
         {
             let folders = Folders::pack(PathBuf::from(&caller.cwd), paths.clone())
                 .await

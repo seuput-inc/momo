@@ -2065,6 +2065,59 @@ async fn group_folder_waits_for_the_original_hosts_fresh_membership() {
 }
 
 #[tokio::test]
+async fn group_folder_answer_retries_keep_the_first_handoff_and_question() {
+    for explicit in [false, true] {
+        let pair = Pair::new().await;
+        let win = &pair.win;
+        win.post("@Ada first").await;
+        win.working(&["Ada"], 1).await;
+        let chat = win.thread("Ada");
+        let docs =
+            std::path::PathBuf::from(win.control.bot_named("Ada").unwrap().folder).join("docs");
+        std::fs::create_dir(&docs).unwrap();
+        let file = docs.join("note");
+        std::fs::write(&file, b"one").unwrap();
+        let mut post = json!({"action":"post","room":win.room,"text":"@Cy inspect",
+            "attachments":[{"path":"docs"}]});
+        if explicit {
+            post["request_id"] = json!("reply");
+        }
+        win.tool(&chat, post.clone()).await;
+        win.until("first handoff", |team| team.last().turns[0].delivered)
+            .await;
+        let first = win.last();
+        assert_eq!(first.root, 2);
+        assert_eq!(first.turns[0].bot, pair.mac.ids["Cy"]);
+        assert!(first.member_files.as_ref().unwrap().request.contains('.'));
+        win.tool(&chat, post.clone()).await;
+        assert_eq!(win.record().last_seq, first.seq);
+        assert_eq!(win.asked_there("roomAsk").len(), 1);
+
+        std::fs::write(&file, b"two").unwrap();
+        let tab = tab_id(&chat);
+        let changed = win.control.run(&tab, "momo_room", post.clone(), None).await;
+        assert_eq!(changed.is_error, explicit, "{}", changed.text);
+        if !explicit {
+            assert_ne!(win.last().id, first.id);
+            win.tool(&chat, post.clone()).await;
+        }
+        assert_eq!(win.record().last_seq, first.seq + u64::from(!explicit));
+        std::fs::write(&file, b"one").unwrap();
+        win.tool(&chat, post.clone()).await;
+        assert_eq!(win.record().last_seq, first.seq + u64::from(!explicit));
+
+        win.says("Ada", "NO_REPLY").await;
+        win.post("@Ada second").await;
+        win.working(&["Ada"], 2).await;
+        let second = win.last().seq;
+        let other = win.control.run(&tab, "momo_room", post, None).await;
+        assert_eq!(other.is_error, explicit, "{}", other.text);
+        assert_eq!(win.record().last_seq, second + u64::from(!explicit));
+        assert_eq!(win.last().root, second);
+    }
+}
+
+#[tokio::test]
 async fn group_folder_host_posts_new_contents_only_for_an_implicit_request() {
     let pair = Pair::new().await;
     let win = &pair.win;
