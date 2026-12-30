@@ -765,7 +765,7 @@ async fn the_files_a_bot_names_are_read_on_its_computer_by_whom_it_takes_message
         ),
         (
             "host.files.attachment",
-            json!({"rtab":tab,"held":"/nowhere/folder"}),
+            json!({"rtab":tab,"held":profile.join("missing-folder"),"copied":false,"file":false}),
         ),
         (
             "host.files.attachmentExport",

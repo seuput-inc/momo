@@ -228,7 +228,8 @@ pub(in crate::hub::desktop) async fn check(
         .await;
     }
     // A worker takes no folder before its first command is confirmed, and hands over only what its own call names.
-    let kept = json!({"rtab":tab,"held":"/nowhere/folder"});
+    let kept =
+        json!({"rtab":tab,"held":profile.join("missing-folder"),"copied":false,"file":false});
     let early = wire.request("host.files.attachment", kept.clone()).await;
     assert_eq!(early["error"]["code"], "remote_blocked", "{early}");
     let unnamed = wire
