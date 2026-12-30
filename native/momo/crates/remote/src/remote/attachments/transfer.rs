@@ -223,6 +223,8 @@ async fn attempt_one<S: Sink>(
     };
     let mut step = Step::Open;
     let mut accepted = false;
+    // Since when nothing moved. An answering receiver alone does not end it: the source may be the
+    // side that is away.
     let mut lost: Option<Instant> = None;
     let mut best = 0;
     let mut stalled = 0;
@@ -258,14 +260,6 @@ async fn attempt_one<S: Sink>(
             Ok(Answer { reply, directory }) => (reply, directory),
             Err(error) => (Reply::Refused { error }, None),
         };
-        if !matches!(
-            reply,
-            Reply::Refused {
-                error: Refusal::Disconnected
-            }
-        ) {
-            lost = None;
-        }
         let next = match reply {
             Reply::Refused {
                 error: Refusal::Disconnected,
@@ -293,6 +287,7 @@ async fn attempt_one<S: Sink>(
             }
             Reply::Extracting { written } => {
                 accepted = true;
+                lost = None;
                 progress(Progress::Unpacking {
                     written,
                     total: offer.totals.bytes,
@@ -325,6 +320,7 @@ async fn attempt_one<S: Sink>(
         if next > best {
             best = next;
             stalled = 0;
+            lost = None;
         } else if !matches!(step, Step::Open) {
             stalled += 1;
             if stalled > STALLED {

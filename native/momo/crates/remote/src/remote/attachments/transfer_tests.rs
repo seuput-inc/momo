@@ -400,33 +400,32 @@ async fn only_folders_inside_the_working_folder_are_read() {
         found,
         Ok((cwd.canonicalize().unwrap().join("file.txt"), true))
     );
-    // Something left out must not be named beside what arrives.
+    // A root that is left out is not named beside what arrives. Alone, it is refused.
     fs::create_dir_all(cwd.join("node_modules/x")).unwrap();
+    fs::create_dir_all(cwd.join(".ssh")).unwrap();
     fs::write(cwd.join("server.key"), "fixture").unwrap();
-    for (path, omitted) in [
-        (
-            "node_modules",
-            Omissions {
-                regenerable: 1,
-                ..Default::default()
-            },
-        ),
-        (
-            "server.key",
-            Omissions {
-                secrets: 1,
-                ..Default::default()
-            },
-        ),
-    ] {
-        let unsent = Folders::pack(cwd.clone(), vec!["docs".into(), path.into()])
-            .await
-            .err()
-            .unwrap();
-        assert_eq!(unsent.error, Refusal::NothingToSend { omitted });
-        assert_eq!(unsent.excluded.len(), 1);
-        assert_eq!(unsent.excluded[0].source, path);
-    }
+    let all = [".ssh", "file.txt", "node_modules", "server.key", "docs"];
+    let mixed = Folders::pack(cwd.clone(), all.map(str::to_owned).to_vec())
+        .await
+        .unwrap();
+    assert_eq!(mixed.names, ["file.txt", "docs"]);
+    assert_eq!(mixed.files, ["file.txt"]);
+    let left: Vec<_> = mixed.excluded.iter().map(|e| e.source.as_str()).collect();
+    assert_eq!(left, [".ssh", "node_modules", "server.key"]);
+    let unsent = Folders::pack(
+        cwd.clone(),
+        vec!["server.key".into(), "node_modules".into()],
+    )
+    .await
+    .err()
+    .unwrap();
+    let omitted = Omissions {
+        secrets: 1,
+        regenerable: 1,
+        links: 0,
+    };
+    assert_eq!(unsent.error, Refusal::NothingToSend { omitted });
+    assert_eq!(unsent.excluded.len(), 2);
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(outer.path().join("work-other"), cwd.join("link")).unwrap();
@@ -490,4 +489,52 @@ async fn what_stays_behind_is_named_only_to_the_sender() {
     assert!(matches!(unsent.error, Refusal::NothingToSend { .. }));
     assert!(unsent.local_reason().contains("keys/id_rsa"));
     assert!(!unsent.error.reason().contains("id_rsa"));
+}
+
+/// A source on another device whose link fails for `lost` reads after its first part.
+struct Away {
+    packed: Packed,
+    reads: usize,
+    lost: std::ops::Range<usize>,
+}
+
+impl Source for Away {
+    fn offer(&self) -> &Offer {
+        self.packed.offer()
+    }
+    async fn read(&mut self, offset: u64, bytes: usize) -> Result<Vec<u8>, Refusal> {
+        self.reads += 1;
+        if self.lost.contains(&(self.reads - 1)) {
+            return Err(Refusal::Disconnected);
+        }
+        self.packed.read(offset, bytes).await
+    }
+}
+
+#[tokio::test]
+async fn a_source_that_stays_away_ends_the_call_though_the_receiver_answers() {
+    let (from, to) = (folder(true), tempfile::tempdir().unwrap());
+    let wire = Wire::new(to.path(), &[]);
+    let away = async |lost| Away {
+        packed: pack(from.path()).await,
+        reads: 0,
+        lost,
+    };
+    let mut gone = away(1..usize::MAX).await;
+    let ended = tokio::time::timeout(Duration::from_secs(20), send(&mut gone, &wire)).await;
+    assert_eq!(ended.expect("it gives up"), Err(Refusal::Disconnected));
+    let seen = wire.seen();
+    assert_eq!(seen.iter().filter(|op| *op == "part").count(), 1);
+    assert!(seen.iter().filter(|op| *op == "resume").count() > 4);
+    assert!(!seen.contains(&"cancel".into()), "the part stays");
+    assert_eq!(copies(to.path()), 0);
+
+    // The next call goes on from there, and a link that comes back in time costs nothing.
+    let mut back = away(1..8).await;
+    let parts = back.offer().archive_bytes.div_ceil(PART_BYTES) as usize;
+    let done = send(&mut back, &wire).await.unwrap();
+    assert!(Path::new(&done.directory).join("docs/data.bin").is_file());
+    let sent = wire.seen().iter().filter(|op| *op == "part").count();
+    assert_eq!(sent, parts - 1, "nothing is sent twice");
+    assert_eq!(copies(to.path()), 1);
 }
