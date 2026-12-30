@@ -34,7 +34,18 @@ impl PartialEq for Scratch {
 
 impl Eq for Scratch {}
 
-fn marker_name(session: &str) -> String {
+/// Issuance and disk care must agree on the complete local conversation key.
+pub fn session_key(
+    profile: &Path,
+    backend: super::BackendId,
+    account: Option<&str>,
+    session: &str,
+) -> Option<String> {
+    (!session.is_empty())
+        .then(|| serde_json::json!([profile, backend, account, session]).to_string())
+}
+
+pub fn marker_name(session: &str) -> String {
     format!("session-{}", crate::sha256_hex(session.as_bytes()))
 }
 

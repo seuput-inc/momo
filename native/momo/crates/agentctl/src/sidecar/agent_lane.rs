@@ -3420,8 +3420,12 @@ impl AgentBackend {
 
     fn scratch_key(&self, session: &str) -> Option<String> {
         let profile = self.accounts_override.as_ref()?.user_data();
-        (!session.is_empty())
-            .then(|| json!([profile, self.backend, self.account_id, session]).to_string())
+        crate::agent::worker_scratch::session_key(
+            profile,
+            self.backend,
+            self.account_id.as_deref(),
+            session,
+        )
     }
 
     pub(super) fn bind_scratch(&self, session: &str) {
