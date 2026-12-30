@@ -196,6 +196,10 @@ pub struct MemberFiles {
     pub sender: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<String>,
+    /// A remote caller tab held by the room host. The pool pins this sender
+    /// to both the authenticated device and its original conversation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept_sender: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner: Option<OwnerFolders>,
     #[serde(

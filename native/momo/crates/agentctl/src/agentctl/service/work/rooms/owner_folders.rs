@@ -240,6 +240,7 @@ impl AgentControl {
             paths,
             sender: sender.map(str::to_owned),
             receipt: None,
+            kept_sender: None,
             owner: Some(OwnerFolders {
                 plan: plan.into(),
                 copied,

@@ -151,7 +151,132 @@ impl wire::Sink for RoomSink {
     }
 }
 
+// The first folderKeep callback returns only the common summary. Rebuild
+// counts with that same formatter. Never relay arbitrary text as a notice.
+fn kept_counts(answer: &Value) -> Option<wire::Omissions> {
+    if let Some(counts) = answer.get("omitted") {
+        return serde_json::from_value(counts.clone()).ok();
+    }
+    let mut counts = wire::Omissions::default();
+    if answer["leftOut"].is_null() {
+        return Some(counts);
+    }
+    let summary = answer["leftOut"].as_str()?;
+    for part in summary.split(", ") {
+        let n = part.split_once(' ')?.0.parse().ok()?;
+        if (wire::Omissions {
+            secrets: n,
+            ..Default::default()
+        })
+        .summary()
+            == part
+        {
+            counts.secrets = n;
+        } else if (wire::Omissions {
+            links: n,
+            ..Default::default()
+        })
+        .summary()
+            == part
+        {
+            counts.links = n;
+        } else {
+            counts.regenerable = n;
+        }
+    }
+    (counts.summary() == summary).then_some(counts)
+}
+
+struct MemberPostInput<'a> {
+    id: &'a str,
+    request: String,
+    paths: Vec<String>,
+}
+
 impl AgentControl {
+    async fn keep_tab_folders(
+        &self,
+        room: &RoomRecord,
+        caller: &ControlTab,
+        bot: &Member,
+        device: &str,
+        input: MemberPostInput<'_>,
+    ) -> R<MemberFiles> {
+        let MemberPostInput { id, request, paths } = input;
+        let gate = self.room_post_gate(&room.id, id);
+        let _guard = gate.lock().await;
+        let target = json!({"kind":"post","room":room.id,"bot":bot.id,"id":id,"request":request,"said":"unasked"});
+        let current = || {
+            let live = self.host.state();
+            if !(1..=FILES_MAX).contains(&paths.len())
+                || caller.session_path.is_none()
+                || live.outside_callers.contains_key(&caller.tab_id)
+                || !live
+                    .tabs
+                    .iter()
+                    .any(|t| caller.pin().held_by(t) && t.cwd == caller.cwd)
+                || !self
+                    .across()
+                    .copies
+                    .bot_in_folder(device, &caller.cwd)
+                    .is_some_and(|b| {
+                        b["id"] == bot.id
+                            && b["paused"] != true
+                            && b["sessions"].as_array().is_some_and(|sessions| {
+                                sessions.iter().any(|s| {
+                                    s == caller.session_path.as_deref().unwrap_or_default()
+                                })
+                            })
+                    })
+            {
+                return fail("The paired posting chat changed.");
+            }
+            self.room_attachment_check(&target, device, "the posting computer")
+        };
+        let check = current()?;
+        if check["posted"] == true {
+            return self
+                .rooms()
+                .find(&room.id)
+                .and_then(|r| r.messages.iter().find(|p| p.id == id)?.member_files.clone())
+                .ok_or_else(|| Fail::other("The group no longer has that post."));
+        }
+        let destination = scope(&target);
+        let args = json!({"callerTabId":caller.tab_id,"callerExpected":caller.pin(),
+            "paths":paths,"destination":destination});
+        let answer: Value = self.host.ask("folderKeep", args).await?;
+        let failed = || Fail::other("The group did not confirm the paired folders.");
+        let sender = answer["sender"].as_str().ok_or_else(failed)?;
+        let bound: Value = serde_json::from_str(sender).map_err(|_| failed())?;
+        let place = json!(["group", destination]).to_string();
+        if answer["ok"] != true
+            || answer["copied"] != true
+            || bound[0] != device
+            || answer["destination"] != place
+            || !answer["folders"].as_array().is_some_and(|rows| {
+                rows.len() == paths.len() && rows.iter().all(|f| f["file"] == false)
+            })
+        {
+            return Err(failed());
+        }
+        let receipt = answer["id"].as_str().ok_or_else(failed)?;
+        let (_, received) = self.received_at(sender, &place, receipt).await?;
+        if received.len() != paths.len() || current()?["roster"] != check["roster"] {
+            return Err(failed());
+        }
+        let omitted = kept_counts(&answer).ok_or_else(failed)?;
+        Ok(MemberFiles {
+            paths: received,
+            request,
+            sender: Some(device.into()),
+            receipt: Some(receipt.into()),
+            kept_sender: Some(sender.into()),
+            owner: None,
+            omitted,
+            targets: Default::default(),
+        })
+    }
+
     pub(super) fn group_store(&self) -> R<Store> {
         let root = self.room_files()?;
         Ok(Store::new(root.parent().ok_or_else(|| {
@@ -249,7 +374,13 @@ impl AgentControl {
             return fail("Missing received group folders.");
         };
         let target = json!({"kind":"post","room":room,"bot":post.author,"id":post.id,"request":files.request});
-        let (root, paths) = self.received_folders(sender, &target, receipt).await?;
+        let (root, paths) = match &files.kept_sender {
+            Some(kept) => {
+                self.received_at(kept, &json!(["group", scope(&target)]).to_string(), receipt)
+                    .await?
+            }
+            None => self.received_folders(sender, &target, receipt).await?,
+        };
         if paths != files.paths {
             return fail("The received group folders changed.");
         }
@@ -338,7 +469,21 @@ impl AgentControl {
             }
             _ => return fail("Post attachments from this group's own chat or the bot's Home."),
         };
-        let paths = self.checked_post_paths(caller, bot, args).await?;
+        let paths = if caller.device.is_some() {
+            args.attachments
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|item| {
+                    item.path
+                        .clone()
+                        .filter(|p| !p.trim().is_empty() && item.image.is_none())
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| Fail::other("A group folder attachment needs one path."))?
+        } else {
+            self.checked_post_paths(caller, bot, args).await?
+        };
         let (id, request) = post_key(
             &room.id,
             caller,
@@ -350,6 +495,31 @@ impl AgentControl {
                 _ => None,
             },
         )?;
+        let files = if let Some(device) = caller.device.as_deref() {
+            self.keep_tab_folders(
+                room,
+                caller,
+                bot,
+                device,
+                MemberPostInput {
+                    id: &id,
+                    request,
+                    paths,
+                },
+            )
+            .await?
+        } else {
+            MemberFiles {
+                paths,
+                request,
+                sender: None,
+                receipt: None,
+                kept_sender: None,
+                owner: None,
+                omitted: Default::default(),
+                targets: Default::default(),
+            }
+        };
         let current = self.rooms().find(&room.id).cloned();
         if !current.is_some_and(|r| {
             r.id == room.id
@@ -363,15 +533,7 @@ impl AgentControl {
             said,
             MemberPost {
                 id: Some(id),
-                files: Some(MemberFiles {
-                    paths,
-                    request,
-                    sender: None,
-                    receipt: None,
-                    owner: None,
-                    omitted: Default::default(),
-                    targets: Default::default(),
-                }),
+                files: Some(files),
                 ..Default::default()
             },
         ))
@@ -572,6 +734,7 @@ impl AgentControl {
             sender: Some(device.into()),
             paths,
             receipt: Some(receipt.into()),
+            kept_sender: None,
             owner: None,
             omitted: serde_json::from_value(request["omitted"].clone())
                 .map_err(|_| Fail::other("Missing attachment counts."))?,

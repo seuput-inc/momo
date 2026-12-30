@@ -2089,13 +2089,6 @@ async fn owner_group_folder_checks_the_host_receipt_before_posting_or_forwarding
 async fn owner_group_folder_reaches_a_remote_member_only_from_completed_copies() {
     use momo_remote::remote::attachments::{self as wire, Folders};
     use momo_remote::web::uploads::LOCAL_DEVICE;
-    #[derive(Clone)]
-    struct Local(wire::Store, String);
-    impl wire::Sink for Local {
-        async fn ask(&self, step: wire::Request) -> Result<wire::Answer, wire::Refusal> {
-            Ok(self.0.answer(LOCAL_DEVICE, &self.1, step).await)
-        }
-    }
     let pair = Pair::new().await;
     let (win, mac) = (&pair.win, &pair.mac);
     let root = pair.roots[0].0.canonicalize().unwrap();
@@ -2103,7 +2096,11 @@ async fn owner_group_folder_reaches_a_remote_member_only_from_completed_copies()
     let check = win.control.bots_command(post.clone()).await.unwrap();
     assert_eq!(check["remote"], true);
     let plan = check["plan"].as_str().unwrap();
-    let sink = Local(wire::Store::new(&pair.roots[0].0), plan.into());
+    let sink = LocalStore(
+        wire::Store::new(&pair.roots[0].0),
+        plan.into(),
+        LOCAL_DEVICE.into(),
+    );
     let mut receipts = Vec::new();
     for name in ["manuals", "drawings"] {
         std::fs::create_dir(root.join(name)).unwrap();
@@ -2148,4 +2145,90 @@ async fn owner_group_folder_reaches_a_remote_member_only_from_completed_copies()
     assert!(!mail[0].contains(root.to_str().unwrap()) && !mail[0].contains(".env"));
     assert!(win.questions("Ada").is_empty() && win.questions("Bo").is_empty());
     assert_eq!(win.asked_there("roomAsk").len(), 1);
+}
+
+#[derive(Clone)]
+struct LocalStore(momo_remote::remote::attachments::Store, String, String);
+impl momo_remote::remote::attachments::Sink for LocalStore {
+    async fn ask(
+        &self,
+        step: momo_remote::remote::attachments::Request,
+    ) -> Result<momo_remote::remote::attachments::Answer, momo_remote::remote::attachments::Refusal>
+    {
+        Ok(self.0.answer(&self.2, &self.1, step).await)
+    }
+}
+#[tokio::test]
+async fn a_paired_tab_group_folder_is_kept_by_the_host_before_posting() {
+    use momo_remote::remote::attachments::{self as wire, Folders};
+    let root = Scratch::new();
+    accounts(&root);
+    let chats = Chats::default();
+    let answer = Arc::new(Mutex::new(json!({"ok":false})));
+    let response = answer.clone();
+    let ordinary = fake(&chats);
+    let (control, asked) = rig_files(
+        world(&chats),
+        Caps::default(),
+        &kept_files(&root),
+        bots_main(Mails::default(), move |method, args| {
+            if method == "folderKeep" {
+                Some(response.lock().unwrap().clone())
+            } else {
+                ordinary(method, args)
+            }
+        }),
+    );
+    let team = Team::over(control, asked, chats, &["Ada"]).await;
+    team.rex(&["Ada", "Rex"]).await;
+    let world = json!({"enabled":true,"manageEnabled":true,"scheduleDevices":[""],
+        "tabs":[tab("home",json!({"cwd":"/h/rex","device":"dev-a","sessionPath":"/h/rex.jsonl"}))],
+        "windowOf":{"home":"w"}});
+    crate::ports::apply_state(team.control.host.port(), 50, &world.to_string()).unwrap();
+    let args = json!({"action":"post","room":"Team","text":"@Ada look","attachments":[{"path":"docs"}],"request_id":"paired-post"});
+    let send = || team.control.run("home", "momo_room", args.clone(), None);
+    let failed = send().await;
+    assert!(failed.is_error);
+    assert_eq!(team.record().last_seq, 0);
+    let call = team
+        .asked
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(method, _)| method == "folderKeep")
+        .map(|(_, args)| args.clone())
+        .expect(&failed.text);
+    assert_eq!(call["callerExpected"]["device"], "dev-a");
+    let sender = json!(["dev-a", "session-digest"]).to_string();
+    let destination = json!(["group", call["destination"]]).to_string();
+    let source = Scratch::new();
+    std::fs::create_dir(source.0.join("docs")).unwrap();
+    std::fs::write(source.0.join("docs/a.txt"), b"contents").unwrap();
+    std::fs::write(source.0.join("docs/.env"), b"excluded").unwrap();
+    let mut folders = Folders::pack(source.0.clone(), vec!["docs".into()])
+        .await
+        .unwrap();
+    let sink = LocalStore(
+        wire::Store::new(&root.0),
+        destination.clone(),
+        sender.clone(),
+    );
+    let done = wire::deliver(
+        &mut folders.packed,
+        &sink,
+        &sender,
+        &destination,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    *answer.lock().unwrap() = json!({"ok":true,"copied":true,"sender":sender,"destination":destination,
+        "folders":[{"file":false}],"id":done.id,"leftOut":done.omitted.summary()});
+    let posted = send().await;
+    assert!(!posted.is_error, "{}", posted.text);
+    team.working(&["Ada"], 1).await;
+    let mail = &team.questions("Ada")[0];
+    assert!(mail.contains("received-attachments") && !mail.contains("/h/rex"));
+    assert!(mail.contains("1 possible secret") && !mail.contains(".env"));
 }

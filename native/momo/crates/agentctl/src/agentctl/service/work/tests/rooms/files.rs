@@ -504,6 +504,7 @@ fn with_folder(path: &str, request: &str) -> crate::agentctl::service::work::roo
             paths: vec![path.into()],
             sender: None,
             receipt: None,
+            kept_sender: None,
             owner: None,
             omitted: Default::default(),
             request: request.into(),
@@ -739,9 +740,13 @@ async fn a_group_folder_tool_post_opens_only_the_named_members_first_room_chat()
     let folder = PathBuf::from(team.control.bot_named("Ada").unwrap().folder).join("docs");
     std::fs::create_dir(&folder).unwrap();
     assert!(team.record().threads.is_empty());
-    let post = json!({"action":"post","room":team.room,"text":"@Bo inspect","requestId":"first",
+    let post = json!({"action":"post","room":team.room,"text":"@Bo inspect","request_id":"first",
         "attachments":[{"path":"docs"}]});
-    team.tool(&ada, post.clone()).await;
+    let parsed = crate::agentctl::service::desktop::args::parse(
+        &json!({"tool":"momo_room","args":post,"loose":true}),
+    );
+    assert_eq!(parsed["ok"], true, "{parsed}");
+    team.tool(&ada, parsed["args"].clone()).await;
     team.working(&["Bo"], 1).await;
     team.tool(&ada, post.clone()).await;
     assert_eq!(team.record().threads.len(), 1);
