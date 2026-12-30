@@ -10,7 +10,7 @@ A bot has one home chat and a folder on its own computer. The default folder is 
 - `list` — each bot with its folder, home chat, pause, specialty, open items and the items waiting on the owner.
 - `home_chat` — return the current home session path for `bot` (name or id), creating the home if needed. Repeated calls return the same home.
 - `new_chat` is a legacy alias of `home_chat`. It returns the same session.
-- `workers` — from the bot’s own chat, list its workers visible to the caller.
+- `workers` — from the bot’s own chat, list its workers visible to the caller. A whole list is an array. `{partial: true, notices, workers}` leaves out workers on a paired computer that could not confirm which sessions agents may see: never assign, reassign, close or clean up work because a worker is missing there. If such a gap leaves no confirmed worker, the call fails.
 - `restart_self` interrupts the current turn and reloads this bot chat. When MCP cannot respond after repeated connection failures, run the recovery command by itself. Use `"$MOMO_CLI_COMMAND" bot restart-self` in a POSIX shell, `& $env:MOMO_CLI_COMMAND bot restart-self` in PowerShell or `"%MOMO_CLI_COMMAND%" bot restart-self` in cmd. It accepts no target.
 - `pause` / `resume` — `bot` (name or id). A paused bot takes nothing: a send to one of its chats, a routine's wake-up and a hand-over are refused ("The bot <name> is paused"), and reports to it are held. `resume` hands each held report over once.
 - `set` — `bot`, `model` (its default for chats and routines, `""` = omp's default), `auto_approve` (its routines run every tool without asking), `stale_days` (an open item untouched this long reads stale; `0` never), `reach` (paired devices whose agents may message it; `[]` = this computer only).

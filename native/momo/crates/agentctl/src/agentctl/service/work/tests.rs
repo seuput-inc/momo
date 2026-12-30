@@ -25,6 +25,7 @@ mod rooms;
 mod skills;
 mod wave2;
 mod worker_opener;
+mod workers_offline;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
