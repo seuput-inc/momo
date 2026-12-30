@@ -757,6 +757,8 @@ export type BotsRequest =
 	/** The owner's post; `messageId` makes a resend post once. `attachments`: finished uploads of this page's device. */
 	| {
 			action: "roomPost";
+			/** Completed desktop previews bound to this post. */
+			folders?: { selectionId: string }[];
 			id: string;
 			device?: string;
 			text: string;

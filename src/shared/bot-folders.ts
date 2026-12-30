@@ -1,6 +1,7 @@
 /** Desktop owner calls only. Paths and exclusions in a preview stay on the picking computer. */
 export type FolderTarget =
-	{ tabId: string; botId: string | null; device: string | null } | { roomId: string; device: string | null };
+	| { tabId: string; botId: string | null; device: string | null }
+	| { roomId: string; device: string | null; messageId: string; text: string };
 
 export interface PickedFolder {
 	selectionId: string;
@@ -51,7 +52,7 @@ export interface FolderScan {
 	target: FolderTarget;
 	/** Exact source names from earlier scans of this selection. */
 	includeDirs: string[];
-	/** Current draft paths, for counting previous folder copies in this send. */
+	/** Current draft paths (completed selection IDs for rooms), for counting previous folder copies in this send. */
 	previousPaths?: string[];
 }
 
@@ -75,7 +76,8 @@ export type FolderStatus =
 	| { phase: "packing" | "reconnecting" }
 	| { phase: "sending"; sent: number; total: number }
 	| { phase: "unpacking"; written: number; total: number }
-	| { phase: "complete"; kind: "local" | "remote"; path: string; omitted: FolderOmissions }
+	| { phase: "complete"; kind: "local" | "remote"; path: string; selectionId?: never; omitted: FolderOmissions }
+	| { phase: "complete"; kind: "local" | "remote"; selectionId: string; path?: never; omitted: FolderOmissions }
 	| { phase: "failed"; error: FolderError };
 
 export interface ReceivedFolder {
