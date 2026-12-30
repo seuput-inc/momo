@@ -94,7 +94,7 @@ impl RoomSink {
         if !self.current() {
             return fail("The group attachment destination changed.");
         }
-        let mut folders = Folders::pack(cwd, paths).await.map_err(|e| {
+        let folders = Folders::pack(cwd, paths).await.map_err(|e| {
             Fail::Tool(if self.caller.is_some() {
                 e.local_reason()
             } else {
@@ -102,13 +102,13 @@ impl RoomSink {
             })
         })?;
         let notice = wire::left_out(&folders.excluded);
-        if self.target["author"] == "owner" && notice.is_some() {
-            // A confirmed owner selection must never lose more entries on its next hop.
-            return fail("The confirmed folders cannot be forwarded intact.");
-        }
+        Ok((self.send_packed(folders.packed).await?, notice))
+    }
+
+    async fn send_packed(&self, mut packed: wire::Packed) -> R<wire::Delivered> {
         let destination = scope(&self.target);
         let done = wire::deliver(
-            &mut folders.packed,
+            &mut packed,
             self,
             &destination,
             &version((&self.device, &destination)),
@@ -120,7 +120,7 @@ impl RoomSink {
         if !self.current() {
             return fail("The group attachment destination changed.");
         }
-        Ok((done, notice))
+        Ok(done)
     }
 }
 
@@ -792,8 +792,52 @@ impl AgentControl {
         if sources.is_empty() {
             return fail("There is no confirmed folder copy for this computer.");
         }
+        // Check every received archive before the first member receives bytes.
+        // The very same open archives go to deliver, with no second path lookup.
+        let mut verified = Vec::new();
+        let mut omitted = wire::Omissions::default();
+        if let Some(owner) = &files.owner {
+            let sender = files
+                .sender
+                .as_deref()
+                .unwrap_or(momo_remote::web::uploads::LOCAL_DEVICE);
+            let store = self.group_store()?;
+            for ((root, paths), id) in sources.iter().zip(&owner.proofs) {
+                let failed = || Fail::other("The confirmed folders cannot be forwarded intact.");
+                let folders = Folders::pack(root.clone(), paths.clone())
+                    .await
+                    .map_err(|_| failed())?;
+                let wire::Reply::Complete {
+                    sha256,
+                    omitted: counts,
+                } = store
+                    .receive(
+                        sender,
+                        &owner.plan,
+                        wire::Request {
+                            id: id.clone(),
+                            command: wire::Command::Finish,
+                        },
+                    )
+                    .await
+                    .map_err(|_| failed())?
+                else {
+                    return Err(failed());
+                };
+                if !folders.excluded.is_empty() || folders.packed.offer.sha256 != sha256 {
+                    return Err(failed());
+                }
+                omitted.add_counts(counts);
+                verified.push(folders.packed);
+            }
+            if omitted != files.omitted {
+                return fail("The group attachment counts changed.");
+            }
+        } else {
+            omitted = files.omitted;
+        }
+        let mut verified = verified.into_iter();
         let mut receipts = Vec::new();
-        let mut omitted = files.omitted;
         for (part, (root, paths)) in sources.into_iter().enumerate() {
             let mut route = target.clone();
             route["part"] = json!(part);
@@ -804,7 +848,16 @@ impl AgentControl {
                 question: Some(ask.clone()),
                 caller: None,
             };
-            let (done, _) = sink.send(root, paths).await?;
+            let done = if files.owner.is_some() {
+                sink.send_packed(
+                    verified
+                        .next()
+                        .ok_or_else(|| Fail::other("Missing verified group folder."))?,
+                )
+                .await?
+            } else {
+                sink.send(root, paths).await?.0
+            };
             receipts.push(done.id);
             omitted.add_counts(done.omitted);
         }

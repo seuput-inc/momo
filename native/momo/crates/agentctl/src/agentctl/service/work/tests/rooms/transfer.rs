@@ -2232,3 +2232,122 @@ async fn a_paired_tab_group_folder_is_kept_by_the_host_before_posting() {
     assert!(mail.contains("received-attachments") && !mail.contains("/h/rex"));
     assert!(mail.contains("1 possible secret") && !mail.contains(".env"));
 }
+
+/// The desktop selection is the only approval in this test. The room receives
+/// an opaque receipt, never the list of names or an approval capability.
+async fn selected_owner_folder(pair: &Pair, approve: bool) -> (Value, std::path::PathBuf) {
+    use momo_remote::remote::attachments::{self as wire, Selection};
+    use momo_remote::web::uploads::LOCAL_DEVICE;
+    let win = &pair.win;
+    let root = pair.roots[0].0.canonicalize().unwrap();
+    let folder = root.join("project");
+    std::fs::create_dir_all(folder.join("target")).unwrap();
+    std::fs::create_dir(folder.join("node_modules")).unwrap();
+    for (name, data) in [
+        ("readme", "original"),
+        (".env", "approved"),
+        ("target/output", "included"),
+        ("node_modules/cache", "unselected"),
+    ] {
+        std::fs::write(folder.join(name), data).unwrap();
+    }
+    let mut post = json!({"action":"roomFolderPlan","id":win.room,"messageId":"owner-selection","text":"@Cy review"});
+    let checked = win.control.bots_command(post.clone()).await.unwrap();
+    let plan = checked["plan"].as_str().unwrap();
+    let id = "preview-owner";
+    let included = if approve {
+        vec!["project/target".to_string()]
+    } else {
+        Vec::new()
+    };
+    let selection = Selection::scan(
+        root,
+        vec!["project".into()],
+        included.into_iter().collect(),
+        id.into(),
+        plan.into(),
+    )
+    .await
+    .unwrap();
+    let mut packed = if approve {
+        let desktop =
+            serde_json::from_value(json!({"window":1,"key":"w1","nativeWindow":true})).unwrap();
+        selection
+            .pack_confirmed(&desktop, id, plan, &["project/.env".into()])
+            .await
+            .unwrap()
+    } else {
+        selection.pack().await.unwrap()
+    };
+    let sink = LocalStore(
+        wire::Store::new(&pair.roots[0].0),
+        plan.into(),
+        LOCAL_DEVICE.into(),
+    );
+    let done = wire::deliver(
+        &mut packed,
+        &sink,
+        LOCAL_DEVICE,
+        plan,
+        wire::Timing::default(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    let copy = std::path::PathBuf::from(done.directory).join("project");
+    assert_eq!(copy.join(".env").exists(), approve);
+    assert_eq!(copy.join("target/output").exists(), approve);
+    assert!(!copy.join("node_modules").exists());
+    post["action"] = json!("roomPost");
+    post["folderPlan"] = json!(plan);
+    post["folders"] = json!([{"transferId":done.id,"omitted":done.omitted}]);
+    (post, copy)
+}
+
+#[tokio::test]
+async fn owner_selection_never_delivers_only_part_of_a_confirmed_folder() {
+    let pair = Pair::new().await;
+    let (post, copy) = selected_owner_folder(&pair, true).await;
+    let win = &pair.win;
+    win.control.bots_command(post).await.unwrap();
+    win.until("owner selection settled", |team| {
+        let last = team.last();
+        let t = &last.turns[0];
+        t.delivered || !t.open()
+    })
+    .await;
+    let last = win.last();
+    assert_eq!(last.turns[0].state, "failed");
+    assert_eq!(
+        last.turns[0].error.as_deref(),
+        Some("The confirmed folders cannot be forwarded intact.")
+    );
+    assert!(!last.turns[0].delivered);
+    assert!(win.asked_there("roomAttachmentStep").is_empty());
+    assert!(win.asked_there("roomAsk").is_empty());
+    assert_eq!(std::fs::read(copy.join(".env")).unwrap(), b"approved");
+    assert_eq!(
+        std::fs::read(copy.join("target/output")).unwrap(),
+        b"included"
+    );
+    assert!(!copy.join("node_modules").exists());
+}
+
+#[tokio::test]
+async fn owner_selection_never_relays_a_changed_received_file() {
+    let pair = Pair::new().await;
+    let (post, copy) = selected_owner_folder(&pair, false).await;
+    std::fs::write(copy.join("readme"), b"modified").unwrap();
+    let win = &pair.win;
+    if win.control.bots_command(post).await.is_ok() {
+        win.until("changed copy settled", |team| {
+            let last = team.last();
+            let t = &last.turns[0];
+            t.delivered || !t.open()
+        })
+        .await;
+        assert!(!win.last().turns[0].delivered);
+    }
+    assert!(win.asked_there("roomAttachmentStep").is_empty());
+    assert!(win.asked_there("roomAsk").is_empty());
+}
