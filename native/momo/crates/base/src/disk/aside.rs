@@ -59,6 +59,13 @@ pub(super) fn readers<'a>(
     }
 }
 
+/// Whether anything in a build is open, asked of the build itself: Windows lists neither open files nor working
+/// folders by path, so there each file and folder is tried. `processes_in` and `readers` answer elsewhere.
+#[cfg(windows)]
+pub(super) fn in_use(folder: (&Path, &str), locked: bool, scope: &Scope) -> bool {
+    at::in_use(folder, locked, scope).unwrap_or(true)
+}
+
 /// Use the same view of Git's ignored entries at inspection and just before removal.
 pub(super) fn build_entries(root: &Path, ignored: Vec<String>) -> Vec<String> {
     #[cfg(unix)]
@@ -221,7 +228,14 @@ impl SetAside {
         self.worktree.parent().unwrap_or(&self.worktree)
     }
 
-    fn take(&mut self, candidate: Candidate) -> Result<(), String> {
+    fn take(
+        &mut self,
+        #[cfg_attr(not(windows), allow(unused_mut))] mut candidate: Candidate,
+    ) -> Result<(), String> {
+        // Windows moves no folder with an open file in it, ours too. A build that starts now has files open there and
+        // stops the move, or wrote after `cutoff`, which `settle` sees.
+        #[cfg(windows)]
+        candidate._locks.clear();
         let kept = |why: &dyn std::fmt::Display| format!("{}: {why}", candidate.entry);
         let token = super::random_token().map_err(|fault| kept(&fault.message))?;
         let checkout = checkout_name(&self.worktree).map_err(|error| kept(&error))?;
@@ -247,7 +261,11 @@ impl SetAside {
     fn restore(&self, moved: &Moved) {
         let entry = &moved.candidate.entry;
         let from = (self.beside(), moved.name.as_str());
-        if let Err(error) = at::rename(from, (&self.worktree, entry), moved.candidate.id) {
+        #[cfg(unix)]
+        let back = at::rename(from, (&self.worktree, entry), moved.candidate.id);
+        #[cfg(windows)]
+        let back = at::put_back(from, (&self.worktree, entry), moved.candidate.id);
+        if let Err(error) = back {
             eprintln!(
                 "[disk-care] {} not put back, it stays in {}: {error}",
                 under(&self.worktree.to_string_lossy(), entry).display(),
@@ -354,9 +372,16 @@ impl SetAside {
                     .map(|moved| self.beside().join(&moved.name)),
             );
             let folders: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
-            if super::facts::processes_in(&folders)
-                || readers(&folders, self.moved.iter().map(|m| &m.candidate))
-            {
+            #[cfg(not(windows))]
+            let used = super::facts::processes_in(&folders)
+                || readers(&folders, self.moved.iter().map(|m| &m.candidate));
+            #[cfg(windows)]
+            let used = {
+                let scope = Scope::detached();
+                !super::facts::folders_free(folders[0], &scope)
+                    || (self.moved.iter()).any(|m| in_use((self.beside(), &m.name), false, &scope))
+            };
+            if used {
                 return None;
             }
             Some(self)
@@ -382,9 +407,9 @@ impl SetAside {
             match renamed {
                 Ok(name) => {
                     if Path::new(&moved.candidate.entry).ends_with("node_modules") {
-                        dependencies.push(moved.candidate.entry);
+                        dependencies.push(moved.candidate.entry.clone());
                     }
-                    folders.push((name, id));
+                    folders.push((name, id, moved.candidate.entry));
                 }
                 Err(error) => {
                     super::report_build_hold(
@@ -398,6 +423,7 @@ impl SetAside {
         Some(Confirmed {
             expected: self.expected,
             beside: self.beside().to_owned(),
+            worktree: self.worktree.clone(),
             dependencies,
             folders,
         })
@@ -409,7 +435,9 @@ impl SetAside {
 pub struct Confirmed {
     expected: usize,
     beside: PathBuf,
-    folders: Vec<(String, at::Id)>,
+    worktree: PathBuf,
+    /// Its name now, its identity and what it was in the checkout.
+    folders: Vec<(String, at::Id, String)>,
     dependencies: Vec<String>,
 }
 
@@ -461,7 +489,7 @@ impl Confirmed {
                     .kept
                     .insert("protected_cache".into(), self.expected - self.folders.len());
             }
-            for (name, id) in &self.folders {
+            for (name, id, entry) in &self.folders {
                 live(&scope)?;
                 let path = self.beside.join(name);
                 let bytes = super::sizes::measure(&path, None, 0.0, &scope).and_then(|usage| {
@@ -470,7 +498,10 @@ impl Confirmed {
                     Ok(usage.bytes)
                 });
                 match bytes {
-                    Ok(bytes) => freed.add(bytes, 1),
+                    Ok(bytes) => {
+                        super::report_build_removed(&self.worktree, entry, bytes);
+                        freed.add(bytes, 1);
+                    }
                     Err(error) => {
                         live(&scope)?;
                         freed.fail_at("remove-build", &path, None, &error);
@@ -516,6 +547,65 @@ pub(super) fn key(name: &str) -> bool {
         .any(|key| name.eq_ignore_ascii_case(key))
 }
 
+const CARGO_TAG: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n";
+/// What a build script's unit keeps of its run, in `fingerprint/`: 16 hex digits.
+const SCRIPT_RUN: &str = "run-build-script-build-script-build";
+
+/// Whether `path` of a `target/` is a unit's own folder in Cargo's split layout: `build/<package>/<hash>`.
+fn script_unit(path: &Path) -> bool {
+    let hash = path.file_name().and_then(|name| name.to_str());
+    hash.is_some_and(|hash| super::temp_sweep::hex(hash, 16))
+        && path
+            .parent()
+            .and_then(Path::parent)
+            .is_some_and(|build| build.ends_with("build"))
+        && matches!(path.components().count(), 4 | 5)
+}
+
+/// Whether the file at `path` of a verified Cargo `target/` is none Cargo writes there.
+fn cargo_input(path: &Path, name: &str) -> bool {
+    if path.parent() == Some(Path::new("")) {
+        return !matches!(
+            name,
+            "CACHEDIR.TAG"
+                | ".rustc_info.json"
+                | ".rustdoc_fingerprint.json"
+                | ".future-incompat-report.json"
+                | ".cargo-lock"
+                | ".cargo-build-lock"
+                | ".cargo-artifact-lock"
+        );
+    }
+    !script_output(path) && source_file(path, name)
+}
+
+/// Earlier Cargo releases wrote `build/<crate>-<hash>/out`.
+fn script_output(path: &Path) -> bool {
+    path.ancestors().any(|a| {
+        a.ends_with("out")
+            && a.parent().is_some_and(|unit| {
+                unit.parent().is_some_and(|p| p.ends_with("build"))
+                    && unit
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .and_then(|name| name.rsplit_once('-'))
+                        .is_some_and(|(package, hash)| {
+                            !package.is_empty() && super::temp_sweep::hex(hash, 16)
+                        })
+            })
+    })
+}
+
+fn source_file(path: &Path, name: &str) -> bool {
+    matches!(
+        name,
+        "Cargo.toml" | "Cargo.lock" | "project.godot" | "pyproject.toml" | "tsconfig.json"
+    ) || matches!(
+        path.extension().and_then(|end| end.to_str()),
+        Some("rs" | "tsx" | "jsx" | "swift" | "go" | "kt" | "java" | "py" | "vue" | "svelte")
+    ) || name.ends_with(".ts") && !name.ends_with(".d.ts")
+}
+
 /// Whether the file at `path` in a `node_modules` is in a package's own folder: not at the top, not in a scope's, a
 /// nested `node_modules`' or a tool's hidden folder (`.cache`). pnpm and bun keep packages in `.pnpm/<id>/node_modules`.
 #[cfg(unix)]
@@ -538,7 +628,7 @@ fn in_a_package(path: &Path) -> bool {
 /// Where a folder stands in its checkout, while it is there or moved out: its links are read from there.
 #[cfg_attr(
     not(unix),
-    allow(dead_code, reason = "Windows reads no folder, see `at` below")
+    allow(dead_code, reason = "Windows takes no build with a link in it")
 )]
 pub(super) struct Place<'a> {
     pub worktree: &'a Path,
@@ -822,8 +912,7 @@ pub(super) mod at {
         let Some(tag) = contents(dir, "CACHEDIR.TAG") else {
             return false;
         };
-        tag.starts_with(b"Signature: 8a477f597d28d172789f06886806bc55\n# This file is a cache directory tag created by cargo.\n")
-            && build_input(place.worktree, &manifest).is_some()
+        tag.starts_with(super::CARGO_TAG) && build_input(place.worktree, &manifest).is_some()
     }
 
     /// Vite gives its optimized dependencies a package.json, and Electron's installer can rewrite path.txt
@@ -1039,17 +1128,12 @@ pub(super) mod at {
     // run (not a library fingerprint) can account for generated Rust.
     // Read the sibling through the held directory even after the move.
     fn script_run(dir: &OwnedFd, path: &Path) -> Option<SystemTime> {
-        let hash = path.file_name()?.to_str()?;
-        let package = path.parent()?;
-        if !super::super::temp_sweep::hex(hash, 16)
-            || !package.parent()?.ends_with("build")
-            || !matches!(path.components().count(), 4 | 5)
-        {
+        if !super::script_unit(path) {
             return None;
         }
         let fp = openat(dir, "fingerprint", FOLDER, Mode::empty()).ok()?;
-        let name = "run-build-script-build-script-build";
-        let mut file = std::fs::File::from(openat(&fp, name, FILE, Mode::empty()).ok()?);
+        let mut file =
+            std::fs::File::from(openat(&fp, super::SCRIPT_RUN, FILE, Mode::empty()).ok()?);
         let meta = file.metadata().ok()?;
         if !meta.is_file() || meta.len() != 16 {
             return None;
@@ -1098,46 +1182,10 @@ pub(super) mod at {
             {
                 return true;
             }
-            if place.proof == super::Proof::Cargo && top {
-                return !matches!(
-                    name,
-                    "CACHEDIR.TAG"
-                        | ".rustc_info.json"
-                        | ".rustdoc_fingerprint.json"
-                        | ".future-incompat-report.json"
-                        | ".cargo-lock"
-                        | ".cargo-build-lock"
-                        | ".cargo-artifact-lock"
-                );
+            if place.proof == super::Proof::Cargo {
+                return super::cargo_input(path, name);
             }
-            // Earlier Cargo releases wrote build/<crate>-<hash>/out.
-            if cache == "target"
-                && path.ancestors().any(|a| {
-                    a.ends_with("out")
-                        && a.parent().is_some_and(|unit| {
-                            unit.parent().is_some_and(|p| p.ends_with("build"))
-                                && unit
-                                    .file_name()
-                                    .and_then(OsStr::to_str)
-                                    .and_then(|name| name.rsplit_once('-'))
-                                    .is_some_and(|(package, hash)| {
-                                        !package.is_empty()
-                                            && super::super::temp_sweep::hex(hash, 16)
-                                    })
-                        })
-                })
-            {
-                return false;
-            }
-            matches!(
-                name,
-                "Cargo.toml" | "Cargo.lock" | "project.godot" | "pyproject.toml" | "tsconfig.json"
-            ) || matches!(
-                path.extension().and_then(OsStr::to_str),
-                Some(
-                    "rs" | "tsx" | "jsx" | "swift" | "go" | "kt" | "java" | "py" | "vue" | "svelte"
-                )
-            ) || name.ends_with(".ts") && !name.ends_with(".d.ts")
+            !(cache == "target" && super::script_output(path)) && super::source_file(path, name)
         }
 
         /// Keep checking times after finding personal data. A fresh file in a kept folder protects its siblings too.
@@ -1310,42 +1358,15 @@ pub(super) mod at {
     }
 }
 
-/// Windows cannot tell which folders processes work in, so nothing is judged free there (`facts::judge_artifacts`).
 #[cfg(not(unix))]
-pub(super) mod at {
-    use std::io;
-    use std::path::Path;
+#[path = "aside/windows.rs"]
+pub(super) mod at;
 
-    use crate::server::Scope;
+/// What Windows runs, tested where it cannot.
+#[cfg(all(unix, test))]
+#[path = "aside/windows.rs"]
+mod windows;
 
-    #[derive(Clone, Copy, PartialEq, Eq)]
-    pub struct Id;
-
-    impl Id {
-        pub fn text(self) -> String {
-            String::new()
-        }
-    }
-
-    pub fn id(_at: (&Path, &str)) -> io::Result<Id> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn rename(_from: (&Path, &str), _to: (&Path, &str), _id: Id) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn keeps(
-        _at: (&Path, &str),
-        _place: Option<&super::Place>,
-        _installed: Option<std::time::SystemTime>,
-        _locks: Option<&mut Vec<crate::git::build_cache::Held>>,
-        _scope: &Scope,
-    ) -> io::Result<Option<String>> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-
-    pub fn remove(_at: (&Path, &str), _id: Id, _scope: &Scope) -> io::Result<()> {
-        Err(io::ErrorKind::Unsupported.into())
-    }
-}
+#[cfg(test)]
+#[path = "aside/windows_tests.rs"]
+mod windows_tests;

@@ -774,13 +774,20 @@ async fn judge(
     if whole && !ignored.is_empty() {
         return Ok(Reclaim::Keep("local_files"));
     }
-    // A folder with no evidence of being disposable must still appear in
-    // the report. Its name alone is never enough to move or delete it.
-    let unproven = ignored
-        .iter()
-        .chain(files.untracked.iter().map(|v| &v.path))
-        .filter(|path| path.ends_with('/') && worker_output(path))
-        .count();
+    let mut unproven = 0;
+    if cfg!(windows) {
+        if !windows_builds(merged, &mut entries) {
+            return Ok(Reclaim::Keep("unsupported_build"));
+        }
+    } else {
+        // A folder with no evidence of being disposable must still appear in
+        // the report. Its name alone is never enough to move or delete it.
+        unproven = ignored
+            .iter()
+            .chain(files.untracked.iter().map(|v| &v.path))
+            .filter(|path| path.ends_with('/') && worker_output(path))
+            .count();
+    }
     let required = entries.len() + unproven;
     let activity = Arc::new(Activity {
         tracked: files.tracked,
@@ -810,14 +817,14 @@ async fn judge(
         return Ok(Reclaim::Keep("recent_activity"));
     }
     // Windows checks held directory handles after verifying the whole tree.
-    // A build-only pass still requires a process cwd inventory.
-    let idle = if cfg!(windows) {
-        whole
-    } else {
-        worker_idle(worktree, scope).await?
-    };
-    if !idle {
-        return Ok(Reclaim::Keep("process"));
+    // For a build alone they are the process check. Trying every folder is
+    // slow, so the caller backs off as it does for an open file.
+    if !(cfg!(windows) && whole || worker_idle(worktree, scope).await?) {
+        return Ok(Reclaim::Keep(if cfg!(windows) {
+            "open_file"
+        } else {
+            "process"
+        }));
     }
     let list = git
         .text(primary, &["worktree", "list", "--porcelain", "-z"])
@@ -840,6 +847,10 @@ async fn judge(
         }
         let busy =
             !candidates.is_empty() && super::aside::readers(&[Path::new(&root)], candidates.iter());
+        #[cfg(windows)]
+        let busy = busy
+            || (candidates.iter())
+                .any(|c| super::aside::in_use((Path::new(&root), &c.entry), true, &held));
         Ok::<_, std::io::Error>((candidates, busy))
     })
     .await?;
@@ -857,6 +868,15 @@ async fn judge(
         return Ok(Reclaim::Keep("git_changed"));
     }
     judged(candidates)
+}
+
+/// Windows gives back only what `aside/windows.rs` can judge: the Cargo builds of a merged worker. False: a checkout
+/// with other output, a whole one above all, stays as it is.
+fn windows_builds(merged: bool, entries: &mut Vec<(String, String)>) -> bool {
+    if merged {
+        entries.retain(|(_, reason)| reason == "cargo-build");
+    }
+    merged || entries.is_empty()
 }
 
 /// The folders of `entries` git ignores by name and tracks nothing in, read from git now. A name git has to quote is
@@ -966,6 +986,14 @@ fn reclaimable(
 /// root can be opened for deletion.
 #[cfg(windows)]
 pub(super) async fn worker_idle(worktree: &str, scope: &Scope) -> Result<bool, Fault> {
+    let root = worktree.to_owned();
+    let scope = scope.clone();
+    blocking(move || folders_free(Path::new(&root), &scope)).await
+}
+
+/// `worker_idle` where the caller may block.
+#[cfg(windows)]
+pub(super) fn folders_free(root: &Path, scope: &Scope) -> bool {
     fn available(path: &Path, scope: &Scope) -> std::io::Result<bool> {
         if scope.cancelled() {
             return Ok(false);
@@ -981,9 +1009,7 @@ pub(super) async fn worker_idle(worktree: &str, scope: &Scope) -> Result<bool, F
         }
         Ok(true)
     }
-    let root = worktree.to_owned();
-    let scope = scope.clone();
-    blocking(move || available(Path::new(&root), &scope).unwrap_or(false)).await
+    available(root, scope).unwrap_or(false)
 }
 
 #[cfg(not(windows))]
@@ -996,6 +1022,8 @@ pub(super) async fn worker_idle(worktree: &str, scope: &Scope) -> Result<bool, F
 }
 
 /// Whether a process works in one of `folders`; also yes when this system cannot tell.
+/// Windows asks the folders themselves (`folders_free`, `aside::in_use`).
+#[cfg(not(windows))]
 pub(super) fn processes_in(folders: &[&Path]) -> bool {
     read_process_folders().is_none_or(|dirs| {
         dirs.iter().any(|dir| {
@@ -1031,10 +1059,15 @@ fn drop_confirmed(worktree: &Path, scope: &Scope, include_gone: bool) {
         let Some(found) = at::id(at).ok().filter(|found| found.text() == id) else {
             continue;
         };
-        if own != checkout && !(include_gone && gone())
-            || processes_in(&[&entry.path()])
-            || super::aside::readers(&[&entry.path()], std::iter::empty())
-        {
+        if own != checkout && !(include_gone && gone()) {
+            continue;
+        }
+        #[cfg(windows)]
+        let used = super::aside::in_use(at, false, scope);
+        #[cfg(not(windows))]
+        let used = processes_in(&[&entry.path()])
+            || super::aside::readers(&[&entry.path()], std::iter::empty());
+        if used {
             continue;
         }
         // Nothing dates its install any more, so any key in it keeps it, a package's own too.
@@ -1118,8 +1151,11 @@ pub(super) mod tests {
         }
     }
 
-    #[cfg(unix)]
-    fn at_stage(name: &'static str, worktree: &Path, hook: impl FnOnce() + Send + 'static) {
+    pub(in crate::disk) fn at_stage(
+        name: &'static str,
+        worktree: &Path,
+        hook: impl FnOnce() + Send + 'static,
+    ) {
         let mut hooks = STAGES.lock().unwrap();
         hooks.push((name, worktree.to_owned(), Box::new(hook)));
     }
@@ -2602,6 +2638,26 @@ pub(super) mod tests {
         assert_eq!(ignored, ["dir/"]);
         assert_eq!(untracked, ["a b"]);
         assert_eq!(changed, ["new", "copy", "x"]);
+    }
+
+    #[test]
+    fn windows_gives_back_only_the_cargo_builds_of_a_merged_worker() {
+        let found = || {
+            [
+                ("native/target", "cargo-build"),
+                ("node_modules", "lockfile-dependencies"),
+            ]
+            .map(|(path, reason)| (path.to_owned(), reason.to_owned()))
+            .to_vec()
+        };
+        let mut entries = found();
+        assert!(windows_builds(true, &mut entries));
+        assert_eq!(entries, found()[..1]);
+        // A whole checkout, an idle or unmerged one and an orphan with any output in it stay as they are.
+        let mut entries = found();
+        assert!(!windows_builds(false, &mut entries));
+        assert_eq!(entries, found());
+        assert!(windows_builds(false, &mut Vec::new()));
     }
 
     #[test]

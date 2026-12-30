@@ -13,6 +13,7 @@ mod aside;
 mod cache;
 mod cache_policy;
 mod care;
+use care::report_build_removed;
 pub use care::{
     MIN_ARTIFACT_IDLE_MS, Sweep, bind_desktop, close_desktop, invalidate_usage, open_desktop,
     report_build_hold, report_degraded,

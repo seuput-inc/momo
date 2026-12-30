@@ -180,6 +180,17 @@ pub fn report_build_hold(checkout: &Path, reason: &str) {
     }
 }
 
+/// One line for each build folder deleted, by its place in the checkout.
+pub(super) fn report_build_removed(checkout: &Path, entry: &str, bytes: u64) {
+    if let Ok(Care::Desktop(service)) = super::current() {
+        let worker = checkout.file_name().and_then(|n| n.to_str());
+        service.report(
+            "removed",
+            json!({"step":"worker-builds", "worker":worker, "folder":entry, "sizeBytes":bytes}),
+        );
+    }
+}
+
 /// An item left in place for a known reason is different from an inspection
 /// or removal failure. Keep the counts even if nothing could be removed.
 #[derive(Debug, Default)]
