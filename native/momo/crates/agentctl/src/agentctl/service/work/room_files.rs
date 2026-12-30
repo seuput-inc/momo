@@ -150,7 +150,12 @@ impl AgentControl {
                 if let Some(post) = record.messages.iter().find(|p| p.id == id) {
                     if post.author != bot
                         || !post.member_files.as_ref().is_some_and(|files| {
-                            files.sender.as_deref() == Some(device) && files.request == key
+                            files.sender.as_deref() == Some(device)
+                                && files.request == key
+                                && (request["action"] != "roomAttachmentPost"
+                                    || (field("receipt").is_some()
+                                        && files.receipt.as_deref() == field("receipt")
+                                        && request["omitted"] == json!(files.omitted)))
                         })
                     {
                         return fail("That attachment request already belongs to another post.");

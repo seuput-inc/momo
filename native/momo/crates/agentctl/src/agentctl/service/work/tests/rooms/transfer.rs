@@ -2031,6 +2031,11 @@ async fn group_folder_retry_binds_the_remote_post_to_the_packed_contents() {
     post["request_id"] = json!("pinned");
     mac.tool(&home, post.clone()).await;
     mac.tool(&home, post.clone()).await;
+    let mut replay = mac.asked_there("roomAttachmentPost").pop().unwrap();
+    let receive = |request| win.control.bots_from(request, "to", "to", None);
+    assert_eq!(receive(replay.clone()).await.unwrap()["posted"], true);
+    replay["receipt"] = json!("another-copy");
+    assert!(receive(replay).await.is_err());
     let tab = tab_id(&home);
     let send = |args| mac.control.run(&tab, "momo_room", args, None);
     let mut changed = post.clone();
