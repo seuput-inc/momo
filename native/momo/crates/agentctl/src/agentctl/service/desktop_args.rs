@@ -238,12 +238,26 @@ fn refined(tool: &str, v: &Value) -> bool {
         }),
         "momo_room" => match v["action"].as_str() {
             Some("create") => {
-                has("name") && !has("room") && !has("bot") && !has("text") && !has("limit")
+                has("name")
+                    && !["room", "bot", "text", "limit", "attachments", "request_id"]
+                        .iter()
+                        .any(|k| has(k))
             }
             Some("invite") => {
                 has("room") && has("bot") && v.as_object().is_some_and(|o| o.len() == 3)
             }
-            _ => !has("name") && !has("members") && !has("leader") && !has("bot"),
+            action => {
+                let post = action == Some("post");
+                !has("name")
+                    && !has("members")
+                    && !has("leader")
+                    && !has("bot")
+                    && (post || !has("attachments") && !has("request_id"))
+                    && (!has("attachments")
+                        || v["text"]
+                            .as_str()
+                            .is_some_and(|text| !text.trim().is_empty()))
+            }
         },
         "momo_session_open" => {
             if let Some(batch) = v["sessions"].as_array() {
@@ -590,6 +604,33 @@ fn desktop_checks_strict_arguments_after_coercing_json_fields() {
     ] {
         assert_eq!(run(tool, args)["ok"], false, "{tool}");
     }
+}
+
+#[test]
+fn a_room_post_alone_takes_folders_and_a_request_id() {
+    let ok =
+        |args: Value| parse(&json!({"tool":"momo_room","args":args,"loose":true}))["ok"] == true;
+    let folders = json!([{"path":"docs"}]);
+    let post =
+        json!({"action":"post","room":"r","text":"look","attachments":folders,"request_id":"p1"});
+    assert!(ok(post.clone()));
+    for (key, value) in [
+        ("action", json!("read")),
+        ("text", json!(" ")),
+        ("attachments", json!([])),
+        ("attachments", json!([{"image":1}])),
+        ("attachments", json!([{"path":"docs","image":1}])),
+        ("attachments", json!(vec![json!({"path":"docs"}); 21])),
+        ("request_id", json!("x".repeat(513))),
+    ] {
+        let mut wrong = post.clone();
+        wrong[key] = value;
+        assert!(!ok(wrong), "{key}");
+    }
+    assert!(!ok(
+        json!({"action":"create","name":"n","attachments":folders})
+    ));
+    assert!(!ok(json!({"action":"create","name":"n","request_id":"p1"})));
 }
 
 #[test]

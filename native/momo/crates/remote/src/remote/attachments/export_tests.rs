@@ -33,10 +33,16 @@ async fn the_folder_is_read_by_part_and_only_by_its_own_view() {
     let wire = serde_json::to_string(&reply).unwrap();
     assert!(!wire.contains(".env"), "{wire}");
     assert_eq!(left.excluded[0].source, "docs/.env");
-    let ExportReply::Ready { offer, names } = reply.clone() else {
+    let ExportReply::Ready {
+        offer,
+        names,
+        files,
+    } = reply.clone()
+    else {
         panic!("{reply:?}")
     };
     assert_eq!(names, ["docs"]);
+    assert!(files.is_empty());
     // The reply was lost and the same read is prepared again: nothing is packed twice.
     let (again, silent) = prepare(&exports, &dir, "docs").await;
     assert_eq!((again, silent), (reply, Exported::default()));

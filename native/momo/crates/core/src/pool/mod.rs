@@ -25,7 +25,7 @@ pub(crate) use active::{
     ipc_status,
 };
 mod api;
-mod attachments;
+pub(crate) mod attachments;
 #[cfg(test)]
 pub(crate) use attachments::test_folders;
 mod bot_usage;

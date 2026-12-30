@@ -15,8 +15,8 @@ use crate::{
     remote::{
         attachments::{
             self as wire, Answer, Command, Delivered, ExportCommand, ExportReply, ExportRequest,
-            Exported, Exports, Folders, Offer, Progress, Refusal, Request, Sink, Source, Store,
-            Timing,
+            Exported, Exports, Folders, Offer, Omissions, Packed, Progress, Refusal, Request, Sink,
+            Source, Store, Timing,
         },
         devices::host_call::attachment_step,
     },
@@ -59,6 +59,8 @@ struct Pin {
     tab: String,
     rtab: String,
     generation: u64,
+    /// The window and the bot a person sends from. Both must still be the tab's.
+    shown: Option<(i64, String)>,
 }
 
 fn rtab(entry: &super::state::Entry) -> String {
@@ -75,7 +77,12 @@ impl Pin {
             Box::pin(async move {
                 ctx?.with(|p| {
                     p.entry(&pin.tab)
-                        .filter(|e| e.in_session(pin.generation) && !e.hosted_view)
+                        .filter(|e| {
+                            let shown = pin.shown.as_ref().is_none_or(|(win, bot)| {
+                                e.shown_in(*win) && e.bot_chat_id.as_ref() == Some(bot)
+                            });
+                            shown && e.in_session(pin.generation) && !e.hosted_view
+                        })
                         .map(rtab)
                 })
             })
@@ -102,6 +109,7 @@ async fn end(ctx: &Ctx, tab: &Value, expected: &Value) -> R<End> {
                 tab: tab.to_owned(),
                 rtab: rtab(e),
                 generation: e.session_generation,
+                shown: None,
             },
             scope: e.session_scope.clone(),
             lane: e.local_lane.clone(),
@@ -168,7 +176,8 @@ enum Receiver {
         store: Store,
         sender: String,
         destination: String,
-        pin: Pin,
+        /// None: this computer keeps the copy for a group, whichever tab is open.
+        pin: Option<Pin>,
     },
     There {
         device: String,
@@ -180,11 +189,17 @@ enum Receiver {
 impl Sink for Receiver {
     async fn ask(&self, request: Request) -> Result<Answer, Refusal> {
         let cancel = matches!(request.command, Command::Cancel);
-        let (Self::Here { pin, .. } | Self::There { pin, .. }) = self;
+        let pin = match self {
+            Self::Here { pin, .. } => pin.as_ref(),
+            Self::There { pin, .. } => Some(pin),
+        };
         // A receiver that went away still hears that its unfinished copy is not wanted.
-        let rtab = match pin.held().await {
-            Err(_) if cancel => pin.rtab.clone(),
-            held => held?,
+        let rtab = match pin {
+            None => String::new(),
+            Some(pin) => match pin.held().await {
+                Err(_) if cancel => pin.rtab.clone(),
+                held => held?,
+            },
         };
         match self {
             Self::Here {
@@ -202,7 +217,13 @@ impl Sink for Receiver {
     }
 }
 
-/// A folder of a session on another device, read from there part by part. It is never kept here.
+/// The payload's top level, and which of it are single files.
+struct Names {
+    names: Vec<String>,
+    files: Vec<String>,
+}
+
+/// What a session on another device sends, read from there part by part. It is never kept here.
 struct Fetched {
     device: String,
     pin: Pin,
@@ -218,7 +239,7 @@ impl Fetched {
         pin: Pin,
         paths: Vec<String>,
         timing: Timing,
-    ) -> Result<(Self, Vec<String>), Refusal> {
+    ) -> Result<(Self, Names), Refusal> {
         let mut source = Self {
             device,
             pin,
@@ -241,12 +262,16 @@ impl Fetched {
         fetch(&self.device, &self.pin, &self.id, command).await
     }
 
-    async fn prepare(&self) -> Result<(Offer, Vec<String>), Refusal> {
+    async fn prepare(&self) -> Result<(Offer, Names), Refusal> {
         let mut lost: Option<Instant> = None;
         loop {
             let paths = self.paths.clone();
             match self.ask(ExportCommand::Prepare { paths }).await {
-                Ok(ExportReply::Ready { offer, names }) => return Ok((offer, names)),
+                Ok(ExportReply::Ready {
+                    offer,
+                    names,
+                    files,
+                }) => return Ok((offer, Names { names, files })),
                 Ok(ExportReply::Packing) => {
                     lost = None;
                     tokio::time::sleep(self.timing.poll).await;
@@ -329,7 +354,7 @@ impl From<Refusal> for Failed {
 
 struct Handed {
     done: Delivered,
-    names: Vec<String>,
+    names: Names,
     note: Option<String>,
 }
 
@@ -378,7 +403,10 @@ async fn transfer(
             .await?;
             Ok(Handed {
                 done,
-                names: folders.names,
+                names: Names {
+                    names: folders.names,
+                    files: folders.files,
+                },
                 note: wire::left_out(&folders.excluded),
             })
         }
@@ -417,12 +445,15 @@ fn cwd(end: &End) -> Result<PathBuf, Refusal> {
 }
 
 /// The folders as their own device names them. Nothing is read beyond opening them.
-async fn located(ctx: &Ctx, from: &End, paths: Vec<String>) -> R<Result<Vec<String>, Refusal>> {
+async fn located(ctx: &Ctx, from: &End, paths: Vec<String>) -> R<Result<Names, Refusal>> {
     if let Some(device) = from.device.clone() {
         let (pin, id) = (from.pin.clone(), crate::web::uploads::uuid());
         return on_worker(ctx, async move {
             match fetch(&device, &pin, &id, ExportCommand::Check { paths }).await? {
-                ExportReply::Folders { paths } => Ok(paths),
+                ExportReply::Folders { paths, files } => Ok(Names {
+                    names: paths,
+                    files,
+                }),
                 _ => Err(Refusal::Integrity),
             }
         })
@@ -432,18 +463,20 @@ async fn located(ctx: &Ctx, from: &End, paths: Vec<String>) -> R<Result<Vec<Stri
     on_worker(ctx, async move { locate(cwd?, paths).await }).await
 }
 
-async fn locate(cwd: PathBuf, paths: Vec<String>) -> Result<Vec<String>, Refusal> {
-    let mut found = Vec::new();
+async fn locate(cwd: PathBuf, paths: Vec<String>) -> Result<Names, Refusal> {
+    let (mut names, mut files) = (Vec::new(), Vec::new());
     for path in paths {
-        let folder = wire::is_folder(cwd.clone(), path).await?;
-        found.push(
-            folder
-                .into_os_string()
-                .into_string()
-                .map_err(|_| Refusal::UnsupportedName)?,
-        );
+        let (found, file) = wire::sendable(cwd.clone(), path).await?;
+        let found = found
+            .into_os_string()
+            .into_string()
+            .map_err(|_| Refusal::UnsupportedName)?;
+        if file {
+            files.push(found.clone());
+        }
+        names.push(found);
     }
-    Ok(found)
+    Ok(Names { names, files })
 }
 
 /// `{callerTabId, callerExpected, path}`: whether the calling session may hand over this folder.
@@ -456,35 +489,19 @@ pub(super) async fn check(ctx: &Ctx, args: &Value) -> R<Value> {
     })
 }
 
-/// `{callerTabId, callerExpected, tabId, expected, paths}`: the folders where the receiving
+/// `{callerTabId, callerExpected, tabId, expected, paths}`: the folders and files where the receiving
 /// session reads them. A session on the same device gets the paths themselves, any other device a
-/// permanent copy. Resolves only when every folder is there whole.
+/// permanent copy. Resolves only when everything is there whole.
 pub(super) async fn hand_over(ctx: &Ctx, args: &Value) -> R<Value> {
     let from = end(ctx, &args["callerTabId"], &args["callerExpected"]).await?;
     let to = end(ctx, &args["tabId"], &args["expected"]).await?;
     let paths: Vec<String> = parse(&args["paths"])?;
-    let stop = away::current();
-    let stopped = async {
-        match &stop {
-            Some((_, scope)) => scope.on_cancel().await,
-            None => std::future::pending().await,
-        }
-    };
-    let (progress, mut seen) = watch::channel(Progress::Packing);
-    let work = async {
-        if from.device == to.device {
-            let found = located(ctx, &from, paths).await?;
-            return Ok(found.map_err(Failed::from).map(|paths| {
-                let folders: Vec<_> = paths
-                    .iter()
-                    .map(|path| {
-                        let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
-                        json!({"name":name,"path":path,"sha256":crate::sha256_hex(path.as_bytes())})
-                    })
-                    .collect();
-                json!({"ok":true,"copied":false,"folders":folders,"bytes":0})
-            }));
-        }
+    let result = if from.device == to.device {
+        located(ctx, &from, paths)
+            .await?
+            .map(|found| beside(&found))
+            .map_err(Failed::from)
+    } else {
         let sender = from.sender();
         let session = conversation(&to.tab, to.session.as_deref());
         let destination = digest(&json!([to.device, session]));
@@ -494,7 +511,7 @@ pub(super) async fn hand_over(ctx: &Ctx, args: &Value) -> R<Value> {
                 // This computer's own sessions only ever get the paths. The sender is a device.
                 sender: json!([from.device, sender]).to_string(),
                 destination: session,
-                pin: to.pin.clone(),
+                pin: Some(to.pin.clone()),
             },
             Some(device) => Receiver::There {
                 device,
@@ -502,20 +519,93 @@ pub(super) async fn hand_over(ctx: &Ctx, args: &Value) -> R<Value> {
                 pin: to.pin.clone(),
             },
         };
-        let source = match from.device.clone() {
-            Some(device) => Sender::There(device, from.pin.clone()),
-            None => match cwd(&from) {
-                Ok(cwd) => Sender::Here(cwd),
-                Err(error) => return Ok(Err(error.into())),
-            },
-        };
-        let sent = on_worker(
-            ctx,
-            transfer(source, receiver, paths, destination, timing(), progress),
-        )
-        .await?;
-        Ok::<_, Fault>(sent.and_then(|handed| landed(&handed)))
+        tokio::select! {
+            biased;
+            () = to.scope.on_cancel() => return Err(target_changed()),
+            sent = carried(ctx, &from, receiver, paths, destination) => {
+                sent?.and_then(|handed| landed(&handed))
+            }
+        }
     };
+    // The answer names a place only for the very session that was asked for.
+    ctx.expect_session(&to.tab, &args["expected"]).await?;
+    Ok(result.unwrap_or_else(refused))
+}
+
+/// `{callerTabId, callerExpected, destination, paths}`: a permanent copy on this computer that belongs
+/// to no session here, for a group this computer keeps. `destination` comes from the group's own
+/// record, never from the caller's arguments. The answer also holds what finds the copy again
+/// (`Store::delivered`): `sender`, `destination` and `id`.
+pub(super) async fn keep(ctx: &Ctx, args: &Value) -> R<Value> {
+    let from = end(ctx, &args["callerTabId"], &args["callerExpected"]).await?;
+    let paths: Vec<String> = parse(&args["paths"])?;
+    let place = args["destination"]
+        .as_str()
+        .filter(|place| !place.is_empty())
+        .ok_or_else(|| Fault::invalid_params("Expected the group's destination"))?;
+    // No session's path reads like this, so neither can stand in for the other.
+    let destination = json!(["group", place]).to_string();
+    let sender = json!([from.device, from.sender()]).to_string();
+    let receiver = Receiver::Here {
+        store: Store::new(&profile(ctx)?),
+        sender: sender.clone(),
+        destination: destination.clone(),
+        pin: None,
+    };
+    let sent = carried(ctx, &from, receiver, paths, destination.clone()).await?;
+    ctx.expect_session(&from.tab, &args["callerExpected"])
+        .await?;
+    Ok(sent
+        .and_then(|handed| {
+            let mut kept = landed(&handed)?;
+            kept["sender"] = json!(sender);
+            kept["destination"] = json!(destination);
+            kept["directory"] = json!(handed.done.directory);
+            Ok(kept)
+        })
+        .unwrap_or_else(refused))
+}
+
+fn beside(found: &Names) -> Value {
+    let folders: Vec<_> = found
+        .names
+        .iter()
+        .map(|path| {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+            json!({"name":name,"path":path,"sha256":crate::sha256_hex(path.as_bytes()),
+                "file":found.files.contains(path)})
+        })
+        .collect();
+    json!({"ok":true,"copied":false,"folders":folders,"bytes":0})
+}
+
+/// The transfer of one call. A stop of the call or the end of its session ends it.
+async fn carried(
+    ctx: &Ctx,
+    from: &End,
+    to: Receiver,
+    paths: Vec<String>,
+    destination: String,
+) -> R<Result<Handed, Failed>> {
+    let source = match from.device.clone() {
+        Some(device) => Sender::There(device, from.pin.clone()),
+        None => match cwd(from) {
+            Ok(cwd) => Sender::Here(cwd),
+            Err(error) => return Ok(Err(error.into())),
+        },
+    };
+    let stop = away::current();
+    let stopped = async {
+        match &stop {
+            Some((_, scope)) => scope.on_cancel().await,
+            None => std::future::pending().await,
+        }
+    };
+    let (progress, mut seen) = watch::channel(Progress::Packing);
+    let work = on_worker(
+        ctx,
+        transfer(source, to, paths, destination, timing(), progress),
+    );
     let telling = async {
         if from.device.is_none()
             && let Some((id, _)) = &stop
@@ -536,29 +626,121 @@ pub(super) async fn hand_over(ctx: &Ctx, args: &Value) -> R<Value> {
         }
         std::future::pending::<()>().await;
     };
-    let result = tokio::select! {
+    tokio::select! {
         biased;
-        () = stopped => Err(Refusal::Cancelled.into()),
-        () = from.scope.on_cancel() => Err(Refusal::Cancelled.into()),
-        () = to.scope.on_cancel() => return Err(target_changed()),
-        done = work => done?,
+        () = stopped => Ok(Err(Refusal::Cancelled.into())),
+        () = from.scope.on_cancel() => Ok(Err(Refusal::Cancelled.into())),
+        done = work => done,
         () = telling => unreachable!(),
-    };
-    // The answer names a place only for the very session that was asked for.
-    ctx.expect_session(&to.tab, &args["expected"]).await?;
-    Ok(result.unwrap_or_else(refused))
+    }
+}
+
+/// Where a person's own send goes: the bot chat their window shows, on whichever device it runs. The
+/// caller has checked that a person sends, and packs only what that person chose.
+#[allow(dead_code, reason = "the composer's folder send (#1328) is the caller")]
+pub(crate) struct OwnerTarget {
+    receiver: Receiver,
+    sender: String,
+    destination: String,
+}
+
+#[allow(dead_code, reason = "the composer's folder send (#1328) is the caller")]
+pub(crate) async fn owner_target(
+    win: i64,
+    tab: String,
+    bot: String,
+    device: Option<String>,
+) -> Result<OwnerTarget, Refusal> {
+    on_pool(Some(DESKTOP), move |ctx| {
+        Box::pin(async move {
+            let ctx = ctx.ok_or(Refusal::AccessDenied)?;
+            let profile = profile(&ctx).map_err(|_| Refusal::AccessDenied)?;
+            ctx.with(|p| {
+                let e = p.entry(&tab).filter(|e| {
+                    e.shown_in(win)
+                        && !e.hosted_view
+                        && e.device == device
+                        && e.bot_chat_id.as_ref() == Some(&bot)
+                })?;
+                let session = conversation(&tab, e.session_file.as_deref());
+                let pin = Pin {
+                    tab: tab.clone(),
+                    rtab: rtab(e),
+                    generation: e.session_generation,
+                    shown: Some((win, bot.clone())),
+                };
+                let sender = digest(&json!(["owner", bot]));
+                let destination = digest(&json!([device, session]));
+                let receiver = match device.clone() {
+                    None => Receiver::Here {
+                        store: Store::new(&profile),
+                        sender: json!(["owner", sender]).to_string(),
+                        destination: session,
+                        pin: Some(pin),
+                    },
+                    Some(device) => Receiver::There {
+                        device,
+                        sender: sender.clone(),
+                        pin,
+                    },
+                };
+                Some(OwnerTarget {
+                    receiver,
+                    sender,
+                    destination,
+                })
+            })
+            .ok_or(Refusal::AccessDenied)
+        })
+    })
+    .await
+    .map_err(|_| Refusal::AccessDenied)?
+}
+
+#[allow(dead_code, reason = "the composer's folder send (#1328) is the caller")]
+impl OwnerTarget {
+    /// Whether the window still shows that very conversation of the bot.
+    pub(crate) async fn held(&self) -> Result<(), Refusal> {
+        let pin = match &self.receiver {
+            Receiver::Here { pin, .. } => pin.as_ref().ok_or(Refusal::AccessDenied)?,
+            Receiver::There { pin, .. } => pin,
+        };
+        pin.held().await.map(drop)
+    }
+
+    /// `name` in the finished copy on the bot's device, and how much stayed here. Dropping the call
+    /// discards the unfinished copy. The same content sent again finds its own copy.
+    pub(crate) async fn send(
+        self,
+        mut packed: Packed,
+        name: String,
+        progress: impl Fn(Progress) + Send + Sync,
+    ) -> Result<(String, Omissions), Refusal> {
+        let done = wire::deliver(
+            &mut packed,
+            &self.receiver,
+            &self.sender,
+            &self.destination,
+            timing(),
+            progress,
+        )
+        .await?;
+        self.held().await?;
+        Ok((inside(&done.directory, &name)?, done.omitted))
+    }
 }
 
 fn landed(handed: &Handed) -> Result<Value, Failed> {
     let done = &handed.done;
     let folders = handed
         .names
+        .names
         .iter()
         .map(|name| {
             let path = inside(&done.directory, name)?;
             // One archive holds them all. Each folder still is an attachment of its own.
             let sha256 = digest(&json!([done.sha256, name]));
-            Ok(json!({"name":name,"path":path,"sha256":sha256}))
+            Ok(json!({"name":name,"path":path,"sha256":sha256,"file":handed.names.files.contains(name)}))
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
     if folders.is_empty() {
@@ -585,10 +767,7 @@ pub(super) async fn held(ctx: &Ctx, args: &Value) -> R<Value> {
     let path: String = parse(&args["path"])?;
     if args["copied"] != true {
         // The sender named its own folder. Another device's folders are not for this one to look at.
-        let held = to.device.is_some()
-            || tokio::fs::metadata(&path)
-                .await
-                .is_ok_and(|meta| meta.is_dir());
+        let held = to.device.is_some() || tokio::fs::metadata(&path).await.is_ok();
         return Ok(json!({"held":held}));
     }
     let Some(device) = to.device.clone() else {
@@ -608,7 +787,7 @@ pub(super) async fn held(ctx: &Ctx, args: &Value) -> R<Value> {
 async fn holds(store: &Store, folder: &str) -> bool {
     let folder = Path::new(folder);
     match folder.parent() {
-        Some(directory) => store.holds(directory).await && folder.is_dir(),
+        Some(directory) => store.holds(directory).await && folder.exists(),
         None => false,
     }
 }
@@ -706,7 +885,10 @@ pub(super) async fn export(
     let (step, answer) = match command {
         ExportCommand::Check { .. } => {
             let found = on_worker(ctx, locate(cwd, paths)).await?;
-            let answer = found.map_or_else(Into::into, |paths| ExportReply::Folders { paths });
+            let answer = found.map_or_else(Into::into, |found| ExportReply::Folders {
+                paths: found.names,
+                files: found.files,
+            });
             (None, answer)
         }
         ExportCommand::Prepare { .. } => {
