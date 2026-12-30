@@ -52,14 +52,7 @@ import {
 	useRef,
 	useState,
 } from "react";
-import {
-	type Bot,
-	ITEM_STATUSES,
-	type Item,
-	type ItemEvent,
-	type ItemLink,
-	type ItemQuestion,
-} from "../../../../shared/bots";
+import type { Bot, Item, ItemEvent, ItemLink, ItemQuestion } from "../../../../shared/bots";
 import type { ListedItem } from "../../../../shared/items-v2";
 import { sameSessionPath } from "../../../../shared/session-path-match";
 import { cx, formatClock, formatTimeAgo } from "../../../lib/format";
@@ -90,6 +83,7 @@ import {
 	questionLine,
 } from "./item-model";
 import { itemPlace } from "./item-place";
+import { isBoardStatus } from "./item-status";
 import {
 	discardComment,
 	itemUiKey,
@@ -716,7 +710,8 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 		}
 		case "status": {
 			const to = event.text ?? "";
-			icon = ITEM_STATUSES.includes(to as Item["status"]) ? <ItemStatusIcon status={to as Item["status"]} /> : null;
+			const known = isBoardStatus(to);
+			icon = known ? <ItemStatusIcon status={to} /> : null;
 			const said =
 				to === "done"
 					? t("bots.items.activity.closed", { by })
@@ -726,7 +721,7 @@ function EventLine({ event, device, t }: { event: ItemEvent; device?: string; t:
 							? t("bots.items.activity.reopened", { by })
 							: event.from === to
 								? t("bots.items.activity.waitEdited", { by })
-								: t("bots.items.activity.moved", { by, status: statusName(to as Item["status"], t) });
+								: t("bots.items.activity.moved", { by, status: known ? statusName(to, t) : to });
 			body = event.note ? `${said}: ${event.note}` : said;
 			break;
 		}

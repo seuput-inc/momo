@@ -53,6 +53,9 @@ fn summary(item: &ItemRecord, after_number: Option<u32>) -> Value {
         "updatedAt":item.updated_at, "touched":item.touched, "askedAt":asked_at,
         "lastEvent":item.events.iter().map(|e| e.id).max().unwrap_or(0), "othersLast":others_last(item)
     });
+    if let Some(stage) = item.stage {
+        row["stage"] = json!(stage);
+    }
     row["sessionLinks"] = Value::Array(
         item.links
             .iter()

@@ -1,10 +1,10 @@
-import { ITEM_STATUSES, type WorkerStartup } from "../../../shared/bots";
-import { displayStatus, ITEM_GROUPS } from "./items/item-status";
+import { ITEM_STATUSES, type Item, type WorkerStartup } from "../../../shared/bots";
+import { boardWork, displayStatus, ITEM_GROUPS } from "./items/item-status";
 
 /** The worker's display state, independent of the item's stored status. */
 export type HomeWork = WorkerStartup | "review" | "reviewing" | "merge" | "running";
 
-type Ordered = { id: string; number: number; status: string; snoozedUntil?: string };
+type Ordered = Pick<Item, "id" | "number" | "stage" | "snoozedUntil"> & { status: string };
 
 /** Keep questions first in Waiting, live work first in In progress, and reminders last in their own group. */
 export function homeItemRank(status: string, work?: HomeWork, snoozed = false, paused = false): number {
@@ -22,7 +22,7 @@ export function homeItemRank(status: string, work?: HomeWork, snoozed = false, p
 function place(item: Ordered, now: number, work?: HomeWork, paused?: boolean) {
 	const until = item.snoozedUntil && Date.parse(item.snoozedUntil);
 	const wake = until && until > now && item.status !== "done" ? until : 0;
-	return { rank: homeItemRank(item.status, work, wake > 0, paused), wake };
+	return { rank: homeItemRank(item.status, boardWork(item, work), wake > 0, paused), wake };
 }
 
 /** Rows of the same state keep their number order (newest first for Done), then their id breaks ties. */

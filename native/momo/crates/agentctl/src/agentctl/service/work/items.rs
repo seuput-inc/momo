@@ -36,7 +36,7 @@ use super::skills::episode;
 use crate::agentctl::journal::bots::{BotRecord, Bots};
 use crate::agentctl::journal::items::{
     DECISIONS_MAX, IMAGES_MAX, ItemDecision, ItemImage, ItemLink, ItemQuestion, ItemRecord,
-    ItemWait, ItemWork, STATUSES, is_open, parse_iso,
+    ItemStage, ItemWait, ItemWork, STATUSES, is_open, parse_iso,
 };
 use crate::agentctl::journal::items::{EvidenceSource, EvidenceStatus, ItemEvidence};
 use crate::agentctl::rules::mail::{Mail, MailKind, mail_text};
@@ -138,7 +138,7 @@ impl AgentControl {
             })
             .flatten();
         json!({
-            "id":item.id, "number":item.number, "status":item.status, "version":item.version,
+            "id":item.id, "number":item.number, "status":item.bot_status(), "version":item.version,
             "worker": worker
         })
     }
@@ -151,9 +151,22 @@ impl AgentControl {
     }
 }
 
+/// Only the bot tool accepts these two extra names. Peer requests keep their existing status enum.
+fn parse_bot_status(value: &str) -> R<(&str, Option<ItemStage>)> {
+    match value {
+        "review" => Ok(("working", Some(ItemStage::Review))),
+        "merge" => Ok(("working", Some(ItemStage::Merge))),
+        status if STATUSES.contains(&status) => Ok((status, None)),
+        _ => fail(format!(
+            "status is one of {}, review, merge.",
+            STATUSES.join(", ")
+        )),
+    }
+}
+
 /// One line of an item in a list.
 fn item_line(item: &ItemRecord) -> String {
-    let mut line = format!("- #{} [{}] {}", item.number, item.status, item.title);
+    let mut line = format!("- #{} [{}] {}", item.number, item.bot_status(), item.title);
     if let Some(question) = &item.question {
         if question.decisions.is_empty() {
             line.push_str(&format!(" — asks: {}", question.text));
@@ -880,6 +893,7 @@ fn has_active_session(state: &HostState, item: &ItemRecord) -> bool {
 /// Only fields projected by `bot_context` warrant another pass over the chats.
 fn context_changed(old: &ItemRecord, new: &ItemRecord, now: f64) -> bool {
     if old.status == new.status
+        && old.stage == new.stage
         && old.title == new.title
         && old.question == new.question
         && old.snoozed_until == new.snoozed_until
@@ -1240,6 +1254,7 @@ impl AgentControl {
         };
         let now = self.now();
         let at = iso(now.max(0.0) as u64);
+        let requested = args.status.as_deref().map(parse_bot_status).transpose()?;
         if args.action == "add" {
             let title = args.title.as_deref().unwrap_or("").trim().to_owned();
             if title.is_empty() {
@@ -1256,10 +1271,7 @@ impl AgentControl {
                 args.done_means.as_deref().unwrap_or(""),
                 DESCRIPTION_MAX,
             )?;
-            let status = args.status.clone().unwrap_or_else(|| "planned".to_owned());
-            if !STATUSES.contains(&status.as_str()) {
-                return fail(format!("status is one of {}.", STATUSES.join(", ")));
-            }
+            let (status, stage) = requested.unwrap_or(("planned", None));
             ptc::writing(self)?;
             let mut store = self.items();
             let after = match args.after.as_deref() {
@@ -1274,14 +1286,20 @@ impl AgentControl {
                 title,
                 description: args.description.clone().filter(|text| !text.is_empty()),
                 done_means: args.done_means.clone().filter(|text| !text.is_empty()),
-                status: status.clone(),
+                status: status.to_owned(),
+                stage,
                 created_at: at.clone(),
                 updated_at: at.clone(),
                 touched: now,
                 version: 1,
                 ..ItemRecord::default()
             };
-            item.event(&at, "bot", "made", Some(&status));
+            item.event(
+                &at,
+                "bot",
+                "made",
+                Some(args.status.as_deref().unwrap_or(status)),
+            );
             let item = store.add(item).map_err(item_store_error)?;
             drop(store);
             self.emit_item(caller, &item);
@@ -1290,7 +1308,9 @@ impl AgentControl {
             self.publish_items(true, false);
             let mut text = format!(
                 "Added item #{} “{}” ({}).",
-                item.number, item.title, item.status
+                item.number,
+                item.title,
+                item.bot_status()
             );
             if item.status == "planned" {
                 text.push_str(&self.parallel_hint(caller, Some(&item.id)));
@@ -1305,7 +1325,7 @@ impl AgentControl {
                     .visible(now)
                     .filter(|item| item.bot == bot.id)
                     .filter(|item| match args.status.as_deref() {
-                        Some(status) => item.status == status,
+                        Some(status) => item.bot_status() == status,
                         None => item.is_open(),
                     })
                     .map(|item| self.read_item(&state, Some(&bot), item, now))
@@ -1492,10 +1512,14 @@ impl AgentControl {
                         return fail("recommended is not one of that question's options.");
                     }
                 }
-                if let Some(status) = &args.status
-                    && !STATUSES.contains(&status.as_str())
+                if matches!(requested, Some((_, Some(_))))
+                    && (!asks.is_empty()
+                        || args
+                            .ask
+                            .as_deref()
+                            .is_some_and(|ask| !ask.trim().is_empty()))
                 {
-                    return fail(format!("status is one of {}.", STATUSES.join(", ")));
+                    return fail("Ask the owner separately from setting review or merge.");
                 }
                 for (what, time) in [("until", &args.until), ("snooze_until", &args.snooze_until)] {
                     if let Some(time) = time.as_deref().filter(|time| !time.is_empty())
@@ -1560,7 +1584,7 @@ impl AgentControl {
             _ => None,
         };
         let totals = if matches!(action, "done" | "cancel")
-            || (action == "set" && args.status.as_deref().is_some_and(|s| !is_open(s)))
+            || (action == "set" && requested.is_some_and(|(status, _)| !is_open(status)))
         {
             self.closing_tokens(&[&found.id]).await
         } else {
@@ -1602,7 +1626,7 @@ impl AgentControl {
                 return fail(QUESTION_CHANGED);
             }
             let changed = store.change(&found.id, |item| {
-                let before = item.status.clone();
+                let before = item.bot_status().to_owned();
                 let mut note: Option<String> = None;
                 match action {
                     "set" => {
@@ -1693,8 +1717,9 @@ impl AgentControl {
                                 item.status = "waiting".to_owned();
                             }
                         }
-                        if let Some(status) = &args.status {
-                            item.status = status.clone();
+                        if let Some((status, stage)) = requested {
+                            item.status = status.to_owned();
+                            item.stage = stage;
                         }
                         if let Some(next) = &after
                             && *next != item.after
@@ -2662,7 +2687,7 @@ impl AgentControl {
             let item = {
                 // Commit the authoritative row, including its worker generation and pending mail.
                 let mut item = found.clone();
-                let before = &found.status;
+                let before = found.bot_status();
                 if let Some(answer) = &answer {
                     let question = item.question.as_ref().map(|question| question.id);
                     let event = item.event(&at, "owner", "answered", Some(answer));
@@ -2684,7 +2709,7 @@ impl AgentControl {
                         });
                         if before == "waiting" {
                             let event = item.event(&at, "owner", "status", Some("waiting"));
-                            event.from = Some(before.clone());
+                            event.from = Some(before.to_owned());
                             event.note = Some(wait.clone());
                         }
                     }
@@ -2887,7 +2912,7 @@ impl AgentControl {
         }
         let at = iso(now.max(0.0) as u64);
         let changed = store.change(&id, |item| {
-            let before = item.status.clone();
+            let before = item.bot_status().to_owned();
             if !item
                 .links
                 .iter()
@@ -2944,8 +2969,11 @@ fn settle_status(
             work.released = true;
         }
     }
-    if item.status != before {
-        let to = item.status.clone();
+    if item.status != "working" {
+        item.stage = None;
+    }
+    if item.bot_status() != before {
+        let to = item.bot_status().to_owned();
         let event = item.event(at, actor, "status", Some(&to));
         event.from = Some(before.to_owned());
         event.note = note.map(str::to_owned);

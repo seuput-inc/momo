@@ -752,6 +752,8 @@ const ITEM_ACTIONS: &[&str] = &[
 const ITEM_STATUSES: &[&str] = &[
     "planned",
     "working",
+    "review",
+    "merge",
     "waiting",
     "needs_you",
     "done",
@@ -1502,7 +1504,7 @@ pub static SPECS: &[Spec] = &[
     Spec {
         name: "item",
         usage: "item ACTION [ARGS]; ACTION is add TITLE [--description D|-] [--done-means D] [--status S] | set ITEM [--status S] [--title T] [--description D|-] [--ask Q] [--option O]... [--recommended N] [--image PATH]... [--wait W] [--until ISO] [--snooze-until ISO] | withdraw ITEM --question ID --note WHY | self_decide ITEM --question ID --note DECISION | comment ITEM TEXT|-|--text-file PATH|- | done ITEM [--note N] | cancel ITEM [--note N] | link ITEM --url U|--file F|--session S|--pr P | list [--status S] | show ITEM",
-        summary: "A bot's work items (momo_item); ITEM is its number or id, S planned, working, waiting, needs_you, done or canceled.",
+        summary: "A bot's work items (momo_item); ITEM is its number or id, S planned, working, review, merge, waiting, needs_you, done or canceled.",
         flags: &[
             ("description", S),
             ("done-means", S),
@@ -2270,6 +2272,17 @@ mod tests {
                 ),
             ),
             (
+                &["item", "set", "3", "--status", "review"],
+                tool(
+                    "momo_item",
+                    json!({"action":"set","item":"3","status":"review"}),
+                ),
+            ),
+            (
+                &["item", "list", "--status", "merge"],
+                tool("momo_item", json!({"action":"list","status":"merge"})),
+            ),
+            (
                 &[
                     "item",
                     "set",
@@ -2611,7 +2624,9 @@ mod tests {
             ),
             (
                 &["item", "set", "3", "--status", "later"],
-                Some("--status is one of planned, working, waiting, needs_you, done, canceled"),
+                Some(
+                    "--status is one of planned, working, review, merge, waiting, needs_you, done, canceled",
+                ),
             ),
             (
                 &["item", "link", "3"],

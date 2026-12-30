@@ -39,7 +39,7 @@ import { ItemParticles } from "./ItemParticles";
 import { ItemProjectMark } from "./items/ItemProjectMark";
 import { ItemStatusIcon, ItemWorkBadge, WorkerStatusIcon, workerStateName } from "./items/ItemStatusIcon";
 import { formatSnooze, isClosed, isSnoozed, itemGroupOf } from "./items/item-model";
-import { displayStatus, itemReason, statusName } from "./items/item-status";
+import { boardWork, displayStatus, itemReason, statusName } from "./items/item-status";
 import { WorkerModel } from "./WorkerModel";
 
 /** Done rows the Items section shows before the fold. */
@@ -417,7 +417,7 @@ function WorkingItemRow({
 	bot,
 	item,
 	workers,
-	work,
+	work: session,
 	line,
 	fresh,
 	online,
@@ -437,9 +437,10 @@ function WorkingItemRow({
 	onOpen: () => void;
 }) {
 	const t = useT();
+	const work = boardWork(item, session);
 	const pending = work === "review" || work === "merge" || work === "starting" || work === "queued";
 	const reviewing = work === "reviewing";
-	const { worker, live, alone } = rowSession(work, workers, line);
+	const { worker, live, alone } = rowSession(session, workers, line);
 	const compactModel = live.model ? <WorkerModel model={live.model} speed={live.speed} /> : null;
 	const name = `#${item.number} ${item.title}`;
 	const atWork = worker?.state === "working";
@@ -816,7 +817,7 @@ export function HomeItemRow({
 				onOpen={onOpen}
 				online={online}
 				snoozed={snoozed}
-				work={work}
+				work={boardWork(item, work)}
 				worker={worker}
 			/>
 		);
