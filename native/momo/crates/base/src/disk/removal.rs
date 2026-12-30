@@ -346,7 +346,7 @@ pub async fn work(git: &Git, identity: &Identity, keep_branch: bool) -> Result<W
 }
 
 /// Whether git lists the worktree at `path` as locked, whatever name the caller has for the folder.
-pub async fn locked(git: &Git, repo: &str, path: &str) -> Result<bool, Fault> {
+async fn locked(git: &Git, repo: &str, path: &str) -> Result<bool, Fault> {
     let listing = git
         .text(repo, &["worktree", "list", "--porcelain", "-z"])
         .await?;

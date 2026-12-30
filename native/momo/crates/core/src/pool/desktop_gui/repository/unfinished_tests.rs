@@ -267,3 +267,103 @@ async fn every_deleted_folder_is_written_down() {
     assert_eq!(removed.unwrap()["removal"], "removed");
     assert!(!there(&tree));
 }
+
+/// What the last check would refuse is refused before the archive hook, which could delete it first.
+#[tokio::test]
+async fn work_only_the_last_check_finds_never_reaches_the_archive_hook() {
+    if !isolated("work_only_the_last_check_finds_never_reaches_the_archive_hook") {
+        return;
+    }
+    let fixture = Fixture::new();
+    std::fs::write(fixture.base.join(".gitignore"), ".env\n").unwrap();
+    sh(&fixture.base, &["add", ".gitignore"]);
+    sh(&fixture.base, &["commit", "-qm", "ignore"]);
+    std::fs::create_dir_all(fixture.base.join(".momo")).unwrap();
+    std::fs::write(
+        fixture.base.join(".momo/worktree-archive"),
+        "#!/bin/sh\nrm -f .env\ngit update-index --no-assume-unchanged README.md\ngit checkout -q -- README.md\n",
+    )
+    .unwrap();
+    for (name, file) in [("ignored", ".env"), ("hidden", "README.md")] {
+        let tree = fixture.landed(name);
+        if name == "hidden" {
+            sh(&tree, &["update-index", "--assume-unchanged", file]);
+        }
+        std::fs::write(tree.join(file), "only here").unwrap();
+        let worktree =
+            json!({"baseCwd":fixture.base,"branch":format!("momo/agent/{name}"),"path":tree});
+        let args = json!({"session":"worker","worktree":worktree});
+        let kept = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args).await;
+        assert!(kept.unwrap().is_null(), "{name}");
+        let text = std::fs::read_to_string(tree.join(file)).unwrap();
+        assert_eq!(text, "only here", "{name}");
+    }
+}
+
+/// A worker's own close asks the same question as both cleanups.
+#[tokio::test]
+async fn a_closing_worker_leaves_a_folder_a_planned_item_links() {
+    if !isolated("a_closing_worker_leaves_a_folder_a_planned_item_links") {
+        return;
+    }
+    let fixture = Fixture::new();
+    for (name, kind) in [("by-session", "session"), ("by-file", "file")] {
+        let tree = fixture.landed(name);
+        let session = format!("{name}.jsonl");
+        let target = match kind {
+            "session" => session.clone(),
+            _ => tree.join("README.md").to_string_lossy().into_owned(),
+        };
+        fixture.planned(name, kind, &target);
+        let worktree =
+            json!({"baseCwd":fixture.base,"branch":format!("momo/agent/{name}"),"path":tree});
+        let args = json!({"session":session,"worktree":worktree});
+        let remove = || {
+            desktop_control::LISTED.scope(
+                Box::new(|| json!([])),
+                worker_worktree(&fixture.ctx, "removeSafeWorktree", &args),
+            )
+        };
+        assert!(remove().await.unwrap().is_null() && there(&tree), "{name}");
+        let close = |item: &mut ItemRecord| item.status = "done".into();
+        fixture.control.0.items().change(name, close).unwrap();
+        assert_eq!(remove().await.unwrap()["removal"], "removed", "{name}");
+    }
+}
+
+/// A ref that only looks like the integration branch proves no merge: a guessed default, or a copy of another branch.
+#[tokio::test]
+async fn a_guessed_default_or_a_renamed_copy_proves_no_merge() {
+    if !isolated("a_guessed_default_or_a_renamed_copy_proves_no_merge") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let base = &fixture.base;
+    let (master, main) = ("refs/remotes/origin/master", "refs/remotes/origin/main");
+    let fetch = |map: &str| {
+        let args = ["config", "--replace-all", "remote.origin.fetch", map];
+        sh(base, &args);
+    };
+    for (name, reference) in [("guessed", master), ("renamed", main)] {
+        let tree = fixture.worker(name);
+        let tip = sh(&tree, &["rev-parse", "HEAD"]);
+        if name == "renamed" {
+            fetch("+refs/heads/feature:refs/remotes/origin/main");
+        }
+        sh(base, &["update-ref", reference, tip.trim()]);
+        fixture.hourly().await;
+        fixture.pressure().await;
+        assert!(there(&tree) && fixture.has_branch(name), "{name}");
+        // The same ref once it is what it says.
+        match name {
+            "guessed" => sh(base, &["symbolic-ref", "refs/remotes/origin/HEAD", master]),
+            _ => {
+                sh(base, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+                fetch("+refs/heads/*:refs/remotes/origin/*");
+                String::new()
+            }
+        };
+        fixture.pressure().await;
+        assert!(!there(&tree) && !fixture.has_branch(name), "{name}");
+    }
+}

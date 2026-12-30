@@ -20,7 +20,10 @@ use momo_base::fs::disk;
 use std::{
     collections::{HashMap, HashSet},
     path::Path,
-    sync::{Arc, LazyLock},
+    sync::{
+        Arc, LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Instant,
 };
 use tokio::sync::{Mutex, OnceCell, Semaphore};
@@ -817,8 +820,15 @@ async fn remove_worker(
     }
     // The hook takes apart what a reopened session would use.
     if checkout::archives(&tree.base_cwd, &tree.path) {
-        // Git would refuse a locked one only after the hook had already emptied it.
-        if crate::disk::removal::locked(git, &tree.base_cwd, &tree.path).await? || !go() {
+        // Judge it as the removal will, up to its last word: a lock, a hidden change or an ignored file no other copy
+        // holds would be found only after the hook had deleted it (#1337).
+        let removable = AtomicBool::new(false);
+        let judge = || {
+            removable.store(true, Ordering::Relaxed);
+            false
+        };
+        branches::retire_worker(git, tree, saved, &judge).await?;
+        if !removable.into_inner() || !go() {
             return Ok(Value::Null);
         }
         if checkout::archive(git, &tree.base_cwd, &tree.path)
