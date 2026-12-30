@@ -480,6 +480,36 @@ describe("versioned group read receipts (#1098)", () => {
 		expect(revisions()).not.toEqual(first);
 	});
 
+	it("keeps the strip and sidebar lists stable when a post also advances the archive revision (#1320)", async () => {
+		const f = fixture();
+		const remote = [{ device: "desk", name: "Desk", online: true }];
+		const next = structuredClone({ ...original, version: "local.2", rooms: [posted, other], remote });
+		next.counts[bot.id].archiveRevision++;
+		f.itemsV2
+			.mockResolvedValueOnce({ ...structuredClone(original), remote })
+			.mockResolvedValueOnce(seed([], "desk.1"))
+			.mockResolvedValueOnce(next);
+		const { ensureBots, itemCounts, listedBotItems, useBotsStore } = await import("./bots");
+		ensureBots();
+		await settleFeed();
+		const before = useBotsStore.getState().state;
+		const rows = listedBotItems(before, undefined, bot.id);
+		const revision = useBotsStore.getState().itemRevision(undefined, bot.id);
+		const links = useBotsStore.getState().linkRevision(undefined, bot.id);
+		f.change(null, true);
+		await settleFeed();
+		const after = useBotsStore.getState();
+		expect(after.state.rooms?.[0].messages.at(-1)?.seq).toBe(201);
+		expect(itemCounts(undefined, bot.id)?.archiveRevision).toBe(2);
+		expect(after.itemRevision(undefined, bot.id)).toBeGreaterThan(revision);
+		expect(after.linkRevision(undefined, bot.id)).toBeGreaterThan(links);
+		expect(after.state.items).toBe(before.items);
+		expect(after.state.bots).toBe(before.bots);
+		expect(before.remote).toHaveLength(1);
+		expect(after.state.remote).toBe(before.remote);
+		expect(listedBotItems(after.state, undefined, bot.id)).toBe(rows);
+	});
+
 	it("publishes an edited item alongside a room post even when counts stay equal (#1267)", async () => {
 		const f = fixture();
 		const edited = { ...row(1), title: "New assignment", version: 2 };
