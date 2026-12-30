@@ -76,6 +76,11 @@ impl Git {
         }
     }
 
+    /// Only for the first, unshared command on a fresh Git (local config).
+    pub fn first_timeout(&self) -> Option<crate::run::TimeoutTimes> {
+        self.exec.first_timeout.get().copied()
+    }
+
     pub(crate) fn scope(&self) -> &Scope {
         self.exec.scope()
     }
