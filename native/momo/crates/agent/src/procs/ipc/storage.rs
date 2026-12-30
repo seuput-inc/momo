@@ -128,7 +128,9 @@ fn recent_removals(rows: &[Value]) -> (Vec<Value>, bool) {
                 "repo" | "path" | "branch" | "commit" | "source" | "trigger" | "reason" => {
                     value.as_str().is_some_and(|s| !s.trim().is_empty())
                 }
-                "at" => value.as_u64().is_some_and(|ms| (1..=8_640_000_000_000_000).contains(&ms)),
+                "at" => value
+                    .as_u64()
+                    .is_some_and(|ms| (1..=8_640_000_000_000_000).contains(&ms)),
                 "folderRemoved" | "branchRemoved" => value.is_boolean(),
                 _ => false,
             };
@@ -783,10 +785,15 @@ mod tests {
         let mut rows: Vec<_> = (0..RECENT_REMOVALS)
             .map(|n| json!({"path":format!("/workspace/{n}"), "folderRemoved":true}))
             .collect();
-        rows.push(json!({"branch":"topic", "branchRemoved":true, "folderRemoved":false,
+        rows.push(
+            json!({"branch":"topic", "branchRemoved":true, "folderRemoved":false,
             "at":1234,"trigger":"pressure","reason":"merged","commit":"abcd",
-            "source":"worktree-landed","repo":"/project","future":42}));
-        rows.extend([Value::Null, json!({"at":u64::MAX,"path":42,"branchRemoved":"yes"})]);
+            "source":"worktree-landed","repo":"/project","future":42}),
+        );
+        rows.extend([
+            Value::Null,
+            json!({"at":u64::MAX,"path":42,"branchRemoved":"yes"}),
+        ]);
         state["removals"] = Value::Array(rows);
         let contents = state.to_string();
         std::fs::write(&file, &contents).unwrap();
@@ -794,9 +801,12 @@ mod tests {
         let recent = report["removals"].as_array().unwrap();
         assert_eq!(recent.len(), RECENT_REMOVALS);
         assert_eq!(report["moreRemovals"], true);
-        assert_eq!(recent[0], json!({"index":RECENT_REMOVALS,"branch":"topic",
+        assert_eq!(
+            recent[0],
+            json!({"index":RECENT_REMOVALS,"branch":"topic",
             "branchRemoved":true,"folderRemoved":false,"at":1234,"trigger":"pressure",
-            "reason":"merged","commit":"abcd","source":"worktree-landed","repo":"/project"}));
+            "reason":"merged","commit":"abcd","source":"worktree-landed","repo":"/project"})
+        );
         assert_eq!(recent.last().unwrap()["path"], "/workspace/1");
         assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
         std::fs::write(&file, "broken").unwrap();
