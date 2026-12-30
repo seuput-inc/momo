@@ -630,6 +630,7 @@ fn done_repost_preserves_attempts_and_receipt_across_relanding_and_reload() {
             },
             path: "/up/result".into(),
             landed_at: 1_000.0,
+            folder: None,
         }],
         ..Default::default()
     };

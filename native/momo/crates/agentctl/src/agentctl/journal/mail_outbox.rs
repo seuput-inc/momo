@@ -17,7 +17,7 @@ use std::sync::Mutex;
 
 use serde_json::{Map, Value};
 
-use super::attachments::{Attached, AttachedSet, LandedCache, read_attached};
+use super::attachments::{Attached, AttachedSet, read_attached};
 use super::{
     Clock, THREE_DAYS_MS, js_number, number, object, read_array, string, stringify, system_clock,
     write_text,
@@ -524,11 +524,7 @@ impl MailOutbox {
                 )
             {
                 let mut retry = held.clone();
-                let fresh = |set: &AttachedSet| {
-                    set.files
-                        .iter()
-                        .all(|f| LandedCache::fresh(f.landed_at, now))
-                };
+                let fresh = |set: &AttachedSet| set.files.iter().all(|f| f.fresh(now));
                 if !replay.confirmed
                     && let (Some(old), Some(new)) = (&held.attachments, &entry.attachments)
                     && !fresh(old)
