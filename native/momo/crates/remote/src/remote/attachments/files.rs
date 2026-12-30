@@ -1,10 +1,13 @@
 //! All child operations take a single checked component. Keep the parent open
-//! across the operation, including on Windows, where a reparse point can be
-//! installed on an existing directory if we allow write sharing.
+//! across the operation. On Windows, share writes only after pinning a child:
+//! NTFS requires an empty directory to install a reparse point.
 use super::Refusal;
 use std::fs::File;
 use std::path::{Component, Path};
 use std::time::SystemTime;
+
+#[cfg(windows)]
+const READ_WRITE: u32 = 1 | 2; // FILE_SHARE_READ | FILE_SHARE_WRITE, no FILE_SHARE_DELETE
 
 #[derive(PartialEq, Eq)]
 pub(super) struct Stamp {
@@ -79,15 +82,12 @@ impl Dir {
         Ok(dir)
     }
 
-    /// MoveFileEx opens the target directory for writing. Only a receipt slot
-    /// can share writes: NTFS requires an empty directory to set a reparse point.
-    /// Pin its regular lock file before relaxing the leaf, denying delete sharing
-    /// on both handles. Ancestors keep their original read-only sharing.
+    /// MoveFileEx opens the target directory for writing. Pin the slot's regular
+    /// lock file before relaxing the leaf, denying delete sharing on both handles.
     pub(super) fn for_receipts(self) -> Result<Self, Refusal> {
         #[cfg(windows)]
         {
             use std::os::windows::fs::OpenOptionsExt;
-            const READ_WRITE: u32 = 1 | 2;
             let mut dir = self;
             let pin = File::options()
                 .read(true)
@@ -125,7 +125,10 @@ impl Dir {
         #[cfg(windows)]
         let guards = {
             let mut guards = self.guards;
-            guards.push(self.file);
+            // The open child now keeps its parent nonempty. Allow sibling
+            // replacements (e.g. prefs.json) without a gap in rename protection.
+            guards.push(win_open(&self.path, READ_WRITE)?);
+            drop(self.file);
             guards
         };
         Ok(Self {

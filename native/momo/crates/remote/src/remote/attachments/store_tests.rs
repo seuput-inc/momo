@@ -68,6 +68,26 @@ async fn fixture() -> (Offer, Vec<u8>) {
 }
 
 #[test]
+fn a_guarded_slot_allows_profile_saves_and_keeps_both_directories_in_place() {
+    let (_profile, store) = setup();
+    let profile = store.root.parent().unwrap();
+    let prefs = profile.join("prefs.json");
+    fs::write(&prefs, b"{}").unwrap();
+    let _root = store.init().unwrap();
+    let dir = store.root.join(key("peer", "room", ID).unwrap());
+    let _guard = directory(&dir).unwrap().for_receipts().unwrap();
+    let _slot = lock(&dir).unwrap();
+    let next = br#"{"locale":"en"}"#;
+    tree::write_json::<serde_json::Value>(&prefs, next, |_| Ok(())).unwrap();
+    assert_eq!(fs::read(&prefs).unwrap(), next);
+    #[cfg(windows)]
+    {
+        assert!(fs::rename(&store.root, profile.join("moved-root")).is_err());
+        assert!(fs::rename(&dir, store.root.join("moved-slot")).is_err());
+    }
+}
+
+#[test]
 fn receipt_replacement_keeps_the_slot_pinned_even_while_another_caller_waits() {
     let (_profile, store) = setup();
     let _root = store.init().unwrap();
