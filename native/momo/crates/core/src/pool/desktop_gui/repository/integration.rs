@@ -116,7 +116,7 @@ mod tests {
         let (git, scope) = (git(), Scope::detached());
         let (_owner, ctx) = test_desktop_without_omp();
         let control = own_control(&ctx, None);
-        let users = BuildSweep::for_control(&ctx, control.clone())
+        let users = BuildSweep::holding(&ctx, control.clone(), |control| control.build_users())
             .await
             .unwrap();
         let repo = dir.to_str().unwrap();

@@ -668,7 +668,7 @@ mod tests {
             .to_string(),
         )
         .unwrap();
-        rules::bind_desktop(|_, _, _, _| Box::pin(async { Ok(Vec::new()) }));
+        rules::bind_desktop(|_, _, _, _, _| Box::pin(async { Ok(Vec::new()) }));
         momo_base::disk::open_desktop(here, false, false, |_| {}).unwrap();
         let before = read().await.unwrap().unwrap();
         assert_eq!(
