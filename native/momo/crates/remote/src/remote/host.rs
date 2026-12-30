@@ -406,9 +406,11 @@ impl HostSide for Asks {
 
     async fn open(&self, device_id: &str, hello: &Value) -> Option<Opened> {
         let (peer, waited) = super::devices::arriving(self.host, self.link)?;
+        let attachment_manifest = super::attachments::advertised(hello);
         let hello = host_hello::parse(hello)?;
         // Registered before main hears of the link, so what it sends as it takes the connection waits for the link.
-        let (handle, queue) = super::link::channel();
+        let (mut handle, queue) = super::link::channel();
+        handle.attachment_manifest = attachment_manifest;
         // What the device reads, before any tab event main sends it.
         if let Ok(slim) = serde_json::to_value(&hello.slim) {
             handle.command(Command::HostTab(super::host_tabs::TabCommand::Slim(slim)));

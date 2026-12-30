@@ -18,7 +18,7 @@ use crate::web::store::FileBlocks;
 /// What this device can read beyond whole frames, sent in its hello: every capability this build has
 /// (`HELLO_CAPABILITIES`, `src/main/remote/client.ts`, which main's reconnecting links send). An older host ignores
 /// the ones it does not know.
-pub const HELLO_CAPABILITIES: [&str; 17] = [
+pub const HELLO_CAPABILITIES: [&str; 18] = [
     "slimEvents",
     "slimProgress",
     "slimEnds",
@@ -36,6 +36,7 @@ pub const HELLO_CAPABILITIES: [&str; 17] = [
     "deflateContext",
     RAW_BASE64,
     "slimSessionLists",
+    crate::remote::attachments::CAPABILITY,
 ];
 
 /// [`HELLO_CAPABILITIES`] as the hello's `capabilities` object.
@@ -212,7 +213,8 @@ mod tests {
                 "deflate",
                 "deflateContext",
                 "rawBase64",
-                "slimSessionLists"
+                "slimSessionLists",
+                "attachmentManifestV1"
             ]
         );
     }

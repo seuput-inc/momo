@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 
+use super::attachments;
 use super::codec::RAW_BASE64;
 use super::crypto::{self, KeyPair};
 use super::identity::Identity;
@@ -225,6 +226,9 @@ pub async fn client(
     if message.get(RAW_BASE64) == Some(&Value::Bool(true)) {
         conn.raw_sent();
     }
+    conn.attachment_manifest = capabilities.get(attachments::CAPABILITY)
+        == Some(&Value::Bool(true))
+        && attachments::advertised(&message);
     Ok(HostAnswer {
         hello: info,
         device_id: host_id,
@@ -458,6 +462,9 @@ pub async fn host<H: HostSide>(
     for (key, value) in &opened.hello {
         answer.insert(key.clone(), value.clone());
     }
+    if attachments::advertised(&hello) {
+        answer.insert(attachments::CAPABILITY.into(), true.into());
+    }
     // A device that reads raw bytes is told this end does too: its own files come the same way.
     let raw = hello.get(RAW_BASE64) == Some(&Value::Bool(true));
     if raw {
@@ -552,7 +559,13 @@ mod tests {
             host(accepted, there, "1.0.0", &Open),
         );
         // What the desktop reads of the hello stays what it was.
-        assert_eq!(joined.unwrap().hello.get(RAW_BASE64), None);
+        let public = joined.unwrap().hello;
+        assert_eq!(public.get(RAW_BASE64), None);
+        assert_eq!(public.get(attachments::CAPABILITY), None);
+        assert_eq!(
+            device.attachment_manifest,
+            capabilities.get(attachments::CAPABILITY) == Some(&Value::Bool(true))
+        );
         let HostEnd::Linked { conn: linked, .. } = end else {
             panic!("the device is in");
         };
@@ -581,6 +594,13 @@ mod tests {
         near.0.command(Command::Close);
         far.0.command(Command::Close);
         counted.await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn attachment_negotiation_keeps_old_links_usable() {
+        let part = json!({"t":"req","method":"host.files.upload"});
+        crossed(json!({(attachments::CAPABILITY): true}), &part).await;
+        crossed(json!({}), &part).await;
     }
 
     #[tokio::test]
