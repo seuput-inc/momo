@@ -1847,7 +1847,10 @@ impl AgentControl {
                 let Some(bot) = own() else {
                     return fail("Worker lists belong to a bot's own chat.");
                 };
+                // None: a paired computer that could not be asked which of its sessions agents may see.
                 let mut visible_paths = HashMap::new();
+                let mut unconfirmed = None;
+                let mut notices: Vec<String> = Vec::new();
                 let mut rows = Vec::new();
                 for worker in &bot.workers {
                     let tab = worker_tab(worker, tabs);
@@ -1861,15 +1864,38 @@ impl AgentControl {
                                 let stored = self
                                     .host
                                     .stored_rows(worker.device.as_deref(), None, true)
-                                    .await?;
-                                entry.insert(
-                                    stored
-                                        .into_iter()
-                                        .filter(|row| !row.hidden && row.bot_chat_id.is_none())
-                                        .map(|row| row.path)
-                                        .collect::<HashSet<_>>(),
-                                )
+                                    .await;
+                                entry.insert(match stored {
+                                    Ok(stored) => Some(
+                                        stored
+                                            .into_iter()
+                                            .filter(|row| !row.hidden && row.bot_chat_id.is_none())
+                                            .map(|row| row.path)
+                                            .collect::<HashSet<_>>(),
+                                    ),
+                                    Err(error)
+                                        if worker.device.is_some() && link_refused(&error) =>
+                                    {
+                                        let state = self.host.state();
+                                        let notice = unlisted_workers_notice(
+                                            worker
+                                                .device
+                                                .as_deref()
+                                                .and_then(|id| state.device(id))
+                                                .map(|device| device.name.as_str()),
+                                        );
+                                        if !notices.contains(&notice) {
+                                            notices.push(notice);
+                                        }
+                                        unconfirmed.get_or_insert(error);
+                                        None
+                                    }
+                                    Err(error) => return Err(error),
+                                })
                             }
+                        };
+                        let Some(paths) = paths else {
+                            continue;
                         };
                         let path = tab
                             .and_then(|tab| tab.session_path.as_deref())
@@ -1894,7 +1920,14 @@ impl AgentControl {
                     row.as_object_mut().unwrap().remove("openedBySession");
                     rows.push(row);
                 }
-                Ok(json!(rows).to_string())
+                match unconfirmed {
+                    None => Ok(json!(rows).to_string()),
+                    // An empty list would read as "no workers".
+                    Some(error) if rows.is_empty() => Err(error),
+                    Some(_) => Ok(
+                        json!({ "partial": true, "notices": notices, "workers": rows }).to_string(),
+                    ),
+                }
             }
             "pause" | "resume" => {
                 let bot = wanted()?;
@@ -3504,6 +3537,21 @@ pub(in crate::agentctl::service) fn worker_seen(
             .map(|worktree| worktree.branch.clone()),
         since: since.to_owned(),
     }
+}
+
+/// The link to a paired computer refused a read, by its code alone (`has_code` also reads the message's words).
+fn link_refused(error: &Fail) -> bool {
+    matches!(error, Fail::Other { code: Some(code), .. } if code == "remote_offline")
+}
+
+/// What `workers` says of a computer it could not ask. A computer that is off and one that refuses this one both
+/// arrive as `remote_offline`, so the notice claims neither, and it says nothing of the workers left out.
+fn unlisted_workers_notice(name: Option<&str>) -> String {
+    format!(
+        "Partial list. {} could not confirm which sessions agents may see, so no worker there is listed. The reason is not known here. Do not assign, reassign, close or clean up work based on what is missing.",
+        name.filter(|name| !name.is_empty())
+            .unwrap_or("A paired computer")
+    )
 }
 
 pub(super) fn worker_tab<'a>(worker: &BotWorker, tabs: &'a [ControlTab]) -> Option<&'a ControlTab> {

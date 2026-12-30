@@ -1711,6 +1711,32 @@ mod end_to_end {
     }
 
     #[test]
+    fn a_partial_worker_list_says_so_with_and_without_json() {
+        let text = json!({ "partial": true, "notices": ["Partial list. Desk"], "workers": [{ "session": "s" }] })
+            .to_string();
+        let result = json!({ "text": text, "isError": false });
+        for json in [false, true] {
+            let fake = serve("tok", answer(result.clone()));
+            let args: &[&str] = if json {
+                &["bot", "work", "list", "--json"]
+            } else {
+                &["bot", "work", "list"]
+            };
+            let ran = invoke(args, &fake.dir.clone(), &[], me());
+            let seen = fake.finish();
+            assert_eq!(seen[1]["args"], json!({ "action": "workers" }));
+            assert_eq!(ran.code, 0, "{}", ran.err);
+            let shown = if json {
+                let shown: Value = serde_json::from_str(ran.out.trim_end()).unwrap();
+                shown["text"].as_str().unwrap().to_owned()
+            } else {
+                ran.out.trim_end().to_owned()
+            };
+            assert_eq!(shown, text);
+        }
+    }
+
+    #[test]
     fn open_keeps_json_on_stdout_and_explains_the_missing_opener_on_stderr() {
         let result = json!({ "text": "opened", "isError": false });
         let fake = serve("tok", answer(result.clone()));
