@@ -59,8 +59,8 @@ fn terminal(rows: &BTreeMap<String, serde_json::Value>, id: &str) -> bool {
         }
 }
 
-// Inbound transfers can contain a project's session. The private scratch
-// area is already disposable on lane drop, regardless of project policy.
+// Inbound transfers can contain a project's session. Retrying removal of
+// explicitly closed scratch is independent of project policy.
 fn transfers_enabled(profile: &Path) -> bool {
     let path = Path::new("disk-care/cleanup.json");
     let Ok(entry) = Entry::at(profile, path, false) else {
@@ -326,8 +326,8 @@ pub fn scan_candidates(profile: &Path, pressure: bool) -> (Vec<Candidate>, Sweep
     )
 }
 
-#[cfg(test)]
-fn scan(profile: &Path, temp: &Path, now: SystemTime, pressure: bool) -> Vec<Candidate> {
+#[cfg(any(test, feature = "test-support"))]
+pub fn scan(profile: &Path, temp: &Path, now: SystemTime, pressure: bool) -> Vec<Candidate> {
     scan_in(
         profile,
         temp,

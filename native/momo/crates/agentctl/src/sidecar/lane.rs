@@ -8443,6 +8443,90 @@ mod codex_r10_lane_tests {
     }
 
     #[test]
+    fn worker_scratch_restart_after_update_survives_both_idle_limits() {
+        use crate::disk::temp_cleanup::{scan, worker};
+        use std::{fs, path::PathBuf, time::SystemTime};
+
+        // Each core gets a different PID and an isolated system temp root.
+        // Run disk care before the new core has opened the saved tab.
+        const PHASE: &str = "MOMO_TEST_WORKER_UPDATE_PHASE";
+        if let Ok(phase) = std::env::var(PHASE) {
+            let profile = PathBuf::from(std::env::var_os("MOMO_TEST_WORKER_PROFILE").unwrap());
+            assert_eq!(fs::canonicalize(std::env::temp_dir()).unwrap(), profile);
+            let (mut lane, ..) = omp_handoff_lane(&phase);
+            let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+            lane.agent = AgentBackend::new(backend, None, None, None);
+            lane.agent.accounts_override = Some(crate::accounts::registry_for_dir(&profile));
+            lane.agent
+                .adopt_handle(crate::agent::ResumeHandle::new(backend, "unfinished"));
+            lane.agent.mark_worker(&lane.cwd);
+            let path = &lane.agent.control_env[crate::agent::worker_scratch::ENV];
+            let progress = PathBuf::from(path).join("progress");
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            if phase == "update" {
+                fs::write(&progress, path).unwrap();
+                runtime.block_on(async { lane.stop_all(false) });
+            } else {
+                assert_eq!(fs::read_to_string(&progress).unwrap(), *path);
+            }
+            runtime.block_on(async { lane.dispose(Duration::ZERO) });
+            drop(lane);
+            return;
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let profile = fs::canonicalize(temp.path()).unwrap();
+        let run = |phase: &str| {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env(PHASE, phase)
+                .env("MOMO_TEST_WORKER_PROFILE", &profile)
+                .env("TMPDIR", temp.path())
+                .env("TEMP", temp.path())
+                .env("TMP", temp.path())
+                .spawn()
+                .unwrap();
+            let pid = child.id();
+            assert!(child.wait().unwrap().success());
+            pid
+        };
+        let pid = run("update");
+        let root = profile.join(worker::ROOT);
+        let slot = fs::read_dir(&root).unwrap().next().unwrap().unwrap().path();
+        assert_eq!(worker::owner(&slot), Some(pid));
+        let progress = slot.join("work/progress");
+        let contents = fs::read(&progress).unwrap();
+
+        // A closed sibling from that same core proves the idle cutoff and
+        // dead-PID checks actually admit a candidate in each pass.
+        let closed = root.join(format!("{pid}-{}", "x".repeat(worker::RANDOM)));
+        fs::create_dir_all(closed.join("work")).unwrap();
+        fs::write(
+            closed.join(worker::CLOSED),
+            worker::identity(&closed).unwrap(),
+        )
+        .unwrap();
+        let now = SystemTime::now();
+        for (pressure, seconds) in [(true, 15 * 60 + 1), (false, 2 * 60 * 60 + 1)] {
+            let candidates = scan(
+                &profile,
+                &profile,
+                now + Duration::from_secs(seconds),
+                pressure,
+            );
+            assert_eq!(candidates.len(), 1);
+            assert_eq!(candidates[0].path(), closed);
+            assert_eq!(fs::read(&progress).unwrap(), contents);
+        }
+        run("resume");
+        assert!(
+            !slot.exists(),
+            "closing the resumed worker releases its slot"
+        );
+    }
+
+    #[test]
     fn worker_scratch_restart_restores_the_same_files_until_close() {
         let profile = tempfile::tempdir().unwrap();
         let backend = BackendId::ProviderCli(crate::agent::ProviderCliKind::Codex);
