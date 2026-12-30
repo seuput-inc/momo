@@ -13,6 +13,42 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod archive;
+mod files;
+mod selection;
+pub use archive::Packed;
+pub use selection::{Excluded, Problem, Selection, Skip};
+
+impl From<std::io::Error> for Refusal {
+    fn from(_: std::io::Error) -> Self {
+        Self::Io
+    }
+}
+
+fn owner(caller: &crate::ipc::Caller) -> Result<(), Refusal> {
+    caller
+        .desktop_window()
+        .map(|_| ())
+        .ok_or(Refusal::AccessDenied)
+}
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, Refusal> + Send + 'static,
+) -> Result<T, Refusal> {
+    tokio::task::spawn_blocking(work)
+        .await
+        .map_err(|_| Refusal::Io)?
+}
+
+/// For a private staging directory. Only publish on success.
+pub async fn unpack(
+    file: std::fs::File,
+    offer: Offer,
+    root: std::path::PathBuf,
+) -> Result<(), Refusal> {
+    blocking(move || archive::extract(file, &offer, &root)).await
+}
+
 pub(super) const CAPABILITY: &str = "attachmentManifestV1";
 pub const MAX_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 pub const MAX_ENTRIES: u64 = 100_000;
@@ -321,3 +357,6 @@ impl Reply {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod folder_tests;

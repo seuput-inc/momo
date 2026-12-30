@@ -1,0 +1,395 @@
+use super::{
+    Entry, MAX_ENTRIES, Omissions, Refusal, Totals,
+    archive::{self, Packed},
+    files::{Dir, Stamp, stamp},
+    owner,
+};
+use crate::ipc::Caller;
+use crate::remotebytes::artifact::relative_parts;
+use std::{
+    collections::{HashMap, HashSet},
+    fs::File,
+    path::PathBuf,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    Secret,
+    Regenerable,
+    Link,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Excluded {
+    /// Local workspace-relative name. Never serialize this list to the peer.
+    pub source: String,
+    pub reason: Skip,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Problem {
+    pub source: String,
+    pub reason: Refusal,
+}
+
+/// A native, single-use snapshot. The UI keeps this object on the host and
+/// returns its transfer id and the exact list it showed. No wire approval.
+pub struct Selection {
+    id: String,
+    destination: String,
+    root: PathBuf,
+    files: Vec<Source>,
+    omitted: Vec<Excluded>,
+    problems: Vec<Problem>,
+}
+
+struct Source {
+    source: String,
+    path: String,
+    before: Stamp,
+    secret: bool,
+}
+
+pub(super) const PATH_BUDGET: usize = 64 * 1024 * 1024;
+
+pub(super) fn portable(path: &str) -> Result<String, Refusal> {
+    let parts = relative_parts(path).ok_or(Refusal::UnsafePath)?;
+    if path.len() > u16::MAX as usize - "payload//".len() || crate::utf16_len(path) >= 32767 {
+        return Err(Refusal::UnsupportedName);
+    }
+    for part in parts {
+        let stem = part
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        let device = matches!(
+            &*stem,
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" | "CLOCK$"
+        ) || stem
+            .strip_prefix("COM")
+            .or_else(|| stem.strip_prefix("LPT"))
+            .is_some_and(|n| n.chars().count() == 1 && "0123456789¹²³".contains(n));
+        if device
+            || part.ends_with([' ', '.'])
+            || part.contains(['<', '>', '"', '|', '?', '*'])
+            || crate::utf16_len(part) > 255
+        {
+            return Err(Refusal::UnsupportedName);
+        }
+    }
+    Ok(momo_base::paths::nfc(
+        &momo_base::paths::nfc(path).to_uppercase(),
+    ))
+}
+
+fn sensitive(path: &str) -> bool {
+    path.split('/').any(|part| {
+        let name = part.to_lowercase();
+        matches!(
+            &*name,
+            ".git"
+                | ".ssh"
+                | ".gnupg"
+                | ".aws"
+                | ".azure"
+                | ".kube"
+                | ".docker"
+                | ".config"
+                | ".netrc"
+                | "_netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | ".yarnrc"
+                | ".yarnrc.yml"
+                | ".gitconfig"
+                | ".git-credentials"
+                | ".envrc"
+                | "authorized_keys"
+                | "known_hosts"
+                | "kubeconfig"
+                | "auth.json"
+                | "google-services.json"
+                | "googleservice-info.plist"
+                | "keychain"
+                | "wallet.dat"
+                | "shadow"
+                | "passwd"
+                | ".htpasswd"
+        ) || [
+            "credential",
+            "secret",
+            "password",
+            "privatekey",
+            "private_key",
+            "private-key",
+            "apikey",
+            "api_key",
+            "api-key",
+            "service-account",
+            "service_account",
+            "serviceaccount",
+            "access_token",
+            "refresh_token",
+            "access-token",
+            "refresh-token",
+        ]
+        .iter()
+        .any(|s| name.contains(s))
+            || [
+                ".env",
+                "id_rsa",
+                "id_dsa",
+                "id_ecdsa",
+                "id_ed25519",
+                "id_ed448",
+                "token",
+                "oauth",
+            ]
+            .iter()
+            .any(|p| name.starts_with(p))
+            || name.split('.').any(|ext| {
+                matches!(
+                    ext,
+                    "env"
+                        | "key"
+                        | "pem"
+                        | "der"
+                        | "crt"
+                        | "cer"
+                        | "csr"
+                        | "p12"
+                        | "pfx"
+                        | "p7b"
+                        | "p7c"
+                        | "p8"
+                        | "ppk"
+                        | "jks"
+                        | "keystore"
+                        | "keychain"
+                        | "kdbx"
+                        | "gpg"
+                        | "asc"
+                        | "ovpn"
+                        | "mobileprovision"
+                )
+            })
+    })
+}
+
+impl Selection {
+    /// Roots and opt-ins are relative to a workspace already authorized by
+    /// the native caller. Only the selected basenames enter the payload.
+    pub async fn scan(
+        root: PathBuf,
+        roots: Vec<String>,
+        include_dirs: HashSet<String>,
+        id: String,
+        destination: String,
+    ) -> Result<Self, Refusal> {
+        if !super::super::handoff::valid_id(&id) || destination.is_empty() {
+            return Err(Refusal::InvalidManifest);
+        }
+        super::blocking(move || {
+            let mut plan = Self {
+                id,
+                destination,
+                root,
+                files: vec![],
+                omitted: vec![],
+                problems: vec![],
+            };
+            let mut pending = Vec::new();
+            let mut budget = PATH_BUDGET;
+            let mut queue = |pending: &mut Vec<(String, String)>, source: String, path: String| {
+                budget = budget
+                    .checked_sub(source.len() + path.len() + 128)
+                    .ok_or(Refusal::InvalidManifest)?;
+                pending.push((source, path));
+                Ok(())
+            };
+            for source in roots {
+                let name = source.rsplit('/').next().unwrap_or_default().to_owned();
+                queue(&mut pending, source, name)?;
+            }
+            let mut seen = HashMap::new();
+            let mut collisions = HashSet::new();
+            while let Some((source, path)) = pending.pop() {
+                let key = match portable(&path) {
+                    Ok(k) if portable(&source).is_ok() => k,
+                    _ => {
+                        plan.problems.push(Problem {
+                            source,
+                            reason: Refusal::UnsupportedName,
+                        });
+                        continue;
+                    }
+                };
+                let opened = (|| {
+                    let (parent, name) = Dir::open(&plan.root)?.parent(&source)?;
+                    let file = parent.child(name)?;
+                    let before = stamp(&file)?;
+                    Ok((parent, name, file, before))
+                })();
+                let (parent, name, file, before) = match opened {
+                    Err(Refusal::Link) => {
+                        plan.omitted.push(Excluded {
+                            source,
+                            reason: Skip::Link,
+                        });
+                        continue;
+                    }
+                    other => other?,
+                };
+                if before.directory
+                    && crate::disk::local_files::is_regenerable_cache_path(&format!(
+                        "{}/",
+                        name.to_lowercase()
+                    ))
+                    && !include_dirs.contains(&source)
+                {
+                    plan.omitted.push(Excluded {
+                        source,
+                        reason: Skip::Regenerable,
+                    });
+                    continue;
+                }
+                if let Some(first) = seen.insert(key, source.clone()) {
+                    collisions.extend([first, source.clone()]);
+                }
+                if before.directory {
+                    parent.children(name, &file, |child| {
+                        queue(
+                            &mut pending,
+                            format!("{source}/{child}"),
+                            format!("{path}/{child}"),
+                        )
+                    })?;
+                }
+                let secret = sensitive(&source);
+                if secret {
+                    plan.omitted.push(Excluded {
+                        source: source.clone(),
+                        reason: Skip::Secret,
+                    });
+                }
+                plan.files.push(Source {
+                    source,
+                    path,
+                    before,
+                    secret,
+                });
+                if plan.files.len() as u64 > MAX_ENTRIES {
+                    return Err(Refusal::LimitExceeded {
+                        totals: Totals {
+                            entries: plan.files.len() as u64,
+                            bytes: plan
+                                .files
+                                .iter()
+                                .map(|s| s.before.bytes)
+                                .fold(0, u64::saturating_add),
+                        },
+                    });
+                }
+            }
+            plan.problems
+                .extend(collisions.into_iter().map(|source| Problem {
+                    source,
+                    reason: Refusal::NameCollision,
+                }));
+            plan.problems.sort_by(|a, b| a.source.cmp(&b.source));
+            plan.omitted.sort_by(|a, b| a.source.cmp(&b.source));
+            plan.files.sort_by(|a, b| a.path.cmp(&b.path));
+            Ok(plan)
+        })
+        .await
+    }
+
+    pub fn excluded(&self) -> &[Excluded] {
+        &self.omitted
+    }
+    pub fn problems(&self) -> &[Problem] {
+        &self.problems
+    }
+
+    pub async fn pack(self) -> Result<Packed, Refusal> {
+        super::blocking(move || self.write(false)).await
+    }
+
+    pub async fn pack_confirmed(
+        self,
+        caller: &Caller,
+        id: &str,
+        destination: &str,
+        shown: &[String],
+    ) -> Result<Packed, Refusal> {
+        owner(caller)?;
+        if id != self.id
+            || destination != self.destination
+            || !self
+                .omitted
+                .iter()
+                .filter(|o| o.reason == Skip::Secret)
+                .map(|o| &o.source)
+                .eq(shown)
+        {
+            return Err(Refusal::AccessDenied);
+        }
+        super::blocking(move || self.write(true)).await
+    }
+
+    fn checked(&self, item: &Source) -> Result<File, Refusal> {
+        let (parent, name) = Dir::open(&self.root)?.parent(&item.source)?;
+        let file = parent.child(name)?;
+        if stamp(&file)? != item.before {
+            return Err(Refusal::SourceChanged);
+        }
+        Ok(file)
+    }
+
+    fn write(self, approved: bool) -> Result<Packed, Refusal> {
+        if let Some(issue) = self.problems.first() {
+            return Err(issue.reason.clone());
+        }
+        let mut omitted = Omissions::default();
+        for item in &self.omitted {
+            match item.reason {
+                Skip::Secret if !approved => omitted.secrets += 1,
+                Skip::Secret => (),
+                Skip::Regenerable => omitted.regenerable += 1,
+                Skip::Link => omitted.links += 1,
+            }
+        }
+        let selected = || self.files.iter().filter(|f| approved || !f.secret);
+        let totals = Totals {
+            entries: selected().count() as u64,
+            bytes: selected()
+                .map(|s| s.before.bytes)
+                .fold(0, u64::saturating_add),
+        };
+        totals.check()?;
+        let mut zip = archive::Writer::new()?;
+        let mut entries = Vec::new();
+        for item in selected() {
+            let file = self.checked(item).map_err(|_| Refusal::SourceChanged)?;
+            let path = item.path.clone();
+            entries.push(if item.before.directory {
+                zip.directory(&path)?;
+                Entry::Directory { path }
+            } else {
+                let bytes = item.before.bytes;
+                let sha256 = zip.file(&path, file, bytes)?;
+                Entry::File {
+                    path,
+                    bytes,
+                    sha256,
+                }
+            });
+        }
+        for item in selected() {
+            self.checked(item).map_err(|_| Refusal::SourceChanged)?;
+        }
+        zip.finish(entries, totals, omitted, self.id, self.destination)
+    }
+}
