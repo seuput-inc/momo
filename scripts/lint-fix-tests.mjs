@@ -23,7 +23,7 @@ import { withoutGitSelectors } from "../src/shared/git-env.ts";
 
 const FIX_SUBJECT = /^fix(?:\([^)]*\))?!?:/;
 const TEST_FILE =
-	/(?:^|\/)[^/]+\.(?:test|e2e|spec)\.[cm]?[jt]sx?$|^e2e\/|^native\/.*\/(?:tests(?:\/[^/]+)*|[^/]+_tests)\.rs$/;
+	/(?:^|\/)[^/]+\.(?:test\.pl|(?:test|e2e|spec)\.[cm]?[jt]sx?)$|^e2e\/|^native\/.*\/(?:tests(?:\/[^/]+)*|[^/]+_tests)\.rs$/;
 const NO_TEST = /^no-test:\s*\S/m;
 /** `#[cfg(test)]`, or tests kept for one platform: `#[cfg(all(test, unix))]`. */
 const RUST_TEST_MARK = /^\s*#\[cfg\((?:test|all\(test\b[^)]*\))\)\]/;

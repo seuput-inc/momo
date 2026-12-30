@@ -49,6 +49,20 @@ describe("fixCommitsWithoutTests", () => {
 		);
 	});
 
+	it("counts Perl tests only with an exact .test.pl suffix", () => {
+		const bad = [
+			"scripts/backup.pl",
+			"scripts/backup.spec.pl",
+			"scripts/backup.e2e.pl",
+			"scripts/backup.test.pl.bak",
+			"scripts/backup.test.pl/helper.pl",
+			"scripts/.test.pl",
+			"scripts/backup.test.pm",
+		].map(file => commit(`fix: ${file}`, [file]));
+		const backup = commit("fix: skip stale sockets", ["scripts/momo-backup.command", "scripts/momo-backup.test.pl"]);
+		expect(fixCommitsWithoutTests([...bad, backup])).toEqual(bad);
+	});
+
 	it("counts Rust test modules with an exact _tests.rs suffix under native", () => {
 		const service = "native/momo/crates/agentctl/src/agentctl/service";
 		const bad = [
