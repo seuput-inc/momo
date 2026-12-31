@@ -1,0 +1,40 @@
+namespace pilots.view_tap
+
+@derive(Copy, std.Json)
+struct Tap {
+    view: pilots.view_bounds.View,
+    box: pilots.view_bounds.Box,
+    at: pilots.graph_camera.Point,
+}
+
+fn tap(input: Tap) -> pilots.view_bounds.View {
+    if input.view.scale > 1.0 {
+        return pilots.view_bounds.View { scale: 1.0, x: 0.0, y: 0.0 }
+    }
+    pilots.view_zoom.zoom(pilots.view_zoom.Zoom {
+        view: input.view, box: input.box, at: input.at, factor: 2.5,
+    })
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Tap, pilots.view_bounds.View>(tap)?
+}
+
+test "two taps return the picture to fit" {
+    let box = pilots.view_bounds.Box { width: 400.0, height: 600.0 }
+    let at = pilots.graph_camera.Point { x: 100.0, y: 200.0 }
+    let fit = pilots.view_bounds.View { scale: 1.0, x: 0.0, y: 0.0 }
+    let first = tap(Tap { view: fit, box: box, at: at })
+    assert first.scale == 2.5 && first.x == -150.0 && first.y == -300.0
+    let next = tap(Tap { view: first, box: box, at: at })
+    assert next.scale == 1.0 && next.x == 0.0 && next.y == 0.0
+}
+
+test "a corner tap leaves a short axis centered" {
+    let next = tap(Tap {
+        view: pilots.view_bounds.View { scale: 1.0, x: 0.0, y: 0.0 },
+        box: pilots.view_bounds.Box { width: 400.0, height: 600.0, aspect: 4.0 },
+        at: pilots.graph_camera.Point { x: 0.0, y: 0.0 },
+    })
+    assert next.x == 0.0 && next.y == -450.0
+}

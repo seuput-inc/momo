@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { type Box, clampView, panView, panWithin, zoomView } from "../../src/renderer/lib/pinch-view";
+import { type Box, clampView, panView, panWithin, tapView, zoomView } from "../../src/renderer/lib/pinch-view";
 import type { Compare } from "./verify";
 
 export function verifyPictures(compare: Compare) {
@@ -56,4 +56,12 @@ export function verifyPictures(compare: Compare) {
 	);
 	const zooms = anchors.flatMap(anchor => [0.25, 1, 1.125, 2.5, 10].map(factor => ({ ...anchor, factor })));
 	compare("view_zoom", zooms, ({ view, box, at, factor }) => zoomView(view, factor, at, box));
+
+	const taps = [
+		...anchors,
+		...boxes.flatMap(box =>
+			[1, 1.00001].map(scale => ({ box, view: { scale, x: 0, y: 0 }, at: { x: 32.75, y: 40.125 } })),
+		),
+	];
+	compare("view_tap", taps, ({ view, box, at }) => tapView(view, at, box));
 }
