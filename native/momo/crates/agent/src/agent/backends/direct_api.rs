@@ -163,6 +163,10 @@ pub struct RecordedToolCall {
 pub struct ConversationMessage {
     pub role: ConversationRole,
     pub content: String,
+    /// A steer has no input checkpoint of its own. Keep its receipt on the row so
+    /// it also follows the conversation when the provider renames the journal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) dispatch_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<TurnAttachment>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -202,10 +206,30 @@ impl ConversationMessage {
             return None;
         }
         match message.role.as_str() {
-            "user" => Some(Self::user(message.content.clone())),
+            "user" => {
+                let mut row = Self::user(message.content.clone());
+                if message.attribution.as_deref() == Some("agent") {
+                    row.dispatch_id = Some(crate::agent::journal::dispatch_turn_id(&row.content));
+                }
+                Some(row)
+            }
             "assistant" => Some(Self::assistant(message.content.clone())),
             _ => None,
         }
+    }
+
+    pub(crate) fn user_input(
+        content: String,
+        attachments: Vec<TurnAttachment>,
+        turn_id: Option<&str>,
+    ) -> Self {
+        let mut row = Self::user_with_attachments(content, attachments);
+        if row.attachments.is_empty() {
+            row.dispatch_id = turn_id
+                .filter(|id| crate::agent::journal::dispatch_matches(id, &row.content))
+                .map(str::to_owned);
+        }
+        row
     }
 
     pub fn user(content: impl Into<String>) -> Self {
@@ -219,6 +243,7 @@ impl ConversationMessage {
         Self {
             reply: None,
             preview: None,
+            dispatch_id: None,
             role: ConversationRole::User,
             content: content.into(),
             attachments,
@@ -233,6 +258,7 @@ impl ConversationMessage {
         Self {
             reply: None,
             preview: None,
+            dispatch_id: None,
             role: ConversationRole::Assistant,
             content: content.into(),
             attachments: Vec::new(),
@@ -250,6 +276,7 @@ impl ConversationMessage {
         Self {
             reply: None,
             preview: None,
+            dispatch_id: None,
             role: ConversationRole::Assistant,
             content: content.into(),
             attachments: Vec::new(),
@@ -269,6 +296,7 @@ impl ConversationMessage {
         Self {
             reply: None,
             preview: None,
+            dispatch_id: None,
             role: ConversationRole::Tool,
             content: output.into(),
             attachments: Vec::new(),
@@ -2969,9 +2997,10 @@ impl AgentAdapter for DirectApiAdapter {
                 BackendId::DirectApi(provider),
                 &input.attachments,
             )?;
-            let message = ConversationMessage::user_with_attachments(
+            let message = ConversationMessage::user_input(
                 input.prompt.clone(),
                 input.attachments.clone(),
+                input.turn_id.as_deref(),
             );
             let turn_id = input.turn_id.clone();
             let my_gen = input.turn_gen;
@@ -4387,8 +4416,11 @@ impl AgentAdapter for DirectApiAdapter {
             }
             let effort = RoundEffort::new(&input);
             let idle = steering.active.is_none();
-            let message =
-                ConversationMessage::user_with_attachments(input.prompt, input.attachments);
+            let message = ConversationMessage::user_input(
+                input.prompt,
+                input.attachments,
+                input.turn_id.as_deref(),
+            );
             let index = runtime
                 .journal(move |rt| rt.record_step(Some(message), &[], idle, None))
                 .await?;
@@ -7123,10 +7155,12 @@ pub mod tests {
         let mut spec = SessionSpec::new("tab-r15-switch", ws.path());
         spec.initial_history = vec![
             crate::agent::types::HistoryMessage {
+                attribution: Some("agent".into()),
                 role: "user".into(),
                 content: "Remember codename ORION".into(),
             },
             crate::agent::types::HistoryMessage {
+                attribution: None,
                 role: "assistant".into(),
                 content: "Stored ORION.".into(),
             },
@@ -7148,6 +7182,12 @@ pub mod tests {
         assert_eq!(reloaded.len(), 2);
         assert_eq!(reloaded[0].content, "Remember codename ORION");
         assert_eq!(reloaded[1].content, "Stored ORION.");
+        let rows = crate::agent::journal::conversation_messages_to_omp_transcript_with_timestamps(
+            reloaded,
+            &[],
+        );
+        assert_eq!(rows[0]["attribution"], "agent");
+        assert!(rows[1].get("attribution").is_none());
     }
 
     #[tokio::test]

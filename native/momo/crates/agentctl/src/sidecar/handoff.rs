@@ -725,6 +725,7 @@ mod tests {
 
     fn history() -> Vec<HistoryMessage> {
         vec![HistoryMessage {
+            attribution: None,
             role: "user".into(),
             content: "A".into(),
         }]

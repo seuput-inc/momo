@@ -1057,7 +1057,7 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
     let world = json!({ "enabled": true, "windowOf": { "bot1": "w", "typing": "w", "again": "w2", "unassigned": "w" },
                         "tabs": [tab("bot1", json!({ "sessionPath": "/s/bot.jsonl" })),
                                  open("typing", true), open("again", false), open("unassigned", false)] });
-    let (control, _) = rig_files(world, Caps::default(), &retire_files(&root), reply);
+    let (control, asked) = rig_files(world, Caps::default(), &retire_files(&root), reply);
     for (name, status) in [
         ("over", "done"),
         ("words", "done"),
@@ -1114,6 +1114,11 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
             let row = row_of(list, name);
             assert!(row.contains("the user typed into it"), "{row}");
             assert!(row.contains("auto-close blocked"), "{row}");
+            assert_eq!(
+                row.contains("no item binding"),
+                name == "unassigned",
+                "{row}"
+            );
             assert!(!row.contains("이 폴더는"), "{row}");
         }
     }
@@ -1126,6 +1131,14 @@ async fn momo_sessions_of_a_folder_tells_what_a_cleanup_has_to_confirm() {
     // Nobody asked of a folder: no transcript is read for it.
     let all = list(json!({ "scope": "stored" })).await;
     assert!(!all.contains("the user typed"), "{all}");
+    assert!(closes_of(&asked).is_empty());
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(name, _)| matches!(name.as_str(), "deleteStored" | "deleteSession"))
+    );
 }
 
 /// The same for a worker no tab holds any more: its item, an open of it, a message on its way to it and what the person
@@ -2998,12 +3011,7 @@ async fn a_sweep_of_117_restored_tabs_closes_only_the_15_untouched_done_workers(
     for i in 0..95 {
         let session = path(i);
         let saved = catalog.iter().find(|r| r.path == session).unwrap();
-        let facts = control
-            .work_facts(&session, false, async {
-                control.host.stored_messages(saved).await.unwrap()
-            })
-            .await
-            .unwrap();
+        let facts = control.work_facts(None, saved).await;
         assert_eq!(
             facts.ends_with("the user typed into it"),
             typed(i),
@@ -3092,11 +3100,8 @@ async fn check_restored_input(
         .unwrap();
     let tab = control.host.state().tabs[0].clone();
     let facts = control
-        .work_facts(&path, false, async {
-            control.saved_transcript(&tab).await.unwrap()
-        })
-        .await
-        .unwrap();
+        .work_facts(Some(&tab), &control.tab_row(&tab, &path))
+        .await;
     assert_eq!(facts.ends_with("the user typed into it"), typed, "{facts}");
     if typed {
         tokio::select! {

@@ -2439,6 +2439,18 @@ pub fn dispatch_turn_id(prompt: &str) -> String {
     format!("{DISPATCH_TURN}{}", crate::sha256_hex(prompt.as_bytes()))
 }
 
+/// Dispatch ids may carry the lane generation when a prompt was sent more than once.
+pub fn dispatch_matches(id: &str, prompt: &str) -> bool {
+    if !id.starts_with(DISPATCH_TURN) {
+        return false;
+    }
+    let expected = dispatch_turn_id(prompt);
+    id == expected
+        || id.rsplit_once(':').is_some_and(|(digest, generation)| {
+            digest == expected && generation.parse::<u64>().is_ok()
+        })
+}
+
 // A marker pasted by the person, or a pending prompt replayed with its original
 // words after a restart, must never be enough to retire the conversation.
 fn continuation_notice(id: &str, message: &ConversationMessage) -> bool {
@@ -2673,6 +2685,11 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
         .map(|(idx, msg)| {
             let mut val = match msg.role {
                 ConversationRole::User => {
+                    let dispatched = msg.attachments.is_empty()
+                        && msg
+                            .dispatch_id
+                            .as_deref()
+                            .is_some_and(|id| dispatch_matches(id, &msg.content));
                     let mut blocks = Vec::new();
                     if !msg.content.is_empty() {
                         blocks.push(transcript_text(msg.content));
@@ -2683,6 +2700,9 @@ pub fn conversation_messages_to_omp_transcript_with_timestamps(
                             .filter_map(super::attachments::transcript_image),
                     );
                     let mut user = json!({ "role": "user", "content": "" });
+                    if dispatched {
+                        user["attribution"] = json!("agent");
+                    }
                     if !blocks.is_empty() {
                         user["content"] = Value::Array(blocks);
                     }
@@ -3419,11 +3439,11 @@ impl CliTranscriptJournal {
         self.next_reply = ReplyMeta::default();
         let index = self.history.len();
         self.turn_input = Some(index);
-        self.history
-            .push(ConversationMessage::user_with_attachments(
-                text.to_owned(),
-                attachments.to_vec(),
-            ));
+        self.history.push(ConversationMessage::user_input(
+            text.to_owned(),
+            attachments.to_vec(),
+            turn_id,
+        ));
         self.message_timestamps.push(now_unix_ms());
         self.checkpoint(TurnCheckpoint::InputAccepted {
             message_index: index,
@@ -3457,9 +3477,10 @@ impl CliTranscriptJournal {
         if self.is_stale(input.turn_gen) {
             return Ok(());
         }
-        let message = ConversationMessage::user_with_attachments(
+        let message = ConversationMessage::user_input(
             input.prompt.clone(),
             input.attachments.clone(),
+            input.turn_id.as_deref(),
         );
         if self.turn_open {
             self.pending.push(PendingCliItem::Message(message));
@@ -4856,15 +4877,17 @@ mod tests {
                 )
                 .with_account(Some("second".into()))
             };
-            let prior = [
+            let mut prior = [
                 ("user", "First question"),
                 ("tool", "private"),
                 ("assistant", "First reply"),
             ]
             .map(|(role, content)| HistoryMessage {
+                attribution: None,
                 role: role.into(),
                 content: content.into(),
             });
+            prior[0].attribution = Some("agent".into());
             let pending = "momo-pending-switch";
             let initial = open(pending).with_handoff(&prior).unwrap();
             assert_eq!(initial.history.len(), 2);
@@ -4876,6 +4899,9 @@ mod tests {
                 .observe_event(&turn_end(TurnFinishReason::Completed), None)
                 .unwrap();
             let saved = open("confirmed").with_handoff(&prior).unwrap();
+            let rows = saved.omp_messages();
+            assert_eq!(rows[0]["attribution"], "agent");
+            assert!(rows[2].get("attribution").is_none());
             assert_eq!(
                 saved
                     .history

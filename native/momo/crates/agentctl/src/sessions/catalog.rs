@@ -1340,8 +1340,14 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
         snapshot.messages,
         &snapshot.message_timestamps,
     );
-    // Reconstruct provenance on read. Leave the journal and the turn boundaries intact.
-    if !snapshot.recovered_corrupt_tail {
+    // Keep a recovered prefix readable, without allowing its receipts to authorize retirement.
+    if snapshot.recovered_corrupt_tail {
+        for row in &mut rows {
+            if let Some(fields) = row.as_object_mut() {
+                fields.remove("attribution");
+            }
+        }
+    } else {
         // Checkpoints index the original messages. Refuse an inconsistent projection
         // so retirement cannot mistake a missing or shifted prompt for a notice.
         if rows.len() != message_count {
@@ -1355,20 +1361,45 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
             row["attribution"] = json!("continuation");
         }
         for (index, row) in rows.iter_mut().enumerate() {
-            // receive_mail binds item mail to a specific worker and wakes it with
-            // exactly this envelope. A pasted marker or an extra word stays protected.
+            // A fresh acceptance checkpoint binds a wake to exactly one row.
+            // A pasted marker or an extra word stays protected.
             let expected = snapshot.mail_inputs.get(&index).and_then(|key| {
                 let mail = snapshot.mail.get(key)?;
                 let id = mail.details["id"].as_str()?;
-                let session = mail.details["itemSession"].as_str()?;
                 let body = mail.content.as_str()?;
+                if !mail.wakes_turn()
+                    || !mail.accepted
+                    || key.strip_prefix("momo-mail:")? != crate::sha256_hex(id.as_bytes())
+                {
+                    return None;
+                }
+                if let Some(run) = id.strip_prefix("wake-").filter(|run| !run.is_empty()) {
+                    use crate::agentctl::rules::mail::{Mail, mail_text};
+                    let wake = Mail::wake(
+                        run,
+                        mail.details["fromTitle"].as_str()?,
+                        "",
+                        mail.details["text"].as_str()?,
+                        0.,
+                    );
+                    return (mail.details["kind"] == "note"
+                        && mail.details["from"] == "momo"
+                        && mail.details.get("itemSession").is_none_or(|session| {
+                            session
+                                .as_str()
+                                .and_then(|id| AdapterRegistry::journal_id(header.backend, id))
+                                .as_ref()
+                                == Some(&header.journal_id)
+                        })
+                        && body == mail_text(&wake))
+                    .then(|| format!("[{key}]\n{body}"));
+                }
+                let session = mail.details["itemSession"].as_str()?;
                 let request = id.strip_prefix("item-mail:")?;
-                (mail.wakes_turn()
-                    && request.len() == 64
+                (request.len() == 64
                     && request
                         .bytes()
                         .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-                    && key.strip_prefix("momo-mail:")? == crate::sha256_hex(id.as_bytes())
                     && AdapterRegistry::journal_id(header.backend, session)? == header.journal_id
                     && crate::agentctl::service::wrap::parse_agent_message(body).is_some())
                 .then(|| format!("[{key}]\n{body}"))
@@ -1379,13 +1410,7 @@ pub(super) fn history(input: Lookup) -> Result<Vec<Value>, Fault> {
                     || snapshot.mail_inputs.get(&index).is_some_and(|head| {
                         crate::sidecar::accepted_report(body, head, &snapshot.mail)
                     })
-                    || dispatch.is_some_and(|id| {
-                        let expected = crate::agent::journal::dispatch_turn_id(body);
-                        id == &expected
-                            || id.rsplit_once(':').is_some_and(|(digest, generation)| {
-                                digest == expected && generation.parse::<u64>().is_ok()
-                            })
-                    })
+                    || dispatch.is_some_and(|id| crate::agent::journal::dispatch_matches(id, body))
             };
             if row["role"] == "user"
                 && let Some([block]) = row["content"].as_array().map(Vec::as_slice)
@@ -1983,7 +2008,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_history_requires_the_exact_accepted_item_mail_before_retirement() {
+    fn worker_history_requires_exact_accepted_item_or_schedule_mail_before_retirement() {
         use crate::agent::journal::{SessionMail, TurnCheckpoint};
         use crate::agentctl::service::{
             text::saved_transcript_ending, types::AgentMessage, wrap::wrap_agent_message,
@@ -2041,9 +2066,8 @@ mod tests {
             saved_transcript_ending(&messages)
         };
         // A routine delivers a waking Note, independently of any item binding.
-        use crate::agentctl::rules::mail::{Mail, MailKind, mail_details, mail_text};
-        let mut note = Mail::new("wake-run", "momo", "Daily", "", MailKind::Note, "Check", 1.);
-        note.instruction = Some("One of your routines started this turn: act on it now.".into());
+        use crate::agentctl::rules::mail::{Mail, mail_details, mail_text};
+        let note = Mail::wake("run", "Daily", "", "Check", 1.);
         let wake_key = format!("momo-mail:{}", crate::sha256_hex(note.id.as_bytes()));
         let wake_body = mail_text(&note);
         let wake = format!("[{wake_key}]\n{wake_body}");
@@ -2063,6 +2087,15 @@ mod tests {
         assert!(ending(Some(&receipt), &wake_key, &wake, true).person_prompted);
         let mut other = receipt.clone();
         other.details["from"] = json!("someone");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.details["itemSession"] = json!("another");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.details["text"] = json!("changed");
+        assert!(scheduled(&other));
+        other = receipt.clone();
+        other.details["id"] = json!("wake-other");
         assert!(scheduled(&other));
         other = receipt.clone();
         other.wake = false;

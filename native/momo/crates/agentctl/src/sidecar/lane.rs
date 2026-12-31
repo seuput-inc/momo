@@ -8186,10 +8186,12 @@ mod codex_r10_lane_tests {
         let mut agent = AgentBackend::new(backend, Some("claude-sonnet-4-6".into()), None, None);
         agent.handoff_history = vec![
             HistoryMessage {
+                attribution: None,
                 role: "user".into(),
                 content: "Turn A user: secret alpha".into(),
             },
             HistoryMessage {
+                attribution: None,
                 role: "assistant".into(),
                 content: "Turn A assistant: acknowledged alpha".into(),
             },
@@ -8429,10 +8431,12 @@ mod codex_r10_lane_tests {
         let mut lane = bare_lane(tab, inbox, events, agent);
         lane.handoff.stage(vec![
             HistoryMessage {
+                attribution: None,
                 role: "user".into(),
                 content: "Account A: codename ORION".into(),
             },
             HistoryMessage {
+                attribution: None,
                 role: "assistant".into(),
                 content: "Stored ORION.".into(),
             },

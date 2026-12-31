@@ -642,6 +642,9 @@ impl ResumeHandle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryMessage {
+    /// Local provenance accompanies the text across account changes. Never included in a provider prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attribution: Option<String>,
     pub role: String,
     pub content: String,
 }

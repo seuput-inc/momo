@@ -1620,7 +1620,7 @@ fn mail_switch_ask(id: u64, q: &str, item: Value) -> crate::hub::LocalFuture<Res
             // outstanding in the sender's outbox will arrive on its own.
             assert_eq!(
                 item["initialHistory"],
-                json!([{"role":"user","content":"report"}])
+                json!([{"role":"user","content":"report","attribution":"agent"}])
             );
         }
         let lane = lane.unwrap();

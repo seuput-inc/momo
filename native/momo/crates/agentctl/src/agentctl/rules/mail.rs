@@ -112,6 +112,14 @@ pub struct Mail {
 }
 
 impl Mail {
+    /// The same envelope identifies a scheduled wake on delivery and journal replay.
+    pub(crate) fn wake(run: &str, title: &str, to: &str, text: &str, at: f64) -> Self {
+        let mut mail = Self::new(&format!("wake-{run}"), "momo", title, to, Note, text, at);
+        mail.instruction =
+            Some("One of your routines started this turn: act on it now.".to_owned());
+        mail
+    }
+
     /// A report with only what every report has; the rest is set by field.
     pub fn new(
         id: &str,
