@@ -1962,7 +1962,9 @@ impl AgentControl {
             {
                 return fail(QUESTION_CHANGED);
             }
-            let shared = action == "cancel"
+            let canceling = action == "cancel"
+                || (action == "set" && matches!(requested, Some(("canceled", _))));
+            let shared = canceling
                 && store
                     .get(&found.id)
                     .is_some_and(|row| store.other_worker_user(row, &[]));

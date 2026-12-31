@@ -1288,12 +1288,11 @@ async fn shared_close(action: &str, remaining: &str, link_only: bool) {
             .unwrap();
     }
     let close = |id: &str, action: &str| {
-        ctl.run(
-            "bot1",
-            "momo_item",
-            json!({"action":action,"item":id,"note":"Finished"}),
-            None,
-        )
+        let mut args = json!({"action":action,"item":id,"note":"Finished"});
+        if action == "set" {
+            args["status"] = json!("canceled");
+        }
+        ctl.run("bot1", "momo_item", args, None)
     };
     let result = close("closing", action).await;
     assert!(!result.is_error, "{}", result.text);
@@ -1301,6 +1300,10 @@ async fn shared_close(action: &str, remaining: &str, link_only: bool) {
     assert!(tab.busy);
     let protected = || {
         let items = ctl.items();
+        assert_eq!(
+            items.get("closing").unwrap().status,
+            if action == "done" { "done" } else { "canceled" }
+        );
         assert_eq!(items.get("other").unwrap().status, remaining);
         assert_eq!(items.get("other").unwrap().links[0].target, path);
         assert!(
@@ -1379,6 +1382,23 @@ async fn legacy_shared_link_cancel_working() {
 #[tokio::test]
 async fn legacy_shared_link_cancel_waiting() {
     shared_close("cancel", "waiting", true).await;
+}
+
+#[tokio::test]
+async fn legacy_shared_set_canceled_working() {
+    shared_close("set", "working", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_set_canceled_waiting() {
+    shared_close("set", "waiting", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_set_canceled_link_working() {
+    shared_close("set", "working", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_set_canceled_link_waiting() {
+    shared_close("set", "waiting", true).await;
 }
 
 /// Workers bound to an item that is still open, or canceled before its worker was released, are never retired.
@@ -2510,6 +2530,7 @@ async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
     let root = Scratch::new();
     let cases = [
         "worker", "reopened", "other", "typed", "waiting", "stale", "busy", "home", "missing",
+        "shared",
     ];
     let tabs: Vec<_> = cases
         .iter()
@@ -2575,6 +2596,23 @@ async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
             })
             .unwrap();
     }
+    // The finished assignment and report match, but a second open item
+    // still uses the saved session through a link alone.
+    control
+        .items()
+        .add(ItemRecord {
+            id: "linked".into(),
+            bot: "bot-ada".into(),
+            title: "linked".into(),
+            status: "waiting".into(),
+            links: vec![crate::agentctl::journal::items::ItemLink {
+                kind: "session".into(),
+                target: "/s/shared.jsonl".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
     let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
     assert_eq!(closed.as_deref(), Some("worker"));
     control.retire_leftovers().await;
