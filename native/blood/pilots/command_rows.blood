@@ -1,0 +1,47 @@
+namespace pilots.command_rows
+
+@derive(std.Json)
+struct Row { id: str, label: str, command: str, folder: str }
+
+@derive(std.Json)
+struct Parsed { id: str, label: Vec<u16>, command: Vec<u16>, folder: str }
+
+fn parse(rows: Vec<Row>) -> Vec<Parsed> {
+    let seen = Set.new<str>()
+    let result = Vec.new<Parsed>()
+    for row in rows {
+        if result.len() >= 200 { break }
+        if row.id.is_empty() || seen.contains(row.id) { continue }
+        let label = std.utf16.utf8_to_utf16(pilots.js_text.trim(row.label))
+        let command = std.utf16.utf8_to_utf16(row.command)
+        let end = command.len()
+        while end > 0 && pilots.js_text.whitespace(command[end - 1].to_u32()) { end -= 1 }
+        if label.is_empty() || end == 0 { continue }
+        label.truncate(std.num.min(label.len(), 80))
+        command.truncate(std.num.min(end, 4000))
+        seen.insert(row.id.clone())
+        result.push(Parsed { id: row.id.clone(), label: move label, command: move command, folder: row.folder.clone() })
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Row>, Vec<Parsed>>(parse)?
+}
+
+test "invalid entries do not reserve an id" {
+    let rows = parse([
+        Row { id: "a", label: " ", command: "x", folder: "" },
+        Row { id: "a", label: " y ", command: " z\n", folder: "f" },
+    ])
+    assert rows.len() == 1 && rows[0].folder == "f"
+    assert rows[0].label == [121] && rows[0].command == [32, 122]
+}
+
+test "the first valid id wins" {
+    let rows = parse([
+        Row { id: "a", label: "A", command: "x", folder: "" },
+        Row { id: "a", label: "B", command: "x", folder: "" },
+    ])
+    assert rows.len() == 1 && rows[0].label == [65]
+}

@@ -2,7 +2,7 @@ import { githubConclusionPassed } from "../../src/shared/github-checks";
 import { machineCpuShare } from "../../src/shared/machine-resources";
 import { previewMemorySaverHours } from "../../src/shared/preview-memory-saver";
 import { shellKindOf, shellQuote } from "../../src/shared/shell-quote";
-import { commandInput, commandsFor } from "../../src/shared/terminal-commands";
+import { commandInput, commandsFor, parseTerminalCommands } from "../../src/shared/terminal-commands";
 import type { Compare } from "./verify";
 
 export function verifyContracts(compare: Compare) {
@@ -102,5 +102,23 @@ export function verifyContracts(compare: Compare) {
 			})),
 			folder || undefined,
 		).map(item => Number(item.id)),
+	);
+
+	const row = (id: string, label: string, command: string, folder = "") => ({ id, label, command, folder });
+	const batches = [[], ...[199, 200, 201].map(n => Array.from({ length: n }, (_, i) => row(String(i), "L", "x")))];
+	for (const id of ["", "a", "b", " "])
+		for (const label of ["", " \n", " A ", "\ufeff팀😀\u3000", "x".repeat(79) + "😀"]) {
+			for (const command of ["", "  ", " x\n", "\u00a0줄\t", "x".repeat(3999) + "😀"]) {
+				batches.push([row(id, label, command, "팀"), row("a", "later", " y"), row("b", "B", "z")]);
+			}
+		}
+	const units = (s: string) => Array.from({ length: s.length }, (_, i) => s.charCodeAt(i));
+	compare("command_rows", batches, batch =>
+		parseTerminalCommands(batch).map(({ id, label, command, folder }) => ({
+			id,
+			label: units(label),
+			command: units(command),
+			folder: folder ?? "",
+		})),
 	);
 }
