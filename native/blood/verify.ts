@@ -6,7 +6,7 @@ import { join } from "node:path";
 import type { JSONReportSuite } from "@playwright/test/reporter";
 import { parseWorktreeList } from "../../scripts/build-native";
 import { biomeFiles } from "../../scripts/changed-scope";
-import { browsersNeeded } from "../../scripts/e2e-browsers";
+import { type BrowserName, browsersNeeded, missingBrowsersNotice } from "../../scripts/e2e-browsers";
 import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { commandKind } from "../../scripts/lock-log";
@@ -772,6 +772,21 @@ for (const gap of ["", " ", "\n\t", "\u3000"]) {
 	}
 }
 compare("browser_imports", specSources, browsersNeeded);
+
+const browserNotices = [];
+const browserNames: BrowserName[] = ["webkit", "chromium", "firefox"];
+const subset = (mask: number) => browserNames.filter((_, index) => mask & (1 << index));
+for (let mask = 0; mask < 8; mask++) {
+	for (let used = 0; used < 8; used++) {
+		const imports = { "a.ts": subset(used), "검사 2.ts": subset(7 - used) };
+		for (const specs of [[], ["a.ts"], ["검사 2.ts", "unknown", "a.ts"], ["a.ts", "a.ts", "검사 2.ts"]]) {
+			browserNotices.push({ specs, imports, missing: subset(mask) });
+		}
+	}
+}
+compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
+	missingBrowsersNotice(specs, new Map(Object.entries(imports)), missing),
+);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

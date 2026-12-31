@@ -298,3 +298,4 @@ command from the data, acquire a build lock, start a browser or install one.
 | command_kind | 750 | 21.90 | change the gate path separator from slash to hyphen |
 | biome_files | 221 | 47.00 | replace the CSS suffix with SCSS |
 | browser_imports | 256 | 33.50 | reverse the browser order |
+| browser_notice | 256 | 31.39 | raise the plural threshold by one |
