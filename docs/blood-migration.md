@@ -140,3 +140,20 @@ For since, `ms` and `error` are both null for an unbounded window because JSON
 cannot encode infinity. Malformed input carries the original CLI error text.
 For slot_rows, use the original ASCII lock kinds and positive finite spans.
 Omit `slot` for legacy records. These rows reuse the first milestone's summary.
+
+## Third milestone
+
+The same local verifier compares pure calculations. These entry points never
+start workers, sample a process, publish notes, query a registry or load a UI.
+
+| Order and source | Synthetic input and result | Maintenance boundary |
+| --- | --- | --- |
+| 1. [workersFor](../scripts/lock-slots.ts) | Divide an explicit job budget across busy suites. | Preserve the minimum of one and encode an unset worker override as JSON null. |
+| 2. [cpuTimeMs](../scripts/session-footprint.ts) | Convert decimal CPU times to milliseconds. | Preserve day and hour prefixes and JavaScript rounding at half milliseconds. |
+| 3. [changelogSummary](../src/shared/release-summary.ts) | Extract the opening paragraph or list item from Markdown. | Keep locale-dependent sentence segmentation in TS. |
+| 4. [version helpers](../src/shared/version.ts) | Compare dotted versions and prerelease identifiers, including invalid inputs. | Match the repository's comparison and fallback rules, with no updater integration. |
+| 5. [fillText](../src/shared/fill-text.ts) | Substitute translated placeholders and derive plurals. | Supply stringified parameter values, preserve explicit overrides and never rescan replacements. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| suite_workers | 256 | 32.80 | raise minimum allocation to two |

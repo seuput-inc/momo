@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
+import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
@@ -149,6 +150,16 @@ compare("slot_rows", snapshots, ({ entries, spanMs }) =>
 		spanMs,
 	),
 );
+
+const suites = [];
+for (const kind of ["vitest", "playwright", "build", "other"] as const) {
+	for (const busy of [0, 1, 2, 3, 4, 7, 8, 19]) {
+		for (const jobs of [1, 2, 3, 4, 8, 15, 16, 32]) {
+			suites.push({ kind, busy, jobs });
+		}
+	}
+}
+compare("suite_workers", suites, ({ kind, busy, jobs }) => workersFor(kind, busy, jobs) ?? null);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

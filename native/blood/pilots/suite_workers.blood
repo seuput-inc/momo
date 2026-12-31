@@ -1,0 +1,31 @@
+namespace pilots.suite_workers
+
+@derive(std.Json)
+struct Budget {
+    kind: str,
+    busy: u64,
+    jobs: u64,
+}
+
+// Only test suites have an override. Other callers keep their own defaults.
+fn workers(budget: Budget) -> Option<u64> {
+    if budget.kind != "vitest" && budget.kind != "playwright" { return .None }
+    let share = budget.jobs / std.num.max(1, budget.busy)
+    .Some(std.num.max(1, share))
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Budget, Option<u64>>(workers)?
+}
+
+test "split the budget without rounding up or assigning zero workers" {
+    assert workers(Budget { kind: "vitest", busy: 3, jobs: 8 }) == .Some(2)
+    assert workers(Budget { kind: "playwright", busy: 8, jobs: 2 }) == .Some(1)
+    assert workers(Budget { kind: "vitest", busy: 0, jobs: 4 }) == .Some(4)
+}
+
+test "leave build and other worker counts unset" {
+    for kind in ["build", "other"] {
+        assert workers(Budget { kind: kind.clone(), busy: 1, jobs: 8 }) == .None
+    }
+}
