@@ -6,6 +6,7 @@ import {
 	shouldReread,
 } from "../../src/renderer/lib/github-freshness";
 import { usagePollDelay } from "../../src/renderer/lib/usage-reports";
+import { activityAt } from "../../src/shared/item-activity";
 import type { Compare } from "./verify";
 
 export function verifyTiming(compare: Compare) {
@@ -37,4 +38,13 @@ export function verifyTiming(compare: Compare) {
 				: { code: "gh_paused", message: "paused until " + new Date(r.paused).toISOString() },
 		),
 	}));
+
+	const times = [null, -1, 0, 1, 999, 1000, 1001, 1700000000000];
+	const iso = (ms: number | null) => (ms === null ? undefined : new Date(ms).toISOString());
+	const activities = [];
+	for (const now of [0, 1, 999, 1000, 1001, 1700000000000])
+		for (const changed of times) for (const woke of times) activities.push({ now, changed, woke });
+	compare("item_activity", activities, r =>
+		activityAt({ updatedAt: iso(r.changed) ?? "invalid", snoozedUntil: iso(r.woke) }, r.now),
+	);
 }
