@@ -238,3 +238,4 @@ reference functions and their data. Application and CI entry points stay unchang
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | worktree_list | 171 | 39.69 | require a space after prunable |
+| worktree_folder | 339 | 29.42 | require uppercase GUI in the legacy prefix |

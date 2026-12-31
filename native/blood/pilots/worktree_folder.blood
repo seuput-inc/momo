@@ -1,0 +1,37 @@
+namespace pilots.worktree_folder
+
+@derive(std.Json)
+struct Folder { name: str, slug: str, recognized: bool }
+
+fn legacy(name: str) -> Option<str> {
+    let .Ok(tail) = try name.strip_prefix("gui-") else { return .None }
+    let .Some(slug) = pilots.workspace_project.without_suffix(tail) else { return .None }
+    if slug.is_empty() { return .None }
+    // JavaScript's dot in the legacy folder pattern skips line terminators.
+    for c in slug.chars() {
+        if c == 10 || c == 13 || c == 0x2028 || c == 0x2029 { return .None }
+    }
+    .Some(move slug)
+}
+
+fn describe(path: str) -> Folder {
+    let name = pilots.workspace_project.basename(path)
+    let slug = legacy(name)
+    let recognized = slug is .Some(_) || pilots.workspace_project.repository(path) is .Some(_)
+    Folder { slug: slug ?? name.clone(), name: move name, recognized: recognized }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Folder>(describe)?
+}
+
+test "strip only the final decoration" {
+    let folder = describe("C:\\demo\\gui-팀-123abcd-fffffff\\")
+    assert folder.recognized && folder.slug == "팀-123abcd"
+}
+
+test "a new workspace can use an undecorated name" {
+    assert describe("/momo/workspaces/demo/tab").recognized
+    assert !describe("/x/gui--012abcd").recognized
+    assert !describe("gui-a\nb-1234567").recognized
+}

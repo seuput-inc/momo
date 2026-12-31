@@ -3,7 +3,7 @@ namespace pilots.workspace_project
 @derive(std.Json)
 struct Search { cwd: str, projects: Vec<str> }
 
-fn repository(cwd: str) -> Option<str> {
+pub fn repository(cwd: str) -> Option<str> {
     let path = cwd.replace("\\", "/")
     let drive = path.len() >= 3 && path.byte(1) == 58 && path.byte(2) == 47 &&
         std.text.is_ascii_alnum(path.byte(0)) && !std.text.is_ascii_digit(path.byte(0))
@@ -20,7 +20,7 @@ fn repository(cwd: str) -> Option<str> {
     if matches { .Some(parts[n - 2].clone()) } else { .None }
 }
 
-fn basename(path: str) -> str {
+pub fn basename(path: str) -> str {
     let name = path.clone()
     for part in path.replace("\\", "/").split("/") {
         if !part.is_empty() { name = part.clone() }
@@ -42,13 +42,18 @@ fn resolve(input: Search) -> Option<str> {
     let .Some(repo) = repository(input.cwd) else { return .None }
     let exact = unique(input.projects, repo)
     if exact is .Some(_) { return exact }
+    let .Some(stem) = without_suffix(repo) else { return .None }
+    unique(input.projects, stem)
+}
+
+pub fn without_suffix(repo: str) -> Option<str> {
     let n = repo.len()
     if n < 8 || repo.byte(n - 8) != 45 { return .None }
     for i in (n - 7)..n {
         let b = repo.byte(i)
         if !std.text.is_ascii_digit(b) && !(b >= 97 && b <= 102) { return .None }
     }
-    unique(input.projects, repo[0..n - 8])
+    .Some(repo[0..n - 8].clone())
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

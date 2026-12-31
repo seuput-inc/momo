@@ -16,6 +16,7 @@ import { formatChatDuration } from "../../src/shared/chat/duration";
 import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
+import { isMomoWorktreeFolder, pathBaseName, worktreeFolderSlug } from "../../src/shared/project-origin";
 import { changelogSummary } from "../../src/shared/release-summary";
 import { holdPlaces, orderByManual, workspaceProjectOf } from "../../src/shared/sidebar-rows";
 import { closeScopeKeys, PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
@@ -459,6 +460,20 @@ for (const path of ["", "one two", "tabs\there", "한글\n🍑", "C:\\demo", " e
 	}
 }
 compare("worktree_list", listings, parseWorktreeList);
+
+const folders = ["", "/", "\\\\"];
+for (const root of ["", "/example/", "/momo/workspaces/demo/", "D:\\MOMO\\Workspaces\\Demo\\"]) {
+	for (const slug of ["", "item", "🍑", "two-words", "one\ntwo", "a\u2028b", "gui-x-123abcd"]) {
+		for (const suffix of ["", "012abcd", "123ABCd", "000000", "deadbeef", "fffffff"]) {
+			folders.push(`${root}gui-${slug}-${suffix}`, `${root}gui-${slug}-${suffix}///`);
+		}
+	}
+}
+compare("worktree_folder", folders, path => ({
+	name: pathBaseName(path),
+	slug: worktreeFolderSlug(path),
+	recognized: isMomoWorktreeFolder(path),
+}));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
