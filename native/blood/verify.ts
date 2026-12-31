@@ -9,6 +9,7 @@ import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-
 import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
+import { fillText } from "../../src/shared/fill-text";
 import { changelogSummary } from "../../src/shared/release-summary";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
@@ -227,6 +228,30 @@ compare("versions", pairs, ({ latest, installed }) => ({
 	newer: isNewer(latest, installed),
 	major: majorOf(latest),
 }));
+
+const messages: { template: string; params: Record<string, string | number> }[] = [];
+const counts = [0, 1, 2, 1000, "1+", " 1 ", "1,204", "1'000", "1\u202f234", "1.0", "1e0", "0x01", "0한", "-1", ""];
+for (const count of counts) {
+	for (const template of [
+		"{count} file{plural}, {tools} tool{toolsPlural}",
+		"한글 {name} / {name} / {missing}",
+		"{{name}} {} {a-b} {x_1} {unclosed",
+		"{plural}{name}{toolsPlural}",
+	]) {
+		for (const override of [false, true]) {
+			for (const tools of [1, "02", "0b1"]) {
+				const params: Record<string, string | number> = { count, tools, name: "{count}$&", x_1: "🍑" };
+				if (override) Object.assign(params, { plural: "!", toolsPlural: "" });
+				messages.push({ template, params });
+			}
+		}
+	}
+}
+const literals = messages.map(({ template, params }) => ({
+	template,
+	params: Object.fromEntries(Object.entries(params).map(([k, v]) => [k, String(v)])),
+}));
+compare("fill_text", literals, (_, i) => fillText(messages[i].template, messages[i].params));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

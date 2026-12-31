@@ -160,3 +160,12 @@ start workers, sample a process, publish notes, query a registry or load a UI.
 | cpu_time | 181 | 30.54 | change half-millisecond tie rule |
 | changelog | 186 | 24.04 | change heading marker from # to ## |
 | versions | 930 | 27.78 | include equal versions in the newer flag |
+| fill_text | 360 | 45.70 | change the default plural key |
+
+Use integral nonnegative worker counts and decimal CPU fields in the format
+reported by ps. The adapter represents non-finite CPU results as null. The
+version cases compare order, the newer flag and the latest major together.
+An absent installed version has no order and always sets the newer flag.
+The text pilots share JavaScript whitespace handling for trimming. The TS
+adapter stringifies translation parameters before the Blood call and feeds
+the original string or number values to the reference function.

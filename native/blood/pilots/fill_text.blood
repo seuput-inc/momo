@@ -1,0 +1,82 @@
+namespace pilots.fill_text
+
+@derive(std.Json)
+struct Message {
+    template: str,
+    params: Map<str, str>,
+}
+
+fn singular(text: str) -> bool {
+    let digits = ""
+    for c in text.chars() {
+        if !pilots.js_text.whitespace(c) && c != 44 && c != 39 {
+            digits.push_char(c)
+        }
+    }
+    // Number() accepts base prefixes. Only the spelling of one matters here.
+    if digits.starts_with("0") && digits.len() > 2 && digits.byte(1) < 128 {
+        let prefix = std.text.ascii_lower_str(digits[0..2].clone())
+        if prefix == "0x" || prefix == "0o" || prefix == "0b" {
+            if !digits.ends_with("1") { return false }
+            for i in 2..digits.len() - 1 {
+                if digits.byte(i) != 48 { return false }
+            }
+            return true
+        }
+    }
+    (std.num.parse_f64(digits) ?? 0.0) == 1.0
+}
+
+fn fill(message: Message) -> str {
+    let values = message.params.clone()
+    for key in message.params.keys_view() {
+        let slot = if key == "count" { "plural" } else { "${key}Plural" }
+        if message.params.contains(slot) { continue }
+        let text = pilots.js_text.trim(message.params.get(key) ?? "")
+        if !text.is_empty() && std.text.is_ascii_digit(text.byte(0)) {
+            values.insert(move slot, if singular(text) { "" } else { "s" })
+        }
+    }
+
+    // Copy unmatched text verbatim. Search the source only, never inserted values.
+    let result = ""
+    let copied: u64 = 0
+    let cursor: u64 = 0
+    let source = message.template
+    while cursor < source.len() {
+        let .Ok(open) = try source.find_from("{", cursor) else { break }
+        cursor = open + 1
+        let start = cursor
+        while cursor < source.len() {
+            let b = source.byte(cursor)
+            if !std.text.is_ascii_alnum(b) && b != 95 { break }
+            cursor += 1
+        }
+        if cursor == start || cursor == source.len() || source.byte(cursor) != 125 { continue }
+        if values.get_view(source[start..cursor]) is .Some(value) {
+            result.push(source[copied..open])
+            result.push(value)
+            copied = cursor + 1
+        }
+    }
+    result.push(source[copied..source.len()])
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Message, str>(fill)?
+}
+
+test "substitutions stay literal" {
+    let params = Map.new<str, str>()
+    params.insert("x", "{x}$$&")
+    assert fill(Message { template: "{x}{x}{y}", params: move params }) == "{x}$$&{x}$$&{y}"
+}
+
+test "explicit and derived plural slots" {
+    let params = Map.new<str, str>()
+    params.insert("count", "1+")
+    params.insert("tools", "2")
+    params.insert("toolsPlural", "!")
+    assert fill(Message { template: "{plural}{toolsPlural}", params: move params }) == "s!"
+}
