@@ -9,6 +9,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ResourcesAction } from "../../../shared/ipc-types";
 import { autoCleanupFixture } from "../../dev-harness/fixture-resources";
+import { loadLocale, setLanguageOverride } from "../../lib/i18n";
 import { flushTimeout as flush } from "../../test-support/clock";
 import { mountWithI18n } from "../../test-support/dom-fixture";
 import { AutoCleanupSection } from "./AutoCleanupSection";
@@ -49,6 +50,7 @@ afterEach(async () => {
 	root = null;
 	while (document.body.firstChild) document.body.removeChild(document.body.firstChild);
 	act$.mockClear();
+	setLanguageOverride(null);
 	seen = false;
 });
 
@@ -62,6 +64,107 @@ describe("Automatic cleanup settings", () => {
 		expect(preview).not.toContain("momo-env-only");
 		expect(act$).toHaveBeenCalledWith({ kind: "cleanupPreviewSeen", run: "preview-1" });
 		expect(one("[data-auto-cleanup-status]")?.textContent).toContain("deleted nothing: it only listed 2 workspaces");
+	});
+
+	it("keeps preview and run summaries out of the deletion journal on older hosts", async () => {
+		await mount();
+		const toggle = one("[data-cleanup-history] button");
+		expect(toggle.getAttribute("aria-expanded")).toBe("false");
+		await click(toggle);
+		expect(toggle.getAttribute("aria-expanded")).toBe("true");
+		expect(one("[data-cleanup-history]").textContent).toContain("No deletions recorded.");
+		expect(all("[data-cleanup-history] li")).toHaveLength(0);
+		await click(toggle);
+		await click(toggle);
+		expect(act$).toHaveBeenCalledTimes(1);
+	});
+
+	it("separates the trigger, reason and both outcomes even when fields are missing", async () => {
+		const report = autoCleanupFixture(true);
+		for (const rule of Object.values(report.rules)) {
+			if (typeof rule === "object") rule.enabled = false;
+		}
+		const at = Date.UTC(2026, 11, 30, 8, 12);
+		const path = "C:\\demo\\worktrees\\layout";
+		const commit = "abcde".repeat(8);
+		report.removals = [
+			{
+				index: 3,
+				at,
+				path,
+				branch: "topic",
+				commit,
+				trigger: "pressure",
+				reason: "merged",
+				folderRemoved: true,
+				branchRemoved: false,
+			},
+			{ index: 2, repo: "/demo", branch: "old", folderRemoved: false, branchRemoved: true, trigger: "item-done" },
+			{ index: 1, path: "/demo/kept", folderRemoved: false, reason: "future", trigger: "future" },
+			{ index: 0, path: "/demo/detached", folderRemoved: true, branchRemoved: false },
+		];
+		sessions.use.mockResolvedValueOnce(report);
+		await mount();
+		expect(one("[data-auto-cleanup-run-now]")).toBeUndefined();
+		await click(one("[data-cleanup-history] button"));
+		const rows = all("[data-cleanup-history] li");
+		expect(rows).toHaveLength(4);
+		expect(rows[0].querySelector("time")?.getAttribute("dateTime")).toBe(new Date(at).toISOString());
+		for (const fragment of [
+			path,
+			commit,
+			"Branch: topic",
+			"Trigger: Low disk space · Reason: merged",
+			"Folder: Deleted · Branch: Kept",
+		]) {
+			expect(rows[0].textContent).toContain(fragment);
+		}
+		expect(rows[0].querySelector("span")?.textContent).toBe("layout");
+		expect(rows[1].textContent).toContain("Folder: Not applicable · Branch: Deleted");
+		expect(rows[1].textContent).toContain("Repository: /demo");
+		expect(rows[2].textContent).toContain("Trigger: Unknown · Reason: Unknown");
+		expect(rows[2].textContent).toContain("Folder: Kept · Branch: Unknown");
+		expect(rows[2].textContent).toContain("Commit: Unknown");
+		expect(rows[3].textContent).toContain("Folder: Deleted · Branch: Not applicable");
+		await loadLocale("ko");
+		await act(async () => setLanguageOverride("ko"));
+		expect(rows[0].textContent).toContain("계기: 디스크 공간 부족 · 이유: 병합됨");
+		expect(rows[1].textContent).toContain("브랜치만 삭제");
+		expect(rows[1].textContent).toContain("계기: 작업 완료");
+		expect(rows[1].textContent).toContain("폴더: 해당 없음 · 브랜치: 삭제됨");
+		expect(act$).not.toHaveBeenCalled();
+	});
+
+	it("keeps the expanded history and page size when a new deletion arrives", async () => {
+		vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+		try {
+			const report = autoCleanupFixture(true);
+			report.moreRemovals = true;
+			report.removals = Array.from({ length: 50 }, (_, i) => ({
+				index: 50 - i,
+				path: `/demo/${50 - i}`,
+				folderRemoved: true,
+			}));
+			sessions.use.mockResolvedValueOnce(report).mockResolvedValueOnce({
+				...report,
+				removals: [{ index: 51, path: "/demo/new", folderRemoved: true }, ...report.removals.slice(0, 49)],
+			});
+			await mount();
+			await click(one("[data-cleanup-history] button"));
+			expect(one("[data-cleanup-history]").textContent).toContain("latest 50");
+			expect(all("[data-cleanup-history] li")).toHaveLength(5);
+			await click(all("[data-cleanup-history] button")[1]);
+			expect(all("[data-cleanup-history] li")).toHaveLength(10);
+			await act(async () => vi.advanceTimersByTime(15_000));
+			await flush();
+			const rows = all("[data-cleanup-history] li");
+			expect(rows).toHaveLength(10);
+			expect(rows[0].textContent).toContain("/demo/new");
+			expect(rows[1].textContent).toContain("/demo/50");
+			expect(act$).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("runs the rules now, then says what the run deleted and when the next runs", async () => {
