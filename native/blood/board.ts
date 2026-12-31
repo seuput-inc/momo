@@ -1,4 +1,4 @@
-import type { HomeWork } from "../../src/renderer/components/bots/bot-home-order";
+import { type HomeWork, homeItemRank } from "../../src/renderer/components/bots/bot-home-order";
 import {
 	boardWork,
 	displayStatus,
@@ -25,5 +25,16 @@ export function verifyBoard(compare: Compare) {
 	compare("board_caption", groups, r => {
 		const display = displayStatus(r.status, r.work, r.snoozed, r.paused);
 		return { display, label: statusName(display, key), reason: itemReason(r.status, r.work, r.paused, key) ?? null };
+	});
+
+	const ranks = [
+		...groups,
+		...["", "review", "merge", "future"].flatMap(status =>
+			workers.flatMap(work => flags.flatMap(snoozed => flags.map(paused => ({ status, work, snoozed, paused })))),
+		),
+	];
+	compare("home_rank", ranks, r => {
+		const rank = homeItemRank(r.status, r.work, r.snoozed, r.paused);
+		return Number.isFinite(rank) ? rank : null;
 	});
 }
