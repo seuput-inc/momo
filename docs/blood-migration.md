@@ -295,3 +295,4 @@ command from the data, acquire a build lock, start a browser or install one.
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | job_changes | 240 | 29.16 | select conclusions for queued jobs |
+| command_kind | 750 | 21.90 | change the gate path separator from slash to hyphen |

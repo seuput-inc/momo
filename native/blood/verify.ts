@@ -7,6 +7,7 @@ import type { JSONReportSuite } from "@playwright/test/reporter";
 import { parseWorktreeList } from "../../scripts/build-native";
 import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
+import { commandKind } from "../../scripts/lock-log";
 import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
 import { appTree, cpuTimeMs, detachedWorkers, parsePs, roleOf } from "../../scripts/session-footprint";
@@ -678,6 +679,32 @@ compare("job_changes", jobSnapshots, ({ previous, jobs }) =>
 		})),
 	),
 );
+
+const commandParts = [
+	"gate",
+	"gate.ts",
+	"check:changed",
+	"check-changed",
+	"playwright",
+	"test:e2e",
+	"vitest",
+	"run test",
+	"run test:platform",
+	"electron-vite",
+	"electron-builder",
+	"run build",
+	"run package",
+	"run  test",
+	"other",
+];
+const commands = new Set<string>();
+for (const part of commandParts) {
+	for (const lead of ["", "/", "x", "-", "한", "\t", "bun "]) {
+		for (const end of ["", " more", "_", "\u3000", ":extra"]) commands.add(lead + part + end);
+	}
+	for (const other of commandParts) commands.add(`${part} ${other}`);
+}
+compare("command_kind", [...commands], commandKind);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
