@@ -240,3 +240,4 @@ reference functions and their data. Application and CI entry points stay unchang
 | worktree_list | 171 | 39.69 | require a space after prunable |
 | worktree_folder | 339 | 29.42 | require uppercase GUI in the legacy prefix |
 | project_label | 204 | 29.96 | replace the middle dot with a slash |
+| theme_pair | 729 | 33.67 | invert the theme candidate comparison |

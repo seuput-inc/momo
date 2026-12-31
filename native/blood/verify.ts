@@ -27,6 +27,14 @@ import {
 import { changelogSummary } from "../../src/shared/release-summary";
 import { holdPlaces, orderByManual, workspaceProjectOf } from "../../src/shared/sidebar-rows";
 import { closeScopeKeys, PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
+import {
+	DEFAULT_SYSTEM_THEMES,
+	LEGACY_THEME_NAMES,
+	migrateThemeName,
+	systemThemeFor,
+	THEME_NAMES,
+	THEME_SETS,
+} from "../../src/shared/theme-names";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { sequenceCases } from "./sequence";
@@ -498,6 +506,27 @@ compare("project_label", labels, ({ project, worktree, title, agent, fallback })
 	const origin = { project, root: "demo", worktree };
 	return { label: worktreeLabel(origin, agent, title), display: projectDisplayName(origin, fallback, agent, title) };
 });
+
+const themeIds = [
+	...THEME_NAMES,
+	...Object.keys(LEGACY_THEME_NAMES),
+	"system",
+	"",
+	"Dark",
+	"toString",
+	"__proto__",
+	null,
+];
+const catalog = {
+	sets: THEME_SETS.map(({ light, dark }) => ({ light, dark })),
+	legacy: LEGACY_THEME_NAMES,
+	defaults: DEFAULT_SYSTEM_THEMES,
+};
+const themePairs = themeIds.flatMap(light => themeIds.map(dark => ({ ...catalog, light, dark })));
+compare("theme_pair", themePairs, ({ light, dark }) => ({
+	light: { selection: migrateThemeName(light), resolved: systemThemeFor("light", light) },
+	dark: { selection: migrateThemeName(dark), resolved: systemThemeFor("dark", dark) },
+}));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
