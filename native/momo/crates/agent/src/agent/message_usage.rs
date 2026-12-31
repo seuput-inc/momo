@@ -26,6 +26,9 @@ pub fn message_usage_json(
         obj.insert("output".to_owned(), json!(usage.output_tokens));
         obj.insert("cacheRead".to_owned(), json!(usage.cache_read_tokens));
         obj.insert("cacheWrite".to_owned(), json!(usage.cache_write_tokens));
+        if let Some(parts) = usage.input_breakdown {
+            obj.insert("inputBreakdown".to_owned(), json!(parts));
+        }
         if usage.reasoning_tokens > 0 {
             obj.insert("reasoning".to_owned(), json!(usage.reasoning_tokens));
         }

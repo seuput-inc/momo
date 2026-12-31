@@ -1,6 +1,6 @@
 //! `POST /upload`: a file from the phone (a photo, an attachment) lands on the host so an agent can read it (unit 8b;
 //! was `src/main/web/uploads.ts`). Stored at `<userData>/web-uploads/<deviceId>/<uuid>/<name>` (dirs 0700, files
-//! 0600) and deleted 24 hours after arriving. Revoking a device deletes its folder. A file of any size is taken while
+//! 0600). Expiry requires 24 hours and proof that every owner was deleted. Revoking a device deletes its folder. A file of any size is taken while
 //! the disk has room for it ([`allowance`]): it is written as it arrives ([`Draft`]) and never held in memory. The
 //! upload counts as the day's use while the file still exists, so the share needs no ledger and survives a restart. A
 //! picture a call names (`take`) is read and deleted at once.
@@ -10,6 +10,9 @@
 //! `web.uploads.sweep`, `web.uploads.removeDevice`, `web.uploads.missing` (which of the files a prompt names are gone),
 //! and `web.uploads.receive` (the body of a `POST /upload`, as `bin`; what the edge's `Uploads::receive` does, for the
 //! parity tests). A refusal is the fault `upload_<status>`.
+
+mod retention;
+pub use retention::{Removed, owner};
 
 use momo_base::relock::Relock;
 use std::collections::HashMap;
@@ -170,6 +173,8 @@ struct Inner {
     root: PathBuf,
     /// By device, so parallel requests cannot together pass the daily cap, nor every device's together the disk.
     pending: Mutex<HashMap<String, Held>>,
+    /// An attachment is registered for a turn or claimed under the same lock as expiry.
+    retention: Mutex<()>,
     /// The free and total bytes of the volume a path is on.
     volume: fn(&Path) -> Option<(u64, u64)>,
     /// Counts the reservations given back: a reservation whose file landed while another request read the folder is
@@ -204,6 +209,7 @@ pub fn open(user_data: &Path) -> Arc<UploadStore> {
                 root,
                 volume: crate::disk::volume_space,
                 pending: Mutex::default(),
+                retention: Mutex::default(),
                 released: AtomicU64::new(0),
                 bodies: AtomicUsize::new(0),
             }),
@@ -392,24 +398,34 @@ impl Inner {
         join(&self.root, device)
     }
 
-    /// Bytes of this device's uploads that still exist and arrived within the TTL.
-    fn live_bytes(&self, device: &str, now: i64, ttl_ms: i64) -> u64 {
+    /// Recent bytes count toward the daily quota. Older retained uploads still
+    /// count toward the device's disk allowance, even after a restart.
+    fn live_bytes(&self, device: &str, now: i64, ttl_ms: i64) -> (u64, u64) {
         let base = self.device_dir(device);
-        let mut total = 0;
+        let (mut live, mut retained) = (0u64, 0u64);
         for folder in entries(&base) {
-            let dir = base.join(&folder);
-            let Some(mtime) = mtime_ms(&dir) else {
-                continue;
-            };
-            if now as f64 - mtime > ttl_ms as f64 {
+            let dir = base.join(folder);
+            if !retention::directory(&dir) {
                 continue;
             }
+            let total = if mtime_ms(&dir).is_some_and(|time| now as f64 - time > ttl_ms as f64) {
+                &mut retained
+            } else {
+                &mut live
+            };
             // A file still arriving is counted by what it reserved.
-            for file in entries(&dir).into_iter().filter(|file| file != PARTIAL) {
-                total += fs::metadata(dir.join(file)).map_or(0, |info| info.len());
+            for file in entries(&dir)
+                .into_iter()
+                .filter(|file| file != PARTIAL && file != retention::OWNERS)
+            {
+                if let Ok(info) = fs::symlink_metadata(dir.join(file))
+                    && info.is_file()
+                {
+                    *total = total.saturating_add(info.len());
+                }
             }
         }
-        total
+        (live, retained)
     }
 
     /// The folder of the upload `file` names, when it is this device's.
@@ -424,6 +440,7 @@ impl Inner {
     }
 
     fn claim(&self, device: &str, file: &str) -> Result<Claimed, UploadFailure> {
+        let _guard = self.retention.relock();
         let missing = || refuse(404, "no such upload");
         let path = resolve(Path::new(file));
         let folder = self.upload_folder(device, &path).ok_or_else(missing)?;
@@ -432,6 +449,8 @@ impl Inner {
             .filter(fs::Metadata::is_file)
             .ok_or_else(missing)?
             .len();
+        self.pin(&folder, "claimed")
+            .map_err(|error| io_failure(&error))?;
         Ok(Claimed { path, size, folder })
     }
 
@@ -451,6 +470,7 @@ impl Inner {
         files: &[String],
         into: &Path,
     ) -> Result<Vec<Upload>, UploadFailure> {
+        let _guard = self.retention.relock();
         // Every file is looked at before the first one moves.
         let found: Vec<(PathBuf, u64)> = files
             .iter()
@@ -491,24 +511,6 @@ impl Inner {
             });
         }
         Ok(uploads)
-    }
-
-    /// Delete uploads older than the TTL; returns how many went.
-    fn sweep(&self, now: i64, ttl_ms: i64) -> usize {
-        let mut removed = 0;
-        for device in entries(&self.root) {
-            let base = self.root.join(&device);
-            for folder in entries(&base) {
-                let dir = base.join(&folder);
-                if let Some(mtime) = mtime_ms(&dir)
-                    && now as f64 - mtime > ttl_ms as f64
-                {
-                    let _ = fs::remove_dir_all(&dir);
-                    removed += 1;
-                }
-            }
-        }
-        removed
     }
 
     fn remove_device(&self, device: &str) {
@@ -643,6 +645,7 @@ impl Draft {
         blocking(move || {
             // Windows renames no open file.
             drop(file);
+            make_private_dirs(&from.with_file_name(retention::OWNERS))?;
             fs::rename(from, target)
         })
         .await
@@ -725,7 +728,7 @@ impl UploadStore {
         now: i64,
         want: impl FnOnce(Room) -> Result<u64, UploadFailure>,
     ) -> Result<Room, UploadFailure> {
-        let (mut pending, live, volume, written) = loop {
+        let (mut pending, (live, retained), volume, written) = loop {
             let (seen, written) = {
                 let pending = self.inner.pending.relock();
                 // Before the disk is read: what is written meanwhile then counts twice, never not at all.
@@ -748,7 +751,7 @@ impl UploadStore {
             let held = pending.get(of).map_or(0, |held| held.bytes);
             held.saturating_sub(written.get(of).map_or(0, |held| held.written))
         };
-        let used = live + pending.get(device).map_or(0, |held| held.bytes);
+        let used = live.saturating_add(pending.get(device).map_or(0, |held| held.bytes));
         let day = limits.daily_max.saturating_sub(used);
         let disk = volume.map_or(UNCAPPED, |(free, total)| {
             let others = pending.keys().filter(|other| *other != device);
@@ -758,7 +761,7 @@ impl UploadStore {
                 own: unwritten(device),
                 others: others.map(|other| unwritten(other)).sum(),
             };
-            allowance(disk, used)
+            allowance(disk, used.saturating_add(retained))
         });
         let room = Room {
             bytes: day.min(disk),
@@ -969,10 +972,11 @@ impl UploadStore {
             .map_err(|_| refuse(404, "no such upload"))
     }
 
-    /// Delete uploads older than the TTL; returns how many went.
+    /// A caller without the desktop session snapshot cannot authorize expiry.
     pub async fn sweep(&self, now: i64, ttl_ms: i64) -> usize {
-        let inner = Arc::clone(&self.inner);
-        blocking(move || inner.sweep(now, ttl_ms)).await
+        self.sweep_deleted(now, ttl_ms, Default::default())
+            .await
+            .count
     }
 
     /// Delete everything a device uploaded (it was revoked).
@@ -1706,6 +1710,7 @@ mod tests {
                 root: store.inner.root.clone(),
                 volume: store.inner.volume,
                 pending: Mutex::default(),
+                retention: Mutex::default(),
                 released: AtomicU64::new(0),
                 bodies: AtomicUsize::new(0),
             }),
@@ -1837,15 +1842,100 @@ mod tests {
         assert!(!folder.exists());
     }
 
+    #[tokio::test]
+    async fn expiry_keeps_legacy_unknown_forked_and_claimed_uploads_even_with_a_deleted_owner() {
+        let scratch = Scratch::new();
+        let store = open(&scratch.0);
+        let now = now_ms();
+        let later = now + TTL_MS + 60_000;
+        for kind in ["legacy", "unknown", "fork", "claimed", "unexpected"] {
+            let upload = store
+                .store(now, Limits::default(), "phone", kind, vec![4])
+                .await
+                .fine();
+            let path = Path::new(&upload.path);
+            let dir = path.parent().unwrap();
+            if kind == "legacy" {
+                fs::remove_dir(dir.join(retention::OWNERS)).unwrap();
+            }
+            let register =
+                |session| store.for_turn(vec![upload.path.clone()], vec![], "omp", session);
+            register(Some(kind.into())).await.unwrap();
+            let mut claim = None;
+            match kind {
+                "unknown" => {
+                    register(None).await.unwrap();
+                }
+                "fork" => store.keep_for_fork("omp", kind.into()).await.unwrap(),
+                "claimed" => claim = Some(store.claim("phone", &upload.path).await.fine()),
+                "unexpected" => fs::write(dir.join("extra"), [0]).unwrap(),
+                _ => {}
+            }
+            let removed = store
+                .sweep_deleted(later, TTL_MS, [owner("omp", kind)].into())
+                .await;
+            assert_eq!(removed, Removed::default(), "{kind}");
+            assert_eq!(fs::read(path).unwrap(), [4]);
+            drop(claim);
+        }
+    }
+
+    #[tokio::test]
+    async fn old_uploads_still_limit_disk_use_after_the_daily_cap_resets() {
+        let scratch = Scratch::new();
+        let store = on_a_small_disk(&scratch);
+        let now = now_ms();
+        store
+            .store(now, Limits::default(), "phone", "retained", vec![1; 1000])
+            .await
+            .fine();
+        let later = now + TTL_MS + 60_000;
+        let draft = store
+            .begin(later, Limits::default(), "phone", "next", 1)
+            .await
+            .fine();
+        assert_eq!(draft.room.bytes, (9 * GIB - 1000) / 2);
+        assert_eq!(store.inner.live_bytes("phone", later, TTL_MS), (0, 1000));
+    }
+
     #[cfg(unix)]
     fn age(path: &Path, to: i64) {
         let at = UNIX_EPOCH + std::time::Duration::from_millis(to as u64);
         fs::File::open(path).unwrap().set_modified(at).unwrap();
     }
 
+    #[tokio::test]
+    async fn expiry_preserves_unknown_attachments_and_active_uploads() {
+        let scratch = Scratch::new();
+        let store = open(&scratch.0);
+        let now = now_ms();
+        let upload = store
+            .store(now, Limits::default(), "phone", "private.txt", vec![1])
+            .await
+            .fine();
+        let mut draft = store
+            .begin(now, Limits::default(), "phone", "sending", 1)
+            .await
+            .fine();
+        draft.write(vec![2]).await.fine();
+        assert_eq!(store.sweep(now + TTL_MS + 60_000, TTL_MS).await, 0);
+        assert_eq!(
+            store
+                .sweep_deleted(
+                    now + TTL_MS + 60_000,
+                    TTL_MS,
+                    [owner("omp", "other")].into()
+                )
+                .await,
+            Removed::default()
+        );
+        assert_eq!(fs::read(upload.path).unwrap(), [1]);
+        assert_eq!(fs::read(draft.finish().await.fine().path).unwrap(), [2]);
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn uploads_go_after_24_hours_and_a_revoked_device_loses_everything() {
+    async fn only_expired_deleted_owners_go_and_a_revoked_device_loses_everything() {
         let scratch = Scratch::new();
         let store = open(&scratch.0);
         let now = 1_900_000_000_000;
@@ -1860,12 +1950,26 @@ mod tests {
         let folder = |upload: &Upload| PathBuf::from(&upload.path).parent().unwrap().to_path_buf();
         age(&folder(&old), now - TTL_MS - 5_000);
         age(&folder(&fresh), now);
-        assert_eq!(store.sweep(now + 1_000, TTL_MS).await, 1);
+        for upload in [&old, &fresh] {
+            store
+                .for_turn(
+                    vec![upload.path.clone()],
+                    vec![],
+                    "omp",
+                    Some("session".into()),
+                )
+                .await
+                .unwrap();
+        }
+        let removed = store
+            .sweep_deleted(now + 1_000, TTL_MS, [owner("omp", "session")].into())
+            .await;
+        assert_eq!(removed, Removed { count: 1, bytes: 1 });
         assert!(!PathBuf::from(&old.path).exists());
         assert!(PathBuf::from(&fresh.path).exists());
         // Bytes of a folder past the TTL no longer count against the day.
         age(&folder(&fresh), now - TTL_MS - 5_000);
-        assert_eq!(store.inner.live_bytes("dev1", now, TTL_MS), 0);
+        assert_eq!(store.inner.live_bytes("dev1", now, TTL_MS), (0, 1));
         store.remove_device("dev1").await;
         assert!(!scratch.0.join(FOLDER).join("dev1").exists());
         store.remove_device("dev1").await;
@@ -2114,6 +2218,7 @@ mod tests {
                 root: folder(&scratch.0),
                 volume: |_| Some((10 * GIB, 100 * GIB)),
                 pending: Mutex::default(),
+                retention: Mutex::default(),
                 released: AtomicU64::new(0),
                 bodies: AtomicUsize::new(0),
             }),
@@ -2178,7 +2283,7 @@ mod tests {
         let held = store.inner.pending.relock()["dev1"];
         // The disk's free space already lacks what is written.
         assert_eq!((held.bytes, held.written), (600, 600));
-        assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), 0);
+        assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), (0, 0));
         assert_eq!(status(&draft.write(vec![1; 500]).await), 413);
         drop(draft);
         assert!(!device.exists());
@@ -2193,7 +2298,7 @@ mod tests {
         let kept = draft.finish().await.fine();
         assert_eq!((kept.name.as_str(), kept.size), ("clip.mp4", 1000));
         assert_eq!(fs::read(&kept.path).unwrap()[599..601], [1, 2]);
-        assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), 1000);
+        assert_eq!(store.inner.live_bytes("dev1", now_ms(), TTL_MS), (1000, 0));
         let claimed = store.claim("dev1", &kept.path).await.fine();
         assert_eq!(claimed.size, 1000);
         assert!(claimed.path.exists());
