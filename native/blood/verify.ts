@@ -12,7 +12,7 @@ import { workerBudget } from "../../scripts/worker-budget";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
-import { orderByManual } from "../../src/shared/sidebar-rows";
+import { holdPlaces, orderByManual } from "../../src/shared/sidebar-rows";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
 
@@ -271,6 +271,24 @@ const orders = Array.from({ length: 180 }, (_, seed) => ({
 compare("manual_order", orders, ({ items, pinned, manual }) =>
 	orderByManual(items, item => item.key, { pinned, manual, recency: item => item.recency }).map(item =>
 		items.indexOf(item),
+	),
+);
+
+const updates = Array.from({ length: 168 }, (_, seed) => {
+	const rows = (length: number, step: number) =>
+		Array.from({ length }, (_, i) => ({
+			key: rowKeys[(seed + step * i) % rowKeys.length],
+			label: `${seed}/${step}/${i}`,
+			departed: false,
+		}));
+	return { shown: rows(seed % 11, 1), now: rows((seed * 5) % 13, 3), keep: seed % 2 === 0 };
+});
+compare("hold_places", updates, ({ shown, now, keep }) =>
+	holdPlaces(
+		shown,
+		now,
+		row => row.key,
+		row => (keep ? { ...row, departed: true } : null),
 	),
 );
 

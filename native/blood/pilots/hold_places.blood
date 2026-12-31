@@ -1,0 +1,55 @@
+namespace pilots.hold_places
+
+@derive(std.Json)
+struct Row {
+    key: str,
+    label: str,
+    departed: bool = false,
+}
+
+@derive(std.Json)
+struct Update {
+    shown: Vec<Row>,
+    now: Vec<Row>,
+    keep: bool,
+}
+
+// The default merge takes the whole fresh row. A removed row may reserve its place.
+fn refresh(update: Update) -> Vec<Row> {
+    let latest = Map.new<str, u64>()
+    for i in 0..update.now.len() { latest.insert(update.now[i].key.clone(), i) }
+    let result: Vec<Row> = []
+    for old in update.shown {
+        if latest.lookup(old.key) is .Some(index) {
+            result.push(update.now[index].clone())
+        } else if update.keep {
+            result.push(Row { key: old.key.clone(), label: old.label.clone(), departed: true })
+        }
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Update, Vec<Row>>(refresh)?
+}
+
+test "new rows wait and the last matching refresh wins" {
+    let result = refresh(Update {
+        keep: false,
+        shown: [Row { key: "x", label: "old" }],
+        now: [
+            Row { key: "x", label: "first" },
+            Row { key: "y", label: "new" },
+            Row { key: "x", label: "last" },
+        ],
+    })
+    assert result.len() == 1
+    assert result[0].label == "last"
+}
+
+test "drop rows or keep their previous labels as placeholders" {
+    let shown: Vec<Row> = [Row { key: "gone", label: "old" }]
+    assert refresh(Update { shown: shown.clone(), now: [], keep: false }).is_empty()
+    let kept = refresh(Update { shown: move shown, now: [], keep: true })
+    assert kept[0].departed && kept[0].label == "old"
+}
