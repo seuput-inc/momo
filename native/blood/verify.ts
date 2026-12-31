@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
 import type { JSONReportSuite } from "@playwright/test/reporter";
+import { parseWorktreeList } from "../../scripts/build-native";
 import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { workersFor } from "../../scripts/lock-slots";
@@ -449,6 +450,15 @@ for (const root of [
 	}
 }
 compare("workspace_project", lookups, ({ cwd, projects }) => workspaceProjectOf(cwd, projects) ?? null);
+
+const listings = ["", "\0", "\0\0"];
+for (const path of ["", "one two", "tabs\there", "한글\n🍑", "C:\\demo", " end "]) {
+	for (const attribute of ["bare", "barely", "prunable", "prunable missing", "detached", "locked", ""]) {
+		const entry = `worktree ${path}\0HEAD abc\0${attribute}`;
+		listings.push(entry, `\0${entry}\0\0`, `invalid\0\0${entry}\0\0worktree last`, `${entry}\0\0${entry}`);
+	}
+}
+compare("worktree_list", listings, parseWorktreeList);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

@@ -220,3 +220,21 @@ remain the reference and the application keeps using them.
 | reasoning_headline | 170 | 28.18 | reject equal start and end times |
 | branch_prefix | 271 | 24.61 | lower the prefix limit to 39 |
 | workspace_project | 1000 | 39.49 | exclude f from the hex suffix |
+
+## Sixth milestone
+
+Each pilot consumes synthetic JSON. No Git, filesystem, preferences or process
+queries run inside these pilots. The optional verifier imports only the
+reference functions and their data. Application and CI entry points stay unchanged.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [parseWorktreeList](../scripts/build-native.ts) | Ordered paths in NUL-delimited Git output | Preserve whitespace and duplicates while skipping bare and prunable entries. |
+| 2. [worktreeFolderSlug and isMomoWorktreeFolder](../src/shared/project-origin.ts) | Folder name and classification | Share the workspace path rules and recognize legacy names only with a complete suffix. |
+| 3. [projectDisplayName and worktreeLabel](../src/shared/project-origin.ts) | Project and worktree labels | Separate missing and empty branches, trim agent titles and preserve the supplied fallback. |
+| 4. [migrateThemeName and systemThemeFor](../src/shared/theme-names.ts) | Selection and both system schemes | Supply the current and retired IDs from TypeScript to avoid a second palette registry. |
+| 5. [parsePs](../scripts/session-footprint.ts) | Ordered process rows from synthetic text | Reuse CPU time conversion, preserve command spacing and scale RSS from KiB to bytes. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| worktree_list | 171 | 39.69 | require a space after prunable |

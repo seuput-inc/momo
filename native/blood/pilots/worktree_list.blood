@@ -1,0 +1,29 @@
+namespace pilots.worktree_list
+
+fn paths(text: str) -> Vec<str> {
+    let result = Vec.new<str>()
+    for entry in text.split("\0\0") {
+        let fields = [field.clone() for field in entry.split("\0") if !field.is_empty()]
+        if fields.is_empty() { continue }
+        let .Ok(path) = try fields[0].strip_prefix("worktree ") else { continue }
+        let skip = for i in 1..fields.len() {
+            if fields[i] == "bare" || fields[i].starts_with("prunable") {
+                break true
+            }
+        } else { false }
+        if !skip { result.push(path) }
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Vec<str>>(paths)?
+}
+
+test "do not split paths at spaces or newlines" {
+    assert paths("worktree a b\nc\0locked\0\0worktree d") == ["a b\nc", "d"]
+}
+
+test "ignore missing headers, bare and prunable entries" {
+    assert paths("branch x\0\0worktree a\0bare\0\0worktree b\0prunable reason\0\0") == []
+}
