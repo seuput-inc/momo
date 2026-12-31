@@ -3776,6 +3776,194 @@ fn paired_bot_world(folder: &str, home: &str) -> Value {
 }
 
 #[tokio::test]
+async fn paired_delivery_picks_the_live_home_or_refuses_ambiguous_holders() {
+    let root = Scratch::new();
+    let home = "/bots/yuyu/home.jsonl";
+    let (ctl, _, _) = ada(&root, Mails::default(), move |method, _| {
+        (method == "botHome").then(|| json!({"path":home}))
+    })
+    .await;
+    let mut world = paired_bot_world("/bots/Ada", home);
+    for (id, path) in [("other", "/bots/yuyu/old.jsonl"), ("live", home)] {
+        world["tabs"].as_array_mut().unwrap().push(tab(
+            id,
+            json!({
+                "device":"mac1","cwd":"/bots/yuyu","sessionPath":path
+            }),
+        ));
+        world["windowOf"][id] = json!("second");
+    }
+    for (version, status) in [(1, "asleep"), (2, "ready")] {
+        world["tabs"][4]["status"] = json!(status);
+        crate::ports::apply_state(ctl.host.port(), version, &world.to_string()).unwrap();
+        let tabs = &ctl.host.state().tabs;
+        let found = ctl.bot_target(&tabs[0], tabs, "유유@맥북").await;
+        if version == 1 {
+            assert_eq!(found.unwrap().tab_id, "live");
+        } else {
+            assert!(found.unwrap_err().message().contains("multiple"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn paired_delivery_never_retries_a_refused_aside_as_a_prompt() {
+    let root = Scratch::new();
+    let home = "/bots/yuyu/home.jsonl";
+    let (ctl, asked, _) = ada(&root, Mails::default(), move |method, args| {
+        match (method, args["command"]["type"].as_str()) {
+            ("botHome", _) => Some(json!({"path":home})),
+            ("command", Some("agent_control_aside")) => {
+                Some(json!({"success":false,"error":"receiver paused"}))
+            }
+            _ => None,
+        }
+    })
+    .await;
+    let mut world = paired_bot_world("/bots/Ada", home);
+    world["tabs"][4]["busy"] = json!(true);
+    crate::ports::apply_state(ctl.host.port(), 1, &world.to_string()).unwrap();
+    let (text, error) = run(
+        &ctl,
+        "momo_session_send",
+        json!({
+            "session":"bot:유유@맥북", "message":"hello"
+        }),
+    )
+    .await;
+    assert!(error && text.contains("receiver paused"), "{text}");
+    assert!(
+        !asked
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, args)| args["command"]["type"] == "prompt")
+    );
+}
+
+#[tokio::test]
+async fn paired_delivery_retries_only_unconfirmed_requests_after_an_update() {
+    let root = Scratch::new();
+    let home = "/bots/yuyu/home.jsonl";
+    let files = Files {
+        send_outbox: Some(super::super::JournalFile {
+            file: Some(root.0.join("outbox.json")),
+        }),
+        ..Files::default()
+    };
+    let caps = Caps {
+        sent_marks: true,
+        ..Caps::default()
+    };
+    let mut world = paired_bot_world("/bots/Ada", home);
+    world["tabs"][4]["busy"] = json!(true);
+    let (before, _) = rig_files(
+        world.clone(),
+        caps,
+        &files,
+        bots_main(Mails::default(), move |method, args| {
+            match (method, args["command"]["type"].as_str()) {
+                ("botHome", _) => Some(json!({"path":home})),
+                ("sentMarks", _) => Some(json!({"instance":"old","journaled":[]})),
+                ("command", Some("agent_control_aside")) => {
+                    Some(json!({"success":true,"data":{"queued":1}}))
+                }
+                ("command", Some("get_state")) => {
+                    Some(json!({"success":true,"data":{"isStreaming":true}}))
+                }
+                _ => None,
+            }
+        }),
+    );
+    for key in ["done", "stopped", "retry"] {
+        let (text, error) = run(
+            &before,
+            "momo_session_send",
+            json!({
+                "session":"bot:유유@맥북","message":key,"request_id":key
+            }),
+        )
+        .await;
+        assert!(!error && text.contains("next turn"), "{text}");
+    }
+    before.host.port().close();
+    drop(before);
+    let (after, asked) = rig_files(
+        world,
+        caps,
+        &files,
+        bots_main(Mails::default(), |method, args| {
+            match (method, args["command"]["type"].as_str()) {
+                ("sentMarks", _) => {
+                    Some(json!({"instance":"new","journaled":["[momo request done]"],
+                "withdrawn":["[momo request stopped]"]}))
+                }
+                ("command", Some("agent_control_aside")) => {
+                    Some(json!({"success":true,"data":{"queued":1}}))
+                }
+                _ => None,
+            }
+        }),
+    );
+    after.redeliver_sends().await.unwrap();
+    after.redeliver_sends().await.unwrap();
+    let pending = after.send_outbox.as_ref().unwrap().pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].body, "retry");
+    let calls = asked.lock().unwrap();
+    let commands: Vec<_> = calls
+        .iter()
+        .filter(|(_, args)| args["command"]["type"] == "agent_control_aside")
+        .collect();
+    assert_eq!(commands.len(), 1);
+    assert!(
+        commands[0].1["command"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("[momo request retry]")
+    );
+}
+
+#[tokio::test]
+async fn paired_delivery_receipts_are_scoped_to_the_destination_computer() {
+    let mut world = paired_bot_world("/bots/Ada", "/same.jsonl");
+    world["devices"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"second","name":"second","state":"online"}));
+    world["tabs"].as_array_mut().unwrap().push(tab(
+        "secondTab",
+        json!({"device":"second","sessionPath":"/same.jsonl"}),
+    ));
+    world["windowOf"]["secondTab"] = json!("w");
+    let (control, asked) = rig(
+        world,
+        Caps::default(),
+        bots_main(Mails::default(), |m, _| {
+            (m == "botHome").then(|| json!({"path":"/same.jsonl"}))
+        }),
+    );
+    for device in ["mac1", "second", "second"] {
+        let (text, error) = run(
+            &control,
+            "momo_session_send",
+            json!({
+                "session":format!("bot:remote@{device}"),"message":"test","request_id":"one"
+            }),
+        )
+        .await;
+        assert!(!error, "{text}");
+    }
+    let calls = asked.lock().unwrap();
+    let targets: Vec<_> = calls
+        .iter()
+        .filter(|(_, args)| args["command"]["type"] == "prompt")
+        .map(|(_, args)| args["tabId"].as_str().unwrap())
+        .collect();
+    assert_eq!(targets, ["yuyu1", "secondTab"]);
+}
+
+#[tokio::test]
 async fn a_paired_bot_home_never_resolves_its_saved_id_on_another_computer() {
     let root = Scratch::new();
     let path = r"\\?\c:\스풋게임즈\chat_same1234.jsonl";

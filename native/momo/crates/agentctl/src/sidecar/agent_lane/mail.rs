@@ -1990,6 +1990,115 @@ mod tests {
         }
     }
 
+    fn probe(lane: &mut AgentBackend, mark: &str) -> Value {
+        let DispatchOutcome::Immediate(answer) = lane
+            .dispatch_request(
+                &json!({"type":"agent_control_sent","marks":[mark]}),
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+                &mut None,
+                false,
+            )
+            .unwrap()
+        else {
+            panic!("missing receipt")
+        };
+        answer["data"].clone()
+    }
+
+    #[test]
+    fn paired_delivery_probes_the_native_item_receipt_across_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        let (store, journal) = receiver.mail_store().unwrap();
+        let id = format!("item-mail:{}", crate::sha256_hex(b"key"));
+        let session = "ag-mail-batch";
+        let mark = format!("{id}:{}", crate::sha256_hex(session.as_bytes()));
+        let empty = probe(&mut receiver, &mark);
+        assert_eq!(empty["itemMail"], mark);
+        assert_eq!(empty["matches"], true);
+        assert_eq!(empty["queued"], false);
+        store
+            .create_new(&crate::agent::journal::JournalHeader::new(
+                &journal,
+                receiver.backend,
+            ))
+            .unwrap();
+        let mail = SessionMail {
+            key: format!("momo-mail:{}", crate::sha256_hex(id.as_bytes())),
+            details: json!({"id":id,"itemSession":session}),
+            content: json!("hello"),
+            wake: true,
+            folded: false,
+            timestamp: 1,
+            accepted: false,
+        };
+        store.append_mail(&journal, &mail).unwrap();
+        // A display record alone survives a restart. Only the live queue
+        // can justify withholding the unaccepted delivery.
+        assert_eq!(probe(&mut receiver, &mark)["queued"], false);
+        receiver.judge.queue.push_back(super::super::QueuedPrompt {
+            seq: 1,
+            request: json!({"turnId":mail.key}),
+            queued_at: None,
+        });
+        let pending = probe(&mut receiver, &mark);
+        assert_eq!(pending["queued"], true);
+        assert_eq!(pending["journaled"], json!([]));
+        accept_report(dir.path(), &id);
+        let mut after = lane(dir.path());
+        assert_eq!(probe(&mut after, &mark)["journaled"], json!([mark]));
+        let mut other = lane_with_id(dir.path(), "another");
+        assert_eq!(probe(&mut other, &mark)["matches"], false);
+    }
+
+    #[test]
+    fn paired_delivery_stop_survives_restart_even_before_the_senders_next_sweep() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut receiver = lane(dir.path());
+        let (store, journal) = receiver.mail_store().unwrap();
+        store
+            .create_new(&crate::agent::journal::JournalHeader::new(
+                &journal,
+                receiver.backend,
+            ))
+            .unwrap();
+        let mark = "[momo request m-stopped]";
+        let body = crate::agentctl::service::wrap::wrap_agent_message(
+            &format!("cancel me\n\n{mark}"),
+            "sender",
+            None,
+        );
+        receiver.turn_state.relock().active_turn_in_flight = true;
+        receiver
+            .dispatch_request(
+                &json!({"type":"agent_control_aside","message":body}),
+                "bot1",
+                "/ada",
+                1,
+                1,
+                1,
+                mpsc::unbounded_channel().0,
+                &mut None,
+                true,
+            )
+            .unwrap();
+        assert_eq!(receiver.asides.len(), 1);
+        // The synthetic lane has no live adapter to interrupt after clearing its queue.
+        assert!(matches!(receiver.dispatch_request(&json!({"type":"abort"}),
+            "bot1","/ada",2,1,2,mpsc::unbounded_channel().0,&mut None,true),
+            Err(error) if error.code=="sidecar_disconnected"));
+        assert!(receiver.asides.is_empty());
+        let mut after = lane(dir.path());
+        let receipt = probe(&mut after, mark);
+        assert_eq!(receipt["journaled"], json!([]));
+        assert_eq!(receipt["withdrawn"], json!([mark]));
+    }
+
     fn accept_done(dir: &std::path::Path) {
         accept_report(dir, "done-1");
     }
