@@ -8100,6 +8100,8 @@ export const en: Record<string, string> = {
 	"providerList.login.retry": "Try again",
 	"providerList.login.cancelFailed": "Couldn't cancel the sign-in",
 	"providerList.login.failed": "Couldn't connect {provider}",
+	"providerList.login.googleReconsent":
+		"Google needs your permission to keep you signed in. Select “Try again” and grant access again in your browser.",
 	"providerList.login.keyPage": "Create or copy an API key in your {provider} account.",
 	"providerList.login.browser": "Finish signing in to {provider} in your browser. Momo connects automatically.",
 	"providerList.login.openKeyPage": "Open key page",
