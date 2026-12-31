@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
+import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { sequenceCases } from "./sequence";
@@ -160,6 +161,19 @@ for (const kind of ["vitest", "playwright", "build", "other"] as const) {
 	}
 }
 compare("suite_workers", suites, ({ kind, busy, jobs }) => workersFor(kind, busy, jobs) ?? null);
+
+const cpuTimes = ["", "bad", "1:xx", "1-00:00:00", "0.0005", "59.9995"];
+for (const prefix of ["", "00:", "01:23:", "2-03:04:", "98-23:59:"]) {
+	for (const seconds of ["00", "01", "09", "30", "59"]) {
+		for (const fraction of ["", ".00", ".01", ".00049", ".0005", ".9995", ".99999"]) {
+			cpuTimes.push(prefix + seconds + fraction);
+		}
+	}
+}
+compare("cpu_time", cpuTimes, text => {
+	const ms = cpuTimeMs(text);
+	return Number.isFinite(ms) ? ms : null;
+});
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

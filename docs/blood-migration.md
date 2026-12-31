@@ -157,3 +157,4 @@ start workers, sample a process, publish notes, query a registry or load a UI.
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | suite_workers | 256 | 32.80 | raise minimum allocation to two |
+| cpu_time | 181 | 30.54 | change half-millisecond tie rule |
