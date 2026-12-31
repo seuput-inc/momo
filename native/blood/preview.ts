@@ -1,4 +1,4 @@
-import { clampPreviewZoom } from "../../src/shared/preview";
+import { clampPreviewZoom, portAddress, worktreeLocalhost } from "../../src/shared/preview";
 import { previewProfileName } from "../../src/shared/preview-profiles";
 import type { Compare } from "./verify";
 
@@ -24,4 +24,30 @@ export function verifyPreview(compare: Compare) {
 	}
 	// JSON carries a non-finite reading as null.
 	compare("preview_zoom", [...zooms], value => clampPreviewZoom(value ?? Number.NaN));
+
+	const paths = new Set<string>();
+	for (const parent of ["", "/repo/", "C:\\repo\\", "mixed/dir\\"]) {
+		for (const leaf of [
+			"",
+			" ",
+			"--",
+			"Foo Bar",
+			"a..b---c",
+			"O'Nei\"l",
+			"팀",
+			"x😀y",
+			"Kit",
+			"İdea",
+			"x".repeat(46) + " y",
+			"x".repeat(47) + " y",
+			"a".repeat(49),
+		]) {
+			for (const suffix of ["", "/", "\\ \t/", "\u3000"]) paths.add(parent + leaf + suffix);
+		}
+	}
+	const addresses = [...paths].flatMap(folder => [1, 3000, 65535].map(port => ({ folder, port })));
+	compare("preview_host", addresses, ({ folder, port }) => ({
+		host: worktreeLocalhost(folder),
+		address: portAddress(port, folder),
+	}));
 }
