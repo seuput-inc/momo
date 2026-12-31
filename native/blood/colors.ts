@@ -1,4 +1,4 @@
-import { hexToRgb, mix, rgbToHex } from "../../src/renderer/lib/theme-color";
+import { hexToRgb, hue, mix, rgbToHex } from "../../src/renderer/lib/theme-color";
 import type { Compare } from "./verify";
 
 function outcome<T>(compute: () => T) {
@@ -48,4 +48,7 @@ export function verifyColors(compare: Compare) {
 		blends.push({ a: bad, b: "#bad!", t: 1 }, { a: "#fff", b: bad, t: 0 });
 	}
 	compare("color_mix", blends, ({ a, b, t }) => outcome(() => mix(a, b, t)));
+
+	const short = Array.from({ length: 4096 }, (_, i) => "#" + i.toString(16).padStart(3, "0"));
+	compare("color_hue", [...short, ...wrapped, ...invalid.slice(0, 12)], hex => outcome(() => hue(hex)));
 }

@@ -394,3 +394,4 @@ channels. The parser returns the original exception message alongside a null res
 | color_parse | 777 | 32.50 | stop the uppercase hex range at E |
 | color_hex | 310 | 39.83 | reduce the channel ceiling to 254 |
 | color_mix | 2,072 | 30.83 | cap the red channel blend weight at one |
+| color_hue | 4,364 | 39.27 | wrap only above 360 degrees |
