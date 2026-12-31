@@ -1,0 +1,39 @@
+namespace pilots.list_target
+
+@derive(std.Json)
+struct Move { key: str, index: i64, count: i64, wrap: bool = true }
+
+fn target(input: Move) -> Option<i64> {
+    let count = input.count
+    if count <= 0 { return .None }
+    let index = input.index
+    let key = input.key
+    if key == "Home" { return .Some(0) }
+    if key == "End" { return .Some(count - 1) }
+    if key == "PageUp" { return .Some(std.num.max(0, index - 5)) }
+    if key == "PageDown" { return .Some(std.num.min(count - 1, index + 5)) }
+    if key == "ArrowDown" {
+        if input.wrap { return .Some((index + 1) % count) }
+        return .Some(std.num.min(index + 1, count - 1))
+    }
+    if key == "ArrowUp" {
+        if input.wrap { return .Some((index - 1 + count) % count) }
+        return .Some(std.num.max(index - 1, 0))
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Move, Option<i64>>(target)?
+}
+
+test "arrows can wrap but page keys always stop" {
+    assert target(Move { key: "ArrowUp", index: 0, count: 4 }) == .Some(3)
+    assert target(Move { key: "PageDown", index: 1, count: 4 }) == .Some(3)
+    assert target(Move { key: "ArrowDown", index: 3, count: 4, wrap: false }) == .Some(3)
+}
+
+test "empty lists and unrelated keys have no target" {
+    assert target(Move { key: "End", index: 0, count: 0 }) is .None
+    assert target(Move { key: "Enter", index: 2, count: 4 }) is .None
+}

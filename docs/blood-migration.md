@@ -480,3 +480,4 @@ The Blood timings use one check after changing one line in a warmed scratch copy
 | Track | Module and original functions | Matches | Incremental check (ms) | Scratch edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | `query_clean` · [normalizeQuery](../src/renderer/lib/command-search.ts) | 600 | 36.23 | switch the leading separator to a backslash |
+| Blood | `list_target` · [listboxTarget](../src/renderer/lib/listbox-nav.ts) | 992 | 48.74 | advance six rows on PageDown |
