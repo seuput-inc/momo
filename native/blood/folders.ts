@@ -1,4 +1,4 @@
-import { chatWorkspaces, managedBotRoots } from "../../src/shared/momo-paths";
+import { chatWorkspaces, isDefaultBotFolder, managedBotRoots } from "../../src/shared/momo-paths";
 import { isWindowsDrivePath } from "../../src/shared/session-path-match";
 import type { Compare } from "./verify";
 export function verifyFolders(compare: Compare) {
@@ -16,4 +16,11 @@ export function verifyFolders(compare: Compare) {
 		),
 	);
 	compare("legacy_roots", roots, root => ({ bots: managedBotRoots(root), chats: chatWorkspaces(root) }));
+
+	const folders = homes.flatMap(home =>
+		["/.momo/bots", "\\.OMP\\Bots", "/.omp/bots", "/.momo//bots", "/momo/bots"].flatMap(root =>
+			["", "/", "/한", "\\a\\", "/a/b", "/a//", "//a", "/🚀/"].map(end => home + root + end),
+		),
+	);
+	compare("bot_folder", folders, isDefaultBotFolder);
 }
