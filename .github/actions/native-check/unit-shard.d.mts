@@ -55,7 +55,7 @@ interface TestList {
 }
 export declare function windowsAgentctlGroups(listed: TestList): Map<string, string[]>;
 export declare function stageAgentctl(source: string, listed: TestList, dir: string, output: string): Promise<void>;
-export declare function canSplitAgentctl(
+export declare function canSplitUnitBinary(
 	platform: NodeJS.Platform,
 	unitCrates: string | undefined,
 	withIntegration: boolean,

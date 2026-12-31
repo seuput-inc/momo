@@ -287,14 +287,11 @@ function exactBatches(names, maxChars) {
 }
 
 // In 52148040859 Windows spent 338 s building one test binary, then 259 s running it.
-// Only the dedicated jobs share one executable across the pool.
-export function canSplitAgentctl(platform, unitCrates, withIntegration, total) {
-	return (
-		(platform === "darwin" || platform === "win32") &&
-		unitCrates === "momo_agentctl" &&
-		!withIntegration &&
-		total === 1
-	);
+// In 52933154054 Mac integration spent 124 s running core after the build.
+// Only split legs selecting one unit executable. Bins and docs still run through Cargo.
+export function canSplitUnitBinary(platform, unitCrates, withIntegration, total) {
+	if (withIntegration) return platform === "darwin" && unitCrates === "momo_core" && total === 1;
+	return (platform === "darwin" || platform === "win32") && unitCrates === "momo_agentctl" && total === 1;
 }
 
 function homeReceipt(name) {
@@ -645,12 +642,12 @@ async function main() {
 	const tag = `[native-check] shard ${shard}/${total}`;
 	const filter = parseCrateFilter(process.env.NATIVE_UNIT_CRATES);
 	const withIntegration = process.env.NATIVE_UNIT_WITH_INTEGRATION === "1";
-	const splitAgentctl = canSplitAgentctl(process.platform, process.env.NATIVE_UNIT_CRATES, withIntegration, total);
+	const splitUnitBinary = canSplitUnitBinary(process.platform, process.env.NATIVE_UNIT_CRATES, withIntegration, total);
 	const exporting = process.env.NATIVE_EXPORT_AGENTCTL === "true";
-	if (exporting && (!splitAgentctl || process.platform !== "win32"))
+	if (exporting && (!splitUnitBinary || process.platform !== "win32"))
 		throw new Error(`${tag}: only the dedicated Windows agentctl job can export its test binary`);
 	const parallel =
-		Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || (splitAgentctl ? os.availableParallelism() : DEFAULT_PARALLEL_BINARIES);
+		Number(process.env.NATIVE_UNIT_PARALLEL_BINARIES) || (splitUnitBinary ? os.availableParallelism() : DEFAULT_PARALLEL_BINARIES);
 	if (!Number.isSafeInteger(parallel) || parallel < 1) throw new Error(`${tag}: invalid parallelism ${parallel}`);
 
 	const started = Date.now();
@@ -701,7 +698,7 @@ async function main() {
 			shardTotal += mine.length;
 			if (mine.length === 0) continue;
 			// Keep the unfiltered invocation if libtest lists anything we cannot pass to --exact.
-			yield* executionPlans(target, tests, mine, total, splitAgentctl && complete ? parallel : 1);
+			yield* executionPlans(target, tests, mine, total, splitUnitBinary && complete ? parallel : 1);
 		}
 		console.log(
 			`${tag}: built ${targets.length - standIns} workspace --lib test binaries and ${standIns} stand-ins in ${buildSeconds}s`,
