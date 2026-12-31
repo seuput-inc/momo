@@ -28,7 +28,7 @@ name: ci
 
 # What a dispatch was asked to run, in the run's name: queue-gate.yml compares it to find the same commit already green.
 # Keep it, `concurrency.group` and the `with:` of `gate` in step.
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('ci [{0}]', format('{0}{1}{2}{3}{4}{5}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '')) || '' }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('ci [{0}]', format('{0}{1}{2}{3}{4}{5}{6}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '', inputs.win_update_from && format('running-update={0} ', inputs.win_update_from) || '')) || '' }}
 
 on:
   push:
@@ -65,6 +65,10 @@ on:
         description: "Playwright --grep for the Windows e2e (default: every @smoke spec)"
         type: string
         default: "@smoke"
+      win_update_from:
+        description: "Only test the NSIS hooks over a running release (baseline tag, e.g. vX.Y.Z)"
+        type: string
+        default: ""
       installer_check:
         description: "Also package the Windows setup and install it (silent, double-click, over an all-users install)"
         type: boolean
@@ -85,7 +89,7 @@ on:
 # skipped, release.yml checks it) cancels what runs and waits, so the runners it needs are free.
 # Other dispatches keep the newest run with their inputs.
 concurrency:
-  group: ${{ github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}-{1}', github.ref, format('{0}{1}{2}{3}{4}{5}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '')) }}
+  group: ${{ github.event_name == 'push' && format('ci-{0}', github.ref_name) || format('ci-{0}-{1}', github.ref, format('{0}{1}{2}{3}{4}{5}{6}', inputs.batch && 'batch ' || '', inputs.mac && 'mac ' || '', inputs.e2e && 'e2e ' || '', inputs.install_check && 'install-check ' || '', inputs.win_e2e && format('win-e2e={0} ', inputs.win_e2e_grep) || '', inputs.installer_check && format('installer={0} ', inputs.legacy_tag) || '', inputs.win_update_from && format('running-update={0} ', inputs.win_update_from) || '')) }}
   cancel-in-progress: "${{ (github.event_name != 'push' || (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, 'release: v'))) }}"
 
 permissions:
@@ -115,7 +119,7 @@ jobs:
   # or pull request (scripts/lint-fix-tests.mjs; the full history without blobs).
   static:
     needs: gate
-    if: "!cancelled() && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -159,7 +163,7 @@ jobs:
   # Run the same tooling suite as release.yml, alongside the renderer shards.
   tooling:
     needs: gate
-    if: "!cancelled() && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
     permissions:
       contents: read
       actions: read
@@ -169,7 +173,7 @@ jobs:
   check:
     name: check (${{ matrix.name }})
     needs: gate
-    if: "!cancelled() && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -207,7 +211,7 @@ jobs:
     outputs:
       e2e-ready: ${{ steps.e2e-out.outcome }}
     needs: gate
-    if: "!cancelled() && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref != 'refs/heads/main' || !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.e2e && 15 || 10 }}
     permissions:
@@ -247,7 +251,7 @@ jobs:
   native:
     name: native (${{ matrix.name }})
     needs: gate
-    if: "!cancelled() && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
+    if: "!cancelled() && !inputs.win_update_from && (github.event_name != 'push' || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'release: v')))"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     permissions:
@@ -313,6 +317,59 @@ jobs:
           native: "true"
           policy: "true"
       - run: bun scripts/setup-install-check.ts --hide-system-git
+
+  # Hold the application bytes constant across setup revisions. Use this ref's
+  # package version and the published archive for that version, never Latest.
+  running-update:
+    needs: gate
+    if: github.event_name == 'workflow_dispatch' && inputs.win_update_from
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [click, auto, locked, incomplete]
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - uses: ./.github/actions/install
+        with:
+          builder: "true"
+      - name: Stage published installers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ inputs.win_update_from }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$FROM" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          version=$(bun -p 'require("./package.json").version')
+          gh release download "$FROM" -p momo-windows-setup.exe -D old
+          gh release download "v$version" -p momo-windows-setup.exe -D new
+          7z e -y -r -onew new/momo-windows-setup.exe '*app-64.7z'
+          7z x -y -odist/win-unpacked new/app-64.7z
+      - name: Omit the preload to exercise rollback
+        if: matrix.scenario == 'incomplete'
+        shell: pwsh
+        run: Move-Item dist/win-unpacked/resources/app/out/preload/tauri.js $env:RUNNER_TEMP
+      - name: Package with this revision's installer hooks
+        env:
+          ELECTRON_BUILDER_COMPRESSION_LEVEL: "4"
+        run: bunx electron-builder --config electron-builder.win.yml --prepackaged dist/win-unpacked --win --x64 --publish never
+      - name: Update while Momo and its core are running
+        env:
+          FROM: ${{ inputs.win_update_from }}
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          ./scripts/shell-move/win-update-real.ps1 -Mode installer -LiveBaseline ${{ matrix.scenario }} -Out update-proof `
+            -OldSetup old/momo-windows-setup.exe -OldVersion $env:FROM.Substring(1) `
+            -NewSetup "dist/momo-$version-setup.exe" -NewVersion $version
+          if (-not (Select-String -LiteralPath update-proof/run.log -Pattern '^RESULT: ok$' -Quiet)) { throw 'Update failed' }
 
   installer-backup:
     needs: gate
