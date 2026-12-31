@@ -1,4 +1,11 @@
-import { clampFontScale, fontSizeFor, keysByUse, TERMINAL_KEYS } from "../../src/renderer/lib/terminal-keys";
+import {
+	clampFontScale,
+	fontSizeFor,
+	keysByUse,
+	optionWordMotion,
+	TERMINAL_KEYS,
+	zoomKey,
+} from "../../src/renderer/lib/terminal-keys";
 import { cellWidth } from "../../src/renderer/lib/terminal-local-echo";
 import type { Compare } from "./verify";
 
@@ -42,4 +49,26 @@ export function verifyTerminal(compare: Compare) {
 		});
 		return keysByUse(recorded).map(key => TERMINAL_KEYS.indexOf(key));
 	});
+
+	const shortcuts = [];
+	for (const key of ["=", "+", "-", "_", "0", "1", "∫", "ƒ", "∂", "b", "f", "d", "Enter", "한"]) {
+		for (const code of ["", "KeyB", "KeyF", "KeyD", "Digit0"]) {
+			for (const mac of [false, true])
+				for (let mask = 0; mask < 16; mask++) {
+					shortcuts.push({
+						key,
+						code,
+						mac,
+						metaKey: Boolean(mask & 1),
+						ctrlKey: Boolean(mask & 2),
+						altKey: Boolean(mask & 4),
+						shiftKey: Boolean(mask & 8),
+					});
+				}
+		}
+	}
+	compare("terminal_shortcut", shortcuts, event => ({
+		motion: optionWordMotion(event),
+		zoom: zoomKey(event, event.mac),
+	}));
 }

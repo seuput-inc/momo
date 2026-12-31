@@ -630,3 +630,4 @@ the renderer's pure functions. They never open a terminal or send keystrokes.
 | Blood | cell_width · [cellWidth](../src/renderer/lib/terminal-local-echo.ts) | 1,217 | 26.48 | move the narrow exception to U+303E |
 | Blood | terminal_font · [clampFontScale and fontSizeFor](../src/renderer/lib/terminal-keys.ts) | 304 | 32.43 | change base font to 13 px |
 | Blood | key_rank · [keysByUse](../src/renderer/lib/terminal-keys.ts) | 224 | 54.69 | reverse frequency order |
+| Blood | terminal_shortcut · [optionWordMotion and zoomKey](../src/renderer/lib/terminal-keys.ts) | 2,240 | 33.36 | invert primary Ctrl condition |
