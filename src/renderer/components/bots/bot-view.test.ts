@@ -619,6 +619,8 @@ describe("botWorkRuns: work no chat row shows still turns the bot's arc", () => 
 			events: [{ id: 2, at: "2026-12-01T00:01:00.000Z", actor: "bot", kind: "worker", state: "done" }],
 		};
 		expect(itemWorkerDone(detailItem)).toBe(true);
+		expect(itemWorkerDone({ ...detailItem, links: [], workerDone: true })).toBe(true);
+		expect(itemWorkerDone({ ...detailItem, links: [], workerDone: true, live: true })).toBe(false);
 		expect(
 			itemWorkerDone({
 				...detailItem,

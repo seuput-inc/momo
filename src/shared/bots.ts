@@ -349,6 +349,11 @@ export function reviewPassed(item: { reviewPassed?: true; evidence?: ItemEvidenc
 }
 
 export interface Item {
+	/** On a detail, the host's current assignment. Null means none. Older hosts omit it. */
+	holderSession?: string | null;
+	/** Activity across all workers, including sessions omitted from the header. */
+	live?: true;
+	workerDone?: true;
 	/** Last recorded total across the item's linked worker sessions. */
 	usageTotal?: number;
 	startup?: WorkerStartup;

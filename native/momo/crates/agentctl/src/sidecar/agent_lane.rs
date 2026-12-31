@@ -3826,6 +3826,7 @@ impl AgentBackend {
             speed: self.speed,
             complete: true,
             total_tokens: self.session_tokens,
+            cache_read: self.context_usage.cumulative().cache_read_tokens,
             pending_tokens: self.output_rate.pending_tokens(),
             output_rate: phase.as_deref().and_then(|_| self.output_rate.read()),
             phase,

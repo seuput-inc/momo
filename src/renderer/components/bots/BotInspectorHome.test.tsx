@@ -2127,16 +2127,20 @@ describe("the bot Home's items in progress (#79)", () => {
 		]);
 	});
 
-	it("counts from the item's last move and says In progress while no worker is linked, and offers no worker action", async () => {
+	it("does not use a session's age as its item's clock when the host omits elapsed time", async () => {
+		const row = await show({ ...bot, workers: [{ ...runner, state: "working" }] }, [linked]);
+		expect(row(linked.id)?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
+		expect(row(linked.id)?.querySelector("[data-inspector-item-actions]")).not.toBeNull();
+	});
+
+	it("says In progress without a clock or worker action while no worker is linked", async () => {
 		const row = await show(bot, [working]);
 		const line = row("work-2");
-		expect(line?.querySelector("[data-inspector-item-elapsed]")?.textContent).not.toBe("");
+		expect(line?.querySelector("[data-inspector-item-elapsed]")).toBeNull();
 		expect(line?.querySelector("[data-inspector-item-activity]")?.textContent).toBe("In progress");
 		expect(line?.querySelector("[data-inspector-item-side]")).toBeNull();
 		expect(line?.querySelector("[data-inspector-item-actions]")).toBeNull();
-		expect(line?.textContent).toBe(
-			`#2 Tidy the changelog${line?.querySelector("[data-inspector-item-elapsed]")?.textContent}In progress`,
-		);
+		expect(line?.textContent).toBe("#2 Tidy the changelogIn progress");
 	});
 
 	it.each([

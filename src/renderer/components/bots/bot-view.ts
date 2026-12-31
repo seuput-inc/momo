@@ -105,8 +105,11 @@ export function botFacts(
 
 /** Whether a session an item links may still be at work: its In progress glyph turns. */
 export function itemLive(item: ListedItem): boolean {
-	if (!("events" in item)) return item.live === true;
-	return item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting"));
+	return (
+		item.live === true ||
+		("events" in item &&
+			item.links.some(link => link.kind === "session" && (link.state === "working" || link.state === "waiting")))
+	);
 }
 
 /** Whether work of `bots` is being done now, by `items` of theirs or by their workers. */
@@ -117,10 +120,11 @@ export function botsLive(bots: readonly Bot[], items: readonly ListedItem[]): bo
 /** Whether a working item's linked worker reported `done` and is now idle, awaiting coordinator review/close. */
 export function itemWorkerDone(item: ListedItem): boolean {
 	if (item.status !== "working" || item.startup || itemLive(item)) return false;
-	if (!("events" in item)) return item.workerDone === true;
 	return (
-		item.links.some(link => link.kind === "session" && link.state === "done") &&
-		item.events.some(event => event.kind === "worker" && event.state === "done")
+		item.workerDone === true ||
+		("events" in item &&
+			item.links.some(link => link.kind === "session" && link.state === "done") &&
+			item.events.some(event => event.kind === "worker" && event.state === "done"))
 	);
 }
 
@@ -230,8 +234,7 @@ export function itemWork(
 	if (reviewer?.state === "working") return "reviewing";
 	if (item.startup) return item.startup;
 	if (live) return "running";
-	if (mark === "review" && reviewPassed(item)) return "merge";
-	if (mark === "review" || itemWorkerDone(item)) return "review";
+	if (mark === "review" || itemWorkerDone(item)) return reviewPassed(item) ? "merge" : "review";
 	return undefined;
 }
 

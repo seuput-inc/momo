@@ -27,10 +27,9 @@ pub(super) fn sql(error: rusqlite::Error) -> io::Error {
 /// destinations and the local origin of each held message follow this session.
 fn addresses(row: &ItemRecord, session: &str) -> bool {
     row.session == session
-        || row
-            .links
-            .iter()
-            .any(|link| link.kind == "session" && link.target == session)
+        || row.links.iter().any(|link| {
+            link.kind == "session" && link.target == session && row.link_device(link).is_none()
+        })
         || row.work.as_ref().is_some_and(|work| {
             work.requested_by == session
                 || (work.device.is_none() && work.session.as_deref() == Some(session))
@@ -308,6 +307,9 @@ impl Items {
         save_row(&tx, &mut updated, start, false).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| sql(e).to_string())?;
         let changed = self.items[at].work != updated.work;
+        if changed {
+            self.feed.change(Some(&self.items[at]), Some(&updated));
+        }
         self.items[at] = updated;
         if changed {
             self.publish_revocations();
@@ -365,20 +367,20 @@ impl Items {
             if row.session == old {
                 row.session = new.into();
             }
-            let has_new_link = row
-                .links
-                .iter()
-                .any(|link| link.kind == "session" && link.target == new);
-            if has_new_link {
-                row.links
-                    .retain(|link| !(link.kind == "session" && link.target == old));
-            } else {
-                for link in &mut row.links {
-                    if link.kind == "session" && link.target == old {
-                        link.target = new.into();
+            let has_new_link = row.links.iter().any(|link| {
+                link.kind == "session" && link.target == new && row.link_device(link).is_none()
+            });
+            let mut links = std::mem::take(&mut row.links);
+            links.retain_mut(|link| {
+                if link.kind == "session" && link.target == old && row.link_device(link).is_none() {
+                    if has_new_link {
+                        return false;
                     }
+                    link.target = new.into();
                 }
-            }
+                true
+            });
+            row.links = links;
             if let Some(w) = &mut row.work {
                 if w.requested_by == old {
                     w.requested_by = new.into();
@@ -414,6 +416,14 @@ impl Items {
     }
 
     pub fn commit_work(&mut self, id: &str, work: ItemWork) -> Result<(), String> {
+        // Releasing or revoking a legacy duplicate must remain possible. Check new addresses
+        // only, on both the accepted tab and the saved session that may arrive later.
+        let previous = self.get(id).and_then(|item| item.work.as_ref());
+        for name in [&work.accepted_tab, &work.session].into_iter().flatten() {
+            if !previous.is_some_and(|w| w.device == work.device && w.names(name)) {
+                self.check_session(id, work.device.as_deref(), name)?;
+            }
+        }
         self.persist_row(id, |item| {
             item.work = Some(work);
         })
