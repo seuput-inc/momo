@@ -9,7 +9,7 @@ import { planShards } from "../../scripts/e2e-shard";
 import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
-import { cpuTimeMs, parsePs, roleOf } from "../../scripts/session-footprint";
+import { appTree, cpuTimeMs, detachedWorkers, parsePs, roleOf } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { formatChatDuration } from "../../src/shared/chat/duration";
@@ -629,6 +629,28 @@ for (const root of [2, 3]) {
 	}
 }
 compare("process_role", roleInputs, ({ root, process }) => roleOf({ ...process, cpuMs: 0, rssBytes: 0 }, root));
+
+const processSamples = [];
+for (const root of [1, 2, 3, 99]) {
+	for (let seed = 0; seed < 48; seed++) {
+		const now = Array.from({ length: 3 + (seed % 13) }, (_, i) => ({
+			pid: i + 1,
+			ppid: i === 0 ? 0 : seed % 3 === 0 ? i : 1 + (seed % i),
+			command: ["--mode rpc-ui", "__omp_worker", "child", "--type=renderer", "__omp_worker --mode rpc-ui"][
+				(seed + i) % 5
+			],
+		}));
+		if (seed % 2) now.reverse();
+		processSamples.push({ root, before: [2, 4, 7], now });
+	}
+}
+compare("process_tree", processSamples, ({ root, before, now }) => {
+	const sample = { at: 2, procs: now.map(p => ({ ...p, rssBytes: 0, cpuMs: 0 })) };
+	const previous = { at: 1, procs: sample.procs.filter(p => before.includes(p.pid)) };
+	const detached = detachedWorkers(previous, sample);
+	const rows = appTree(sample, root, detached).procs.map(({ rssBytes: _rss, cpuMs: _cpu, ...row }) => row);
+	return { detached: [...detached], rows };
+});
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

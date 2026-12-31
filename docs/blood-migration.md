@@ -269,3 +269,11 @@ effects. Only their JSON results are compared with the TypeScript helpers.
 | model_catalog | 486 | 28.02 | remove the at sign from the reserved suffix |
 | usage_window | 635 | 32.62 | invert the primary ID comparison |
 | process_role | 338 | 29.16 | treat a hyphen as a word character instead of an underscore |
+| process_tree | 192 | 32.56 | change the detached parent PID from one to two |
+
+The catalog pilot compares IDs and optional names, including the existing
+model fixture values. The usage pilot receives only the primary ID and an
+ordered list of IDs and optional measurements. The tree pilot takes prior
+PIDs and current PID, parent and command triples. It compares the detached
+PID list and every ordered triple with its role and optional session. The
+reference's unchanged CPU and memory counters are omitted on both sides.
