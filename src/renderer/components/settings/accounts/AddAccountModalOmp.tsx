@@ -377,6 +377,7 @@ function OmpSignIn({
 			{shown ? (
 				<div data-wizard-omp-login={login.state.providerId}>
 					<ProviderLoginPanel
+						device={device ?? null}
 						login={login}
 						onRetry={retryLogin}
 						providerName={loginProvider ? shortProviderName(loginProvider) : (login.state.providerId ?? "")}

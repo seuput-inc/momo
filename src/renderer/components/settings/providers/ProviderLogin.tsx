@@ -7,7 +7,7 @@ import { translate, useT } from "../../../lib/i18n";
 import { openExternal } from "../../../lib/open-external";
 import { useTabRpc } from "../../../lib/tab-rpc";
 import { openUrlTarget, useExtensionUiStore } from "../../../stores/extension-ui";
-import { useFocusedHost, useFocusedTabDevice } from "../../../stores/remote";
+import { useFocusedTabDevice, useHostView } from "../../../stores/remote";
 import { useRuntimeTabId } from "../../../stores/session-runtime-context";
 import { tabReady } from "../../../stores/tab-ready-gate";
 import { toastError } from "../../../stores/toast";
@@ -15,7 +15,12 @@ import { webPwa } from "../../../web/pwa";
 import { Banner, Button, Card, Spinner } from "../../common";
 import { SecretInput } from "../shared";
 
-const useIsRemoteLogin = () => useFocusedTabDevice() !== undefined || webPwa() !== null;
+/** An unscoped sign-in follows its tab. A dialog can explicitly target this computer (null). */
+function useLoginTarget(device?: string | null) {
+	const focused = useFocusedTabDevice();
+	const target = device === undefined ? focused : (device ?? undefined);
+	return { target, remote: target !== undefined || webPwa() !== null };
+}
 
 interface LoginPrompt {
 	id: string;
@@ -70,7 +75,10 @@ export interface ProviderLogin {
 }
 
 /** Run `login` for one provider at a time and answer its prompts inline. */
-export function useProviderLogin(onConnected: (providerId: string) => Promise<void> | void): ProviderLogin {
+export function useProviderLogin(
+	onConnected: (providerId: string) => Promise<void> | void,
+	device?: string | null,
+): ProviderLogin {
 	const tabRpc = useTabRpc();
 	const tabId = useRuntimeTabId();
 	const sendResponse = useExtensionUiResponder();
@@ -84,7 +92,7 @@ export function useProviderLogin(onConnected: (providerId: string) => Promise<vo
 	const adopted = useExtensionUiStore(state => state.adoptedLogin);
 	const hideAdoptedLogin = useExtensionUiStore(state => state.hideAdoptedLogin);
 	const dismissAdoptedLogin = useExtensionUiStore(state => state.dismissAdoptedLogin);
-	const remote = useIsRemoteLogin();
+	const { remote } = useLoginTarget(device);
 	const [state, setState] = useState<ProviderLoginState>(IDLE);
 	const attempt = useRef(0);
 	const loginSent = useRef(false);
@@ -306,18 +314,20 @@ function PromptForm({
 
 /** Inline body under a provider row while its sign-in runs or after it failed. */
 export function ProviderLoginPanel({
+	device,
 	providerName,
 	login,
 	onRetry,
 }: {
+	device?: string | null;
 	providerName: string;
 	login: ProviderLogin;
 	onRetry: () => void;
 }) {
 	const t = useT();
 	const { state } = login;
-	const host = useFocusedHost();
-	const remote = useIsRemoteLogin();
+	const { target, remote } = useLoginTarget(device);
+	const host = useHostView(target);
 	// This computer's browser comes back to this computer's own loopback, and main hands the callback to the host
 	// (main/remote/sign-in-relay.ts); a phone's browser never reaches this computer's loopback.
 	const relay = useExtensionUiStore(store => (webPwa() === null ? store.signInRelay : null));
@@ -326,11 +336,13 @@ export function ProviderLoginPanel({
 	const pasteId = useId();
 
 	if (!state.running && state.error) {
+		const reconsent =
+			state.providerId === "google-ai-ultra" && /Google did not return a refresh token\b/i.test(state.error);
 		return (
 			<Banner
 				actions={
 					<>
-						<Button onClick={onRetry} size="sm" variant="secondary">
+						<Button onClick={onRetry} size="sm" variant={reconsent ? "primary" : "secondary"}>
 							{t("providerList.login.retry")}
 						</Button>
 						<Button onClick={login.cancel} size="sm" variant="ghost">
@@ -342,7 +354,7 @@ export function ProviderLoginPanel({
 				title={t("providerList.login.failed", { provider: providerName })}
 				variant="danger"
 			>
-				{state.error}
+				{reconsent ? t("providerList.login.googleReconsent") : state.error}
 			</Banner>
 		);
 	}
@@ -381,13 +393,13 @@ export function ProviderLoginPanel({
 					</Button>
 				</div>
 			)}
-			{state.link && host && (
+			{state.link && target !== undefined && (
 				<p className="text-sc-md break-keep text-(--sc-text-muted)" data-remote-login-hint="true">
 					{relayed
-						? t("providerList.login.relayHint", { name: host.name ?? t("remote.tab.unknownDevice") })
+						? t("providerList.login.relayHint", { name: host?.name ?? t("remote.tab.unknownDevice") })
 						: relay?.listening === false
 							? t("providerList.login.relayBusy", { port: relay.port })
-							: t("providerList.login.remoteHint", { name: host.name ?? t("remote.tab.unknownDevice") })}
+							: t("providerList.login.remoteHint", { name: host?.name ?? t("remote.tab.unknownDevice") })}
 				</p>
 			)}
 			{primaryPrompt ? (

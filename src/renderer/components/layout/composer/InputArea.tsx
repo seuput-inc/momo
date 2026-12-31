@@ -249,10 +249,13 @@ export function InputArea() {
 	const queueEdit = useComposerQueueEdit();
 	const stopArmed = useComposerStore(state => state.stopArmedAt !== null);
 	/** The suggestion shows as the placeholder only while nothing more urgent owns it. */
-	const shownPrompt =
-		blockedBy === null && queueEdit.editing === null && !files.length && !text && !menu && !pasteMenu
-			? candidates[0]
-			: undefined;
+	const suggestionsShown =
+		!files.length &&
+		!text &&
+		!menu &&
+		!pasteMenu &&
+		(touchInput || (blockedBy === null && queueEdit.editing === null));
+	const shownPrompt = !touchInput && suggestionsShown ? candidates[0] : undefined;
 	const focusField = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
 	/** Cancel or Esc: the draft and pictures the edit took over come back exactly, and typing goes on in the field. */
 	const cancelQueueEdit = useCallback(() => {
@@ -332,7 +335,7 @@ export function InputArea() {
 		continueListAtCaret,
 		paste,
 		inline,
-		chips: { shown: shownPrompt !== undefined, candidates, pick: pickChip, ref: chipsRef },
+		chips: { shown: suggestionsShown && candidates.length > 0, candidates, pick: pickChip, ref: chipsRef },
 		menu: { menu, setMenu, dismiss: dismissMenu, insert: insertCompletion },
 		history,
 		expanded,
@@ -453,9 +456,9 @@ export function InputArea() {
 						skillsOpen={skillPickerOpen}
 						textareaRef={textareaRef}
 					/>
-					{candidates.length > 1 && (
+					{candidates.length > (touchInput ? 0 : 1) && (
 						<NextPromptChips
-							away={!shownPrompt}
+							away={!suggestionsShown}
 							candidates={candidates}
 							handleRef={chipsRef}
 							onPick={pickChip}
@@ -516,8 +519,6 @@ export function InputArea() {
 							placeholder={placeholder}
 							setText={setText}
 							suggestion={shownPrompt}
-							touch={touchInput}
-							onPick={pickChip}
 							text={text}
 							textareaRef={textareaRef}
 						/>

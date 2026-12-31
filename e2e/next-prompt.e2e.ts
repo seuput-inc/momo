@@ -242,7 +242,7 @@ test("long Korean candidates share one row with ellipsis and the full text as th
 		for (const [index, text] of longest.entries()) {
 			const chip = shown.nth(index);
 			await expect(chip).toHaveAttribute("title", text);
-			const label = chip.locator(".truncate");
+			const label = chip.locator(".omp-next-chip-text");
 			await expect(label).toHaveText(text);
 			const fit = await label.evaluate(element => ({
 				ellipsis: getComputedStyle(element).textOverflow,

@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.18.71] - 2026-12-31
+
+Windows에서 업데이트 후 Momo를 다시 열기 전에 실행에 필요한 파일이 모두 설치됐는지 확인합니다.
+
+- **Windows 업데이트** — 기존 파일이 사용 중이면 설치를 중단해 기존 앱을 보호합니다. 필수 파일이 빠진 상태에서는 앱을 다시 실행하지 않습니다.
+- **할 일** — 할 일마다 현재 담당 세션과 진행 중인 검토를 표시하고, 세션을 연결한 시점부터 사용한 토큰과 실제 작업 시간을 집계합니다. 한 세션은 한 번에 한 가지 할 일만 맡습니다. 이전에 여러 할 일에 연결한 세션은 다른 할 일이 남아 있으면 계속 유지합니다.
+- **그룹 대화** — 봇이 다른 봇에게 연달아 보낸 메시지도 받는 봇의 이름이 보이고 본문은 접힌 상태로 유지됩니다.
+- **자동 정리** — 원격 저장소의 기본 브랜치를 확인할 수 없거나 세션 기록이 손상된 경우 해당 작업 폴더를 보존합니다.
+
+<!-- en -->
+
+On Windows, Momo now checks that all required files are installed before restarting after an update.
+
+- **Windows updates** — If files are still in use, the installer stops to protect your existing installation. It won’t restart Momo if required files are missing.
+- **Tasks** — Each task shows its current session and active reviews, along with tokens used and time spent working since the session was assigned. A session can take on one task at a time. If a session was already shared across tasks, it stays open while another task still needs it.
+- **Group chats** — Consecutive messages from one bot to another stay collapsed and show the recipient’s name in the header.
+- **Automatic cleanup** — Momo keeps the working folder if it can’t confirm the remote repository’s default branch or if session records are damaged.
+
 ## [0.18.70] - 2026-12-31
 
 봇 그룹에서 내 답변이 필요한 작업이 목록 맨 위에 오고, 어떤 봇이 작업 중인지 다시 확인할 수 있습니다.

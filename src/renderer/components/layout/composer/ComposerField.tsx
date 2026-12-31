@@ -32,8 +32,6 @@ export function ComposerField({
 	onPaste,
 	placeholder,
 	suggestion,
-	touch,
-	onPick,
 	expanded,
 	monospace,
 	enterKeyHint,
@@ -56,8 +54,6 @@ export function ComposerField({
 	placeholder: string;
 	/** The visible suggestion has its acceptance hint at the end of the field. */
 	suggestion?: string;
-	touch: boolean;
-	onPick: (text: string) => void;
 	expanded: boolean;
 	/** A `!` / `$` draft: the field types in monospace. */
 	monospace: boolean;
@@ -161,7 +157,7 @@ export function ComposerField({
 					<Kbd shortcut="Tab" />
 				</div>
 			)}
-			{suggestion && <PromptHint id={suggestionHintId} text={suggestion} touch={touch} onPick={onPick} />}
+			{suggestion && <PromptHint id={suggestionHintId} />}
 		</div>
 	);
 }

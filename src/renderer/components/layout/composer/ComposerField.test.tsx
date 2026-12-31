@@ -61,8 +61,6 @@ function field(text: string, activeOption?: number) {
 			onKeyDown: () => {},
 			onPaste: () => {},
 			placeholder: "Ask",
-			touch: false,
-			onPick: setText,
 			expanded: false,
 			monospace: false,
 		}),
