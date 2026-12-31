@@ -97,6 +97,8 @@ mod update_commands;
 #[cfg(target_os = "macos")]
 mod update_files;
 mod update_receipt;
+#[cfg(any(windows, test))]
+mod update_repair;
 #[cfg(windows)]
 mod update_setup;
 #[cfg(target_os = "macos")]
@@ -2024,23 +2026,28 @@ fn run() -> Result<i32, Box<dyn std::error::Error>> {
     open_start_log()?;
     native_sink::install(feedback_profile.join("logs").join("gui-runtime.jsonl"));
     let exe_dir = exe.parent().ok_or("executable has no parent")?;
+    #[cfg(not(windows))]
     let packaged_resources = if cfg!(target_os = "macos") {
         exe_dir.join("../Resources")
     } else {
         exe_dir.join("resources")
     };
     // The shell finds the app by its own pages, never by Node's main bundle (H final): see `startup::layout`.
-    let startup::Layout {
-        packaged,
-        app_dir,
-        resources,
-        build,
-    } = startup::layout(
+    #[cfg(windows)]
+    let layout = update_repair::layout(exe_dir, startup::LayoutEnv::from_env())?;
+    #[cfg(not(windows))]
+    let layout = startup::layout(
         exe_dir,
         &packaged_resources,
         startup::LayoutEnv::from_env(),
         |p| p.is_file(),
     )?;
+    let startup::Layout {
+        packaged,
+        app_dir,
+        resources,
+        build,
+    } = layout;
     let renderer = build.join("renderer");
     let preload = std::fs::read_to_string(startup::preload_script(&build))?;
     // `bun run dev` (scripts/dev.ts): the page comes from Vite's dev server, which main loads by this variable (window.ts).
