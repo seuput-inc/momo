@@ -714,3 +714,18 @@ reports. No account lookup or network request is involved.
 | Blood | tightest_limit · [tightestLimit](../src/renderer/lib/usage-reports.ts) | 217 | 32.66 | prefer last tie |
 | Blood | active_report · [inUseReport](../src/renderer/lib/usage-reports.ts) | 1,536 | 30.55 | prefer inactive reports |
 | Blood | gauge_identity · [gaugeColumn, gaugeKey and sameGauge](../src/renderer/lib/usage-windows.ts) | 1,296 | 52.27 | retain separator |
+| Blood | account_windows · [accountWindows](../src/renderer/lib/usage-windows.ts) | 1,280 | 40.39 | keep three primary windows |
+
+Gauge identity compares the decoded key tuple. Report selection returns the
+original row index. The window selector accepts reported fractions without
+reset times, short numeric hour/day spans or named windows, and ASCII model
+tokens. It returns original indices after deduplication, ranking and model
+matching. Reset and ratio calculations are exercised separately by used_share.
+
+At the start, 11 jobs were waiting for heavy checks despite 14.4 GiB of free
+SSD space. Rust work moves to milestone 24.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 4,649 | 112 | 82,444 |

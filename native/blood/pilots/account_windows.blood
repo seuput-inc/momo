@@ -1,0 +1,94 @@
+namespace pilots.account_windows
+
+@derive(std.Json)
+struct Row { gauge: pilots.gauge_identity.Gauge, usedFraction: Option<f64> = .None }
+
+@derive(std.Json)
+struct Query { rows: Vec<Row>, model: Option<str> }
+
+fn scope_id(id: str) -> str {
+    let column = pilots.gauge_identity.column(id)
+    if !column.contains(":") { return "" }
+    pilots.gauge_identity.column(column)
+}
+
+fn hours(gauge: pilots.gauge_identity.Gauge) -> f64 {
+    let parts = gauge.id.split(":")
+    let fallback = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let key = gauge.windowId ?? fallback
+    if key == "daily" { return 24.0 }
+    if key == "weekly" || key == "1w" { return 168.0 }
+    if key == "monthly" { return 720.0 }
+    if key.len() > 1 && (key.ends_with("h") || key.ends_with("d")) {
+        let n = key.len() - 1
+        for i in 0..n {
+            if !std.text.is_ascii_digit(key.byte(i)) { return 1e100 }
+        }
+        let value = std.num.parse_f64(key[0..n].clone()) ?? 1e100
+        return if key.ends_with("d") { value * 24.0 } else { value }
+    }
+    1e100
+}
+
+fn matches(model: str, name: str) -> bool {
+    let word = ""
+    for c in pilots.js_text.lower_ascii_token(model).chars() {
+        if (c >= 97 && c <= 122) || (c >= 48 && c <= 57) { word.push_char(c) }
+        else {
+            if word == name { return true }
+            word = ""
+        }
+    }
+    word == name
+}
+
+fn select(query: Query) -> Vec<u64> {
+    let all = Vec.new<u64>()
+    let plain = Vec.new<u64>()
+    let scoped = Vec.new<u64>()
+    for i in 0..query.rows.len() {
+        let row = query.rows[i]
+        if row.usedFraction is .None { continue }
+        let seen = false
+        for j in all {
+            if pilots.gauge_identity.same(query.rows[j].gauge, row.gauge) { seen = true }
+        }
+        if seen { continue }
+        all.push(i)
+        if scope_id(row.gauge.id).is_empty() { plain.push(i) } else { scoped.push(i) }
+    }
+    let shown = if plain.is_empty() { all.clone() } else { plain }
+    shown.sort_by { i, j =>
+        let a = query.rows[i].usedFraction ?? 0.0
+        let b = query.rows[j].usedFraction ?? 0.0
+        if a > b { .Less } else if a < b { .Greater } else { i.cmp(j) }
+    }
+    if shown.len() > 2 { shown.truncate(2) }
+    if shown.len() == 2 && hours(query.rows[shown[0]].gauge) > hours(query.rows[shown[1]].gauge) {
+        shown = [shown[1], shown[0]]
+    }
+    if query.model is .Some(model) {
+        let next: Option<u64> = .None
+        for i in scoped {
+            if matches(model, scope_id(query.rows[i].gauge.id)) { next = .Some(i); break }
+            if shown.contains(i) { continue }
+            if next is .Some(j) && (query.rows[j].usedFraction ?? 0.0) >= (query.rows[i].usedFraction ?? 0.0) { continue }
+            next = .Some(i)
+        }
+        if next is .Some(i) && !shown.contains(i) { shown.push(i) }
+    }
+    shown
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<u64>>(select)?
+}
+
+test "numeric days and canonical weeks have equal duration" {
+    assert hours(pilots.gauge_identity.Gauge { id: "p:7d" }) == 168.0
+    assert hours(pilots.gauge_identity.Gauge { id: "p:1w" }) == 168.0
+}
+
+test "model matching uses complete words" {
+    assert matches("vendor/Alpha-2", "alpha") && !matches("alphabet", "alpha")
+}

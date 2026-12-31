@@ -1,5 +1,5 @@
 import { inUseReport, tightestLimit } from "../../src/renderer/lib/usage-reports";
-import { gaugeColumn, gaugeKey, sameGauge, usedShare } from "../../src/renderer/lib/usage-windows";
+import { accountWindows, gaugeColumn, gaugeKey, sameGauge, usedShare } from "../../src/renderer/lib/usage-windows";
 import type { UsageLimit } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
@@ -66,5 +66,39 @@ export function verifyGauges(compare: Compare) {
 			key: JSON.parse(gaugeKey(a)) as [string, string | null],
 			same: sameGauge(a, b),
 		}),
+	);
+
+	const windows: { rows: UsageLimit[]; model: string | null }[] = [];
+	const pool: UsageLimit[] = [
+		"p:5h",
+		"p:weekly",
+		"p:daily",
+		"p:monthly:alpha",
+		"p:7d:beta",
+		"p:other:gamma",
+		"p:1w",
+		"p:5h",
+		"p:weekly",
+		"p:daily",
+	].map((id, i) => ({
+		id,
+		label: String(i),
+		usedFraction: [0.2, 0.8, 0.8, 0.1, 0.9, 0.5, 0, 1, undefined, 0.6][i],
+		windowId: i === 9 ? "2h" : undefined,
+	}));
+	for (let mask = 0; mask < 256; mask++) {
+		const rows = pool.filter((_, i) => (i < 8 ? mask & (1 << i) : mask & (1 << (i - 8))));
+		for (const model of [null, "", "vendor/ALPHA-v2", "beta", "gamma"]) windows.push({ rows, model });
+	}
+	compare(
+		"account_windows",
+		windows.map(({ rows, model }) => ({
+			rows: rows.map(({ usedFraction, ...gauge }) => ({ gauge, usedFraction })),
+			model,
+		})),
+		(_, i) => {
+			const { rows, model } = windows[i];
+			return accountWindows(rows, model === null ? undefined : { model }).map(entry => rows.indexOf(entry.limit));
+		},
 	);
 }
