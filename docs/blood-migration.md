@@ -267,3 +267,4 @@ effects. Only their JSON results are compared with the TypeScript helpers.
 | --- | ---: | ---: | --- |
 | model_failure | 200 | 21.24 | accept an asterisk in place of a plus |
 | model_catalog | 486 | 28.02 | remove the at sign from the reserved suffix |
+| usage_window | 635 | 32.62 | invert the primary ID comparison |

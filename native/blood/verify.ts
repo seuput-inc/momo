@@ -37,6 +37,7 @@ import {
 	THEME_NAMES,
 	THEME_SETS,
 } from "../../src/shared/theme-names";
+import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/shared/usage-overview";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { sequenceCases } from "./sequence";
@@ -576,6 +577,33 @@ for (const id of [
 	}
 }
 compare("model_catalog", modelLists, concreteModels);
+
+const usageRows = [];
+for (const primary of [null, "5h", "7d", "model", "missing"]) {
+	for (let size = 0; size <= 6; size++) {
+		for (let mask = 0; mask < 1 << size; mask++) {
+			const windows = Array.from({ length: size }, (_, i) => ({
+				id: ["5h", "7d", "model"][i % 3],
+				...(mask & (1 << i) ? { used: i / 4 } : {}),
+			}));
+			usageRows.push({ windows, primary });
+		}
+	}
+}
+compare("usage_window", usageRows, ({ windows, primary }) => {
+	const entry: UsageEntry = {
+		key: "demo",
+		accountId: "demo",
+		accountLabel: "",
+		backend: { kind: "omp" },
+		provider: "demo",
+		state: { state: "ok" },
+		windows: windows.map(w => ({ ...w, label: "", status: "ok", kind: "other" })),
+		primary: primary ?? undefined,
+	};
+	const chosen = primaryWindow(entry);
+	return { index: chosen ? entry.windows.indexOf(chosen) : null, measured: hasMeasuredWindows(entry) };
+});
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
