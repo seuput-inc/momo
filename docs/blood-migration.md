@@ -218,3 +218,4 @@ remain the reference and the application keeps using them.
 | close_scope | 249 | 40.32 | invert left-side selection |
 | chat_duration | 176 | 34.08 | shift the hour boundary by one second |
 | reasoning_headline | 170 | 28.18 | reject equal start and end times |
+| branch_prefix | 271 | 24.61 | lower the prefix limit to 39 |

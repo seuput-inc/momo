@@ -19,6 +19,7 @@ import { changelogSummary } from "../../src/shared/release-summary";
 import { holdPlaces, orderByManual } from "../../src/shared/sidebar-rows";
 import { closeScopeKeys, PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
+import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
@@ -388,6 +389,31 @@ for (const live of [false, true]) {
 	timings.push({ live });
 }
 compare("reasoning_headline", timings, reasoningHeadline);
+
+const prefixes = new Set<string>();
+for (const stem of [
+	"",
+	"team",
+	"-bad",
+	".hidden",
+	"a.lock",
+	"v1.2",
+	"a..b",
+	"a//b",
+	"x y",
+	"a:b",
+	"팀",
+	"x".repeat(39),
+	"x".repeat(40),
+]) {
+	for (const end of ["", "/", "-", "_", "/sub/", "/.hidden-", "/x.lock/"]) {
+		const raw = stem + end;
+		prefixes.add(raw);
+		prefixes.add(`\uFEFF\t${raw}\u3000`);
+		prefixes.add(`team/${raw}`);
+	}
+}
+compare("branch_prefix", [...prefixes], worktreeBranchPrefix);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
