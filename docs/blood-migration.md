@@ -882,3 +882,12 @@ At the start, 18 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,518 | 142 | 105,434 |
+
+## Milestone 30
+
+[Room fixtures](../native/blood/rooms.ts) use synthetic devices and members.
+Local targets omit the device field, including when given an empty device ID.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | room_lookup · [roomKey, roomByKey and toRoom](../src/renderer/lib/rooms.ts) | 110 | 69.48 | invert key matching |
