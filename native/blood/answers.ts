@@ -4,6 +4,7 @@ import {
 	type DecisionAnswer,
 	picksOf,
 	togglePick,
+	withRecommendations,
 	writeAnswer,
 	writtenOf,
 } from "../../src/renderer/components/bots/items/item-model";
@@ -33,5 +34,16 @@ export function verifyAnswers(compare: Compare) {
 	const edits = changes.flatMap(change => texts.map(text => ({ ...change, text })));
 	compare("answer_write", edits, ({ answer, multi, text }) =>
 		normalized(writeAnswer({ question: "Q", options, multi }, original(answer), text)),
+	);
+
+	const recommendations = changes.flatMap(change =>
+		[undefined, 0, 1, 2, 3, 4, 5].map(recommended => ({ ...change, options: [...options, ""], recommended })),
+	);
+	compare("answer_recommend", recommendations, ({ answer, ...decision }) =>
+		normalized(
+			withRecommendations({ text: "", options: [], decisions: [{ ...decision, question: "Q" }] }, [
+				original(answer),
+			])[0] ?? null,
+		),
 	);
 }

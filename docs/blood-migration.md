@@ -791,3 +791,4 @@ union as picks and written text. They use synthetic questions only.
 | Blood | answer_words · [answerWords](../src/renderer/components/bots/items/item-model.ts) | 56 | 35.61 | invert empty label check |
 | Blood | answer_toggle · [togglePick](../src/renderer/components/bots/items/item-model.ts) | 448 | 32.14 | invert new option guard |
 | Blood | answer_write · [writeAnswer](../src/renderer/components/bots/items/item-model.ts) | 896 | 39.86 | require both retention conditions |
+| Blood | answer_recommend · [withRecommendations](../src/renderer/components/bots/items/item-model.ts) | 784 | 47.83 | allow index at length |
