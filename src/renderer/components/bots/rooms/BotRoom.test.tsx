@@ -3138,6 +3138,35 @@ describe("what a bot is still writing", () => {
 	const to = (id: string) => row(id)?.querySelector("[data-bot-room-to]")?.textContent;
 	const ownerAsks = (state: RoomTurn["state"]) => by(1, "owner", "go", 1, [turn("ada", state)]);
 
+	it("keeps a leader's repeated address folded through posting and reload without a second question", async () => {
+		const history = [
+			ownerAsks("replied"),
+			by(2, "ada", "@Rex look", 1, [turn("rex", "replied")]),
+			by(3, "rex", "Checked", 1, [turn("ada", "asked")]),
+			by(4, "ada", "Status for the owner\nnext\nmore", 1, []),
+		];
+		await show(history);
+		await writes("ada", "@Rex\n");
+		expect(to("ada")).toBe("Rex");
+		await writes("ada", LONG);
+		expect.soft(to("ada")).toBe("Rex");
+		expect.soft(line("ada")).toBeDefined();
+
+		const posted = [
+			...history.slice(0, 2),
+			by(3, "rex", "Checked", 1, [turn("ada", "replied")]),
+			history[3],
+			{ ...by(5, "ada", LONG, 1, []), hops: 3 },
+		];
+		for (const messages of [posted, structuredClone(posted)]) {
+			await show(messages);
+			expect($('[data-bot-room-post="4"] [data-bot-room-aside]')).toBeNull();
+			expect.soft($('[data-bot-room-post="5"] [data-bot-room-to]')?.textContent).toBe("Rex");
+			expect.soft($('[data-bot-room-post="5"] [data-bot-room-fold]')?.textContent).toBe("Show more");
+			await draw(null);
+		}
+	});
+
 	it("is one line once it calls a bot, and two once it is posted", async () => {
 		await show([ownerAsks("asked")]);
 		await writes("ada", LONG);

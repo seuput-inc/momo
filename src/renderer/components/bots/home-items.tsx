@@ -389,8 +389,6 @@ function Elapsed({ since }: { since: number }) {
 	return <span data-inspector-item-elapsed>{formatElapsed(Math.max(0, now - since))}</span>;
 }
 
-const epochOf = (iso: string): number | undefined => Date.parse(iso) || undefined;
-
 /** An item's number and title on one line. A narrow panel cuts the title; the number is never less than whole. */
 function ItemName({ item }: { item: ListedItem }) {
 	return (
@@ -404,7 +402,7 @@ function ItemName({ item }: { item: ListedItem }) {
 
 /**
  * An item in progress, in two lines (#79, centralized in #140). Over: its mark, number and title, and at the end how
- * long it has run (from the host's live clock, else since the worker/item started); under the pointer that clock gives
+ * long it has run when measured by the host. Under the pointer that clock gives
  * its place to the worker's Open and Stop. Under: what the worker does now in one line (from the host's live snapshot)
  * and its plan's progress or its model. Setup, queue and pending review or merge show a badge without a clock.
  * While another session reviews that branch (#762) the row is that session's: a Reviewing badge by the title, then its
@@ -446,9 +444,7 @@ function WorkingItemRow({
 	const atWork = worker?.state === "working";
 	const sample = !pending && fresh ? live.tokensPerSecond : undefined;
 	const rate = roundedBotRate(sample);
-	const since = pending
-		? undefined
-		: (live.since ?? (atWork ? epochOf(worker.since) : undefined) ?? epochOf(item.updatedAt));
+	const since = pending ? undefined : live.since;
 	const status = pending || reviewing ? work : "working";
 	const label = statusName(displayStatus(item.status, work, false, bot.paused), t);
 	const reason = itemReason(item.status, work, bot.paused, t);

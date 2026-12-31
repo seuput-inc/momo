@@ -7,8 +7,8 @@ use tempfile::tempdir;
 
 use super::{initialize, load};
 use crate::agentctl::journal::items::{
-    HISTORY_APPROVALS, HISTORY_PAGE, HISTORY_ROWS, ItemLink, ItemQuestion, ItemRecord, Items,
-    QuestionEntry,
+    HISTORY_APPROVALS, HISTORY_PAGE, HISTORY_ROWS, ItemLink, ItemQuestion, ItemRecord, ItemWork,
+    Items, QuestionEntry,
 };
 use crate::agentctl::rules::mail::{Mail, MailKind};
 
@@ -519,7 +519,154 @@ fn vfs_disk_full_at_commit_does_not_publish_the_batch_or_consume_ids() {
 }
 
 #[test]
-fn session_links_keep_archived_rows_and_duplicate_links_in_insertion_order() {
+fn one_session_cannot_take_another_item_by_link_or_assignment() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("items.json");
+    let mut store = Items::new(Some(path.clone())).unwrap();
+    let work = |session: &str| -> ItemWork {
+        serde_json::from_value(json!({
+            "generation": 1, "requestedBy": "/b", "effectKey": "open",
+            "acceptedTab": "worker-tab", "session": session
+        }))
+        .unwrap()
+    };
+    let mut held = item("held", "b", 1);
+    held.status = "working".into();
+    held.work = Some(work("worker"));
+    store.add(held).unwrap();
+    let mut old = item("old", "b", 2);
+    old.status = "done".into();
+    old.closed = Some(0.0);
+    for target in ["worker", "review"] {
+        old.links.push(ItemLink {
+            kind: "session".into(),
+            target: target.into(),
+            ..Default::default()
+        });
+        old.event("today", "bot", "linked", Some(target));
+    }
+    store.add(old).unwrap();
+    store.add(item("new", "c", 1)).unwrap();
+    drop(store);
+    let mut store = Items::new(Some(path)).unwrap();
+    for name in ["review", "worker", "worker-tab"] {
+        let mut binding = work(name);
+        binding.accepted_tab = None;
+        let refusal = store.commit_work("new", binding).unwrap_err();
+        assert!(refusal.contains("open a new session"), "{refusal}");
+        assert!(store.committed_get("new").unwrap().work.is_none());
+    }
+    assert_eq!(
+        store.items_linked("b", &["worker", "review"])["links"],
+        json!([{"session":"review","number":2,"title":"old","doneId":"old"}])
+    );
+    let old = store.committed_get("old").unwrap();
+    assert_eq!(old.links.len(), 2);
+    assert_eq!(store.get("old").unwrap().events.len(), 2);
+    assert_eq!(store.get("held").unwrap().work, Some(work("worker")));
+    let mut remote = work("worker");
+    remote.device = Some("another".into());
+    store.commit_work("new", remote.clone()).unwrap();
+    assert_eq!(
+        store.session_owner(Some("another"), "worker").unwrap().id,
+        "new"
+    );
+    assert!(!store.session_shared(Some("another"), "worker"));
+    assert!(store.session_shared(None, "worker"));
+    assert_eq!(store.session_owner(None, "worker").unwrap().id, "held");
+    assert!(store.check_session("held", None, "worker").is_ok());
+    assert!(store.check_session("old", None, "worker").is_err());
+    assert!(
+        store
+            .check_session("new", Some("another"), "worker")
+            .is_ok()
+    );
+    assert!(store.check_session("new", None, "worker").is_err());
+    let mut reserved = remote.clone();
+    reserved.accepted_tab = None;
+    reserved.session = None;
+    reserved.effect_key = "next".into();
+    store.commit_work("new", reserved).unwrap();
+    assert!(store.session_owner(Some("another"), "worker").is_none());
+    assert!(store.undo_work("new", "next", Some(remote)).unwrap());
+    assert_eq!(
+        store.session_owner(Some("another"), "worker").unwrap().id,
+        "new"
+    );
+    let mut released = work("worker");
+    released.released = true;
+    store.commit_work("held", released).unwrap();
+}
+
+#[test]
+fn changing_a_shared_session_owner_refreshes_both_boards() {
+    let mut store = Items::new(None).unwrap();
+    for bot in ["a", "b"] {
+        let mut row = item(bot, bot, 1);
+        row.links.push(ItemLink {
+            kind: "session".into(),
+            target: "C:/work/worker.jsonl".into(),
+            ..Default::default()
+        });
+        store.add(row).unwrap();
+    }
+    assert_eq!(
+        store
+            .session_owner(None, "C:/work/worker.jsonl")
+            .unwrap()
+            .id,
+        "b"
+    );
+    let base = store.feed_revision();
+    store
+        .change("a", |row| row.status = "working".into())
+        .unwrap();
+    let delta = store.feed_rows(Some(base));
+    assert_eq!(delta["set"][0]["id"], "a");
+    assert_eq!(delta["set"][1]["id"], "b");
+    assert!(
+        store
+            .check_session("a", None, "C:/work/worker.jsonl")
+            .is_ok()
+    );
+    assert!(
+        store
+            .check_session("b", None, r"c:\work\worker.jsonl")
+            .is_err()
+    );
+}
+
+#[test]
+fn a_remote_session_link_survives_local_promotion_of_the_same_name() {
+    let dir = tempdir().unwrap();
+    let mut store = Items::new(Some(dir.path().join("items.json"))).unwrap();
+    for (id, device) in [("local", None), ("remote", Some("peer".to_owned()))] {
+        let mut row = item(id, "b", 0);
+        row.links.push(ItemLink {
+            kind: "session".into(),
+            target: "same".into(),
+            device,
+            ..Default::default()
+        });
+        store.add(row).unwrap();
+    }
+    assert!(!store.session_shared(None, "same"));
+    assert!(store.check_session("local", Some("peer"), "same").is_err());
+    assert!(store.promote_local_session("same", "renamed").unwrap());
+    assert!(store.session_owner(None, "same").is_none());
+    assert_eq!(store.session_owner(None, "renamed").unwrap().id, "local");
+    assert_eq!(
+        store.session_owner(Some("peer"), "same").unwrap().id,
+        "remote"
+    );
+    assert_eq!(
+        store.committed_get("remote").unwrap().links[0].target,
+        "same"
+    );
+}
+
+#[test]
+fn session_links_keep_history_but_only_one_item_owns_each_session() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("items.json");
     let mut store = Items::new(Some(path.clone())).unwrap();
@@ -548,14 +695,18 @@ fn session_links_keep_archived_rows_and_duplicate_links_in_insertion_order() {
 
     let keys = ["tab", "file", "tab", "missing"];
     let expected = json!([
-        {"session":"file","number":9,"title":"z"}, {"session":"file","number":9,"title":"z"},
-        {"session":"tab","number":3,"title":"a","doneId":"a"}, {"session":"file","number":3,"title":"a","doneId":"a"}
+        {"session":"file","number":9,"title":"z"},
+        {"session":"tab","number":3,"title":"a","doneId":"a"}
     ]);
     assert_eq!(store.items_linked("b", &keys)["links"], expected);
     assert_eq!(store.latest_event("b"), 1);
     drop(store);
     let mut store = Items::new(Some(path)).unwrap();
     assert_eq!(store.items_linked("b", &keys)["links"], expected);
+    assert!(store.session_shared(None, "file"));
+    assert_eq!(store.get("z").unwrap().links.len(), 3);
+    assert_eq!(store.get("a").unwrap().links.len(), 2);
+    assert_eq!(store.items_linked("c", &keys)["links"], json!([]));
     let day_seven = 7.0 * 86_400_000.0;
     assert_eq!(store.linking(keys, day_seven - 1.0), ["z", "a", "other"]);
     assert_eq!(store.linking(keys, day_seven), ["z", "other"]);
@@ -572,15 +723,10 @@ fn session_links_keep_archived_rows_and_duplicate_links_in_insertion_order() {
     assert_eq!(
         store.items_linked("b", &["tab"])["links"],
         json!([
-            {"session":"tab","number":9,"title":"renamed"}, {"session":"tab","number":3,"title":"a","doneId":"a"}
+            {"session":"tab","number":9,"title":"renamed"}
         ])
     );
-    assert_eq!(
-        store.items_linked("b", &["file"])["links"],
-        json!([
-            {"session":"file","number":3,"title":"a","doneId":"a"}
-        ])
-    );
+    assert_eq!(store.items_linked("b", &["file"])["links"], json!([]));
     assert_eq!(store.items_linked("b", &[])["links"], json!([]));
     store.remove_bot("b").unwrap();
     assert_eq!(store.items_linked("b", &keys)["links"], json!([]));

@@ -25,10 +25,14 @@ use super::bots::{
     worker_tab,
 };
 use super::item_project::ItemProjects;
-use super::items::{item_sessions, item_store_error, read_facts, session_state, work_tab};
+use super::items::{
+    active_reviews, board_item, board_links, board_session, item_sessions, item_store_error,
+    read_facts, session_meter, session_state, work_tab,
+};
 use crate::agentctl::journal::bots::{BotRecord, WORKERS_KEPT, specialty};
 use crate::agentctl::journal::items::{
-    EvidenceSource, EvidenceStatus, HistoryCursor, ItemRecord, Items, STATUSES, parse_iso,
+    EvidenceSource, EvidenceStatus, HistoryCursor, ItemMeter, ItemRecord, Items, STATUSES,
+    parse_iso,
 };
 use crate::remote::devices::host_call::FeedRefresh;
 pub use crate::remote::devices::host_call::ITEMS_QUERY as PEER_QUERY;
@@ -462,7 +466,7 @@ fn dynamic_stamp(state: &HostState, bots: &[BotRecord], rosters: u64, projects: 
             &tab.session_path,
             &tab.device,
             &tab.cwd,
-            tab.viewing,
+            (tab.viewing, tab.session_moved),
             tab.busy,
             tab.worker_startup(),
             session_state(tab),
@@ -500,7 +504,7 @@ fn saved_tokens(item: &ItemRecord) -> u64 {
 struct WorkingItem {
     id: String,
     saved: u64,
-    sessions: Vec<(ControlTab, u64)>,
+    sessions: Vec<(ControlTab, u64, ItemMeter)>,
 }
 
 impl WorkingItem {
@@ -509,25 +513,46 @@ impl WorkingItem {
             .bot_open(bot)
             .filter(|i| i.status == "working")
             .filter_map(|item| {
-                let mut sessions: Vec<_> = item_sessions(state, item)
+                let item = board_item(items, item);
+                let mut sessions: Vec<_> = item_sessions(state, &item)
                     .into_iter()
                     .filter(|(tab, _)| tab.busy)
-                    .map(|(tab, saved)| (tab.clone(), saved))
+                    .map(|(tab, saved)| (tab.clone(), saved, session_meter(&item, tab)))
                     .collect();
                 if let Some(own) = item.work.as_ref().and_then(|work| work_tab(state, work))
                     && let Some(at) = sessions
                         .iter()
-                        .position(|(tab, _)| tab.tab_id == own.tab_id)
+                        .position(|(tab, ..)| tab.tab_id == own.tab_id)
                 {
                     sessions[..=at].rotate_right(1);
                 }
                 (!sessions.is_empty()).then(|| Self {
                     id: item.id.clone(),
-                    saved: saved_tokens(item),
+                    saved: saved_tokens(&item),
                     sessions,
                 })
             })
             .collect()
+    }
+
+    /// One sampled counter per worker. Apply the boundary before both the
+    /// individual worker rows and the aggregate item line read the sample.
+    fn scope(&self, readings: &mut HashMap<String, LiveWorkerInfo>, host: &AgentControl) {
+        let now = host.now();
+        for (tab, _, meter) in &self.sessions {
+            let info = readings.get_mut(&tab.tab_id).expect("sampled worker");
+            if meter.baseline.is_none()
+                && let Some(committed) = info.committed
+            {
+                host.start_item_meter(&self.id, tab, *meter, committed);
+            }
+            info.total_tokens = meter.delta(info.total_tokens);
+            if meter.start == 0 && meter.baseline.is_none() {
+                info.elapsed = None;
+            } else if let Some(elapsed) = info.elapsed.as_mut() {
+                *elapsed = (*elapsed).min((now as u64).saturating_sub(meter.start));
+            }
+        }
     }
 
     fn line(&self, readings: &HashMap<String, LiveWorkerInfo>, extended: bool) -> Value {
@@ -535,7 +560,7 @@ impl WorkingItem {
         let mut info = readings[&primary.tab_id].clone();
         info.total_tokens = self.saved;
         info.output_rate = None;
-        for (tab, saved) in &self.sessions {
+        for (tab, saved, _) in &self.sessions {
             let reading = &readings[&tab.tab_id];
             info.total_tokens = info
                 .total_tokens
@@ -560,7 +585,7 @@ fn decorate<'a>(
     bot: Option<&'a BotRecord>,
     projects: &mut ItemProjects<'a>,
     now: f64,
-    detail: bool,
+    store: &Items,
     starts: &BTreeMap<String, &'static str>,
 ) -> f64 {
     if let Some(project) = projects.get(item, bot) {
@@ -572,31 +597,10 @@ fn decorate<'a>(
             }
         }
     }
-    let total = saved_tokens(item);
-    if total > 0 {
-        row["usageTotal"] = json!(total);
-    }
-    let mut live = false;
-    let mut any_session_done = false;
-    let (stale, limit, startup) = read_facts(projects.state, item, bot, |index, status| {
-        if detail {
-            row["links"][index]["state"] = json!(status);
-        }
-        if matches!(status, "working" | "waiting") {
-            live = true;
-        } else if status == "done" {
-            any_session_done = true;
-        }
-    });
-    if !detail && live {
-        row["live"] = Value::Bool(true);
-    }
-    let startup = startup.or_else(|| starts.get(&item.id).copied().filter(|_| !live));
-    if item.is_open()
-        && let Some(startup) = startup
-    {
-        row["startup"] = json!(startup);
-    }
+    // A historical link still identifies the project and its checkout, even
+    // when its session now reports progress on a different item.
+    let view = board_item(store, item);
+    let item = view.as_ref();
     // A review's last entry is its verdict. A later stale, unknown or failed
     // verdict supersedes any earlier pass, including after a new assignment.
     if item.status == "working"
@@ -609,8 +613,72 @@ fn decorate<'a>(
     {
         row["reviewPassed"] = Value::Bool(true);
     }
-    if !detail
-        && item.status == "working"
+    decorate_board_row(
+        row,
+        item,
+        bot,
+        projects.state,
+        store,
+        now,
+        starts.get(&item.id).copied(),
+    )
+}
+
+/// Both feed generations keep activity and usage independent of the session
+/// shown in the header. The legacy snapshot is also read by paired clients.
+pub(super) fn decorate_board_row(
+    row: &mut Value,
+    item: &ItemRecord,
+    bot: Option<&BotRecord>,
+    state: &HostState,
+    store: &Items,
+    now: f64,
+    pending: Option<&'static str>,
+) -> f64 {
+    let total = saved_tokens(item);
+    if total > 0 {
+        row["usageTotal"] = json!(total);
+    }
+    let mut live = item
+        .work
+        .as_ref()
+        .filter(|work| work.authorized())
+        .and_then(|work| work_tab(state, work))
+        .is_some_and(|tab| matches!(session_state(tab), "working" | "waiting"));
+    let mut any_session_done = false;
+    let detail = row.get("sessionLinks").is_none();
+    let reviews = active_reviews(state, item, bot, store);
+    if detail {
+        row["links"] = json!(board_links(state, item, reviews));
+        // The worker roster may not include the holder. Distinguish this
+        // host's confirmed binding from an older peer's unfiltered links.
+        row["holderSession"] = json!(board_session(item));
+    } else {
+        row["sessionLinks"] = json!(
+            board_session(item)
+                .into_iter()
+                .chain(reviews.into_iter().map(|(link, _)| link.target.as_str()))
+                .collect::<Vec<_>>()
+        );
+    }
+    let (stale, limit, startup) = read_facts(state, item, bot, |_, status| {
+        if matches!(status, "working" | "waiting") {
+            live = true;
+        } else if status == "done" {
+            any_session_done = true;
+        }
+    });
+    // Keep status independent of the links visible in the header.
+    if live {
+        row["live"] = Value::Bool(true);
+    }
+    let startup = startup.or(pending.filter(|_| !live));
+    if item.is_open()
+        && let Some(startup) = startup
+    {
+        row["startup"] = json!(startup);
+    }
+    if item.status == "working"
         && !live
         && startup.is_none()
         && any_session_done
@@ -659,7 +727,7 @@ fn decorate_rows(
             .and_then(|id| items.get(id))
             .ok_or_else(invalid)?;
         let bot = by_id.get(item.bot.as_str()).copied();
-        expires = expires.min(decorate(row, item, bot, &mut projects, now, false, starts));
+        expires = expires.min(decorate(row, item, bot, &mut projects, now, items, starts));
     }
     Ok(expires)
 }
@@ -1032,7 +1100,7 @@ impl AgentControl {
                 busy_tabs.entry(tab.tab_id.as_str()).or_insert(tab);
             }
         }
-        for (tab, _) in working_items.iter().flat_map(|item| &item.sessions) {
+        for (tab, ..) in working_items.iter().flat_map(|item| &item.sessions) {
             busy_tabs.entry(tab.tab_id.as_str()).or_insert(tab);
         }
 
@@ -1063,7 +1131,7 @@ impl AgentControl {
                     .or_insert_with(|| (tab.clone(), false));
             }
         }
-        for (tab, _) in working_items.iter().flat_map(|item| &item.sessions) {
+        for (tab, ..) in working_items.iter().flat_map(|item| &item.sessions) {
             if !tab.hidden && tab.status.is_up() {
                 bg_tabs
                     .entry(tab.tab_id.clone())
@@ -1098,8 +1166,12 @@ impl AgentControl {
             }
         };
 
-        let (info_by_tab, mut bg_list, schedules_state) =
+        let (mut info_by_tab, mut bg_list, schedules_state) =
             tokio::join!(fetch_live, fetch_background, fetch_schedules);
+
+        for item in &working_items {
+            item.scope(&mut info_by_tab, self);
+        }
 
         for row in &mut workers_json {
             if let Some(tab_id) = row.get("tabId").and_then(Value::as_str)
@@ -1197,9 +1269,12 @@ impl AgentControl {
         let tabs = running
             .iter()
             .flat_map(|item| &item.sessions)
-            .map(|(tab, _)| (tab.tab_id.as_str(), tab))
+            .map(|(tab, ..)| (tab.tab_id.as_str(), tab))
             .collect();
-        let readings = self.live_readings(tabs, WorkerRead::Activity).await;
+        let mut readings = self.live_readings(tabs, WorkerRead::Activity).await;
+        for item in &running {
+            item.scope(&mut readings, self);
+        }
         let live: Vec<_> = running
             .iter()
             .map(|item| item.line(&readings, false))
@@ -1339,7 +1414,7 @@ impl AgentControl {
                     Some(bot),
                     &mut ItemProjects::new(&state, &listed()),
                     now,
-                    true,
+                    &items,
                     &starts,
                 );
                 let mut evidence = item.evidence.clone();

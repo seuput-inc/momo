@@ -1044,8 +1044,10 @@ pub struct LaneLiveSnapshot {
     pub speed: crate::agent::SpeedMode,
     /// A complete snapshot needs no further state or plan RPC.
     pub complete: bool,
-    /// Committed session usage. Only this counter may be saved on an item link.
+    /// Committed session usage, including repeated prompt reads.
     pub total_tokens: u64,
+    /// Already accounted for when written. The board omits these replays.
+    pub cache_read: u64,
     /// Additional tokens in flight, replaced by the next usage record.
     pub pending_tokens: u64,
     /// Output tokens per second, and whether estimated from the stream.

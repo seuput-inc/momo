@@ -337,6 +337,146 @@ it.each([
 	},
 );
 
+it.each([
+	["holder", ["Build"]],
+	["no holder", []],
+	["unlinked holder", ["Current"]],
+	["released with stale roster", []],
+	["host assignment", ["Build"]],
+] as const)("does not mistake an unrelated running worker for a reviewer with %s", async (assignment, expected) => {
+	if (assignment === "released with stale roster") item.holderSession = null;
+	if (assignment === "host assignment") item.holderSession = "tab-build";
+	if (assignment !== "no holder")
+		remote.workers = [
+			{
+				session: assignment === "holder" ? "/build" : "/current",
+				tabId: assignment === "holder" ? "tab-build" : "tab-current",
+				itemId: item.id,
+				holdsItem: true,
+				title: "Current",
+				cwd: "/w",
+				branch: "feature",
+				since: at,
+				state: "idle",
+			},
+		];
+	item.links = [
+		{ kind: "session", ref: "/old", state: "done", title: "Old" },
+		{ kind: "url", ref: "https://example.com", title: "Design" },
+		{ kind: "session", ref: "tab-build", state: "done", title: "Build" },
+		{ kind: "session", ref: "/live", state: "working", title: "Live" },
+		{ kind: "session", ref: "/other", state: "done", title: "Other" },
+	];
+	remote.workers = [
+		{
+			session: "/live",
+			itemId: "another",
+			title: "Live",
+			cwd: "/other",
+			branch: "other",
+			since: at,
+			state: "working",
+		},
+		...(remote.workers ?? []),
+	];
+	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/old", text: "Past report" });
+	publish();
+	await mount();
+	await click('[data-bot-item-open="i"]');
+	const sessions = document.querySelectorAll('[data-bot-item-link="session"]');
+	expect([...sessions].map(chip => chip.textContent)).toEqual(expected);
+	expect(document.querySelector("[data-bot-item-page]")?.textContent).toContain("Design");
+	expect(document.querySelector('[data-bot-item-event="worker"]')?.textContent).toContain("Past report");
+});
+
+it.each(["local", "paired", "legacy", "legacy without holder link"])(
+	"keeps a linked reviewer beside the holder only while active (%s)",
+	async mode => {
+		const legacy = mode.startsWith("legacy");
+		const holder = {
+			session: "/build",
+			itemId: item.id,
+			holdsItem: true as const,
+			title: "Build",
+			cwd: "/build",
+			branch: "feature",
+			since: at,
+			state: "idle" as const,
+		};
+		if (legacy) {
+			remote.workers = [
+				{ session: "/first", title: "First", cwd: "/old", branch: "old", since: at, state: "working" },
+				holder,
+				{
+					session: "/look",
+					tabId: "look-tab",
+					title: "Inspect",
+					cwd: "/elsewhere",
+					branch: null,
+					since: at,
+					state: "working",
+				},
+			];
+		} else item.holderSession = holder.session;
+		for (const state of ["working", "waiting", "done"] as const) {
+			item.version++;
+			item.links = [];
+			if (legacy)
+				item.links.push(
+					{ kind: "session", ref: "/first", state: "working", title: "First" },
+					{ kind: "session", ref: "/previous", state: "done", title: "Previous" },
+				);
+			if (mode !== "legacy without holder link")
+				item.links.push({ kind: "session", ref: holder.session, state: "done", title: holder.title });
+			if (legacy || state !== "done") item.links.push({ kind: "session", ref: "look-tab", state, title: "Inspect" });
+			if (mode === "local") {
+				await act(async () =>
+					root.render(
+						<I18nProvider>
+							<BotItemPage bot={bot} item={item} onBack={() => {}} onStep={() => {}} order={[]} />
+						</I18nProvider>,
+					),
+				);
+			} else {
+				await act(async () => publish());
+				await mount();
+				await click('[data-bot-item-open="i"]');
+			}
+			const sessions = [...document.querySelectorAll('[data-bot-item-link="session"]')];
+			expect(sessions.map(chip => chip.textContent)).toEqual(state === "done" ? ["Build"] : ["Build", "Inspect"]);
+			if (state !== "done") expect(sessions[1].querySelector(`[data-item-glyph="${state}"]`)).not.toBeNull();
+			if (mode !== "local") await click("[data-bot-item-back]");
+		}
+	},
+);
+
+it.each([1, 2])("keeps %i finished reviewer links out of the header without losing activity", async count => {
+	item.links = Array.from({ length: count }, (_, i) => ({
+		kind: "session",
+		ref: `/review-${i}`,
+		state: "done",
+		title: `Reviewer ${i}`,
+	}));
+	item.events.push({
+		id: 53,
+		at,
+		actor: "bot",
+		kind: "worker",
+		state: "done",
+		link: "/review-0",
+		text: "Past review",
+	});
+	item.reviewPassed = true;
+	publish();
+	await mount();
+	await click('[data-bot-item-open="i"]');
+	expect(document.querySelector('[data-bot-item-link="session"]')).toBeNull();
+	expect(document.querySelector('[data-bot-item-event="worker"]')?.textContent).toContain("Past review");
+	expect(document.querySelector('[data-bot-item-status="working"] [data-worker-badge]')?.textContent).toBe(
+		"Ready to merge",
+	);
+});
+
 it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
 	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });
@@ -439,6 +579,7 @@ it("distinguishes an idle branch from a completed item or failed session on its 
 		since: at,
 	};
 	const ownerBot = { ...bot, workers: [worker] };
+	item.holderSession = "/broken";
 	item.links = [
 		{ kind: "session", ref: "/worker" },
 		{ kind: "session", ref: "/broken", state: "failed" },
@@ -454,10 +595,12 @@ it("distinguishes an idle branch from a completed item or failed session on its 
 	await show();
 	expect(document.querySelector('[data-bot-item-status] [data-item-glyph="review"]')).not.toBeNull();
 	expect(document.querySelector("[data-bot-item-worker-done]")?.textContent).toBe("In review");
+	expect(document.querySelectorAll('[data-bot-item-link="session"]')).toHaveLength(1);
 	expect(document.querySelector('[data-bot-item-link="session"] [data-item-glyph="failed"]')).not.toBeNull();
 	for (const status of ["done", "canceled"] as const) {
 		item = { ...item, status, closedAt: at };
 		await show();
+		expect(document.querySelector('[data-bot-item-link="session"]')).toBeNull();
 		expect(document.querySelector("[data-bot-item-status] [data-item-glyph]")?.getAttribute("data-item-glyph")).toBe(
 			status === "done" ? status : undefined,
 		);

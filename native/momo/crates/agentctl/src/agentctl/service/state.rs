@@ -44,6 +44,8 @@ pub struct LiveWorkerInfo {
     pub speed: SpeedMode,
     pub progress: Option<String>,
     pub elapsed: Option<u64>,
+    /// Before adding the provisional stream estimate. Never sent over the wire.
+    pub committed: Option<u64>,
     pub total_tokens: u64,
     pub output_rate: Option<(f64, bool)>,
 }
@@ -355,34 +357,40 @@ impl AgentControl {
 
     /// Read the same counter as the live board when a report or closure commits.
     pub(super) async fn final_worker_tokens(&self, tab: &ControlTab) -> u64 {
+        self.worker_baseline(tab).await.unwrap_or_default()
+    }
+
+    /// An unavailable counter differs from a worker that has spent zero.
+    pub(super) async fn worker_baseline(&self, tab: &ControlTab) -> Option<u64> {
         if tab.hidden {
-            return 0;
+            return None;
         }
         if tab.device.is_none()
             && let Some(lane) = tab.lane_tab.as_deref()
             && let Some(snap) = crate::sidecar::lane_live_snapshot(lane).await
             && snap.complete
         {
-            return snap.total_tokens;
+            return Some(snap.total_tokens.saturating_sub(snap.cache_read));
         }
         self.worker_tokens(tab).await
     }
 
     /// Prefer journal-wide usage, including requests before compaction.
-    async fn worker_tokens(&self, tab: &ControlTab) -> u64 {
+    async fn worker_tokens(&self, tab: &ControlTab) -> Option<u64> {
         if tab.hidden || !tab.status.is_up() {
-            return 0;
+            return None;
         }
-        let Some(stats) = self
+        let stats = self
             .state_data(tab, json!({"type":"get_session_stats"}))
-            .await
-        else {
-            return 0;
+            .await?;
+        // Prefer one complete counter. A journal spans compactions and may have
+        // very different cache totals from the current context.
+        let (usage, total) = if let Some(total) = stats["history"]["totalTokens"].as_u64() {
+            (&stats["history"], total)
+        } else {
+            (&stats["tokens"], stats["tokens"]["total"].as_u64()?)
         };
-        stats["history"]["totalTokens"]
-            .as_u64()
-            .or_else(|| stats["tokens"]["total"].as_u64())
-            .unwrap_or(0)
+        Some(total.saturating_sub(usage["cacheRead"].as_u64().unwrap_or_default()))
     }
 
     /// A running worker's live activity on its host (#109, #140): what it does now (active/recent tool + argument
@@ -428,7 +436,9 @@ impl AgentControl {
                 }
                 info.model = snap.model.clone();
                 info.speed = snap.speed;
-                info.total_tokens = snap.total_tokens.saturating_add(snap.pending_tokens);
+                let committed = snap.total_tokens.saturating_sub(snap.cache_read);
+                info.committed = Some(committed);
+                info.total_tokens = committed.saturating_add(snap.pending_tokens);
             }
             if snap.complete {
                 return info;
@@ -436,7 +446,7 @@ impl AgentControl {
         }
         let brief = self.state_data(tab, json!({ "type": "get_state", "brief": true }));
         let (tokens, state, page) = match read {
-            WorkerRead::Rate => (0, brief.await, None),
+            WorkerRead::Rate => (None, brief.await, None),
             WorkerRead::Activity => tokio::join!(
                 self.worker_tokens(tab),
                 brief,
@@ -446,6 +456,8 @@ impl AgentControl {
                 ),
             ),
         };
+        info.committed = tokens;
+        let tokens = tokens.unwrap_or_default();
         info.total_tokens = tokens;
         if lane_snap.is_some() {
             // OMP can finish a message while get_session_stats is in flight. Read

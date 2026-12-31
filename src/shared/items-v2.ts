@@ -208,6 +208,9 @@ const evidence = z.object({
 });
 const details = z.object({
 	...fields,
+	holderSession: z.optional(z.nullable(text)),
+	live: z.optional(z.literal(true)),
+	workerDone: z.optional(z.literal(true)),
 	touched: z.optional(z.number()),
 	description: optionalText,
 	doneMeans: optionalText,
