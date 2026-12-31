@@ -16,7 +16,7 @@ use momo_checks::heavy::MemoryPressure;
 
 use crate::agentctl::journal::items::{ItemRecord, Items, OpenRequest};
 use crate::agentctl::journal::mail_outbox::MAIL_OUTBOX_TTL_MS;
-use crate::agentctl::resources::HostWorkerBudget;
+use crate::agentctl::resources::{HostWorkerBudget, WorkerKind};
 use crate::agentctl::rules::mail::{Mail, MailKind};
 use crate::agentctl::service::js::one_line;
 use crate::agentctl::service::ptc::{self, VerifiedCaller};
@@ -265,7 +265,7 @@ struct Queued {
     /// retry from opening a second session.
     request: Option<(OpenRequest, bool)>,
     open: OpenOne,
-    light: bool,
+    kind: WorkerKind,
     priority: bool,
 }
 
@@ -279,7 +279,7 @@ struct HeldWake {
 /// What waits in a lane: whether it is a light worker, and the item it works on.
 trait Waiting {
     fn priority(&self) -> bool;
-    fn light(&self) -> bool;
+    fn kind(&self) -> WorkerKind;
     fn item(&self) -> Option<&str>;
 }
 
@@ -287,8 +287,8 @@ impl Waiting for Queued {
     fn priority(&self) -> bool {
         self.priority
     }
-    fn light(&self) -> bool {
-        self.light
+    fn kind(&self) -> WorkerKind {
+        self.kind
     }
     fn item(&self) -> Option<&str> {
         self.open.item.as_deref()
@@ -361,13 +361,16 @@ impl<Q: Waiting> HostQueue<Q> {
                     continue;
                 };
                 let matches = |q: &Q| q.priority() == priority;
-                let Some(at) = queue.iter().position(matches) else {
+                // Preserve FIFO among eligible workers, including within a single bot.
+                let Some(at) = queue
+                    .iter()
+                    .position(|q| matches(q) && budget_of(q).admits_worker(q.kind()))
+                else {
+                    if queue.iter().any(matches) {
+                        turn.push_back(lane);
+                    }
                     continue;
                 };
-                if !budget_of(&queue[at]).admits(queue[at].light()) {
-                    turn.push_back(lane);
-                    continue;
-                }
                 let next = queue.remove(at);
                 if queue.is_empty() {
                     self.lanes.remove(&lane);
@@ -495,9 +498,14 @@ pub fn host_budget() -> HostWorkerBudget {
     )
 }
 
-/// Whether a session counts as a light worker: a throwaway question that makes no worktree and works no item.
-pub(in crate::agentctl::service) fn light(open: &OpenOne) -> bool {
-    open.throwaway == Some(true) && open.item.is_none() && open.worktree.is_none()
+fn worker_kind(open: &OpenOne) -> WorkerKind {
+    if open.throwaway == Some(true) && open.item.is_none() && open.worktree.is_none() {
+        WorkerKind::Light
+    } else if super::open::system_task(open) {
+        WorkerKind::Maintenance
+    } else {
+        WorkerKind::Code
+    }
 }
 
 /// What an open is, in a queue line: its item, or the first words of its message.
@@ -560,6 +568,7 @@ impl AgentControl {
             .clone()
             .unwrap_or_else(|| format!("tab:{}", caller.tab_id));
         // Read before the queue is locked: the items lock is taken under others' (`bot_context`), never under it.
+        let kinds: Vec<_> = opens.iter().map(worker_kind).collect();
         let labels: Vec<String> = opens.iter().map(|open| what(open, self)).collect();
         let could_manage = self.host.state().manage_enabled;
         let assignment = self
@@ -610,8 +619,8 @@ impl AgentControl {
                 ));
             }
             let budget = self.host_budget();
-            let light = light(open);
-            if queue.waiting() == 0 && budget.admits(light) {
+            let kind = kinds[at];
+            if queue.waiting() == 0 && budget.admits_worker(kind) {
                 return Admission::Now {
                     slot: Some(take_slot()),
                 };
@@ -640,7 +649,7 @@ impl AgentControl {
                     request: ITEM_OPEN_REQUEST.try_with(Clone::clone).ok(),
                     open: open.clone(),
                     priority,
-                    light,
+                    kind,
                     receipt,
                 },
             );
@@ -1355,18 +1364,95 @@ mod tests {
         }
     }
 
-    struct Open(&'static str, bool);
+    struct Open(&'static str, WorkerKind);
 
     impl Waiting for Open {
         fn priority(&self) -> bool {
             self.0.starts_with("review")
         }
-        fn light(&self) -> bool {
+        fn kind(&self) -> WorkerKind {
             self.1
         }
         fn item(&self) -> Option<&str> {
             Some(self.0)
         }
+    }
+
+    #[test]
+    fn ram_relief_passes_a_blocked_build_in_the_same_lane() {
+        use crate::agentctl::service::desktop::args::parse;
+        use serde_json::json;
+
+        let folder = tempfile::tempdir().unwrap();
+        let request = |args: serde_json::Value| {
+            let reply = parse(&json!({"tool": "momo_session_open", "args": args}));
+            assert_eq!(reply["ok"], true, "{reply}");
+            reply["args"].clone()
+        };
+        let cleanup: OpenOne = serde_json::from_value(request(json!({
+            "item": "441", "folder": folder.path(), "worktree": false, "memory_relief": true
+        })))
+        .unwrap();
+        let batch = request(json!({"sessions": [{
+            "item": "443", "folder": folder.path(), "throwaway": true, "memory_relief": true
+        }]}));
+        let inspection: OpenOne = serde_json::from_value(batch["sessions"][0].clone()).unwrap();
+        let mut queue = HostQueue::default();
+        let build = OpenOne {
+            memory_relief: None,
+            ..cleanup.clone()
+        };
+        queue.push("bot", Open("build", worker_kind(&build)));
+        queue.push("bot", Open("cleanup", worker_kind(&cleanup)));
+        let full = HostWorkerBudget::compute(
+            momo_checks::heavy::BudgetSnapshot {
+                jobs: 1,
+                critical: true,
+                warning: true,
+                available_bytes: 12 << 30,
+                total_bytes: 63 << 30,
+            },
+            8,
+            1,
+        );
+        assert_eq!((full.active, full.code, full.free()), (1, 1, 0));
+        queue.push("bot", Open("inspect", worker_kind(&inspection)));
+        assert!(
+            queue
+                .pop(&HostWorkerBudget {
+                    available_bytes: 9 << 30,
+                    ..full
+                })
+                .is_none()
+        );
+        assert!(!full.admits_worker(WorkerKind::Light));
+        assert_eq!(queue.pop(&full).map(|q| q.0), Some("cleanup"));
+        // Both the same drain pass and a new pressure snapshot count the extra worker.
+        assert!(queue.pop(&HostWorkerBudget { active: 2, ..full }).is_none());
+        assert!(
+            queue
+                .pop(&HostWorkerBudget {
+                    active: 2,
+                    code: 2,
+                    light: 3,
+                    pressure: MemoryPressure::Warn,
+                    ..full
+                })
+                .is_none()
+        );
+        assert_eq!(queue.pop(&full).map(|q| q.0), Some("inspect"));
+        assert_eq!(
+            worker_kind(&OpenOne {
+                reopen: Some("saved".into()),
+                ..cleanup.clone()
+            }),
+            WorkerKind::Code
+        );
+        std::fs::create_dir(folder.path().join(".git")).unwrap();
+        assert_eq!(worker_kind(&cleanup), WorkerKind::Code);
+        assert_eq!(worker_kind(&inspection), WorkerKind::Code);
+        assert!(queue.pop(&full).is_none());
+        assert_eq!(queue.pop(&budget(0, 1, 1)).map(|q| q.0), Some("build"));
     }
 
     #[test]
@@ -1379,7 +1465,7 @@ mod tests {
             ("b", "b1"),
             ("c", "c1"),
         ] {
-            queue.push(lane, Open(open, false));
+            queue.push(lane, Open(open, WorkerKind::Code));
         }
         assert_eq!(queue.position("a", "a3"), Some(3));
         let room = budget(0, 9, 12);
@@ -1388,8 +1474,8 @@ mod tests {
         assert_eq!(order, ["a1", "b1", "c1", "a2", "a3"]);
         assert_eq!(queue.waiting(), 0);
 
-        queue.push("a", Open("code", false));
-        queue.push("b", Open("light", true));
+        queue.push("a", Open("code", WorkerKind::Code));
+        queue.push("b", Open("light", WorkerKind::Light));
         // Coding slots full, light room left: the light open goes, the coding one keeps its place.
         let full = budget(4, 4, 6);
         assert_eq!(queue.pop(&full).map(|open| open.0), Some("light"));
@@ -1409,7 +1495,7 @@ mod tests {
             ("c", "review3"),
             ("b", "review4"),
         ] {
-            queue.push(lane, Open(name, false));
+            queue.push(lane, Open(name, WorkerKind::Code));
         }
         let order: Vec<_> = std::iter::from_fn(|| queue.pop(&room).map(|q| q.0)).collect();
         assert_eq!(

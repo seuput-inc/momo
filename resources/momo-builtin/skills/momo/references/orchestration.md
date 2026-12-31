@@ -26,6 +26,8 @@ Use `select` for just the fields you need. For a `momo_sessions` step named `lis
 
 `momo_session_open` takes one session's fields or `sessions: [ … ]` for several at once. Each session takes `message`, `folder`, `model`, `mode` and `worktree`. Set `mode` to `goal` to use the required message as the goal, or omit it for a plain message. For a worktree pass `true` or `{branch, base}`. The base can be `HEAD` (default), `default` (remote default) or any resolvable branch, tag or commit. All sessions share `show` (`background` by default, `focus`, `split-right` or `split-down`). The call returns the session IDs. A paired tab opens sessions on its host.
 
+For owner-approved RAM cleanup or urgent lightweight inspection only, set `memory_relief: true` on a fresh local item with an absolute folder outside Git. Use `worktree: false` for cleanup or `throwaway: true` without a worktree for inspection. Momo can start one such worker beside a busy worker when RAM allows. All approval and access rules still apply.
+
 Choose the role for each session, including a `throwaway` session.
 
 - Use `worker` (default, omit `model`) for all analysis and investigation, even read-only research. This includes domain, file and form analysis, technical design, architecture, implementation feasibility, codebase integration and root causes.
