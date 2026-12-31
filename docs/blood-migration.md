@@ -248,3 +248,21 @@ tests all pairs of 27 inputs, including null. The process parser accepts
 decimal PID, parent and RSS fields from synthetic listings and the same CPU
 clock formats as the cpu_time pilot. Both sides encode nonfinite CPU times
 as JSON null. No pilot invokes the Rust build or the process sampler.
+
+## Seventh milestone
+
+The inputs are synthetic text, model rows, usage windows and process samples.
+The pilots have no model switching, account lookup, refresh or sampling side
+effects. Only their JSON results are compared with the TypeScript helpers.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [parseModelRestoreFailure](../src/shared/model-restore.ts) | Extract the first matching selector | Ignore echoed templates and strip only trailing dots and colons. |
+| 2. [concreteModels](../src/shared/model-restore.ts) | Filter model rows and repair placeholder names | Preserve actual IDs, even those ending in /default. Compare values and ordering only. |
+| 3. [primaryWindow and hasMeasuredWindows](../src/shared/usage-overview.ts) | Selected index and presence of measurements | Prefer an explicit ID even without a measurement. Zero is a measurement. |
+| 4. [roleOf](../scripts/session-footprint.ts) | Classify synthetic command lines | Main PID wins. Keep substring precedence and the RPC mode word boundary. |
+| 5. [appTree and detachedWorkers](../scripts/session-footprint.ts) | Rebuild ordered rows from two samples | Use unique PIDs and acyclic trees. Keep session ownership and append new detached workers once. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| model_failure | 200 | 21.24 | accept an asterisk in place of a plus |

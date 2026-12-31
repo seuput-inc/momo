@@ -16,6 +16,7 @@ import { formatChatDuration } from "../../src/shared/chat/duration";
 import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
+import { parseModelRestoreFailure } from "../../src/shared/model-restore";
 import {
 	isMomoWorktreeFolder,
 	type ProjectOrigin,
@@ -540,6 +541,15 @@ for (const gap of [" ", "\t", "  ", "\u3000"]) {
 compare("ps_rows", psSamples, sample =>
 	parsePs(sample).map(row => ({ ...row, cpuMs: Number.isFinite(row.cpuMs) ? row.cpuMs : null })),
 );
+
+const failureTexts = [];
+const marker = "Could not restore model ";
+for (const lead of ["", "error: ", `${marker}{id}\n`, `${marker}first/id\n`, "한글\n"]) {
+	for (const token of ["v/model", "a_b+c.d:beta", "x/@id-1", "...", "", "모델", "{name}", "@default"]) {
+		for (const tail of ["", ".:.", " retry", "!more", "\nnext"]) failureTexts.push(lead + marker + token + tail);
+	}
+}
+compare("model_failure", failureTexts, parseModelRestoreFailure);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
