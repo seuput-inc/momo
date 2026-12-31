@@ -1,3 +1,4 @@
+import { laidOut, paneRoom } from "../../src/renderer/components/layout/session-room";
 import { expandedPanelWidth, fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
 import {
 	findSplitLeaf,
@@ -215,4 +216,19 @@ export function verifyLayouts(compare: Compare) {
 	compare("panel_expand", expansions, ({ width, share, shown, limit }) =>
 		expandedPanelWidth(shown, width, share, limit),
 	);
+
+	const axes = ["columns", "rows"] as const;
+	const paneCases = axes.flatMap(axis =>
+		[0.2, 1 - 0.8, 0.25, 1 / 3, 0.5, 0.625, 0.75, 0.8].flatMap(share =>
+			[5, 6, 219.9921875, 220, 319.9921875, 320, 445, 645, 645.015625, 1000, 1605, 1920.125].map(size => ({
+				axis,
+				share,
+				room: { width: size, height: size + 0.015625 },
+			})),
+		),
+	);
+	compare("pane_room", paneCases, ({ room, axis, share }) => {
+		const raw = paneRoom(room, axis, share);
+		return { raw, rounded: { width: laidOut(raw.width), height: laidOut(raw.height) } };
+	});
 }

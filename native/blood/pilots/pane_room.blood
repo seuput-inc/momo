@@ -1,0 +1,46 @@
+namespace pilots.pane_room
+
+@derive(Copy, std.Json)
+pub struct Room { width: f64, height: f64 }
+
+@derive(std.Json)
+struct Input { room: Room, axis: str, share: f64 }
+
+@derive(Copy, std.Json)
+struct Size { raw: Room, rounded: Room }
+
+pub fn divider() -> f64 { 5.0 }
+
+pub fn pane(room: Room, axis: str, share: f64) -> Room {
+    if axis == "columns" {
+        Room { width: (room.width - divider()) * share, height: room.height }
+    } else {
+        Room { width: room.width, height: (room.height - divider()) * share }
+    }
+}
+
+pub fn laid_out(pixels: f64) -> f64 {
+    pilots.js_number.rounded(pixels * 64.0) / 64.0
+}
+
+fn measure(input: Input) -> Size {
+    let raw = pane(input.room, input.axis, input.share)
+    Size { raw: raw, rounded: Room { width: laid_out(raw.width), height: laid_out(raw.height) } }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Size>(measure)?
+}
+
+test "take the divider from the split axis only" {
+    let room = Room { width: 645.0, height: 445.0 }
+    let side = pane(room, "columns", 0.5)
+    let below = pane(room, "rows", 0.5)
+    assert side.width == 320.0 && side.height == 445.0
+    assert below.width == 645.0 && below.height == 220.0
+}
+
+test "round the half unit toward the larger pixel" {
+    assert laid_out(319.9921875) == 320.0
+    assert laid_out(319.992) == 319.984375
+}
