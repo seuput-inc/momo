@@ -3,10 +3,12 @@ import {
 	isSplitLeaf,
 	leafKey,
 	mapSplitTabs,
+	placeSplitLeaf,
 	type SplitLayout,
 	type SplitLeaf,
 	type SplitNode,
 	type SplitPath,
+	type SplitPlacement,
 	splitLeaves,
 	splitTabIds,
 	updateSplitRatio,
@@ -121,5 +123,29 @@ export function verifyLayouts(compare: Compare) {
 			const result = mapSplitTabs(trees[i], id => mapping[id] ?? null);
 			return result && pack(result);
 		},
+	);
+
+	const sides: SplitPlacement[] = ["left", "right", "top", "bottom"];
+	compare(
+		"split_move",
+		trees.flatMap((node, i) => {
+			const leaves = splitLeaves(node);
+			const target = leaves[Math.floor(i / 7) % leaves.length];
+			const next: SplitLeaf[] = [
+				leaves[(leaves.indexOf(target) + 1) % leaves.length],
+				{ tabId: "new", view: "preview" },
+				{ tabId: "new", view: "files" },
+				{ tabId: "new", view: "terminal" },
+				target,
+				{ tabId: "new" },
+			];
+			return [0, 1].map(offset => ({
+				node: pack(node),
+				target: i % 11 === 0 ? "missing" : leafKey(target),
+				leaf: next[(i + 3 * offset) % next.length],
+				side: sides[(Math.floor(i / 6) + offset) % 4],
+			}));
+		}),
+		({ target, leaf, side }, i) => pack(placeSplitLeaf(trees[Math.floor(i / 2)], target, leaf, side)),
 	);
 }

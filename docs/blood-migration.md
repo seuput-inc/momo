@@ -320,3 +320,4 @@ The pilots assume valid nodes and unique pane keys. They never load window state
 | split_inventory | 224 | 45.82 | change the view key separator to @ |
 | split_ratio | 224 | 33.82 | raise the lower divider bound to 0.25 |
 | split_tabs | 224 | 35.67 | reset surviving dividers to 0.5 |
+| split_move | 448 | 30.16 | swap files for terminal in the single-view rule |

@@ -7,12 +7,12 @@ pub struct Leaf {
 }
 
 @derive(std.Json)
-struct Placement { target: Leaf, next: Leaf, side: str }
+pub struct Placement { target: Leaf, next: Leaf, side: str }
 
 @derive(std.Json)
-struct Split { axis: str, ratio: f64, first: Leaf, second: Leaf }
+pub struct Split { axis: str, ratio: f64, first: Leaf, second: Leaf }
 
-fn split(input: Placement) -> Split {
+pub fn split(input: Placement) -> Split {
     let before = input.side == "left" || input.side == "top"
     let horizontal = input.side == "left" || input.side == "right"
     Split {
