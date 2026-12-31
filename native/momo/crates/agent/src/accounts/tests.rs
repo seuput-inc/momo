@@ -263,6 +263,24 @@ async fn ultra_reconsent_crosses_one_isolated_profile_without_a_login_hint() {
 }
 
 #[test]
+fn ultra_reconsent_sanitizes_a_pending_email_and_accepts_a_new_stock_failure() {
+    let root = tempfile::tempdir().unwrap();
+    let reg = isolated_registry(root.path());
+    let pending = root.path().join(ULTRA_PENDING);
+    fs::create_dir_all(pending.parent().unwrap()).unwrap();
+    fs::write(&pending, br#"{"email":"old@example.invalid"}"#).unwrap();
+    let (id, dir) = isolated_account(&reg);
+    let marker = dir.join(ULTRA_MARKER);
+    assert_eq!(fs::read(&marker).unwrap(), b"{}\n");
+    assert!(!pending.exists());
+
+    // Stock overwrites even an anonymous request with compact JSON on a new failure.
+    fs::write(marker, b"{}").unwrap();
+    assert!(reg.remove(&id).ok);
+    assert_eq!(fs::read(pending).unwrap(), b"{}");
+}
+
+#[test]
 fn ultra_reconsent_waits_for_the_last_profile_user_before_deferred_cleanup() {
     let root = tempfile::tempdir().unwrap();
     let reg = isolated_registry(root.path());

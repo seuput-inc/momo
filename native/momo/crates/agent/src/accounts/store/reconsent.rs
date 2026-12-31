@@ -5,6 +5,8 @@ use std::io::Read;
 use std::path::Path;
 use std::time::Duration;
 
+use momo_base::fs::bot_package_pick::regular_file;
+
 use crate::accounts::omp_policy::profile_db;
 use crate::disk::tree::write_durable_bytes;
 
@@ -17,12 +19,9 @@ const LIMIT: u64 = 4096;
 const SEED: &[u8] = b"{}\n";
 
 fn read_request(path: &Path) -> Option<Vec<u8>> {
-    if !fs::symlink_metadata(path).ok()?.is_file() {
-        return None;
-    }
-    let file = fs::File::open(path).ok()?;
+    let file = regular_file(path).ok()?;
     let meta = file.metadata().ok()?;
-    if !meta.is_file() || meta.len() > LIMIT || meta.modified().ok()?.elapsed().ok()? >= TTL {
+    if meta.len() > LIMIT || meta.modified().ok()?.elapsed().ok()? >= TTL {
         return None;
     }
     let mut body = Vec::new();
