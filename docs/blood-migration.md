@@ -806,3 +806,12 @@ At the start, 18 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 3,027 | 127 | 94,988 |
+
+## Milestone 27
+
+[Board fixtures](../native/blood/board.ts) use synthetic rows and a fixed clock.
+Missing worker state and stage are optional fields.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | board_work · [boardWork](../src/renderer/components/bots/items/item-status.ts) | 126 | 41.44 | invert review stage guard |

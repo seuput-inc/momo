@@ -1,0 +1,25 @@
+namespace pilots.board_work
+
+@derive(std.Json)
+pub struct State { status: str, work: Option<str> = .None, stage: Option<str> = .None }
+
+pub fn resolve(s: State) -> Option<str> {
+    if s.status == "working" && s.stage is .Some(stage) {
+        if stage == "review" && s.work == .Some("reviewing") { return s.work.clone() }
+        return s.stage.clone()
+    }
+    s.work.clone()
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<State, Option<str>>(resolve)?
+}
+
+test "active review retains the live state" {
+    assert resolve(State { status: "working", stage: .Some("review"), work: .Some("reviewing") }) == .Some("reviewing")
+}
+
+test "only work in progress takes a stage" {
+    assert resolve(State { status: "working", stage: .Some("merge") }) == .Some("merge")
+    assert resolve(State { status: "done", stage: .Some("merge") }) == .None
+}
