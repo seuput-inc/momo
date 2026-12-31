@@ -1,5 +1,11 @@
 import type { HomeWork } from "../../src/renderer/components/bots/bot-home-order";
-import { boardWork, itemGroup } from "../../src/renderer/components/bots/items/item-status";
+import {
+	boardWork,
+	displayStatus,
+	itemGroup,
+	itemReason,
+	statusName,
+} from "../../src/renderer/components/bots/items/item-status";
 import { ITEM_STAGES, ITEM_STATUSES, WORKER_STARTS } from "../../src/shared/bots";
 import type { Compare } from "./verify";
 
@@ -14,4 +20,10 @@ export function verifyBoard(compare: Compare) {
 		flags.flatMap(snoozed => flags.map(paused => ({ ...state, snoozed, paused }))),
 	);
 	compare("board_group", groups, r => itemGroup(r.status, r.work, r.snoozed, r.paused));
+
+	const key = (value: string) => value;
+	compare("board_caption", groups, r => {
+		const display = displayStatus(r.status, r.work, r.snoozed, r.paused);
+		return { display, label: statusName(display, key), reason: itemReason(r.status, r.work, r.paused, key) ?? null };
+	});
 }

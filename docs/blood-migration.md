@@ -816,3 +816,4 @@ Missing worker state and stage are optional fields.
 | --- | --- | ---: | ---: | --- |
 | Blood | board_work · [boardWork](../src/renderer/components/bots/items/item-status.ts) | 126 | 41.44 | invert review stage guard |
 | Blood | board_group · [itemGroup](../src/renderer/components/bots/items/item-status.ts) | 168 | 36.42 | require snooze and queue together |
+| Blood | board_caption · [displayStatus, statusName and itemReason](../src/renderer/components/bots/items/item-status.ts) | 168 | 31.39 | force snooze when computing reasons |
