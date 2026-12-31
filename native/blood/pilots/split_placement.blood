@@ -1,7 +1,7 @@
 namespace pilots.split_placement
 
 @derive(std.Json)
-struct Leaf {
+pub struct Leaf {
     @std.Json(rename: "tabId") tab: str,
     @std.Json(omit_empty) view: Option<str> = .None,
 }

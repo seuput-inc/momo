@@ -299,3 +299,22 @@ command from the data, acquire a build lock, start a browser or install one.
 | biome_files | 221 | 47.00 | replace the CSS suffix with SCSS |
 | browser_imports | 256 | 33.50 | reverse the browser order |
 | browser_notice | 256 | 31.39 | raise the plural threshold by one |
+
+## Ninth milestone
+
+These pilots exercise [split-layout](../src/shared/split-layout.ts) on synthetic in-memory trees only.
+[The fixtures](../native/blood/layouts.ts) encode a branch as an axis, ratio and two ordered children,
+and a leaf as a pane with no children. They compare complete results, including surviving subtrees.
+The pilots assume valid nodes and unique pane keys. They never load window state or open views.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. splitLeaves, leafKey, splitTabIds, findSplitLeaf | Reading order and lookup | Several views can belong to one tab. Keep its first occurrence. |
+| 2. updateSplitRatio | Tree after a drag | Clamp the selected divider only. A path through a leaf has no effect. |
+| 3. mapSplitTabs | Renamed and remaining panes | Missing mappings drop every view of that tab. Preserve surviving ratios. |
+| 4. placeSplitLeaf | Tree after insertion or move | Files and preview have one pane each. Keep the original if the target disappears. |
+| 5. viewAfterPick | Visible and remembered layouts | Keep focus within a visible split, recall a hidden split or show a single tab. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| split_inventory | 224 | 45.82 | change the view key separator to @ |

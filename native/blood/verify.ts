@@ -44,6 +44,7 @@ import {
 import { hasMeasuredWindows, primaryWindow, type UsageEntry } from "../../src/shared/usage-overview";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
+import { verifyLayouts } from "./layouts";
 import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
@@ -65,6 +66,7 @@ function compile(...args: string[]) {
 	return result;
 }
 
+export type Compare = typeof compare;
 function compare<T>(name: string, cases: T[], reference: (input: T, index: number) => unknown) {
 	const binary = join(output, name + suffix);
 	compile("build", `pilots.${name}.main`, "-o", binary);
@@ -788,5 +790,6 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 	missingBrowsersNotice(specs, new Map(Object.entries(imports)), missing),
 );
 
+verifyLayouts(compare);
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
