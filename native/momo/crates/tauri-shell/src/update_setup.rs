@@ -20,6 +20,14 @@ pub fn setup_path_allowed(file: &Path, local_build: bool) -> bool {
     if local_build && file == runtime().user_data.join("updates/momo-local-setup.exe") {
         return true;
     }
+    cached_setup().as_deref() == Some(file)
+}
+
+pub(super) fn cached_setup() -> Option<std::path::PathBuf> {
+    cache_dir().map(|root| root.join("pending/momo-windows-setup.exe"))
+}
+
+pub(super) fn cache_dir() -> Option<std::path::PathBuf> {
     let local = std::env::var_os("LOCALAPPDATA")
         .filter(|s| !s.is_empty())
         .map(std::path::PathBuf::from)
@@ -27,7 +35,9 @@ pub fn setup_path_allowed(file: &Path, local_build: bool) -> bool {
             std::env::var_os("USERPROFILE")
                 .map(|p| std::path::PathBuf::from(p).join("AppData/Local"))
         });
-    local.is_some_and(|dir| file == dir.join("momo-updater/pending/momo-windows-setup.exe"))
+    local
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join("momo-updater"))
 }
 
 pub fn restart(call: Call) {
