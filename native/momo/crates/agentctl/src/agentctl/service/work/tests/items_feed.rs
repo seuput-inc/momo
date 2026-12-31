@@ -3572,15 +3572,12 @@ async fn board_presence_follows_the_worker_even_when_session_state_stays_done() 
     assert_eq!(host.bots_state()["items"][0]["workerPresence"], "missing");
 }
 
-#[tokio::test]
-async fn board_landing_moves_an_archived_row_without_reopening_its_assignment() {
+fn landing_board(root: &Scratch, branch: &str) -> AgentControl {
     use crate::git::{repo_at, sh};
-    let root = Scratch::new();
     let repo = root.0.join("repo");
     repo_at(&repo);
     sh(&repo, &["checkout", "-qb", "dev"]);
     let tree = root.0.join("worker");
-    let branch = "momo/agent/board";
     sh(
         &repo,
         &["worktree", "add", "-qb", branch, tree.to_str().unwrap()],
@@ -3595,10 +3592,10 @@ async fn board_landing_moves_an_archived_row_without_reopening_its_assignment() 
     let (host, _) = rig_files(
         world,
         caps,
-        &bot_files(&root),
+        &bot_files(root),
         bots_main(Mails::default(), |_, _| None),
     );
-    own_rows(&host, &root, "Landing");
+    own_rows(&host, root, "Landing");
     let now = host.now();
     host.items()
         .change("collision", |item| {
@@ -3607,6 +3604,88 @@ async fn board_landing_moves_an_archived_row_without_reopening_its_assignment() 
             item.closed_at = Some("2026-12-31T00:00:00Z".into());
         })
         .unwrap();
+    host
+}
+
+#[tokio::test]
+async fn board_landing_checks_fetched_branches_and_releases_before_declaring_work_pending() {
+    use crate::git::sh;
+    let root = Scratch::new();
+    let branch = "momo/agent/board";
+    let host = landing_board(&root, branch);
+    let repo = root.0.join("repo");
+    let tree = root.0.join("worker");
+    std::fs::write(tree.join("README.md"), "worker").unwrap();
+    sh(&tree, &["commit", "-qam", "feature"]);
+    let page = json!({"protocol":2,"action":"itemsPage","id":"b"});
+    let archived = async || {
+        let reply = host.items_answer_from(&page).await.unwrap();
+        reply["closed"][0]["landing"].clone()
+    };
+
+    // Neither local branch advances. Only fetched integration refs or tags carry the work.
+    sh(&repo, &["branch", "-m", "main", "baseline"]);
+    sh(&repo, &["remote", "add", "origin", "."]);
+    sh(&repo, &["update-ref", "refs/remotes/origin/dev", branch]);
+    let fetched = archived().await;
+    sh(
+        &repo,
+        &["update-ref", "refs/remotes/origin/dev", "baseline"],
+    );
+    sh(&repo, &["update-ref", "refs/remotes/origin/main", branch]);
+    let deployed = archived().await;
+    sh(
+        &repo,
+        &["update-ref", "refs/remotes/origin/main", "baseline"],
+    );
+    sh(&repo, &["tag", "-am", "release", "v1.0.0", branch]);
+    let tagged = archived().await;
+    sh(&repo, &["tag", "v2.0.0", "baseline"]);
+    let maintenance = archived().await;
+    assert_eq!(
+        json!([fetched, deployed, tagged, maintenance]),
+        json!(["merged", "published", "published", "published"])
+    );
+    assert_eq!(
+        host.items_answer_from(&json!({"protocol":2,"action":"itemsFeed"}))
+            .await
+            .unwrap()["open"],
+        json!([])
+    );
+}
+
+#[tokio::test]
+async fn board_landing_recognizes_a_squash_without_worker_ancestry() {
+    use crate::git::sh;
+    let root = Scratch::new();
+    let branch = "momo/agent/board";
+    let host = landing_board(&root, branch);
+    let repo = root.0.join("repo");
+    let tree = root.0.join("worker");
+    std::fs::write(tree.join("README.md"), "worker").unwrap();
+    sh(&tree, &["commit", "-qam", "feature"]);
+    sh(&repo, &["merge", "--squash", branch]);
+    sh(&repo, &["commit", "-qm", "squashed"]);
+    let page = json!({"protocol":2,"action":"itemsPage","id":"b"});
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "unpublished"
+    );
+    sh(&repo, &["tag", "v1.0.0"]);
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "published"
+    );
+}
+
+#[tokio::test]
+async fn board_landing_moves_an_archived_row_without_reopening_its_assignment() {
+    use crate::git::sh;
+    let root = Scratch::new();
+    let branch = "momo/agent/board";
+    let host = landing_board(&root, branch);
+    let repo = root.0.join("repo");
+    let tree = root.0.join("worker");
     let feed = json!({"protocol":2,"action":"itemsFeed"});
     let page = json!({"protocol":2,"action":"itemsPage","id":"b"});
     assert_eq!(

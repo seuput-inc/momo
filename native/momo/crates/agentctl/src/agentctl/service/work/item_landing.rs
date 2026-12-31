@@ -292,30 +292,6 @@ async fn verdict(git: &Git, tree: &WorktreeRef) -> Option<&'static str> {
             !crate::git::agent_branch(branch) && !crate::disk::saved_branch(branch)
         })
     });
-    let dev = "refs/heads/dev";
-    let shallow = git
-        .text(repo, &["rev-parse", "--is-shallow-repository"])
-        .await
-        .ok()?;
-    let mut integrated = None;
-    for base in [names.contains_key(dev).then_some(dev), current]
-        .into_iter()
-        .flatten()
-    {
-        if base == reference {
-            return None;
-        }
-        if ancestor(git, repo, &tip, base).await? {
-            integrated = Some(base);
-            break;
-        }
-    }
-    let Some(base) = integrated else {
-        return ((current.is_some() || names.contains_key(dev))
-            && shallow.trim() == "false"
-            && !start.trim().is_empty())
-        .then_some("pending");
-    };
     let tag = names
         .keys()
         .copied()
@@ -324,6 +300,71 @@ async fn verdict(git: &Git, tree: &WorktreeRef) -> Option<&'static str> {
             momo_base::tailscale::compare_versions(&a[10..], &b[10..])
                 .unwrap_or(std::cmp::Ordering::Equal)
         });
+    let shallow = git
+        .text(repo, &["rev-parse", "--is-shallow-repository"])
+        .await
+        .ok()?;
+    let complete = shallow.trim() == "false";
+    // The parent checkout can lag a fetched merge or even the release. Use the
+    // same verified remote refspecs as Git cleanup, never the worker's own upstream.
+    let bases = branches::worker_bases(git, repo).await.ok()?;
+    if bases.contains(&reference) || current == Some(reference.as_str()) {
+        return None;
+    }
+    let mut targets = BTreeSet::new();
+    let mut certain = complete && !start.trim().is_empty();
+    let mut integrated = None;
+    let dev = bases
+        .iter()
+        .find(|name| *name == "refs/heads/dev")
+        .map(String::as_str);
+    for base in dev
+        .into_iter()
+        .chain(current)
+        .chain(bases.iter().map(String::as_str))
+    {
+        if !targets.insert(base) {
+            continue;
+        }
+        match contains_work(git, repo, &tip, base, complete).await {
+            Some(true) => {
+                integrated = Some(base);
+                break;
+            }
+            Some(false) => {}
+            None => certain = false,
+        }
+    }
+    let Some(base) = integrated else {
+        if let Some(tag) = tag {
+            match contains_work(git, repo, &tip, tag, complete).await {
+                Some(true) => return Some("published"),
+                Some(false) => {}
+                None => certain = false,
+            }
+            // A maintenance release can be outside the newest tag's history.
+            let released = git
+                .raw(
+                    repo,
+                    &[
+                        "for-each-ref",
+                        "--contains",
+                        &tip,
+                        "--format=%(refname)",
+                        "refs/tags/v*",
+                    ],
+                )
+                .await
+                .ok()?;
+            if released.code != 0 || released.truncated {
+                return None;
+            }
+            if released.text().lines().any(release_tag) {
+                return Some("published");
+            }
+        }
+        return (certain && !targets.is_empty()).then_some("pending");
+    };
     let public = tag
         .or_else(|| {
             (base != "refs/heads/main")
@@ -341,9 +382,9 @@ async fn verdict(git: &Git, tree: &WorktreeRef) -> Option<&'static str> {
                 .filter(|name| name.starts_with("refs/remotes/") && names.contains_key(name))
         });
     Some(match public {
-        Some(name) => match ancestor(git, repo, &tip, name).await {
+        Some(name) => match contains_work(git, repo, &tip, name, complete).await {
             Some(true) => "published",
-            Some(false) if shallow.trim() == "false" => "unpublished",
+            Some(false) => "unpublished",
             _ => "merged",
         },
         None => "merged",
@@ -358,6 +399,39 @@ fn release_tag(name: &str) -> bool {
     core.split('.').count() == 3
         && core.split('.').all(|n| n == "0" || !n.starts_with('0'))
         && momo_base::tailscale::compare_versions(version, "0").is_some()
+}
+
+/// The tree cache takes immutable commit IDs, including for annotated tags.
+/// A negative tree check can also mean a conflict or unsupported merge-tree.
+/// Only an actual predecessor proves that the worker is ahead in that case.
+async fn contains_work(
+    git: &Git,
+    repo: &str,
+    tip: &str,
+    name: &str,
+    complete: bool,
+) -> Option<bool> {
+    let commit = git
+        .text(
+            repo,
+            &["rev-parse", "--verify", &format!("{name}^{{commit}}")],
+        )
+        .await
+        .ok()?;
+    let target = commit.trim();
+    if target == tip || ancestor(git, repo, tip, target).await? {
+        return Some(true);
+    }
+    if !complete {
+        return None;
+    }
+    if ancestor(git, repo, target, tip).await? {
+        return Some(false);
+    }
+    branches::merged_by_tree(git, repo, target, tip)
+        .await
+        .ok()?
+        .then_some(true)
 }
 
 async fn ancestor(git: &Git, repo: &str, tip: &str, base: &str) -> Option<bool> {
