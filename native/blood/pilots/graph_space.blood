@@ -1,0 +1,65 @@
+namespace pilots.graph_space
+
+@derive(Copy, std.Json)
+struct Query { box: pilots.graph_label.Box, own: Option<u64> = .None }
+
+@derive(std.Json)
+struct Space { taken: Vec<pilots.graph_label.Box>, queries: Vec<Query> }
+
+fn meets(a: pilots.graph_label.Box, b: pilots.graph_label.Box) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+fn cell(value: f64) -> i64 { (value / 64.0).floor().to_i64() }
+
+fn keys(box: pilots.graph_label.Box) -> Vec<i64> {
+    let result = Vec.new<i64>()
+    let x = cell(box.left)
+    while x <= cell(box.right) {
+        let y = cell(box.top)
+        while y <= cell(box.bottom) {
+            result.push(x * 4096 + y)
+            y += 1
+        }
+        x += 1
+    }
+    result
+}
+
+fn free(taken: Vec<pilots.graph_label.Box>, cells: Map<i64, Vec<u64>>, query: Query) -> bool {
+    for key in keys(query.box) {
+        let .Some(indices) = cells.lookup(key) else { continue }
+        for index in indices {
+            if query.own != .Some(index) && meets(query.box, taken[index]) { return false }
+        }
+    }
+    true
+}
+
+fn available(space: Space) -> Vec<bool> {
+    // Each taken index is one object identity, even for identical bounds.
+    let cells = Map.new<i64, Vec<u64>>()
+    for i in 0..space.taken.len() {
+        for key in keys(space.taken[i]) { cells.push_entry(key, i) }
+    }
+    [free(space.taken, cells, query) for query in space.queries]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Space, Vec<bool>>(available)?
+}
+
+test "own identity never exempts a different box with the same coordinates" {
+    let page = pilots.graph_label.Box { left: -65.0, right: 65.0, top: -10.0, bottom: 10.0 }
+    let query = Query { box: page, own: .Some(0) }
+    assert available(Space { taken: [page], queries: [query] }) == [true]
+    assert available(Space { taken: [page, page], queries: [query] }) == [false]
+}
+
+test "touching a cell boundary is free but crossing it is not" {
+    let page = pilots.graph_label.Box { left: 0.0, right: 64.0, top: 0.0, bottom: 20.0 }
+    let edge = pilots.graph_label.Box { left: 64.0, right: 96.0, top: 5.0, bottom: 10.0 }
+    let overlap = pilots.graph_label.Box { left: 63.75, right: 96.0, top: 5.0, bottom: 10.0 }
+    let queries: Vec<Query> = [Query { box: edge }, Query { box: overlap }]
+    assert available(Space { taken: [page], queries: move queries }) == [true, false]
+}

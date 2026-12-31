@@ -4,6 +4,7 @@ import {
 	fitCamera,
 	hullPad,
 	LABEL_SLOTS,
+	LabelSpace,
 	labelBox,
 } from "../../src/renderer/components/home-repo/graph-geometry";
 import type { Compare } from "./verify";
@@ -57,4 +58,31 @@ export function verifyGraph(compare: Compare) {
 	compare("graph_label", labels, ({ slot, x, y, radius, width, height }) =>
 		labelBox(slot, x, y, radius, width, height),
 	);
+
+	const spaces = labels.map(({ slot, x, y, radius, width, height }, i) => {
+		const page = { left: x - radius, top: y - radius, right: x + radius, bottom: y + radius };
+		const box = labelBox(slot, x, y, radius, width, height);
+		const edge = { ...page, left: page.right, right: page.right + 10 };
+		const nearby = Array.from({ length: i % 9 }, (_, j) =>
+			labelBox(j % 4, x + j * 11, y - j * 3, 3.5, 60 + j * 7, 12),
+		);
+		const taken = [page, ...nearby];
+		if (i % 7 === 0) taken.push({ ...page });
+		return {
+			taken,
+			queries: [
+				{ box, own: 0 },
+				{ box: page, own: null },
+				{ box: page, own: 0 },
+				{ box: edge, own: null },
+				{ box: { ...edge, left: edge.left - 0.25 }, own: null },
+				...nearby.map((item, j) => ({ box: item, own: j + 1 })),
+			],
+		};
+	});
+	compare("graph_space", spaces, ({ taken, queries }) => {
+		const space = new LabelSpace();
+		for (const box of taken) space.take(box);
+		return queries.map(({ box, own }) => space.free(box, own === null ? undefined : taken[own]));
+	});
 }

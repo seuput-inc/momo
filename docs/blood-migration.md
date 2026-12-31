@@ -355,6 +355,8 @@ Grid comparisons cover both axes at every thousandth from 0.2 through 0.8 plus t
 No documents, canvas, DOM, React or stored graph state are needed. Inputs use finite screen and
 graph coordinates, positive camera scales and ordered outlines. The camera receives the same
 Float32 positions as the original function, serialized as numbers.
+Each label-space case holds a list of distinct boxes and a batch of queries. An optional index
+references the one occupied box a query may ignore, even if another box has identical bounds.
 
 | Order and source | Comparison | Boundary to preserve |
 | --- | --- | --- |
@@ -370,3 +372,4 @@ Float32 positions as the original function, serialized as numbers.
 | graph_hull | 288 | 34.58 | keep collinear points in each chain |
 | graph_cluster | 306 | 36.61 | lower the padding scale cap to 1.1 |
 | graph_label | 384 | 32.63 | increase the label gap to five pixels |
+| graph_space | 384 | 27.55 | halve the spatial cell size to 32 pixels |
