@@ -5,6 +5,7 @@ import {
 	ITEM_EVIDENCE_SOURCES,
 	ITEM_EVIDENCE_STATUSES,
 	ITEM_STATUSES,
+	linkedWorkerIndex,
 	reviewPassed,
 } from "../../src/shared/bots";
 import { othersLast } from "../../src/shared/item-activity";
@@ -63,4 +64,37 @@ export function verifyHistory(compare: Compare) {
 		[...ids, "missing"].flatMap(id => ([-1, 1] as const).map(direction => ({ order, id, direction }))),
 	);
 	compare("item_step", moves, m => stepFrom(m.order, m.id, m.direction));
+
+	const pool = [undefined, "east", "west"].flatMap(device =>
+		[undefined, "one", "two"].map(itemId => ({
+			session: "shared",
+			device,
+			itemId,
+			holdsItem: itemId ? (true as const) : undefined,
+		})),
+	);
+	const links = [];
+	for (const a of pool)
+		for (const b of pool)
+			for (const item of [undefined, "one", "two", "other"])
+				for (const ref of ["shared", "tab", "unique", "gone"]) {
+					const workers = [
+						{ ...a, tabId: "tab" },
+						{ ...b, tabId: "second" },
+						{ session: "unique", device: "west", tabId: "tab" },
+					];
+					links.push({ workers, item, ref });
+				}
+	compare("linked_workers", links, q => {
+		const workers = q.workers.map((w, index) => ({
+			...w,
+			index,
+			title: "",
+			cwd: "",
+			branch: null,
+			since: "",
+			state: "idle" as const,
+		}));
+		return linkedWorkerIndex(workers)(q.ref, q.item).map(w => w.index);
+	});
 }

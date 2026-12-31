@@ -1,0 +1,54 @@
+namespace pilots.linked_workers
+
+@derive(std.Json)
+struct Worker {
+    session: str, device: Option<str> = .None, tabId: str = "",
+    holdsItem: bool = false, itemId: Option<str> = .None
+}
+
+@derive(std.Json)
+struct Query { workers: Vec<Worker>, item: Option<str> = .None, ref: str }
+
+fn linked(q: Query) -> Vec<u64> {
+    let found = Vec.new<u64>()
+    let mixed = false
+    let tab: Option<u64> = .None
+    for i in 0..q.workers.len() {
+        let w = q.workers[i]
+        if !w.tabId.is_empty() && w.tabId == q.ref { tab = .Some(i) }
+        if w.session != q.ref { continue }
+        if found.len() > 0 && w.device != q.workers[found[0]].device { mixed = true }
+        found.push(i)
+    }
+    if tab is .Some(index) { return [index] }
+    if !mixed { return found }
+
+    // With no matching holder, only workers on the bot's own device qualify.
+    let device: Option<str> = .None
+    for i in found {
+        let w = q.workers[i]
+        if w.holdsItem && (q.item == .None || q.item == w.itemId) {
+            device = w.device.clone()
+            break
+        }
+    }
+    [i for i in found if q.workers[i].device == device]
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Query, Vec<u64>>(linked)?
+}
+
+test "ambiguous remote paths yield no match" {
+    let q = Query { ref: "s", workers: [
+        Worker { session: "s", device: .Some("a") },
+        Worker { session: "s", device: .Some("b") }
+    ] }
+    assert linked(q).len() == 0
+}
+
+test "tab wins over a matching path" {
+    assert linked(Query { ref: "s", workers: [
+        Worker { session: "s" }, Worker { session: "t", tabId: "s" }
+    ] }) == [1]
+}

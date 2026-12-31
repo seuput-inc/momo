@@ -843,3 +843,16 @@ item IDs and worker links. No sessions are opened or changed.
 | Blood | others_last · [othersLast](../src/shared/item-activity.ts) | 1,111 | 53.42 | reverse ID comparison |
 | Blood | review_result · [reviewPassed](../src/shared/bots.ts) | 1,468 | 36.22 | read checks instead of reviews |
 | Blood | item_step · [stepFrom](../src/renderer/components/bots/items/item-model.ts) | 850 | 40.13 | swap direction |
+| Blood | linked_workers · [linkedWorkerIndex](../src/shared/bots.ts) | 1,296 | 123.72 | invert same-device shortcut |
+
+The worker pilot resolves one reference at a time and returns original indices.
+Tests cover duplicate tab IDs, shared paths, missing holders and local fallback.
+Review evidence uses source and status in original order.
+
+At the start, 16 jobs were waiting for heavy checks and the internal SSD had
+11,277,516 KiB available. Rust work moves to milestone 29.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,925 | 137 | 102,916 |
