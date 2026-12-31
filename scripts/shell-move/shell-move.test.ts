@@ -106,9 +106,9 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toContain("!macro customCheckAppRunning");
 		// electron-builder includes getProcessInfo.nsh (and declares $pid) only while it has no such macro of ours to use.
 		expect(shipping).toMatch(/^!include "getProcessInfo\.nsh"\nVar pid$/m);
-		// electron-builder's own check first, then the old folder is set aside.
+		// Confirm shutdown before moving the old folder on both launch paths.
 		expect(shipping).toMatch(
-			/!insertmacro _CHECK_APP_RUNNING\n\s+!insertmacro ompSkipRepeatedFailure\n\s+!insertmacro ompKeepOldFolder/,
+			/!insertmacro ompWaitForAppExit\n\s+!insertmacro ompSkipRepeatedFailure\n\s+!insertmacro ompKeepOldFolder/,
 		);
 		expect(shipping).toContain('!insertmacro ompRename "$INSTDIR" "$ompBackup" "backup"');
 		expect(shipping).toContain("!macro customInstall");
@@ -170,6 +170,8 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toMatch(/!macro ompPutBack\s+SetOutPath "\$TEMP"/);
 		expect(shipping).toMatch(/SetOutPath "\$TEMP"\s+!insertmacro ompRename "\$INSTDIR" "\$ompBackup"/);
 		expect(shipping).toContain("FileReadByte $R6 $R7");
+		expect(shipping).toMatch(/Function \.onInstFailed[\s\S]*?ompRestoreOldFolder "incomplete"/);
+		expect(shipping).toContain("could not clear stale app-started.json");
 		expect(shipping).toMatch(/ompRequireFile .*tauri\.js"[\s\S]*?verified installed files[\s\S]*?ompStartAndVerify/);
 	});
 
@@ -185,7 +187,7 @@ describe("resources/installer.nsh and the test seams", () => {
 		expect(shipping).toMatch(/\$\{StdUtils\.Time\} \$R6[\s\S]*\$\\"at\$\\":\$R6000\}/);
 		// The skip comes before the old folder is touched, only for an automatic update, and exits 2 with the old app started.
 		expect(shipping).toMatch(
-			/!insertmacro _CHECK_APP_RUNNING\n\s+!insertmacro ompSkipRepeatedFailure\n\s+!insertmacro ompKeepOldFolder/,
+			/!insertmacro ompWaitForAppExit\n\s+!insertmacro ompSkipRepeatedFailure\n\s+!insertmacro ompKeepOldFolder/,
 		);
 		expect(shipping).toMatch(
 			/!macro ompSkipRepeatedFailure[\s\S]*\$\{if\} \$\{isUpdated\}[\s\S]*start-failed-before: skipped[\s\S]*SetErrorLevel 2\n\s+Quit/,
@@ -242,7 +244,7 @@ describe("resources/installer.nsh and the test seams", () => {
 		// Clearing PSModulePath before IS_POWERSHELL_AVAILABLE keeps Windows PowerShell 5.1 able to load CimCmdlets
 		// even when launched by an older Momo build or from PowerShell 7.
 		expect(shipping).toMatch(
-			/!insertmacro ompCleanPowerShellEnv\n\s+!insertmacro IS_POWERSHELL_AVAILABLE\n\s+!insertmacro ompWaitForAppExit\n\s+!insertmacro _CHECK_APP_RUNNING/,
+			/!insertmacro ompCleanPowerShellEnv\n\s+!insertmacro IS_POWERSHELL_AVAILABLE[\s\S]*?\$\{ifNot\} \$\{isUpdated\}\s+!insertmacro _CHECK_APP_RUNNING\s+\$\{endIf\}\s+!insertmacro ompWaitForAppExit/,
 		);
 		expect(shipping).toContain('SetEnvironmentVariable(t "PSModulePath", p 0)');
 		// During an update, give Momo's 30 s quit chain + core/node stop time to exit cleanly before _CHECK_APP_RUNNING.
@@ -298,6 +300,21 @@ describe("win-update-real.ps1", () => {
 		expect(read("scripts/shell-move/win-update-real.ps1")).toMatch(/^\s*Test-SingleUpdateStart$/m);
 	});
 
+	it("tests both native restarts and preserves the old installation on lock or preload failure", () => {
+		const script = read("scripts/shell-move/win-update-real.ps1");
+		expect(read(".github/workflows/ci.yml")).toContain("scenario: [click, auto, locked, incomplete]");
+		expect(script).toContain("[string] $LiveBaseline");
+		expect(script).not.toMatch(/\[switch\] \$runningApp/i);
+		expect(script).toMatch(
+			/if \(\$LiveBaseline -eq 'auto' .*\{\s*\$updaterArgs = @\('--updated', '\/S', '--force-run'\)/,
+		);
+		expect(script).toMatch(/elseif \(\$LiveBaseline\) \{\s*\$updaterArgs = @\('--updated', '--force-run'\)/);
+		expect(script).toContain("$first.HasExited -or !$oldCore.Count");
+		expect(script).toContain("$runningApp.pid -contains $mark.pid");
+		expect(script).toContain("Check ($setupExit -eq 2)");
+		expect(script).toContain("Check ((Get-FileHash -LiteralPath $item.Path).Hash -eq $item.Hash)");
+	});
+
 	it("runs the candidate setup with the arguments electron-updater's doInstall builds for a restart without /S", () => {
 		// The contract of an installed Electron build's updater (electron-updater 6.8.12, the version the repository
 		// pinned last; read from its out/NsisUpdater.js and out/AppUpdater.js before it left package.json). NsisUpdater.doInstall starts from ["--updated"],
@@ -309,7 +326,7 @@ describe("win-update-real.ps1", () => {
 		const quoted = electronRestartArgs.map(arg => (arg.includes("$") ? `"${arg}"` : `'${arg}'`));
 		expect(script).toContain(`$updaterArgs = @(${quoted.join(", ")})`);
 		expect(script).toContain("momo-updater\\pending");
-		expect(script).not.toMatch(/\$updaterArgs = [^\n]*\/S/);
+		expect(script).toMatch(/else \{\s*\$updaterArgs = @\('--updated', '--force-run', "--package-file=\$package"\)/);
 		// Tauri's WinHTTP updater ignores Chromium flags; feed mode must bind HTTPS port 443 consistently
 		// (no mismatched custom -FeedPort parameter) with system Root trust + hosts override.
 		expect(script).not.toContain("$FeedPort");

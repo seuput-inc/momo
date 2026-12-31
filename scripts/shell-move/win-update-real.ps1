@@ -9,6 +9,8 @@ throwaway, so nothing here protects a person's install: never run it on a machin
                    --package-file=<pending file>` (no /S, no /D=: electron-updater 6.8.12's NsisUpdater.js, pinned in shell-move.test.ts;
                    the same on a restart and at quit).
                    The file sits where the updater keeps it, %LOCALAPPDATA%\momo-updater\pending.
+  -LiveBaseline    In installer mode keep a native release alive at setup launch. Use the shell's click or auto
+                   arguments. The locked and incomplete cases exercise silent setup failures and require the old app.
   -Mode feed       The published baseline app runs its own updater, so the app's real code path checks, downloads,
                    verifies and starts the setup and quits. With -FeedScript it asks feed.ts (a stand-in for api.github.com
                    offering the candidate, reached through LocalMachine\Root certificate trust and hosts override on port 443
@@ -30,7 +32,7 @@ param(
 	[Parameter(ParameterSetName='Update')] [switch] $UsePreparedBaseline,
 	[Parameter(Mandatory)] [string] $OldVersion,
 	[Parameter(Mandatory)] [string] $Out,
-	[Parameter(ParameterSetName='Update')] [ValidateSet('click', 'auto')] [string] $LiveBaseline,
+	[Parameter(ParameterSetName='Update')] [ValidateSet('click', 'auto', 'locked', 'incomplete')] [string] $LiveBaseline,
 	[string] $NewVersion = '',
 	[string] $FeedScript = '',
 	[int] $CpuLoad = 0
@@ -199,6 +201,9 @@ $t0 = Get-Date
 $setup = $null
 $setupProc = $null
 $setupExit = $null
+$directoryLock = $null
+$expectFailure = $LiveBaseline -in 'locked', 'incomplete'
+$expectedVersion = if ($expectFailure) { $OldVersion } else { $NewVersion }
 $feed = $null
 $load = @()
 $hostsPath = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
@@ -274,7 +279,7 @@ try {
 		$package = Join-Path $pending 'momo-windows-setup.exe'
 		Copy-Item -LiteralPath $NewSetup -Destination $package -Force
 		# A native Restart & install click (update_setup.rs) has no Electron package argument.
-		if ($LiveBaseline -eq 'auto') {
+		if ($LiveBaseline -eq 'auto' -or $expectFailure) {
 			$updaterArgs = @('--updated', '/S', '--force-run')
 		} elseif ($LiveBaseline) {
 			$updaterArgs = @('--updated', '--force-run')
@@ -300,6 +305,15 @@ try {
 			$oldCore = @(Get-Process -Name momo-core | Where-Object Path -eq "$installDir\resources\momo-bin\momo-core.exe")
 			if ($first.HasExited -or !$oldCore.Count) { throw 'Baseline shell or core exited before setup' }
 			Evidence "running at setup launch: shell $($first.Id), core $($oldCore.Id)"
+		}
+		if ($expectFailure) {
+			$oldHashes = Get-FileHash $exe, "$installDir\resources\app\out\preload\tauri.js", "$installDir\resources\momo-bin\momo-core.exe"
+		}
+		if ($LiveBaseline -eq 'locked') {
+			# Open the directory itself without FILE_SHARE_DELETE. The holder is outside Momo's shutdown scope.
+			Add-Type -Namespace WinUpdateReal -Name DirectoryLock -MemberDefinition '[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);'
+			$directoryLock = [WinUpdateReal.DirectoryLock]::CreateFile($installDir, 0x80, 3, [IntPtr]::Zero, 3, 0x02000000, [IntPtr]::Zero)
+			if ($directoryLock.IsInvalid) { throw 'Could not lock the installation' }
 		}
 		$setup = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
 		$null = $setup.Handle
@@ -413,7 +427,7 @@ try {
 	# ---- what the person would see -------------------------------------------------------------------------------------------
 	# A setup that succeeded waited for app-started.json itself, so this is only a grace for the old app's restore path.
 	$mark = $null
-	for ($i = 0; $i -lt 30 -and $mark.version -ne $NewVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
+	for ($i = 0; $i -lt 30 -and ($mark.version -ne $expectedVersion -or ($expectFailure -and $mark.pid -eq $first.Id)); $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
 	if ($Mode -eq 'feed') {
 		$updateLog = Join-Path $userData 'logs\gui-runtime.jsonl'
 		for ($i = 0; $i -lt 30 -and -not (Test-Log $updateLog '"event":"result"'); $i++) { Start-Sleep -Seconds 2 }
@@ -427,7 +441,7 @@ try {
 	$entry = Get-Entry
 	$setupText = if (Test-Path -LiteralPath $setupLog) { Get-Content -Raw -LiteralPath $setupLog } else { '' }
 	$runningApp = @(Get-Snapshot | Where-Object { $_.name -eq 'Momo.exe' -and $_.path -eq $exe })
-	$runningCore = @(Get-Snapshot | Where-Object { $_.name -eq 'momo-core.exe' -and $_.path -like "$installDir*" })
+	$runningCore = @(Get-Snapshot | Where-Object { $_.name -eq 'momo-core.exe' -and $_.path -eq "$installDir\resources\momo-bin\momo-core.exe" })
 	$runningNode = @(Get-Snapshot | Where-Object { $_.name -eq 'node.exe' -and $_.path -like "$installDir*" })
 	$runningWebView = @(Get-Snapshot | Where-Object { $_.name -eq 'msedgewebview2.exe' })
 	Evidence "after: Momo.exe processes $($runningApp.Count), momo-core.exe $($runningCore.Count), node.exe from the install $($runningNode.Count), msedgewebview2.exe $($runningWebView.Count)"
@@ -435,18 +449,15 @@ try {
 	Evidence "after: app-started.json $((Get-Content -Raw -LiteralPath (Join-Path $userData 'app-started.json') -ErrorAction SilentlyContinue))"
 	Evidence "after: setup log: $($setupText.Trim() -replace '\s*\r?\n\s*', ' | ')"
 
-	Check ($entry -and $entry.DisplayVersion -eq $NewVersion) "the uninstall entry says $NewVersion (Settings > Apps)"
+	Check ($entry -and $entry.DisplayVersion -eq $expectedVersion) "the uninstall entry says $expectedVersion (Settings > Apps)"
 	$newVersionInfo = Get-ExeVersion
 	if ($fileVersionTracks) {
-		Check ($newVersionInfo -and ($newVersionInfo.file -like "$NewVersion*" -or $newVersionInfo.product -like "$NewVersion*")) "Momo.exe's file version is $NewVersion"
+		Check ($newVersionInfo -and ($newVersionInfo.file -like "$expectedVersion*" -or $newVersionInfo.product -like "$expectedVersion*")) "Momo.exe's file version is $expectedVersion"
 	} else { Evidence "Momo.exe's file version did not track the app version in v$OldVersion; not asserted" }
 	foreach ($relative in 'Momo.exe', 'resources\app\out\preload\tauri.js', 'resources\app\out\renderer\index.html', 'resources\momo-bin\momo-core.exe', 'resources\momo-bin\momo.exe') {
 		Check ((Get-Item -LiteralPath (Join-Path $installDir $relative)).Length -gt 0) "installed $relative"
 	}
-	Check ($mark.version -eq $NewVersion) "app-started.json names $NewVersion (the new app's first page loaded)"
-	Check ($setupText -notmatch 'incomplete|start-failed|putting the old app back') 'the setup log has no incomplete, start-failed or rollback line'
-	Check ($setupText -notmatch 'banner: SpiderBanner.dll was not pinned') "the setup pinned electron-builder's banner plugin (installer.nsh ompPinBanner)"
-	Check (-not (Test-Path -LiteralPath (Join-Path $userData 'update-start-failed.json'))) 'no update-start-failed.json'
+	Check ($mark.version -eq $expectedVersion) "app-started.json names $expectedVersion (the new app's first page loaded)"
 	Check (-not (Test-Path -LiteralPath "$installDir.move-backup")) 'no .move-backup folder is left beside the install'
 	Check (Test-Path -LiteralPath $canary) 'userData is kept (the canary file written before the update is there)'
 	Check ($runningCore.Count -gt 0) 'momo-core.exe of the install is running after the update'
@@ -454,14 +465,34 @@ try {
 	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\node'))) 'the installed app carries no Node runtime'
 	Check (-not (Test-Path -LiteralPath (Join-Path $installDir 'resources\app\out\main'))) 'the installed app carries no main bundle'
 	if ($LiveBaseline) {
+		$display = if ($LiveBaseline -eq 'click') { 'visible' } else { 'silent' }
+		Check ($setupText.Contains("begin update ($display)") -and $setupText.Contains('wait-exit: no installed processes remain')) 'the setup confirmed exit in the requested mode'
+		Check ($mark.pid -ne $first.Id) 'the previous shell was replaced'
 		Check ($runningApp.pid -contains $mark.pid) 'the running shell wrote the start marker'
 	}
 	Check ($runningApp.Count -eq 1) 'one installed Momo.exe is running after the update'
-	Test-SingleUpdateStart
-	if ($Mode -eq 'installer') {
+	if ($expectFailure) {
+		Check ($setupExit -eq 2) 'setup reported failure'
+		Check ((Read-Json (Join-Path $userData 'update-start-failed.json')).version -eq $NewVersion) 'the failed version is held'
+		foreach ($item in $oldHashes) {
+			Check ((Get-FileHash -LiteralPath $item.Path).Hash -eq $item.Hash) "original bytes retained for $($item.Path)"
+		}
+		if ($LiveBaseline -eq 'locked') {
+			Check ($setupText -match 'backup: rename refused, retrying.*' -and $setupText -match 'backup: rename still blocked' -and $setupText -notmatch 'previous installation set aside') 'the lock prevented replacement after retries'
+		} else {
+			Check ($setupText -match 'incomplete: .*tauri\.js' -and $setupText -match 'restored previous installation') 'missing preload caused a rollback'
+		}
+	} else {
+		Check ($setupText -notmatch 'incomplete|start-failed|putting the old app back') 'the setup log has no incomplete, start-failed or rollback line'
+		Check ($setupText -notmatch 'banner: SpiderBanner.dll was not pinned') "the setup pinned electron-builder's banner plugin (installer.nsh ompPinBanner)"
+		Check (-not (Test-Path -LiteralPath (Join-Path $userData 'update-start-failed.json'))) 'no update-start-failed.json'
+		if ($LiveBaseline) { Check ($setupText.Contains('verified installed files')) 'the setup verified the installation' }
+		Test-SingleUpdateStart
+	}
+	if ($Mode -eq 'installer' -and -not $expectFailure) {
 		Check ($setupExit -eq 0) 'the setup exited 0'
 	}
-	if ($Mode -eq 'installer' -and $LiveBaseline -ne 'auto') {
+	if ($Mode -eq 'installer' -and (!$LiveBaseline -or $LiveBaseline -eq 'click')) {
 		# The banner contract in one update (see the seeding above): the folder an earlier setup left is gone, this setup
 		# recorded its own, and that one is what the next setup removes (under %TEMP%\ns, only SpiderBanner.dll, which no
 		# process holds once this setup ended).
@@ -514,6 +545,7 @@ try {
 	$bodySucceeded = $true
 } finally {
 	$cleanupErrors = @()
+	if ($directoryLock) { $directoryLock.Dispose() }
 	foreach ($proc in @($load) + @($setup, $setupProc, $feed)) {
 		if ($proc) {
 			try {

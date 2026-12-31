@@ -241,9 +241,9 @@ Var pid
       CreateDirectory "$INSTDIR"
       ${if} ${Errors}
         !insertmacro ompLog "install-failed: cannot create destination"
-        !insertmacro ompPutBack
-        SetErrorLevel 2
-        Quit
+        !insertmacro ompUserDataDir
+        !insertmacro ompRecordFailure
+        !insertmacro ompRestoreOldFolder "incomplete"
       ${endIf}
     ${endIf}
   !endif
@@ -446,6 +446,11 @@ Var pid
       !insertmacro ompUserDataDir
       StrCpy $ompMarker "$ompUserData\app-started.json"
       Delete "$ompMarker"
+      ${if} ${FileExists} "$ompMarker"
+        !insertmacro ompLog "start-failed: could not clear stale app-started.json"
+        !insertmacro ompRecordFailure
+        !insertmacro ompRestoreOldFolder "start-failed"
+      ${endIf}
       ${if} ${isUpdated}
         StrCpy $ompArgs "--updated"
       ${else}
@@ -641,10 +646,12 @@ Var pid
 ; -> settle -> core shutdown -> node stop, bounded by its 30 s quit watchdog). Electron-builder's _CHECK_APP_RUNNING
 ; only waits 1.3 s before killing processes and ~5 s before popping a modal `appCannotBeClosed` dialog that can
 ; stall behind SpiderBanner. Wait up to 35 s for processes under $INSTDIR to finish exiting cleanly, then force-stop
-; any stragglers before _CHECK_APP_RUNNING runs.
+; any stragglers. A manual install confirms exit after the close prompt.
 !macro ompWaitForAppExit
   !ifndef BUILD_UNINSTALLER
     ${if} ${isUpdated}
+    ${orIf} ${FileExists} "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+    ${orIf} ${FileExists} "$INSTDIR.move-backup\*.*"
       ${if} $IsPowerShellAvailable == 0
         System::Call 'kernel32::SetEnvironmentVariable(t "OMP_INSTALL_DIR", t "$INSTDIR")'
         nsExec::Exec /TIMEOUT=50000 `"$PowerShellPath" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "$$d = $$env:OMP_INSTALL_DIR; if (-not $$d) { exit 3 }; if (-not $$d.EndsWith('\')) { $$d += '\' }; $$q = { @(Get-CimInstance Win32_Process -EA Stop | ? { $$_.ExecutablePath -and $$_.ExecutablePath.StartsWith($$d, [StringComparison]::OrdinalIgnoreCase) }) }; $$end = (Get-Date).AddSeconds(35); do { $$p = @(& $$q); if ($$p.Count -eq 0) { exit 0 }; Start-Sleep -Milliseconds 500 } while ((Get-Date) -lt $$end); $$p | % { Stop-Process -Id $$_.ProcessId -Force -EA SilentlyContinue }; $$end = (Get-Date).AddSeconds(5); do { if (@(& $$q).Count -eq 0) { exit 2 }; Start-Sleep -Milliseconds 250 } while ((Get-Date) -lt $$end); exit 1"`
@@ -660,7 +667,7 @@ Var pid
         ${endIf}
       ${else}
         ; The template's tasklist fallback sees only Momo.exe, not momo-core or helpers.
-        !insertmacro ompLog "wait-exit: PowerShell unavailable; keeping the installed app, run setup manually"
+        !insertmacro ompLog "wait-exit: PowerShell unavailable; keeping the installed app"
         SetErrorLevel 2
         Quit
       ${endIf}
@@ -683,10 +690,30 @@ Var pid
   !insertmacro ompPinBanner
   !insertmacro ompCleanPowerShellEnv
   !insertmacro IS_POWERSHELL_AVAILABLE
+  ; A manual install keeps the builder's close prompt. The updater already
+  ; asked Momo to quit and only waits for processes inside this exact folder.
+  ${ifNot} ${isUpdated}
+    !insertmacro _CHECK_APP_RUNNING
+  ${endIf}
   !insertmacro ompWaitForAppExit
-  !insertmacro _CHECK_APP_RUNNING
   !insertmacro ompSkipRepeatedFailure
   !insertmacro ompKeepOldFolder
+!macroend
+
+; Handle NSIS aborts between the backup and customInstall (e.g. writing the
+; embedded uninstaller). A killed setup cannot call back. Its next run uses
+; the same checked recovery path in ompKeepOldFolder.
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    Function .onInstFailed
+      ${if} $ompBackupMode == "renamed"
+        !insertmacro ompLog "install-failed: NSIS aborted after backup"
+        !insertmacro ompUserDataDir
+        !insertmacro ompRecordFailure
+        !insertmacro ompRestoreOldFolder "incomplete"
+      ${endIf}
+    FunctionEnd
+  !endif
 !macroend
 
 !macro customInstall

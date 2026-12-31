@@ -326,7 +326,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        trigger: [click, auto]
+        scenario: [click, auto, locked, incomplete]
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -352,6 +352,10 @@ jobs:
           gh release download "v$version" -p momo-windows-setup.exe -D new
           7z e -y -r -onew new/momo-windows-setup.exe '*app-64.7z'
           7z x -y -odist/win-unpacked new/app-64.7z
+      - name: Omit the preload to exercise rollback
+        if: matrix.scenario == 'incomplete'
+        shell: pwsh
+        run: Move-Item dist/win-unpacked/resources/app/out/preload/tauri.js $env:RUNNER_TEMP
       - name: Package with this revision's installer hooks
         env:
           ELECTRON_BUILDER_COMPRESSION_LEVEL: "4"
@@ -362,7 +366,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          ./scripts/shell-move/win-update-real.ps1 -Mode installer -LiveBaseline ${{ matrix.trigger }} -Out update-proof `
+          ./scripts/shell-move/win-update-real.ps1 -Mode installer -LiveBaseline ${{ matrix.scenario }} -Out update-proof `
             -OldSetup old/momo-windows-setup.exe -OldVersion $env:FROM.Substring(1) `
             -NewSetup "dist/momo-$version-setup.exe" -NewVersion $version
           if (-not (Select-String -LiteralPath update-proof/run.log -Pattern '^RESULT: ok$' -Quiet)) { throw 'Update failed' }
