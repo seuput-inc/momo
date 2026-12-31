@@ -868,7 +868,7 @@ impl AskedTurn {
             return false;
         }
         let mut kept = json!({"id":post["id"], "text":post["text"]});
-        for key in ["uiMessages", "uiOffsets"] {
+        for key in ["uiMessages", "uiOffsets", "roomPictures", "directUi"] {
             if let Some(value) = post.get(key) {
                 kept[key] = value.clone();
             }

@@ -26,7 +26,7 @@ pub use archive::Packed;
 pub use export::{ExportCommand, ExportReply, ExportRequest, Exported, Exports};
 pub use folders::{Folders, Unsent, in_place, is_folder, sendable};
 pub use notice::left_out;
-pub use selection::{Excluded, Problem, Selection, Skip};
+pub use selection::{Excluded, Problem, Selection, Skip, sensitive};
 pub use store::{Received, Store, StoredItem, StoredStatus};
 pub use transfer::{Answer, Delivered, Progress, Sink, Source, Timing, deliver, transfer_id};
 

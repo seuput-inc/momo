@@ -97,7 +97,8 @@ pub(super) fn portable(path: &str) -> Result<String, Refusal> {
     ))
 }
 
-fn sensitive(path: &str, directory: bool) -> bool {
+/// Whether an attachment path (forward slashes) may contain secrets.
+pub fn sensitive(path: &str, directory: bool) -> bool {
     let mut parts = path.rsplit('/');
     let name = parts.next().unwrap_or_default().to_lowercase();
     let private_folder = |name: &str| {

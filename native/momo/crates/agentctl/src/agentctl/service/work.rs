@@ -48,6 +48,7 @@ mod review;
 mod room_asked;
 mod room_files;
 mod room_model;
+mod room_relay;
 mod room_reviews;
 pub mod room_runs;
 pub(super) mod room_transfer;

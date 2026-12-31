@@ -6,13 +6,13 @@ use momo_remote::remote::devices::notices::room_ui_offsets;
 use serde_json::{Value, json};
 
 use super::super::AgentControl;
-use super::super::a2ui::{MAX_MESSAGES_BYTES, check_a2ui_call, prior_calls_from_messages};
+use super::super::a2ui::{MAX_MESSAGES_BYTES, check_a2ui_call, check_room_images, room_calls};
 use super::super::host::Deadline;
 use super::super::types::ControlTab;
 use super::room_asked::AWAY_FIELD;
 use super::room_runs::{ASK_FIELD, asked_by};
 use super::rooms::POST_MAX;
-use crate::agentctl::journal::rooms::{RoomLayout, RoomMessage};
+use crate::agentctl::journal::rooms::{RoomFile, RoomLayout, RoomMessage};
 use crate::agentctl::rules::mail::{MAIL_CUSTOM_TYPE, MailKind, delivery_for};
 use crate::schedules::engine::without_no_reply_tail;
 
@@ -29,12 +29,27 @@ fn starts_turn(m: &Value) -> bool {
                 .is_none_or(|kind| delivery_for(kind).trigger_turn)
 }
 
+/// The cards and final words must use the same question boundary. A later question can
+/// already have replaced the chat's last reply by the time the group checks it.
+pub(super) fn turn_messages<'a>(
+    history: &'a [Value],
+    mail: &str,
+) -> Option<(&'a [Value], &'a [Value])> {
+    let start = history
+        .iter()
+        .rposition(|m| is_mail(m) && m["details"]["id"] == mail)?;
+    let after = &history[start + 1..];
+    Some(after.split_at(after.iter().position(starts_turn).unwrap_or(after.len())))
+}
+
 /// A complete replay, including updates and deletions. An empty replay changes nothing. One that
 /// deletes every surface can clear a previously posted card, but makes no empty post on its own.
 #[derive(Default)]
 pub(super) struct RoomUi {
     pub messages: Vec<Value>,
     pub visible: bool,
+    pub direct: bool,
+    pub files: Vec<RoomFile>,
     pub layout: RoomLayout,
 }
 
@@ -170,6 +185,8 @@ impl RoomUi {
         } else {
             reply.ui_offsets.clear();
         }
+        reply.ui_in_room = !self.files.is_empty();
+        reply.ui_files = self.files;
         reply.ui_messages = self.messages;
     }
 
@@ -180,6 +197,7 @@ impl RoomUi {
                 messages,
                 visible,
                 layout,
+                ..Default::default()
             },
             _ => Self::default(),
         }
@@ -202,15 +220,10 @@ impl RoomUi {
     /// Walk the original assistant blocks. Tool results establish success, never display
     /// order. A pending native call needs the prose even before its first result is logged.
     fn of_turn(history: &[Value], mail: &str, pending: bool) -> (Vec<Value>, RoomLayout) {
-        let Some(start) = history
-            .iter()
-            .rposition(|m| is_mail(m) && m["details"]["id"] == mail)
-        else {
+        let Some((turn, _)) = turn_messages(history, mail) else {
             return Default::default();
         };
-        let after = &history[start + 1..];
-        let turn = &after[..after.iter().position(starts_turn).unwrap_or(after.len())];
-        let mut calls = prior_calls_from_messages(turn, None)
+        let mut calls = room_calls(turn)
             .into_iter()
             .filter(|call| call.ok)
             .peekable();
@@ -349,8 +362,12 @@ impl AgentControl {
         &self,
         tab: &ControlTab,
         history: &[Value],
+        original: &Value,
         call: &Value,
     ) {
+        if !check_room_images(original) {
+            return;
+        }
         let Some(start) = history
             .iter()
             .rev()
@@ -442,7 +459,18 @@ impl AgentControl {
         let history = self
             .ui_transcript(tab, Deadline::Ms(self.tuning.state_timeout_ms))
             .await;
-        let (messages, newest) = RoomUi::of_turn(&history, mail, !saved.is_empty());
+        RoomUi::replay(&history, mail, saved, layout)
+    }
+}
+
+impl RoomUi {
+    pub(super) fn replay(
+        history: &[Value],
+        mail: &str,
+        saved: &[Value],
+        layout: &RoomLayout,
+    ) -> RoomUi {
+        let (messages, newest) = RoomUi::of_turn(history, mail, !saved.is_empty());
         if !messages.is_empty() && messages.starts_with(saved) {
             let ui = RoomUi::saved(messages, newest);
             if !ui.messages.is_empty() {

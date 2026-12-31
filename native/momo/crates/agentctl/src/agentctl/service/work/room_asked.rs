@@ -16,10 +16,13 @@ use super::super::text::{NEEDS_ACCOUNT, SIGN_IN, account_error};
 use super::super::types::RunOutcome;
 use super::bots::{WAKING, session_mail_details};
 use super::bots_share::{AskedRoom, AskedTurn, Fate};
-use super::room_runs::{INTERRUPTED, QUIET_INSTRUCTION, RoomReply, STOP_WATCH_MS, goes_on};
+use super::room_runs::{
+    INTERRUPTED, QUIET_INSTRUCTION, RoomReply, STOP_WATCH_MS, goes_on, pending_step,
+};
 use super::rooms::{Roster, room_mail};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::mail_outbox::{MailAnswer, OutboxMail};
+use crate::agentctl::journal::rooms::Omission;
 use crate::agentctl::rules::mail::mail_text;
 
 /// The field of a question's mail that names its place (`AwayAsk`).
@@ -568,6 +571,13 @@ impl AgentControl {
         } else {
             self.asked_result(&bot, room, &known, request).await
         };
+        if known.result.is_none()
+            && let Some(receipts) = self
+                .send_room_pictures(device, room, &bot.id, &result["uiMessages"])
+                .await?
+        {
+            result["roomPictures"] = receipts;
+        }
         if self.host.port().is_closed() {
             return fail(INTERRUPTED);
         }
@@ -636,7 +646,10 @@ impl AgentControl {
         }
         let tab = self.chat_tab(chat);
         let idle = !tab.as_ref().is_some_and(|tab| tab.busy || goes_on(tab));
-        if tab.as_ref().is_some_and(goes_on) && self.still_asked_in(&bot.id, chat, known.room_chat)
+        if tab
+            .as_ref()
+            .is_some_and(|tab| goes_on(tab) || known.room_chat && pending_step(tab))
+            && self.still_asked_in(&bot.id, chat, known.room_chat)
         {
             return json!({ "over": false });
         }
@@ -716,26 +729,34 @@ impl AgentControl {
         {
             let ui = match tab {
                 Some(tab) => {
-                    let mut ui = self
-                        .room_ui(&tab, &known.mail, &known.pending_ui, &known.pending_layout)
+                    let (reply, mut ui) = self
+                        .room_result(
+                            &tab,
+                            &known.mail,
+                            &known.pending_ui,
+                            &known.pending_layout,
+                            tab.last_run.as_ref().filter(|_| fate == Fate::Over),
+                        )
                         .await;
-                    // Only the room knows who asked. Send a flag, never the unpublished answer.
-                    if fate == Fate::Over
-                        && (!known.posted || !ui.layout.is_empty())
-                        && let Some(last) = tab.last_run.as_ref()
-                    {
-                        let reply = for_session(tab.pin(), self.last_words(&tab, last)).await;
-                        if matches!(reply, RoomReply::Withheld) {
+                    // Only the room knows who asked. A paired bot must explicitly post
+                    // its text. Keep its private words here even after another post succeeded.
+                    let skipped = match reply {
+                        RoomReply::Withheld(why) => {
                             ui.layout = Default::default();
+                            Some(why)
                         }
-                        if !known.posted
-                            && (matches!(reply, RoomReply::Withheld)
-                                || matches!(reply, RoomReply::Text(_))
-                                    && !ui.visible
-                                    && ui.layout.is_empty())
+                        RoomReply::Text(text)
+                            if (known.posted || !ui.visible)
+                                && ui.layout.is_empty()
+                                && !known.posts.iter().any(|post| post["text"] == text) =>
                         {
-                            result["unposted"] = json!(true);
+                            Some(Omission::Paired)
                         }
+                        _ => None,
+                    };
+                    if let Some(why) = skipped {
+                        result["unposted"] = json!(true);
+                        result["unpostedReason"] = json!(why);
                     }
                     ui
                 }

@@ -826,7 +826,7 @@ fn source_snapshot(attempt: &Attempt, bytes: &[u8]) -> R<Snapshot> {
 fn attachments(room: &RoomRecord) -> Vec<RoomFile> {
     room.messages
         .iter()
-        .flat_map(|post| post.attachments.iter().cloned())
+        .flat_map(|post| post.room_files().cloned())
         .collect()
 }
 

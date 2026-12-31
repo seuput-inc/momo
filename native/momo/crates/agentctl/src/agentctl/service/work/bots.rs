@@ -2878,6 +2878,7 @@ impl AgentControl {
             "itemBoardRows" => return self.item_board_rows(&request, device),
             "roomCanJoin" => return self.room_can_join(&request, device, device_name),
             "roomInvite" => return self.room_invite_from(&request, device, device_name).await,
+            "roomRelay" | "roomRelayPost" => return self.relay_from(&request, device),
             "roomMemberPost" => {
                 use momo_remote::remote::devices::notices::{BOTS_ROOM_EVENT, notice};
                 // Same bounds and authenticated sender as the one-way notice. Only a
@@ -2893,6 +2894,8 @@ impl AgentControl {
                 return Ok(json!({"room":post["room"]}));
             }
             "roomAsk" => return self.room_ask_here(&request, device, device_name).await,
+            "roomPicture" => return self.room_picture_here(&request, device).await,
+            "roomVisualPost" => return self.room_visual_post(request, device).await,
             "roomFile" => return self.room_file_here(&request, device).await,
             "roomAskState" => return self.room_ask_state(&request, device).await,
             "roomAskStop" => return self.room_ask_stop(&request, device).await,
@@ -3802,7 +3805,7 @@ fn names_home(handle: &ResumeHandle, path: &str) -> bool {
 }
 
 /// A native id can exist on another computer, backend or account.
-fn holds_home(tab: &ControlTab, home: &StoredSession) -> bool {
+pub(super) fn holds_home(tab: &ControlTab, home: &StoredSession) -> bool {
     if tab.device != home.device {
         return false;
     }

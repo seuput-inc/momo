@@ -16,7 +16,7 @@ use super::{A2uiError, MAX_MESSAGES_BYTES, byte_length, js_trim};
 use crate::agentctl::journal::attachments::ATTACHMENT_MAX_BYTES;
 
 const RESULT_MARKER: &str = "\nMomo image snapshots: ";
-const BATCH_BYTES: usize = 64 * 1024 * 1024;
+pub(in crate::agentctl::service) const BATCH_BYTES: usize = 64 * 1024 * 1024;
 type Images = BTreeMap<String, String>;
 /// Pictures' bytes by their digest.
 type Originals = HashMap<String, Vec<u8>>;
@@ -43,7 +43,9 @@ fn snapshot(url: &str) -> bool {
 
 // Match mapLocalImages in the bridge. The catalog requires literal image fields:
 // a form answer or dataModel update must never become a request to read a file.
-fn local_images<'a>(messages: &'a Value) -> Vec<(String, &'a str)> {
+pub(in crate::agentctl::service) fn image_fields<'a>(
+    messages: &'a Value,
+) -> Vec<(String, &'a str)> {
     let mut found = Vec::new();
     for (i, envelope) in messages.as_array().into_iter().flatten().enumerate() {
         for kind in ["createSurface", "updateComponents"] {
@@ -53,14 +55,7 @@ fn local_images<'a>(messages: &'a Value) -> Vec<(String, &'a str)> {
             for (j, node) in nodes.iter().enumerate() {
                 let mut visit = |field: String, value: &'a Value| {
                     let Some(url) = value.as_str() else { return };
-                    let lower = js_trim(url).to_ascii_lowercase();
-                    if !snapshot(url)
-                        && !["https://", "http://", "//", "data:", "blob:"]
-                            .iter()
-                            .any(|prefix| lower.starts_with(prefix))
-                    {
-                        found.push((format!("/{i}/{kind}/components/{j}/{field}"), url));
-                    }
+                    found.push((format!("/{i}/{kind}/components/{j}/{field}"), url));
                 };
                 match node["component"].as_str() {
                     Some("Image") => visit("url".into(), &node["url"]),
@@ -81,6 +76,32 @@ fn local_images<'a>(messages: &'a Value) -> Vec<(String, &'a str)> {
         }
     }
     found
+}
+
+fn local_images(messages: &Value) -> Vec<(String, &str)> {
+    image_fields(messages)
+        .into_iter()
+        .filter(|(_, url)| {
+            let lower = js_trim(url).to_ascii_lowercase();
+            !snapshot(url)
+                && !["https://", "http://", "//", "data:", "blob:"]
+                    .iter()
+                    .any(|prefix| lower.starts_with(prefix))
+        })
+        .collect()
+}
+
+/// Check the literal source before replacing a local path with a snapshot.
+pub(in crate::agentctl::service) fn check_room_images(messages: &Value) -> bool {
+    image_fields(messages).into_iter().all(|(_, url)| {
+        if super::is_http_url(url) {
+            return true;
+        }
+        let Some(path) = super::local_asset_path(url) else {
+            return false;
+        };
+        !snapshot(js_trim(url)) && !momo_remote::remote::attachments::sensitive(&path, false)
+    })
 }
 
 fn apply(messages: &mut Value, images: &Images) {
