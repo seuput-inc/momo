@@ -18,8 +18,8 @@ first and defer Cargo. Never rebuild the app workspace for a pilot.
 
 | Track | Baseline at `8c30da827` | Milestone 15 scope | Evidence required per unit |
 | --- | --- | --- | --- |
-| Rust | 0 isolated modules | Resolve package paths and inspect synthetic package trees from `scripts/verify-no-node.ts` | Targeted offline check, tests, formatting, Clippy, TS parity and one-line rebuild timings |
-| Blood | 68 modules, 39,855 comparisons, 136 native tests | Search query normalization, listbox navigation and keyboard geometry | Native build and tests, zero lint findings, TS parity and one-line check timing |
+| Rust | 0 isolated modules | Resolve resources and executables in synthetic package trees from `scripts/verify-no-node.ts` | Targeted offline check, tests, formatting, Clippy, TS parity and one-line rebuild timings |
+| Blood | 68 modules, 39,855 comparisons, 136 native tests | Search query normalization, listbox navigation, keyboard geometry and Markdown fences | Native build and tests, zero lint findings, TS parity and one-line check timing |
 
 The counts cover isolated pilots only. The app still uses its existing implementations.
 For a future Windows x64 run, use the native ZIP and prerequisites below on a Windows
@@ -483,3 +483,32 @@ The Blood timings use one check after changing one line in a warmed scratch copy
 | Blood | `list_target` · [listboxTarget](../src/renderer/lib/listbox-nav.ts) | 992 | 48.74 | advance six rows on PageDown |
 | Blood | `keyboard_room` · [keyboardInset and layoutKeyboardOpen](../src/renderer/lib/keyboard-inset.ts) | 1,600 | 58.70 | raise the layout loss threshold to 81 pixels |
 | Blood | `code_fence` · [insideCodeFence](../src/renderer/lib/list-continue.ts) | 875 | 52.41 | allow at most two leading spaces |
+| Rust | `layout` · [resourcesOf and executableOf](../scripts/verify-no-node.ts) | 144 | 129.98 | use Unicode lowercasing for the bundle suffix |
+
+### Rust package layout
+
+The [standalone crate](../native/blood/rust/Cargo.toml) has no third-party dependencies.
+Its input is a normalized package root. The integration test uses Bun on PATH and
+`MOMO_SCRATCH_DIR` to compare both paths without starting any app. Separate parents
+keep the case variants distinct on case-insensitive volumes. The cases include missing
+roots, renamed bundles, resources entries that are files, and both directory layouts.
+These are macOS arm64 measurements with 108 shell paths and 36 Windows-style executable
+paths. Native Windows testing and a recursive package inventory remain follow-ups.
+
+From the repository root, use the installed Rust 1.100.1 toolchain and keep the crate cache.
+
+```sh
+cargo check --offline --locked --manifest-path native/blood/rust/Cargo.toml -p momo-package-probe
+cargo test --offline --locked --manifest-path native/blood/rust/Cargo.toml -p momo-package-probe
+```
+
+In a fresh scratch copy of the manifest, lockfile and source with incremental compilation
+enabled, the initial check took 238.22 ms and the first `cargo test --lib` took 449.57 ms.
+After the single-line edit, the same commands took 129.98 ms and 460.88 ms respectively.
+Each number is one wall-clock sample including Cargo startup, excluding admission wait.
+The separate full crate test includes the TypeScript comparison.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 1 | 144 | 1 | 144 |
+| Blood | 4 | 4,067 | 72 | 43,922 |
