@@ -968,3 +968,4 @@ for synthetic nonnumeric keys. A null result denotes an omitted patch field.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | side_alias · [set-group-alias](../src/shared/sidebar-prefs.ts) | 128 | 40.38 | invert key match |
+| Blood | side_rename · [rename-project-group](../src/shared/sidebar-prefs.ts) | 192 | 37.74 | invert source match |

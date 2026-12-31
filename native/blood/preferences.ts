@@ -25,4 +25,17 @@ export function verifyPreferences(compare: Compare) {
 			}).groupAliases,
 		),
 	);
+
+	const renames = maps.flatMap(map =>
+		["", "A", "B", "한", " A ", "missing"].flatMap(from => values.map(to => ({ current: rows(map)!, from, to }))),
+	);
+	compare("side_rename", renames, q =>
+		rows(
+			sidebarPatch(readSidebarPrefs({ projectGroups: asMap(q.current) }), {
+				op: "rename-project-group",
+				from: q.from,
+				to: q.to,
+			}).projectGroups,
+		),
+	);
 }
