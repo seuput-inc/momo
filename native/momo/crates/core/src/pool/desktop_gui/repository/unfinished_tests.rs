@@ -397,6 +397,43 @@ async fn an_unproven_remote_copy_lets_no_folder_go_on_any_path() {
     assert!(!there(&tree) && !fixture.has_branch("dev"));
 }
 
+/// #1355: with no remote and no `main`, the rules compare with a local `master`. A worker merged only there stays,
+/// folder and branch, on every way a cleanup takes one, until `main` holds it.
+#[tokio::test]
+async fn a_worker_only_a_local_master_holds_stays_on_every_path() {
+    if !isolated("a_worker_only_a_local_master_holds_stays_on_every_path") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let base = &fixture.base;
+    sh(base, &["remote", "remove", "origin"]);
+    sh(base, &["branch", "-m", "main", "master"]);
+    let git = crate::git::run::test_support::git();
+    for name in ["hourly", "pressure", "close"] {
+        let tree = fixture.landed(name);
+        let branch = format!("momo/agent/{name}");
+        let (path, repo) = (tree.to_str().unwrap(), base.to_str().unwrap());
+        let merge = crate::disk::cleanup::merge_evidence(&git, path, Some(&branch), repo).await;
+        assert!(merge.unwrap().unwrap().head_in_default, "{name}");
+        let clean = async || match name {
+            "hourly" => fixture.hourly().await,
+            "pressure" => fixture.pressure().await,
+            _ => {
+                let worktree = json!({"baseCwd":base,"branch":branch,"path":tree});
+                let args = json!({"session":"worker","worktree":worktree});
+                let close = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
+                close.await.unwrap();
+            }
+        };
+        clean().await;
+        assert!(there(&tree) && fixture.has_branch(name), "{name}");
+        sh(base, &["branch", "main", "master"]);
+        clean().await;
+        assert!(!there(&tree) && !fixture.has_branch(name), "{name}");
+        sh(base, &["branch", "-D", "main"]);
+    }
+}
+
 /// #1355: only the session's own record says which folder a planned item means, and part of that record is damaged.
 #[tokio::test]
 async fn a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart() {
