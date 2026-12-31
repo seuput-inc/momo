@@ -355,8 +355,9 @@
 	height: 1.5rem;
 }
 
-html[data-input="touch"] .omp-composer-input:has(+ .omp-prompt-hint) {
-	padding-inline-end: 2.5rem;
+/* A narrow mouse window uses the phone shell, but still has a keyboard. */
+html[data-shell="phone"][data-input="mouse"] :is(.omp-next-chip, .omp-prompt-hint) kbd {
+	display: inline-flex;
 }
 
 /* The two runner-ups share one line. Their labels truncate before the shortcuts. */
@@ -381,7 +382,7 @@ html[data-input="touch"] .omp-composer-input:has(+ .omp-prompt-hint) {
 	align-items: center;
 	gap: var(--sc-space-2);
 	min-width: 0;
-	max-width: 100%;
+	max-width: min(100%, 52em);
 	height: var(--sc-control-sm);
 	padding-inline: var(--sc-space-3);
 	border: var(--sc-hairline) solid var(--sc-line);
@@ -403,6 +404,13 @@ html[data-input="touch"] .omp-composer-input:has(+ .omp-prompt-hint) {
 .omp-next-chip:focus-visible {
 	outline: 2px solid var(--sc-accent);
 	outline-offset: 1px;
+}
+
+.omp-next-chip-text {
+	min-width: 0;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .omp-next-chip kbd {

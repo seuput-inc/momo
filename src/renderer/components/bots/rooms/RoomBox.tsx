@@ -156,7 +156,7 @@ export function RoomBox({
 	const suggestion = useRoomLive(state => (state.room === key ? state.suggestion : undefined));
 	const candidates =
 		!onStop && !posting && away === undefined && suggestion?.seq === room.lastSeq ? suggestion.candidates : undefined;
-	const best = !text && !files.length ? candidates?.[0] : undefined;
+	const best = !touch && !text && !files.length ? candidates?.[0] : undefined;
 	const hintId = useId();
 	const chipsRef = useRef<NextPromptChipsHandle>(null);
 	const [caret, setCaret] = useState(text.length);
@@ -373,7 +373,7 @@ export function RoomBox({
 					</div>
 				</PopoverSurface>
 			)}
-			{candidates && candidates.length > 1 && (
+			{candidates && candidates.length > (touch ? 0 : 1) && (
 				<NextPromptChips
 					away={!!text || !!files.length}
 					candidates={candidates}
@@ -427,7 +427,7 @@ export function RoomBox({
 					focusField={focusField}
 					onRemove={id => removeRoomFile(room, id)}
 				/>
-				<div className="relative px-3 pt-2.5 pb-1" data-composer-field-row>
+				<div className={cx("px-3 pt-2.5 pb-1", best && "relative")} data-composer-field-row>
 					<textarea
 						aria-activedescendant={at >= 0 ? `${listId}-${at}` : undefined}
 						aria-autocomplete="list"
@@ -473,7 +473,7 @@ export function RoomBox({
 						role="combobox"
 						rows={1}
 					/>
-					{best && <PromptHint id={hintId} text={best} touch={touch} onPick={pick} />}
+					{best && <PromptHint id={hintId} />}
 				</div>
 				<div className="omp-composer-toolbar flex min-h-10 flex-nowrap items-center gap-0.5 px-1.5 pb-2">
 					<IconButton
