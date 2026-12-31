@@ -296,7 +296,7 @@ async fn group_tools_check_the_paired_bots_current_reach_even_with_a_stale_feed(
     }
     let make = json!({"action":"create","name":"Crew","members":["Sol","Uma"]});
     let denied = mini.room_error(&rex, make).await;
-    assert!(denied.contains("does not take messages"), "{denied}");
+    assert!(denied.contains("does not allow this operation"), "{denied}");
     assert!(mini.control.rooms().all().is_empty());
     mini.tool(&rex, json!({"action":"create","name":"Crew"}))
         .await;
@@ -748,24 +748,18 @@ async fn a_paired_room_tool_cannot_claim_to_be_the_owner() {
     });
     desk.tool(&home, args).await;
     assert_eq!(mini.last().author, desk.ids["Uma"]);
-    mini.until("refused", |team| team.turns() == [["Rex:failed"]])
-        .await;
-    assert_eq!(
-        mini.last().turns[0].error.as_deref(),
-        Some("Rex does not take messages from Desk.")
-    );
-    assert!(mini.questions("Rex").is_empty());
+    mini.working(&["Rex"], 1).await;
+    assert!(mini.questions("Rex")[0].contains("Uma: @Rex start"));
+    assert_eq!(mini.charged("Desk"), [format!("post:{rex}")]);
+    assert!(mini.charged("Mini").is_empty());
     // The owner's homeChat request and the agent's named message are distinct RPCs.
     let open = json!({"action":"homeChat","id":rex});
     let opened = desk.on("Mini", open).await;
     let home = mini.control.bot_named(rex).unwrap().home.unwrap();
     assert_eq!(opened["path"], home);
     for from_bot in [false, true] {
-        let error = mini
-            .control
-            .bot_home(rex, "Desk", None, from_bot)
-            .unwrap_err();
-        assert_eq!(error.message(), "This bot does not take messages from Desk");
+        let direct = mini.control.bot_home(rex, "Desk", None, from_bot).unwrap();
+        assert_eq!(direct["path"], home);
     }
 }
 

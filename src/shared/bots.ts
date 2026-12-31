@@ -88,11 +88,11 @@ export interface Bot extends Partial<BotAppearance> {
 	autoApprove: boolean;
 	/** The approval mode its chats start in (stock's `--approval-mode`); null starts them as any chat. Owner-only. */
 	chatApproval?: ApprovalMode | null;
-	/** Paired devices (by id) whose agents may message it; empty = this computer's only. */
+	/** Device grants for protected operations such as reading bot files and group transfers. */
 	reach: string[];
-	/** Absent with empty reach: legacy, denied until the owner chooses. False: explicit reach list. */
+	/** True extends those grants to every paired computer. Messaging is always allowed between paired computers. */
 	allPaired?: boolean;
-	/** First paired computer whose bot was refused while access was undecided. Local owner only. */
+	/** Old owner snapshots may include a pending request. No user action is required. */
 	legacyPeerRequest?: string;
 	/** Days an open item goes untouched before it reads as stale; null = never. */
 	staleDays: number | null;
@@ -124,10 +124,6 @@ export interface Bot extends Partial<BotAppearance> {
 	kickoffs?: string[];
 	/** The newest kickoff's turn ended without a word: its page offers Try again. */
 	kickoffSilent?: boolean;
-}
-
-export function canChooseLegacyPeers(bot: Bot): boolean {
-	return !bot.device && !bot.paused && bot.allPaired === undefined && bot.reach.length === 0;
 }
 
 /** Live activity of a running worker, read once on its host (`botHome`, #140). */
@@ -693,7 +689,6 @@ export const toBot = (bot: Pick<Bot, "id" | "device">) => ({ id: bot.id, device:
 export type BotsRequest =
 	| RoomTransferRequest
 	| { action: "get" }
-	| { action: "allowLegacyPeers"; ids: string[]; allow?: boolean }
 	| ({
 			action: "create";
 			/** The preview was automatic. The host can reassign it if another create took it first. */
@@ -942,7 +937,7 @@ export type ItemArtifactsAnswer<C extends ItemArtifactsCall> = C extends { actio
 
 /** What a paired host's bot settings read on its own computer; the row this computer keeps of it carries none of it. */
 export interface BotAccess {
-	/** Nobody chose yet who may ask this older bot: its own computer's window makes that first choice. */
+	/** The first device grant for this bot must be set on the owning computer. */
 	undecided: boolean;
 	skillProjects: string[];
 	/** Null = every MCP server of that computer. */
@@ -1020,7 +1015,7 @@ export interface BotsApi {
 	createFolder(name: string, device?: string): Promise<BotFolderPreview>;
 	createModels(device?: string): Promise<ModelRolesResult>;
 	deletePreview(request: BotTarget): Promise<BotDeletePreview>;
-	/** A paired host's bot: who and what may reach it, as that computer holds it. */
+	/** Permissions and resources for a bot on its own computer. */
 	access(id: string, device?: string): Promise<BotAccess>;
 	artifacts<C extends ItemArtifactsCall>(request: C): Promise<ItemArtifactsAnswer<C>>;
 	file(request: Omit<BotFileRequest, "action">): Promise<BotFile>;

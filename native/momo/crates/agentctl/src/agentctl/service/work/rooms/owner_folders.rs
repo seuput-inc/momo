@@ -152,7 +152,7 @@ impl AgentControl {
                 if recipient.id != bot.id || recipient.moving.is_some() {
                     return fail("The group recipient changed.");
                 }
-                Self::takes_messages(&recipient, None, None)?;
+                Self::takes_messages(&recipient)?;
             }
         }
         let plan = version((

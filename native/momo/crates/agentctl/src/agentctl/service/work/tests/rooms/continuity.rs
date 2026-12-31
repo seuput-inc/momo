@@ -546,20 +546,22 @@ async fn an_expired_login_without_a_pending_pick_still_reaches_turn_start_rotati
 }
 
 #[tokio::test]
-async fn a_paired_direct_message_recovers_on_the_owner_only_after_the_reach_check() {
+async fn a_paired_direct_message_recovers_on_the_owner_even_with_a_partial_reach_list() {
     let root = Scratch::new();
     login(&root, "chosen");
     let (team, _) = held(&root, unregistered(&root)).await;
     saved(&root, &team, true);
     let id = &team.ids["Ada"];
-    team.command(json!({"action":"update","id":id,"reach":["allowed"]}))
-        .await;
+    team.control.bots().change(id, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = vec!["listed".into()];
+    });
     let blocked = team
         .control
-        .message_bot_home("Ada", "denied", None, true)
+        .message_bot_home("Ada", "", None, true)
         .await
         .unwrap_err();
-    assert!(blocked.message().contains("does not take messages"));
+    assert!(blocked.message().contains("identify itself"));
     assert!(
         !team
             .asked
@@ -570,13 +572,13 @@ async fn a_paired_direct_message_recovers_on_the_owner_only_after_the_reach_chec
     );
     let answer = team
         .control
-        .message_bot_home("Ada", "allowed", None, true)
+        .message_bot_home("Ada", "unlisted", None, true)
         .await
         .unwrap();
     assert_eq!(answer["path"], "replacement-thread");
     let repeated = team
         .control
-        .message_bot_home("Ada", "allowed", None, true)
+        .message_bot_home("Ada", "listed", None, true)
         .await
         .unwrap();
     assert_eq!(repeated, answer);

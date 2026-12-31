@@ -9,9 +9,8 @@
 //!
 //! **A question goes to a leader once, ever.** `RoomRecord.reviews` is written with the post. What a bot already asked
 //! when it joins, when the group gets a leader or another one, or when this first runs stays with the owner; of a
-//! computer that is away then, what it says first once it is back. So does what a paired computer's bot asks while the
-//! leader takes no messages from that computer (`takes_all`), as a post from there would be refused; each question that
-//! goes to a leader here is one of that computer's requests for today, like such a post. So does what the leader
+//! computer that is away then, what it says first once it is back. Each question that goes to a leader here is one
+//! of the sending computer's requests for today. So does what the leader
 //! itself asks, a question that only rewords one the leader had, the next one on an item whose question the leader left
 //! to the owner, and one after `IN_A_ROW` on the same item, until the owner answers something there. A question waits,
 //! and is not used up, while the leader or the member is away or paused or the item is snoozed. The leader gets one at a
@@ -127,12 +126,10 @@ fn post_id(item: &str, question: u64) -> String {
     format!("review-{item}-{question}")
 }
 
-/// A member, whether it works now (its computer is there, it is not paused), whether the leader takes messages from its
-/// computer, and its open questions; None: its computer cannot say.
+/// A member, its availability and its open questions (None when its computer cannot say).
 struct Asking {
     member: Member,
     ready: bool,
-    taken: bool,
     asks: Option<Vec<Ask>>,
 }
 
@@ -190,14 +187,13 @@ fn next_review<'a>(
     for Asking {
         member,
         ready,
-        taken,
         asks,
     } in asking
     {
         let Some(asks) = asks else { continue };
         let bot = member.id.as_str();
         let mut known = room.reviews.get(bot).cloned().unwrap_or_default();
-        let owners = known.lead.is_empty() || lead == bot || !taken;
+        let owners = known.lead.is_empty() || lead == bot;
         lead.clone_into(&mut known.lead);
         let mut asks: Vec<&Ask> = asks.iter().collect();
         asks.sort_by_key(|ask| ask.question.id);
@@ -273,21 +269,13 @@ impl AgentControl {
             if self.room_writable(&room.id).is_err() {
                 continue;
             }
-            let mut asking: Vec<Asking> = self
+            let asking: Vec<Asking> = self
                 .room_members_of(room)
                 .into_iter()
                 .map(|member| self.asking(member, &own, now))
                 .collect();
             let ids: Vec<&str> = asking.iter().map(|one| one.member.id.as_str()).collect();
             let lead = leader(&room.reply_mode, &ids);
-            if let Some(lead) = lead.map(|at| asking[at].member.clone()) {
-                for one in &mut asking {
-                    one.taken = one.member.device.as_ref().is_none_or(|device| {
-                        self.takes_all(slice::from_ref(&lead), device, device)
-                            .is_ok()
-                    });
-                }
-            }
             let lead = lead.map(|at| &asking[at]);
             let posted = {
                 let mut rooms = self.rooms();
@@ -353,7 +341,6 @@ impl AgentControl {
             return Asking {
                 asks: Some(mine.map(|(_, ask)| ask.clone()).collect()),
                 ready,
-                taken: true,
                 member,
             };
         };
@@ -373,7 +360,6 @@ impl AgentControl {
         Asking {
             member,
             ready: online && !paused,
-            taken: true,
             asks,
         }
     }
@@ -427,9 +413,7 @@ impl AgentControl {
             .then(|| post.author.clone())
     }
 
-    /// Refuses to ask `member` about the post `seq` when that brings it a question of a paired computer's bot, or a post
-    /// that bot asks it by on its own, and a post from that computer would be refused: the member takes no messages from
-    /// it, or it has no request left today. A member on another computer is charged there.
+    /// Charge the paired sender for a review or standalone post. Remote members are charged on their host.
     pub(super) async fn asked_admitted(&self, room_id: &str, seq: u64, member: &Member) -> R<()> {
         let (bot, item, question) = if let Some((bot, review)) = self.review_of(room_id, seq) {
             (bot, review.item, review.question)
@@ -452,7 +436,6 @@ impl AgentControl {
         let Some((device, name)) = from else {
             return fail("The bot that asks is on no computer paired with this one.");
         };
-        self.takes_all(slice::from_ref(member), &device, &name)?;
         if member.device.is_some() {
             return Ok(());
         }
@@ -490,7 +473,6 @@ mod tests {
                 access: String::new(),
             },
             ready: true,
-            taken: true,
             asks: Some(vec![ask]),
         }]
     }

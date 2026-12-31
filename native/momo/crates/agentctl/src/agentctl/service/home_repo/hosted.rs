@@ -126,7 +126,7 @@ pub(super) fn pin(
             .all()
             .iter()
             .any(|other| other.id != bot.id && other.has_session(&peer.session))
-        || AgentControl::takes_messages(bot, Some(&peer.device), None).is_err()
+        || AgentControl::check_peer_access(bot, &peer.device, None).is_err()
         || !registered_home(state, bot, chat, &peer)
     {
         return Err(Error::Forbidden);

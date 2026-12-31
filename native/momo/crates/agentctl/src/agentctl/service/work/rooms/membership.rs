@@ -169,7 +169,7 @@ impl AgentControl {
     }
 
     /// A read-only question over host.bots.command. Only the target host knows which authenticated
-    /// device is asking and whether the bot still takes its messages. Never open a Home or send mail.
+    /// device is asking and whether the bot can join its group. Never open a Home or send mail.
     pub(in crate::agentctl::service::work) fn room_can_join(
         &self,
         request: &Value,
@@ -190,10 +190,10 @@ impl AgentControl {
             else {
                 return fail("That bot is gone.");
             };
-            Self::takes_messages(bot, Some(device), Some(device_name))?;
+            Self::check_peer_access(bot, device, Some(device_name))?;
             // A third computer may be the inviter. This can only add a restriction.
             if let Some(inviter) = request["also"].as_str() {
-                Self::takes_messages(bot, Some(inviter), None)?;
+                Self::check_peer_access(bot, inviter, None)?;
             }
             bot.name.clone()
         };
@@ -312,7 +312,7 @@ impl AgentControl {
             return Ok(json!({"room":group.id,"added":false}));
         }
         // Confirm that the actor is still reachable on the authenticated peer. On a third host
-        // the new member must take messages from both the group host and the inviting peer.
+        // the new member must allow both the group host and the inviting peer.
         tokio::try_join!(
             self.check_candidate(&actor, &group.id, None),
             self.check_candidate(&member, &group.id, Some(device))
@@ -321,11 +321,7 @@ impl AgentControl {
         self.check_selection(&actor)?;
         self.check_selection(&member)?;
         if member.host.is_none() {
-            Self::takes_messages(
-                &self.bot_named(&member.id)?,
-                Some(device),
-                Some(device_name),
-            )?;
+            Self::check_peer_access(&self.bot_named(&member.id)?, device, Some(device_name))?;
         }
         let added = self.append_member(&group, &actor.id, &member)?;
         Ok(json!({"room":group.id,"added":added}))
@@ -402,7 +398,7 @@ impl AgentControl {
         self.free_for(group.device(), &group.id, &ids)?;
         self.selection_online(&group)?;
         if let Some((device, host)) = &group.host {
-            Self::takes_messages(&self.bot_named(&bot.id)?, Some(device), Some(host))?;
+            Self::check_peer_access(&self.bot_named(&bot.id)?, device, Some(host))?;
         }
         let name = group.label();
         let labels = members.iter().map(Selection::label).collect::<Vec<_>>();
@@ -469,7 +465,7 @@ impl AgentControl {
         }
 
         let added = if let Some((device, host)) = &group.host {
-            Self::takes_messages(&self.bot_named(&bot.id)?, Some(device), Some(host))?;
+            Self::check_peer_access(&self.bot_named(&bot.id)?, device, Some(host))?;
             drop(lifecycle);
             self.invite_on(&group, device, &bot.id, &members[0]).await?
         } else {

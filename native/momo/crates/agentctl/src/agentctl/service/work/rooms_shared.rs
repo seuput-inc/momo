@@ -8,7 +8,7 @@
 //!   answers with the group's id. Nothing of it is written here: the owner's next feed brings it.
 //! - A new group whose bots are all on one connected computer that shares its groups is made there ([`room_home`]).
 //! - A bot is in one group at most on whichever computers: this one's groups and the last copy of every host's count.
-//! - A device's post asks only members that take messages from that device, whoever's computer the group is on.
+//! - Every paired computer can message group members. Membership and quota checks still apply.
 //!
 //! [`room_home`]: AgentControl::room_home
 
@@ -178,17 +178,9 @@ pub(super) fn members_of(room: &Value) -> impl Iterator<Item = &str> {
     members.filter_map(Value::as_str)
 }
 
-/// Whether the bot takes messages from the paired device `device`, by its own record or a host's row of it.
-fn reaches(
-    all_paired: bool,
-    reach: impl IntoIterator<Item = impl AsRef<str>>,
-    device: &str,
-) -> bool {
-    all_paired || reach.into_iter().any(|known| known.as_ref() == device)
-}
-
+/// Additional paired permissions for files, hosted Home, invitations and transfers.
 pub(super) fn takes_from(bot: &BotRecord, device: &str) -> bool {
-    reaches(bot.all_paired == Some(true), &bot.reach, device)
+    bot.all_paired == Some(true) || bot.reach.iter().any(|known| known == device)
 }
 
 /// A snapshot so the pool can walk openers without holding a journal lock.
@@ -536,15 +528,7 @@ impl AgentControl {
     }
 
     /// The paired device `device` changes a group of this computer, as its owner does here.
-    pub(super) async fn room_from(
-        &self,
-        mut request: Value,
-        device: &str,
-        device_name: &str,
-    ) -> R<Value> {
-        if device.is_empty() {
-            return fail("The computer did not say which device this is.");
-        }
+    pub(super) async fn room_from(&self, mut request: Value, device: &str) -> R<Value> {
         match request["action"].as_str() {
             Some("roomFolderPlan") => {
                 return self.owner_folder_plan(&request, Some(device));
@@ -558,7 +542,7 @@ impl AgentControl {
                 request["attachments"] = request["uploadedFiles"].take();
             }
             Some("roomAttachmentCheck") => {
-                return match self.room_attachment_check(&request, device, device_name) {
+                return match self.room_attachment_check(&request, device) {
                     Err(error) if error.has_code(super::room_files::WAIT_FOR_ROSTER) => {
                         Ok(json!({"room":request["room"],"waitingForRoster":true}))
                     }
@@ -566,14 +550,10 @@ impl AgentControl {
                 };
             }
             Some("roomAttachmentStep") => {
-                return self
-                    .room_attachment_step(request, device, device_name)
-                    .await;
+                return self.room_attachment_step(request, device).await;
             }
             Some("roomAttachmentPost") => {
-                return self
-                    .receive_folder_post(&request, device, device_name)
-                    .await;
+                return self.receive_folder_post(&request, device).await;
             }
             _ => {}
         }
@@ -623,35 +603,5 @@ impl AgentControl {
             .iter()
             .filter(|member| member.device.is_none())
             .count() as u64)
-    }
-
-    /// Refuses the post of the paired device `device` when one of `asked` takes no messages from it. A member on a
-    /// third computer is known by that computer's row, so the group's owner never passes on what it would refuse.
-    pub(super) fn takes_all(&self, asked: &[Member], device: &str, device_name: &str) -> R<()> {
-        for member in asked {
-            let takes = match member.device.as_deref() {
-                None => self
-                    .bots()
-                    .find(&member.id)
-                    .is_some_and(|bot| takes_from(bot, device)),
-                Some(own) if own == device => true,
-                Some(_) => self
-                    .across()
-                    .copies
-                    .bot(&member.id)
-                    .is_some_and(|(_, row)| {
-                        let reach = row["reach"].as_array().into_iter().flatten();
-                        let reach = reach.filter_map(Value::as_str);
-                        reaches(row["allPaired"] == true, reach, device)
-                    }),
-            };
-            if !takes {
-                return refuse(
-                    "room_bot_reach",
-                    format!("{} does not take messages from {device_name}.", member.name),
-                );
-            }
-        }
-        Ok(())
     }
 }

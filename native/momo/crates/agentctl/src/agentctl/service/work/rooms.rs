@@ -122,8 +122,6 @@ fn access(bot: &BotRecord) -> String {
         bot.moving.is_some(),
         bot.auto_approve,
         &bot.chat_approval,
-        &bot.reach,
-        bot.all_paired,
         &bot.host_mcp,
         &bot.skill_projects,
     ))
@@ -149,13 +147,7 @@ impl Member {
             device: Some(device.to_owned()),
             offline: false,
             role: text("specialty").filter(|role| !role.is_empty()),
-            access: version((
-                &bot["paused"],
-                &bot["autoApprove"],
-                &bot["chatApproval"],
-                &bot["reach"],
-                &bot["allPaired"],
-            )),
+            access: version((&bot["paused"], &bot["autoApprove"], &bot["chatApproval"])),
         })
     }
 }

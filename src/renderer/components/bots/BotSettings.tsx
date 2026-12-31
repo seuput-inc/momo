@@ -1,14 +1,13 @@
 /**
  * A bot's settings (Orca's `settings-view/BotSettingsView.tsx` and `BotSettingsRoot.tsx:225-380`): one view the bot
- * page's Settings tab and Settings › Bots both show (FK-B49), with drill-in pages for its soul, its memory and who can
- * ask it. Escape on a page goes back.
+ * page's Settings tab and Settings › Bots both show (FK-B49), with drill-in pages for its soul, its memory and paired
+ * permissions. Escape on a page goes back.
  *
  * - Root: name, activity, folder, schedules, items, access, package and deletion.
  * - Soul and Memory (`BotSoulEditor.tsx`, `BotFileChangedNotice.tsx`, FK-B21, FS72, FS73, FK-B22): read or edit the
  *   file; saved on Save or ⌘S; a file changed on disk under an edit asks Keep mine or Use theirs; Memory lists its
  *   topic files and the archive.
- * - Who can ask (`BotPairedServersWhoCanAsk.tsx:1-201`, `BotAccessReach.tsx`, FK-B33): the devices paired with this
- *   computer whose agents may message the bot, and the summary of who can ask it.
+ * - Paired device permissions: additional access to files, Home and group operations.
  *
  * - Connectors (`BotConnectors.tsx`, FS79): where people can ask the bot (its Slack app, GitHub repositories, Linear
  *   workspace, Google calendar) and who may. Sharing stays a local package file (`sharing/bot-package-archive.ts`);
@@ -378,12 +377,13 @@ function BotSettingsRoot({
 						bot.allPaired
 							? t("bots.access.allPaired")
 							: bot.reach.length > 0
-								? String(bot.reach.length + 1)
-								: t("bots.access.onlyYou")
+								? String(bot.reach.length)
+								: t("bots.access.none")
 					}
 					onClick={() => onPage("access")}
 					page
 					title={t("bots.access.title")}
+					buttonProps={{ "data-bot-access-open": "" }}
 				/>
 				<SettingsRow
 					icon={BookOpen}
@@ -652,7 +652,7 @@ function BotFilePage({ bot, file, onBack }: { bot: Bot; file: BotDraftFile; onBa
 	);
 }
 
-/** Who can ask the bot: the owner always, and the devices paired with its computer the owner lets in (`reach`). */
+/** These grants cover protected resources. A paired computer can always send messages. */
 function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 	const t = useT();
 	const { access, failed, reload } = useBotAccess(bot);
@@ -660,7 +660,7 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 	const hostName = useBotHostName(bot.device);
 	const peers = access?.peers ?? [];
 	// An older bot nobody chose for yet: its own computer's window makes that first choice.
-	const locked = bot.device !== undefined && access?.undecided !== false;
+	const locked = (bot.device !== undefined || !!webRuntime()) && access?.undecided !== false;
 	const allowed = bot.allPaired ? peers.map(peer => peer.deviceId) : bot.reach;
 	const names = allowed.map(id => peers.find(peer => peer.deviceId === id)?.name ?? id);
 	const toggle = (deviceId: string, on: boolean) =>
@@ -669,14 +669,15 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 		<div className="flex flex-col gap-3 p-4" data-bot-access>
 			<PageHead onBack={onBack} title={t("bots.access.title")} />
 			<Card data-bot-access-summary padding="md">
-				<p className="text-sc-sm text-(--sc-text)">
+				<p className="text-sc-sm text-(--sc-text)">{t("bots.access.hint", { bot: bot.name })}</p>
+				<p className="mt-2 text-sc-sm text-(--sc-text-muted)">
 					{bot.allPaired
 						? t("bots.access.allPaired")
 						: names.length === 0
-							? t("bots.access.summaryYou", { bot: bot.name })
-							: t("bots.access.summary", { bot: bot.name, devices: names.join(", ") })}
+							? t("bots.access.none")
+							: t("bots.access.summary", { devices: names.join(", ") })}
 				</p>
-				{(bot.allPaired || names.length > 0) && (
+				{(bot.allPaired || names.length > 0 || (!locked && access?.undecided)) && (
 					<Button
 						className="mt-2"
 						disabled={locked}
@@ -684,15 +685,17 @@ function BotAccessPage({ bot, onBack }: { bot: Bot; onBack: () => void }) {
 						size="sm"
 						variant="ghost"
 					>
-						{t("bots.access.onlyMe")}
+						{access?.undecided ? t("bots.access.keepNone") : t("bots.access.clear")}
 					</Button>
 				)}
 			</Card>
 			<SectionLabel>
 				{bot.device ? t("bots.access.devicesOf", { host: hostName }) : t("bots.access.devices")}
 			</SectionLabel>
-			{bot.device && access?.undecided && (
-				<Banner variant="neutral">{t("bots.access.undecided", { host: hostName })}</Banner>
+			{locked && access?.undecided && (
+				<Banner variant="neutral">
+					{bot.device ? t("bots.access.undecided", { host: hostName }) : t("bots.access.undecidedHere")}
+				</Banner>
 			)}
 			{!access ? (
 				failed && (
