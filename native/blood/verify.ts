@@ -59,6 +59,7 @@ import { verifyPreview } from "./preview";
 import { verifyReading } from "./reading";
 import { sequenceCases } from "./sequence";
 import { verifyTerminal } from "./terminal";
+import { verifyTiming } from "./timing";
 
 const local = join(import.meta.dir, ".local");
 const scratch = process.env.MOMO_SCRATCH_DIR;
@@ -814,6 +815,7 @@ verifyPictures(compare);
 verifyPreview(compare);
 verifyReading(compare);
 verifyTerminal(compare);
+verifyTiming(compare);
 verifyColors(compare);
 verifyContracts(compare);
 await verifyFormats(compare);

@@ -755,3 +755,12 @@ At the start, 11 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 7,236 | 117 | 89,680 |
+
+## Milestone 25
+
+[Timing fixtures](../native/blood/timing.ts) use synthetic timestamps and
+nonnegative integer retry counts. No timers or network requests are started.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | poll_delay · [backoff](../src/renderer/lib/github-freshness.ts), [usagePollDelay](../src/renderer/lib/usage-reports.ts) | 16 | 27.73 | triple the delay |
