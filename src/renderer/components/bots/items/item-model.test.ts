@@ -38,6 +38,25 @@ function item(number: number, patch: Partial<Item> = {}): Item {
 }
 
 describe("groupItems", () => {
+	it("walks questions, live work, other work, review and merge before ordinary waits", () => {
+		const groups = groupItems(
+			[
+				item(1, { status: "waiting" }),
+				item(2, { status: "working", stage: "merge" }),
+				item(3, { status: "working", stage: "review" }),
+				item(4, { status: "working" }),
+				item(5, { status: "working", events: [event(7, "bot")] }),
+				item(6, { status: "needs_you" }),
+				item(7),
+				item(8, { status: "done" }),
+			],
+			() => 5,
+			NOW,
+			row => (row.number === 4 ? "running" : undefined),
+		);
+		expect(walkOrder(groups)).toEqual(["i6", "i4", "i5", "i3", "i2", "i1", "i7", "i8"]);
+	});
+
 	it("keeps stale and snoozed items in their groups, done last, and puts unseen first within a group", () => {
 		const later = new Date(NOW + 3_600_000).toISOString();
 		const groups = groupItems(
@@ -137,8 +156,8 @@ describe("formatSnooze", () => {
 	});
 });
 
-it("projects the six board groups without changing the assigned status", () => {
-	expect(ITEM_GROUPS).toEqual(["waiting", "working", "review", "merge", "planned", "done"]);
+it("projects the board groups without changing the assigned status", () => {
+	expect(ITEM_GROUPS).toEqual(["needs_you", "working", "review", "merge", "waiting", "planned", "done"]);
 	expect(displayStatus("working")).toBe("working");
 	expect(displayStatus("working", "running", false, true)).toBe("waiting");
 	expect(itemReason("working", "running", true, key => key)).toBe("bots.items.paused");
@@ -157,9 +176,10 @@ it("projects the six board groups without changing the assigned status", () => {
 });
 
 it("uses only the six localized status names across board groups", () => {
-	const names = (locale: Record<string, string>) => ITEM_GROUPS.map(status => statusName(status, key => locale[key]));
-	expect(names(botItemsKo)).toEqual(["대기", "진행중", "검토중", "병합대기", "예정", "완료"]);
-	expect(names(botItemsEn)).toEqual(["Waiting", "In progress", "In review", "Ready to merge", "Planned", "Done"]);
+	const names = (locale: Record<string, string>) =>
+		ITEM_GROUPS.filter(status => status !== "needs_you").map(status => statusName(status, key => locale[key]));
+	expect(names(botItemsKo)).toEqual(["진행중", "검토중", "병합대기", "대기", "예정", "완료"]);
+	expect(names(botItemsEn)).toEqual(["In progress", "In review", "Ready to merge", "Waiting", "Planned", "Done"]);
 	expect(statusName("needs_you", key => botItemsKo[key])).toBe("대기");
 	expect(statusName("canceled", key => botItemsKo[key])).toBe("");
 });

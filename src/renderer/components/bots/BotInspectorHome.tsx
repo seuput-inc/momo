@@ -372,11 +372,10 @@ export function BotInspectorHome({
 	const [earlier, setEarlier] = useState(false);
 	const list = useHomeItems(bot, { active: !opened, earlier });
 	const { epoch, home, needs, done, unlinkedWorkers, unlinkedTitle, online, atWork: workingRow } = list;
-	// Keep the entire Waiting group together when questions pin it above the phone's fold.
-	const firstOther = list.rest.findIndex(item => list.groupOf(item) !== "waiting");
-	const pinned =
-		needs.length > 0 || list.rest[0]?.status === "needs_you" || (sheet && list.rest.length > 0 && firstOther < 0);
-	const boundary = pinned ? (firstOther < 0 ? list.rest.length : firstOther) : 0;
+	// Only reminders follow the questions above the fold. Keep a waiting-only phone sheet visible too.
+	const onlyWaiting = sheet && needs.length === 0 && list.rest.every(item => list.groupOf(item) === "waiting");
+	const boundary = onlyWaiting ? list.rest.length : list.rest.findLastIndex(item => item.status === "needs_you") + 1;
+	const pinned = needs.length > 0 || boundary > 0;
 	const waiting = list.rest.slice(0, boundary);
 	const rest = boundary ? list.rest.slice(boundary) : list.rest;
 
