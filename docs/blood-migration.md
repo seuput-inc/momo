@@ -738,3 +738,4 @@ translation keys and counts directly. Numeric spans use safe integer counts.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | window_name · [usageWindowName](../src/renderer/lib/usage-labels.ts) | 102 | 29.57 | require three bytes |
+| Blood | limit_label · [usageLimitLabel](../src/renderer/lib/usage-labels.ts) | 1,120 | 34.11 | invert empty label guard |
