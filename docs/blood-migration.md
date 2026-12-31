@@ -524,3 +524,17 @@ Timings below measure a single edit in a warmed scratch copy on macOS arm64.
 | Blood | render_tail · [renderableTail](../src/renderer/lib/streaming-markdown.ts) | 1,320 | 26.08 | marker digit limit 9 to 8 |
 | Blood | stream_fences · [openFenceStart and closed ranges](../src/renderer/lib/streaming-markdown.ts) | 1,084 | 70.34 | count LF as two units |
 | Blood | stream_blocks · [segmentStreamingMarkdown](../src/renderer/lib/streaming-markdown.ts) | 2,569 | 29.10 | list indentation limit 3 to 2 |
+| Blood | list_edit · [continueList](../src/renderer/lib/list-continue.ts) | 7,240 | 34.15 | increase ordered markers by two |
+
+The streaming and composer pilots share the fence scanner and keep their different
+rules for backticks in the opener's info string. Offsets count UTF-16 units. Tests
+cover partial list markers, selection boundaries and display math. Blood 0.0.28
+escapes a dollar sign by doubling it, so the literal `"$$$$"` matches two dollars.
+
+After the fourth Blood push, 13 jobs were waiting for heavy checks. The fifth
+pilot therefore used Blood. The next Rust utility moves to milestone 17.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 12,245 | 77 | 56,167 |

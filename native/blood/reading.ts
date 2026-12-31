@@ -1,4 +1,5 @@
 import { chromeLayout, chromeViewer } from "../../src/renderer/lib/chrome-layout";
+import { continueList } from "../../src/renderer/lib/list-continue";
 import { openFenceStart, renderableTail, segmentStreamingMarkdown } from "../../src/renderer/lib/streaming-markdown";
 import type { Compare } from "./verify";
 
@@ -94,4 +95,23 @@ export function verifyReading(compare: Compare) {
 		for (const char of sample) documents.add((prefix += char));
 	}
 	compare("stream_blocks", [...documents], segmentStreamingMarkdown);
+
+	const edits = [];
+	for (const prefix of ["", "🧭\n", "~~~md\n", "```x`\n", "~~~\ncode\n~~~\n"]) {
+		for (const marker of ["- ", "\t*\t", "  +  ", "09) ", "999999999. ", "1234567890) ", "-x ", "１. "]) {
+			for (const body of ["", "a🧭b", "[ ]", "[X]\t글", "[x] ", "[x]no", "[z] a", "\u3000", "[]", "🧭"]) {
+				const line = prefix + marker + body;
+				const text = line + "\nnext";
+				const first = prefix.length + marker.length;
+				for (const start of new Set([-1, prefix.length, first - 1, first, line.length - 1, line.length])) {
+					for (const end of new Set([start, line.length, line.length + 1])) edits.push({ text, start, end });
+				}
+				edits.push(
+					{ text: line, start: first, end: first - 1 },
+					{ text: line, start: first, end: line.length + 1 },
+				);
+			}
+		}
+	}
+	compare("list_edit", edits, ({ text, start, end }) => continueList(text, start, end));
 }

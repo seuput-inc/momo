@@ -1,0 +1,85 @@
+namespace pilots.list_edit
+
+@derive(std.Json)
+struct Selection { text: str, start: i64, end: i64 }
+
+@derive(std.Json)
+struct Edit { from: u64, to: u64, insert: str, caret: u64 }
+
+fn skip_gap(line: str, start: u64) -> u64 {
+    let at = start
+    while at < line.len() && pilots.render_tail.gap(line.byte(at)) { at += 1 }
+    at
+}
+
+fn task(line: str, at: u64) -> bool {
+    if at + 3 > line.len() || line.byte(at) != 91 || line.byte(at + 2) != 93 { return false }
+    let mark = line.byte(at + 1)
+    if mark != 32 && mark != 88 && mark != 120 { return false }
+    at + 3 == line.len() || pilots.render_tail.gap(line.byte(at + 3))
+}
+
+fn append_marker(mut insert: str, token: str) {
+    if pilots.render_tail.bullet(token) {
+        insert.push(token)
+        return
+    }
+    let number: u64 = 0
+    let last = token.len() - 1
+    for i in 0..last { number = number * 10 + (token.byte(i) - 48).to_u64() }
+    insert.push("${number + 1}${token[last..token.len()]}")
+}
+
+fn edit(input: Selection) -> Option<Edit> {
+    if input.start < 0 || input.end < input.start { return .None }
+    let start = input.start.to_u64()
+    let end = input.end.to_u64()
+    let offset: u64 = 0
+    let fence = pilots.code_fence.Fence {}
+    for line in input.text.split("\n") {
+        let limit = offset + std.utf16.utf8_to_utf16(line).len()
+        if start > limit {
+            offset = limit + 1
+            fence = pilots.code_fence.advance(line, fence, false)
+            continue
+        }
+        if end > limit || fence.width > 0 { return .None }
+        let first = skip_gap(line, 0)
+        let last = first
+        while last < line.len() && !pilots.render_tail.gap(line.byte(last)) { last += 1 }
+        let token = line[first..last]
+        if last == line.len() || !pilots.render_tail.list_marker(token) { return .None }
+        let gap_end = skip_gap(line, last)
+        let box = task(line, gap_end)
+        let body = if box { skip_gap(line, gap_end + 3) } else { gap_end }
+        // The marker, indentation and task box are all ASCII.
+        if start < offset + body { return .None }
+        if end == limit && pilots.js_text.trim(line[body..line.len()]).is_empty() {
+            return .Some(Edit { from: offset, to: limit, insert: "", caret: offset })
+        }
+        let insert = "\n"
+        insert.push(line[0..first])
+        append_marker(mut insert, token)
+        insert.push(line[last..gap_end])
+        if box { insert.push("[ ] ") }
+        let caret = start + insert.len()
+        return .Some(Edit { from: start, to: end, insert: move insert, caret: caret })
+    }
+    .None
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Selection, Option<Edit>>(edit)?
+}
+
+test "increment numbers and reset task boxes at UTF-16 selection offsets" {
+    let result = edit(Selection { text: "🧭\n09) [X] text", start: 11, end: 13 })
+    assert result is .Some(value) && value.insert == "\n10) [ ] " && value.caret == 20
+}
+
+test "end an empty task or leave fenced and multiline selections alone" {
+    let result = edit(Selection { text: "a\n- [ ]", start: 7, end: 7 })
+    assert result is .Some(value) && value.from == 2 && value.insert == ""
+    assert edit(Selection { text: "~~~\n- a", start: 7, end: 7 }) is .None
+    assert edit(Selection { text: "- a\n- b", start: 3, end: 5 }) is .None
+}

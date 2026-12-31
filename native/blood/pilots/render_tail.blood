@@ -14,6 +14,12 @@ pub fn numbered(token: str) -> bool {
     true
 }
 
+pub fn bullet(token: str) -> bool { token == "-" || token == "*" || token == "+" }
+
+pub fn list_marker(token: str) -> bool {
+    bullet(token) || ((token.ends_with(".") || token.ends_with(")")) && numbered(token))
+}
+
 fn marker(c: u8) -> bool {
     // - * + = # > _ ~ ` |
     c == 45 || c == 42 || c == 43 || c == 61 || c == 35 ||
