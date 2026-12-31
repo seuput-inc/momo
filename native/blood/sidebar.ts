@@ -29,4 +29,16 @@ export function verifySidebar(compare: Compare) {
 			sidebarPatch(readSidebarPrefs({ groupOrder: q.current }), { op: "set-group-order", order: q.order })
 				.groupOrder ?? null,
 	);
+
+	const batches = permutations.flatMap(q => [true, false].map(archived => ({ ...q, archived })));
+	compare(
+		"side_archive",
+		batches,
+		q =>
+			sidebarPatch(readSidebarPrefs({ archivedSessions: q.current }), {
+				op: "set-sessions-archived",
+				ids: q.order,
+				archived: q.archived,
+			}).archivedSessions ?? null,
+	);
 }

@@ -943,3 +943,4 @@ preferences in memory. Each membership case checks all three list fields.
 | --- | --- | ---: | ---: | --- |
 | Blood | side_membership · [sidebarPatch · pins and hidden agents](../src/shared/sidebar-prefs.ts) | 310 | 32.21 | invert membership check |
 | Blood | side_order · [sidebarPatch · set-group-order](../src/shared/sidebar-prefs.ts) | 1,085 | 39.51 | combine exclusions with AND |
+| Blood | side_archive · [sidebarPatch · set-sessions-archived](../src/shared/sidebar-prefs.ts) | 2,170 | 35.08 | swap archive and restore |
