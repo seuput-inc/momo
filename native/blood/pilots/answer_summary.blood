@@ -1,0 +1,42 @@
+namespace pilots.answer_summary
+
+@derive(std.Json)
+struct Group { labels: Vec<str>, answers: Vec<pilots.answer_words.Answer> }
+
+@derive(std.Json)
+struct Summary { count: u64, total: u64, text: Option<str> }
+
+fn summarize(g: Group) -> Summary {
+    let total = g.labels.len()
+    let count: u64 = 0
+    let lines = Vec.new<str>()
+    for i in 0..g.answers.len() {
+        let words = pilots.answer_words.words(g.answers[i])
+        if words.is_empty() { continue }
+        count += 1
+        if i >= total { continue }
+        if total > 1 {
+            let label = g.labels[i]
+            lines.push("${label} → ${words}")
+        } else { lines.push(words) }
+    }
+    let text: Option<str> = if lines.len() == 0 { .None } else { .Some(std.text.join(lines, "\n")) }
+    Summary { count, total, text }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Group, Summary>(summarize)?
+}
+
+test "no response produces no comment" {
+    assert summarize(Group { labels: ["Q"], answers: [] }).text == .None
+}
+
+test "excess answers affect progress only" {
+    let group = Group { labels: ["Q"], answers: [
+        pilots.answer_words.Answer { picks: ["A"], text: "" },
+        pilots.answer_words.Answer { picks: [], text: "B" }
+    ] }
+    let result = summarize(group)
+    assert result.count == 2 && result.total == 1 && result.text == .Some("A")
+}

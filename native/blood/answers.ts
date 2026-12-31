@@ -1,8 +1,11 @@
 import {
 	answerOf,
+	answerProgress,
+	answersText,
 	answerWords,
 	type DecisionAnswer,
 	picksOf,
+	questionLine,
 	togglePick,
 	withRecommendations,
 	writeAnswer,
@@ -46,4 +49,26 @@ export function verifyAnswers(compare: Compare) {
 			])[0] ?? null,
 		),
 	);
+
+	const groups: Answer[][] = [[]];
+	for (const a of samples) {
+		groups.push([a]);
+		for (const b of [samples[0], samples[3], samples[24], samples[37]]) groups.push([a, b]);
+	}
+	const headings = ["**First**", "- 둘째", "3. Last"];
+	const summaries = groups.flatMap(answers =>
+		[1, 2, 3].map(n => ({ answers, labels: headings.slice(0, n).map(questionLine) })),
+	);
+	compare("answer_summary", summaries, ({ answers, labels }) => {
+		const question = {
+			text: headings[0],
+			options: [],
+			decisions:
+				labels.length === 1
+					? undefined
+					: headings.slice(0, labels.length).map(question => ({ question, options: [] })),
+		};
+		const values = answers.map(original);
+		return { ...answerProgress(question, values), text: answersText(question, values) };
+	});
 }

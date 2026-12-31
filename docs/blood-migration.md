@@ -792,3 +792,17 @@ union as picks and written text. They use synthetic questions only.
 | Blood | answer_toggle · [togglePick](../src/renderer/components/bots/items/item-model.ts) | 448 | 32.14 | invert new option guard |
 | Blood | answer_write · [writeAnswer](../src/renderer/components/bots/items/item-model.ts) | 896 | 39.86 | require both retention conditions |
 | Blood | answer_recommend · [withRecommendations](../src/renderer/components/bots/items/item-model.ts) | 784 | 47.83 | allow index at length |
+| Blood | answer_summary · [answerProgress and answersText](../src/renderer/components/bots/items/item-model.ts) | 843 | 33.98 | require three questions for labels |
+
+Recommendation cases cover one decision at a time with nonnegative indices
+or no recommendation. TypeScript prepares plain question labels. Progress
+counts every nonempty answer, while the comment includes only answers with
+a matching question. No comments are sent.
+
+At the start, 18 jobs were waiting for heavy checks and the internal SSD had
+11,944,540 KiB available. Rust work moves to milestone 27.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 3,027 | 127 | 94,988 |
