@@ -631,3 +631,20 @@ the renderer's pure functions. They never open a terminal or send keystrokes.
 | Blood | terminal_font · [clampFontScale and fontSizeFor](../src/renderer/lib/terminal-keys.ts) | 304 | 32.43 | change base font to 13 px |
 | Blood | key_rank · [keysByUse](../src/renderer/lib/terminal-keys.ts) | 224 | 54.69 | reverse frequency order |
 | Blood | terminal_shortcut · [optionWordMotion and zoomKey](../src/renderer/lib/terminal-keys.ts) | 2,240 | 33.36 | invert primary Ctrl condition |
+| Blood | terminal_mods · [controlCharacter, isSingleKey and applyModifiers](../src/renderer/lib/terminal-keys.ts) | 1,124 | 31.33 | change lowercase Ctrl offset to 95 |
+
+Cell width uses the leading Unicode scalar. Font samples represent a non-finite
+percentage as null. Key counts are optional nonnegative integers in the order
+of the TypeScript key bar. The ranking returns indices to distinguish ties.
+Shortcut fixtures exercise both platforms and all 16 modifier combinations.
+The Ctrl mapping uses the first UTF-16 unit after uppercasing. Tests include
+every non-ASCII BMP character the reference maps to a control character,
+alongside ASCII, emoji, escape sequences and multi-character input.
+
+At the start, 12 jobs were waiting for heavy checks. The internal SSD had
+6,948,128 KiB available. Rust work moves to milestone 21.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,109 | 97 | 68,633 |

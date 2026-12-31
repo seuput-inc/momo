@@ -1,0 +1,66 @@
+namespace pilots.terminal_mods
+
+@derive(std.Json)
+struct Input { data: str, ctrl: bool = false, alt: bool = false }
+
+@derive(std.Json)
+struct Result { control: Option<str>, single: bool, output: str }
+
+fn control(text: str) -> Option<str> {
+    if std.utf16.utf8_to_utf16(text).len() != 1 { return .None }
+    // JS takes just the first code unit of the uppercase expansion.
+    let c: u32 = std.text.decode_char(text, 0).c
+    let code: u32 = if c >= 64 && c <= 95 { c - 64 }
+        else if c >= 97 && c <= 122 { c - 96 }
+        else { match c {
+            32 | 50 => 0,
+            63 => 127,
+            0xdf | 0x17f | 0xfb05 | 0xfb06 => 19,
+            0x131 => 9,
+            0x1f0 => 10,
+            0x1e96 => 8,
+            0x1e97 => 20,
+            0x1e98 => 23,
+            0x1e99 => 25,
+            0x1e9a => 1,
+            0xfb00 | 0xfb01 | 0xfb02 | 0xfb03 | 0xfb04 => 6,
+            _ => { return .None },
+        } }
+    let out = ""
+    out.push_char(std.text.Char(code))
+    .Some(move out)
+}
+
+fn apply(input: Input) -> Result {
+    let text = input.data
+    let one = !text.is_empty() && std.text.decode_char(text, 0).len == text.len()
+    let cursor = text.len() == 3 && text.starts_with("\x1b[") &&
+        "ABCDHF".contains(text[2..3])
+    let single = one || cursor || text == "\x1b[ " || text == "\x1b[5~" || text == "\x1b[6~"
+    let mapped = control(text)
+    let output = text.clone()
+    if cursor && (input.ctrl || input.alt) {
+        let parameter: u64 = if input.ctrl { if input.alt { 7 } else { 5 } } else { 3 }
+        let suffix = text[2..3]
+        output = "\x1b[1;${parameter}${suffix}"
+    } else if one {
+        if input.ctrl && mapped is .Some(value) { output = value.clone() }
+        if input.alt { output = "\x1b${output}" }
+    }
+    Result { control: move mapped, single, output: move output }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Result>(apply)?
+}
+
+test "Ctrl then Alt for a scalar" {
+    assert apply(Input { data: "C", ctrl: true, alt: true }).output == "\x1b\x03"
+    assert control("ß") == .Some("\x13")
+}
+
+test "page keys count as single but only cursors take parameters" {
+    let page = apply(Input { data: "\x1b[5~", alt: true })
+    assert page.single && page.output == "\x1b[5~"
+    assert apply(Input { data: "\x1b[A", ctrl: true }).output == "\x1b[1;5A"
+}

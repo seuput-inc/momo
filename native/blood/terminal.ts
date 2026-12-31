@@ -1,6 +1,9 @@
 import {
+	applyModifiers,
 	clampFontScale,
+	controlCharacter,
 	fontSizeFor,
+	isSingleKey,
 	keysByUse,
 	optionWordMotion,
 	TERMINAL_KEYS,
@@ -70,5 +73,38 @@ export function verifyTerminal(compare: Compare) {
 	compare("terminal_shortcut", shortcuts, event => ({
 		motion: optionWordMotion(event),
 		zoom: zoomKey(event, event.mac),
+	}));
+
+	const chunks = new Set([
+		"",
+		"ab",
+		"한",
+		"😀",
+		"e\u0301",
+		"\x1b[ ",
+		"\x1b[Z",
+		"\x1b[5~",
+		"\x1b[6~",
+		"\x1b[7~",
+		"\x1b[A\n",
+	]);
+	for (const { data } of TERMINAL_KEYS) if (data !== undefined) chunks.add(data);
+	for (let code = 0; code < 128; code++) {
+		const ch = String.fromCharCode(code);
+		chunks.add(ch);
+		chunks.add("\x1b[" + ch);
+	}
+	// Include every non-ASCII BMP scalar whose uppercase starts with a Ctrl target.
+	for (let code = 128; code <= 0xffff; code++) {
+		const ch = String.fromCharCode(code);
+		if (controlCharacter(ch) !== null) chunks.add(ch);
+	}
+	const modified = [];
+	for (const data of chunks)
+		for (const ctrl of [false, true]) for (const alt of [false, true]) modified.push({ data, ctrl, alt });
+	compare("terminal_mods", modified, event => ({
+		control: controlCharacter(event.data),
+		single: isSingleKey(event.data),
+		output: applyModifiers(event.data, event),
 	}));
 }
