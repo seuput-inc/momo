@@ -831,3 +831,12 @@ At the start, 16 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 2,003 | 132 | 96,991 |
+
+## Milestone 28
+
+[History fixtures](../native/blood/history.ts) use synthetic events, evidence,
+item IDs and worker links. No sessions are opened or changed.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | item_event · [isCommentEvent and isReopen](../src/renderer/components/bots/items/item-model.ts) | 1,200 | 32.22 | invert destination status check |

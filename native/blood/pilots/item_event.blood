@@ -1,0 +1,33 @@
+namespace pilots.item_event
+
+@derive(std.Json)
+struct Event { kind: str, from: Option<str> = .None, text: Option<str> = .None }
+
+@derive(Copy, std.Json)
+struct Flags { comment: bool, reopen: bool }
+
+fn closed(status: Option<str>) -> bool {
+    status == .Some("done") || status == .Some("canceled")
+}
+
+fn classify(e: Event) -> Flags {
+    let kind = e.kind
+    let comment = kind == "commented" || kind == "asked" || kind == "answered" ||
+        kind == "withdrawn" || kind == "self_decided"
+    let reopen = kind == "status" && closed(e.from) && !closed(e.text)
+    Flags { comment, reopen }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Event, Flags>(classify)?
+}
+
+test "moving between closed states is not a reopen" {
+    assert !classify(Event { kind: "status", from: .Some("done"), text: .Some("canceled") }).reopen
+    assert classify(Event { kind: "status", from: .Some("done"), text: .Some("planned") }).reopen
+}
+
+test "decisions read as comments" {
+    assert classify(Event { kind: "self_decided" }).comment
+    assert !classify(Event { kind: "edited" }).comment
+}
