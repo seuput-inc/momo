@@ -602,3 +602,20 @@ start a browser, open a connection or dispatch input to a device.
 | Blood | preview_zoom · [clampPreviewZoom](../src/shared/preview.ts) | 304 | 30.01 | raise minimum zoom to 0.6 |
 | Blood | preview_host · [worktreeLocalhost and portAddress](../src/shared/preview.ts) | 624 | 34.20 | shorten slug cap to 47 |
 | Blood | preview_keys · [keyInputs](../src/renderer/lib/preview-keyboard.ts) | 1,664 | 39.08 | change IME code to 228 |
+| Blood | preview_text · [beforeInputInputs and compositionInputs](../src/renderer/lib/preview-keyboard.ts) | 640 | 32.38 | invert composition event check |
+
+Profile inputs are strings. The zoom pilot uses null for a non-finite reading.
+Address fixtures compare both the folder host and the full address, including
+the bare localhost fallback. Key fixtures compare ordered modifiers, treating
+an omitted list as empty. Single-unit shortcuts cover ASCII, uncased characters
+and the Kelvin sign. General Unicode shortcut lowercasing remains unverified.
+Each edit fixture compares the beforeinput decision and an independent
+compositionend result for the same data.
+
+At the start, 13 jobs were waiting for heavy checks and the SSD had 7.6 GiB
+available. All five pilots used Blood. Rust work moves to milestone 20.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 3,742 | 92 | 63,524 |

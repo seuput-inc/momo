@@ -1,4 +1,4 @@
-import { keyInputs } from "../../src/renderer/lib/preview-keyboard";
+import { beforeInputInputs, compositionInputs, keyInputs } from "../../src/renderer/lib/preview-keyboard";
 import { clampPreviewZoom, portAddress, worktreeLocalhost } from "../../src/shared/preview";
 import { previewProfileName } from "../../src/shared/preview-profiles";
 import type { Compare } from "./verify";
@@ -105,4 +105,42 @@ export function verifyPreview(compare: Compare) {
 				return { key: input.key, mods: input.mods ?? [] };
 			}) ?? null,
 	);
+
+	const edits = [];
+	for (const inputType of [
+		"insertText",
+		"insertFromPaste",
+		"insertFromYank",
+		"insertReplacementText",
+		"insertFromDrop",
+		"insertLineBreak",
+		"insertParagraph",
+		"deleteContentBackward",
+		"deleteWordBackward",
+		"deleteSoftLineBackward",
+		"deleteHardLineBackward",
+		"deleteContentForward",
+		"deleteWordForward",
+		"insertCompositionText",
+		"historyUndo",
+		"",
+	]) {
+		for (const data of [null, "", " ", "한글", "😀\ntext"]) {
+			for (const pasted of [null, "", "paste", "붙여넣기"]) {
+				for (const isComposing of [false, true]) edits.push({ inputType, data, pasted, isComposing });
+			}
+		}
+	}
+	compare("preview_text", edits, event => {
+		const { inputs, prevent } = beforeInputInputs(event);
+		return {
+			prevent,
+			inputs: inputs.map(input => {
+				if (input.t === "key") return { kind: "key", value: input.key };
+				if (input.t === "text") return { kind: "text", value: input.text };
+				throw new Error("Unexpected preview input");
+			}),
+			committed: compositionInputs(event.data ?? ""),
+		};
+	});
 }
