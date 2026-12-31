@@ -5,6 +5,7 @@ use super::{Scope, json, retired, rules, worker_worktree};
 use crate::agentctl::journal::{
     bots::{BotRecord, BotWorker},
     items::{ItemLink, ItemRecord},
+    session_fates::{FatedSession, SessionFates},
 };
 use crate::disk::rules as policy;
 use crate::git::{repo_at, sh};
@@ -329,4 +330,155 @@ async fn a_closing_worker_leaves_a_folder_a_planned_item_links() {
         fixture.control.0.items().change(name, close).unwrap();
         assert_eq!(remove().await.unwrap()["removal"], "removed", "{name}");
     }
+}
+
+/// #1355: a commit that is only pushed stays, folder and branch, on every way a cleanup takes one, until a ref that is
+/// known to be the integration branch holds it.
+#[tokio::test]
+async fn an_unproven_remote_copy_lets_no_folder_go_on_any_path() {
+    if !isolated("an_unproven_remote_copy_lets_no_folder_go_on_any_path") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let base = &fixture.base;
+    let (main, master) = ("refs/remotes/origin/main", "refs/remotes/origin/master");
+    let own = "+refs/heads/*:refs/remotes/origin/*";
+    let fetch = |remote: &str, map: &str| {
+        let key = format!("remote.{remote}.fetch");
+        sh(base, &["config", "--replace-all", &key, map]);
+    };
+    sh(base, &["remote", "add", "fork", "."]);
+    for path in ["hourly", "pressure", "close"] {
+        for case in ["unmapped", "renamed", "elsewhere", "guessed"] {
+            let name = format!("{path}-{case}");
+            let tree = fixture.worker(&name);
+            let branch = format!("momo/agent/{name}");
+            let tip = sh(&tree, &["rev-parse", "HEAD"]);
+            let reference = if case == "guessed" { master } else { main };
+            sh(base, &["update-ref", reference, tip.trim()]);
+            match case {
+                "unmapped" => {
+                    sh(base, &["config", "--unset-all", "remote.origin.fetch"]);
+                }
+                "renamed" => fetch("origin", "+refs/heads/feature:refs/remotes/origin/main"),
+                "elsewhere" => fetch("fork", "+refs/heads/main:refs/remotes/origin/main"),
+                _ => {}
+            }
+            let clean = async || match path {
+                "hourly" => fixture.hourly().await,
+                "pressure" => fixture.pressure().await,
+                _ => {
+                    let worktree = json!({"baseCwd":base,"branch":branch,"path":tree});
+                    let args = json!({"session":"worker","worktree":worktree});
+                    let close = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
+                    close.await.unwrap();
+                }
+            };
+            clean().await;
+            assert!(there(&tree) && fixture.has_branch(&name), "{name}");
+            // The same commit, once the ref is what its name says.
+            fetch("origin", own);
+            fetch("fork", "+refs/heads/*:refs/remotes/fork/*");
+            if case == "guessed" {
+                sh(base, &["symbolic-ref", "refs/remotes/origin/HEAD", master]);
+            }
+            clean().await;
+            assert!(!there(&tree) && !fixture.has_branch(&name), "{name}");
+            if case == "guessed" {
+                sh(base, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+            }
+            sh(base, &["update-ref", "-d", reference]);
+        }
+    }
+    // A real merge into local `dev` needs no remote.
+    let tree = fixture.worker("dev");
+    sh(base, &["branch", "dev", "momo/agent/dev"]);
+    fixture.pressure().await;
+    assert!(!there(&tree) && !fixture.has_branch("dev"));
+}
+
+/// #1355: with no remote and no `main`, the rules compare with a local `master`. A worker merged only there stays,
+/// folder and branch, on every way a cleanup takes one, until `main` holds it.
+#[tokio::test]
+async fn a_worker_only_a_local_master_holds_stays_on_every_path() {
+    if !isolated("a_worker_only_a_local_master_holds_stays_on_every_path") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let base = &fixture.base;
+    sh(base, &["remote", "remove", "origin"]);
+    sh(base, &["branch", "-m", "main", "master"]);
+    let git = crate::git::run::test_support::git();
+    for name in ["hourly", "pressure", "close"] {
+        let tree = fixture.landed(name);
+        let branch = format!("momo/agent/{name}");
+        let (path, repo) = (tree.to_str().unwrap(), base.to_str().unwrap());
+        let merge = crate::disk::cleanup::merge_evidence(&git, path, Some(&branch), repo).await;
+        assert!(merge.unwrap().unwrap().head_in_default, "{name}");
+        let clean = async || match name {
+            "hourly" => fixture.hourly().await,
+            "pressure" => fixture.pressure().await,
+            _ => {
+                let worktree = json!({"baseCwd":base,"branch":branch,"path":tree});
+                let args = json!({"session":"worker","worktree":worktree});
+                let close = worker_worktree(&fixture.ctx, "removeSafeWorktree", &args);
+                close.await.unwrap();
+            }
+        };
+        clean().await;
+        assert!(there(&tree) && fixture.has_branch(name), "{name}");
+        sh(base, &["branch", "main", "master"]);
+        clean().await;
+        assert!(!there(&tree) && !fixture.has_branch(name), "{name}");
+        sh(base, &["branch", "-D", "main"]);
+    }
+}
+
+/// #1355: only the session's own record says which folder a planned item means, and part of that record is damaged.
+#[tokio::test]
+async fn a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart() {
+    if !isolated("a_damaged_session_record_keeps_the_folder_through_a_save_and_a_restart") {
+        return;
+    }
+    let fixture = Fixture::new();
+    let (tree, unmerged) = (fixture.landed("held"), fixture.worker("unmerged"));
+    fixture.planned("item", "session", "tab");
+    let file = fixture.profile.path().join("agent-session-fates.json");
+    let beside = file.with_extension("unread.json");
+    let control = &fixture.control.0;
+    for damage in ["state", "cwd"] {
+        let mut row = json!({"ids":["tab"],"title":"","cwd":tree,"state":"closed","at":1,"by":""});
+        row[damage] = json!(7);
+        std::fs::write(&file, json!([row]).to_string()).unwrap();
+        for stage in ["read", "saved", "restarted"] {
+            if stage == "saved" {
+                let next = FatedSession {
+                    ids: vec!["next".into()],
+                    ..Default::default()
+                };
+                control.fates().closed(next, "person");
+            } else {
+                *control.fates() = SessionFates::new(Some(file.clone()));
+            }
+            // Refused whole or folder by folder: nothing may go either way.
+            let sweep = retired::sweep(&fixture.ctx, Scope::detached(), u64::MAX, "pressure");
+            let _ = desktop_control::LISTED
+                .scope(Box::new(|| json!([])), sweep)
+                .await;
+            assert!(
+                there(&tree) && fixture.has_branch("held"),
+                "{damage} {stage}"
+            );
+            assert!(there(&unmerged), "{damage} {stage}");
+        }
+        std::fs::remove_file(&beside).unwrap();
+    }
+    // With the record readable and the item over, only the unmerged work stays.
+    std::fs::write(&file, "[]").unwrap();
+    *control.fates() = SessionFates::new(Some(file));
+    let close = |item: &mut ItemRecord| item.status = "done".into();
+    control.items().change("item", close).unwrap();
+    fixture.pressure().await;
+    assert!(!there(&tree) && !fixture.has_branch("held"));
+    assert!(there(&unmerged) && fixture.has_branch("unmerged"));
 }
