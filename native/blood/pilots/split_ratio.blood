@@ -1,0 +1,38 @@
+namespace pilots.split_ratio
+
+@derive(std.Json)
+struct Drag { node: pilots.split_inventory.Node, path: Vec<str>, ratio: f64 }
+
+fn adjust(mut node: pilots.split_inventory.Node, path: Vec<str>, depth: u64, ratio: f64) {
+    if node.pane is .Some(_) { return }
+    if depth == path.len() {
+        node.ratio = ratio.max(0.2).min(0.8)
+        return
+    }
+    let index: u64 = if path[depth] == "first" { 0 } else { 1 }
+    adjust(mut node.children[index], path, depth + 1, ratio)
+}
+
+fn resize(drag: Drag) -> pilots.split_inventory.Node {
+    let node = drag.node.clone()
+    adjust(mut node, drag.path, 0, drag.ratio)
+    node
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Drag, pilots.split_inventory.Node>(resize)?
+}
+
+test "only the selected divider is clamped" {
+    let node = pilots.split_inventory.Node { ratio: 0.4, children: [
+        pilots.split_inventory.Node { ratio: 0.3 }, pilots.split_inventory.Node { ratio: 0.6 },
+    ] }
+    adjust(mut node, ["second"], 0, 1.3)
+    assert node.ratio == 0.4 && node.children[0].ratio == 0.3 && node.children[1].ratio == 0.8
+}
+
+test "a stale path through a leaf stops" {
+    let node = pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) }
+    adjust(mut node, ["first"], 0, -1.0)
+    assert node.ratio == 0.0
+}

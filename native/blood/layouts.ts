@@ -5,8 +5,10 @@ import {
 	type SplitLayout,
 	type SplitLeaf,
 	type SplitNode,
+	type SplitPath,
 	splitLeaves,
 	splitTabIds,
+	updateSplitRatio,
 } from "../../src/shared/split-layout";
 import type { Compare } from "./verify";
 
@@ -68,5 +70,26 @@ export function verifyLayouts(compare: Compare) {
 				found: findSplitLeaf(node, query) ?? null,
 			};
 		},
+	);
+
+	const paths: SplitPath[] = [
+		[],
+		["first"],
+		["second"],
+		["first", "second"],
+		["second", "first"],
+		["first", "first", "second"],
+		["second", "second"],
+		["second", "first", "first", "first"],
+	];
+	const ratios = [-2, 0, 0.199, 0.2, 0.4375, 0.8, 0.801, 4];
+	compare(
+		"split_ratio",
+		trees.map((node, i) => ({
+			node: pack(node),
+			path: paths[i % paths.length],
+			ratio: ratios[Math.floor(i / paths.length) % ratios.length],
+		})),
+		({ path, ratio }, i) => pack(updateSplitRatio(trees[i], path, ratio)),
 	);
 }

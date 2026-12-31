@@ -318,3 +318,4 @@ The pilots assume valid nodes and unique pane keys. They never load window state
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | split_inventory | 224 | 45.82 | change the view key separator to @ |
+| split_ratio | 224 | 33.82 | raise the lower divider bound to 0.25 |
