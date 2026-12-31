@@ -3,6 +3,7 @@ import { deepStrictEqual, match } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
+import { releaseSpecSeconds } from "../../scripts/e2e-shard-costs";
 import { percentile, summarize } from "../../scripts/lock-stats";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
@@ -96,6 +97,24 @@ compare("lock_summary", logs, entries => {
 		entry => entry.owner,
 	);
 });
+
+const releases = Array.from({ length: 128 }, (_, seed) =>
+	Array.from({ length: 1 + (seed % 5) }, (_, run) =>
+		Array.from({ length: (seed + run) % 4 }, (_, shard) => ({
+			cases: Array.from({ length: 1 + ((seed + shard) % 5) }, (_, i) => {
+				const file = ["alpha", "한글", "alpha", "sub/beta"][(seed + run + i) % 4];
+				const name = `${shard % 2 ? "" : "e2e/"}${file}.e2e.ts › suite › ${i}`;
+				const results = Array.from({ length: (i + run + seed) % 3 }, (_, retry) => ({
+					duration: (seed + 1) * (retry + 1) + shard,
+				}));
+				return { name, test: { results } };
+			}),
+		})),
+	),
+);
+compare("release_costs", releases, runs =>
+	Array.from(releaseSpecSeconds(runs), ([file, seconds]) => ({ file, seconds })),
+);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

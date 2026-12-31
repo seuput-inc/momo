@@ -1,0 +1,65 @@
+namespace pilots.release_costs
+
+@derive(Copy, std.Json)
+struct Attempt { duration: f64 }
+
+@derive(std.Json)
+struct Trial { results: Vec<Attempt> }
+
+@derive(std.Json)
+struct Case {
+    name: str,
+    @std.Json(rename: "test") trial: Trial,
+}
+
+@derive(std.Json)
+struct Report { cases: Vec<Case> }
+
+@derive(std.Json)
+struct Cost { file: str, seconds: f64 }
+
+fn averages(runs: Vec<Vec<Report>>) -> Vec<Cost> {
+    let measured = Map.new<str, Vec<f64>>()
+    for reports in runs {
+        let run = Map.new<str, f64>()
+        for report in reports {
+            for item in report.cases {
+                let prefix = item.name.split(" › ")[0].clone()
+                let file = prefix.strip_prefix("e2e/") ?? prefix.clone()
+                let ms: f64 = 0.0
+                for attempt in item.trial.results { ms += attempt.duration }
+                let previous = run.get(file) ?? 0.0
+                run.insert(move file, previous + ms / 1000.0)
+            }
+        }
+        // Add a sample even for all-skipped files. Absent files add no sample.
+        for pair in move run.into_entries() {
+            measured.push_entry(move pair.0, pair.1)
+        }
+    }
+    let costs: Vec<Cost> = []
+    for pair in move measured.into_entries() {
+        let total: f64 = 0.0
+        for seconds in pair.1 { total += seconds }
+        costs.push(Cost { file: move pair.0, seconds: total / pair.1.len().to_f64() })
+    }
+    costs
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Vec<Vec<Report>>, Vec<Cost>>(averages)?
+}
+
+test "combine attempts and shards before averaging runs" {
+    let trial = Trial { results: [Attempt { duration: 500.0 }, Attempt { duration: 1000.0 }] }
+    let report = Report { cases: [Case { name: "e2e/a.ts › retry", trial: move trial }] }
+    let costs = averages([[report.clone(), report.clone()], [], [move report]])
+    assert costs.len() == 1
+    assert costs[0].file == "a.ts"
+    assert costs[0].seconds == 2.25
+}
+
+test "a skipped file counts as zero" {
+    let costs = averages([[Report { cases: [Case { name: "b", trial: Trial { results: [] } }] }]])
+    assert costs[0].seconds == 0.0
+}

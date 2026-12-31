@@ -130,3 +130,4 @@ the original functions on synthetic data, with no CI or native app build.
 | Entry | Matches | Check (ms) | Temporary edit |
 | --- | ---: | ---: | --- |
 | sequence | 160 | 32.64 | duration comparison from > to >= |
+| release_costs | 128 | 38.41 | change milliseconds divisor to 100 |
