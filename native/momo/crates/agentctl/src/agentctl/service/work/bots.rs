@@ -513,18 +513,19 @@ impl AgentControl {
         let (items, worker_items) = {
             let items = self.items();
             let worker_items = collect_worker_items(&items, &bots, &state.tabs);
-            (items.v1(now), worker_items)
-        };
-        let rows = Value::Array(
-            items
-                .iter()
+            let rows = items
+                .visible(now)
                 .map(|item| {
+                    let item = super::items::board_item(&items, item);
                     let bot = bots.iter().find(|bot| bot.id == item.bot);
-                    serde_json::to_value(self.read_item(&state, bot, item, now))
-                        .unwrap_or(Value::Null)
+                    let mut read = self.read_item(&state, bot, &item, now);
+                    read.links = super::items::board_links(&state, &item);
+                    serde_json::to_value(read).unwrap_or(Value::Null)
                 })
-                .collect(),
-        );
+                .collect();
+            (rows, worker_items)
+        };
+        let rows = Value::Array(items);
         let mut snapshot = self.bot_metadata(bots, &state, BotView::Legacy, &worker_items);
         snapshot["items"] = rows;
         snapshot
