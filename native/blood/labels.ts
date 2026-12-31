@@ -1,4 +1,6 @@
+import { modelEffortOptions } from "../../src/renderer/lib/thinking-label";
 import { usageLimitLabel, usageWindowName } from "../../src/renderer/lib/usage-labels";
+import { THINKING_LEVEL_VALUES } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
 function translate(key: string, params?: Record<string, string | number>) {
@@ -29,4 +31,13 @@ export function verifyLabels(compare: Compare) {
 			}
 	}
 	compare("limit_label", limits, limit => usageLimitLabel(limit, translate));
+
+	const levels = ["", "auto", ...THINKING_LEVEL_VALUES, "custom", "other"];
+	const choices = [];
+	for (const nativeBackend of [false, true]) {
+		choices.push({ available: [], nativeBackend });
+		for (const a of levels)
+			for (const b of levels) for (const c of levels) choices.push({ available: [a, b, c], nativeBackend });
+	}
+	compare("effort_options", choices, ({ available, nativeBackend }) => modelEffortOptions(available, nativeBackend));
 }
