@@ -1,9 +1,32 @@
-# Blood pilots for Momo tooling (#1409)
+# Rust and Blood pilots for Momo tooling (#1409)
 
 These experiments run only on `feat/blood-migration`. Keep the TypeScript functions
 as the source of truth and compare their outputs on synthetic inputs. Nothing here
-runs in the app, packaging, Rust workspace, default checks or CI. Exclude authentication,
+runs in the app, packaging pipeline, app Rust workspace, default checks or CI. Exclude authentication,
 security, cryptography, TLS, and core data storage. Never use live session or lock data.
+
+## Parallel migration from milestone 15
+
+Choose Rust for native file access, OS behavior and cross-platform deployment contracts.
+Keep these helpers in a small, independent crate under `native/blood/rust` with its own
+retained Cargo target directory. Production authentication, security, cryptography, TLS
+and durable application data stay with Rust owners and outside these pilots.
+
+Use Blood for deterministic computation, parsers, layout and internal validation. Preserve
+the existing reference comparisons. When build slots are busy, run the light Blood checks
+first and defer Cargo. Never rebuild the app workspace for a pilot.
+
+| Track | Baseline at `8c30da827` | Milestone 15 scope | Evidence required per unit |
+| --- | --- | --- | --- |
+| Rust | 0 isolated modules | Resolve package paths and inspect synthetic package trees from `scripts/verify-no-node.ts` | Targeted offline check, tests, formatting, Clippy, TS parity and one-line rebuild timings |
+| Blood | 68 modules, 39,855 comparisons, 136 native tests | Search query normalization, listbox navigation and keyboard geometry | Native build and tests, zero lint findings, TS parity and one-line check timing |
+
+The counts cover isolated pilots only. The app still uses its existing implementations.
+For a future Windows x64 run, use the native ZIP and prerequisites below on a Windows
+machine, then run the same fixture verifiers and Rust crate tests there. Record build,
+test and incremental times separately. Before any runtime connection, test a standalone
+child process with synthetic inputs, bounded output, timeouts and a TypeScript fallback
+for missing or incompatible binaries. Windows execution and runtime wiring remain pending.
 
 ## Toolchain decision
 
