@@ -8,6 +8,7 @@
 //! read only while the lock is held). `counter` serializes publishing tickets and claiming slots. A waiter locks
 //! `queue/<number>.<pid>` until admitted or cancelled. A release may pass older normal tickets once; the number of
 //! the admitted release protects those tickets from every subsequent release. Legacy FIFO tickets are barriers.
+//! A disk-bound waiter yields to checks that fit for a bounded time, then holds its place until it can start.
 //! A ticket whose lock is free belongs to a waiter that died.
 //!
 //! Lock identities stay stable while admission follows the current memory sample.
@@ -42,6 +43,9 @@ pub const WATCH_MS_ENV: &str = "MOMO_HEAVY_WATCH_MS";
 const GIB: u64 = 1024 * 1024 * 1024;
 /// Conservative available-RAM reserve required per concurrent heavy slot (Rust/test builds easily peak at 4-6 GB).
 pub(crate) const SLOT_MEM_RESERVE: u64 = 5 * GIB;
+// Let short checks use spare capacity without letting a stream of them keep consuming recovering space.
+// Count from entry, never from the last bypass or change in the disk reading.
+const DISK_BYPASS_WINDOW: Duration = Duration::from_secs(30);
 const POLL: Duration = Duration::from_millis(250);
 /// A ticket still being made (`.tmp`, locked before it is renamed into the queue) older than this was left by a
 /// waiter that died in between.
@@ -170,7 +174,7 @@ pub(crate) struct Pressure {
     pub swap: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "reason", rename_all = "camelCase")]
 pub enum WaitReason {
     CriticalMemory,
@@ -315,7 +319,7 @@ pub fn min_free(total: u64) -> u64 {
 }
 
 /// Free and total bytes of the volume holding a path.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Disk {
     pub volume: Option<u64>,
     pub path: String,
@@ -696,12 +700,17 @@ impl Drop for Lease {
 pub struct Waiting {
     pub ahead: usize,
     pub holders: Vec<Owner>,
+    pub blocked_by: Option<QueueJob>,
     /// The volumes too full to start: waiting is for disk space, not (only) for a slot.
     pub low_disk: Vec<Disk>,
     pub pressure: Option<WaitReason>,
 }
 
 impl Waiting {
+    pub(crate) fn description(&self) -> String {
+        wait_description(self.reason(), &self.low_disk, self.blocked_by.as_ref())
+    }
+
     pub fn reason(&self) -> WaitReason {
         if let Some(disk) = self.low_disk.first() {
             WaitReason::Disk {
@@ -710,11 +719,95 @@ impl Waiting {
             }
         } else if let Some(reason) = self.pressure {
             reason
-        } else if self.ahead > 0 {
+        } else if self.blocked_by.is_some() {
             WaitReason::Queue { ahead: self.ahead }
         } else {
             WaitReason::Slots
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QueueJob {
+    pub pid: u32,
+    pub command: String,
+    pub run_id: Option<String>,
+}
+
+impl std::fmt::Display for QueueJob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} (pid {}", self.command, self.pid)?;
+        if let Some(id) = &self.run_id {
+            write!(f, ", run {id}")?;
+        }
+        write!(f, ")")
+    }
+}
+
+/// Last admission decision, published under the queue lock. Never read a locked ticket's bytes on Windows.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Waiter {
+    #[serde(flatten)]
+    pub job: QueueJob,
+    #[serde(flatten)]
+    pub reason: WaitReason,
+    pub low_disk: Vec<Disk>,
+    pub blocked_by: Option<QueueJob>,
+    pub disk_priority: bool,
+}
+
+impl Waiter {
+    fn yields_for_disk(&self, disks: &[Disk]) -> bool {
+        // If we see that the older request now fits, defer even before its next poll.
+        !self.disk_priority
+            && self.low_disk.iter().any(|low| {
+                disks
+                    .iter()
+                    .find(|d| d.volume == low.volume)
+                    .is_none_or(|current| current.free < low.need)
+            })
+    }
+}
+
+fn wait_description(reason: WaitReason, low_disk: &[Disk], blocker: Option<&QueueJob>) -> String {
+    let mut message = match reason {
+        WaitReason::Disk { .. } => {
+            let details = low_disk
+                .iter()
+                .map(|d| {
+                    format!(
+                        "{} free on {} (needs {})",
+                        crate::watch::gb(d.free),
+                        d.path,
+                        crate::watch::gb(d.need)
+                    )
+                })
+                .collect::<Vec<_>>();
+            format!("low disk space: {}", details.join(", "))
+        }
+        WaitReason::Queue { ahead } => format!("{ahead} ahead in the queue"),
+        other => other.label().to_string(),
+    };
+    if let Some(job) = blocker {
+        message.push_str(&format!(", blocked by {job}"));
+    }
+    message
+}
+
+impl std::fmt::Display for Waiter {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}: {}",
+            self.job,
+            wait_description(self.reason, &self.low_disk, self.blocked_by.as_ref())
+        )?;
+        if self.disk_priority {
+            write!(f, " (priority restored)")?;
+        }
+        Ok(())
     }
 }
 
@@ -734,8 +827,9 @@ pub struct Status {
     #[serde(rename = "admissionLimited")]
     pub admission_limited: bool,
     pub slots: Vec<SlotView>,
-    /// Live waiters' pids in admission order if nobody else joins or cancels.
+    /// Live pids in priority order. A disk-bound waiter may yield temporarily.
     pub queue: Vec<u32>,
+    pub waiters: Vec<Waiter>,
     /// The volumes this process's heavy commands would write to; a `low` one holds new heavy commands back.
     pub disk: Vec<Disk>,
 }
@@ -780,10 +874,15 @@ struct Ticket {
     _lock: File,
 }
 
+fn remove_ticket(path: &Path) {
+    let _ = fs::remove_file(path.with_added_extension("blocked"));
+    let _ = fs::remove_file(path.with_added_extension("wait"));
+    let _ = fs::remove_file(path);
+}
+
 impl Drop for Ticket {
     fn drop(&mut self) {
-        let _ = fs::remove_file(self.path.with_added_extension("blocked"));
-        let _ = fs::remove_file(&self.path);
+        remove_ticket(&self.path);
     }
 }
 
@@ -973,8 +1072,7 @@ impl Pool {
                 Err(e) => return Err(e),
             };
             if Some(path.as_path()) != own && try_lock(&file)? {
-                let _ = fs::remove_file(path.with_added_extension("blocked"));
-                let _ = fs::remove_file(&path);
+                remove_ticket(&path);
                 continue;
             }
             let len = file.metadata()?.len();
@@ -989,6 +1087,17 @@ impl Pool {
         }
         live.sort_unstable_by_key(|t| (t.number, t.pid));
         Ok(live)
+    }
+
+    fn ticket_path(&self, turn: &Turn) -> PathBuf {
+        self.dir
+            .join("queue")
+            .join(format!("{:020}.{}", turn.number, turn.pid))
+    }
+
+    fn waiter(&self, turn: &Turn) -> Option<Waiter> {
+        let bytes = fs::read(self.ticket_path(turn).with_added_extension("wait")).ok()?;
+        serde_json::from_slice(&bytes).ok()
     }
 
     fn read_owner(&self, i: usize) -> Option<Owner> {
@@ -1070,10 +1179,26 @@ impl Pool {
     pub fn acquire_unless(
         &self,
         weight: usize,
+        owner: Owner,
+        release: bool,
+        on_wait: impl FnMut(&Waiting),
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Lease> {
+        let start = Instant::now();
+        self.acquire_with_poll(weight, owner, release, on_wait, cancelled, || {
+            std::thread::sleep(POLL);
+            start.elapsed()
+        })
+    }
+
+    fn acquire_with_poll(
+        &self,
+        weight: usize,
         mut owner: Owner,
         release: bool,
         mut on_wait: impl FnMut(&Waiting),
         cancelled: &dyn Fn() -> bool,
+        mut poll: impl FnMut() -> Duration,
     ) -> io::Result<Lease> {
         let want = weight.clamp(1, self.size);
         let started = Instant::now();
@@ -1110,9 +1235,9 @@ impl Pool {
         let ticket = self.enqueue(release)?;
         let mut held = Vec::new();
         let mut told = None;
-        std::thread::sleep(POLL);
         let mut published_block = false;
         loop {
+            let age = poll();
             let now = sample()?;
             let gate = self.queue_lock()?;
             if !self.admission_limited()? {
@@ -1142,76 +1267,88 @@ impl Pool {
             }
             before = now;
             let reserved = live.claims;
-            // FIFO except for an older request still blocked by a live, disjoint volume reservation.
-            let can_try = tickets[..ahead].iter().all(|t| {
-                if t.class == Class::Legacy {
-                    return false;
-                }
-                let path = self
-                    .dir
-                    .join("queue")
-                    .join(format!("{:020}.{}.blocked", t.number, t.pid));
-                fs::read(path)
-                    .ok()
-                    .and_then(|b| serde_json::from_slice::<BTreeMap<u64, Claim>>(&b).ok())
-                    .is_some_and(|older| {
-                        older.keys().all(|id| !demand.contains_key(id))
-                            && older.iter().any(|(id, c)| {
-                                reserved
-                                    .as_ref()
-                                    .and_then(|r| r.get(id))
-                                    .is_some_and(|other| c.conflicts(*other))
-                            })
-                    })
-            });
-            if can_try {
-                if reserved.is_none() {
-                    pressure = Some(WaitReason::UnknownReservation);
-                }
-                for mut disk in measure()? {
-                    let id = disk
-                        .volume
-                        .expect("admission requires an identified volume");
-                    let floor = if matches!(demand.get(&id), Some(Claim::Unmetered)) {
-                        disk.need
-                    } else {
-                        0
-                    };
-                    let headroom = self
-                        .volumes
-                        .need
-                        .unwrap_or(self.volumes.danger)
-                        .max(self.volumes.danger)
-                        .max(floor);
-                    let need = match (
-                        demand[&id],
-                        reserved.as_ref().and_then(|r| r.get(&id)).copied(),
-                    ) {
-                        (Claim::Bytes(n), None) => headroom.checked_add(n),
-                        (Claim::Bytes(n), Some(Claim::Bytes(r))) => {
-                            headroom.checked_add(n).and_then(|v| v.checked_add(r))
-                        }
-                        (Claim::Exclusive, None) => Some(headroom),
-                        (Claim::Unmetered, None | Some(Claim::Unmetered)) => {
-                            Some(disk.need.max(headroom))
-                        }
-                        _ => {
-                            pressure = Some(WaitReason::ReservedVolume);
-                            if !published_block {
-                                fs::write(
-                                    ticket.path.with_added_extension("blocked"),
-                                    serde_json::to_vec(&demand)?,
-                                )?;
-                                published_block = true;
-                            }
-                            continue;
-                        }
-                    };
-                    if need.is_none_or(|bytes| disk.free < bytes) {
-                        disk.need = need.unwrap_or(u64::MAX);
-                        low_disk.push(disk);
+            let disks = measure()?;
+            // Every predecessor must independently yield. An unpublished, corrupt or legacy ticket
+            // remains a barrier. Keep the separate live-reservation exception for disjoint volumes.
+            let blocked_by = tickets[..ahead].iter().find_map(|t| {
+                let waiter = self.waiter(t);
+                if t.class != Class::Legacy {
+                    if waiter.as_ref().is_some_and(|w| w.yields_for_disk(&disks)) {
+                        return None;
+                    }
+                    let disjoint = fs::read(self.ticket_path(t).with_added_extension("blocked"))
+                        .ok()
+                        .and_then(|b| serde_json::from_slice::<BTreeMap<u64, Claim>>(&b).ok())
+                        .is_some_and(|older| {
+                            older.keys().all(|id| !demand.contains_key(id))
+                                && older.iter().any(|(id, c)| {
+                                    reserved
+                                        .as_ref()
+                                        .and_then(|r| r.get(id))
+                                        .is_some_and(|other| c.conflicts(*other))
+                                })
+                        });
+                    if disjoint {
+                        return None;
                     }
                 }
+                Some(waiter.map_or_else(
+                    || QueueJob {
+                        pid: t.pid,
+                        command: "earlier job".into(),
+                        run_id: None,
+                    },
+                    |w| w.job,
+                ))
+            });
+            if reserved.is_none() {
+                pressure = Some(WaitReason::UnknownReservation);
+            }
+            for mut disk in disks {
+                let id = disk
+                    .volume
+                    .expect("admission requires an identified volume");
+                let floor = if matches!(demand.get(&id), Some(Claim::Unmetered)) {
+                    disk.need
+                } else {
+                    0
+                };
+                let headroom = self
+                    .volumes
+                    .need
+                    .unwrap_or(self.volumes.danger)
+                    .max(self.volumes.danger)
+                    .max(floor);
+                let need = match (
+                    demand[&id],
+                    reserved.as_ref().and_then(|r| r.get(&id)).copied(),
+                ) {
+                    (Claim::Bytes(n), None) => headroom.checked_add(n),
+                    (Claim::Bytes(n), Some(Claim::Bytes(r))) => {
+                        headroom.checked_add(n).and_then(|v| v.checked_add(r))
+                    }
+                    (Claim::Exclusive, None) => Some(headroom),
+                    (Claim::Unmetered, None | Some(Claim::Unmetered)) => {
+                        Some(disk.need.max(headroom))
+                    }
+                    _ => {
+                        pressure = Some(WaitReason::ReservedVolume);
+                        if !published_block {
+                            fs::write(
+                                ticket.path.with_added_extension("blocked"),
+                                serde_json::to_vec(&demand)?,
+                            )?;
+                            published_block = true;
+                        }
+                        continue;
+                    }
+                };
+                if need.is_none_or(|bytes| disk.free < bytes) {
+                    disk.need = need.unwrap_or(u64::MAX);
+                    low_disk.push(disk);
+                }
+            }
+            if blocked_by.is_none() {
                 if low_disk.is_empty() && pressure.is_none() {
                     if self.take_free(&mut held, want)? {
                         if cancelled() {
@@ -1248,23 +1385,51 @@ impl Pool {
                         return Ok(lease);
                     }
                 } else if !low_disk.is_empty() && !release && ticket.number > protected {
-                    // A normal already waiting for disk space keeps the line.
+                    // Release priority must not bypass the disk fairness window.
                     self.protect(ticket.number)?;
                 }
             }
-            drop(gate);
-            // Told again when the reason changes (the disk filled or freed, the queue moved).
-            let reason = (!low_disk.is_empty(), ahead, pressure);
-            if told != Some(reason) {
-                told = Some(reason);
-                on_wait(&Waiting {
-                    ahead,
-                    holders: self.slots().into_iter().filter_map(|s| s.owner).collect(),
-                    low_disk,
-                    pressure,
-                });
+            let disk_priority = !low_disk.is_empty() && age >= DISK_BYPASS_WINDOW;
+            // Don't rewrite the queue and journal for every byte of free-space fluctuation.
+            let reason = (
+                low_disk
+                    .iter()
+                    .map(|d| (d.volume, d.need, d.free / (GIB / 8)))
+                    .collect::<Vec<_>>(),
+                ahead,
+                pressure,
+                blocked_by.clone(),
+                disk_priority,
+            );
+            if told.as_ref() == Some(&reason) {
+                continue;
             }
-            std::thread::sleep(POLL);
+            told = Some(reason);
+            let mut waiting = Waiting {
+                ahead,
+                holders: Vec::new(),
+                low_disk,
+                pressure,
+                blocked_by,
+            };
+            let record = Waiter {
+                job: QueueJob {
+                    pid: owner.pid,
+                    command: owner.command.clone(),
+                    run_id: owner.run_id.clone(),
+                },
+                reason: waiting.reason(),
+                low_disk: waiting.low_disk.clone(),
+                blocked_by: waiting.blocked_by.clone(),
+                disk_priority,
+            };
+            fs::write(
+                ticket.path.with_added_extension("wait"),
+                serde_json::to_vec(&record)?,
+            )?;
+            drop(gate);
+            waiting.holders = self.slots().into_iter().filter_map(|s| s.owner).collect();
+            on_wait(&waiting);
         }
     }
 
@@ -1296,11 +1461,12 @@ impl Pool {
     }
 
     pub fn status(&self) -> Status {
-        let queue = (|| -> io::Result<_> {
+        let (queue, waiters) = (|| -> io::Result<_> {
             let _gate = self.queue_lock()?;
             let mut tickets = self.live_tickets(None)?;
             admission_order(&mut tickets, self.protected()?);
-            Ok(tickets.into_iter().map(|t| t.pid).collect())
+            let waiters = tickets.iter().filter_map(|t| self.waiter(t)).collect();
+            Ok((tickets.into_iter().map(|t| t.pid).collect(), waiters))
         })()
         .unwrap_or_default();
         Status {
@@ -1313,6 +1479,7 @@ impl Pool {
             admission_limited: self.admission_limited().unwrap_or(true),
             slots: self.slots(),
             queue,
+            waiters,
             disk: self.disks(),
         }
     }
@@ -1342,6 +1509,7 @@ fn parse_ticket(name: &str) -> Option<(u64, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Arc, Mutex};
 
     fn owner(command: &str) -> Owner {
@@ -1841,9 +2009,152 @@ mod tests {
         );
     }
 
+    fn disk_queue(bytes: u64) -> (PathBuf, Pool, Pool, Arc<AtomicU64>) {
+        let (dir, mut large) = temp_pool(1);
+        let free = Arc::new(AtomicU64::new(bytes));
+        let probe = free.clone();
+        large.volumes = Volumes::of_work(&dir, &[], &|_| None).with_probe(Arc::new(move |_| {
+            Some((Some(1), probe.load(Ordering::Relaxed), 100 * GIB))
+        }));
+        let mut small = synthetic_pool(&dir, 1);
+        small.volumes = large
+            .volumes
+            .clone()
+            .with_writes(BTreeMap::from([(dir.clone(), 0)]));
+        (dir, large, small, free)
+    }
+
+    fn expect_wait(pool: &Pool, release: bool, check: impl Fn(&Waiting)) {
+        let cancel = std::cell::Cell::new(false);
+        let result = pool.acquire_with_poll(
+            1,
+            owner("waiting"),
+            release,
+            |w| {
+                check(w);
+                cancel.set(true);
+            },
+            &|| cancel.get(),
+            || Duration::ZERO,
+        );
+        assert!(matches!(result, Err(e) if e.kind() == io::ErrorKind::Interrupted));
+    }
+
+    #[test]
+    fn disk_queue_admits_fitting_checks_then_protects_the_oldest() {
+        let (dir, large, small, free) = disk_queue(4 * GIB);
+        let try_small = |name: &str| {
+            let mut polls = 0;
+            small
+                .acquire_with_poll(
+                    1,
+                    owner(name),
+                    false,
+                    |_| {},
+                    &|| false,
+                    || {
+                        polls += 1;
+                        assert_eq!(polls, 1, "{name} should have started");
+                        Duration::ZERO
+                    },
+                )
+                .unwrap()
+        };
+        let mut tick = 0;
+        let first = large
+            .acquire_with_poll(
+                1,
+                owner("large"),
+                false,
+                |wait| {
+                    assert_eq!(
+                        wait.reason(),
+                        WaitReason::Disk {
+                            free: 4 * GIB,
+                            need: 6 * GIB
+                        }
+                    );
+                },
+                &|| false,
+                || {
+                    tick += 1;
+                    match tick {
+                        1 => Duration::ZERO,
+                        2 => {
+                            drop(try_small("small one"));
+                            drop(try_small("small two"));
+                            Duration::from_secs(60)
+                        }
+                        3 => {
+                            expect_wait(&small, true, |w| {
+                                assert_eq!(w.ahead, 1);
+                                assert!(w.description().contains("blocked by large"));
+                                let status = small.status();
+                                assert_eq!(status.waiters.len(), 2);
+                                assert!(status.waiters[0].disk_priority);
+                                assert!(status.waiters[0].to_string().contains("needs 6.0 GB"));
+                                let rows = serde_json::to_value(&status).unwrap();
+                                assert_eq!(rows["waiters"][0]["reason"], "disk");
+                                assert_eq!(rows["waiters"][0]["need"], 6 * GIB);
+                                assert_eq!(rows["waiters"][1]["blockedBy"]["command"], "large");
+                            });
+                            free.store(6 * GIB, Ordering::Relaxed);
+                            Duration::from_secs(61)
+                        }
+                        _ => panic!("oldest did not start on recovery"),
+                    }
+                },
+            )
+            .unwrap();
+        assert_eq!(first.slots(), [0]);
+        drop(first);
+        assert!(large.status().queue.is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disk_queue_preserves_danger_slots_and_immediate_recovery() {
+        let (dir, large, small, free) = disk_queue(3 * GIB - 1);
+        let expect_small_wait = |expected| {
+            expect_wait(&small, false, |w| assert_eq!(w.reason(), expected));
+        };
+        let head = large
+            .acquire_with_poll(
+                1,
+                owner("head"),
+                false,
+                |_| {
+                    expect_small_wait(WaitReason::Disk {
+                        free: 3 * GIB - 1,
+                        need: 3 * GIB,
+                    });
+                    free.store(3 * GIB, Ordering::Relaxed);
+                    let slot = small
+                        .acquire_with_poll(
+                            1,
+                            owner("fits"),
+                            false,
+                            |_| panic!("fits"),
+                            &|| false,
+                            || Duration::ZERO,
+                        )
+                        .unwrap();
+                    expect_small_wait(WaitReason::Slots);
+                    drop(slot);
+                    free.store(6 * GIB, Ordering::Relaxed);
+                    expect_small_wait(WaitReason::Queue { ahead: 1 });
+                },
+                &|| false,
+                || Duration::ZERO,
+            )
+            .unwrap();
+        drop(head);
+        assert!(fs::read_dir(dir.join("queue")).unwrap().next().is_none());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn new_heavy_work_waits_while_the_disk_is_low_and_says_why() {
-        use std::sync::atomic::{AtomicU64, Ordering};
         let (dir, pool) = temp_pool(1);
         let free = Arc::new(AtomicU64::new(5 * GIB));
         let probe_free = free.clone();
@@ -1906,7 +2217,7 @@ mod tests {
 
     #[test]
     fn an_unknown_command_waits_for_the_legacy_floor() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
 
         let (dir, mut pool) = temp_pool(1);
         let low = Arc::new(AtomicBool::new(true));
@@ -2012,7 +2323,7 @@ mod tests {
 
     #[test]
     fn adaptive_pool_limits_to_one_on_warn_and_zero_on_critical() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
         let (dir, mut pool) = temp_pool(4);
         pool.adaptive = true;
         let warning = Arc::new(AtomicBool::new(true));
@@ -2054,7 +2365,7 @@ mod tests {
 
     #[test]
     fn light_work_is_not_held_behind_a_build_on_a_memory_warning() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::atomic::AtomicBool;
         let (dir, mut heavy) = temp_pool(4);
         heavy.adaptive = true;
         let critical = Arc::new(AtomicBool::new(false));
