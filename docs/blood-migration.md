@@ -984,3 +984,12 @@ At the start, 14 jobs were waiting for heavy checks and the internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 1,236 | 162 | 126,495 |
+
+## Milestone 34
+
+[Folder fixtures](../native/blood/folders.ts) use synthetic strings only.
+No filesystem lookup or ownership check is involved.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | drive_path · [isWindowsDrivePath](../src/shared/session-path-match.ts) | 80 | 49.36 | change drive delimiter |

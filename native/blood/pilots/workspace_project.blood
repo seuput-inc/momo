@@ -5,9 +5,7 @@ struct Search { cwd: str, projects: Vec<str> }
 
 pub fn repository(cwd: str) -> Option<str> {
     let path = cwd.replace("\\", "/")
-    let drive = path.len() >= 3 && path.byte(1) == 58 && path.byte(2) == 47 &&
-        std.text.is_ascii_alnum(path.byte(0)) && !std.text.is_ascii_digit(path.byte(0))
-    let windows = drive || cwd.starts_with("\\\\")
+    let windows = pilots.drive_path.windows(cwd)
     let parts = path.split("/")
     let n = if path.ends_with("/") { parts.len() - 1 } else { parts.len() }
     if n < 5 || parts[n - 1].is_empty() || parts[n - 2].is_empty() { return .None }
