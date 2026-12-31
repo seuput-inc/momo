@@ -403,6 +403,15 @@ it("maps explicit board stages and treats an owner pause as a stop across restar
 	expect(common).toContain("Never resume until owner says so, even on item checks/restart/new chat");
 });
 
+it("keeps related work together unless parallel workers or separate deployments need their own items", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	for (const source of [bot, guide("bots")]) {
+		expect(source).toContain("Reuse one related item for similar work, small checks, follow-up notes and plan steps");
+		expect(source).toContain("Split only for independent parallel workers or separate deployments");
+		expect(source).not.toContain("Log each task/plan step");
+	}
+});
+
 it("requires advance registration, immediate reconciliation and recovery from the board across bot guides", () => {
 	for (const source of [cases.withSoul, guide("bots"), guide("orchestration"), guide("coordinator")]) {
 		const text = source.replaceAll("`", "");

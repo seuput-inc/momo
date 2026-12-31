@@ -1281,6 +1281,18 @@ mod tests {
     }
 
     #[test]
+    fn related_work_stays_in_one_board_item() {
+        let rules = common_rules();
+        assert!(rules.contains(
+            "Reuse one related item for similar work, small checks, follow-up notes and plan steps"
+        ));
+        assert!(
+            rules.contains("Split only for independent parallel workers or separate deployments")
+        );
+        assert!(!rules.contains("Log each task/plan step"));
+    }
+
+    #[test]
     fn the_coordinator_keeps_approval_boundaries_and_worker_recovery_actions_together() {
         let rules = common_rules();
         for required in [
@@ -1373,9 +1385,9 @@ mod tests {
             "Only seek elevation for items actually denied by the OS",
             "NEVER directly edit project code",
             "git worktree add",
-            "MUST break project work into items with momo_item",
+            "MUST delegate project work",
             "momo_session_open",
-            "ALWAYS prefer momo_session_open over built-in harness delegation tools (invoke_subagent, task, etc.)",
+            "ALWAYS prefer momo_session_open over harness tools (invoke_subagent, task). Never use those for code.",
             "momo skills get momo --reference orchestration",
             "1:1 parallel worker",
             "keep file ownership disjoint",
