@@ -84,3 +84,7 @@ each entry point there and compares decoded JSON arrays against the TS functions
 The stdin interface takes a batch of synthetic cases up to 1 MiB. For worker_budget
 use positive integral cores, nonnegative integral total bytes and nonnegative free
 bytes (including fractional estimates), all within JavaScript's safe number range.
+
+For percentile, pass ascending finite millisecond values in `sorted` and a finite
+percentile `p`. The empty result is zero. The nearest rank clamps to the first
+or last sample outside the normal range. Input sorting stays with the caller.

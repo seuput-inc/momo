@@ -3,6 +3,7 @@ import { deepStrictEqual, match } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { join } from "node:path";
+import { percentile } from "../../scripts/lock-stats";
 import { workerBudget } from "../../scripts/worker-budget";
 
 const local = join(import.meta.dir, ".local");
@@ -45,3 +46,13 @@ for (const cores of [1, 2, 4, 8, 15, 16, 64, 128]) {
 	}
 }
 compare("worker_budget", budgets, ({ cores, free, total }) => workerBudget(cores, free, total));
+
+const samples = [];
+for (const length of [0, 1, 2, 3, 4, 10, 50, 100, 101, 257]) {
+	const sorted = Array.from({ length }, (_, i) => i * 1.25);
+	for (const p of [-10, 0, 0.01, 7, 14, 25, 49.99, 50, 50.01, 90, 99.9, 100, 101]) {
+		samples.push({ sorted, p });
+	}
+}
+samples.push({ sorted: [0, 2, 2, 2, 99], p: 75 });
+compare("percentile", samples, ({ sorted, p }) => percentile(sorted, p));
