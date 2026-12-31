@@ -277,3 +277,21 @@ ordered list of IDs and optional measurements. The tree pilot takes prior
 PIDs and current PID, parent and command triples. It compares the detached
 PID list and every ordered triple with its role and optional session. The
 reference's unchanged CPU and memory counters are omitted on both sides.
+
+## Eighth milestone
+
+These offline pilots exercise the selection and reporting helpers used by
+local checks. They take synthetic data and never dispatch a workflow, run a
+command from the data, acquire a build lock, start a browser or install one.
+
+| Order and source | Comparison | Boundary to preserve |
+| --- | --- | --- |
+| 1. [jobState and changedLines](../scripts/watch-run.ts) | Ordered job updates against a prior snapshot | Only completed jobs with a conclusion show it. Repeated names compare against the same snapshot. |
+| 2. [commandKind](../scripts/lock-log.ts) | Classify command text | Keep gate, Playwright, Vitest and build precedence, including word and whitespace boundaries. |
+| 3. [biomeFiles](../scripts/changed-scope.ts) | Ordered file list | Match the original root and directory rules, case-sensitive extensions and duplicates. |
+| 4. [browsersNeeded](../scripts/e2e-browsers.ts) | Browser names from synthetic named imports | Preserve alias handling, type exclusions and canonical order across imports. |
+| 5. [missingBrowsersNotice](../scripts/e2e-browsers.ts) | Exact warning text or null | Keep spec order, singular and plural wording and the supplied order of missing browsers. |
+
+| Entry | Matches | Single-line check (ms) | Edit in disposable copy |
+| --- | ---: | ---: | --- |
+| job_changes | 240 | 29.16 | select conclusions for queued jobs |

@@ -11,6 +11,7 @@ import { workersFor } from "../../scripts/lock-slots";
 import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-stats";
 import { appTree, cpuTimeMs, detachedWorkers, parsePs, roleOf } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
+import { changedLines } from "../../scripts/watch-run";
 import { workerBudget } from "../../scripts/worker-budget";
 import { formatChatDuration } from "../../src/shared/chat/duration";
 import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
@@ -651,6 +652,32 @@ compare("process_tree", processSamples, ({ root, before, now }) => {
 	const rows = appTree(sample, root, detached).procs.map(({ rssBytes: _rss, cpuMs: _cpu, ...row }) => row);
 	return { detached: [...detached], rows };
 });
+
+const jobSnapshots = [];
+for (const status of ["queued", "in_progress", "completed", "waiting"]) {
+	for (const conclusion of ["", "success", "failure", "skipped", "timed_out"]) {
+		for (const prior of [undefined, "queued", "in_progress", "completed", "success", "failure"]) {
+			const previous = prior === undefined ? {} : { build: prior };
+			const job = { name: "build", status, conclusion };
+			jobSnapshots.push(
+				{ previous, jobs: [job] },
+				{ previous, jobs: [job, { ...job, name: "검사 (1/2)" }, { ...job, status: "completed" }] },
+			);
+		}
+	}
+}
+compare("job_changes", jobSnapshots, ({ previous, jobs }) =>
+	changedLines(
+		new Map(Object.entries(previous)),
+		jobs.map((job, databaseId) => ({
+			...job,
+			databaseId,
+			startedAt: "",
+			completedAt: "",
+			steps: [],
+		})),
+	),
+);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

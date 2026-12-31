@@ -1,0 +1,41 @@
+namespace pilots.job_changes
+
+@derive(std.Json)
+struct Job { name: str, status: str, conclusion: str }
+
+@derive(std.Json)
+struct Snapshot { previous: Map<str, str>, jobs: Vec<Job> }
+
+fn changes(input: Snapshot) -> Vec<str> {
+    let lines = Vec.new<str>()
+    for job in input.jobs {
+        let state = if job.status == "completed" && !job.conclusion.is_empty() {
+            job.conclusion
+        } else { job.status }
+        if input.previous.lookup(job.name) is .Some(prior) && prior == state { continue }
+        lines.push("${job.name}: $state")
+    }
+    lines
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Snapshot, Vec<str>>(changes)?
+}
+
+test "a conclusion only counts after completion" {
+    let lines = changes(Snapshot { previous: Map.new<str, str>(), jobs: [
+        Job { name: "a", status: "running", conclusion: "failure" },
+        Job { name: "b", status: "completed", conclusion: "" },
+    ] })
+    assert lines == ["a: running", "b: completed"]
+}
+
+test "compare repeated names with the same prior state" {
+    let previous = Map.new<str, str>()
+    previous.insert("a", "success")
+    let lines = changes(Snapshot { previous: move previous, jobs: [
+        Job { name: "a", status: "queued", conclusion: "" },
+        Job { name: "a", status: "completed", conclusion: "success" },
+    ] })
+    assert lines == ["a: queued"]
+}
