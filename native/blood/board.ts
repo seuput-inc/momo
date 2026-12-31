@@ -1,4 +1,4 @@
-import { type HomeWork, homeItemRank } from "../../src/renderer/components/bots/bot-home-order";
+import { type HomeWork, homeItemOrder, homeItemRank } from "../../src/renderer/components/bots/bot-home-order";
 import {
 	boardWork,
 	displayStatus,
@@ -36,5 +36,35 @@ export function verifyBoard(compare: Compare) {
 	compare("home_rank", ranks, r => {
 		const rank = homeItemRank(r.status, r.work, r.snoozed, r.paused);
 		return Number.isFinite(rank) ? rank : null;
+	});
+
+	const now = 1000;
+	const lists = staged.flatMap(state =>
+		flags.flatMap(paused =>
+			[undefined, 999, 1000, 1001, 1002].map(until => {
+				const row = { ...state, paused, until };
+				return [
+					{ ...row, id: "\ue000", number: 2 },
+					{ ...row, id: "🚀", number: 2 },
+					{ ...row, id: "old", number: 1 },
+					{ ...row, id: "wake", number: 3, until: 1001 },
+					{ status: "working", id: "live", number: 4, work: "running" as const, paused: false, until: undefined },
+					{ status: "planned", id: "next", number: 5, work: undefined, paused: false, until: undefined },
+				];
+			}),
+		),
+	);
+	compare("home_order", [{ now, rows: [] }, ...lists.map(rows => ({ now, rows }))], input => {
+		const items = input.rows.map((r, i) => ({
+			...r,
+			i,
+			snoozedUntil: r.until === undefined ? undefined : new Date(r.until).toISOString(),
+		}));
+		return homeItemOrder(
+			items,
+			r => r.work,
+			r => r.paused,
+			input.now,
+		).map(r => r.i);
 	});
 }

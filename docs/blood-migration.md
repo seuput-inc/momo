@@ -818,3 +818,16 @@ Missing worker state and stage are optional fields.
 | Blood | board_group · [itemGroup](../src/renderer/components/bots/items/item-status.ts) | 168 | 36.42 | require snooze and queue together |
 | Blood | board_caption · [displayStatus, statusName and itemReason](../src/renderer/components/bots/items/item-status.ts) | 168 | 31.39 | force snooze when computing reasons |
 | Blood | home_rank · [homeItemRank](../src/renderer/components/bots/bot-home-order.ts) | 280 | 26.09 | space groups four ranks apart |
+| Blood | home_order · [homeItemOrder](../src/renderer/components/bots/bot-home-order.ts) | 1,261 | 35.00 | reverse wake order |
+
+The caption pilot compares translation keys. An absent rank encodes positive
+infinity for unknown or canceled statuses. Ordering takes parsed timestamps,
+returns original indices and compares tied IDs in UTF-16 order.
+
+At the start, 16 jobs were waiting for heavy checks and the internal SSD had
+12,331,484 KiB available. Rust work moves to milestone 28.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,003 | 132 | 96,991 |
