@@ -1,5 +1,5 @@
 import { chromeLayout, chromeViewer } from "../../src/renderer/lib/chrome-layout";
-import { renderableTail } from "../../src/renderer/lib/streaming-markdown";
+import { openFenceStart, renderableTail } from "../../src/renderer/lib/streaming-markdown";
 import type { Compare } from "./verify";
 
 export function verifyReading(compare: Compare) {
@@ -46,4 +46,22 @@ export function verifyReading(compare: Compare) {
 		}
 	}
 	compare("render_tail", [...tails], renderableTail);
+
+	const streams = new Set<string>(["", "~~~", "```a`", "~~~a`"]);
+	for (const prefix of ["", "🧭 본문\r\n", "~~~\nx\n~~~\n"]) {
+		for (const indent of ["", "   ", "    ", "\t"]) {
+			for (const opener of ["```ts", "```x`", "````", "~~~a`", "~~~~"]) {
+				for (const closer of ["```", " ````\r", "~~~", "~~~~\uFEFF", "~~~x", "    ~~~~"]) {
+					for (const end of ["", "\n", "\n~~~\n🧭"]) {
+						streams.add(`${prefix}${indent}${opener}\n🧭\n${closer}${end}`);
+					}
+				}
+			}
+		}
+	}
+	compare("stream_fences", [...streams], text => {
+		const closed: { start: number; end: number }[] = [];
+		const open = openFenceStart(text, (start, end) => closed.push({ start, end }));
+		return { open, closed };
+	});
 }

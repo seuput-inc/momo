@@ -1,0 +1,46 @@
+namespace pilots.stream_fences
+
+@derive(Copy, std.Json)
+struct Range { start: u64, end: u64 }
+
+@derive(std.Json)
+struct Ranges { open: Option<u64>, closed: Vec<Range> }
+
+fn ranges(text: str) -> Ranges {
+    let fence = pilots.code_fence.Fence {}
+    let closed = Vec.new<Range>()
+    let start: u64 = 0
+    let offset: u64 = 0
+    let bytes: u64 = 0
+    for line in text.split("\n") {
+        let next = pilots.code_fence.advance(line, fence, true)
+        if fence.width == 0 && next.width > 0 { start = offset }
+        bytes += line.len()
+        offset += std.utf16.utf8_to_utf16(line).len()
+        if bytes < text.len() {
+            bytes += 1
+            offset += 1
+        }
+        if fence.width > 0 && next.width == 0 {
+            closed.push(Range { start: start, end: offset })
+        }
+        fence = next
+    }
+    Ranges { open: if fence.width > 0 { .Some(start) } else { .None }, closed: move closed }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, Ranges>(ranges)?
+}
+
+test "closed ranges count UTF-16 units and the closing newline" {
+    let result = ranges("🧭\n~~~\n~~~\n```")
+    assert result.closed[0].start == 3 && result.closed[0].end == 11
+    assert result.open == .Some(11)
+    assert ranges("~~~\n~~~").closed[0].end == 7
+}
+
+test "backticks in the info string only invalidate backtick openers" {
+    assert ranges("```x`").open is .None
+    assert ranges("~~~x`").open == .Some(0)
+}
