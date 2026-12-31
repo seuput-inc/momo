@@ -104,8 +104,8 @@ fn disposable(name: &str) -> bool {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Layout {
-    Slot,
+pub(super) enum Layout<'a> {
+    Slot(&'a str),
     Work,
     Transfer,
     Blobs,
@@ -118,7 +118,7 @@ pub(super) enum Layout {
     Fixture(super::test_fixture::Part),
 }
 
-impl Layout {
+impl Layout<'_> {
     fn disposable(self, name: &str) -> bool {
         // Only the tools fixture can justify this exact prefs file.
         // Its bytes and the matching backup must both pass inspection.
@@ -133,8 +133,8 @@ impl Layout {
     // arbitrary descendants. The transport names every other part.
     fn child(self, name: &str, directory: bool) -> Option<Self> {
         match (self, name, directory) {
-            (Self::Slot, super::worker::CLOSED, false) => Some(Self::Slot),
-            (Self::Slot, "work", true) | (Self::Work, _, _) => Some(Self::Work),
+            (Self::Slot(marker), name, false) if name == marker => Some(self),
+            (Self::Slot(_), "work", true) | (Self::Work, _, _) => Some(Self::Work),
             (Self::Transfer, "artifacts", true)
             | (Self::Transfer, "session.jsonl", false)
             | (Self::Contents, _, _) => Some(Self::Contents),
@@ -165,6 +165,7 @@ enum Item {
     // Removal walks the plan in inspection order. This is the number of names
     // the file must *still* have when we reach it.
     File(u64),
+    Lease(Option<File>),
     #[cfg(unix)]
     Link(PathBuf),
 }
@@ -240,10 +241,10 @@ impl Inspection {
         parent: &File,
         path: &Path,
         cutoff: SystemTime,
-        layout: Layout,
+        layout: Layout<'_>,
     ) -> Result<Plan, &'static str> {
         #[cfg(unix)]
-        if matches!(layout, Layout::Slot) {
+        if matches!(layout, Layout::Slot(_)) {
             self.work = path.join("work");
         }
         let plan = self.walk(parent, path, cutoff, 0, layout)?;
@@ -259,7 +260,7 @@ impl Inspection {
         path: &Path,
         cutoff: SystemTime,
         depth: usize,
-        layout: Layout,
+        layout: Layout<'_>,
     ) -> Result<Plan, &'static str> {
         let name = Path::new(path.file_name().ok_or("unexpected_entry")?);
         let text = name.to_str().ok_or("unreadable")?;
@@ -309,8 +310,12 @@ impl Inspection {
         } else {
             layout.child(text, directory).ok_or("unexpected_entry")?
         };
+        let lease =
+            !directory && matches!(layout, Layout::Slot(marker) if marker != super::worker::CLOSED);
         let file = if directory {
             entry.open_directory()
+        } else if lease {
+            entry.file_to_remove()
         } else {
             entry.file(false)
         }
@@ -321,7 +326,7 @@ impl Inspection {
             use std::os::unix::fs::MetadataExt;
             if matches!(
                 layout,
-                Layout::Slot | Layout::Work | Layout::Shard(_) | Layout::Transform
+                Layout::Slot(_) | Layout::Work | Layout::Shard(_) | Layout::Transform
             ) && meta.uid() != crate::sys::own_uid()
             {
                 return Err("different_owner");
@@ -350,7 +355,7 @@ impl Inspection {
             // the file. Detect blocked worker subtrees before removing any
             // aliases or siblings. A read-only empty directory can still go.
             #[cfg(target_os = "macos")]
-            if matches!(layout, Layout::Slot | Layout::Work)
+            if matches!(layout, Layout::Slot(_) | Layout::Work)
                 && !names.is_empty()
                 && self.worker_write_error.is_none()
             {
@@ -391,6 +396,10 @@ impl Inspection {
                     return Err("changed");
                 }
             }
+            // Keep the lease through the very last removal under work.
+            if matches!(layout, Layout::Slot(marker) if marker != super::worker::CLOSED) {
+                items.sort_by_key(|child| matches!(child.item, Item::Lease(_)));
+            }
             Item::Directory(items)
         } else if modified > cutoff {
             return Err("recent");
@@ -408,15 +417,22 @@ impl Inspection {
             if links == 1 {
                 self.bytes = self.bytes.saturating_add(bytes);
             }
-            #[cfg(unix)]
-            if matches!(layout, Layout::Work) && crate::git::build_cache::profile_lock(text) {
+            if lease {
+                file.try_lock().map_err(|_| "worker_active")?;
                 #[cfg(target_os = "macos")]
                 self.lock_fds.push(std::os::fd::AsRawFd::as_raw_fd(&file));
-                self.locks.push(
-                    crate::git::build_cache::Held::exclusive(file).map_err(|_| "cargo_busy")?,
-                );
+                Item::Lease(Some(file))
+            } else {
+                #[cfg(unix)]
+                if matches!(layout, Layout::Work) && crate::git::build_cache::profile_lock(text) {
+                    #[cfg(target_os = "macos")]
+                    self.lock_fds.push(std::os::fd::AsRawFd::as_raw_fd(&file));
+                    self.locks.push(
+                        crate::git::build_cache::Held::exclusive(file).map_err(|_| "cargo_busy")?,
+                    );
+                }
+                Item::File(links)
             }
-            Item::File(links)
         };
         Ok(Plan {
             name: name.into(),
@@ -437,6 +453,39 @@ impl Inspection {
 }
 
 impl Plan {
+    pub(super) fn valid_receipt(&self, parent: &File, release: &super::worker::Release) -> bool {
+        let super::worker::Release::Deleted {
+            marker, expected, ..
+        } = release
+        else {
+            return true;
+        };
+        let Item::Directory(items) = &self.item else {
+            return false;
+        };
+        let [work, receipt] = items.as_slice() else {
+            return false;
+        };
+        let Item::Lease(Some(file)) = &receipt.item else {
+            return false;
+        };
+        let check = || -> std::io::Result<bool> {
+            use std::io::Read;
+            let dir = Entry::in_dir(parent.try_clone()?, &self.name, false)?.open_directory()?;
+            let mut bytes = [0; 64];
+            let mut reader = file;
+            reader.read_exact(&mut bytes)?;
+            Ok(identity(&dir)? == self.id
+                && identity(
+                    &Entry::in_dir(dir.try_clone()?, &work.name, false)?.open_directory()?,
+                )? == work.id
+                && Entry::in_dir(dir, Path::new(marker), false)?.still_names(file)?
+                && file.metadata()?.len() == 64
+                && bytes == expected.as_bytes())
+        };
+        check().unwrap_or(false)
+    }
+
     #[cfg(target_os = "macos")]
     pub(super) fn in_use(&self, held: &std::collections::HashSet<RootId>) -> bool {
         held.contains(&self.id)
@@ -490,8 +539,17 @@ impl Plan {
         self.remove_contents(parent)
     }
 
-    fn remove_contents(&self, parent: &File) -> std::io::Result<()> {
+    fn remove_contents(&mut self, parent: &File) -> std::io::Result<()> {
         let entry = Entry::in_dir(parent.try_clone()?, &self.name, false)?;
+        if let Item::Lease(lease) = &mut self.item {
+            let file = lease
+                .take()
+                .ok_or_else(|| std::io::Error::other("missing lease"))?;
+            if !entry.still_names(&file)? {
+                return Err(std::io::Error::other("worker receipt changed"));
+            }
+            return entry.remove_held(file);
+        }
         let file = if matches!(self.item, Item::Directory(_)) {
             entry.open_directory()
         } else {
@@ -504,9 +562,9 @@ impl Plan {
         {
             return Err(std::io::Error::other("entry changed after inspection"));
         }
-        if let Item::Directory(items) = &self.item {
+        if let Item::Directory(items) = &mut self.item {
             let mut changed = None;
-            for (index, child) in items.iter().enumerate() {
+            for (index, child) in items.iter_mut().enumerate() {
                 if let Err(error) = child.remove_contents(&file) {
                     remember(parent, self.id, changed, &items[index..]);
                     return Err(error);
@@ -632,7 +690,14 @@ fn interrupted_link_chains_do_not_leave_a_dangling_alias_in_another_directory() 
     symlink("binary", work.join("inner")).unwrap();
     symlink("../inner", work.join("sub/outer")).unwrap();
     let parent = super::entry::directory(temp.path()).unwrap();
-    let inspect = || Inspection::default().inspect(&parent, &slot, SystemTime::now(), Layout::Slot);
+    let inspect = || {
+        Inspection::default().inspect(
+            &parent,
+            &slot,
+            SystemTime::now(),
+            Layout::Slot(super::worker::CLOSED),
+        )
+    };
     let mut plan = inspect().unwrap();
     let Item::Directory(root) = &mut plan.item else {
         panic!()
@@ -665,7 +730,9 @@ fn an_interruption_after_unlinking_an_alias_allows_an_exact_retry() {
         File::open(file).unwrap().set_modified(cutoff).unwrap();
     }
     let parent = super::entry::directory(temp.path()).unwrap();
-    let inspect = |age| Inspection::default().inspect(&parent, &slot, age, Layout::Slot);
+    let inspect = |age| {
+        Inspection::default().inspect(&parent, &slot, age, Layout::Slot(super::worker::CLOSED))
+    };
     let mut plan = inspect(SystemTime::now()).unwrap();
     let Item::Directory(root) = &mut plan.item else {
         panic!()

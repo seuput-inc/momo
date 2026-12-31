@@ -25,7 +25,7 @@ use super::auto::{
     FileStamp, SavedEnding, SavedFiles, failed_answer, same_worker_session, saved_stamp,
 };
 use crate::agentctl::journal::bots::{BotRecord, BotWorker, WorkerOrigin};
-use crate::agentctl::journal::session_fates::{FateState, fate_by};
+use crate::agentctl::journal::session_fates::{FateState, SessionFate, fate_by};
 use crate::sessions::deleted;
 
 /// How long a session kept for a reason that can change (an unlanded worktree, a transcript that could not be read,
@@ -288,7 +288,103 @@ impl HostState {
     }
 }
 
+/// A receipt alone says nothing about completion. Only corroborate a local
+/// deletion for the very same profile, backend, account and saved session.
+fn deleted_marker(profile: &Path, row: &serde_json::Value, fate: &SessionFate) -> Option<String> {
+    use crate::agent::{
+        BackendId,
+        worker_scratch::{marker_name, session_key},
+    };
+    let path = row["path"].as_str()?;
+    if fate.state != FateState::Deleted
+        || fate.session.device.is_some()
+        // A locally stored conversation may be another host's worker.
+        // Legacy records without the opener's device cannot rule this out.
+        || fate.session.opened_by_device.as_deref() != Some("")
+        || fate.session.opened_by_session.as_deref().is_none_or(str::is_empty)
+        || fate.session.ids.is_empty()
+        || fate.session.path.as_deref() != Some(path)
+        || !row["device"].is_null()
+        || !row["handoff"].is_null()
+        || row["at"].as_f64().is_none_or(|at| at <= 0.0)
+    {
+        return None;
+    }
+    let (backend, account) = match &fate.session.native_handle {
+        Some(handle)
+            if handle.native_id == path
+                && !crate::agent::journal::is_pending_native_id(path)
+                && serde_json::from_value::<BackendId>(row["backend"].clone()).ok()
+                    == Some(handle.backend) =>
+        {
+            (handle.backend, handle.account_id())
+        }
+        None if row["backend"].is_null()
+            && Path::new(path).is_absolute()
+            && path.ends_with(".jsonl") =>
+        {
+            (BackendId::Omp, None)
+        }
+        _ => return None,
+    };
+    Some(marker_name(&session_key(profile, backend, account, path)?))
+}
+
+fn scratch_idle(path: &str, ids: &[String], users: &BuildUsers, state: &HostState) -> bool {
+    !users.damaged_receipts
+        && !users.uses_session(path)
+        && !ids.is_empty()
+        && ids
+            .iter()
+            .all(|id| !users.uses_session(id) && !state.holds_local_worker(id, path))
+}
+
 impl AgentControl {
+    pub fn deleted_scratch(&self, profile: &Path) -> crate::disk::temp_cleanup::worker::Deletions {
+        let mut deleted = crate::disk::temp_cleanup::worker::Deletions::new();
+        let rows = deleted::list();
+        let fates = self.fates();
+        if fates.damaged {
+            return deleted;
+        }
+        for row in rows {
+            let Some(path) = row["path"].as_str() else {
+                continue;
+            };
+            let Some(fate) = fates.of(path, None) else {
+                continue;
+            };
+            let Some(marker) = deleted_marker(profile, &row, &fate) else {
+                continue;
+            };
+            let path = path.to_owned();
+            let handle = fate.session.native_handle.as_ref();
+            let backend = handle.map(|h| h.backend);
+            let journal = super::super::sessions::native_history_ref(&path, handle);
+            let control = self.clone();
+            deleted.insert(
+                marker,
+                Arc::new(move || {
+                    let Some(users) = control.checkout_users() else {
+                        return false;
+                    };
+                    let state = control.host.state();
+                    state.enabled
+                        && scratch_idle(&path, &fate.session.ids, &users, &state)
+                        && !control.paired_worker_session(&path)
+                        && !control.host.holds(&path, None)
+                        && !control.owed_saved(&path, journal.as_deref().unwrap_or(&path))
+                        && !journal.as_deref().is_some_and(|id| {
+                            control.paired_worker_session(id) || control.host.holds(id, None)
+                        })
+                        && deleted::deleted_locally(&path, backend)
+                        && control.fates().of(&path, None).as_ref() == Some(&fate)
+                }),
+            );
+        }
+        deleted
+    }
+
     /// What keeps build output. Waiting for a dependency or an owner decision still holds the item's work. A linked file
     /// can be the only remaining reference to a checkout after a worker's tab and catalog row are gone.
     pub fn build_users(&self) -> Option<BuildUsers> {
@@ -1214,6 +1310,72 @@ mod tests {
 
     use super::super::auto::tests::{append, boss, saved_file, saved_reads, saved_rig};
     use crate::agentctl::service::types::ControlTab;
+
+    #[test]
+    fn worker_scratch_deleted_native_receipt_is_account_and_backend_specific() {
+        use crate::agent::{BackendId, ProviderCliKind, ResumeHandle, worker_scratch::marker_name};
+        use crate::agentctl::journal::session_fates::parse_fate;
+        let profile = tempfile::tempdir().unwrap();
+        let backend = BackendId::ProviderCli(ProviderCliKind::Codex);
+        let mut handle = ResumeHandle::new(backend, "thread");
+        handle.set_account_id("account");
+        let mut row = json!({"path":"thread", "at":1, "backend":backend});
+        let fate = parse_fate(&json!({"state":"deleted","path":"thread","ids":["kid"],
+            "nativeHandle":handle,"openedBySession":"opener","openedByDevice":""}))
+        .unwrap();
+        let key = json!([profile.path(), backend, "account", "thread"]).to_string();
+        assert_eq!(
+            super::deleted_marker(profile.path(), &row, &fate),
+            Some(marker_name(&key))
+        );
+        row["backend"] = json!(BackendId::ProviderCli(ProviderCliKind::ClaudeCode));
+        assert!(super::deleted_marker(profile.path(), &row, &fate).is_none());
+    }
+
+    #[test]
+    fn worker_scratch_requires_local_deletion_and_no_remaining_users() {
+        use crate::agent::{BackendId, worker_scratch::marker_name};
+        use crate::agentctl::journal::session_fates::parse_fate;
+        let profile = tempfile::tempdir().unwrap();
+        let path = profile.path().join("kid.jsonl");
+        let path = path.to_str().unwrap();
+        let mut row = json!({"path":path, "at":1});
+        let mut fate = parse_fate(&json!({"state":"closed","path":path,"ids":["kid"]})).unwrap();
+        let marker = |row: &serde_json::Value, fate: &super::SessionFate| {
+            super::deleted_marker(profile.path(), row, fate)
+        };
+        assert!(marker(&row, &fate).is_none());
+        fate.session.opened_by_session = Some("opener".into());
+        fate.session.opened_by_device = Some(String::new());
+        assert!(marker(&row, &fate).is_none());
+        fate.state = super::FateState::Deleted;
+        for device in [None, Some("other".into())] {
+            fate.session.opened_by_device = device;
+            assert!(marker(&row, &fate).is_none());
+        }
+        fate.session.opened_by_device = Some(String::new());
+        let key = json!([profile.path(), BackendId::Omp, null, path]).to_string();
+        assert_eq!(marker(&row, &fate), Some(marker_name(&key)));
+        row["handoff"] = json!({"id":"transfer"});
+        assert!(marker(&row, &fate).is_none());
+        row["handoff"] = json!(null);
+        row["device"] = json!("elsewhere");
+        assert!(marker(&row, &fate).is_none());
+        let ids = &fate.session.ids;
+        let mut users = super::BuildUsers::default();
+        let mut state = super::HostState::default();
+        assert!(super::scratch_idle(path, ids, &users, &state));
+        users.sessions.insert("kid".into());
+        assert!(!super::scratch_idle(path, ids, &users, &state));
+        users.sessions.clear();
+        users.sessions.insert(path.to_owned());
+        assert!(!super::scratch_idle(path, ids, &users, &state));
+        users.sessions.clear();
+        let mut tab: ControlTab = serde_json::from_value(boss()).unwrap();
+        tab.session_path = Some(path.to_owned());
+        state.tabs.push(tab);
+        assert!(!super::scratch_idle(path, ids, &users, &state));
+    }
 
     #[tokio::test]
     async fn unchanged_opener_files_reuse_receipts_across_sweeps_until_append() {

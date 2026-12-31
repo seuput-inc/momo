@@ -34,7 +34,18 @@ impl PartialEq for Scratch {
 
 impl Eq for Scratch {}
 
-fn marker_name(session: &str) -> String {
+/// Issuance and disk care must agree on the complete local conversation key.
+pub fn session_key(
+    profile: &Path,
+    backend: super::BackendId,
+    account: Option<&str>,
+    session: &str,
+) -> Option<String> {
+    (!session.is_empty())
+        .then(|| serde_json::json!([profile, backend, account, session]).to_string())
+}
+
+pub fn marker_name(session: &str) -> String {
     format!("session-{}", crate::sha256_hex(session.as_bytes()))
 }
 
@@ -139,7 +150,7 @@ impl Scratch {
     }
 
     pub(crate) fn remove_copy(&self, target: &Path) -> io::Result<()> {
-        if target.parent() != Some(&self.work) || !self.valid() {
+        if target.parent() != Some(&self.work) || !self.can_remove() {
             return Err(changed());
         }
         remove_directory(target)
@@ -152,6 +163,11 @@ impl Scratch {
     /// Hosted lanes outlive the core. Only an explicit close releases them.
     pub fn for_session(session: Option<&str>) -> io::Result<Self> {
         Self::open(&std::env::temp_dir(), session, false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_session(temp: &Path, session: &str) -> io::Result<Self> {
+        Self::open(temp, Some(session), false)
     }
 
     fn open(temp: &Path, session: Option<&str>, remove_on_drop: bool) -> io::Result<Self> {
@@ -258,11 +274,19 @@ impl Scratch {
         spelled(&self.work)
     }
 
+    // KEEP protects the contents from cleanup. The host's lease still
+    // identifies this conversation's writable root after a resume.
     pub(crate) fn valid(&self) -> bool {
         let lease = self.lease.relock();
-        self.work
-            .parent()
-            .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity) && !worker::keep(slot))
+        lease.lock.is_some()
+            && self
+                .work
+                .parent()
+                .is_some_and(|slot| intact(slot, &lease.marker, &lease.identity))
+    }
+
+    fn can_remove(&self) -> bool {
+        self.valid() && self.work.parent().is_some_and(|slot| !worker::keep(slot))
     }
 
     // A rejected deletion must not fall back to an AutoApprove shell. Look for
@@ -348,7 +372,7 @@ impl Scratch {
             return None;
         }
         let target = self.work.join(name);
-        (self.valid() && directory(&target)).then_some(target)
+        (self.can_remove() && directory(&target)).then_some(target)
     }
 }
 
