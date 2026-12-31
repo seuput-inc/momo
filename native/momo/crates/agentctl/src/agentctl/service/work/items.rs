@@ -2435,12 +2435,30 @@ impl AgentControl {
         })
     }
 
+    /// Only the current assignee holds the item. Stopping a linked reviewer must leave it alone.
+    pub(super) fn worker_assignment(&self, bot: &str, tab: &ControlTab) -> Option<(String, u64)> {
+        self.items().bot_open(bot).find_map(|item| {
+            let work = item.work.as_ref()?;
+            (work.authorized() && matches_work(tab, work))
+                .then(|| (item.id.clone(), work.generation))
+        })
+    }
+
     /// The owner's change to one item (`id`) or several (`ids`), `BotsRequest` `item`: mailed once to each item's
     /// chat, an answer as a turn. Answers `question_changed` when an answer names a question the bot replaced.
     pub(super) async fn owner_item(&self, request: &Value, archived: bool) -> R<Value> {
+        self.owner_item_for(request, archived, None).await
+    }
+
+    pub(super) async fn owner_item_for(
+        &self,
+        request: &Value,
+        archived: bool,
+        stopped_generation: Option<u64>,
+    ) -> R<Value> {
         let mut corrections = Vec::new();
         let (refused, sessions, finished) = self
-            .commit_owner_item(request, archived, &mut corrections)
+            .commit_owner_item(request, archived, stopped_generation, &mut corrections)
             .await?;
         // Attribute only after the owner transaction commits and releases the item lock.
         for (path, id) in corrections {
@@ -2473,6 +2491,7 @@ impl AgentControl {
         &self,
         request: &Value,
         archived: bool,
+        stopped_generation: Option<u64>,
         corrections: &mut Vec<(String, String)>,
     ) -> R<(Option<&'static str>, Vec<String>, Vec<String>)> {
         let ids: Vec<&str> = match request.get("ids").and_then(Value::as_array) {
@@ -2608,6 +2627,16 @@ impl AgentControl {
             else {
                 continue;
             };
+            // The abort reply can arrive after completion or reassignment. Check under the commit lock.
+            if let Some(generation) = stopped_generation
+                && (!found.is_open()
+                    || !found
+                        .work
+                        .as_ref()
+                        .is_some_and(|work| work.authorized() && work.generation == generation))
+            {
+                continue;
+            }
             if let Some(key) = request_id.as_deref()
                 && store.has_request(id, key).map_err(item_store_error)?
             {

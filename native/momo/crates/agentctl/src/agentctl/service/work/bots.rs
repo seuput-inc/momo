@@ -3032,11 +3032,12 @@ impl AgentControl {
                     return fail("That worker does not belong to this bot.");
                 };
                 if let Some(tab) = worker_tab(worker, &state.tabs).filter(|tab| tab.busy) {
+                    let assignment = self.worker_assignment(&id, tab);
                     let response = self
                         .host
                         .command(
                             &tab.tab_id,
-                            &json!({ "type": "abort" }),
+                            &json!({ "type": "abort", "origin": {"surface":"bot-worker-stop"} }),
                             Deadline::Ms(self.tuning.state_timeout_ms),
                         )
                         .await?;
@@ -3047,6 +3048,14 @@ impl AgentControl {
                                 .as_deref()
                                 .unwrap_or("Could not stop the worker."),
                         );
+                    }
+                    if let Some((item, generation)) = assignment {
+                        self.owner_item_for(
+                            &json!({"id":item,"wait":"일시정지"}),
+                            false,
+                            Some(generation),
+                        )
+                        .await?;
                     }
                 }
             }

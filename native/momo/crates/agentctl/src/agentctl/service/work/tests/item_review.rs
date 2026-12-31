@@ -870,6 +870,60 @@ async fn home(control: &AgentControl, bot: &str) -> Value {
 }
 
 #[tokio::test]
+async fn owner_stop_pauses_the_assignment_without_releasing_it() {
+    for stage in ["working", "review", "merge"] {
+        let root = Scratch::new();
+        let (control, asked, folder, bot, item) = assigned(&root).await;
+        let set = control
+            .run(
+                "bot1",
+                "momo_item",
+                json!({"action":"set","item":"#1","status":stage}),
+                None,
+            )
+            .await;
+        assert!(!set.is_error, "{}", set.text);
+        show(
+            &control,
+            &world(&folder, json!({"busy":true,"status":"running"}), json!({})),
+        );
+        let before = control.items().committed_get(&item).unwrap();
+        assert_eq!(before.bot_status(), stage);
+        control
+            .bots_command(json!({"action":"stopWorker","id":bot,"session":WORK}))
+            .await
+            .unwrap();
+        let paused = control.items().committed_get(&item).unwrap();
+        assert_eq!(paused.status, "waiting");
+        assert!(paused.stage.is_none());
+        assert_eq!(paused.wait.as_ref().unwrap().text, "일시정지");
+        assert_eq!(paused.work, before.work);
+        assert_eq!(paused.links, before.links);
+        assert_eq!(
+            sent(&asked, "work1", "abort")[0]["origin"]["surface"],
+            "bot-worker-stop"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_late_stop_reply_does_not_reopen_a_completed_item() {
+    let root = Scratch::new();
+    let closes = ClosesAt::default();
+    let (control, _, folder, bot, item) = assigned_closing(&root, closes.clone(), json!({})).await;
+    show(
+        &control,
+        &world(&folder, json!({"busy":true,"status":"running"}), json!({})),
+    );
+    *closes.lock().unwrap() = Some(("abort", control.clone(), item.clone()));
+    control
+        .bots_command(json!({"action":"stopWorker","id":bot,"session":WORK}))
+        .await
+        .unwrap();
+    assert_eq!(control.items().get(&item).unwrap().status, "done");
+}
+
+#[tokio::test]
 async fn the_same_session_path_on_another_computer_is_another_session() {
     for (holder, stranger) in [(None, Some("peer")), (Some("peer"), None)] {
         let root = Scratch::new();
