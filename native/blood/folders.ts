@@ -1,5 +1,5 @@
 import { chatWorkspaces, isDefaultBotFolder, managedBotRoots } from "../../src/shared/momo-paths";
-import { isWindowsDrivePath } from "../../src/shared/session-path-match";
+import { isWindowsDrivePath, normalizeSessionPathKey } from "../../src/shared/session-path-match";
 import type { Compare } from "./verify";
 export function verifyFolders(compare: Compare) {
 	const drives = ["A", "z", "1", "한", "🚀", "_", "", "AA"].flatMap(letter =>
@@ -23,4 +23,32 @@ export function verifyFolders(compare: Compare) {
 		),
 	);
 	compare("bot_folder", folders, isDefaultBotFolder);
+
+	const paths = new Set<string>();
+	for (const base of [
+		"",
+		"/",
+		"//",
+		"///",
+		"/private/var",
+		"/private/etc",
+		"/private/tmp",
+		"/private/tmp2",
+		"C:",
+		"C:/",
+		"C:\\",
+		"\\\\?\\C:\\",
+		"\\\\?\\UNC\\HOST\\Share",
+		"\\\\server",
+		"//Server/Share",
+		"wsl://Ubuntu",
+		"rel",
+	])
+		for (const tail of ["", "/", "/./A//B", "/..", "/a/../b", "\\A\\.\\B", "//한/🚀", "/file", "/./"])
+			paths.add(base + tail);
+	compare(
+		"session_path",
+		[...paths].flatMap(path => [true, false].map(windows => ({ path, windows }))),
+		q => normalizeSessionPathKey(q.path, { windows: q.windows }),
+	);
 }

@@ -995,3 +995,4 @@ No filesystem lookup or ownership check is involved.
 | Blood | drive_path · [isWindowsDrivePath](../src/shared/session-path-match.ts) | 80 | 49.36 | change drive delimiter |
 | Blood | legacy_roots · [managedBotRoots and chatWorkspaces](../src/shared/momo-paths.ts) | 288 | 40.29 | extend separator |
 | Blood | bot_folder · [isDefaultBotFolder](../src/shared/momo-paths.ts) | 240 | 26.52 | raise minimum depth |
+| Blood | session_path · [normalizeSessionPathKey](../src/shared/session-path-match.ts) | 298 | 37.14 | keep share in tail |

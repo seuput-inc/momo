@@ -1,0 +1,54 @@
+namespace pilots.session_path
+
+@derive(std.Json)
+struct Input { path: str, windows: bool }
+
+fn strip_extended(raw: str) -> str {
+    if raw.starts_with("\\\\?\\") {
+        if std.text.ascii_lower_str(raw).starts_with("\\\\?\\unc\\") {
+            return std.text.join(["\\\\", raw[8..raw.len()].clone()], "")
+        }
+        if pilots.drive_path.drive(raw[4..raw.len()]) { return raw[4..raw.len()].clone() }
+    }
+    raw.clone()
+}
+
+// Relative paths and URI schemes stay literal, including a single-letter scheme.
+pub fn key(path: str, windows: bool) -> str {
+    if pilots.drive_path.drive(path) && path.byte(2) == 47 && path.len() > 3 && path.byte(3) == 47 { return path.clone() }
+    let double = path.starts_with("//") && !path.starts_with("///")
+    let raw = if windows && double { path.replace("/", "\\") } else { path.clone() }
+    let p = strip_extended(raw)
+    let win = pilots.drive_path.windows(p)
+    if !win && !p.starts_with("/") { return p }
+    let sep = if win { "\\" } else { "/" }
+    let normalized = if win { std.text.ascii_lower_str(p.replace("/", "\\")) } else { p.clone() }
+    let parts = [part.clone() for part in normalized.split(sep) if !part.is_empty()]
+    let prefix = if double { "/" } else { "" }
+    let start: u64 = 0
+    if win && normalized.starts_with("\\\\") {
+        if parts.len() < 2 { return normalized }
+        prefix = std.text.join(["", "", parts[0].clone(), parts[1].clone()], sep)
+        start = 2
+    } else if win {
+        prefix = parts[0].clone()
+        start = 1
+    }
+    let tail = [parts[i].clone() for i in start..parts.len() if parts[i] != "."]
+    let result = std.text.join([prefix, std.text.join(tail, sep)], sep)
+    if !win && !double && !tail.contains("..") && tail.len() >= 2 && tail[0] == "private" &&
+        (tail[1] == "var" || tail[1] == "tmp" || tail[1] == "etc") {
+        return result[8..result.len()].clone()
+    }
+    result
+}
+
+fn normalize(q: Input) -> str { key(q.path, q.windows) }
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, str>(normalize)?
+}
+
+test "parents preserve private aliases" { assert key("/private/tmp/../A", false) == "/private/tmp/../A" }
+
+test "UNC share root retains separator" { assert key("//Host/Share", true) == "\\\\host\\share\\" }
