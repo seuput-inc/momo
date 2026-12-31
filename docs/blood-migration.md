@@ -110,3 +110,23 @@ of each key. No log reader or lock operation is part of the port.
 Each row is a single wall-time sample after a baseline check of that revision.
 The edited copies only exercise type checking. Native tests and output comparisons
 run on the unchanged sources.
+
+## Second milestone
+
+Each comparison uses synthetic inputs and the original TypeScript function. Run
+`momo check --light -- bun native/blood/verify.ts` with the local tools on PATH.
+Keep the pilots independent of CI jobs, live command lines and stored reports.
+
+| Order and source | Comparison boundary | Maintenance risk |
+| --- | --- | --- |
+| 1. [CostSequencer.sort](../scripts/vitest-sequencer.ts) | Compare ordered input indices with cold and warm native caches, cached failures, durations and ties. Stub only host staging and temporary allocation. | Carry the native flag and resolved duration as inputs. Keep file discovery and cost lookup in TS. |
+| 2. [releaseSpecSeconds](../scripts/e2e-shard-costs.ts) | Average test time across synthetic reports, including skipped cases and retries. | Missing files must stay out of the denominator. Preserve map order. |
+| 3. [parseSince](../scripts/lock-stats.ts) | Parse time windows and distinguish all history from malformed arguments. | Preserve decimal syntax, units and rejection of surrounding spaces. |
+| 4. [slotRows](../scripts/lock-stats.ts) | Group synthetic slot timings and compare totals and busy fractions for positive spans. | Preserve legacy slot labels, code-unit ordering and ratios above one. |
+
+Measurements follow the single-line procedure above. The test cases exercise
+the original functions on synthetic data, with no CI or native app build.
+
+| Entry | Matches | Check (ms) | Temporary edit |
+| --- | ---: | ---: | --- |
+| sequence | 160 | 32.64 | duration comparison from > to >= |

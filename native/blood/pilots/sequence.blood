@@ -1,0 +1,53 @@
+namespace pilots.sequence
+
+@derive(Copy, std.Json)
+struct Spec {
+    native: bool,
+    failed: bool,
+    ms: f64,
+}
+
+@derive(std.Json)
+struct Schedule {
+    cold: bool,
+    specs: Vec<Spec>,
+}
+
+// Sort indices so even indistinguishable specs retain their original identities.
+fn priority(schedule: Schedule) -> Vec<u64> {
+    let order = [i for i in 0..schedule.specs.len()]
+    order.sort_by { i, j =>
+        let a = schedule.specs[i]
+        let b = schedule.specs[j]
+        if schedule.cold && a.native != b.native {
+            if a.native { .Greater } else { .Less }
+        } else if a.failed != b.failed {
+            if a.failed { .Less } else { .Greater }
+        } else if a.ms > b.ms { .Less }
+        else if a.ms < b.ms { .Greater }
+        else { .Equal }
+    }
+    order
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Schedule, Vec<u64>>(priority)?
+}
+
+test "cold staging takes priority over failures" {
+    let specs: Vec<Spec> = [
+        Spec { native: true, failed: true, ms: 9.0 },
+        Spec { native: false, failed: false, ms: 2.0 },
+    ]
+    assert priority(Schedule { cold: true, specs: specs.clone() }) == [1, 0]
+    assert priority(Schedule { cold: false, specs: move specs }) == [0, 1]
+}
+
+test "ties preserve input order after failed and longer specs" {
+    assert priority(Schedule { cold: false, specs: [
+        Spec { native: false, failed: false, ms: 1.0 },
+        Spec { native: false, failed: true, ms: 0.0 },
+        Spec { native: false, failed: false, ms: 2.0 },
+        Spec { native: true, failed: false, ms: 2.0 },
+    ] }) == [1, 2, 3, 0]
+}

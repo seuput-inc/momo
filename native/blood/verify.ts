@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { percentile, summarize } from "../../scripts/lock-stats";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
+import { sequenceCases } from "./sequence";
 
 const local = join(import.meta.dir, ".local");
 const scratch = process.env.MOMO_SCRATCH_DIR;
@@ -26,7 +27,7 @@ function compile(...args: string[]) {
 	return result;
 }
 
-function compare<T>(name: string, cases: T[], reference: (input: T) => unknown) {
+function compare<T>(name: string, cases: T[], reference: (input: T, index: number) => unknown) {
 	const binary = join(output, name + suffix);
 	compile("build", `pilots.${name}.main`, "-o", binary);
 	const actual = execFileSync(binary, [], { ...options, input: JSON.stringify(cases), encoding: "utf8" });
@@ -36,6 +37,7 @@ function compare<T>(name: string, cases: T[], reference: (input: T) => unknown) 
 
 match(compile("--version"), /^blood 0\.0\.28\b/);
 compile("check");
+compile("lint");
 compile("test", "--engine", "native");
 
 const budgets = [];
@@ -94,3 +96,6 @@ compare("lock_summary", logs, entries => {
 		entry => entry.owner,
 	);
 });
+
+const sequence = await sequenceCases(output);
+compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
