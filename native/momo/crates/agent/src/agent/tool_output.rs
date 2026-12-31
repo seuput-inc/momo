@@ -15,9 +15,10 @@ use tokio::time::Instant;
 pub const TOOL: &str = "momo_output";
 pub const PREFIX: &str = "momo-output://";
 const MIN_BYTES: usize = 4096;
-const MAX_BYTES: usize = 512 * 1024;
+// At most 24 MiB of verified output per live adapter, with six-digit receipts.
+const MAX_BYTES: usize = 768 * 1024;
 const MAX_EXCERPT: usize = 8192;
-const MAX_FILES: usize = 16;
+const MAX_FILES: usize = 32;
 const DIRECT_STDOUT: &str = "exit_code: 0\nstdout:\n";
 const TTL: Duration = Duration::from_secs(3600);
 
@@ -393,6 +394,27 @@ struct Saved {
     digest: String,
     file: File,
     expires: Instant,
+    live: Arc<()>,
+}
+
+/// A receipt only substitutes for the journal's full result while its file exists.
+#[derive(Clone, Debug)]
+pub(crate) struct Preview {
+    text: String,
+    expires: Instant,
+    live: std::sync::Weak<()>,
+}
+
+impl PartialEq for Preview {
+    fn eq(&self, other: &Self) -> bool {
+        self.live.ptr_eq(&other.live) && self.text == other.text
+    }
+}
+
+impl Preview {
+    pub(crate) fn live(self) -> Option<String> {
+        (self.expires > Instant::now() && self.live.strong_count() > 0).then_some(self.text)
+    }
 }
 
 type ReviewFingerprint = (Kind, String, Instant);
@@ -447,11 +469,19 @@ impl Archive {
             }
             options
         });
-        self.submit(command, output, false, query).await
+        self.submit(command, output, false, query)
+            .await
+            .map(|p| p.text)
     }
 
     pub async fn shorten(&self, command: &str, output: &str, direct: bool) -> Option<String> {
-        self.submit(command, output, direct, None).await
+        self.submit(command, output, direct, None)
+            .await
+            .map(|p| p.text)
+    }
+
+    pub(crate) async fn preview(&self, command: &str, output: &str) -> Option<Preview> {
+        self.submit(command, output, true, None).await
     }
 
     async fn submit(
@@ -460,7 +490,7 @@ impl Archive {
         output: &str,
         direct: bool,
         query: Option<Value>,
-    ) -> Option<String> {
+    ) -> Option<Preview> {
         let kind = if output.len() < MIN_BYTES {
             Kind::Small
         } else {
@@ -514,7 +544,7 @@ impl Archive {
         row.input_bytes += output.len() as u64;
         if let Some(short) = &replacement {
             row.shortened += 1;
-            row.saved_bytes += (output.len() - short.len()) as u64;
+            row.saved_bytes += (output.len() - short.text.len()) as u64;
         }
         replacement
     }
@@ -527,7 +557,7 @@ impl Archive {
         piped: bool,
         query: Option<&Value>,
         open: impl FnOnce() -> std::io::Result<File>,
-    ) -> Option<String> {
+    ) -> Option<Preview> {
         let digest = crate::sha256_hex(output.as_bytes());
         let clean = momo_base::vt::strip_vt_control_characters(output);
         let patch = clean.contains("diff --git ")
@@ -606,7 +636,11 @@ impl Archive {
             }
             let short = with_receipt(repeat)?;
             old.issued = true;
-            return Some(short);
+            return Some(Preview {
+                text: short,
+                expires: old.expires,
+                live: Arc::downgrade(&old.live),
+            });
         }
         if review {
             let mut reviews = self.reviews.relock();
@@ -692,7 +726,10 @@ impl Archive {
         if let Some(index) = victim {
             files.remove(index);
         }
+        let live = Arc::new(());
+        let preview = Arc::downgrade(&live);
         files.push_back(Saved {
+            live,
             kind,
             issued: replacement.is_some(),
             id,
@@ -700,7 +737,11 @@ impl Archive {
             file,
             expires,
         });
-        replacement
+        replacement.map(|text| Preview {
+            text,
+            expires,
+            live: preview,
+        })
     }
 
     pub async fn read(&self, id: &str, args: &Value) -> Option<String> {
@@ -2227,6 +2268,7 @@ mod tests {
             .save(&raw, false, Kind::Check, false, None, || {
                 Err(std::io::ErrorKind::PermissionDenied.into())
             })
+            .map(|p| p.text)
             .unwrap_or_else(|| raw.clone());
         assert_eq!(fallback, raw);
         assert!(archive.files.relock().is_empty());
@@ -2699,5 +2741,29 @@ mod tests {
         let found = search(&raw, &json!({"query":"needle","max_bytes":64}), MAX_EXCERPT).unwrap();
         assert!(found.starts_with("2: …needle") && found.len() <= 64);
         assert!(found.ends_with("[truncated]"));
+    }
+    #[tokio::test]
+    async fn dcp_keeps_more_than_sixteen_large_results_recoverable() {
+        let archive = Archive::default();
+        let raw = "line\n".repeat(110000);
+        assert!(archive.shorten("cargo test", &raw, false).await.is_some());
+        let first = archive.files.relock()[0].id.clone();
+        for id in 0..20 {
+            let output = format!("run {id}\n{}", "line\n".repeat(950));
+            assert!(
+                archive
+                    .shorten("cargo test", &output, false)
+                    .await
+                    .is_some()
+            );
+        }
+        assert_eq!(
+            archive
+                .read(&first, &json!({"start_line":1,"end_line":1}))
+                .await
+                .unwrap()
+                .trim(),
+            "line"
+        );
     }
 }
