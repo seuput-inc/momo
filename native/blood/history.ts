@@ -1,4 +1,4 @@
-import { isCommentEvent, isReopen } from "../../src/renderer/components/bots/items/item-model";
+import { isCommentEvent, isReopen, stepFrom } from "../../src/renderer/components/bots/items/item-model";
 import {
 	ITEM_EVENT_ACTORS,
 	ITEM_EVENT_KINDS,
@@ -49,4 +49,18 @@ export function verifyHistory(compare: Compare) {
 			evidence: r.evidence?.map((e, generation) => ({ ...e, report: "", command: "", generation })),
 		}),
 	);
+
+	const ids = ["", "a", "한", "🚀"];
+	const orders: string[][] = [[]];
+	for (const a of ids) {
+		orders.push([a]);
+		for (const b of ids) {
+			orders.push([a, b]);
+			for (const c of ids) orders.push([a, b, c]);
+		}
+	}
+	const moves = orders.flatMap(order =>
+		[...ids, "missing"].flatMap(id => ([-1, 1] as const).map(direction => ({ order, id, direction }))),
+	);
+	compare("item_step", moves, m => stepFrom(m.order, m.id, m.direction));
 }
