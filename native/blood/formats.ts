@@ -1,4 +1,5 @@
 import { mock } from "bun:test";
+import type { TodoPhase, TodoTask } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
 
 function unused(): never {
@@ -10,6 +11,7 @@ export async function verifyFormats(compare: Compare) {
 	mock.module("../../src/renderer/lib/ansi", () => ({ parseAnsi: unused }));
 	mock.module("../../src/renderer/lib/i18n", () => ({ getCurrentLanguage: unused, translate: unused }));
 	mock.module("../../src/renderer/lib/prompt-images", () => ({ BLOB_REF_PREFIX: "", imageBytes: unused }));
+	mock.module("../../src/renderer/lib/messages", () => ({ messageText: unused }));
 	try {
 		const { formatSpanCompact, headLines, basename, dirname, formatPlayTime } = await import(
 			"../../src/renderer/lib/format"
@@ -44,6 +46,24 @@ export async function verifyFormats(compare: Compare) {
 			// The cap can leave an unpaired surrogate which UTF-8 cannot encode.
 			return { head: Array.from({ length: head.length }, (_, i) => head.charCodeAt(i)), omitted };
 		});
+
+		const { formatTodoMarkdown } = await import("../../src/renderer/lib/transcript-format");
+		const statuses: TodoTask["status"][] = ["pending", "in_progress", "completed", "abandoned", "blocked"];
+		const labels = ["", "  ", "구현 🧭", "a\nb", "~~x~~", "[ ] task", "끝\u00a0", "\tbold **x**\uFEFF"];
+		const lists: TodoPhase[][] = [[], [{ name: "", tasks: [] }]];
+		for (const [i, status] of statuses.entries()) {
+			for (const [j, content] of labels.entries()) {
+				for (let n = 0; n <= 5; n++) {
+					const prefix = Array.from({ length: n }, (_, k) => ({
+						status: statuses[(i + k) % statuses.length],
+						content: labels[(j + k) % labels.length],
+					}));
+					const phase = { name: labels[(j + 1) % labels.length], tasks: [{ content, status }] };
+					lists.push(n === 0 ? [phase] : [{ name: "first", tasks: prefix }, { name: "empty", tasks: [] }, phase]);
+				}
+			}
+		}
+		compare("todo_markdown", lists, formatTodoMarkdown);
 	} finally {
 		mock.restore();
 	}

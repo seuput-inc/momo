@@ -421,3 +421,4 @@ It also checks fractional and negative line limits and counts LF characters afte
 | play_time | 282 | 46.78 | defer hour display until minute 61 |
 | path_parts | 361 | 31.49 | drop the root marker for a single leading separator |
 | head_lines | 293 | 56.12 | lower the preview cap to 19,999 UTF-16 units |
+| todo_markdown | 242 | 32.68 | capitalize the completed checkbox marker |
