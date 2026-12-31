@@ -1,13 +1,11 @@
+import { CornerDownLeft } from "lucide-react";
 import { type KeyboardEvent, type Ref, useImperativeHandle, useRef, useState } from "react";
 import { useT } from "../../../lib/i18n";
 import { isImeKeyEvent } from "../../../lib/ime";
-import { Kbd } from "../../common";
-
-/** The most chips the composer shows (and the most Alt+N digits it answers). */
-export const MAX_NEXT_PROMPT_CHIPS = 3;
+import { IconButton, Kbd } from "../../common";
 
 /** Alt+1..3 by physical key: macOS ⌥ composes characters, so `event.key` is no help. */
-export function chipIndexForCode(code: string | undefined): number | undefined {
+function chipIndexForCode(code: string | undefined): number | undefined {
 	const match = code ? /^Digit([1-3])$/.exec(code) : null;
 	return match ? Number(match[1]) - 1 : undefined;
 }
@@ -17,14 +15,70 @@ export interface NextPromptChipsHandle {
 	focusFirst(): void;
 }
 
+/** Both composers and the focused chips use the original ranking for Alt+1..3. */
+export function takePromptKey(
+	event: KeyboardEvent,
+	candidates: readonly string[],
+	onPick: (text: string) => void,
+	row: NextPromptChipsHandle | null,
+): boolean {
+	if (event.ctrlKey || event.metaKey || event.shiftKey) return false;
+	if (!event.altKey && event.key === "ArrowDown" && candidates.length > 1) {
+		event.preventDefault();
+		row?.focusFirst();
+		return true;
+	}
+	const index = event.altKey
+		? chipIndexForCode(event.code)
+		: event.key === "Tab" || event.key === "ArrowRight"
+			? 0
+			: undefined;
+	if (index === undefined || !candidates[index]) return false;
+	event.preventDefault();
+	onPick(candidates[index]);
+	return true;
+}
+
+export function PromptHint({
+	id,
+	text,
+	touch,
+	onPick,
+}: {
+	id: string;
+	text: string;
+	touch: boolean;
+	onPick: (text: string) => void;
+}) {
+	const t = useT();
+	return (
+		<span className="omp-prompt-hint" id={id}>
+			{touch ? (
+				<IconButton
+					data-next-accept
+					icon={<CornerDownLeft />}
+					label={t("input.chips.chip", { index: 1, text })}
+					onClick={() => onPick(text)}
+					variant="ghost"
+				/>
+			) : (
+				<>
+					<Kbd shortcut="Tab / ⌥1" />
+					<span className="sr-only">{t("input.suggestion.accept")}</span>
+				</>
+			)}
+		</span>
+	);
+}
+
 interface NextPromptChipsProps {
-	chips: readonly string[];
+	candidates: readonly string[];
 	/** A chip was chosen (click, Enter, Space, Alt+N while focused). */
 	onPick(text: string): void;
 	/** Esc / ↑ on a chip: back to the composer without filling it. */
 	onReturn(): void;
 	handleRef?: Ref<NextPromptChipsHandle>;
-	/** Touch: one sideways-scrolling row with no key hints. */
+	/** Touch: one row with no key hints. */
 	touch?: boolean;
 	/**
 	 * The draft is not empty (or a menu is open): the row keeps its place but is hidden and inert, so typing the first
@@ -40,7 +94,7 @@ interface NextPromptChipsProps {
  * full text is the title and the accessible name.
  */
 export function NextPromptChips({
-	chips,
+	candidates,
 	onPick,
 	onReturn,
 	handleRef,
@@ -50,7 +104,7 @@ export function NextPromptChips({
 	const t = useT();
 	const buttons = useRef<(HTMLButtonElement | null)[]>([]);
 	const [active, setActive] = useState(0);
-	const visible = chips.slice(0, MAX_NEXT_PROMPT_CHIPS);
+	const visible = candidates.slice(1, 3);
 	const current = Math.min(active, Math.max(0, visible.length - 1));
 
 	const focusChip = (index: number) => {
@@ -73,7 +127,7 @@ export function NextPromptChips({
 		const plain = !event.ctrlKey && !event.metaKey && !event.shiftKey;
 		if (event.altKey && plain) {
 			const target = chipIndexForCode(event.code);
-			const text = target === undefined ? undefined : visible[target];
+			const text = target === undefined ? undefined : candidates[target];
 			if (text !== undefined) {
 				event.preventDefault();
 				onPick(text);
@@ -119,8 +173,8 @@ export function NextPromptChips({
 				// controls-ok: the omp-next-chip class draws the whole control
 				<button
 					key={`${index}:${text}`}
-					aria-keyshortcuts={touch ? undefined : `Alt+${index + 1}`}
-					aria-label={t("input.chips.chip", { index: index + 1, text })}
+					aria-keyshortcuts={touch ? undefined : `Alt+${index + 2}`}
+					aria-label={t("input.chips.chip", { index: index + 2, text })}
 					className="omp-next-chip"
 					data-next-chip={index}
 					onClick={() => onPick(text)}
@@ -131,11 +185,11 @@ export function NextPromptChips({
 						buttons.current[index] = element;
 					}}
 					tabIndex={index === current ? 0 : -1}
-					title={touch ? undefined : text}
+					title={text}
 					type="button"
 				>
-					<span className="omp-next-chip-text">{text}</span>
-					{!touch && <Kbd shortcut={`⌥${index + 1}`} />}
+					<span className="min-w-0 truncate">{text}</span>
+					{!touch && <Kbd shortcut={`⌥${index + 2}`} />}
 				</button>
 			))}
 		</div>

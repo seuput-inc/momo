@@ -120,12 +120,8 @@ export function InputArea() {
 		setText,
 		expanded,
 	});
-	const {
-		view: nextPromptView,
-		key: nextPromptKey,
-		placeholderPrompt,
-		chips: chipList,
-	} = useComposerSuggestions({ isStreaming, sessionFile, sessionId, touchInput, narrow: fieldNarrow });
+	const { view: nextPromptView, key: nextPromptKey } = useComposerSuggestions({ isStreaming, sessionFile, sessionId });
+	const { candidates } = nextPromptView;
 	const commands = useComposerCommands({ rpc, status, sessionId, runtimeTabId });
 	const {
 		menu,
@@ -187,10 +183,6 @@ export function InputArea() {
 	const pasteMenu = paste.pending;
 	const menus = useComposerMenuViews(menu !== null || pasteMenu !== null);
 	const chipsRef = useRef<NextPromptChipsHandle>(null);
-	/** Runner-up suggestions: only over an empty, idle composer with nothing else open. */
-	/** The suggestion row's place is kept while a draft is typed (its chips hide): the transcript never resizes on a keystroke. */
-	const chipRow = chipList.length > 0 && status === "ready" && !isStreaming;
-	const chipsShown = chipRow && !files.length && text === "" && !menu && !pasteMenu;
 	const pickChip = useCallback(
 		(chip: string) => {
 			textareaRef.current?.focus();
@@ -258,7 +250,9 @@ export function InputArea() {
 	const stopArmed = useComposerStore(state => state.stopArmedAt !== null);
 	/** The suggestion shows as the placeholder only while nothing more urgent owns it. */
 	const shownPrompt =
-		blockedBy === null && queueEdit.editing === null && !files.length ? placeholderPrompt : undefined;
+		blockedBy === null && queueEdit.editing === null && !files.length && !text && !menu && !pasteMenu
+			? candidates[0]
+			: undefined;
 	const focusField = useCallback(() => textareaRef.current?.focus(), [textareaRef]);
 	/** Cancel or Esc: the draft and pictures the edit took over come back exactly, and typing goes on in the field. */
 	const cancelQueueEdit = useCallback(() => {
@@ -338,9 +332,7 @@ export function InputArea() {
 		continueListAtCaret,
 		paste,
 		inline,
-		chips: { shown: chipsShown, list: chipList, pick: pickChip, ref: chipsRef },
-		placeholderPrompt: shownPrompt,
-		acceptSuggestion: nextPromptView.accepted,
+		chips: { shown: shownPrompt !== undefined, candidates, pick: pickChip, ref: chipsRef },
 		menu: { menu, setMenu, dismiss: dismissMenu, insert: insertCompletion },
 		history,
 		expanded,
@@ -401,8 +393,7 @@ export function InputArea() {
 							: isChat || fieldNarrow
 								? t("input.placeholder.chat")
 								: t("input.placeholder.idle");
-	/** Tab-accept hint chip: only while the suggestion is the visible placeholder. */
-	const showSuggestionHint = shownPrompt !== undefined && text === "";
+
 	const menuId = useId();
 
 	return (
@@ -462,10 +453,10 @@ export function InputArea() {
 						skillsOpen={skillPickerOpen}
 						textareaRef={textareaRef}
 					/>
-					{chipRow && (
+					{candidates.length > 1 && (
 						<NextPromptChips
-							away={!chipsShown}
-							chips={chipList}
+							away={!shownPrompt}
+							candidates={candidates}
 							handleRef={chipsRef}
 							onPick={pickChip}
 							touch={touchInput}
@@ -524,7 +515,9 @@ export function InputArea() {
 							placeDraft={placeDraft}
 							placeholder={placeholder}
 							setText={setText}
-							suggestionHint={showSuggestionHint}
+							suggestion={shownPrompt}
+							touch={touchInput}
+							onPick={pickChip}
 							text={text}
 							textareaRef={textareaRef}
 						/>
