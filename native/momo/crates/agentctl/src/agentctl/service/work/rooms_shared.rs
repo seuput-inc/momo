@@ -22,7 +22,7 @@ use super::super::AgentControl;
 use super::super::fail::{Fail, R, fail};
 use super::room_model::{NOT_SET, ROOM_MODEL};
 use super::room_ui::RoomUi;
-use super::rooms::{GONE, Member, owner_post, refuse};
+use super::rooms::{GONE, owner_post, refuse};
 use crate::agentctl::journal::bots::BotRecord;
 use crate::agentctl::journal::rooms::{Post, RoomRecord, Rooms};
 
