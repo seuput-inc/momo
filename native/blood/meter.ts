@@ -2,6 +2,7 @@ import { contextTone, contextUsageView } from "../../src/renderer/lib/context-us
 import {
 	averageTokensPerSecond,
 	EMPTY_TURN_METER,
+	readMessageUsage,
 	reportedOutputTokens,
 	turnMeterTokens,
 } from "../../src/renderer/lib/turn-meter";
@@ -44,5 +45,33 @@ export function verifyMeter(compare: Compare) {
 		});
 		const tokens = turnMeterTokens({ ...EMPTY_TURN_METER, finalTokens, liveReportedTokens });
 		return { tokens, rate: averageTokensPerSecond(tokens, duration) };
+	});
+	const records = [];
+	for (const input of [-1, 0, 10])
+		for (const output of [0, 7])
+			for (const totalTokens of [0, 42]) {
+				for (const cacheRead of [0, 3])
+					for (const cacheWrite of [0, 4])
+						for (const total of [null, -1, 0, 0.125]) {
+							for (const costKnown of [false, true])
+								for (const costPartial of [false, true])
+									for (const aggregate of [false, true]) {
+										records.push({
+											input,
+											output,
+											totalTokens,
+											cacheRead,
+											cacheWrite,
+											cost: { total },
+											costKnown,
+											costPartial,
+											aggregate,
+										});
+									}
+						}
+			}
+	compare("message_usage", records, record => {
+		const usage = readMessageUsage(record);
+		return usage && { ...usage, costTotal: usage.costTotal ?? null };
 	});
 }
