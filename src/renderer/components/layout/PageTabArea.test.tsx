@@ -8,6 +8,7 @@ import { I18nProvider } from "../../lib/i18n";
 import { closePageTab } from "../../lib/strip-tabs";
 import { setBotFileDraft, unsavedBotFiles } from "../../stores/bot-file-drafts";
 import { useBotsStore } from "../../stores/bots";
+import { useHostedSessionsStore } from "../../stores/hosted-sessions";
 import { openPageTab, type PageTab, usePageTabs } from "../../stores/page-tabs";
 import { useUiStore } from "../../stores/ui";
 
@@ -87,7 +88,8 @@ it("asks before ✕ drops a bot's unsaved edits: Cancel keeps them, Discard clos
 
 it("marks a group at work in the bar with the strip's spinner, without counts or who answers", async () => {
 	const { state } = useBotsStore.getState();
-	const ada = { id: "ada", name: "Ada", folder: "/b/ada", sessions: [] } as unknown as Bot;
+	const otherChat = "/s/ada-other";
+	const ada = { id: "ada", name: "Ada", folder: "/b/ada", sessions: [otherChat] } as unknown as Bot;
 	const crew = (turn: "asked" | "replied") => {
 		const turns = [{ bot: "ada", name: "Ada", state: turn, at: "" }];
 		const messages = [{ id: "m1", seq: 1, at: "", author: "owner", name: "", text: "go", turns, hops: 0 }];
@@ -112,6 +114,23 @@ it("marks a group at work in the bar with the strip's spinner, without counts or
 	expect(bar()?.querySelector(".omp-titlebar-status")?.getAttribute("data-tone")).toBe("busy");
 	await show("replied");
 	expect(bar()?.querySelector(".omp-titlebar-status")?.getAttribute("data-tone")).toBe("ready");
+	expect(bar()?.textContent).toBe("CrewReady");
+	const chat = {
+		sessionPath: otherChat,
+		tabId: "other",
+		cwd: "/w",
+		kind: "agent" as const,
+		status: "running" as const,
+		settling: true as const,
+		agents: [],
+	};
+	try {
+		await act(async () => useHostedSessionsStore.setState({ summaries: { "": { version: "1", sessions: [chat] } } }));
+		expect(bar()?.textContent).toBe("CrewWorking");
+		expect(bar()?.querySelector('[data-face-mood="thinking"]')?.getAttribute("data-bot-face")).toBe("ada");
+	} finally {
+		await act(async () => useHostedSessionsStore.setState({ summaries: {} }));
+	}
 	expect(bar()?.textContent).toBe("CrewReady");
 	// The bar ends as a bot chat's does: the group's menu, then the side panel's button, and no ✕ (#1049).
 	const buttons = [...(bar()?.querySelectorAll("[data-titlebar-actions] button") ?? [])];
