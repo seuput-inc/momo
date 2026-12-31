@@ -1,8 +1,9 @@
 import { pageTabId } from "../../src/renderer/lib/page-tab-memory";
 import { activeAccounts } from "../../src/renderer/lib/tab-accounts";
 import { opensOffStrip, restoredOnStrip, type TabSnapshotEntry } from "../../src/renderer/lib/tab-snapshot";
+import { mergeStrip } from "../../src/renderer/stores/page-tabs";
 import { sessionPathOptionsForDevice } from "../../src/renderer/stores/remote";
-import { tabSessionKeys } from "../../src/renderer/stores/tabs";
+import { type SessionTab, tabSessionKeys } from "../../src/renderer/stores/tabs";
 import { isNativeSessionId } from "../../src/shared/native-session";
 import { normalizeSessionPathKey } from "../../src/shared/session-path-match";
 import type { Compare } from "./verify";
@@ -75,4 +76,44 @@ export function verifyTabs(compare: Compare) {
 					});
 				}
 	compare("session_keys", identities, tabSessionKeys);
+
+	const session = (id: string, sessionId: string): SessionTab => ({
+		id,
+		sessionId,
+		cwd: "",
+		kind: "agent",
+		status: "ready",
+		unreadDone: false,
+	});
+	const a = session("a", "first"),
+		b = session("b", "second"),
+		c = session("c", "first");
+	const entries = [
+		{ id: "a" },
+		{ id: "b" },
+		{ id: "gone" },
+		{ id: "old", keys: ["lost", "\0id\0first"] },
+		{ id: "bot:p" },
+		{ id: "room:q" },
+	];
+	const saved = [[], ...entries.flatMap(x => entries.flatMap(y => entries.map(z => [x, y, z])))];
+	const strips = [];
+	for (const tabs of [[], [a], [b, a], [a, b, c]])
+		for (const pageIds of [[], ["bot:p"], ["bot:p", "room:q"]])
+			for (const order of saved) {
+				strips.push({ sessions: tabs.map(t => ({ id: t.id, keys: tabSessionKeys(t) })), pages: pageIds, order });
+			}
+	const byId = new Map([a, b, c].map(t => [t.id, t]));
+	compare("strip_merge", strips, s =>
+		mergeStrip(
+			s.sessions.map(t => byId.get(t.id)!),
+			s.pages.map(id => ({
+				id,
+				kind: id.startsWith("bot:") ? "bot" : "room",
+				key: id.slice(id.indexOf(":") + 1),
+				view: "",
+			})),
+			s.order,
+		).map(t => t.id),
+	);
 }

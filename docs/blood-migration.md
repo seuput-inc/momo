@@ -919,3 +919,17 @@ ID cases include every ASCII byte, device separators and multibyte text.
 | Blood | tab_visibility · [opensOffStrip and restoredOnStrip](../src/renderer/lib/tab-snapshot.ts) | 216 | 59.56 | invert hidden guard |
 | Blood | tab_accounts · [activeAccounts](../src/renderer/lib/tab-accounts.ts) | 1,639 | 81.53 | invert active filter |
 | Blood | session_keys · [tabSessionKeys](../src/renderer/stores/tabs.ts) | 315 | 47.94 | skip the pending path |
+| Blood | strip_merge · [mergeStrip](../src/renderer/stores/page-tabs.ts) | 2,604 | 36.60 | shift the session index |
+
+TypeScript normalizes candidate paths and validates native ID fallbacks.
+Blood selects the current, pending or fallback path and assembles the keys.
+Strip cases supply session keys, including collisions, and compare the final
+ID order after missing tabs and repeated saved entries.
+
+At the start, 16 jobs were waiting for heavy checks and the internal SSD had
+9,524,780 KiB available. Rust work moves to milestone 32.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,044 | 152 | 112,395 |

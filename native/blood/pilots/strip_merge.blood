@@ -1,0 +1,57 @@
+namespace pilots.strip_merge
+
+@derive(std.Json)
+struct Entry { id: str, keys: Vec<str> = [] }
+
+@derive(std.Json)
+struct Strip { sessions: Vec<Entry>, pages: Vec<str>, order: Vec<Entry> }
+
+fn merge(s: Strip) -> Vec<str> {
+    // Slot zero precedes the first session. Other slots follow their session.
+    let slots = Vec.filled<Vec<str>>(s.sessions.len() + 1, [])
+    let positions = Map.new<str, u64>()
+    for i in 0..s.sessions.len() {
+        let tab = s.sessions[i]
+        positions.insert(tab.id.clone(), i + 1)
+        for key in tab.keys { positions.insert(key.clone(), i + 1) }
+    }
+    let anchor: u64 = 0
+    let placed = Set.new<str>()
+    for entry in s.order {
+        if s.pages.contains(entry.id) && !placed.contains(entry.id) {
+            slots[anchor].push(entry.id.clone())
+            placed.insert(entry.id.clone())
+            continue
+        }
+        if positions.lookup(entry.id) is .Some(slot) { anchor = slot; continue }
+        for key in entry.keys {
+            if positions.lookup(key) is .Some(slot) { anchor = slot; break }
+        }
+    }
+    for id in s.pages {
+        if !placed.contains(id) {
+            slots[s.sessions.len()].push(id.clone())
+            placed.insert(id.clone())
+        }
+    }
+    let result = Vec.new<str>()
+    for i in 0..slots.len() {
+        if i > 0 { result.push(s.sessions[i - 1].id.clone()) }
+        for page in slots[i] { result.push(page.clone()) }
+    }
+    result
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Strip, Vec<str>>(merge)?
+}
+
+test "restore via a former session key and ignore stale neighbors" {
+    let s = Strip { sessions: [Entry { id: "a", keys: ["k"] }, Entry { id: "b" }], pages: ["p"],
+        order: [Entry { id: "old", keys: ["k"] }, Entry { id: "gone" }, Entry { id: "p" }] }
+    assert merge(s) == ["a", "p", "b"]
+}
+
+test "unplaced pages follow saved pages without sessions" {
+    assert merge(Strip { sessions: [], pages: ["p", "q"], order: [Entry { id: "q" }] }) == ["q", "p"]
+}
