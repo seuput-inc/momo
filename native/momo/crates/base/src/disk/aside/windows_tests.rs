@@ -353,6 +353,8 @@ mod merged {
         async fn stays(&self, why: &str) {
             let swept = self.sweep().await;
             assert!(!matches!(swept, Ok(1..)), "{why}: {swept:?}");
+            // That would keep any build, whatever `why` is about.
+            assert_ne!(swept, Err("recent_activity".to_owned()), "{why}");
             let app = self.world.target.join("debug/deps/app.d");
             assert_eq!(fs::read(app).unwrap(), b"deps", "{why}");
             self.nothing_beside(why);
