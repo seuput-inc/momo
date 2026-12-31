@@ -686,3 +686,4 @@ costs with the renderer. They never read a session or contact a provider.
 | --- | --- | ---: | ---: | --- |
 | Blood | context_view · [contextUsageView](../src/renderer/lib/context-usage.ts) | 665 | 52.04 | cap percent at 99 |
 | Blood | context_tone · [contextTone](../src/renderer/lib/context-usage.ts) | 145 | 30.28 | warn at 84% of compaction threshold |
+| Blood | token_rate · [reportedOutputTokens, turnMeterTokens and averageTokensPerSecond](../src/renderer/lib/turn-meter.ts) | 216 | 39.30 | include 100 ms readings |

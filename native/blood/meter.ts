@@ -1,4 +1,10 @@
 import { contextTone, contextUsageView } from "../../src/renderer/lib/context-usage";
+import {
+	averageTokensPerSecond,
+	EMPTY_TURN_METER,
+	reportedOutputTokens,
+	turnMeterTokens,
+} from "../../src/renderer/lib/turn-meter";
 import type { Compare } from "./verify";
 export function verifyMeter(compare: Compare) {
 	const samples = [];
@@ -23,4 +29,20 @@ export function verifyMeter(compare: Compare) {
 			for (const tokens of readings) tones.push({ view: contextUsageView({ contextWindow, tokens }), compactAt });
 		}
 	compare("context_tone", tones, ({ view, compactAt }) => contextTone(view, compactAt ?? undefined));
+
+	const rates = [];
+	for (const finalTokens of [0, 1, 100, 12345])
+		for (const output of [null, -1, 0, 1, 2.5, 512])
+			for (const duration of [-1, 0, 99, 100, 100.01, 101, 333, 1000, 60000])
+				rates.push({ finalTokens, output, duration });
+	compare("token_rate", rates, ({ finalTokens, output, duration }) => {
+		const liveReportedTokens = reportedOutputTokens({
+			role: "assistant",
+			content: [],
+			timestamp: 0,
+			usage: { output },
+		});
+		const tokens = turnMeterTokens({ ...EMPTY_TURN_METER, finalTokens, liveReportedTokens });
+		return { tokens, rate: averageTokensPerSecond(tokens, duration) };
+	});
 }

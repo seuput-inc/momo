@@ -1,0 +1,33 @@
+namespace pilots.token_rate
+
+@derive(Copy, std.Json)
+struct Sample { finalTokens: f64, output: Option<f64>, duration: f64 }
+
+@derive(Copy, std.Json)
+struct Rate { tokens: f64, rate: f64 }
+
+pub fn timed(duration: f64) -> bool {
+    duration > 100.0
+}
+
+pub fn average(tokens: f64, duration: f64) -> f64 {
+    if tokens > 0.0 && timed(duration) { tokens / duration * 1000.0 } else { 0.0 }
+}
+
+fn measure(sample: Sample) -> Rate {
+    let tokens = sample.finalTokens + (sample.output ?? 0.0).max(0.0)
+    Rate { tokens, rate: average(tokens, sample.duration) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Sample, Rate>(measure)?
+}
+
+test "short generations do not report speed" {
+    assert average(10.0, 100.0) == 0.0 && average(10.0, 125.0) == 80.0
+}
+
+test "negative live readings cannot reduce finished counts" {
+    let result = measure(Sample { finalTokens: 5.0, output: .Some(-2.0), duration: 500.0 })
+    assert result.tokens == 5.0 && result.rate == 10.0
+}
