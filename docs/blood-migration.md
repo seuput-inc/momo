@@ -619,3 +619,12 @@ available. All five pilots used Blood. Rust work moves to milestone 20.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 3,742 | 92 | 63,524 |
+
+## Milestone 20
+
+[Terminal fixtures](../native/blood/terminal.ts) compare synthetic data with
+the renderer's pure functions. They never open a terminal or send keystrokes.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | cell_width · [cellWidth](../src/renderer/lib/terminal-local-echo.ts) | 1,217 | 26.48 | move the narrow exception to U+303E |
