@@ -1,4 +1,4 @@
-import { readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
+import { RAIL_PINS, readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
 
 export function verifySidebar(compare: Compare) {
@@ -40,5 +40,18 @@ export function verifySidebar(compare: Compare) {
 				ids: q.order,
 				archived: q.archived,
 			}).archivedSessions ?? null,
+	);
+
+	const rails = [];
+	for (let mask = 0; mask < 2 ** RAIL_PINS.length; mask++) {
+		const current = RAIL_PINS.filter((_, i) => mask & (1 << i));
+		for (const pin of RAIL_PINS) for (const pinned of [true, false]) rails.push({ current, pin, pinned });
+	}
+	compare(
+		"side_rail",
+		rails,
+		q =>
+			sidebarPatch(readSidebarPrefs({ railPins: q.current }), { op: "set-rail-pin", pin: q.pin, pinned: q.pinned })
+				.railPins ?? null,
 	);
 }
