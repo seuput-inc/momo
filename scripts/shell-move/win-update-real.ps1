@@ -30,6 +30,7 @@ param(
 	[Parameter(ParameterSetName='Update')] [switch] $UsePreparedBaseline,
 	[Parameter(Mandatory)] [string] $OldVersion,
 	[Parameter(Mandatory)] [string] $Out,
+	[Parameter(ParameterSetName='Update')] [switch] $RunningApp,
 	[string] $NewVersion = '',
 	[string] $FeedScript = '',
 	[int] $CpuLoad = 0
@@ -252,8 +253,10 @@ try {
 		$mark = $null
 		for ($i = 0; $i -lt 45 -and $mark.version -ne $OldVersion; $i++) { Start-Sleep -Seconds 2; $mark = Read-Json (Join-Path $userData 'app-started.json') }
 		Check ($mark.version -eq $OldVersion) "v$OldVersion started once and wrote app-started.json"
-		Stop-Installed
-		Start-Sleep -Seconds 3
+		if (-not $RunningApp) {
+			Stop-Installed
+			Start-Sleep -Seconds 3
+		}
 	}
 	if ($PrepareBaseline) {
 		if ($script:failures.Count) { throw "Baseline launch failed: $script:failures" }
@@ -270,7 +273,12 @@ try {
 		New-Item -ItemType Directory -Force -Path $pending | Out-Null
 		$package = Join-Path $pending 'momo-windows-setup.exe'
 		Copy-Item -LiteralPath $NewSetup -Destination $package -Force
-		$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
+		# A native Restart & install click (update_setup.rs) has no Electron package argument.
+		if ($RunningApp) {
+			$updaterArgs = @('--updated', '--force-run')
+		} else {
+			$updaterArgs = @('--updated', '--force-run', "--package-file=$package")
+		}
 		# The pinned banner plugin keeps each setup's %TEMP%\ns*.tmp, and the next setup removes exactly the folder recorded
 		# in userData (installer.nsh ompPinBanner). Rather than a second 300 MB install to see that, the record is seeded with
 		# what an earlier setup leaves (a %TEMP%\ns<random>.tmp holding only SpiderBanner.dll), in %TEMP%'s long spelling:
@@ -286,8 +294,19 @@ try {
 		Evidence "setup command: $package $($updaterArgs -join ' ')"
 		Add-Snapshot 'before'
 		$t0 = Get-Date
+		if ($RunningApp) {
+			$oldCore = @(Get-Process -Name momo-core | Where-Object Path -eq "$installDir\resources\momo-bin\momo-core.exe")
+			if ($first.HasExited -or !$oldCore.Count) { throw 'Baseline shell or core exited before setup' }
+			Evidence "running at setup launch: shell $($first.Id), core $($oldCore.Id)"
+		}
 		$setup = Start-Process -FilePath $package -ArgumentList $updaterArgs -PassThru
 		$null = $setup.Handle
+		if ($RunningApp) {
+			# Simulate a slow teardown. The setup must wait for the live installation.
+			if ($setup.WaitForExit(13000)) { throw "Setup exited during teardown ($($setup.ExitCode))" }
+			if ($first.HasExited) { throw 'Setup killed the app during the grace period' }
+			$first, $oldCore | ForEach-Object { $_ | Stop-Process -Force -ErrorAction SilentlyContinue }
+		}
 		$deadline = (Get-Date).AddMinutes(10)
 		while (-not $setup.HasExited -and (Get-Date) -lt $deadline) { Add-Snapshot 'setup running'; Watch-ErrorWindows; Start-Sleep -Seconds 3 }
 		if (-not $setup.HasExited) { Say 'FAILED the setup was still running after 10 minutes'; $script:failures += 'the setup finished in 10 minutes'; Stop-Process -Id $setup.Id -Force -ErrorAction SilentlyContinue }
@@ -419,6 +438,9 @@ try {
 	if ($fileVersionTracks) {
 		Check ($newVersionInfo -and ($newVersionInfo.file -like "$NewVersion*" -or $newVersionInfo.product -like "$NewVersion*")) "Momo.exe's file version is $NewVersion"
 	} else { Evidence "Momo.exe's file version did not track the app version in v$OldVersion; not asserted" }
+	foreach ($relative in 'Momo.exe', 'resources\app\out\preload\tauri.js', 'resources\app\out\renderer\index.html', 'resources\momo-bin\momo-core.exe', 'resources\momo-bin\momo.exe') {
+		Check ((Get-Item -LiteralPath (Join-Path $installDir $relative)).Length -gt 0) "installed $relative"
+	}
 	Check ($mark.version -eq $NewVersion) "app-started.json names $NewVersion (the new app's first page loaded)"
 	Check ($setupText -notmatch 'incomplete|start-failed|putting the old app back') 'the setup log has no incomplete, start-failed or rollback line'
 	Check ($setupText -notmatch 'banner: SpiderBanner.dll was not pinned') "the setup pinned electron-builder's banner plugin (installer.nsh ompPinBanner)"
