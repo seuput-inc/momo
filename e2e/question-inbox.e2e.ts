@@ -323,7 +323,7 @@ for (const lang of ["en", "ko"] as const) {
 				// A destination keeps the rail and hides the session list, its Bots section included.
 				await desktop.locator('[data-app-rail-item="sessions"]').click();
 				await openBotTab(desktop, "Maple");
-				const botNeeds = desktop.locator('[data-bot-items-group="waiting"]');
+				const botNeeds = desktop.locator('[data-bot-items-group="needs_you"]');
 				for (const item of state.items.filter(item => item.bot === "Maple")) {
 					await expect(botNeeds.getByText(item.title, { exact: true })).toBeVisible();
 				}

@@ -2819,7 +2819,7 @@ describe("a room's members", () => {
 		expect(commits).toHaveBeenCalled();
 	});
 
-	it("have their items in one flat list: waiting, then at work, planned and the newest done", async () => {
+	it("have their items in one flat list: at work, then waiting, planned and the newest done", async () => {
 		await showItems([
 			item(7, "ada", "planned", { project: "shop" }),
 			item(4, "rex", "waiting"),
@@ -2829,7 +2829,7 @@ describe("a room's members", () => {
 			closed(3, "mina", 3),
 			closed(5, "ada", 4),
 		]);
-		expect(numbers("data-inspector-items")).toEqual(["#4", "#9", "#7"]);
+		expect(numbers("data-inspector-items")).toEqual(["#9", "#4", "#7"]);
 		expect($("[data-room-items]")?.textContent).not.toMatch(/items|Working…/);
 		expect(row("i9")?.textContent).toContain("In progress");
 		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual([
@@ -2873,8 +2873,10 @@ describe("a room's members", () => {
 			item(5, "mina", "canceled", { closedAt: AT }),
 			item(6, "rex", "needs_you", { snoozedUntil }),
 			closed(8, "ada", 1),
+			item(9, "rex", "working", { stage: "merge" }),
+			item(10, "ada", "working", { stage: "review" }),
 		]);
-		expect(numbers("data-inspector-items")).toEqual(["#7", "#6", "#1", "#2", "#4", "#3"]);
+		expect(numbers("data-inspector-items")).toEqual(["#7", "#6", "#4", "#10", "#9", "#1", "#2", "#3"]);
 		expect(row("i7")?.querySelector('[data-item-glyph="needs_you"]')).not.toBeNull();
 		expect(row("i6")?.textContent).toMatch(/Until .*\d:\d\d/);
 		expect(row("i2")?.textContent).toContain("Waiting");
