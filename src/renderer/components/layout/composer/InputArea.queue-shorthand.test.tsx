@@ -1966,6 +1966,65 @@ describe("InputArea file intake", () => {
 		},
 	);
 
+	it("keeps the draft and earlier attachments until a busy folder is rescanned and approved again", async () => {
+		await import("../../attachments/FolderTransfer");
+		await loadLocale("ko");
+		setLanguageOverride("ko");
+		try {
+			await mountWithPaths({});
+			const pick = vi.fn(async () => ({ selectionId: "pick", name: "reports", path: "/private/reports" }));
+			const scan = vi
+				.fn()
+				.mockResolvedValueOnce({ ok: false, error: { reason: "fileInUse", path: "/private/reports/data.txt" } })
+				.mockResolvedValueOnce({
+					ok: true,
+					id: "new",
+					kind: "remote",
+					excluded: [],
+					problems: [],
+					totals: { entries: 2, bytes: 8 },
+				});
+			const start = vi.fn(async () => ({ ok: true }));
+			const status = async () => ({
+				phase: "complete",
+				kind: "remote",
+				path: "/verified/reports",
+				omitted: { secrets: 0, regenerable: 0, links: 0 },
+			});
+			Object.assign(window.omp, {
+				bots: { folders: { pick, scan, start, status, cancel: async () => ({ ok: true }) } },
+			});
+			await act(async () => {
+				useTabsStore.setState(state => ({ tabs: state.tabs.map(tab => ({ ...tab, device: "studio" })) }));
+				useComposerStore.getState().attachFiles(["notes.md"]);
+			});
+			await typeInto(findTextarea(), "검토해 주세요");
+			await act(async () =>
+				dropFiles([new File([], "reports")], [{ webkitGetAsEntry: () => ({ isDirectory: true }) }]),
+			);
+			await flush();
+			const notice = document.querySelector("[data-folder-transfer] [data-inline-notice]");
+			expect(notice?.textContent).toContain("파일이 사용 중이에요. 파일을 닫고 다시 시도하세요.");
+			expect(notice?.outerHTML).not.toMatch(/private|reports|data\.txt/);
+			await pressEnter(findTextarea());
+			expect(steer).not.toHaveBeenCalled();
+			expect(prompt).not.toHaveBeenCalled();
+			expect(useComposerStore.getState().files).toEqual(["notes.md"]);
+			expect(useComposerStore.getState().draft).toBe("검토해 주세요");
+			await click(buttonWithText("다시 시도")!);
+			expect(pick).toHaveBeenCalledOnce();
+			expect(scan).toHaveBeenCalledTimes(2);
+			expect(scan.mock.calls[1]).toEqual(scan.mock.calls[0]);
+			expect(start).not.toHaveBeenCalled();
+			await click(buttonWithText("첨부")!);
+			expect(start).toHaveBeenCalledWith(expect.objectContaining({ id: "new", secrets: [] }));
+			expect(useComposerStore.getState().files).toEqual(["notes.md", "/verified/reports"]);
+			expect(useComposerStore.getState().draft).toBe("검토해 주세요");
+		} finally {
+			await act(async () => setLanguageOverride(null));
+		}
+	});
+
 	it("discards a late selection when the same composer changes recipient", async () => {
 		await import("../../attachments/FolderTransfer");
 		await mountWithPaths({});

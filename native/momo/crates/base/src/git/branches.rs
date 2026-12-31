@@ -227,8 +227,8 @@ async fn resolve(git: &Git, cwd: &str, rev: &str) -> Result<Option<String>, Faul
 /// A parent's current checkout can be another worker. Only an integration
 /// ref can vouch for automatic removal. Read the remote default locally.
 pub async fn worker_bases(git: &Git, cwd: &str) -> Result<Vec<String>, Fault> {
-    let default = crate::disk::cleanup::default_base(git, cwd).await?;
-    integration_bases(git, cwd, default.as_deref()).await
+    let default = crate::disk::cleanup::default_branch(git, cwd).await?;
+    integration_bases(git, cwd, default.base.as_deref()).await
 }
 
 /// Enumerating candidates may include local delivery branches too. They
@@ -345,7 +345,8 @@ async fn reachable(git: &Git, repo: &str, tip: &str, base: &str) -> Result<bool,
 
 /// Landed means in `dev`, `main` or the remote's default branch, locally or as last fetched. What a worker's own branch
 /// tracks never counts: a commit pushed to any other branch is published, not merged (#1337). The remote copy local
-/// `dev` or `main` tracks counts only under one of those names.
+/// `dev` or `main` tracks counts only under one of those names, and any remote copy only when its remote's settings fetch
+/// that very branch into it (`Fetches::vouch`, #1355).
 async fn integration_bases(
     git: &Git,
     cwd: &str,
@@ -427,6 +428,8 @@ async fn integration_bases(
             bases.push(name.to_owned());
         }
     }
+    let fetches = crate::disk::cleanup::Fetches::read(git, cwd).await?;
+    bases.retain(|name| fetches.vouch(name));
     Ok(bases)
 }
 
@@ -486,13 +489,8 @@ async fn integrated(
     tip: &str,
     for_builds: bool,
 ) -> Result<bool, Fault> {
-    let default = crate::disk::cleanup::default_base(git, cwd).await?;
-    if !branch.starts_with("momo/agent/")
-        || default
-            .as_deref()
-            .and_then(crate::disk::cleanup::default_branch_name)
-            == Some(branch)
-    {
+    let default = crate::disk::cleanup::default_branch(git, cwd).await?;
+    if !branch.starts_with("momo/agent/") || default.is(branch) {
         return Ok(false);
     }
     let reference = format!("refs/heads/{branch}");
@@ -510,7 +508,7 @@ async fn integrated(
     if row.code != 0 || row.truncated || row.text().trim() != format!("{reference}\0{tip}\0") {
         return Ok(false);
     }
-    for base in integration_bases(git, cwd, default.as_deref()).await? {
+    for base in integration_bases(git, cwd, default.base.as_deref()).await? {
         if reachable(git, cwd, tip, &base).await? {
             return Ok(true);
         }
@@ -3063,6 +3061,7 @@ pub mod tests {
         run(&tree, &["commit", "--allow-empty", "-qm", "worker commit"]);
         assert_eq!(landed().await, None);
         let tip = run(&tree, &["rev-parse", "HEAD"]);
+        run(&base, &["remote", "add", "origin", "."]);
         run(
             &base,
             &["update-ref", "refs/remotes/origin/dev", tip.trim()],
@@ -3182,6 +3181,143 @@ pub mod tests {
         }
         run(&repo, &["update-ref", "refs/heads/dev", tip]);
         assert!(worker_integrated(&git, cwd, worker, tip).await.unwrap());
+    }
+
+    /// #1355: what a remote-tracking ref holds is known only from the fetch settings that fill it. Its name proves
+    /// nothing, and neither does a guessed default branch.
+    #[tokio::test]
+    async fn only_a_ref_its_own_remote_fetches_under_the_same_name_proves_a_merge() {
+        use crate::disk::cleanup::merge_evidence;
+        use crate::disk::removal_tests_support::{repo_with, run};
+        let root = tempfile::tempdir().unwrap();
+        let worker = "momo/agent/mapped";
+        let (repo, tree) = repo_with(root.path(), "mapped", worker);
+        let git = crate::git::run::test_support::git();
+        let (cwd, wt) = (repo.to_str().unwrap(), tree.to_str().unwrap());
+        // A real change: an empty commit adds nothing to `main`, so the rules' content check would call it merged.
+        std::fs::write(tree.join("work.txt"), "unmerged").unwrap();
+        run(&tree, &["add", "work.txt"]);
+        run(&tree, &["commit", "-qm", "unmerged"]);
+        let tip = run(&tree, &["rev-parse", "HEAD"]);
+        let tip = tip.trim();
+        let all = "+refs/heads/*:refs/remotes/origin/*";
+        let own = "refs/heads/main:refs/remotes/origin/main";
+        let renamed = "+refs/heads/feature:refs/remotes/origin/main";
+        type Fetch<'a> = &'a [(&'a str, &'a str)];
+        let cases: &[(&str, &str, bool, Fetch, bool)] = &[
+            ("every branch", "main", false, &[("origin", all)], true),
+            ("one branch", "main", false, &[("origin", own)], true),
+            ("no mapping", "main", false, &[], false),
+            (
+                "another branch",
+                "main",
+                false,
+                &[("origin", renamed)],
+                false,
+            ),
+            (
+                "two sources",
+                "main",
+                false,
+                &[("origin", all), ("origin", renamed)],
+                false,
+            ),
+            (
+                "a short destination",
+                "main",
+                false,
+                &[("origin", all), ("origin", "feature:remotes/origin/main")],
+                false,
+            ),
+            (
+                "the same name elsewhere",
+                "main",
+                false,
+                &[("fork", own)],
+                false,
+            ),
+            (
+                "two remotes",
+                "main",
+                false,
+                &[("origin", all), ("fork", own)],
+                false,
+            ),
+            (
+                "left out",
+                "main",
+                false,
+                &[("origin", all), ("origin", "^refs/heads/main")],
+                false,
+            ),
+            (
+                "a guessed default",
+                "master",
+                false,
+                &[("origin", all)],
+                false,
+            ),
+            (
+                "a confirmed default",
+                "master",
+                true,
+                &[("origin", all)],
+                true,
+            ),
+            ("an unmapped default", "master", true, &[], false),
+            (
+                "a default of another name",
+                "release/main",
+                true,
+                &[("origin", "refs/heads/main:refs/remotes/origin/release/main")],
+                false,
+            ),
+        ];
+        for (name, branch, head, fetch, proves) in cases {
+            for remote in ["origin", "fork"] {
+                run(&repo, &["remote", "add", remote, "."]);
+                run(
+                    &repo,
+                    &["config", "--unset-all", &format!("remote.{remote}.fetch")],
+                );
+            }
+            for (remote, map) in *fetch {
+                run(
+                    &repo,
+                    &["config", "--add", &format!("remote.{remote}.fetch"), map],
+                );
+            }
+            let reference = format!("refs/remotes/origin/{branch}");
+            run(&repo, &["update-ref", &reference, tip]);
+            if *head {
+                run(
+                    &repo,
+                    &["symbolic-ref", "refs/remotes/origin/HEAD", &reference],
+                );
+            }
+            let landed = worker_integrated(&git, cwd, worker, tip).await.unwrap();
+            assert_eq!(landed, *proves, "worker: {name}");
+            let merge = merge_evidence(&git, wt, Some(worker), cwd).await.unwrap();
+            assert_eq!(merge.unwrap().head_in_default, *proves, "rules: {name}");
+            if *head {
+                run(&repo, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+            }
+            run(&repo, &["update-ref", "-d", &reference]);
+            for remote in ["origin", "fork"] {
+                run(&repo, &["remote", "remove", remote]);
+            }
+        }
+        // Local branches need no remote.
+        for branch in ["dev", "main"] {
+            let reference = format!("refs/heads/{branch}");
+            let before = run(&repo, &["rev-parse", "main"]);
+            run(&repo, &["update-ref", &reference, tip]);
+            assert!(
+                worker_integrated(&git, cwd, worker, tip).await.unwrap(),
+                "{branch}"
+            );
+            run(&repo, &["update-ref", &reference, before.trim()]);
+        }
     }
 
     #[tokio::test]

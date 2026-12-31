@@ -36,7 +36,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use super::cleanup::{default_base, default_branch_name, merge_at, saved_branch};
+use super::cleanup::{default_branch, merge_at, saved_branch};
 use crate::git::read::blocking;
 use crate::git::run::Git;
 use crate::run::Runner;
@@ -578,9 +578,7 @@ async fn branch_may_go(git: &Git, primary: &str, branch: &str, tip: &str) -> Res
         return Ok(false);
     }
     // The whole name: `release/stable` is the default branch, a branch named `stable` is not.
-    if let Some(default) = default_base(git, primary).await?
-        && default_branch_name(&default) == Some(branch)
-    {
+    if default_branch(git, primary).await?.is(branch) {
         return Ok(false);
     }
     Ok(merge_at(git, primary, Some(branch), primary, tip)

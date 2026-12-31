@@ -282,6 +282,75 @@ async fn links_that_cannot_be_read_let_no_checkout_go() {
     }
 }
 
+/// #1355: a planned item names a tab, and only the session's record knows its folder. The next close rewrites that file:
+/// the hold must outlive the save and a relaunch, whatever part of the record cannot be read.
+#[tokio::test]
+async fn a_damaged_session_record_keeps_checkouts_through_a_save_and_a_restart() {
+    use crate::agentctl::journal::{
+        items::ItemLink,
+        session_fates::{FatedSession, SessionFates},
+    };
+    let good = r#"{"ids":["tab"],"title":"","cwd":"/worker","state":"closed","at":1,"by":""}"#;
+    for (name, text) in [
+        ("intact", format!("[{good}]")),
+        ("state", format!("[{}]", good.replace("closed", "?"))),
+        ("ids", format!("[{}]", good.replace("[\"tab\"]", "[7]"))),
+        ("cwd", format!("[{}]", good.replace("\"/worker\"", "7"))),
+        (
+            "path",
+            format!("[{}]", good.replace("\"title\"", "\"path\":7,\"title\"")),
+        ),
+        ("row", format!("[7,{}]", good.replace("tab", "other"))),
+        ("file", format!("[{good}")),
+    ] {
+        let root = Scratch::new();
+        let file = root.0.join("fates.json");
+        std::fs::write(&file, &text).unwrap();
+        let mut files = retire_files(&root);
+        files.fates = Some(file.clone());
+        let state = json!({"enabled":true,"tabs":[]});
+        let (control, _) = rig_files(state, Caps::default(), &files, main_of(|_, _| None));
+        control
+            .items()
+            .add(ItemRecord {
+                id: "item".into(),
+                bot: "bot-ada".into(),
+                title: "item".into(),
+                status: "planned".into(),
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: "tab".into(),
+                    ..Default::default()
+                }],
+                ..ItemRecord::default()
+            })
+            .unwrap();
+        for stage in ["read", "saved", "restarted"] {
+            match stage {
+                "saved" => {
+                    let next = FatedSession {
+                        ids: vec!["next".into()],
+                        ..Default::default()
+                    };
+                    control.fates().closed(next, "person");
+                }
+                "restarted" => *control.fates() = SessionFates::new(Some(file.clone())),
+                _ => {}
+            }
+            let users = control.checkout_users();
+            assert_eq!(users.is_some(), name == "intact", "{name}: {stage}");
+            if let Some(users) = users {
+                let folders = control.working_folders(&users, &[]);
+                assert!(folders.contains("/worker"), "{name}: {stage}");
+            }
+        }
+        assert!(control.fates().find("next").is_some(), "{name}");
+        let kept = std::fs::read_to_string(root.0.join("fates.unread.json")).ok();
+        assert_eq!(kept, (name != "intact").then_some(text), "{name}");
+        control.items().retire().unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_file_link_alone_keeps_the_checkout_until_the_item_closes() {
     use crate::agentctl::journal::items::ItemLink;
@@ -1184,6 +1253,152 @@ async fn a_saved_worker_written_to_while_it_is_judged_is_not_deleted() {
         assert_eq!(removals_of(&asked).len(), usize::from(!written));
         assert_eq!(settled_checkout(&control, &path), !written);
     }
+}
+
+/// Legacy stores could bind the same worker twice. Closing either item must
+/// leave the other one's run, tab, saved session and checkout alone, even
+/// across an idle edge. The last close must still permit ordinary retirement.
+async fn shared_close(action: &str, remaining: &str, link_only: bool) {
+    use crate::agentctl::journal::items::ItemLink;
+    let root = Scratch::new();
+    let (ctl, asked, bot) = ada(&root, Mails::default(), |_, _| None).await;
+    let path = "/s/work.jsonl";
+    let mut world = bot_world(&ctl.bot_named("Ada").unwrap().folder);
+    world["parents"] = json!({"work1":{"callerTabId":"bot1"}});
+    world["tabs"][3]["autoClosable"] = json!(true);
+    world["tabs"][3]["busy"] = json!(true);
+    let world = World::new(&ctl, world);
+    for (id, status) in [("closing", "working"), ("other", remaining)] {
+        ctl.items()
+            .add(ItemRecord {
+                id: id.into(),
+                bot: bot.clone(),
+                title: id.into(),
+                status: status.into(),
+                session: "/s/bot.jsonl".into(),
+                version: 1,
+                work: (id == "closing" || !link_only).then(|| work(path, "work1")),
+                links: vec![ItemLink {
+                    kind: "session".into(),
+                    target: path.into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            })
+            .unwrap();
+    }
+    let close = |id: &str, action: &str| {
+        let mut args = json!({"action":action,"item":id,"note":"Finished"});
+        if action == "set" {
+            args["status"] = json!("canceled");
+        }
+        ctl.run("bot1", "momo_item", args, None)
+    };
+    let result = close("closing", action).await;
+    assert!(!result.is_error, "{}", result.text);
+    let tab = ctl.host.state().tabs[3].clone();
+    assert!(tab.busy);
+    let protected = || {
+        let items = ctl.items();
+        assert_eq!(
+            items.get("closing").unwrap().status,
+            if action == "done" { "done" } else { "canceled" }
+        );
+        assert_eq!(items.get("other").unwrap().status, remaining);
+        assert_eq!(items.get("other").unwrap().links[0].target, path);
+        assert!(
+            !items.revoked_worker(None, "work1", Some(path)),
+            "{action}/{remaining}: shared session revoked"
+        );
+        assert!(
+            !items.worker_session_finished(None, path),
+            "{action}/{remaining}: saved session released"
+        );
+        assert!(items.finished_worker_sessions().is_empty());
+        drop(items);
+        assert_eq!(ctl.worker_item_finished(&tab), Some(false));
+        for users in [ctl.checkout_users().unwrap(), ctl.build_users().unwrap()] {
+            assert!(users.uses_session(path));
+            assert!(
+                ctl.working_folders(&users, &[row(path, &root.0)])
+                    .contains(root.0.to_str().unwrap())
+            );
+        }
+        assert!(closes_of(&asked).is_empty());
+        assert!(!asked.lock().unwrap().iter().any(|(method, _)| matches!(
+            method.as_str(),
+            "endWorkerProcesses" | "release" | "deleteStored" | "removeSafeWorktree"
+        )));
+    };
+    protected();
+    world.change(|world| {
+        world["tabs"][3]["busy"] = json!(false);
+        world["tabs"][3]["lastRun"] = json!({"id":1,"stopReason":"stop","reply":"Result: ok"});
+        world["tabs"][3]["closeTurn"] = json!({"pool":1,"entry":2,"turn":1});
+    });
+    ctl.auto_close("bot1").await.unwrap();
+    ctl.retire_stored_workers().await;
+    protected();
+    let finish = async {
+        let result = close("other", "done").await;
+        assert!(!result.is_error, "{}", result.text);
+        ctl.auto_close("bot1").await.unwrap();
+    };
+    let (_, closed) = tokio::join!(finish, world.close_on_view(&asked));
+    assert_eq!(closed.as_deref(), Some("work1"));
+    assert!(ctl.items().worker_session_finished(None, path));
+    assert_eq!(ctl.worker_item_finished(&tab), Some(true));
+    assert!(!ctl.checkout_users().unwrap().uses_session(path));
+}
+
+#[tokio::test]
+async fn legacy_shared_done_working() {
+    shared_close("done", "working", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_done_waiting() {
+    shared_close("done", "waiting", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_cancel_working() {
+    shared_close("cancel", "working", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_cancel_waiting() {
+    shared_close("cancel", "waiting", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_done_working() {
+    shared_close("done", "working", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_done_waiting() {
+    shared_close("done", "waiting", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_cancel_working() {
+    shared_close("cancel", "working", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_link_cancel_waiting() {
+    shared_close("cancel", "waiting", true).await;
+}
+
+#[tokio::test]
+async fn legacy_shared_set_canceled_working() {
+    shared_close("set", "working", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_set_canceled_waiting() {
+    shared_close("set", "waiting", false).await;
+}
+#[tokio::test]
+async fn legacy_shared_set_canceled_link_working() {
+    shared_close("set", "working", true).await;
+}
+#[tokio::test]
+async fn legacy_shared_set_canceled_link_waiting() {
+    shared_close("set", "waiting", true).await;
 }
 
 /// Workers bound to an item that is still open, or canceled before its worker was released, are never retired.
@@ -2315,6 +2530,7 @@ async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
     let root = Scratch::new();
     let cases = [
         "worker", "reopened", "other", "typed", "waiting", "stale", "busy", "home", "missing",
+        "shared",
     ];
     let tabs: Vec<_> = cases
         .iter()
@@ -2380,6 +2596,23 @@ async fn legacy_layout_requires_the_original_worker_and_current_item_receipt() {
             })
             .unwrap();
     }
+    // The finished assignment and report match, but a second open item
+    // still uses the saved session through a link alone.
+    control
+        .items()
+        .add(ItemRecord {
+            id: "linked".into(),
+            bot: "bot-ada".into(),
+            title: "linked".into(),
+            status: "waiting".into(),
+            links: vec![crate::agentctl::journal::items::ItemLink {
+                kind: "session".into(),
+                target: "/s/shared.jsonl".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        })
+        .unwrap();
     let (_, closed) = tokio::join!(control.retire_leftovers(), world.close_on_view(&asked));
     assert_eq!(closed.as_deref(), Some("worker"));
     control.retire_leftovers().await;

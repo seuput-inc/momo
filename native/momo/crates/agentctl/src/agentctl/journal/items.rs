@@ -40,6 +40,15 @@ pub const STATUSES: [&str; 6] = [
     "done",
     "canceled",
 ];
+
+/// Bot-selected display stage. Keep the lifecycle and paired board status as `working`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemStage {
+    Review,
+    Merge,
+}
+
 /// `ITEM_OPEN_STATUSES`.
 pub const OPEN_STATUSES: [&str; 4] = ["planned", "working", "waiting", "needs_you"];
 /// How long a closed item appears in v1.
@@ -118,6 +127,13 @@ pub struct ItemWait {
     pub at: Option<String>,
 }
 
+/// Session counters at the binding boundary. Private to the host journal.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ItemMeter {
+    pub start: u64,
+    pub baseline: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemLink {
@@ -127,7 +143,11 @@ pub struct ItemLink {
     pub target: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
-    /// Provider-reported session total, captured with a worker report or the item's close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meter: Option<ItemMeter>,
+    /// Committed item usage, captured with a worker report or the item's close.
     #[serde(
         default,
         rename = "totalTokens",
@@ -366,6 +386,8 @@ pub struct ItemRecord {
     pub evidence: Vec<ItemEvidence>,
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<ItemStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub question: Option<ItemQuestion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wait: Option<ItemWait>,
@@ -403,6 +425,14 @@ pub struct ItemRecord {
 }
 
 impl ItemRecord {
+    pub fn bot_status(&self) -> &str {
+        match self.stage {
+            Some(ItemStage::Review) => "review",
+            Some(ItemStage::Merge) => "merge",
+            None => &self.status,
+        }
+    }
+
     pub fn evidence_generation(&self) -> u64 {
         self.work.as_ref().map_or(0, |w| w.generation)
     }
@@ -511,9 +541,19 @@ impl ItemRecord {
                 })
                 .collect(),
             status: self.status.clone(),
+            stage: self.stage,
             question: self.question.clone(),
             wait: self.wait.clone(),
-            links: self.links.clone(),
+            links: self
+                .links
+                .iter()
+                .cloned()
+                .map(|mut link| {
+                    link.meter = None;
+                    link.device = None;
+                    link
+                })
+                .collect(),
             snoozed_until: self.snoozed_until.clone(),
             after: self.after.clone(),
             created_at: self.created_at.clone(),
@@ -745,7 +785,8 @@ impl Items {
                 && item.question.is_none()
                 && work.authorized()
                 && release_working(work);
-            if !(same || provisional)
+            if self.other_worker_user(item, &[])
+                || !(same || provisional)
                 || !(reported
                     || item.status == "done"
                     || (item.status == "canceled" && work.released))
@@ -810,6 +851,7 @@ impl Items {
         let mut verdict: HashMap<(Option<String>, String), (String, bool)> = HashMap::new();
         for (device, session, finished, _) in self.worker_bindings(None) {
             let key = worker_session_key(device.as_deref(), &session);
+            let finished = finished && !self.session_in_use(device.as_deref(), &session);
             verdict.entry((device, key)).or_insert((session, true)).1 &= finished;
         }
         for session in spawned {
@@ -882,7 +924,7 @@ impl Items {
                 bound = true;
             }
         }
-        bound.then_some(true)
+        bound.then(|| !self.session_in_use(device, session))
     }
 
     /// The items a local session worked for, each with whether it is over for that session. An item and `session` may

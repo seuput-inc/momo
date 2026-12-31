@@ -287,15 +287,27 @@ impl Output {
     }
 }
 
+/// One timed-out attempt. Pipe reads overlap execution, so only the tail after
+/// reaping the process counts towards drain_ms.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TimeoutTimes {
+    pub queue_ms: u64,
+    pub start_ms: u64,
+    pub run_ms: u64,
+    pub stop_ms: u64,
+    pub drain_ms: u64,
+}
+
 /// What `Exec::run_kept` answers: the output, and whether the process ran past its timeout and was ended.
 pub struct Ended {
     pub output: Output,
     pub timed_out: bool,
+    times: TimeoutTimes,
 }
 
 impl Ended {
     /// A process whose timeout passed before it could start: it never ran.
-    fn late() -> Ended {
+    fn late(times: TimeoutTimes) -> Ended {
         Ended {
             output: Output {
                 code: 1,
@@ -304,6 +316,7 @@ impl Ended {
                 truncated: false,
             },
             timed_out: true,
+            times,
         }
     }
 }
@@ -351,6 +364,7 @@ pub struct Exec {
     tool: &'static str,
     /// A `spawnEnv` runner's whole environment, read at its first process ([`Exec::resolve`]).
     resolved: OnceCell<BTreeMap<String, String>>,
+    pub(crate) first_timeout: OnceLock<TimeoutTimes>,
 }
 
 impl Exec {
@@ -359,6 +373,7 @@ impl Exec {
             runner,
             scope,
             tool,
+            first_timeout: OnceLock::new(),
             resolved: OnceCell::new(),
         }
     }
@@ -379,6 +394,7 @@ impl Exec {
             runner: self.runner.clone(),
             scope,
             tool: self.tool,
+            first_timeout: OnceLock::new(),
             resolved: OnceCell::new_with(self.resolved.get().cloned()),
         }
     }
@@ -439,6 +455,7 @@ impl Exec {
         if !ended.timed_out {
             return Ok(ended.output);
         }
+        let _ = self.first_timeout.set(ended.times);
         let runner = &self.runner;
         let timeout_ms = opts.timeout_ms.unwrap_or(runner.timeout_ms);
         // `execBin` names the process's first argument (`-c` for every git).
@@ -491,13 +508,14 @@ impl Exec {
             .stderr(Stdio::piped());
         environment_over(self.resolve().await, opts.env, &mut command);
         // Its lane's slot, waited for within its budget and given up with its request; held by the task below.
+        let queued = Instant::now();
         let slot = match lane {
             None => None,
             Some(lane) => {
                 let slot = tokio::select! {
                     biased;
                     () = self.scope.on_cancel() => return Err(Fault::cancelled()),
-                    () = tokio::time::sleep_until(deadline) => return Ok(Ended::late()),
+                    () = tokio::time::sleep_until(deadline) => return Ok(Ended::late(TimeoutTimes { queue_ms: queued.elapsed().as_millis() as u64, ..Default::default() })),
                     slot = Arc::clone(&lane.slots.0).acquire_owned() => slot
                         .map_err(|_| Fault::new("internal", "the process's lane was closed"))?,
                 };
@@ -505,6 +523,11 @@ impl Exec {
                 Some(slot)
             }
         };
+        let mut times = TimeoutTimes {
+            queue_ms: queued.elapsed().as_millis() as u64,
+            ..Default::default()
+        };
+        let launching = Instant::now();
         // A gh may be a shim chain (a version manager's script that starts the real gh): it leads a process group of
         // its own, so the end of its timeout or of its request reaches every process of the chain (Orca
         // `gh-exec-file.ts:193-210`). It leaves the core's group, which the owner kills when the core dies: a gh outlives a
@@ -538,10 +561,11 @@ impl Exec {
             })
             .await
             .map_err(|_| Fault::new("internal", "the process's start failed"))??;
+            times.start_ms = launching.elapsed().as_millis() as u64;
             let started = match started {
                 Start::Ran(started) => started,
                 Start::Skipped if scope.cancelled() => return Err(Fault::cancelled()),
-                Start::Skipped => return Ok(Ended::late()),
+                Start::Skipped => return Ok(Ended::late(times)),
                 #[cfg(windows)]
                 Start::Stuck(mut child, fault) => {
                     // Killed before it ever ran; the request answers once it is gone.
@@ -551,7 +575,7 @@ impl Exec {
             };
             #[cfg(unix)]
             let started = Started { group, ..started };
-            Ok::<_, Fault>(supervised(started, deadline, max_bytes, input, &scope).await)
+            Ok::<_, Fault>(supervised(started, deadline, max_bytes, input, &scope, times).await)
         });
         match work.await {
             Ok(Ok(ended)) if ended.timed_out => Ok(ended),
@@ -682,7 +706,9 @@ async fn supervised(
     max_bytes: usize,
     input: Option<Vec<u8>>,
     scope: &Scope,
+    mut times: TimeoutTimes,
 ) -> Ended {
+    let running = Instant::now();
     let child = &mut started.child;
     let (stdout, stderr, stdin) = (child.stdout.take(), child.stderr.take(), child.stdin.take());
     let end = Notify::new();
@@ -692,15 +718,21 @@ async fn supervised(
     let reaped = async {
         let reaped = supervise(&mut started, &end, scope, deadline).await;
         exited.send_replace(true);
-        reaped
+        (reaped, Instant::now())
     };
-    let ((stdout, truncated), (stderr, _), (code, timed_out), ()) = tokio::join!(
+    let ((stdout, truncated), (stderr, _), ((code, timed_out, stopping), reaped_at), ()) = tokio::join!(
         read_capped(stdout, max_bytes, &end, drain.clone()),
         read_capped(stderr, STDERR_KEPT, &ignored, drain.clone()),
         reaped,
         feed(stdin, input, drain.clone()),
     );
+    if timed_out {
+        times.run_ms = stopping.duration_since(running).as_millis() as u64;
+        times.stop_ms = reaped_at.duration_since(stopping).as_millis() as u64;
+        times.drain_ms = reaped_at.elapsed().as_millis() as u64;
+    }
     Ended {
+        times,
         output: Output {
             code,
             stdout,
@@ -930,7 +962,7 @@ async fn supervise(
     end: &Notify,
     scope: &Scope,
     deadline: Instant,
-) -> (i32, bool) {
+) -> (i32, bool, Instant) {
     let mut timed_out = false;
     let exited = tokio::select! {
         status = started.child.wait() => Some(status),
@@ -941,6 +973,7 @@ async fn supervise(
             None
         }
     };
+    let stopping = Instant::now();
     let status = match exited {
         Some(status) => status,
         None => {
@@ -957,6 +990,7 @@ async fn supervise(
     (
         status.ok().and_then(|status| status.code()).unwrap_or(1),
         timed_out,
+        stopping,
     )
 }
 
@@ -1489,6 +1523,8 @@ pub mod tests {
             .await
             .unwrap_or_else(|fault| panic!("{}", fault.message));
         assert!(ended.timed_out);
+        assert!(ended.times.run_ms > 0);
+        assert!(ended.times.stop_ms > 0);
         assert_eq!(ended.output.text(), "printed\n");
         assert!(started.elapsed() >= KILL_GRACE, "returned before the kill");
         let pid = std::fs::read_to_string(&pid_file).unwrap();
@@ -1867,7 +1903,8 @@ pub mod tests {
         let (answer, ()) = tokio::join!(waiting, cancel);
         assert_eq!(answer.err(), Some(Fault::cancelled()));
 
-        let fault = exec(runner, Scope::detached())
+        let waiting = exec(runner, Scope::detached());
+        let fault = waiting
             .run_in(
                 &full,
                 &mark,
@@ -1882,6 +1919,9 @@ pub mod tests {
             .err()
             .unwrap();
         assert_eq!(fault.code, "git_timeout");
+        let times = waiting.first_timeout.get().unwrap();
+        assert!(times.queue_ms > 0);
+        assert_eq!((times.start_ms, times.run_ms, times.drain_ms), (0, 0, 0));
         assert!(!taken.load(std::sync::atomic::Ordering::SeqCst));
         assert_eq!(full.free(), 0);
     }

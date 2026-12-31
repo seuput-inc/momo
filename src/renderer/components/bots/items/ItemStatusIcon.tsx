@@ -4,7 +4,7 @@ import type { useT } from "../../../lib/i18n";
 import { Badge, StatusDot } from "../../common";
 import { type ItemWorkers, listedItemWork, NO_ITEM_WORKERS, workerMark, workTarget } from "../bot-view";
 import { ItemStatusIcon, type Mark } from "./ItemStatusGlyph";
-import { displayStatus, isSnoozed, itemReason, statusName } from "./item-status";
+import { boardWork, displayStatus, isSnoozed, itemReason, statusName } from "./item-status";
 
 export { ItemStatusIcon, statusName };
 
@@ -38,7 +38,8 @@ export function itemIndicator(
 	paused = false,
 ): { status: Mark; live: boolean; label: string; badge?: string; worker?: BotWorker; reason?: string } {
 	const found = workers ?? NO_ITEM_WORKERS;
-	const work = listedItemWork(item, found);
+	const session = listedItemWork(item, found);
+	const work = boardWork(item, session);
 	const group = displayStatus(item.status, work, isSnoozed(item, now), paused);
 	const label = statusName(group, t);
 	const status =
@@ -46,7 +47,7 @@ export function itemIndicator(
 	return {
 		status,
 		label,
-		worker: work && workTarget(work, found),
+		worker: session && workTarget(session, found),
 		live: group !== "working" || work === "running" || work === "starting",
 		badge: group === "review" || group === "merge" || work === "starting" || work === "queued" ? label : undefined,
 		reason: itemReason(item.status, work, paused, t),

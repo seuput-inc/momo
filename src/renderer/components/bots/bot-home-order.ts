@@ -1,28 +1,26 @@
-import { ITEM_STATUSES, type WorkerStartup } from "../../../shared/bots";
-import { displayStatus, ITEM_GROUPS } from "./items/item-status";
+import { ITEM_STATUSES, type Item, type WorkerStartup } from "../../../shared/bots";
+import { boardWork, ITEM_GROUPS, isRunningWork, itemGroup } from "./items/item-status";
 
 /** The worker's display state, independent of the item's stored status. */
 export type HomeWork = WorkerStartup | "review" | "reviewing" | "merge" | "running";
 
-type Ordered = { id: string; number: number; status: string; snoozedUntil?: string };
+type Ordered = Pick<Item, "id" | "number" | "stage" | "snoozedUntil"> & { status: string };
 
-/** Keep questions first in Waiting, live work first in In progress, and reminders last in their own group. */
+/** Keep live work first in In progress and reminders last in their own group. */
 export function homeItemRank(status: string, work?: HomeWork, snoozed = false, paused = false): number {
 	const known = ITEM_STATUSES.find(value => value === status);
 	if (!known) return Number.POSITIVE_INFINITY;
-	const group = displayStatus(known, work, snoozed, paused);
+	const group = itemGroup(known, work, snoozed, paused);
 	if (group === "canceled") return Number.POSITIVE_INFINITY;
-	const rank = ITEM_GROUPS.indexOf(group) * 4;
-	if (status === "needs_you") return rank + Number(snoozed);
-	if (snoozed) return rank + 3;
-	if (group === "working" && (work === "running" || work === "starting")) return rank;
-	return rank + 2;
+	const rank = ITEM_GROUPS.indexOf(group) * 3;
+	if (snoozed) return rank + 2;
+	return group === "working" && isRunningWork(work) ? rank : rank + 1;
 }
 
 function place(item: Ordered, now: number, work?: HomeWork, paused?: boolean) {
 	const until = item.snoozedUntil && Date.parse(item.snoozedUntil);
 	const wake = until && until > now && item.status !== "done" ? until : 0;
-	return { rank: homeItemRank(item.status, work, wake > 0, paused), wake };
+	return { rank: homeItemRank(item.status, boardWork(item, work), wake > 0, paused), wake };
 }
 
 /** Rows of the same state keep their number order (newest first for Done), then their id breaks ties. */

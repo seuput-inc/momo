@@ -6,10 +6,10 @@ const row = (id: string, status: string, number = 1, closedAt?: string) => ({ id
 const ids = (rows: readonly { id: string }[]) => rows.map(item => item.id);
 
 describe("a bot Home's item order (#323)", () => {
-	it("puts questions first in Waiting and omits canceled rows", () => {
+	it("puts questions ahead of work and ordinary waits after work and omits canceled rows", () => {
 		const rows = ITEM_STATUSES.map(status => row(status, status));
 		const order = homeItemOrder(rows).map(item => item.status);
-		expect(order.slice(0, 4)).toEqual(["needs_you", "waiting", "working", "planned"]);
+		expect(order.slice(0, 4)).toEqual(["needs_you", "working", "waiting", "planned"]);
 		expect(order.slice(4)).toEqual(["done"]);
 		expect(order).not.toContain("canceled");
 		// A status ranks over any number, and one this build does not know sorts last.
@@ -31,6 +31,7 @@ describe("a bot Home's item order (#323)", () => {
 		const work: Record<string, HomeWork> = {
 			"316": "review",
 			"319": "reviewing",
+			merge: "merge",
 			"311": "running",
 			"318": "running",
 			"320": "running",
@@ -44,8 +45,9 @@ describe("a bot Home's item order (#323)", () => {
 			row("316", "working", 316),
 			row("ask", "needs_you", 400),
 			row("wait", "waiting", 100),
+			row("merge", "working", 99),
 		];
-		const expected = ["ask", "wait", "311", "318", "320", "317", "316", "319"];
+		const expected = ["ask", "311", "318", "320", "317", "316", "319", "merge", "wait"];
 		expect(ids(homeItemOrder(rows, item => work[item.id]))).toEqual(expected);
 		expect(ids(homeItemOrder([...rows].reverse(), item => work[item.id]))).toEqual(expected);
 	});
@@ -99,7 +101,7 @@ describe("a bot Home's item order (#323)", () => {
 			item => work[item.id],
 			item => item.id !== "live",
 		);
-		expect(ids(order)).toEqual(["ask", "later", "paused", "live", "review", "approved", "next", "future"]);
+		expect(ids(order)).toEqual(["ask", "later", "live", "review", "approved", "paused", "next", "future"]);
 	});
 
 	it("leaves the list it was given as it was", () => {

@@ -324,13 +324,37 @@ it("distinguishes saved conversations, assigned workers and paired bot homes", (
 it("keeps review and merge work distinct from external waits after an idle worker notice", () => {
 	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
 	const rule = bot.split("\n").find(line => line.includes("momo_item add"));
-	expect(rule).toContain("Use wait only for external blockers");
-	expect(rule).toContain("external blockers or pauses");
-	expect(rule).toContain("never change status on Check alone");
-	expect(rule).toContain("keep `working` after work and tests if only review or merge remains");
+	expect(rule).toContain("Use wait only for external blockers or pauses");
+	expect(rule).toContain("Never change status on Check alone");
+	for (const source of [bot, guide("bots"), guide("orchestration"), guide("coordinator")]) {
+		expect(source).toContain("momo_item set");
+		expect(source).toContain('status: "review"');
+		expect(source).toContain('status: "merge"');
+	}
+	expect(bot).toContain('Both override auto labels. Reset with status: "working"');
+	expect(guide("bots")).toContain("persist without a worker tab or an `APPROVE` report");
+	expect(guide("bots")).toContain("infer review from a finished worker and merge readiness from a passing review");
 });
 
-it("maps board labels without adding tool states and treats an owner pause as a stop across restarts", () => {
+it("keeps diff reading and code review out of coordinator chats", () => {
+	const bot = botSection({ id: "ada", name: "Ada", folder: "/bots/ada", firstRun: false, paused: false }, null);
+	const landing = [bot, guide("bots"), guide("orchestration"), guide("coordinator")];
+	for (const source of [...landing, guide("worktrees-review")]) {
+		expect(source).not.toMatch(/inspect the worker's diff|self-review docs|read\/merge small final fixes/i);
+		expect(source).not.toMatch(/read the child's diff|the coordinator reads (?:the diff|it)|you review and land/i);
+		expect(source).not.toMatch(/one review of the whole diff|read each child's work/i);
+		expect(source).toContain("Never read diffs or review code yourself");
+	}
+	for (const source of landing) {
+		expect(source).toContain("without review once targeted checks pass");
+		expect(source).toMatch(/data loss.*security.*permission.*crash.*core feature/);
+		expect(source).toContain('model: "review"');
+		expect(source).toContain("throwaway: true");
+	}
+	expect(guide("coordinator")).toContain("The implementer reads its own full diff once");
+});
+
+it("maps explicit board stages and treats an owner pause as a stop across restarts", () => {
 	const common = cases.withSoul.split("\n\nYou are the bot ")[0];
 	expect(Buffer.byteLength(common)).toBeLessThanOrEqual(9_940);
 	for (const source of [common, guide("bots")]) {
@@ -349,9 +373,10 @@ it("maps board labels without adding tool states and treats an owner pause as a 
 		expect(source).toContain("CHANGES_REQUESTED");
 	}
 	expect(common).toContain("planned 예정/Planned until start (queued/after/snoozed)");
-	expect(common).toContain("working 진행중/In progress automatically shows 검토중/In review when worker finishes");
-	expect(common).toContain("병합대기/Ready to merge on idle branch after line 1 APPROVE");
-	expect(common).toContain("On same item, throwaway: true. Report `APPROVE` alone on line 1 if passed");
+	expect(common).toContain("working 진행중/In progress");
+	expect(common).toContain('status: "review" 검토중/In review');
+	expect(common).toContain('status: "merge" 병합대기/Ready to merge.');
+	expect(common).toContain("Report `APPROVE` or `CHANGES_REQUESTED` alone on line 1");
 	expect(common).toContain("Mid-task pause? waiting 대기/Waiting + reason");
 	expect(common).toContain('Set waiting wait="일시정지"');
 	expect(common).toContain("Never resume until owner says so, even on item checks/restart/new chat");

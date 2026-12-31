@@ -1129,6 +1129,8 @@ fn read_process_folders() -> Option<Vec<String>> {
 pub(super) mod tests {
     #[cfg(unix)]
     use super::super::aside::Confirmed;
+    #[cfg(target_os = "macos")]
+    use super::super::open_files::{Files, show};
     use super::*;
 
     type Enter = Box<dyn FnOnce() + Send>;
@@ -1744,6 +1746,98 @@ pub(super) mod tests {
         );
         drop(reader);
         assert!(work.left().await.is_empty());
+    }
+
+    /// What the first and the second look at the open files get, and how many listings that takes: only a partial one
+    /// is read again, three times in all.
+    #[cfg(target_os = "macos")]
+    const UNSURE: [(&[Files], usize); 6] = [
+        (&[Files::Partial], 3),
+        (&[Files::Failed], 1),
+        (&[Files::Reader], 1),
+        (&[Files::Unused, Files::Partial], 4),
+        (&[Files::Unused, Files::Failed], 2),
+        (&[Files::Unused, Files::Reader], 2),
+    ];
+
+    /// #1355: a landed worker stays whole, folder, branch and builds, until a complete listing shows nobody in it.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn a_landed_worker_goes_only_after_a_whole_list_shows_it_unused() {
+        use super::super::removal::tests::{repo_with, run};
+        use crate::git::branches::{WorktreeRef, retire_worker};
+        use std::fs;
+        let dir = tempfile::tempdir().unwrap();
+        let branch = "momo/agent/listed";
+        let (primary, tree) = repo_with(&dir.path().canonicalize().unwrap(), "listed", branch);
+        fs::write(tree.join(".gitignore"), "target/\n").unwrap();
+        fs::write(tree.join("Cargo.toml"), "[workspace]").unwrap();
+        run(&tree, &["add", "-A"]);
+        run(&tree, &["commit", "-qm", "work"]);
+        run(&primary, &["merge", "--ff-only", branch]);
+        let app = tree.join("target/debug/app");
+        fs::create_dir_all(app.parent().unwrap()).unwrap();
+        fs::write(&app, "output").unwrap();
+        let tag = "Signature: 8a477f597d28d172789f06886806bc55\n";
+        fs::write(tree.join("target/CACHEDIR.TAG"), tag).unwrap();
+        let worker = WorktreeRef {
+            path: tree.to_str().unwrap().to_owned(),
+            branch: branch.to_owned(),
+            base_cwd: primary.to_str().unwrap().to_owned(),
+        };
+        let git = crate::git::run::test_support::git();
+        let retired = async || {
+            let removed = retire_worker(&git, &worker, None, &|| true).await;
+            removed.unwrap().is_some()
+        };
+        let has_branch = || !run(&primary, &["branch", "--list", branch]).is_empty();
+        for (case, (files, reads)) in UNSURE.into_iter().enumerate() {
+            let listed = show(&tree, files);
+            assert!(!retired().await, "case {case}");
+            assert_eq!(listed.reads(), reads, "case {case}");
+            assert_eq!(fs::read_to_string(&app).unwrap(), "output", "case {case}");
+            assert!(tree.join(".git").exists() && has_branch(), "case {case}");
+        }
+        let listed = show(&tree, &[Files::Unused]);
+        assert!(retired().await);
+        assert_eq!(listed.reads(), 2);
+        assert!(!tree.exists() && !has_branch());
+    }
+
+    /// #1355: builds already moved out go back to their place unless a second complete listing shows nobody in them.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn moved_builds_go_back_until_a_whole_list_shows_them_unused() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let work = Tagged::new();
+        let beside = work.beside();
+        let app = work.tree.join("a/target/debug/app");
+        let tip = crate::git::sh(&work.tree, &["rev-parse", "worker"]);
+        for (case, (files, reads)) in UNSURE.into_iter().enumerate() {
+            let listed = show(&work.tree, files);
+            let second = files.len() > 1;
+            let moved = Arc::new(AtomicBool::new(false));
+            if second {
+                let (moved, app) = (moved.clone(), app.clone());
+                at_stage("moved", &work.tree, move || {
+                    moved.store(!app.exists(), Ordering::Relaxed);
+                });
+            }
+            assert_eq!(work.left().await, ["a", "[b]", "c"], "case {case}");
+            assert_eq!(moved.load(Ordering::Relaxed), second, "case {case}");
+            assert_eq!(listed.reads(), reads, "case {case}");
+            assert_eq!(std::fs::read_to_string(&app).unwrap(), "output");
+            assert_eq!(work.beside(), beside, "case {case}: nothing left outside");
+        }
+        let listed = show(&work.tree, &[Files::Unused]);
+        assert!(work.left().await.is_empty());
+        assert_eq!(listed.reads(), 2);
+        assert_eq!(work.beside(), beside);
+        assert_eq!(
+            crate::git::sh(&work.tree, &["rev-parse", "worker"]),
+            tip,
+            "the checkout and its branch stay"
+        );
     }
 
     /// The desktop builds through a wrapper. Only the unchanged contents of its stamped bundle can go.

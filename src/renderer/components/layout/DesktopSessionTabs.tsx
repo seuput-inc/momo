@@ -1,34 +1,27 @@
 import { Columns2, FolderOpen, Info, MoreHorizontal } from "lucide-react";
 import { type RefObject, useMemo, useRef, useState } from "react";
-import { useStore } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { Bot } from "../../../shared/bots";
+import type { Bot, Room } from "../../../shared/bots";
 import { type CloseScope, closeScopeKeys } from "../../../shared/split-layout";
 import { useCurrentSessionTitle } from "../../hooks/use-current-session-title";
-import { useHostSessionLists } from "../../hooks/use-host-session-lists";
 import { useTabListRows } from "../../hooks/use-tab-list-rows";
 import { useBotsAvailable } from "../../lib/bots-source";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { roomBots, roomByKey } from "../../lib/rooms";
-import { sessionRun } from "../../lib/session-run";
 import { combinedTitle } from "../../lib/session-title";
 import { closePageTab, focusStripItem } from "../../lib/strip-tabs";
 import { closeTabsInScope, dismissSelectedTabs, dismissStripTab } from "../../lib/tab-close";
-import { botOfTab, listedBotItems, useBotsStore, useIsBotTab } from "../../stores/bots";
-import { summariesOf, tabSummary, useHostedSessionsStore } from "../../stores/hosted-sessions";
+import { botOfTab, useBotsStore, useIsBotTab } from "../../stores/bots";
 import { isPageTab, mergeStrip, type PageTab, type StripItem, stripItemsOf, usePageTabs } from "../../stores/page-tabs";
-import { sessionPathOptionsForDevice } from "../../stores/remote";
 import { useSessionStore } from "../../stores/session";
-import { sessionListFeed } from "../../stores/session-list";
 import { stripTabsOf, tabChipParts, useTabsStore } from "../../stores/tabs";
 import { toast } from "../../stores/toast";
 import { useUiStore } from "../../stores/ui";
 import { BotAvatar } from "../bots/BotAvatar";
-import { useOfflineBotHosts } from "../bots/BotOwner";
 import { botPageKey } from "../bots/bot-page";
-import { botWorkRuns } from "../bots/bot-view";
 import { GroupFaces, roomAnswering, roomWorking } from "../bots/rooms/room-faces";
+import { useWorkingBots } from "../bots/use-working-bots";
 import {
 	ContextMenu,
 	type ContextMenuAnchor,
@@ -172,7 +165,7 @@ function ActiveSessionActions({
 }
 
 /** A group's page tab wears its members' faces. */
-function RoomTabFace({ tab }: { tab: PageTab }) {
+function RoomTabFace({ tab, working }: { tab: PageTab; working: ReadonlySet<Bot> }) {
 	const members = useBotsStore(
 		useShallow(({ state }) => {
 			const room = roomByKey(state.rooms, tab.key);
@@ -185,7 +178,10 @@ function RoomTabFace({ tab }: { tab: PageTab }) {
 			return room && roomAnswering(room);
 		}),
 	);
-	return members ? <GroupFaces bots={members} size={16} working={answering} /> : null;
+	if (!members) return null;
+	const active = new Set(answering);
+	for (const bot of members) if (working.has(bot)) active.add(bot.id);
+	return <GroupFaces bots={members} size={16} working={active} />;
 }
 
 /** A bot can start or finish work in the background. Keep the next tab under the pointer. */
@@ -201,7 +197,6 @@ function botTabStatus(tone?: StatusTone) {
 function useStripBots(tabs: readonly StripItem[]) {
 	const enabled = useBotsAvailable();
 	const bots = useBotsStore(useShallow(s => s.state.bots));
-	const offline = useOfflineBotHosts();
 	const byTab = useMemo(() => {
 		const profiles = new Map<StripItem, Bot>();
 		if (!enabled) return profiles;
@@ -214,35 +209,20 @@ function useStripBots(tabs: readonly StripItem[]) {
 		}
 		return profiles;
 	}, [tabs, bots, enabled]);
-	const visible = useMemo(() => [...new Set(byTab.values())], [byTab]);
-	// A page can outlive its host's last session tab. Follow the sidebar's opener lists without requesting a read.
-	const hosts = [...new Set(visible.flatMap(bot => (bot.device ? [bot.device] : [])))];
-	const lists = useHostSessionLists(hosts, []);
-	const localRows = useStore(sessionListFeed("global").view, s =>
-		visible.some(bot => !bot.device) ? s.sessions : undefined,
+	const rooms = useBotsStore(
+		useShallow(({ state }) =>
+			tabs.flatMap((tab): Room[] => {
+				if (tab.kind !== "room") return [];
+				const room = roomByKey(state.rooms, tab.key);
+				return room ? [room] : [];
+			}),
+		),
 	);
-	// ItemFeed can replace a single slot in place without changing the outer list.
-	const items = useBotsStore(
-		useShallow(({ state }) => visible.flatMap(bot => listedBotItems(state, bot.device, bot.id))),
+	const visible = useMemo(
+		() => [...new Set([...byTab.values(), ...rooms.flatMap(room => roomBots(room, bots))])],
+		[byTab, rooms, bots],
 	);
-	const working = useHostedSessionsStore(
-		useShallow(s => {
-			const busy = new Set<Bot>();
-			for (const [tab, bot] of byTab) {
-				if (busy.has(bot) || (bot.device && offline.has(bot.device))) continue;
-				if (!isPageTab(tab) && sessionRun(tabSummary(s, tab, sessionPathOptionsForDevice(bot.device))).running)
-					busy.add(bot);
-			}
-			for (const bot of visible) {
-				if (busy.has(bot) || (bot.device && offline.has(bot.device))) continue;
-				const options = sessionPathOptionsForDevice(bot.device);
-				const own = items.filter(item => item.bot === bot.id && item.device === bot.device);
-				const rows = bot.device ? lists.get(bot.device) : localRows;
-				if (botWorkRuns(bot, summariesOf(s, bot.device), own, options, rows)) busy.add(bot);
-			}
-			return busy;
-		}),
-	);
+	const { working } = useWorkingBots(visible, rooms, { byTab });
 	return { byTab, working };
 }
 
@@ -262,7 +242,7 @@ export function DesktopSessionTabs() {
 	const workingRooms = useBotsStore(
 		useShallow(({ state }) =>
 			pages.tabs
-				.filter(tab => tab.kind === "room" && roomWorking(state, roomByKey(state.rooms, tab.key)))
+				.filter(tab => tab.kind === "room" && roomWorking(state, roomByKey(state.rooms, tab.key), workingBots))
 				.map(tab => tab.id),
 		),
 	);
@@ -316,7 +296,7 @@ export function DesktopSessionTabs() {
 			labelContent: (
 				<span className="flex min-w-0 items-center gap-1" data-titlebar-session-name={selected ? "" : undefined}>
 					{tab.kind === "room" ? (
-						<RoomTabFace tab={tab} />
+						<RoomTabFace tab={tab} working={workingBots} />
 					) : (
 						bot && <BotAvatar bot={bot} size={16} working={!!working} />
 					)}

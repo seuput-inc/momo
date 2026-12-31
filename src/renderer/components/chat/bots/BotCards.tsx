@@ -22,7 +22,7 @@
 
 import { CalendarClock, EyeOff, ListTodo, Moon, Send, Wrench } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
-import { type Bot, ITEM_STATUSES, type ItemStatus } from "../../../../shared/bots";
+import type { Bot } from "../../../../shared/bots";
 import type { AgentMessage } from "../../../../shared/rpc-types";
 import { parseScheduleResultNote } from "../../../../shared/schedule-result-note";
 import {
@@ -55,7 +55,7 @@ import { openBotDialog, openBotHome } from "../../bots/bot-launch";
 import { itemWorkerIndex } from "../../bots/bot-view";
 import { ItemStatusIcon, itemIndicator } from "../../bots/items/ItemStatusIcon";
 import { showBotItemInPanel } from "../../bots/items/item-place";
-import { isSnoozed, statusName } from "../../bots/items/item-status";
+import { type BoardStatus, isBoardStatus, isSnoozed, statusName } from "../../bots/items/item-status";
 import { Chip, DisclosureButton, IconButton, Spinner } from "../../common";
 import { A2uiSurface } from "../../common/A2uiSurface";
 import { MailNote } from "../CustomMessageCard";
@@ -160,7 +160,7 @@ function Row({
  * this chat (Orca's `NativeChatBotItemNoteRow` chip opening `BotItemPane`), the panel opening first when it was closed,
  * so its question is answered there, never in a card over the composer.
  */
-function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; title: string; status?: ItemStatus }) {
+function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; title: string; status?: BoardStatus }) {
 	const t = useT();
 	const item = useBotsStore(s => (bot ? listedItemByNumber(s.state, bot.device, bot.id, number) : undefined));
 	const workers = item && bot?.workers?.length ? itemWorkerIndex(bot.workers)(item) : undefined;
@@ -203,13 +203,11 @@ function ItemChip({ bot, number, title, status }: { bot?: Bot; number: number; t
 	);
 }
 
-const isStatus = (value: string): value is ItemStatus => (ITEM_STATUSES as readonly string[]).includes(value);
-
 /** One item's change as the core mails it: `Item #N “title” [status]: The owner …`. */
 interface MailedChange {
 	number: number;
 	title: string;
-	status?: ItemStatus;
+	status?: BoardStatus;
 	said: string;
 }
 
@@ -221,7 +219,7 @@ export function parseItemMail(body: string): MailedChange[] {
 		const match = MAILED.exec(line);
 		if (match) {
 			const [, number, title, status, said] = match;
-			changes.push({ number: Number(number), title, status: isStatus(status) ? status : undefined, said });
+			changes.push({ number: Number(number), title, status: isBoardStatus(status) ? status : undefined, said });
 		} else if (changes.length > 0) {
 			// A comment's own line breaks.
 			changes[changes.length - 1].said += `\n${line}`;
@@ -249,7 +247,7 @@ function saidParts(said: string, t: (key: string, params?: Record<string, string
 			words = words ? `${words}\n\n${commented[1]}` : commented[1];
 		} else if (waiting) line = t("chat.botCards.item.waiting", { wait: waiting[1] });
 		else if (status === "canceled") line = [t("chat.botCards.item.canceled"), noted?.[2]].filter(Boolean).join(" · ");
-		else if (status && isStatus(status))
+		else if (status && isBoardStatus(status))
 			line = noted
 				? t("chat.botCards.item.movedNote", { status: statusName(status, t), note: noted[2] })
 				: t("chat.botCards.item.moved", { status: statusName(status, t) });
@@ -353,7 +351,12 @@ function ItemToolCard({ args, result }: { args: Record<string, unknown>; result:
 		>
 			<span className="shrink-0">{verb}</span>
 			{number > 0 ? (
-				<ItemChip bot={bot} number={number} status={isStatus(rawStatus) ? rawStatus : undefined} title={title} />
+				<ItemChip
+					bot={bot}
+					number={number}
+					status={isBoardStatus(rawStatus) ? rawStatus : undefined}
+					title={title}
+				/>
 			) : (
 				<A2uiSurface
 					className={cx(PLAIN, "[&_p]:truncate")}

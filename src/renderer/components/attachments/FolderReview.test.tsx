@@ -276,12 +276,18 @@ describe("native selections", () => {
 	});
 	it.each([
 		["accessDenied", "Access was denied"],
+		["io", "Couldn’t attach this folder"],
+		["sourceChanged", "The folder changed"],
+		["fileInUse", "A file in this folder is in use. Close the file and try again."],
 		["updateRequired", "Update Momo"],
 		["disconnected", "Transfer interrupted"],
 	] as const)("keeps a %s failure visible until explicitly removed", async (reason, message) => {
 		await mount(async () => ({ phase: "failed", error: { reason } }));
 		await click("Attach");
 		expect(document.body.textContent).toContain(message);
+		if (reason === "fileInUse")
+			expect(document.querySelector("[data-inline-notice]")?.textContent).not.toContain("draft");
+		else expect(document.body.textContent).not.toContain("in use");
 		expect(close).not.toHaveBeenCalled();
 		expect(complete).not.toHaveBeenCalled();
 		await click("Remove folder from draft");

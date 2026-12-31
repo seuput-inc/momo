@@ -52,6 +52,8 @@ pub use scratch::owners::KIND as SCRATCH_OWNERS;
 mod sizes;
 pub mod space;
 pub mod temp_cleanup;
+#[cfg(all(target_os = "macos", any(test, feature = "test-support")))]
+pub use temp_cleanup::open::stand_in as open_files;
 mod temp_sweep;
 pub mod tree;
 mod usage;

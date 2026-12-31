@@ -104,6 +104,7 @@ impl Refusal {
                 "two names in it would be the same file on the other computer".into()
             }
             Self::Link => "it is a link or is reached through one".into(),
+            Self::FileInUse => "a file is in use. Close it and try again".into(),
             Self::SourceChanged => "a file in it changed while it was read".into(),
             Self::InsufficientSpace {
                 required,

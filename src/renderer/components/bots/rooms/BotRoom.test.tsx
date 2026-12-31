@@ -1673,6 +1673,31 @@ describe("a room's work rail (#1049)", () => {
 
 	beforeEach(() => useUiStore.setState({ panelVisible: false }));
 
+	it("opens the phone sheet for a member working outside the room with no item", async () => {
+		const width = vi
+			.spyOn(HTMLElement.prototype as unknown as Element, "getBoundingClientRect")
+			.mockReturnValue({ width: 366, height: 36, top: 0, left: 0, right: 366, bottom: 36 } as DOMRect);
+		try {
+			await show([]);
+			expect(rail()).toBeNull();
+			await act(async () =>
+				useHostedSessionsStore.setState({
+					summaries: { "": { version: "1", sessions: [{ ...summary("/s/ada-home.jsonl"), settling: true }] } },
+				}),
+			);
+			expect(facts()).toEqual([["running", "1"]]);
+			await import("./RoomRailSheet");
+			await click($("[data-rail-open-sheet]"));
+			await flush();
+			const sheet = $('[data-sheet-kind="work-rail"]');
+			expect(sheet?.textContent).toContain("Ada");
+			expect(sheet?.textContent).toContain("Working");
+			expect(sheet?.textContent).not.toContain("No items yet");
+		} finally {
+			width.mockRestore();
+		}
+	});
+
 	it("leaves questions to their own bar and counts only the other requests for a reply", async () => {
 		const question = { ...item(1, "ada", "needs_you"), question: { id: 1, text: "When?", options: [] } };
 		await show([question]);
@@ -2724,6 +2749,26 @@ describe("a room's members", () => {
 		expect(Reflect.get(handlers($("[data-room-mode]")), "value")).toBe("bot:rex");
 	});
 
+	it("shows working for Home and settling room threads without claiming a reply", async () => {
+		const group = room();
+		await showMembers(group);
+		const doing = (id: string) => $(`[data-room-member="${id}"] [data-room-member-doing]`)?.textContent;
+		await act(async () =>
+			useHostedSessionsStore.setState({
+				summaries: {
+					"": {
+						version: "1",
+						sessions: [summary("/s/ada-home.jsonl"), { ...summary(group.threads.rex), settling: true }],
+					},
+				},
+			}),
+		);
+		expect([doing("ada"), doing("rex"), doing("mina")]).toEqual(["Working", "Working", undefined]);
+		await act(async () => useHostedSessionsStore.setState({ summaries: {} }));
+		expect(doing("ada")).toBeUndefined();
+		expect(doing("rex")).toBeUndefined();
+	});
+
 	it("say what they do while they answer, beside who answers and Edit group", async () => {
 		const group = room({ messages: [post(1, "owner", "go", [turn("rex", "asked")])] });
 		await showMembers(group);
@@ -2819,7 +2864,7 @@ describe("a room's members", () => {
 		expect(commits).toHaveBeenCalled();
 	});
 
-	it("have their items in one flat list: waiting, then at work, planned and the newest done", async () => {
+	it("have their items in one flat list: at work, then waiting, planned and the newest done", async () => {
 		await showItems([
 			item(7, "ada", "planned", { project: "shop" }),
 			item(4, "rex", "waiting"),
@@ -2829,7 +2874,7 @@ describe("a room's members", () => {
 			closed(3, "mina", 3),
 			closed(5, "ada", 4),
 		]);
-		expect(numbers("data-inspector-items")).toEqual(["#4", "#9", "#7"]);
+		expect(numbers("data-inspector-items")).toEqual(["#9", "#4", "#7"]);
 		expect($("[data-room-items]")?.textContent).not.toMatch(/items|Working…/);
 		expect(row("i9")?.textContent).toContain("In progress");
 		expect($$("[data-room-item-list] [aria-expanded]:not([aria-haspopup])").map(entry => entry.textContent)).toEqual([
@@ -2851,6 +2896,17 @@ describe("a room's members", () => {
 		expect(useItemsUi.getState().open.r1).toContain("i4");
 	});
 
+	it("orders the stages chosen by different members without worker tabs or review evidence", async () => {
+		await showItems([
+			item(1, "ada", "working", { stage: "merge" }),
+			item(2, "rex", "working", { stage: "review" }),
+			item(3, "mina", "working"),
+		]);
+		expect(numbers("data-inspector-items")).toEqual(["#3", "#2", "#1"]);
+		expect(row("i2")?.textContent).toContain("In review");
+		expect(row("i1")?.textContent).toContain("Ready to merge");
+	});
+
 	it("puts questions ahead of waits, keeps reminders timed and excludes canceled rows across members", async () => {
 		const snoozedUntil = "2999-01-01T00:00:00Z";
 		await showItems([
@@ -2862,8 +2918,10 @@ describe("a room's members", () => {
 			item(5, "mina", "canceled", { closedAt: AT }),
 			item(6, "rex", "needs_you", { snoozedUntil }),
 			closed(8, "ada", 1),
+			item(9, "rex", "working", { stage: "merge" }),
+			item(10, "ada", "working", { stage: "review" }),
 		]);
-		expect(numbers("data-inspector-items")).toEqual(["#7", "#6", "#1", "#2", "#4", "#3"]);
+		expect(numbers("data-inspector-items")).toEqual(["#7", "#6", "#4", "#10", "#9", "#1", "#2", "#3"]);
 		expect(row("i7")?.querySelector('[data-item-glyph="needs_you"]')).not.toBeNull();
 		expect(row("i6")?.textContent).toMatch(/Until .*\d:\d\d/);
 		expect(row("i2")?.textContent).toContain("Waiting");
@@ -3079,6 +3137,35 @@ describe("what a bot is still writing", () => {
 	const line = (id: string) => row(id)?.querySelector("[data-bot-room-line]")?.textContent;
 	const to = (id: string) => row(id)?.querySelector("[data-bot-room-to]")?.textContent;
 	const ownerAsks = (state: RoomTurn["state"]) => by(1, "owner", "go", 1, [turn("ada", state)]);
+
+	it("keeps a leader's repeated address folded through posting and reload without a second question", async () => {
+		const history = [
+			ownerAsks("replied"),
+			by(2, "ada", "@Rex look", 1, [turn("rex", "replied")]),
+			by(3, "rex", "Checked", 1, [turn("ada", "asked")]),
+			by(4, "ada", "Status for the owner\nnext\nmore", 1, []),
+		];
+		await show(history);
+		await writes("ada", "@Rex\n");
+		expect(to("ada")).toBe("Rex");
+		await writes("ada", LONG);
+		expect.soft(to("ada")).toBe("Rex");
+		expect.soft(line("ada")).toBeDefined();
+
+		const posted = [
+			...history.slice(0, 2),
+			by(3, "rex", "Checked", 1, [turn("ada", "replied")]),
+			history[3],
+			{ ...by(5, "ada", LONG, 1, []), hops: 3 },
+		];
+		for (const messages of [posted, structuredClone(posted)]) {
+			await show(messages);
+			expect($('[data-bot-room-post="4"] [data-bot-room-aside]')).toBeNull();
+			expect.soft($('[data-bot-room-post="5"] [data-bot-room-to]')?.textContent).toBe("Rex");
+			expect.soft($('[data-bot-room-post="5"] [data-bot-room-fold]')?.textContent).toBe("Show more");
+			await draw(null);
+		}
+	});
 
 	it("is one line once it calls a bot, and two once it is posted", async () => {
 		await show([ownerAsks("asked")]);

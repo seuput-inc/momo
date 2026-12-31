@@ -2,6 +2,7 @@
  * The paired computer a bot lives on (orca-bots-remote), in small muted text beside its name, as a host's sessions show
  * their host: nothing for this computer's own bots. While that computer is away it reads "<host> · offline".
  */
+import { useShallow } from "zustand/react/shallow";
 import { cx } from "../../lib/format";
 import { useT } from "../../lib/i18n";
 import { useBotsStore } from "../../stores/bots";
@@ -14,10 +15,9 @@ import { useLostHosts, usePairedHosts } from "../../stores/remote";
 export function useOfflineBotHosts(): ReadonlySet<string> {
 	const lost = useLostHosts();
 	const hosts = usePairedHosts();
-	const remote = useBotsStore(s => s.state.remote);
+	const away = useBotsStore(useShallow(s => s.state.remote?.filter(copy => !copy.online).map(copy => copy.device)));
 	const offline = new Set(lost);
-	for (const copy of remote ?? [])
-		if (!copy.online && !hosts.some(host => host.deviceId === copy.device)) offline.add(copy.device);
+	for (const device of away ?? []) if (!hosts.some(host => host.deviceId === device)) offline.add(device);
 	return offline;
 }
 

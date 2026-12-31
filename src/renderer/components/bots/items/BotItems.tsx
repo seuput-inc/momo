@@ -6,7 +6,7 @@
  * The bot keeps this list; its owner reads it, opens an item and answers the bot's questions there, and changes nothing
  * here (work-board › The board is the bot's).
  *
- * - Waiting leads with every question visible. Planned and Done start folded.
+ * - Every question is visible above the work in progress. Planned and Done start folded.
  * - A row: its status glyph, `#n` and title, the new mark and its age (a snoozed row its wake time), the same under the
  *   pointer. Its question or what it waits on is the row's tooltip. An item whose work runs in a project carries that
  *   project's name (the core's `project`) after its picture (`ItemProjectMark`).
@@ -388,9 +388,9 @@ function ItemGroup({
 	const total = archive?.total ?? items.length;
 	if (!total && !archive?.error) return null;
 	const fresh = archive?.fresh ?? items.filter(item => isUnseen(item, seenOf(item))).length;
-	const limit = Math.max(rows, id === "waiting" ? items.filter(item => item.status === "needs_you").length : 0);
+	const limit = id === "needs_you" ? items.length : rows;
 	const drawn = items.slice(0, limit);
-	const title = statusName(id, t);
+	const title = id === "needs_you" ? t("attention.question") : statusName(id, t);
 	return (
 		<section aria-label={title} className="flex flex-col gap-0.5" data-bot-items-group={id}>
 			<div className="flex min-h-(--sc-control-sm) items-center gap-1">

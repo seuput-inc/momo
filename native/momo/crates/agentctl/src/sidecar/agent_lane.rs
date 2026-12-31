@@ -3826,6 +3826,7 @@ impl AgentBackend {
             speed: self.speed,
             complete: true,
             total_tokens: self.session_tokens,
+            cache_read: self.context_usage.cumulative().cache_read_tokens,
             pending_tokens: self.output_rate.pending_tokens(),
             output_rate: phase.as_deref().and_then(|_| self.output_rate.read()),
             phase,
@@ -7567,11 +7568,19 @@ impl AgentBackend {
         self.turn_input(String::new()).system_prompt
     }
 
+    #[cfg(test)]
+    pub(super) fn begin_new_session(&mut self) -> Result<(), Fault> {
+        self.begin_new_session_with_scratch(true)
+    }
+
     /// `new_session` (⌘N) on a tab of another backend: the conversation starts over in the same folder, on the same
     /// backend, account and model, as stock's `new_session` does for omp. The old conversation's journal stays (its
     /// sidebar row), the new one gets its own handle at its start. Refused while a turn runs, a compaction the person
     /// asked for among them: it streams nothing, but its end belongs to the conversation it shortens.
-    pub(super) fn begin_new_session(&mut self) -> Result<(), Fault> {
+    pub(super) fn begin_new_session_with_scratch(
+        &mut self,
+        remove_scratch: bool,
+    ) -> Result<(), Fault> {
         if self.is_streaming()
             || self.compacts_on_request()
             || self.start_in_flight
@@ -7597,7 +7606,7 @@ impl AgentBackend {
         self.transcript.clear_conversation();
         self.mcp_context = None;
         self.worker = false;
-        self.detach_scratch(true);
+        self.detach_scratch(remove_scratch);
         self.plain_worker = false;
         self.bots_worker = false;
         self.worker_contract_pending = false;

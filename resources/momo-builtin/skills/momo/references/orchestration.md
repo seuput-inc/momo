@@ -38,7 +38,7 @@ Momo distributes sessions across each role's pool in Settings › Orchestration 
 
 - **Build caches.** For done or canceled items, Momo on macOS can reclaim ignored, rebuildable output (`target/`, `.next*`, `node_modules`, `out/`, `dist/`) after two idle hours even on unmerged branches. Other idle worktrees with no open tab qualify after three days, or two hours when the disk runs low.
 - **Merged worktrees.** After the idle grace period Momo can remove a clean, linked worktree under its `workspaces/` root and its local `momo/agent/*` branch. The tip must be fully merged into `dev`, `main` or the remote default (`git merge-base --is-ancestor`). Missing session history and past owner input are fine. This never authorizes deleting a saved session.
-- **Keep the worktree** if it is the main checkout, outside Momo's root or reached through a symlink. Any active session, process, open item (`working`, `waiting`, `needs_you`), recent change, staged or unstaged edit, untracked file, secret, `.env` or local database blocks removal. Only verified ignored build caches may remain.
+- **Keep the worktree** if it is the main checkout, outside Momo's root or reached through a symlink. Any active session, process, open item (including `working`, `review`, `merge`, `waiting`, `needs_you`), recent change, staged or unstaged edit, untracked file, secret, `.env` or local database blocks removal. Only verified ignored build caches may remain.
 
 **Delegate only leftover cache and temp cleanup.** Send exact paths to a Full Access `worktree: false` worker in a stable folder outside bot folders and code checkouts. Only a worker opened directly by a bot gets this exception. It must independently verify every condition again before deletion. Leave the whole target if a check fails or evidence is missing.
 
@@ -57,7 +57,9 @@ Every brief forbids installing compilers, toolchains, SDKs, drivers, or system o
 
 Every brief tells the child to close every app, window, document, dev server and process it opened for testing before reporting done, and list what it closed. Only what it opened. What was open before stays. A document it made closes without saving, so an editor's autosave does not bring it back.
 
-Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead. Read the child's diff, not only its report.
+Every brief that changes code says who owns it. In a repository the user left you and your sessions to build, write "This codebase is yours: how it's built is your call, and you'll keep building on it." When the user wants the smallest change, say that instead.
+
+Never read diffs or review code yourself. Use the worker's report and check results. Merge low-risk work without review once targeted checks pass. Only for risks of data loss, a security or permission breach, a crash or a broken core feature, delegate to a separate worker on the same bot item with `model: "review"` and `throwaway: true`. Follow skill://momo/references/coordinator.md for verdicts and review limits.
 
 Keep file ownership disjoint and submit the whole batch even when slots are full. Concurrency, build parallelism and queueing are managed automatically by Momo's resource guard and the bot harness to fit this computer: a `momo_session_open` beyond the host's current worker budget comes back `queued` and starts by itself when a slot frees; never cap the number of workers or set build job counts (`CARGO_BUILD_JOBS`, `-j`, `--jobs`, test threads) by hand.
 
@@ -74,7 +76,7 @@ In a bot chat, call `momo_session_open` with the item numbers from your board. O
 
 ## Collect
 
-In a bot chat, update the board in the same turn as each result, even with `NO_REPLY`. After verification and the agreed merge or handoff, close completed work with `momo_item done`. Reconcile past releases and resolved waits immediately. Use `momo_item cancel` for confirmed duplicates or obsolete work and note the reason. Keep remaining scope, `done_means`, `after`, `wait` and the next step current so another chat can continue.
+In a bot chat, update the board in the same turn as each result, even with `NO_REPLY`. Use `momo_item set` with `status: "review"` during review or `status: "merge"` when only the merge remains. Both keep the item open. After verification and the agreed merge or handoff, close completed work with `momo_item done`. Reconcile past releases and resolved waits immediately. Use `momo_item cancel` for confirmed duplicates or obsolete work and note the reason. Keep remaining scope, `done_means`, `after`, `wait` and the next step current so another chat can continue.
 
 Children tell you: each report (`momo_report`) lands in your session as a quiet line between your steps while you work, ends a `wait` you are in, and a `done`, `review`, `question` or `blocked` wakes you when you are idle; so end your turn (or wait on your own jobs) after dispatching instead of polling. To block on them now, one `momo_session_result` with `sessions: [ids]` and `wait: true`; `until: "any"` returns at the first finish. Never poll `momo_sessions` in a loop.
 
@@ -100,7 +102,7 @@ Attachments: `momo_session_send` and `momo_report` take `attachments`, a list of
 
 `sessions: [ids]` sends one message to several sessions, each with its own receipt line; `@children` names every open session you opened, `@idle` those of them that are idle.
 
-With sessions you did not open: look first (`momo_sessions`, then `momo_session_read`), do not interrupt one the user is typing in, hand over exactly what it needs, review by replying with concrete findings rather than redoing its work, and avoid editing its files. Never start message chains between sessions that wait on each other.
+With sessions you did not open: look first (`momo_sessions`, then `momo_session_read`), do not interrupt one the user is typing in, hand over exactly what it needs, pass on the reviewer's findings, and avoid editing its files. Never start message chains between sessions that wait on each other.
 
 ## Finish
 

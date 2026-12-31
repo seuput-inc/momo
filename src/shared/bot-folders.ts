@@ -32,6 +32,7 @@ export type FolderError =
 				| "unsupportedName"
 				| "nameCollision"
 				| "link"
+				| "fileInUse"
 				| "sourceChanged"
 				| "spaceUnknown"
 				| "integrity"

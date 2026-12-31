@@ -707,6 +707,7 @@ mod tests {
         let _control = build_control(&ctx);
         assert_eq!(run(&ctx, json!([]), u64::MAX).await.count, 0);
         assert!(tree.join(".git").exists());
+        sh(&repo, &["remote", "add", "origin", "."]);
         sh(&repo, &["update-ref", "refs/remotes/origin/main", name]);
         let result = run(&ctx, json!([]), u64::MAX).await;
         assert_eq!(result.count, 1, "{result:?}");
