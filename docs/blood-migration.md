@@ -702,3 +702,12 @@ had 5,811,480 KiB available. Rust work moves to milestone 23.
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 3,859 | 107 | 77,795 |
+
+## Milestone 23
+
+[Gauge fixtures](../native/blood/gauges.ts) use synthetic, in-memory limits and
+reports. No account lookup or network request is involved.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | used_share · [usedShare](../src/renderer/lib/usage-windows.ts) | 320 | 39.84 | exclude the exact reset instant |

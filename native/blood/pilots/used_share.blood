@@ -1,0 +1,31 @@
+namespace pilots.used_share
+
+@derive(std.Json)
+struct Reading {
+    usedFraction: Option<f64> = .None, used: Option<f64> = .None, limit: Option<f64> = .None,
+    resetsAt: Option<f64> = .None, now: f64,
+}
+
+fn share(r: Reading) -> Option<f64> {
+    let fraction = r.usedFraction
+    if fraction is .None {
+        let .Some(used) = r.used else { return .None }
+        let limit = r.limit ?? 0.0
+        if limit == 0.0 { return .None }
+        fraction = .Some(used / limit)
+    }
+    if r.resetsAt is .Some(time) && time <= r.now { return .Some(0.0) }
+    fraction
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Reading, Option<f64>>(share)?
+}
+
+test "an absent reading stays absent after reset" {
+    assert share(Reading { now: 10.0, resetsAt: .Some(9.0) }) == .None
+}
+
+test "the reset boundary is inclusive" {
+    assert share(Reading { now: 10.0, resetsAt: .Some(10.0), usedFraction: .Some(0.8) }) == .Some(0.0)
+}
