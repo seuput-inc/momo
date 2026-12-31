@@ -21,6 +21,7 @@
 
 use serde_json::{Value, json};
 
+use super::messenger::{valid_account, valid_id};
 use crate::gh::Gh;
 use crate::http::{self, Request};
 use crate::run::Opts;
@@ -348,6 +349,18 @@ pub fn linear_asks(event: &Value, data: &Value, seen: &[String]) -> LinearRead {
 /// Where a bot's reply goes, as its `to` names it.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Target {
+    Telegram {
+        account: String,
+        chat: String,
+        thread: Option<String>,
+        message: String,
+    },
+    Discord {
+        account: String,
+        channel: String,
+        sender: String,
+        message: String,
+    },
     /// `slack:<account>/<channel>/<thread ts>`.
     Slack {
         account: String,
@@ -371,6 +384,33 @@ impl Target {
     pub fn parse(to: &str) -> Option<Target> {
         let (via, rest) = to.trim().split_once(':')?;
         match via {
+            "telegram" | "discord" => {
+                let mut parts = rest.split('/');
+                let (account, place, detail, message) =
+                    (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+                if parts.next().is_some()
+                    || !valid_account(via, account)
+                    || !valid_id(place)
+                    || !valid_id(message)
+                {
+                    return None;
+                }
+                match via {
+                    "telegram" if detail == "0" || valid_id(detail) => Some(Target::Telegram {
+                        account: account.into(),
+                        chat: place.into(),
+                        thread: (detail != "0").then(|| detail.into()),
+                        message: message.into(),
+                    }),
+                    "discord" if valid_id(detail) => Some(Target::Discord {
+                        account: account.into(),
+                        channel: place.into(),
+                        sender: detail.into(),
+                        message: message.into(),
+                    }),
+                    _ => None,
+                }
+            }
             "slack" => {
                 let mut parts = rest.splitn(3, '/');
                 let (account, channel, thread) = (parts.next()?, parts.next()?, parts.next()?);
@@ -402,6 +442,21 @@ impl Target {
 
     pub fn handle(&self) -> String {
         match self {
+            Target::Telegram {
+                account,
+                chat,
+                thread,
+                message,
+            } => format!(
+                "telegram:{account}/{chat}/{}/{message}",
+                thread.as_deref().unwrap_or("0")
+            ),
+            Target::Discord {
+                account,
+                channel,
+                sender,
+                message,
+            } => format!("discord:{account}/{channel}/{sender}/{message}"),
             Target::Slack {
                 account,
                 channel,
@@ -415,6 +470,8 @@ impl Target {
     /// The service, as an event's `source` names it.
     pub fn source(&self) -> &'static str {
         match self {
+            Target::Telegram { .. } => "telegram",
+            Target::Discord { .. } => "discord",
             Target::Slack { .. } => "slack",
             Target::Github { .. } => "github",
             Target::Linear { .. } => "linear",
@@ -429,6 +486,19 @@ impl Target {
             return false;
         }
         match self {
+            Target::Telegram { account, chat, .. } => {
+                text("account") == account && people(event).contains(chat)
+            }
+            Target::Discord {
+                account,
+                channel,
+                sender,
+                ..
+            } => {
+                text("account") == account
+                    && text("channel") == channel
+                    && people(event).contains(sender)
+            }
             Target::Slack { account, .. } | Target::Linear { account, .. } => {
                 text("account") == account
             }
@@ -441,6 +511,10 @@ impl Target {
 
 /// A reply as it is posted: bounded, and on GitHub and Linear signed with the bot's name and `REPLY_MARK`.
 pub fn reply_text(target: &Target, text: &str, bot: &str) -> String {
+    // Messenger bodies are approved verbatim. Overlong replies are refused by the service adapter.
+    if matches!(target, Target::Telegram { .. } | Target::Discord { .. }) {
+        return text.to_owned();
+    }
     let mut text: String = text.trim().to_owned();
     if text.len() > REPLY_MAX {
         let mut end = REPLY_MAX;
@@ -628,6 +702,26 @@ pub async fn post_linear(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn messenger_reply_addresses_are_exact_and_service_bound() {
+        for address in [
+            "telegram:telegram-0123456789abcdef/42/0/24",
+            "telegram:telegram-0123456789abcdef/42/7/24",
+            "discord:discord-0123456789abcdef/9007199254740993/42/9007199254740994",
+        ] {
+            let target = super::Target::parse(address).expect("a private reply address");
+            assert_eq!(target.handle(), address);
+            assert_eq!(super::reply_text(&target, "Hello", "Momo"), "Hello");
+        }
+        for bad in [
+            "telegram:telegram-0123456789abcdef/-42/0/24",
+            "telegram:discord-0123456789abcdef/42/77/24",
+            "discord:discord-0123456789abcdef/09/42/3",
+            "discord:discord-0123456789abcdef/9/42/3?x",
+        ] {
+            assert!(super::Target::parse(bad).is_none());
+        }
+    }
     use super::*;
 
     fn slack(event: Value) -> Value {

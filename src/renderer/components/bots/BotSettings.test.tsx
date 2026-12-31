@@ -138,6 +138,20 @@ it("keeps a managed bot's real path available on demand and copies it unchanged"
 	expect(query("[data-bot-computer]")?.textContent).toContain(folder);
 });
 
+it.each(["telegram", "discord"])(
+	"offers the %s setup on a paired bot with no token input or public access",
+	async service => {
+		await show(<BotSettings bot={bot("ada", PEER)} />);
+		await click(query("[data-bot-connectors-add]"));
+		await click(query(`[data-connector-pick=${service}] button`));
+		const form = query(`[data-connector-setup=${service}]`);
+		expect(form?.querySelectorAll("input")).toHaveLength(service === "telegram" ? 1 : 2);
+		expect(form?.querySelector("[role=switch]")).toBeNull();
+		expect(form?.querySelector("button[disabled]")).toBeTruthy();
+		expect(form?.textContent).toContain("botToken");
+	},
+);
+
 it("sets a paired computer's bot like one's own, with that computer's accounts and schedules", async () => {
 	await show(<BotSettings bot={bot("ada", PEER)} />);
 	expect(query("[data-bot-computer]")?.textContent).toContain("Mini");

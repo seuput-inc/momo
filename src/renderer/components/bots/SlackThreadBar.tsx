@@ -44,6 +44,9 @@ export default function SlackThreadBar({ tabId }: { tabId: string }) {
 	)[0];
 	if (!found) return null;
 	const { id, chat } = found;
+	// A private messenger thread never mirrors a typed owner message.
+	const frequency = schedules.schedules.find(schedule => schedule.id === id)?.frequency;
+	if (frequency?.kind !== "event" || frequency.event.source !== "slack") return null;
 	const channel = chat.key.split(":")[1];
 	const act = (change: SlackMirrorAction) =>
 		void run(() => window.omp.schedules.command({ action: "mirror", ...change }), t("bots.mirror.failed"));

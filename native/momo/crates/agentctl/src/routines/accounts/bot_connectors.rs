@@ -1,10 +1,11 @@
-//! What a bot's connectors need that is not a routine (contract `src/shared/bot-connectors.ts`): the Slack apps and the
+//! What a bot's connectors need that is not a routine (contract `src/shared/bot-connectors.ts`): messaging bots, Slack apps and
 //! Google sign-ins the owner made for bots, in `<userData>/bot-connectors.json` (no secret in it), each token in the
 //! vault (`connector-<id>-<kind>`). The owner picks a credential file in this computer's native dialog
 //! (`botConnectors.pickFile` on the shell port) and the core reads it; no page supplies a path or receives a secret.
 //! For a paired computer's bot the owner picks it here and that computer keeps it (`for_paired`, `accept`).
 //!
 //! `bot-connectors:command`: `list`, `importSlack {mode, id?}`, `importLinear`, `removeSlack {id}`,
+//! `importMessenger {service}`, `removeMessenger {id}`,
 //! `signInGoogle {id?}`, `cancelGoogle`, `removeGoogle {id}`. Anything but `list` only from this computer's own window.
 
 use std::future::Future;
@@ -17,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{GMAIL, Secrets, Store, Unread, lock, read_json};
 use crate::relock::Relock;
-use crate::routines::{connectors, google};
+use crate::routines::{connectors, google, messenger};
 use crate::server::{Fault, Scope};
 
 const FILE: &str = "bot-connectors.json";
@@ -54,8 +55,17 @@ struct GoogleAccount {
     client_id: String,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Messenger {
+    service: String,
+    id: String,
+    bot_user_id: String,
+}
+
 #[derive(Default)]
 struct File {
+    messengers: Vec<Messenger>,
     slack: Vec<SlackApp>,
     google: Vec<GoogleAccount>,
 }
@@ -68,7 +78,7 @@ pub struct SlackTokens {
     pub signing_secret: Option<String>,
 }
 
-fn id_ok(id: &str, prefix: &str) -> bool {
+pub(crate) fn id_ok(id: &str, prefix: &str) -> bool {
     id.strip_prefix(prefix).is_some_and(|rest| {
         rest.len() == 16
             && rest
@@ -87,6 +97,13 @@ fn load(user_data: &Path) -> File {
             .unwrap_or_default()
     };
     File {
+        messengers: list("messengers")
+            .into_iter()
+            .filter_map(|item| serde_json::from_value::<Messenger>(item).ok())
+            .filter(|m| {
+                messenger::valid_account(&m.service, &m.id) && messenger::valid_id(&m.bot_user_id)
+            })
+            .collect(),
         slack: list("slack")
             .into_iter()
             .filter_map(|item| serde_json::from_value::<SlackApp>(item).ok())
@@ -104,7 +121,7 @@ fn write(user_data: &Path, file: &File) -> Result<(), Fault> {
     super::write_json(
         user_data,
         FILE,
-        &json!({ "version": 1, "slack": file.slack, "google": file.google }),
+        &json!({ "version": 1, "slack": file.slack, "google": file.google, "messengers":file.messengers }),
     )
 }
 
@@ -149,7 +166,21 @@ pub fn state(user_data: &Path) -> Value {
             })
         })
         .collect();
-    json!({ "slack": slack, "google": google })
+    let mut state = json!({ "slack": slack, "google": google });
+    if !file.messengers.is_empty() {
+        state["messengers"] = Value::Array(
+            file.messengers
+                .iter()
+                .map(|app| {
+                    let mut shown = json!(app);
+                    let key = key(&app.id, "bot");
+                    shown["needsReentry"] = (kept.needs_reentry(&key) || !kept.has(&key)).into();
+                    shown
+                })
+                .collect(),
+        );
+    }
+    state
 }
 
 fn with_imported(user_data: &Path, id: &str) -> Value {
@@ -164,7 +195,7 @@ fn read(kept: &Secrets, id: &str, kind: &str, service: &str) -> Result<Option<St
         Ok(secret) => Ok(Some(secret)),
         Err(Unread::Missing) => Ok(None),
         Err(reason) => {
-            let again = if service == "Slack" {
+            let again = if service != "Google" {
                 "enter them again on the bot's page"
             } else {
                 "sign in again on the bot's page"
@@ -197,6 +228,60 @@ pub(super) fn slack_tokens(user_data: &Path, id: &str) -> Result<Option<SlackTok
         app_token: read(&kept, id, "app", "Slack")?,
         signing_secret: read(&kept, id, "signing", "Slack")?,
     }))
+}
+
+pub(super) fn messenger_token(user_data: &Path, service: &str, id: &str) -> Result<Value, Fault> {
+    if load(user_data)
+        .messengers
+        .iter()
+        .any(|app| app.service == service && app.id == id)
+        && let Some(token) = read(&secrets(user_data), id, "bot", service)?
+        && messenger::valid_token(service, &token)
+    {
+        return Ok(json!({"botToken":token}));
+    }
+    Err(Fault::new(
+        "connector_credential",
+        "Set up the messaging bot again on the bot's page",
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct MessengerFile {
+    bot_token: String,
+}
+
+fn save_messenger(
+    user_data: &Path,
+    service: &str,
+    bot_user_id: String,
+    token: &str,
+) -> Result<Value, Fault> {
+    let _guard = lock();
+    let mut file = load(user_data);
+    let kept = secrets(user_data);
+    if let Some(app) = file
+        .messengers
+        .iter()
+        .find(|app| app.service == service && app.bot_user_id == bot_user_id)
+    {
+        kept.save(&key(&app.id, "bot"), token)?;
+        return Ok(with_imported(user_data, &app.id));
+    }
+    let id = format!("{service}-{}", super::random_hex(8));
+    file.messengers.push(Messenger {
+        service: service.into(),
+        id: id.clone(),
+        bot_user_id,
+    });
+    let reference = key(&id, "bot");
+    kept.save(&reference, token)?;
+    if let Err(error) = write(user_data, &file) {
+        kept.remove(&reference);
+        return Err(error);
+    }
+    Ok(with_imported(user_data, &id))
 }
 
 /// A Google sign-in's client and refresh token by its e-mail or id, for one access token.
@@ -551,7 +636,7 @@ async fn import(
     save_google(user_data, (&client_id, &client_secret), (&email, &refresh))
 }
 
-/// A Slack or Linear credential file's text, checked with its service and kept here.
+/// A messenger, Slack or Linear credential file's text, checked with its service and kept here.
 async fn import_text(
     user_data: &Path,
     action: &str,
@@ -560,6 +645,16 @@ async fn import_text(
 ) -> Result<Value, Fault> {
     let id = request["id"].as_str();
     match action {
+        "importMessenger" => {
+            let credential: MessengerFile = serde_json::from_str(text)
+                .map_err(|_| Fault::new("invalid_params", IMPORT_FAILED))?;
+            let service = request["service"].as_str().unwrap_or_default();
+            let token = credential.bot_token.trim();
+            let id = messenger::identity(service, token)
+                .await
+                .map_err(|e| Fault::new("connector_import", e))?;
+            save_messenger(user_data, service, id, token)
+        }
         "importLinear" => {
             let id = super::trackers::connect_linear(user_data, text).await?;
             Ok(with_imported(user_data, &id))
@@ -629,6 +724,13 @@ fn action_of(request: &Value) -> Option<&str> {
                 )
                 && id_ok_for("slack-", false)
         }
+        "importMessenger" => {
+            only(&["service"])
+                && matches!(request["service"].as_str(), Some("telegram" | "discord"))
+        }
+        "removeMessenger" => {
+            only(&["id"]) && (id_ok_for("telegram-", true) || id_ok_for("discord-", true))
+        }
         "removeSlack" => only(&["id"]) && id_ok_for("slack-", true),
         "signInGoogle" => only(&["id"]) && id_ok_for("google-", false),
         "removeGoogle" => only(&["id"]) && id_ok_for("google-", true),
@@ -651,7 +753,12 @@ pub async fn for_paired(
     open: impl FnOnce(String) -> Opened,
 ) -> Result<Option<Value>, Fault> {
     let action = action_of(request)
-        .filter(|action| matches!(*action, "importSlack" | "importLinear" | "signInGoogle"))
+        .filter(|action| {
+            matches!(
+                *action,
+                "importSlack" | "importLinear" | "importMessenger" | "signInGoogle"
+            )
+        })
         .ok_or_else(|| Fault::new("invalid_params", "Invalid bot connectors request"))?;
     if !native {
         return Err(Fault::new("invalid_params", NOT_HERE));
@@ -689,7 +796,7 @@ pub(super) async fn accept_from(
     let request = &params["request"];
     let action = action_of(request).ok_or_else(invalid)?;
     match action {
-        "importSlack" | "importLinear" => {
+        "importSlack" | "importLinear" | "importMessenger" => {
             let text = params["text"]
                 .as_str()
                 .filter(|text| !text.is_empty() && text.len() as u64 <= FILE_MAX)
@@ -742,7 +849,7 @@ pub async fn command(
     }
     match action {
         "list" => Ok(state(user_data)),
-        "importSlack" | "importLinear" | "signInGoogle" => {
+        "importSlack" | "importLinear" | "importMessenger" | "signInGoogle" => {
             import(user_data, action, request, pick, open)
                 .await
                 .map_err(import_failed)
@@ -754,13 +861,16 @@ pub async fn command(
             }
             Ok(state(user_data))
         }
-        "removeSlack" | "removeGoogle" => {
+        "removeSlack" | "removeGoogle" | "removeMessenger" => {
             let id = request["id"].as_str().unwrap_or_default();
             let _guard = lock();
             let mut file = load(user_data);
             let kinds: &[&str] = if action == "removeSlack" {
                 file.slack.retain(|app| app.id != id);
                 &SLACK_SECRETS
+            } else if action == "removeMessenger" {
+                file.messengers.retain(|app| app.id != id);
+                &["bot"]
             } else {
                 file.google.retain(|account| account.id != id);
                 &GOOGLE_SECRETS
@@ -776,5 +886,68 @@ pub async fn command(
             "invalid_params",
             "Invalid bot connectors request",
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn messenger_vault_binds_identity_hides_tokens_and_forgets_removed_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        for (service, other) in [("telegram", "discord"), ("discord", "telegram")] {
+            let state = save_messenger(path, service, "42".into(), "synthetic_token").unwrap();
+            let id = state["importedId"].as_str().unwrap();
+            assert!(messenger::valid_account(service, id));
+            assert!(!state.to_string().contains("synthetic_token"));
+            assert!(
+                !std::fs::read_to_string(path.join(FILE))
+                    .unwrap()
+                    .contains("synthetic_token")
+            );
+            assert!(messenger_token(path, service, id).is_err());
+            let token = if service == "telegram" {
+                "42:synthetic_rotated"
+            } else {
+                "synthetic.test.rotated"
+            };
+            let rotated = save_messenger(path, service, "42".into(), token).unwrap();
+            assert_eq!(rotated["importedId"], id);
+            assert_eq!(rotated["messengers"].as_array().unwrap().len(), 1);
+            assert!(messenger_token(path, other, id).is_err());
+            assert_eq!(
+                super::super::connector_credential_in(path, service, id)
+                    .unwrap()
+                    .unwrap()["botToken"],
+                token
+            );
+            assert_eq!(
+                super::super::routine_value_in(path, service, id)
+                    .await
+                    .unwrap()
+                    .unwrap()["botToken"],
+                token
+            );
+            command(
+                path,
+                &json!({"action":"removeMessenger","id":id}),
+                true,
+                || panic!(),
+                |_| panic!(),
+            )
+            .await
+            .unwrap();
+            assert!(messenger_token(path, service, id).is_err());
+            assert!(!secrets(path).has(&key(id, "bot")));
+        }
+        assert!(
+            action_of(
+                &json!({"action":"importMessenger","service":"telegram","botToken":"supplied"})
+            )
+            .is_none()
+        );
+        assert!(action_of(&json!({"action":"importMessenger","service":"unknown"})).is_none());
     }
 }

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { waitingAskers } from "./bot-connectors";
-import type { ConnectorAsker, Schedule, ScheduleEvent } from "./schedules";
+import { BOT_CONNECTOR_SERVICES, connectorOf, waitingAskers } from "./bot-connectors";
+import { type ConnectorAsker, type Schedule, type ScheduleEvent, scheduleEventProblem } from "./schedules";
 
 const schedule = (id: string, event: ScheduleEvent): Schedule =>
 	({
@@ -21,6 +21,23 @@ const asker = (person: string, at: string, declined?: boolean): ConnectorAsker =
 	place: "Slack, a direct message",
 	at,
 	...(declined ? { declined } : {}),
+});
+
+describe("personal messengers", () => {
+	it.each(["telegram", "discord"] as const)("retains the %s DM and restricts who can ask", source => {
+		const account = `${source}-0123456789abcdef`;
+		const from = ["9007199254740993"];
+		const event: ScheduleEvent =
+			source === "telegram" ? { source, account, from } : { source, account, from, channel: "9007199254740995" };
+		expect(scheduleEventProblem(event)).toBeNull();
+		expect(BOT_CONNECTOR_SERVICES).toContain(source);
+		expect(connectorOf(schedule("dm", event))).toMatchObject({ service: source, account, from });
+		for (const bad of [[], ["*"], ["0"], ["-1"], ["1.5"], ["01"], ["18446744073709551616"]]) {
+			expect(scheduleEventProblem({ ...event, from: bad })).toBeTruthy();
+		}
+		expect(scheduleEventProblem({ ...event, account: "slack-0123456789abcdef" })).toBeTruthy();
+		if (event.source === "discord") expect(scheduleEventProblem({ ...event, channel: "1/messages" })).toBeTruthy();
+	});
 });
 
 describe("waitingAskers", () => {

@@ -206,6 +206,8 @@ export type ScheduleEvent =
 	 * - `linear`: a comment or a new issue saying `bot:<handle>`.
 	 * - `google`: an event of the account's primary calendar, `leadMinutes` before it starts.
 	 */
+	| { source: "telegram"; account: string; from: string[] }
+	| { source: "discord"; account: string; channel: string; from: string[] }
 	| { source: "slack"; account: string; from: string[] }
 	| { source: "linear"; account: string; handle: string; from: string[] }
 	| { source: "google"; account: string; leadMinutes: number };
@@ -335,7 +337,7 @@ export interface SchedulesState {
 	calls?: Record<string, WebhookCall[]>;
 	/** Who asked a bot's connector without being in its `from`, newest first, by schedule id (`answerAsker`). */
 	asking?: Record<string, ConnectorAsker[]>;
-	/** A bot's Slack connector's thread chats, newest first, by schedule id (the core's `routines/slack_mirror.rs`). */
+	/** A bot's connector thread chats (only Slack supports mirroring), newest first, by schedule id (the core's `routines/slack_mirror.rs`). */
 	threads?: Record<string, SlackThreadChat[]>;
 	/** This host lets a paired device aim a schedule at a bot's chat, send a run again and answer askers; absent from
 	 *  one whose Momo is older. */
@@ -345,11 +347,11 @@ export interface SchedulesState {
 }
 
 /**
- * One Slack thread's (or direct message's) own chat of a bot (Orca's per-thread chats, `slack-mirror-state.ts`): what
- * the owner types there posts back to its thread while it is set to.
+ * One connector thread's (or direct message's) own chat of a bot (Orca's per-thread chats, `slack-mirror-state.ts`): what
+ * the owner types there posts back only on Slack and while mirroring is on.
  */
 export interface SlackThreadChat {
-	/** `<app>:<channel>:<root ts>`: a thread is its app, channel and root ts, never the ts alone. */
+	/** `<app>:<channel>:<root ts>`: Telegram uses account, private chat and topic. Discord uses account and DM channel. */
 	key: string;
 	/** Its session file, once its first ask opened it. */
 	session?: string;
@@ -469,7 +471,7 @@ export function scheduleDraftProblem(
 			("device" in draft && draft.device != null) ||
 			(frequency.kind !== "once" &&
 				(frequency.kind !== "event" ||
-					["slack", "linear", "google"].includes(frequency.event?.source) ||
+					["slack", "linear", "google", "telegram", "discord"].includes(frequency.event?.source) ||
 					(frequency.event?.source === "github" && frequency.event.ask !== undefined))))
 	)
 		return "event";
@@ -608,6 +610,29 @@ export function scheduleEventProblem(event: ScheduleEvent): string | null {
 				event.leadMinutes <= CALENDAR_LEAD_MINUTES_MAX
 				? null
 				: `leadMinutes is a whole number from ${CALENDAR_LEAD_MINUTES_MIN} to ${CALENDAR_LEAD_MINUTES_MAX}`;
+		case "telegram":
+		case "discord": {
+			const fields =
+				event.source === "discord" ? ["source", "account", "channel", "from"] : ["source", "account", "from"];
+			if (Object.keys(event).some(key => !fields.includes(key))) return "unknown messaging bot field";
+			const prefix = `${event.source}-`;
+			if (
+				typeof event.account !== "string" ||
+				!event.account.startsWith(prefix) ||
+				!/^[0-9a-f]{16}$/.test(event.account.slice(prefix.length))
+			)
+				return "account must name a saved messaging bot";
+			const validId = (value: unknown) =>
+				typeof value === "string" && /^[1-9][0-9]{0,19}$/.test(value) && BigInt(value) <= 0xffffffffffffffffn;
+			if (event.source === "discord" && !validId(event.channel))
+				return "channel must be a direct message channel ID";
+			return Array.isArray(event.from) &&
+				event.from.length > 0 &&
+				event.from.length <= 10 &&
+				event.from.every(validId)
+				? null
+				: "from must list up to ten numeric user IDs";
+		}
 		case "slack":
 		case "linear":
 		case "google": {
@@ -689,6 +714,10 @@ function describeEvent(event: ScheduleEvent): string {
 		}
 		case "calendar":
 			return `${event.leadMinutes} min before an event of the calendar ${event.url} starts`;
+		case "telegram":
+			return `on a Telegram private message through ${event.account}`;
+		case "discord":
+			return `on a Discord direct message in ${event.channel}`;
 		case "slack":
 			return `when someone asks in Slack through ${event.account}`;
 		case "linear":

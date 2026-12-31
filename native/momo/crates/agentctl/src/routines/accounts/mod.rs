@@ -4,7 +4,7 @@
 //! - `mail.rs`: the owner's mailboxes for email routines (`mail-accounts:command`, `<userData>/mail-accounts.json`).
 //! - `trackers.rs`: the Linear and Jira connections of Agents › GitHub (`trackers:command`, `trackers:accounts`,
 //!   `<userData>/trackers.json`).
-//! - `bot_connectors.rs`: bots' Slack apps and Google sign-ins (`bot-connectors:command`,
+//! - `bot_connectors.rs`: messaging bots, Slack apps and Google sign-ins (`bot-connectors:command`,
 //!   `<userData>/bot-connectors.json`).
 //!
 //! No file holds a secret: each lives in the accounts' secret vault (`momo_agent::accounts::SecretVault`,
@@ -263,6 +263,7 @@ async fn routine_value_in(
     account: &str,
 ) -> Option<Result<Value, Fault>> {
     Some(match kind {
+        "telegram" | "discord" => bot_connectors::messenger_token(user_data, kind, account),
         "email" => mail::poll_account(user_data, account).await,
         "slack" => bot_connectors::slack_tokens(user_data, account)
             .map(|tokens| json!({ "appToken": tokens.and_then(|tokens| tokens.app_token) })),
@@ -284,6 +285,7 @@ fn connector_credential_in(
     account: &str,
 ) -> Option<Result<Value, Fault>> {
     Some(match service {
+        "telegram" | "discord" => bot_connectors::messenger_token(user_data, service, account),
         "slack" => match bot_connectors::slack_tokens(user_data, account) {
             Ok(Some(tokens)) => Ok(json!({ "botToken": tokens.bot_token })),
             Ok(None) => Err(Fault::new(

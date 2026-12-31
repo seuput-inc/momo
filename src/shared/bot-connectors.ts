@@ -1,11 +1,12 @@
 /**
  * A bot's connectors (orca-bots-connectors; the owner's decision of 26 Nov 2026: Orca's Slack, GitHub, Linear and Google
  * connectors on a local route, with the person's own credentials, never Orca Cloud or Composio). A connector is one of
- * the bot's routines that wakes its home chat (`ScheduleEvent` `slack`, `github` with `ask`, `linear`, `google`); the
+ * the bot's routines that wakes its thread chat (private Telegram or Discord messages) or home chat
+ * (`ScheduleEvent` `slack`, `github` with `ask`, `linear`, `google`); the
  * core makes it from the bot's page (`BotsRequest` `connect`) and the bot answers with `momo_bot reply`.
  *
  * What a connector needs that is not a routine lives in the core (`routines/accounts/bot_connectors.rs`): a Slack
- * app's bot token, app-level token and signing secret, a Google sign-in's client secret and refresh token, each in the
+ * app's bot token, app-level token and signing secret, a Telegram or Discord bot token, a Google sign-in's client secret and refresh token, each in the
  * core's secret vault and never sent back to a window, an agent or a log. Linear uses a Settings › Trackers account; GitHub
  * the person's own `gh`.
  */
@@ -20,7 +21,7 @@ export function isBotSchedule(bot: Bot, schedule: Schedule): boolean {
 	return !schedule.device && schedule.cwd === bot.folder;
 }
 
-export const BOT_CONNECTOR_SERVICES = ["slack", "github", "linear", "google"] as const;
+export const BOT_CONNECTOR_SERVICES = ["slack", "github", "linear", "google", "telegram", "discord"] as const;
 export type BotConnectorService = (typeof BOT_CONNECTOR_SERVICES)[number];
 
 /** A Slack app the owner made for a bot and installed in a workspace. */
@@ -50,7 +51,9 @@ export interface GoogleAccount {
 	needsReentry: boolean;
 }
 
+export type MessengerService = "telegram" | "discord";
 export interface BotConnectorsState {
+	messengers?: { id: string; service: MessengerService; botUserId: string; needsReentry: boolean }[];
 	slack: SlackApp[];
 	google: GoogleAccount[];
 	/** The account that the host just imported. Absent on cancel and on an ordinary list. */
@@ -62,6 +65,8 @@ export const GMAIL_ACCOUNT = "google:";
 
 export type BotConnectorsRequest =
 	| { action: "list" }
+	| { action: "importMessenger"; service: MessengerService }
+	| { action: "removeMessenger"; id: string }
 	| { action: "importSlack"; mode: "socket" | "url"; id?: string }
 	| { action: "importLinear" }
 	| { action: "removeSlack"; id: string }
@@ -74,7 +79,7 @@ export type BotConnectorsRequest =
 /** The requests that choose a credential file. */
 export type BotConnectorImport = Extract<
 	BotConnectorsRequest,
-	{ action: "importSlack" | "importLinear" | "signInGoogle" }
+	{ action: "importSlack" | "importLinear" | "importMessenger" | "signInGoogle" }
 >;
 
 export interface BotConnectorsApi {
@@ -91,6 +96,8 @@ export const ANYONE = "*";
 
 /** A connector of a bot, as its routine holds it. */
 export type BotConnector =
+	| { service: "telegram"; schedule: Schedule; account: string; from: string[] }
+	| { service: "discord"; schedule: Schedule; account: string; channel: string; from: string[] }
 	| { service: "slack"; schedule: Schedule; account: string; from: string[] }
 	| { service: "github"; schedule: Schedule; repo: string; handle: string; from: string[] }
 	| { service: "linear"; schedule: Schedule; account: string; handle: string; from: string[] }
@@ -103,6 +110,10 @@ export function connectorOf(schedule: Schedule): BotConnector | null {
 	if (frequency.kind !== "event") return null;
 	const event: ScheduleEvent = frequency.event;
 	switch (event.source) {
+		case "telegram":
+			return { service: "telegram", schedule, account: event.account, from: event.from };
+		case "discord":
+			return { service: "discord", schedule, account: event.account, channel: event.channel, from: event.from };
 		case "slack":
 			return { service: "slack", schedule, account: event.account, from: event.from };
 		case "github":

@@ -12,7 +12,18 @@
  * - `ConnectorOfferCard` (FM64): the card a bot's `momo_bot offer_connector` leaves in its chat, whose button opens the
  *   dialog on that service.
  */
-import { CalendarDays, GitPullRequest, Hash, ListChecks, type LucideIcon, Mail, Plus, Trash2 } from "lucide-react";
+import {
+	CalendarDays,
+	GitPullRequest,
+	Hash,
+	ListChecks,
+	type LucideIcon,
+	Mail,
+	MessagesSquare,
+	Plus,
+	Send,
+	Trash2,
+} from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
 import {
 	ANYONE,
@@ -24,9 +35,10 @@ import {
 	connectorOf,
 	GMAIL_ACCOUNT,
 	isBotSchedule,
+	type MessengerService,
 } from "../../../shared/bot-connectors";
 import type { Bot } from "../../../shared/bots";
-import type { ScheduleEvent } from "../../../shared/schedules";
+import { type ScheduleEvent, scheduleEventProblem } from "../../../shared/schedules";
 import type { TrackersState } from "../../../shared/trackers";
 import { useT } from "../../lib/i18n";
 import { openExternal } from "../../lib/open-external";
@@ -57,6 +69,8 @@ const SLACK_APPS_URL = "https://api.slack.com/apps?new_app=1";
 const GOOGLE_CLOUD_URL = "https://console.cloud.google.com/apis/credentials";
 
 const ICONS: Record<BotConnector["service"], LucideIcon> = {
+	telegram: Send,
+	discord: MessagesSquare,
 	slack: Hash,
 	github: GitPullRequest,
 	linear: ListChecks,
@@ -100,8 +114,8 @@ function useRead<T>(initial: T, load: (() => Promise<T>) | undefined, read = tru
 	return [value, setValue];
 }
 
-/** The Slack apps and Google sign-ins of the bot's computer, read once per surface (their tokens never come back). */
-const useSlackApps = (device: string | undefined) =>
+/** The saved accounts of the bot's computer, read once per surface (their tokens never come back). */
+const useConnectorAccounts = (device: string | undefined) =>
 	useRead<BotConnectorsState>(
 		{ slack: [], google: [] },
 		device
@@ -126,6 +140,9 @@ const useTrackers = (device: string | undefined, read = true) =>
 /** The connector's place in words: the Slack workspace, the repository, the Linear workspace. */
 function placeOf(connector: BotConnector, apps: BotConnectorsState, trackers: TrackersState | null): string {
 	switch (connector.service) {
+		case "telegram":
+		case "discord":
+			return apps.messengers?.find(app => app.id === connector.account)?.botUserId ?? connector.account;
 		case "slack":
 			return apps.slack.find(app => app.id === connector.account)?.team ?? connector.account;
 		case "github":
@@ -142,6 +159,9 @@ function placeOf(connector: BotConnector, apps: BotConnectorsState, trackers: Tr
 export function HowToAsk({ bot, connector }: { bot: Bot; connector: BotConnector }) {
 	const t = useT();
 	switch (connector.service) {
+		case "telegram":
+		case "discord":
+			return <>{t(`bots.connectors.ask.${connector.service}`)}</>;
 		case "slack":
 			return <>{t("bots.connectors.ask.slack", { name: bot.name })}</>;
 		case "github":
@@ -169,7 +189,7 @@ function whoLabel(t: (key: string, params?: Record<string, number>) => string, c
 export function BotConnectorsSection({ bot }: { bot: Bot }) {
 	const t = useT();
 	const schedules = useSchedulesOf(bot.device);
-	const [apps, setApps] = useSlackApps(bot.device);
+	const [apps, setApps] = useConnectorAccounts(bot.device);
 	const [trackers, setTrackers] = useTrackers(bot.device);
 	const command = useBotsStore(s => s.command);
 	const [dialog, setDialog] = useState<{ service?: BotConnectorService; connector?: BotConnector } | null>(null);
@@ -310,6 +330,15 @@ export function ConnectorDialog({
 						/>
 					))}
 				</div>
+			)}
+			{step.kind === "setup" && (step.service === "telegram" || step.service === "discord") && (
+				<MessengerSetup
+					{...setup}
+					service={step.service}
+					apps={apps}
+					onApps={onApps}
+					connector={connector?.service === step.service ? connector : undefined}
+				/>
 			)}
 			{step.kind === "setup" && step.service === "slack" && (
 				<SlackSetup
@@ -496,6 +525,85 @@ function CredentialFileButton({ onImport }: { onImport: () => Promise<void> }) {
 		>
 			{t("bots.connectors.chooseFile")}
 		</Button>
+	);
+}
+
+function MessengerSetup({
+	bot,
+	connector,
+	apps,
+	onApps,
+	service,
+	onCancel,
+	onDone,
+}: SetupProps<MessengerService> & {
+	service: MessengerService;
+	apps: BotConnectorsState;
+	onApps: (state: BotConnectorsState) => void;
+}) {
+	const t = useT();
+	const saved = apps.messengers?.filter(app => app.service === service) ?? [];
+	const [account, setAccount] = useState(connector?.account ?? "");
+	const [channel, setChannel] = useState(connector?.service === "discord" ? connector.channel : "");
+	const [people, setPeople] = useState(connector?.from.join(", ") ?? "");
+	const from = peopleOf(people);
+	const kept = saved.find(app => app.id === account);
+	const on: ScheduleEvent =
+		service === "discord"
+			? { source: service, account, channel: channel.trim(), from }
+			: { source: service, account, from };
+	const ready = Boolean(bot.home && kept && !kept.needsReentry && !scheduleEventProblem(on));
+	return (
+		<div className="flex flex-col gap-4" data-connector-setup={service}>
+			<SetupStep title={t("bots.connectors.messenger.account")}>
+				<Hint>{t(`bots.connectors.${service}.credential`)}</Hint>
+				{saved.length > 0 && (
+					<Select
+						label={t("bots.connectors.messenger.botId")}
+						value={account}
+						onChange={event => setAccount(event.target.value)}
+						options={[
+							{ value: "", label: t("bots.connectors.messenger.choose") },
+							...saved.map(app => ({ value: app.id, label: app.botUserId })),
+						]}
+					/>
+				)}
+				{kept?.needsReentry && <Banner variant="warning">{t("bots.connectors.messenger.reenter")}</Banner>}
+				<CredentialFileButton
+					onImport={async () => {
+						const state = await importFor(bot, { action: "importMessenger", service });
+						if (!state) return;
+						onApps(state);
+						if (state.importedId) setAccount(state.importedId);
+					}}
+				/>
+			</SetupStep>
+			{service === "discord" && (
+				<Input
+					label={t("bots.connectors.discord.channel")}
+					hint={t("bots.connectors.discord.channelHint")}
+					inputMode="numeric"
+					mono
+					value={channel}
+					onChange={event => setChannel(event.target.value)}
+				/>
+			)}
+			<Input
+				label={t("bots.connectors.messenger.who")}
+				hint={t("bots.connectors.messenger.whoHint")}
+				mono
+				value={people}
+				onChange={event => setPeople(event.target.value)}
+			/>
+			<Hint>{t(`bots.connectors.answers.${service}`)}</Hint>
+			<SetupFooter
+				service={service}
+				onCancel={onCancel}
+				onDone={onDone}
+				ready={ready}
+				save={async () => (ready ? connect(bot, on, connector) : undefined)}
+			/>
+		</div>
 	);
 }
 
@@ -875,7 +983,7 @@ function GoogleSetup({
 export function ConnectorOfferCard({ bot, service }: { bot: Bot; service: BotConnectorService }) {
 	const t = useT();
 	const [open, setOpen] = useState(false);
-	const [apps, setApps] = useSlackApps(bot.device);
+	const [apps, setApps] = useConnectorAccounts(bot.device);
 	const [trackers, setTrackers] = useTrackers(bot.device, open);
 	return (
 		<Card className="flex items-center gap-3" data-connector-offer={service} padding="md">

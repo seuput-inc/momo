@@ -17,6 +17,7 @@ pub mod google;
 mod imap;
 pub mod ipc;
 pub mod item_feeds;
+pub mod messenger;
 pub mod room_feeds;
 pub mod runtime;
 pub mod sidebar_projects;
