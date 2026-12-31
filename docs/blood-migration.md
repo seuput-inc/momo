@@ -216,3 +216,4 @@ remain the reference and the application keeps using them.
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | close_scope | 249 | 40.32 | invert left-side selection |
+| chat_duration | 176 | 34.08 | shift the hour boundary by one second |

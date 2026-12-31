@@ -11,6 +11,7 @@ import { parseSince, percentile, slotRows, summarize } from "../../scripts/lock-
 import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
+import { formatChatDuration } from "../../src/shared/chat/duration";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
@@ -360,6 +361,20 @@ for (const scope of ["left", "right", "others"] as const) {
 	}
 }
 compare("close_scope", scopes, ({ order, key, scope }) => closeScopeKeys(order, key, scope));
+
+const spans = [];
+for (const units of [
+	undefined,
+	{ s: "초", m: "분", h: "시간" },
+	{ s: "", m: ":", h: "h" },
+	{ s: " sec", m: " min", h: " hr" },
+]) {
+	for (const boundary of [0, 1, 60, 120, 3599, 3600, 86400, 3600000]) {
+		for (const offset of [-1, -0.01, 0, 0.99, 1]) spans.push({ seconds: boundary + offset, units });
+	}
+	for (const seconds of [NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER]) spans.push({ seconds, units });
+}
+compare("chat_duration", spans, ({ seconds, units }) => formatChatDuration(seconds, units));
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
