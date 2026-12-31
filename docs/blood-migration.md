@@ -599,3 +599,4 @@ start a browser, open a connection or dispatch input to a device.
 | Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
 | --- | --- | ---: | ---: | --- |
 | Blood | profile_name · [previewProfileName](../src/shared/preview-profiles.ts) | 510 | 26.84 | allow 41 code points |
+| Blood | preview_zoom · [clampPreviewZoom](../src/shared/preview.ts) | 304 | 30.01 | raise minimum zoom to 0.6 |
