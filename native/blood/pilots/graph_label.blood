@@ -1,0 +1,34 @@
+namespace pilots.graph_label
+
+@derive(Copy, std.Json)
+struct Label { x: f64, y: f64, radius: f64, width: f64, height: f64, slot: u64 }
+
+@derive(Copy, std.Json)
+pub struct Box { left: f64, top: f64, right: f64, bottom: f64 }
+
+fn bounds(label: Label) -> Box {
+    let gap = label.radius + 4.0
+    let left = if label.slot < 2 { label.x - label.width / 2.0 }
+        else if label.slot == 2 { label.x + gap }
+        else { label.x - gap - label.width }
+    let top = if label.slot == 0 { label.y + gap }
+        else if label.slot == 1 { label.y - gap - label.height }
+        else { label.y - label.height / 2.0 }
+    Box { left: left, top: top, right: left + label.width, bottom: top + label.height }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Label, Box>(bounds)?
+}
+
+test "a label above the point stops at the gap" {
+    let rect = bounds(Label { x: 0.0, y: 0.0, radius: 5.0, width: 21.0, height: 11.0, slot: 1 })
+    assert rect.left == -10.5 && rect.right == 10.5
+    assert rect.top == -20.0 && rect.bottom == -9.0
+}
+
+test "a left label is centred vertically" {
+    let rect = bounds(Label { x: 4.0, y: 2.0, radius: 1.0, width: 20.0, height: 9.0, slot: 3 })
+    assert rect.left == -21.0 && rect.right == -1.0
+    assert rect.top == -2.5 && rect.bottom == 6.5
+}

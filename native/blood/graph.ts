@@ -1,4 +1,11 @@
-import { clusterAt, convexHull, fitCamera, hullPad } from "../../src/renderer/components/home-repo/graph-geometry";
+import {
+	clusterAt,
+	convexHull,
+	fitCamera,
+	hullPad,
+	LABEL_SLOTS,
+	labelBox,
+} from "../../src/renderer/components/home-repo/graph-geometry";
 import type { Compare } from "./verify";
 
 export function verifyGraph(compare: Compare) {
@@ -39,4 +46,15 @@ export function verifyGraph(compare: Compare) {
 		}
 	}
 	compare("graph_cluster", selections, ({ hulls, scale, point }) => clusterAt(hulls, { x: 0, y: 0, scale }, point));
+
+	const labels = Array.from({ length: 96 }, (_, i) => ({
+		x: ((i * 23) % 257) - 128.25,
+		y: ((i * 83) % 301) - 150,
+		radius: [0, 3.4, 5, 12.75, 18][i % 5],
+		width: [0, 7.25, 64, 136, 380.5][Math.floor(i / 5) % 5],
+		height: 10 + (i % 7) * 1.5,
+	})).flatMap(label => Array.from({ length: LABEL_SLOTS }, (_, slot) => ({ ...label, slot })));
+	compare("graph_label", labels, ({ slot, x, y, radius, width, height }) =>
+		labelBox(slot, x, y, radius, width, height),
+	);
 }
