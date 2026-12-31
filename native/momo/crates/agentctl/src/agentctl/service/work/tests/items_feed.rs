@@ -87,12 +87,23 @@ async fn setup_and_queued_branches_are_live_until_they_finish_on_both_boards() {
     let root = Scratch::new();
     let mut world = bot_world("demo");
     world["tabs"][3]["setupPending"] = json!(true);
-    let (host, _) = rig(
+    let (host, _) = rig_files(
         world.clone(),
         Caps::default(),
+        &bot_files(&root),
         bots_main(Mails::default(), |_, _| None),
     );
     own_rows(&host, &root, "New worker");
+    host.items()
+        .commit_work(
+            "collision",
+            serde_json::from_value(json!({
+                "generation":1, "requestedBy":"/s/bot.jsonl", "effectKey":"open-1",
+                "acceptedTab":"work1", "session":"/s/work.jsonl"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     host.bots().change("b", |bot| {
         bot.workers.push(crate::agentctl::journal::bots::BotWorker {
             session: "/s/work.jsonl".into(),
@@ -1132,7 +1143,8 @@ async fn item_scope_meters_start_when_linked_and_ignore_cache_reads_on_local_and
     let detail = host
         .items_query_from(&json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"}))
         .unwrap();
-    assert!(detail["item"]["links"][0].get("meter").is_none());
+    assert_eq!(detail["item"]["links"], json!([]));
+    assert_eq!(detail["item"]["usageTotal"], 150);
 }
 
 #[tokio::test]
@@ -1269,6 +1281,72 @@ async fn item_scope_detail_prefers_the_holder_and_preserves_history_and_files() 
         assert_eq!(links[1]["ref"], "/file");
     }
     assert_eq!(host.items().get("collision").unwrap().links.len(), 3);
+}
+
+#[tokio::test]
+async fn item_scope_header_requires_a_current_binding_even_with_review_history() {
+    let root = Scratch::new();
+    let (host, _) = rig_files(
+        bot_world("demo"),
+        Caps::default(),
+        &bot_files(&root),
+        main_of(|_, _| None),
+    );
+    own_rows(&host, &root, "History");
+    host.items()
+        .change("collision", |item| {
+            let event = item.event("2026-11-28T12:00:00Z", "bot", "worker", Some("Past review"));
+            event.link = Some("/s/work.jsonl".into());
+            event.state = Some("done".into());
+        })
+        .unwrap();
+    let detail = || {
+        host.items_query_from(
+            &json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"}),
+        )
+        .unwrap()
+    };
+    let unassigned = detail();
+    assert_eq!(unassigned["item"]["links"], json!([]));
+    assert_eq!(unassigned["item"]["workerDone"], true);
+    let legacy = host.bots_state();
+    assert_eq!(legacy["items"][0]["links"], json!([]));
+    assert_eq!(legacy["items"][0]["workerDone"], true);
+    assert_eq!(unassigned["events"][1]["link"], "/s/work.jsonl");
+    let mut work: crate::agentctl::journal::items::ItemWork = serde_json::from_value(json!({
+        "generation":2,"requestedBy":"/s/bot.jsonl","effectKey":"open-2",
+        "acceptedTab":"send1","session":"/s/sender.jsonl"
+    }))
+    .unwrap();
+    host.items().commit_work("collision", work.clone()).unwrap();
+    let assigned = detail();
+    assert_eq!(assigned["item"]["holderSession"], "/s/sender.jsonl");
+    let legacy = host.bots_state();
+    assert_eq!(legacy["items"][0]["holderSession"], "/s/sender.jsonl");
+    assert_eq!(legacy["items"][0]["links"], assigned["item"]["links"]);
+    assert_eq!(
+        assigned["item"]["links"],
+        json!([{"kind":"session","ref":"/s/sender.jsonl","state":"done"}])
+    );
+    assert_eq!(
+        peer_feed(&host, None)["open"][0]["sessionLinks"],
+        json!(["/s/sender.jsonl"])
+    );
+    for released in [false, true] {
+        work.revoked = true;
+        work.released = released;
+        host.items().commit_work("collision", work.clone()).unwrap();
+        let inactive = detail();
+        assert_eq!(inactive["item"]["links"], json!([]));
+        assert_eq!(inactive["item"].get("holderSession"), Some(&Value::Null));
+        assert_eq!(peer_feed(&host, None)["open"][0]["sessionLinks"], json!([]));
+    }
+    let row = host.items().committed_get("collision").unwrap();
+    assert_eq!(row.links[0].target, "/s/work.jsonl");
+    assert_eq!(
+        row.work.unwrap().session.as_deref(),
+        Some("/s/sender.jsonl")
+    );
 }
 
 #[tokio::test]
@@ -1417,7 +1495,7 @@ async fn seed_delta_replay_archive_and_metadata_have_separate_payloads() {
         assert!(seed["bots"][0].get(k).is_none());
     }
     assert_eq!(seed["bots"][0]["workers"], local["bots"][0]["workers"]);
-    assert_eq!(seed["open"][0]["sessionLinks"], json!(["/s/work.jsonl"]));
+    assert_eq!(seed["open"][0]["sessionLinks"], json!([]));
     assert_eq!(seed["counts"]["b"]["openCount"], 1);
     for k in ["events", "description", "doneMeans", "closeNote", "links"] {
         assert!(seed["open"][0].get(k).is_none());
@@ -1832,7 +1910,7 @@ async fn local_roster_changes_do_not_invalidate_a_peers_feed() {
 }
 
 #[tokio::test]
-async fn linked_sessions_are_scoped_and_live_only_on_a_summary() {
+async fn an_unassigned_live_link_keeps_its_status_without_impersonating_the_holder() {
     let root = Scratch::new();
     let mut world = bot_world("demo");
     world["tabs"][3]["busy"] = json!(true);
@@ -1851,8 +1929,8 @@ async fn linked_sessions_are_scoped_and_live_only_on_a_summary() {
     let detail = host
         .items_query_from(&json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"}))
         .unwrap();
-    assert_eq!(detail["item"]["links"][0]["state"], "working");
-    assert!(detail["item"].get("live").is_none());
+    assert_eq!(detail["item"]["links"], json!([]));
+    assert_eq!(detail["item"]["live"], true);
 }
 
 #[tokio::test]

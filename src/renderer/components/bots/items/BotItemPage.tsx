@@ -436,16 +436,24 @@ function Notice({ hook, alarm = false, children }: { hook: string; alarm?: boole
 	);
 }
 
-/** Older paired hosts include previous assignments. Keep their reports in Activity and one session in the header. */
+/** Only an assignment can identify the holder. Older peers report it on the worker roster. */
 function detailLinks(item: Item, bot: Bot): ItemLink[] {
-	const sessions = item.links.filter(link => link.kind === "session");
-	if (sessions.length < 2) return item.links;
-	const holder = bot.workers?.findLast(worker => worker.holdsItem && worker.itemId === item.id);
-	const current =
-		(holder && sessions.findLast(link => link.ref === holder.session || link.ref === holder.tabId)) ??
-		sessions.findLast(link => link.state === "working" || link.state === "waiting") ??
-		sessions.at(-1);
-	return item.links.filter(link => link.kind !== "session" || link === current);
+	const links = item.links.filter(link => link.kind !== "session");
+	if (isClosed(item.status) || item.holderSession === null) return links;
+	const holders = bot.workers?.filter(worker => worker.holdsItem && worker.itemId === item.id);
+	const holder = holders?.length === 1 ? holders[0] : undefined;
+	const ref = item.holderSession ?? holder?.session;
+	if (!ref) return links;
+	const worker = holder && (holder.session === ref || holder.tabId === ref) ? holder : undefined;
+	const match = item.links.find(link => link.kind === "session" && (link.ref === ref || link.ref === worker?.tabId));
+	if (match) return item.links.filter(link => link.kind !== "session" || link === match);
+	links.unshift({
+		kind: "session",
+		ref,
+		title: worker?.title,
+		state: worker?.state === "working" ? "working" : "done",
+	});
+	return links;
 }
 
 /** One link of the item: a session with its state, a PR with its live state, an address, a file. */

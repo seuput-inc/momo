@@ -601,38 +601,6 @@ fn decorate<'a>(
     // when its session now reports progress on a different item.
     let view = board_item(store, item);
     let item = view.as_ref();
-    let total = saved_tokens(item);
-    if total > 0 {
-        row["usageTotal"] = json!(total);
-    }
-    let mut live = false;
-    let mut any_session_done = false;
-    let detail = row.get("sessionLinks").is_none();
-    if detail {
-        row["links"] = json!(board_links(projects.state, item));
-    } else {
-        row["sessionLinks"] = json!(
-            board_session(projects.state, item)
-                .into_iter()
-                .collect::<Vec<_>>()
-        );
-    }
-    let (stale, limit, startup) = read_facts(projects.state, item, bot, |_, status| {
-        if matches!(status, "working" | "waiting") {
-            live = true;
-        } else if status == "done" {
-            any_session_done = true;
-        }
-    });
-    if !detail && live {
-        row["live"] = Value::Bool(true);
-    }
-    let startup = startup.or_else(|| starts.get(&item.id).copied().filter(|_| !live));
-    if item.is_open()
-        && let Some(startup) = startup
-    {
-        row["startup"] = json!(startup);
-    }
     // A review's last entry is its verdict. A later stale, unknown or failed
     // verdict supersedes any earlier pass, including after a new assignment.
     if item.status == "working"
@@ -645,8 +613,64 @@ fn decorate<'a>(
     {
         row["reviewPassed"] = Value::Bool(true);
     }
-    if !detail
-        && item.status == "working"
+    decorate_board_row(
+        row,
+        item,
+        bot,
+        projects.state,
+        now,
+        starts.get(&item.id).copied(),
+    )
+}
+
+/// Both feed generations keep activity and usage independent of the session
+/// shown in the header. The legacy snapshot is also read by paired clients.
+pub(super) fn decorate_board_row(
+    row: &mut Value,
+    item: &ItemRecord,
+    bot: Option<&BotRecord>,
+    state: &HostState,
+    now: f64,
+    pending: Option<&'static str>,
+) -> f64 {
+    let total = saved_tokens(item);
+    if total > 0 {
+        row["usageTotal"] = json!(total);
+    }
+    let mut live = item
+        .work
+        .as_ref()
+        .filter(|work| work.authorized())
+        .and_then(|work| work_tab(state, work))
+        .is_some_and(|tab| matches!(session_state(tab), "working" | "waiting"));
+    let mut any_session_done = false;
+    let detail = row.get("sessionLinks").is_none();
+    if detail {
+        row["links"] = json!(board_links(state, item));
+        // The worker roster may not include the holder. Distinguish this
+        // host's confirmed binding from an older peer's unfiltered links.
+        row["holderSession"] = json!(board_session(item));
+    } else {
+        row["sessionLinks"] = json!(board_session(item).into_iter().collect::<Vec<_>>());
+    }
+    let (stale, limit, startup) = read_facts(state, item, bot, |_, status| {
+        if matches!(status, "working" | "waiting") {
+            live = true;
+        } else if status == "done" {
+            any_session_done = true;
+        }
+    });
+    // Keep status independent of the links visible in the header.
+    if live {
+        row["live"] = Value::Bool(true);
+    }
+    let startup = startup.or(pending.filter(|_| !live));
+    if item.is_open()
+        && let Some(startup) = startup
+    {
+        row["startup"] = json!(startup);
+    }
+    if item.status == "working"
         && !live
         && startup.is_none()
         && any_session_done

@@ -801,41 +801,31 @@ pub(super) fn board_item<'a>(
     view
 }
 
-/// Prefer the managed session even if a reviewer was linked later.
-pub(super) fn board_session<'a>(state: &HostState, item: &'a ItemRecord) -> Option<&'a str> {
-    if let Some(work) = item.work.as_ref().filter(|w| !w.released) {
-        return work
-            .session
-            .as_deref()
-            .filter(|name| !crate::agent::journal::is_pending_native_id(name))
-            .or(work.accepted_tab.as_deref())
-            .or(work.session.as_deref());
-    }
-    let mut links = item
-        .links
-        .iter()
-        .rev()
-        .filter(|link| link.kind == "session");
-    links
-        .clone()
-        .find(|link| {
-            item_link_tab(state, item, link)
-                .is_some_and(|tab| matches!(session_state(tab), "working" | "waiting"))
-        })
-        .or_else(|| links.next())
-        .map(|link| link.target.as_str())
+/// An active review or a historical link cannot establish assignment.
+pub(super) fn board_session(item: &ItemRecord) -> Option<&str> {
+    let work = item
+        .work
+        .as_ref()
+        .filter(|work| item.is_open() && work.authorized())?;
+    work.session
+        .as_deref()
+        .filter(|name| !crate::agent::journal::is_pending_native_id(name))
+        .or(work.accepted_tab.as_deref())
 }
 
 /// Build the read-only links for both generations of the board. Keep files,
 /// URLs and PRs in order. A binding may have promoted before its link.
 pub(super) fn board_links(state: &HostState, item: &ItemRecord) -> Vec<ItemLink> {
-    let target = board_session(state, item);
+    let target = board_session(item);
     let mut emitted = false;
     let mut links = Vec::new();
     for link in &item.links {
         if link.kind != "session" {
             links.push(link.clone());
-        } else if !emitted && target == Some(link.target.as_str()) {
+        } else if !emitted
+            && target == Some(link.target.as_str())
+            && item.link_device(link) == item.work.as_ref().and_then(|work| work.device.as_deref())
+        {
             emitted = true;
             links.push(ItemLink {
                 meter: None,
