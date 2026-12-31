@@ -91,10 +91,19 @@ struct Receipt {
     live: bool,
 }
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+struct Absence {
+    generation: u64,
+    since: f64,
+    notified: bool,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct Journal {
     pending: BTreeMap<String, Receipt>,
     announced: BTreeMap<String, Vec<String>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    absences: BTreeMap<String, BTreeMap<String, Absence>>,
     #[serde(skip)]
     check_planned: bool,
     #[serde(skip)]
@@ -760,9 +769,7 @@ impl AgentControl {
                             matches!(run.stop_reason.as_str(), "aborted" | "error")
                         }))
             });
-            if !held {
-                self.nudge_finished(&bot, &home).await;
-            }
+            self.nudge_work(&bot, &home, held).await;
             let ready = self.ready_plan(&bot);
             if ready.ids.is_empty() {
                 let mut book = ledger.relock();
@@ -787,10 +794,12 @@ impl AgentControl {
 
     // No free worker slot is needed to collect an existing result. Reuse
     // the ready-set journal, keeping receipts only for open assignments.
-    async fn nudge_finished(&self, bot: &str, home: &str) {
+    async fn nudge_work(&self, bot: &str, home: &str, held: bool) {
+        const ABSENCE_MS: f64 = 30.0 * 60_000.0;
         let state = self.host.state();
         let now = self.now();
         let ledger = journal(self);
+        let starts = item_starts(self);
         let mut notices = Vec::new();
         {
             let store = self.items();
@@ -798,12 +807,19 @@ impl AgentControl {
             let key = format!("finish/{bot}");
             let mut announced = book.announced.get(&key).cloned().unwrap_or_default();
             let mut live = HashSet::new();
+            let previous = book.absences.get(bot);
+            let mut absences = BTreeMap::new();
+            let mut missing = Vec::new();
             for row in store.bot_open(bot) {
                 let id = format!("finish-{}-{}", row.id, row.evidence_generation());
                 live.insert(id.clone());
-                if !announced.contains(&id)
-                    && let Some(text) = row.finish_notice(&state, now)
-                {
+                if announced.contains(&id) {
+                    continue;
+                }
+                if let Some(text) = row.finish_notice(&state, now) {
+                    if held {
+                        continue;
+                    }
                     announced.push(id.clone());
                     notices.push(Mail::new(
                         &id,
@@ -814,11 +830,52 @@ impl AgentControl {
                         &text,
                         now,
                     ));
+                } else if !starts.contains_key(&row.id) && row.missing_worker(&state, &store, now) {
+                    // Measure observed absence, never the age of the item. A busy
+                    // Home delays delivery but still observes recovery and loss.
+                    let generation = row.evidence_generation();
+                    let mut absence = previous
+                        .and_then(|rows| rows.get(&row.id))
+                        .filter(|old| old.generation == generation)
+                        .cloned()
+                        .unwrap_or(Absence {
+                            generation,
+                            since: now,
+                            notified: false,
+                        });
+                    if !held && !absence.notified && now - absence.since >= ABSENCE_MS {
+                        absence.notified = true;
+                        missing.push(format!("- #{} “{}”", row.number, row.title));
+                    }
+                    absences.insert(row.id.clone(), absence);
+                }
+            }
+            if !missing.is_empty() {
+                let text = format!(
+                    "These in-progress items have had no started worker for at least 30 minutes. Check their status before deciding how to proceed.\n{}",
+                    missing.join("\n")
+                );
+                notices.push(Mail::new(
+                    &Self::queue_notice_id("missing-worker"),
+                    "momo",
+                    "Momo",
+                    "",
+                    MailKind::Note,
+                    &text,
+                    now,
+                ));
+            }
+            let changed = previous.map_or(!absences.is_empty(), |old| old != &absences);
+            if changed {
+                if absences.is_empty() {
+                    book.absences.remove(bot);
+                } else {
+                    book.absences.insert(bot.into(), absences);
                 }
             }
             let old = announced.len();
             announced.retain(|id| live.contains(id));
-            if !notices.is_empty() || announced.len() != old {
+            if changed || !notices.is_empty() || announced.len() != old {
                 book.announced.insert(key, announced);
                 book.save();
             }

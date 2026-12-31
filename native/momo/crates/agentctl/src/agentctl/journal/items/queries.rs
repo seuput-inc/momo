@@ -253,8 +253,8 @@ impl BotIndex {
         }
     }
 
-    fn counts(&self) -> Value {
-        json!({"openCount":self.open.len(), "closedTotal":self.closed.len(), "archiveRevision":self.archive_revision})
+    fn counts(&self, moved: usize) -> Value {
+        json!({"openCount":self.open.len()+moved, "closedTotal":self.closed.len()-moved, "archiveRevision":self.archive_revision})
     }
 }
 
@@ -717,7 +717,35 @@ impl Items {
         changed
     }
 
+    #[cfg(test)]
     pub fn feed_rows(&self, since: Option<u64>) -> Value {
+        self.board_rows(since, &BTreeSet::new())
+    }
+
+    /// Keep display-only rows out of the indexes used for dispatch and retirement.
+    pub(crate) fn board_rows(&self, since: Option<u64>, pending: &BTreeSet<String>) -> Value {
+        let mut moved = HashMap::<&str, usize>::new();
+        let mut extra = Vec::new();
+        for id in pending {
+            if let Some(item) = self.get(id).filter(|item| item.status == "done") {
+                *moved.entry(&item.bot).or_default() += 1;
+                extra.push(item);
+            }
+        }
+        let counts_for =
+            |bot: &str, index: &BotIndex| index.counts(moved.get(bot).copied().unwrap_or(0));
+        let project = |item: &ItemRecord| {
+            let mut row = summary(item, self.after_number(item));
+            if item.status == "done" && pending.contains(&item.id) {
+                row["status"] = json!("working");
+                row["stage"] = json!("merge");
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("closedAt");
+                    fields.remove("closed");
+                }
+            }
+            row
+        };
         let access = self.access();
         let feed = &self.feed;
         let revision = self.feed_revision();
@@ -731,13 +759,14 @@ impl Items {
                         .iter()
                         .filter_map(|(bot, idx)| (!access.blocked(bot)).then_some(idx)),
                 )
-                .map(|item| summary(item, self.after_number(item)))
+                .chain(extra)
+                .map(project)
                 .collect();
             let counts: Map<_, _> = feed
                 .bots
                 .iter()
                 .filter(|(b, _)| !access.blocked(b))
-                .map(|(b, idx)| (b.clone(), idx.counts()))
+                .map(|(b, idx)| (b.clone(), counts_for(b, idx)))
                 .collect();
             let mut seed = json!({});
             seed["open"] = Value::Array(open);
@@ -755,7 +784,7 @@ impl Items {
             {
                 let absolute = feed.bots.get(b).map_or_else(
                     || json!({"openCount":0,"closedTotal":0,"archiveRevision":feed.revision - offset as u64}),
-                    BotIndex::counts,
+                    |index| counts_for(b, index),
                 );
                 counts.insert(b.clone(), absolute);
             }
@@ -764,21 +793,32 @@ impl Items {
             {
                 match self.by_id.get(id) {
                     Some(&at) if access.blocked(&self.items[at].bot) => continue,
-                    Some(&at) if self.items[at].is_open() => set.push(at),
+                    Some(&at)
+                        if self.items[at].is_open()
+                            || (self.items[at].status == "done" && pending.contains(id)) =>
+                    {
+                        set.push(at)
+                    }
                     _ => remove.push(Value::String(id.clone())),
                 }
             }
         }
         set.sort_unstable();
         let mut delta = json!({});
-        delta["set"] = Value::Array(
-            set.into_iter()
-                .map(|i| summary(&self.items[i], self.after_number(&self.items[i])))
-                .collect(),
-        );
+        delta["set"] = Value::Array(set.into_iter().map(|i| project(&self.items[i])).collect());
         delta["remove"] = Value::Array(remove);
         delta["counts"] = Value::Object(counts);
         delta
+    }
+
+    /// Git can change the board's archive without touching a single journal row.
+    pub(crate) fn board_archive_changed(&mut self, bot: &str) {
+        let feed = &mut self.feed;
+        if let Some(index) = feed.bots.get_mut(bot) {
+            feed.revision += 1;
+            index.archive_revision = feed.revision;
+            feed.push_change(None, Some(bot.to_owned()));
+        }
     }
 
     pub fn items_page(
@@ -787,6 +827,17 @@ impl Items {
         before: Option<(f64, u32)>,
         unread_since: Option<u64>,
         now: f64,
+    ) -> Value {
+        self.board_page(bot, before, unread_since, now, &BTreeSet::new())
+    }
+
+    pub(crate) fn board_page(
+        &self,
+        bot: &str,
+        before: Option<(f64, u32)>,
+        unread_since: Option<u64>,
+        now: f64,
+        pending: &BTreeSet<String>,
     ) -> Value {
         let mut page = json!({"closed":[],"closedTotal":0,"doneTotal":0,"next":null});
         if unread_since.is_some() {
@@ -800,8 +851,16 @@ impl Items {
         else {
             return page;
         };
-        page["closedTotal"] = json!(index.closed.len());
-        page["doneTotal"] = json!(index.done_count);
+        let moved = pending
+            .iter()
+            .filter(|id| {
+                self.get(id)
+                    .is_some_and(|item| item.bot == bot && item.status == "done")
+            })
+            .count();
+        let archived = |n: &u32| !pending.contains(&index.closed[n].id);
+        page["closedTotal"] = json!(index.closed.len() - moved);
+        page["doneTotal"] = json!(index.done_count - moved);
         let now = now.floor() as i64;
         let upper = before.map_or(Unbounded, |(at, n)| Excluded((at as i64, n)));
         let mut rows = BTreeSet::new();
@@ -811,6 +870,9 @@ impl Items {
                 .by_unread
                 .range((Excluded((since, u32::MAX)), Unbounded))
             {
+                if !archived(&n) {
+                    continue;
+                }
                 unread += 1;
                 let entry = &index.closed[&n];
                 let key = (entry.wake.filter(|w| *w <= now).unwrap_or(entry.at), n);
@@ -830,6 +892,7 @@ impl Items {
                     .range((Unbounded, upper))
                     .rev()
                     .filter(|(_, n)| index.closed[n].wake.is_none_or(|w| w > now))
+                    .filter(|(_, n)| archived(n))
                     .take(PAGE + 1)
                     .copied(),
             );
@@ -842,6 +905,7 @@ impl Items {
                     .by_wake
                     .range((Unbounded, wake_end))
                     .rev()
+                    .filter(|(_, n)| archived(n))
                     .take(PAGE + 1)
                     .copied(),
             );

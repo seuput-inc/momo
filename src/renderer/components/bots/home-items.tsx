@@ -39,7 +39,7 @@ import { ItemParticles } from "./ItemParticles";
 import { ItemProjectMark } from "./items/ItemProjectMark";
 import { ItemStatusIcon, ItemWorkBadge, WorkerStatusIcon, workerStateName } from "./items/ItemStatusIcon";
 import { formatSnooze, isClosed, isSnoozed, itemGroupOf } from "./items/item-model";
-import { boardWork, displayStatus, itemReason, statusName } from "./items/item-status";
+import { type BoardWork, boardWork, displayStatus, itemReason, statusName } from "./items/item-status";
 import { WorkerModel } from "./WorkerModel";
 
 /** Done rows the Items section shows before the fold. */
@@ -447,11 +447,12 @@ function WorkingItemRow({
 	const since = pending ? undefined : live.since;
 	const status = pending || reviewing ? work : "working";
 	const label = statusName(displayStatus(item.status, work, false, bot.paused), t);
-	const reason = itemReason(item.status, work, bot.paused, t);
+	const reason = itemReason(item, work, bot.paused, t);
 	const activity = pending
 		? label
 		: (callLine(live) ??
 			phaseLabel(live.phase, t) ??
+			reason ??
 			(worker && !atWork && !line ? t("bots.workers.state.idle") : reviewing ? "" : label));
 	const side = pending ? null : (live.progress ?? compactModel);
 	const quick = actions && worker !== undefined && (canOpenWorker(worker, bot) || canStopWorker(worker, bot, online));
@@ -470,7 +471,7 @@ function WorkingItemRow({
 			data-inspector-open-item={item.id}
 		>
 			{/* The field and elapsed clock belong only to work in progress. */}
-			{!pending && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
+			{!pending && !reason && <ItemParticles seed={item.id} tokens={total} tokensPerSecond={sample} />}
 			<span className="flex items-center gap-1.5">
 				<ItemStatusIcon live={pending || atWork || line !== undefined || itemLive(item)} status={status} />
 				{group && <BotAvatar bot={bot} size={16} />}
@@ -539,6 +540,7 @@ function WorkingItemRow({
 					title={pending ? reason : activity}
 				>
 					{pending ? <ItemWorkBadge label={activity} status={status} /> : activity}
+					{pending && work === "merge" && reason && <span className="ml-1">{reason}</span>}
 				</span>
 				{side && (
 					// What it does now is the line; a long model name gives way first.
@@ -584,7 +586,7 @@ const StaticItemRow = memo(function StaticItemRow({
 }: {
 	bot: Bot;
 	item: ListedItem;
-	work: HomeWork | undefined;
+	work: BoardWork | undefined;
 	worker?: BotWorker;
 	online: boolean;
 	snoozed: boolean;
@@ -592,10 +594,10 @@ const StaticItemRow = memo(function StaticItemRow({
 	onOpen: (bot: Bot, item: ListedItem) => void;
 }) {
 	const t = useT();
-	const closed = item.status === "done";
 	const status = displayStatus(item.status, work, snoozed, bot.paused);
+	const closed = status === "done";
 	const label = statusName(status, t);
-	const reason = itemReason(item.status, work, bot.paused, t);
+	const reason = itemReason(item, work, bot.paused, t);
 	const reminder =
 		snoozed && item.snoozedUntil
 			? t("bots.items.snooze.rowUntil", { when: formatSnooze(Date.parse(item.snoozedUntil), Date.now()) })
@@ -651,14 +653,14 @@ export function useHomeItems(bot: Bot, { active, earlier }: { active: boolean; e
 	const counts = useBotsStore(() => itemCounts(bot.device, bot.id));
 	const itemRev = useBotsStore(s => s.itemRevision(bot.device, bot.id));
 	const online = useBotsStore(s => s.hostLive(bot.device));
-	const done = useDoneItems(
+	const archive = useDoneItems(
 		bot,
 		online,
 		items,
 		counts?.closedTotal ? JSON.stringify([bot.device, bot.id, epoch, counts.archiveRevision]) : null,
 		earlier,
 	);
-	const closedIds = done.closedIds;
+	const closedIds = archive.closedIds;
 	const staleOpenIds = useMemo(
 		() =>
 			items.filter(item => !item.closedAt && !isClosed(item.status) && closedIds.has(item.id)).map(item => item.id),
@@ -687,11 +689,11 @@ export function useHomeItems(bot: Bot, { active, earlier }: { active: boolean; e
 	const refreshKey = `${epoch ?? ""}:${itemRev}:${(bot.workers ?? []).map(w => `${w.session}:${w.state}:${w.startup ?? ""}`).join(",")}`;
 	const home = useBotHome(bot, { online, active, hasRunningWork, refreshKey });
 	// One state reads together (#323): what waits for its merge, what a worker is at, then the rest by status.
-	const links = useMemo(() => itemLinks(items, done.rows), [items, done.rows]);
+	const links = useMemo(() => itemLinks(items, archive.rows), [items, archive.rows]);
 	const { linked, unlinked } = useMemo(() => homeWorkers(links, home.workers), [links, home.workers]);
 	// A worker may belong to a done item behind the fold. Resolve those sessions together
 	// from the host's link index, without fetching more pages or individual item histories.
-	const partial = done.total !== undefined && done.total > done.rows.length;
+	const partial = archive.total !== undefined && archive.total > archive.rows.length;
 	const workerLinks = useWorkerLinks(bot, unlinked, partial);
 	const archived = useMemo(() => {
 		const ids = new Set<string>();
@@ -711,7 +713,23 @@ export function useHomeItems(bot: Bot, { active, earlier }: { active: boolean; e
 	const workOf = (item: ListedItem) =>
 		listedItemWork(item, workersOf(item), home.liveByItem.get(item.id) ?? (home.authoritative ? false : undefined));
 	const groupOf = (item: ListedItem) => itemGroupOf(item, now, workOf(item), bot.paused);
-	const rest = homeItemOrder(unasked, workOf, () => bot.paused, now);
+	// The archive cursor belongs to the journal. Move only the displayed rows across the fold.
+	const pending = archive.rows.filter(item => groupOf(item) === "merge");
+	const landed = unasked.filter(item => groupOf(item) === "done");
+	const done =
+		pending.length || landed.length
+			? {
+					...archive,
+					rows: [...archive.rows.filter(item => groupOf(item) === "done"), ...landed],
+					total: archive.total === undefined ? undefined : archive.total + landed.length - pending.length,
+				}
+			: archive;
+	const rest = homeItemOrder(
+		[...unasked.filter(item => groupOf(item) !== "done"), ...pending],
+		workOf,
+		() => bot.paused,
+		now,
+	);
 
 	// If live `botHome` or `itemsPage` contradicts `itemsFeed` (closed items still listed open, or active live items
 	// absent from the open feed), force a full authoritative seed once for that mismatch (#233).

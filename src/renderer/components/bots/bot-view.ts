@@ -14,7 +14,7 @@ import { reorderProjects } from "../../lib/project-order";
 import { itemSessionRefs, sessionWork, type WorkRow } from "../../lib/session-work";
 import type { HomeWork } from "./bot-home-order";
 import { botPageKey } from "./bot-page";
-import { boardWork, displayStatus, isSnoozed } from "./items/item-status";
+import { type BoardWork, boardWork, displayStatus, isSnoozed } from "./items/item-status";
 
 export { botChatHome };
 
@@ -234,7 +234,11 @@ export function itemWork(
 	if (reviewer?.state === "working") return "reviewing";
 	if (item.startup) return item.startup;
 	if (live) return "running";
-	if (mark === "review" || itemWorkerDone(item)) return reviewPassed(item) ? "merge" : "review";
+	if (
+		(mark === "review" && item.workerPresence !== "notStarted" && item.workerPresence !== "missing") ||
+		itemWorkerDone(item)
+	)
+		return reviewPassed(item) ? "merge" : "review";
 	return undefined;
 }
 
@@ -311,11 +315,11 @@ export function botWorkCounts(
 ) {
 	const counts = { working: 0, review: 0, merge: 0, waiting: 0, planned: 0 };
 	const details = { starting: 0, queued: 0, reviewing: 0, merge: 0 };
-	function count(work: HomeWork | undefined, item?: ListedItem) {
+	function count(work: BoardWork | undefined, item?: ListedItem) {
 		const status = displayStatus(item?.status ?? "working", work, item && isSnoozed(item, now), !!item && paused);
 		if (status === "done" || status === "canceled") return;
 		counts[status]++;
-		if (work && work !== "review" && work !== "running") details[work]++;
+		if (work && work !== "review" && work !== "running" && work !== "done") details[work]++;
 	}
 	const findWorker = workers.length ? itemWorkerIndex(workers) : undefined;
 	const linkedTo = linkedWorkerIndex(workers);
@@ -323,6 +327,10 @@ export function botWorkCounts(
 	for (const item of items) {
 		const refs = findWorker ? itemSessionRefs(item) : [];
 		for (const ref of refs) for (const worker of linkedTo(ref, item.id)) linked.add(worker);
+		if (item.status === "done" && item.landing === "pending") {
+			count("merge", item);
+			continue;
+		}
 		if (item.closedAt || item.status === "done" || item.status === "canceled") continue;
 		const found = findWorker?.(item, refs) ?? NO_ITEM_WORKERS;
 		for (const guest of found.guests) linked.add(guest);

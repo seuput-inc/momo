@@ -1035,6 +1035,26 @@ describe("the bot Home's items in progress (#79)", () => {
 		expect(command).toHaveBeenCalledWith({ action: "stopWorker", id: bot.id, session: runner.session });
 	});
 
+	it.each([false, true])("uses host observations on Home without changing the journal (sheet=%s)", async sheet => {
+		const pending = { ...done, landing: "pending" as const };
+		const merged = item("landed", 4, { stage: "merge", landing: "unpublished" });
+		const idle = item("idle", 5, { workerPresence: "idle" });
+		const missing = item("absent", 6, { workerPresence: "missing" });
+		const asleep = item("asleep", 7, { workerPresence: "notStarted" });
+		const row = await show(bot, [pending, merged, idle, missing, asleep, working], sheet);
+		if (sheet) await click('[data-panel-section="items"] [data-row-hit]');
+		expect(row(pending.id)?.textContent).toContain("Ready to merge");
+		expect(row(merged.id)).toBeNull();
+		expect(document.querySelector("[data-inspector-done-items]")?.textContent).toContain("Unpublished");
+		expect(row(idle.id)?.textContent).toContain("Worker idle");
+		expect(row(missing.id)?.textContent).toContain("No worker");
+		expect(row(asleep.id)?.textContent).toContain("Worker not started");
+		expect(row(working.id)?.textContent).not.toContain("No worker");
+		expect(pending.status).toBe("done");
+		expect(merged.status).toBe("working");
+		expect(command).not.toHaveBeenCalled();
+	});
+
 	it("keeps the bot's choices on Home without a worker or a verdict", async () => {
 		const merge = item("merge", 1, { stage: "merge" });
 		const review = item("review", 3, { stage: "review" });

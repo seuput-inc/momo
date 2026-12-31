@@ -245,6 +245,17 @@ function ItemList({ bots, active = true, onOpen, onOrder }: BotItemsProps) {
 		item => listedItemWork(item, workersOf(item) ?? NO_ITEM_WORKERS),
 		pausedOf,
 	);
+	// Git can move a row across the Done fold without a journal close or reopen.
+	for (const item of groups.done) {
+		if (item.status === "done") continue;
+		closedTotal++;
+		if (isUnseen(item, seenOf(item))) closedFresh++;
+	}
+	for (const item of groups.merge) {
+		if (item.status !== "done") continue;
+		closedTotal--;
+		if (isUnseen(item, seenOf(item))) closedFresh--;
+	}
 	const order = ITEM_GROUPS.flatMap(id => groups[id]);
 	const orderKeys = order.map(rowPlace);
 	const lastOrder = useRef<readonly string[] | undefined>(undefined);
@@ -471,9 +482,9 @@ function ItemRow({
 	onOpen: (item: ListedItem) => void;
 }) {
 	const t = useT();
-	const closed = isClosed(item.status);
 	const snoozed = isSnoozed(item, now);
 	const { status, live, label, badge, worker, reason } = itemIndicator(item, workers, t, now, paused);
+	const closed = status === "done" || status === "canceled";
 	const phase = snoozed ? undefined : badge;
 	const activity = !snoozed && (status === "working" || status === "reviewing") ? worker?.live : undefined;
 	const toned = badge !== undefined || status === "working" || status === "needs_you";

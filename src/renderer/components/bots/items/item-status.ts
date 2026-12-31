@@ -11,22 +11,38 @@ export function isBoardStatus(value: string): value is BoardStatus {
 	return ITEM_STATUSES.some(status => status === value) || ITEM_STAGES.some(stage => stage === value);
 }
 
-/** A bot's choice governs the label and sort order. Session controls still follow the actual worker. */
-export function boardWork(item: { status: string; stage?: Item["stage"] }, work?: HomeWork): HomeWork | undefined {
-	if (item.status !== "working" || !item.stage) return work;
-	return item.stage === "review" && work === "reviewing" ? work : item.stage;
+/** Reconcile only Done and Ready to merge. Session controls still follow the actual worker. */
+export type BoardWork = HomeWork | "done";
+export function boardWork(
+	item: Pick<Item, "stage" | "landing"> & { status: string },
+	work?: HomeWork,
+): BoardWork | undefined {
+	if (item.status === "done" && item.landing === "pending") return "merge";
+	if (item.status !== "working") return work;
+	const phase = item.stage === "review" && work === "reviewing" ? work : (item.stage ?? work);
+	if (
+		phase === "merge" &&
+		(item.landing === "published" ||
+			item.landing === "unpublished" ||
+			item.landing === "merged" ||
+			item.landing === "none")
+	)
+		return "done";
+	return phase;
 }
 
 /** Cancellation stays addressable in history but has no board group. */
 export function itemGroup(
 	status: ItemStatus,
-	work?: HomeWork,
+	work?: BoardWork,
 	snoozed = false,
 	paused = false,
 ): ItemGroupId | "canceled" {
-	if (status === "done" || status === "canceled" || status === "needs_you") return status;
+	if (status === "done") return work === "merge" ? "merge" : "done";
+	if (status === "canceled" || status === "needs_you") return status;
 	if (status === "planned") return work === "starting" ? "working" : "planned";
 	if (status === "working") {
+		if (work === "done") return "done";
 		if (snoozed || work === "queued") return "waiting";
 		if (work === "review" || work === "reviewing") return "review";
 		if (work === "merge") return "merge";
@@ -36,12 +52,12 @@ export function itemGroup(
 }
 
 /** Questions have their own place in lists but still count and read as Waiting. */
-export function displayStatus(status: ItemStatus, work?: HomeWork, snoozed = false, paused = false) {
+export function displayStatus(status: ItemStatus, work?: BoardWork, snoozed = false, paused = false) {
 	const group = itemGroup(status, work, snoozed, paused);
 	return group === "needs_you" ? "waiting" : group;
 }
 
-export function isRunningWork(work?: HomeWork): boolean {
+export function isRunningWork(work?: BoardWork): boolean {
 	return work === "running" || work === "starting";
 }
 
@@ -50,15 +66,18 @@ export function statusName(status: ItemStatus | ItemGroupId, t: (key: string) =>
 }
 
 export function itemReason(
-	status: ItemStatus,
-	work: HomeWork | undefined,
+	item: Pick<Item, "status" | "landing" | "workerPresence">,
+	work: BoardWork | undefined,
 	paused: boolean,
 	t: (key: string) => string,
 ) {
-	if (status === "working" && paused && displayStatus(status, work, false, paused) === "waiting")
-		return t("bots.items.paused");
+	const status = displayStatus(item.status, work, false, paused);
+	if (item.status === "working" && paused && status === "waiting") return t("bots.items.paused");
 	if (work === "starting") return t("bots.inspector.itemStarting");
 	if (work === "queued") return t("bots.items.queued");
+	if ((status === "done" || status === "merge") && item.landing === "unknown") return t("bots.items.landing.unknown");
+	if (status === "done" && item.landing === "unpublished") return t("bots.items.landing.unpublished");
+	if (status === "working" && !work && item.workerPresence) return t(`bots.items.worker.${item.workerPresence}`);
 	return undefined;
 }
 

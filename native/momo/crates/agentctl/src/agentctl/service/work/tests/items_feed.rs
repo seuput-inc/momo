@@ -3544,3 +3544,129 @@ async fn a_row_names_the_project_its_work_runs_in_and_no_other_row_has_a_label()
         assert_eq!(same["projectFolder"], "/code/shop");
     }
 }
+
+#[tokio::test]
+async fn board_presence_follows_the_worker_even_when_session_state_stays_done() {
+    let root = Scratch::new();
+    let mut world = bot_world("demo");
+    let (host, _) = rig_files(
+        world.clone(),
+        Caps::default(),
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "Presence");
+    let seed = peer_feed(&host, None);
+    assert_eq!(seed["open"][0]["workerPresence"], "idle");
+    world["tabs"][3]["status"] = json!("asleep");
+    crate::ports::apply_state(host.host.port(), 1, &world.to_string()).unwrap();
+    let asleep = peer_feed(&host, Some(&seed["version"]));
+    assert_eq!(asleep["open"][0]["workerPresence"], "notStarted");
+    world["tabs"].as_array_mut().unwrap().pop();
+    crate::ports::apply_state(host.host.port(), 2, &world.to_string()).unwrap();
+    let detail = json!({"protocol":2,"action":"itemDetail","bot":"b","id":"collision"});
+    assert_eq!(
+        host.items_answer_from(&detail).await.unwrap()["item"]["workerPresence"],
+        "missing"
+    );
+    assert_eq!(host.bots_state()["items"][0]["workerPresence"], "missing");
+}
+
+#[tokio::test]
+async fn board_landing_moves_an_archived_row_without_reopening_its_assignment() {
+    use crate::git::{repo_at, sh};
+    let root = Scratch::new();
+    let repo = root.0.join("repo");
+    repo_at(&repo);
+    sh(&repo, &["checkout", "-qb", "dev"]);
+    let tree = root.0.join("worker");
+    let branch = "momo/agent/board";
+    sh(
+        &repo,
+        &["worktree", "add", "-qb", branch, tree.to_str().unwrap()],
+    );
+    let mut world = bot_world("demo");
+    world["tabs"][3]["cwd"] = json!(tree);
+    world["tabs"][3]["worktree"] = json!({"baseCwd":repo,"path":tree,"branch":branch});
+    let caps = Caps {
+        services: super::super::super::host::Services::Desktop,
+        ..Caps::default()
+    };
+    let (host, _) = rig_files(
+        world,
+        caps,
+        &bot_files(&root),
+        bots_main(Mails::default(), |_, _| None),
+    );
+    own_rows(&host, &root, "Landing");
+    let now = host.now();
+    host.items()
+        .change("collision", |item| {
+            item.status = "done".into();
+            item.closed = Some(now);
+            item.closed_at = Some("2026-12-31T00:00:00Z".into());
+        })
+        .unwrap();
+    let feed = json!({"protocol":2,"action":"itemsFeed"});
+    let page = json!({"protocol":2,"action":"itemsPage","id":"b"});
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "none"
+    );
+    std::fs::write(tree.join("README.md"), "worker").unwrap();
+    sh(&tree, &["commit", "-qam", "feature"]);
+    let pending = host.items_answer_from(&feed).await.unwrap();
+    assert_eq!(pending["open"][0]["landing"], "pending", "{pending}");
+    assert_eq!(pending["open"][0]["status"], "working");
+    assert_eq!(pending["open"][0]["stage"], "merge");
+    assert!(pending["open"][0].get("closedAt").is_none());
+    assert_eq!(pending["counts"]["b"]["openCount"], 1);
+    assert_eq!(pending["counts"]["b"]["closedTotal"], 0);
+    assert_eq!(host.items_answer_from(&page).await.unwrap()["doneTotal"], 0);
+    assert_eq!(host.items().get("collision").unwrap().status, "done");
+    sh(&repo, &["merge", "--ff-only", branch]);
+    let landed = host.items_answer_from(&feed).await.unwrap();
+    assert_eq!(landed["open"], json!([]));
+    assert_eq!(landed["counts"]["b"]["closedTotal"], 1);
+    let row = &host.items_answer_from(&page).await.unwrap()["closed"][0];
+    assert_eq!(row["landing"], "unpublished");
+    assert_eq!(row["status"], "done");
+    sh(&repo, &["branch", "-m", "main", "baseline"]);
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "merged"
+    );
+    sh(&repo, &["remote", "add", "origin", "."]);
+    sh(
+        &repo,
+        &["update-ref", "refs/remotes/origin/dev", "baseline"],
+    );
+    sh(&repo, &["branch", "--set-upstream-to=origin/dev", "dev"]);
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "unpublished"
+    );
+    sh(&repo, &["update-ref", "refs/remotes/origin/dev", "dev"]);
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "published"
+    );
+    sh(&repo, &["branch", "main", "baseline"]);
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "unpublished"
+    );
+    sh(&repo, &["tag", "v1.9.0", "main"]);
+    sh(&repo, &["tag", "v1.10.0"]);
+    sh(&repo, &["tag", "v99-invalid", "main"]);
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "published"
+    );
+    assert!(tree.join("README.md").exists());
+    std::fs::rename(&tree, root.0.join("moved")).unwrap();
+    assert_eq!(
+        host.items_answer_from(&page).await.unwrap()["closed"][0]["landing"],
+        "unknown"
+    );
+}

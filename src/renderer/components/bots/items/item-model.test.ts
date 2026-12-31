@@ -160,7 +160,7 @@ it("projects the board groups without changing the assigned status", () => {
 	expect(ITEM_GROUPS).toEqual(["needs_you", "working", "review", "merge", "waiting", "planned", "done"]);
 	expect(displayStatus("working")).toBe("working");
 	expect(displayStatus("working", "running", false, true)).toBe("waiting");
-	expect(itemReason("working", "running", true, key => key)).toBe("bots.items.paused");
+	expect(itemReason({ status: "working" }, "running", true, key => key)).toBe("bots.items.paused");
 	expect(displayStatus("working", "review", false, true)).toBe("review");
 	expect(displayStatus("working", "reviewing")).toBe("review");
 	expect(displayStatus("working", "merge", false, true)).toBe("merge");

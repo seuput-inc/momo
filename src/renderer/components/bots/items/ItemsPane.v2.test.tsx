@@ -477,6 +477,32 @@ it.each([1, 2])("keeps %i finished reviewer links out of the header without losi
 	);
 });
 
+it.each([
+	["idle", "Worker idle"],
+	["missing", "No worker"],
+	["notStarted", "Worker not started"],
+] as const)("identifies a %s worker on the paired list and detail", async (presence, label) => {
+	item.workerPresence = presence;
+	publish();
+	await mount();
+	expect(document.querySelector('[data-bot-items-group="working"]')?.textContent).toContain(label);
+	await click('[data-bot-item-open="i"]');
+	expect(document.querySelector("[data-bot-item-status]")?.textContent).toContain(label);
+});
+
+it("counts a merged item once as done without losing its publication status on the paired page", async () => {
+	item.stage = "merge";
+	item.landing = "unpublished";
+	publish();
+	await mount();
+	expect(document.querySelector('[data-bot-items-group="merge"]')).toBeNull();
+	await click('[data-bot-items-group="done"] button');
+	expect(document.querySelector('[data-bot-item="7"]')?.textContent).toContain("Unpublished");
+	await click('[data-bot-item-open="i"]');
+	expect(document.querySelector("[data-bot-item-status]")?.textContent).toMatch(/Done.*Unpublished/);
+	expect(item.status).toBe("working");
+});
+
 it("keeps a reported worker in review on the paired list and detail until a session resumes", async () => {
 	item.links = [{ kind: "session", ref: "/worker", state: "done" }];
 	item.events.push({ id: 53, at, actor: "bot", kind: "worker", state: "done", link: "/worker" });
