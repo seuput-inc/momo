@@ -1,0 +1,33 @@
+namespace pilots.pane_split
+
+@derive(std.Json)
+struct Split { layout: pilots.pane_list.Layout, direction: str, at: str, id: str }
+
+fn split(input: Split) -> pilots.pane_list.Layout {
+    let layout = input.layout
+    if layout.focus.is_empty() { return pilots.pane_list.only(input.id) }
+    let target = if pilots.pane_list.ids(layout.root).contains(input.at) {
+        input.at.clone()
+    } else { layout.focus.clone() }
+    let branch = pilots.pane_list.Tree {
+        direction: input.direction.clone(),
+        children: [pilots.pane_list.Tree { id: target.clone() }, pilots.pane_list.Tree { id: input.id.clone() }],
+    }
+    let root = pilots.pane_pick.replace(layout.root, target, branch)
+    pilots.pane_list.Layout { root: move root, focus: input.id.clone() }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Split, pilots.pane_list.Layout>(split)?
+}
+
+test "empty layout opens a single pane" {
+    let result = split(Split { layout: pilots.pane_list.only(""), direction: "right", at: "", id: "a" })
+    assert result.root.id == "a"
+}
+
+test "missing target falls back to focus" {
+    let result = split(Split { layout: pilots.pane_list.only("a"), direction: "down", at: "gone", id: "b" })
+    assert result.root.direction == "down" && result.focus == "b"
+    assert pilots.pane_list.ids(result.root) == ["a", "b"]
+}

@@ -3,6 +3,7 @@ import {
 	type PaneNode,
 	paneIds,
 	pickTerminal,
+	splitTerminal,
 	type TerminalPanes,
 	unsplit,
 } from "../../src/renderer/lib/terminal-panes";
@@ -49,5 +50,19 @@ export function verifyPanes(compare: Compare) {
 		"pane_pick",
 		picks.map(({ layout, id }) => ({ layout: pack(layout), id: id ?? "" })),
 		(_, i) => pack(pickTerminal(picks[i].layout, picks[i].id)),
+	);
+
+	const splits: { layout: TerminalPanes; direction: "right" | "down"; at: string | null }[] = [];
+	for (const layout of layouts)
+		for (const direction of ["right", "down"] as const) {
+			for (const at of [null, "missing", ...paneIds(layout.root)]) splits.push({ layout, direction, at });
+		}
+	compare(
+		"pane_split",
+		splits.map(({ layout, direction, at }) => ({ layout: pack(layout), direction, at: at ?? "", id: "new" })),
+		(_, i) => {
+			const { layout, direction, at } = splits[i];
+			return pack(splitTerminal(layout, "new", direction, at));
+		},
 	);
 }
