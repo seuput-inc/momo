@@ -1,0 +1,40 @@
+namespace pilots.reasoning_headline
+
+// Numeric timestamp subset of src/shared/chat/reasoning-headline.ts (Orca, MIT).
+@derive(Copy, std.Json)
+struct Timing {
+    live: bool,
+    @std.Json(rename: "startTime") start: Option<f64> = .None,
+    @std.Json(rename: "endTime") end: Option<f64> = .None,
+}
+
+@derive(std.Json)
+struct Heading {
+    kind: str,
+    @std.Json(omit_empty) duration: Option<str> = .None,
+}
+
+fn headline(input: Timing) -> Heading {
+    if input.live { return Heading { kind: "reasoning" } }
+    let unknown = Heading { kind: "thought" }
+    let .Some(start) = input.start else { return unknown }
+    let .Some(end) = input.end else { return unknown }
+    if end < start { return unknown }
+    let seconds = (end - start) / 1000.0
+    let span = pilots.chat_duration.elapsed(if seconds < 1.0 { 1.0 } else { seconds })
+    Heading { kind: "thoughtFor", duration: .Some(move span) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Timing, Heading>(headline)?
+}
+
+test "live status takes precedence over a complete span" {
+    let result = headline(Timing { live: true, start: .Some(0.0), end: .Some(5000.0) })
+    assert result.kind == "reasoning" && result.duration == .None
+}
+
+test "distinguish zero length from reversed times" {
+    assert headline(Timing { live: false, start: .Some(2.0), end: .Some(2.0) }).duration == .Some("1s")
+    assert headline(Timing { live: false, start: .Some(2.0), end: .Some(1.0) }).kind == "thought"
+}

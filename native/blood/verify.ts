@@ -12,6 +12,7 @@ import { cpuTimeMs } from "../../scripts/session-footprint";
 import { deal } from "../../scripts/shard-deal";
 import { workerBudget } from "../../scripts/worker-budget";
 import { formatChatDuration } from "../../src/shared/chat/duration";
+import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
@@ -49,7 +50,7 @@ function compare<T>(name: string, cases: T[], reference: (input: T, index: numbe
 
 match(compile("--version"), /^blood 0\.0\.28\b/);
 compile("check");
-compile("lint");
+match(compile("lint"), /^ok: 0 lint findings\s*$/);
 compile("test", "--engine", "native");
 
 const budgets = [];
@@ -375,6 +376,18 @@ for (const units of [
 	for (const seconds of [NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER]) spans.push({ seconds, units });
 }
 compare("chat_duration", spans, ({ seconds, units }) => formatChatDuration(seconds, units));
+
+const timings = [];
+for (const live of [false, true]) {
+	for (const startTime of [-86400000, -1, 0, 0.5, 1000, 1735689600000]) {
+		timings.push({ live, startTime }, { live, endTime: startTime });
+		for (const ms of [-1, 0, 0.5, 999, 1000, 1999, 2000, 59999, 60000, 3599999, 3600000, 90001000]) {
+			timings.push({ live, startTime, endTime: startTime + ms });
+		}
+	}
+	timings.push({ live });
+}
+compare("reasoning_headline", timings, reasoningHeadline);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
