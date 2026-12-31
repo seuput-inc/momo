@@ -1,0 +1,23 @@
+namespace pilots.panel_expand
+
+@derive(Copy, std.Json)
+struct Expansion { width: f64, share: f64, shown: f64, limit: f64 }
+
+fn expand(input: Expansion) -> f64 {
+    let requested = pilots.js_number.rounded(input.width * input.share)
+    requested.max(input.shown).min(input.limit)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Expansion, f64>(expand)?
+}
+
+test "half a pixel rounds upward before fitting" {
+    assert expand(Expansion { width: 1001.0, share: 0.5, shown: 280.0, limit: 681.0 }) == 501.0
+    assert expand(Expansion { width: 1001.0, share: 0.5, shown: 280.0, limit: 500.25 }) == 500.25
+}
+
+test "respect the drawn width and allow expansion past the ordinary dock ceiling" {
+    assert expand(Expansion { width: 900.0, share: 0.25, shown: 320.5, limit: 540.0 }) == 320.5
+    assert expand(Expansion { width: 2400.0, share: 0.55, shown: 280.0, limit: 2080.0 }) == 1320.0
+}

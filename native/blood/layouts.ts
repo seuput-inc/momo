@@ -1,4 +1,4 @@
-import { fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
+import { expandedPanelWidth, fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
 import {
 	findSplitLeaf,
 	isSplitLeaf,
@@ -201,4 +201,18 @@ export function verifyLayouts(compare: Compare) {
 		}
 	}
 	compare("side_fit", docks, fitSides);
+
+	const expansions = [799, 800, 879, 1001, 1365, 1440, 1920, 2400].flatMap(width =>
+		[0, 0.25, 0.49999999999999994, 0.5, 0.55, 0.75, 1].flatMap(share =>
+			[
+				[220, 220],
+				[280, width - 320],
+				[320.5, width - 360],
+				[440, width - 320],
+			].map(([shown, limit]) => ({ width, share, shown, limit })),
+		),
+	);
+	compare("panel_expand", expansions, ({ width, share, shown, limit }) =>
+		expandedPanelWidth(shown, width, share, limit),
+	);
 }

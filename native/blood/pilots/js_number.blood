@@ -1,0 +1,8 @@
+namespace pilots.js_number
+
+// Math.round breaks ties toward positive infinity. Adding 0.5 before
+// flooring can also round a value immediately below a tie up to it.
+pub fn rounded(value: f64) -> f64 {
+    let base = value.floor()
+    if value - base >= 0.5 { base + 1.0 } else { base }
+}

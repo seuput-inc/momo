@@ -23,9 +23,7 @@ pub fn milliseconds(text: str) -> Option<f64> {
     let .Some(s) = number(clock[count - 1]) else { return .None }
     let ms = ((d * 24.0 + h) * 3600.0 + m * 60.0 + s) * 1000.0
     if !ms.is_finite() { return .None }
-    // Math.round breaks ties toward positive infinity.
-    let base = ms.floor()
-    .Some(if ms - base >= 0.5 { base + 1.0 } else { base })
+    .Some(pilots.js_number.rounded(ms))
 }
 
 pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {

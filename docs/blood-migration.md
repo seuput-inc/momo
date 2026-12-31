@@ -341,3 +341,4 @@ The Blood constants are local to the pilots so the comparison catches changes in
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | side_fit | 672 | 38.70 | raise the minimum session width by one pixel |
+| panel_expand | 224 | 39.29 | subtract one pixel before applying the share |
