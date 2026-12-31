@@ -573,6 +573,10 @@ function MessageActions({
 // holds their place, so nothing under them moves.
 const eventLinePlace = () => <div aria-hidden className="min-h-8" />;
 const ciLine = idleChunk(() => import("./CiNote").then(module => module.CiNote), eventLinePlace);
+const skillReview = idleChunk(
+	() => import("./SkillReviewNote").then(module => module.SkillReviewNote),
+	() => null,
+);
 const computerUseLine = idleChunk(
 	() => import("./ComputerUseNote").then(module => module.ComputerUseNote),
 	eventLinePlace,
@@ -1011,6 +1015,9 @@ export const MessageBubble = memo(function MessageBubble({
 				<UsageRow message={message} />
 				{/* Nothing is said twice: where the detailed row above is on and has this reply's figures, it is the line. */}
 				{turnUsage && !compactChrome && !(showTokenUsage && readUsage(message)) && <TurnMeta usage={turnUsage} />}
+				{latestResponse && !compactChrome && !readOnly && !switchPending && !failure && tabId && (
+					<skillReview.Component key={messageIdentity(message)} tabId={tabId} />
+				)}
 			</div>
 			{!compactChrome && (
 				<MessageActions
