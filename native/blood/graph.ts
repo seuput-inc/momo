@@ -1,4 +1,4 @@
-import { fitCamera } from "../../src/renderer/components/home-repo/graph-geometry";
+import { convexHull, fitCamera } from "../../src/renderer/components/home-repo/graph-geometry";
 import type { Compare } from "./verify";
 
 export function verifyGraph(compare: Compare) {
@@ -17,4 +17,14 @@ export function verifyGraph(compare: Compare) {
 	compare("graph_camera", cameras, ({ positions, width, height, room, least }) =>
 		fitCamera(Float32Array.from(positions), width, height, room, least),
 	);
+
+	const clouds = Array.from({ length: 288 }, (_, i) =>
+		Array.from({ length: i % 19 }, (_, j) => {
+			const k = i % 3 === 0 ? j % 5 : j;
+			const x = (((k * 17 + i * 7) % 29) - 14) / 2;
+			const y = i % 4 === 0 ? x * 2 + 1 : (((k * k + 7 * i) % 23) - 11) / 4;
+			return { x: i % 7 === 0 ? 0 : x, y };
+		}),
+	);
+	compare("graph_hull", clouds, points => convexHull(points));
 }

@@ -367,3 +367,4 @@ Float32 positions as the original function, serialized as numbers.
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | graph_camera | 256 | 76.52 | raise the default zoom floor to 0.02 |
+| graph_hull | 288 | 34.58 | keep collinear points in each chain |
