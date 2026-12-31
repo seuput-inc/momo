@@ -343,3 +343,4 @@ The Blood constants are local to the pilots so the comparison catches changes in
 | side_fit | 672 | 38.70 | raise the minimum session width by one pixel |
 | panel_expand | 224 | 39.29 | subtract one pixel before applying the share |
 | pane_room | 192 | 26.89 | widen the divider to six pixels |
+| split_fits | 708 | 26.47 | raise the minimum leaf height to 221 pixels |

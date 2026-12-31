@@ -1,0 +1,37 @@
+namespace pilots.split_fits
+
+@derive(std.Json)
+struct Input { node: pilots.split_inventory.Node, room: pilots.pane_room.Room }
+
+fn fits(node: pilots.split_inventory.Node, room: pilots.pane_room.Room) -> bool {
+    if node.pane is .Some(_) {
+        return pilots.pane_room.laid_out(room.width) >= pilots.side_fit.session_width() &&
+            pilots.pane_room.laid_out(room.height) >= 220.0
+    }
+    // Rounding a branch before splitting it can change which panes fit.
+    fits(node.children[0], pilots.pane_room.pane(room, node.axis, node.ratio)) &&
+        fits(node.children[1], pilots.pane_room.pane(room, node.axis, 1.0 - node.ratio))
+}
+
+fn visible(input: Input) -> bool {
+    fits(input.node, input.room)
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, bool>(visible)?
+}
+
+test "round a narrow second column at the exact threshold" {
+    let node = pilots.split_inventory.Node { axis: "columns", ratio: 0.8, children: [
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) },
+        pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "b" }) },
+    ] }
+    assert fits(node, pilots.pane_room.Room { width: 1605.0, height: 220.0 })
+    assert !fits(node, pilots.pane_room.Room { width: 1604.0, height: 220.0 })
+}
+
+test "a single short pane prevents the split from fitting" {
+    let leaf = pilots.split_inventory.Node { pane: .Some(pilots.split_placement.Leaf { tab: "a" }) }
+    assert !fits(leaf, pilots.pane_room.Room { width: 2000.0, height: 219.99 })
+    assert fits(leaf, pilots.pane_room.Room { width: 320.0, height: 219.999 })
+}

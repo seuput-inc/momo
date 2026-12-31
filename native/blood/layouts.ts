@@ -1,4 +1,4 @@
-import { laidOut, paneRoom } from "../../src/renderer/components/layout/session-room";
+import { laidOut, paneRoom, splitFits } from "../../src/renderer/components/layout/session-room";
 import { expandedPanelWidth, fitSides, type SideInput } from "../../src/renderer/components/layout/side-widths";
 import {
 	findSplitLeaf,
@@ -231,4 +231,28 @@ export function verifyLayouts(compare: Compare) {
 		const raw = paneRoom(room, axis, share);
 		return { raw, rounded: { width: laidOut(raw.width), height: laidOut(raw.height) } };
 	});
+
+	const visibility = trees.flatMap(node =>
+		[
+			{ width: 1280, height: 960 },
+			{ width: 2560, height: 1440 },
+			{ width: 5120, height: 2880 },
+		].map(room => ({ node, room })),
+	);
+	for (const axis of axes) {
+		for (const ratio of [0.2, 0.5, 0.8]) {
+			const node: SplitLayout = { axis, ratio, first: { tabId: "a" }, second: { tabId: "b" } };
+			for (const delta of [-1, -0.04, -0.015625, 0, 0.015625, 1]) {
+				const scale = ratio === 0.5 ? 2 : 5;
+				const width = axis === "columns" ? 320 * scale + 5 + delta : 320;
+				const height = axis === "rows" ? 220 * scale + 5 + delta : 220;
+				visibility.push({ node, room: { width, height } });
+			}
+		}
+	}
+	compare(
+		"split_fits",
+		visibility.map(({ node, room }) => ({ node: pack(node), room })),
+		({ room }, i) => splitFits(visibility[i].node, room),
+	);
 }
