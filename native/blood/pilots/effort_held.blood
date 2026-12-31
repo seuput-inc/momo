@@ -1,0 +1,35 @@
+namespace pilots.effort_held
+
+@derive(std.Json)
+struct Input { options: Vec<str>, held: Option<str> }
+
+@derive(std.Json)
+struct Selection { selected: Option<str>, label: Option<str> }
+
+fn select(input: Input) -> Selection {
+    let .Some(level) = input.held else { return Selection { selected: .None, label: .None } }
+    let selected: Option<str> = .None
+    if !level.is_empty() && input.options.contains(level) {
+        selected = .Some(level.clone())
+    } else if level == "off" {
+        if input.options.contains("auto") { selected = .Some("auto") }
+        else if !input.options.is_empty() { selected = .Some(input.options[0].clone()) }
+    }
+    let label = if level == "auto" || pilots.effort_options.rank(level) < pilots.effort_options.rank("") {
+        "input.thinking.name.${level}"
+    } else { level.clone() }
+    Selection { selected, label: .Some(move label) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Input, Selection>(select)?
+}
+
+test "legacy off prefers auto over the first option" {
+    assert select(Input { options: ["low", "auto"], held: .Some("off") }).selected == .Some("auto")
+}
+
+test "unknown labels remain literal" {
+    let result = select(Input { options: [], held: .Some("custom") })
+    assert result.selected == .None && result.label == .Some("custom")
+}

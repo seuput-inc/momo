@@ -1,4 +1,4 @@
-import { modelEffortOptions } from "../../src/renderer/lib/thinking-label";
+import { effortLabel, heldEffort, modelEffortOptions } from "../../src/renderer/lib/thinking-label";
 import { usageLimitLabel, usageWindowName } from "../../src/renderer/lib/usage-labels";
 import { THINKING_LEVEL_VALUES } from "../../src/shared/rpc-types";
 import type { Compare } from "./verify";
@@ -40,4 +40,21 @@ export function verifyLabels(compare: Compare) {
 			for (const b of levels) for (const c of levels) choices.push({ available: [a, b, c], nativeBackend });
 	}
 	compare("effort_options", choices, ({ available, nativeBackend }) => modelEffortOptions(available, nativeBackend));
+
+	const selections = [];
+	for (const options of [
+		[],
+		["low"],
+		["off"],
+		["high", "low"],
+		["high", "auto"],
+		["auto", "minimal", "max"],
+		levels,
+	]) {
+		for (const held of [null, ...levels, "missing", "한글"]) selections.push({ options, held });
+	}
+	compare("effort_held", selections, ({ options, held }) => ({
+		selected: heldEffort(options, held),
+		label: held === null ? null : effortLabel(translate, held),
+	}));
 }

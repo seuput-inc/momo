@@ -740,3 +740,4 @@ translation keys and counts directly. Numeric spans use safe integer counts.
 | Blood | window_name · [usageWindowName](../src/renderer/lib/usage-labels.ts) | 102 | 29.57 | require three bytes |
 | Blood | limit_label · [usageLimitLabel](../src/renderer/lib/usage-labels.ts) | 1,120 | 34.11 | invert empty label guard |
 | Blood | effort_options · [modelEffortOptions](../src/renderer/lib/thinking-label.ts) | 5,490 | 40.75 | require three options for auto |
+| Blood | effort_held · [heldEffort and effortLabel](../src/renderer/lib/thinking-label.ts) | 119 | 32.39 | invert legacy off fallback |
