@@ -28,8 +28,9 @@ fn put(root: &Path, name: &str, text: impl AsRef<[u8]>) -> PathBuf {
     path
 }
 
+/// As the checks spell it: no `\\?\` before it on Windows.
 fn real(path: &Path) -> PathBuf {
-    crate::fs::disk::realpath(path.to_str().unwrap()).unwrap()
+    crate::fs::disk::spelled(&path.canonicalize().unwrap()).into()
 }
 
 fn build(target: &Path) {
@@ -45,9 +46,13 @@ fn build(target: &Path) {
 }
 
 fn world() -> World {
+    world_of("worker")
+}
+
+fn world_of(name: &str) -> World {
     let temp = tempfile::tempdir().unwrap();
     let root = real(temp.path());
-    let tree = root.join("worker");
+    let tree = root.join(name);
     put(&tree, "native/Cargo.toml", "[workspace]\n");
     let target = tree.join(TARGET);
     build(&target);
@@ -167,10 +172,9 @@ fn a_build_moves_out_and_back_and_never_over_or_instead_of_another() {
         "`confirmed` splits at the first dash"
     );
     // A name that is taken stays what it is.
-    let taken = put(&world.root, &format!("{AWAY}/mine"), "mine");
-    assert!(at::rename(inside, beside, id).is_err());
+    let taken = put(&world.root, "taken/mine", "mine");
+    assert!(at::rename(inside, (&world.root, "taken"), id).is_err());
     assert_eq!(fs::read(&taken).unwrap(), b"mine");
-    fs::remove_dir_all(taken.parent().unwrap()).unwrap();
     at::rename(inside, beside, id).unwrap();
     assert!(!world.target.exists());
     assert!(at::id(beside).unwrap() == id);
@@ -292,7 +296,11 @@ mod merged {
 
     /// A worker whose commit is in `dev`, with a build beside its tracked manifest.
     fn worker() -> Worker {
-        let world = world();
+        worker_of("worker")
+    }
+
+    fn worker_of(name: &str) -> Worker {
+        let world = world_of(name);
         fs::remove_dir_all(&world.tree).unwrap();
         let main = world.root.join("main");
         repo_at(&main);
@@ -315,6 +323,16 @@ mod merged {
 
         /// The steps the desktop takes, and how many folders went.
         async fn sweep(&self) -> Result<usize, String> {
+            self.sweep_while(usize::MAX).await
+        }
+
+        /// `sweep` where the desktop says yes only the first `allowed` times it is asked.
+        async fn sweep_while(&self, allowed: usize) -> Result<usize, String> {
+            let asked = std::cell::Cell::new(0);
+            let go = || {
+                asked.set(asked.get() + 1);
+                asked.get() <= allowed
+            };
             let (git, scope) = (git(), Scope::detached());
             let tip = sh(&self.world.tree, &["rev-parse", "HEAD"]);
             let (main, tree) = (real(&self.main), &self.world.tree);
@@ -324,10 +342,10 @@ mod merged {
                 Reclaim::Ready(judged) => judged,
                 Reclaim::Keep(reason) => return Err(reason.to_owned()),
             };
-            let aside = judged.set_aside(&|| true).ok_or("state")?;
+            let aside = judged.set_aside(&go).ok_or("state")?;
             let settled = aside.settle(&git, &scope).await;
             let settled = settled.map_err(|error| error.message)?;
-            let confirmed = settled.ok_or("used after the move")?.confirm(&|| true);
+            let confirmed = settled.ok_or("used after the move")?.confirm(&go);
             let freed = confirmed.ok_or("no")?.free(&scope).await;
             Ok(freed.map_err(|error| error.message)?.1)
         }
@@ -402,14 +420,17 @@ mod merged {
         drop(cargo);
         let system = std::env::var("SystemRoot").unwrap();
         let program = target.join("debug/app.exe");
-        fs::copy(Path::new(&system).join("System32/PING.EXE"), &program).unwrap();
+        fs::copy(Path::new(&system).join("System32/cmd.exe"), &program).unwrap();
+        // It waits for a line until its input closes.
         let mut running = Command::new(&program)
-            .args(["-n", "600", "127.0.0.1"])
+            .args(["/D", "/Q", "/K"])
             .current_dir(&worker.world.root)
+            .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .spawn()
             .unwrap();
         worker.stays("a program of the build runs").await;
+        assert!(running.try_wait().unwrap().is_none(), "it ran all along");
         running.kill().unwrap();
         running.wait().unwrap();
         assert_eq!(worker.sweep().await, Ok(1));
@@ -446,6 +467,71 @@ mod merged {
         assert!(root.join("moved/CACHEDIR.TAG").exists());
     }
 
+    /// Between the last look and the move, and between the look at the folder and the move itself.
+    #[tokio::test]
+    async fn windows_leaves_a_build_somebody_comes_to_right_before_the_move() {
+        let worker = worker();
+        worker.land();
+        let (tree, target) = (&worker.world.tree, &worker.world.target);
+        for stage in ["judged", "moving"] {
+            for folder in [false, true] {
+                let held = std::sync::Arc::new(std::sync::Mutex::new(None));
+                at_stage(stage, tree, {
+                    let (held, target) = (held.clone(), target.clone());
+                    move || {
+                        let file = if folder {
+                            open_as_cwd(&target.join("debug"))
+                        } else {
+                            File::open(target.join("debug/deps/app.d"))
+                        };
+                        *held.lock().unwrap() = Some(file.unwrap());
+                    }
+                });
+                worker.stays(stage).await;
+                held.lock().unwrap().take().expect("somebody came");
+            }
+        }
+        // The desktop's own last word, before the move and before the deletion.
+        for allowed in [0, 1, 2] {
+            assert!(worker.sweep_while(allowed).await.is_err(), "{allowed}");
+            assert!(target.join("debug/deps/app.d").exists(), "{allowed}");
+            worker.nothing_beside("called off");
+        }
+        assert_eq!(worker.sweep().await, Ok(1));
+    }
+
+    #[tokio::test]
+    async fn windows_records_each_build_it_deletes() {
+        use crate::relock::Relock;
+        let _guard = crate::ipc::TEST_LOCK.lock().await;
+        let profile = tempfile::tempdir().unwrap();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let rows = log.clone();
+        crate::disk::open_desktop(profile.path(), false, true, move |row| {
+            rows.relock().push(row)
+        })
+        .unwrap();
+        // Tests beside this one report here too.
+        let worker = worker_of("recorded");
+        let removed = || -> Vec<_> {
+            let rows = log.relock();
+            let mine = rows.iter().filter(|row| {
+                row["message"] == "removed" && row["details"]["worker"] == "recorded"
+            });
+            mine.map(|row| row["details"].clone()).collect()
+        };
+        worker.stays("not merged").await;
+        assert!(removed().is_empty());
+        worker.land();
+        assert_eq!(worker.sweep().await, Ok(1));
+        let rows = removed();
+        crate::disk::close_desktop().await;
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["step"], "worker-builds");
+        assert_eq!(rows[0]["folder"], TARGET);
+        assert!(rows[0]["sizeBytes"].as_u64().unwrap() > 0);
+    }
+
     #[tokio::test]
     async fn windows_puts_a_build_back_when_somebody_comes_after_the_move() {
         let worker = worker();
@@ -472,10 +558,8 @@ mod merged {
             }
         });
         worker.stays("tracked after the move").await;
-        sh(
-            &tree,
-            &["rm", "-q", "--cached", "native/target/debug/deps/app.d"],
-        );
+        let row = "native/target/debug/deps/app.d";
+        sh(&tree, &["rm", "-qf", "--cached", row]);
         // A link comes into it: the second look sees it.
         at_stage("moved", &tree, {
             let root = worker.world.root.clone();

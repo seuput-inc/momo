@@ -400,9 +400,7 @@ pub fn open_desktop(
     if automatic {
         if !isolated {
             rules::start_desktop(&service);
-            if !cfg!(windows)
-                && let Some(hooks) = HOOKS.get()
-            {
+            if let Some(hooks) = HOOKS.get() {
                 (hooks.watch_merged)(service.scope.clone());
             }
         }
@@ -1085,6 +1083,10 @@ mod tests {
                 .any(|row| row["details"]["worker"] == "worker"
                     && row["details"]["reason"] == "open_file")
         );
+        report_build_removed(Path::new("repo/worker"), "native/target", 7);
+        assert!(log.relock().iter().any(|row| row["message"] == "removed"
+            && row["details"]
+                == json!({"step":"worker-builds","worker":"worker","folder":"native/target","sizeBytes":7})));
         const START: u64 = 12 * 3_600_000;
         let hooks = DesktopHooks {
             sessions: |_| Box::pin(async { None }),
