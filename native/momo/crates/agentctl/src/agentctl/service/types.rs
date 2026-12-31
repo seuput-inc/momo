@@ -1448,6 +1448,9 @@ pub struct OpenOne {
     pub worktree: Option<WorktreeArg>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub throwaway: Option<bool>,
+    /// Scheduling hint only. Never grants permissions or stands in for owner approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_relief: Option<bool>,
     /// From a bot's chat: the item (its number or id) the session works on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<String>,
