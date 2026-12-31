@@ -109,8 +109,8 @@ impl Plan {
 }
 
 impl AgentControl {
-    /// Check both views independently. In particular, a retained source-only bot must
-    /// still take questions from the destination. Never broaden reach or unpause a bot.
+    /// Check both views independently. Transferring membership still requires a device grant
+    /// even though messaging is open to all paired computers. Never broaden reach or unpause a bot.
     pub(super) fn transfer_roster(&self, plan: &Plan, source: Option<&str>) -> R<String> {
         let peer = source.unwrap_or(&plan.target);
         let local = self.bots().all().to_vec();

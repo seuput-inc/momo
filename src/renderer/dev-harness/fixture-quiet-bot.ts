@@ -57,11 +57,7 @@ function reviewWorkers(title: string): BotWorker[] {
 const reviewTitle = (ko: boolean) => (ko ? "스트리밍 저널 저장" : "Store the streaming journal");
 
 export function quietBots(home: string, dockWorkers = false): Bot[] {
-	return quietScenario === "bot" ||
-		isBotAskScenario ||
-		isBotItemsScenario ||
-		quietScenario === "peer-request" ||
-		dockWorkers
+	return quietScenario === "bot" || isBotAskScenario || isBotItemsScenario || dockWorkers
 		? [
 				{
 					id: "fixture-quiet",
@@ -73,7 +69,6 @@ export function quietBots(home: string, dockWorkers = false): Bot[] {
 					model: null,
 					autoApprove: false,
 					reach: [],
-					...(quietScenario === "peer-request" && { legacyPeerRequest: "PC-A" }),
 					staleDays: null,
 					specialty: "Ships Momo updates and checks builds.",
 					createdAt: "2026-10-01T00:00:00Z",

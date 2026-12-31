@@ -156,29 +156,52 @@ it("sets a paired computer's bot like one's own, with that computer's accounts a
 	expect(query("[data-bot-host-mcp]")?.textContent).toContain("linear");
 });
 
-it("lets a device of a paired computer reach its bot, except where nobody chose yet", async () => {
-	const open = async () => {
-		await show(<BotSettings bot={{ ...bot("ada", PEER), reach: ["air"] }} />);
-		await click(
-			[...document.body.querySelectorAll("[data-bot-page-link]")]
-				.find(row => row.textContent?.includes("Who can ask"))
-				?.querySelector("button"),
-		);
-	};
-	await open();
+it("changes a paired computer's file and group permissions without limiting messages", async () => {
+	await show(<BotSettings bot={{ ...bot("ada", PEER), reach: ["air"] }} />);
+	await click(query("[data-bot-access-open]"));
 	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "access", id: "ada", device: PEER });
 	const page = query("[data-bot-access]");
 	expect(page?.textContent).toContain("Devices paired with Mini");
-	expect(page?.textContent).toContain("Air");
+	expect(page?.textContent).toContain("All paired computers can message Ada.");
+	expect(page?.textContent).toContain("read files");
+	expect(page?.textContent).toContain("invite Ada to groups");
+	expect(page?.querySelector("[data-bot-access-summary]")?.textContent).toContain("Air");
 	expect(page?.querySelector("input")?.hasAttribute("disabled")).toBe(false);
-	await click(buttonOf("Keep only me"));
+	await click(buttonOf("Deselect all devices"));
 	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", device: PEER, reach: [] });
+});
 
-	await act(async () => root.render(null));
+it("reserves the first file and group grants for the bot's own computer", async () => {
 	hostAccess = { ...access, undecided: true };
-	await open();
+	await show(<BotSettings bot={{ ...bot("ada", PEER), allPaired: undefined }} />);
+	await click(query("[data-bot-access-open]"));
+	expect(query("[data-bot-access]")?.textContent).toContain("All paired computers can message Ada.");
 	expect(query("[data-bot-access]")?.textContent).toContain("in Momo on Mini first");
 	expect(query("[data-bot-access] input")?.hasAttribute("disabled")).toBe(true);
+});
+
+it("can keep the first set of extra permissions empty on the owning computer", async () => {
+	await show(<BotSettings bot={{ ...bot("ada"), allPaired: undefined }} />);
+	await click(query("[data-bot-access-open]"));
+	await click(buttonOf("Save with no devices"));
+	expect(invoke).toHaveBeenCalledWith("bots:command", { action: "update", id: "ada", device: null, reach: [] });
+});
+
+it("reads legacy requests on the paired web without asking to enable messages or changing grants", async () => {
+	const web = await import("../../web/runtime");
+	const runtime = vi.spyOn(web, "webRuntime");
+	vi.mocked(web.webRuntime, { partial: true }).mockReturnValue({ onConnectionState: () => () => {} });
+	try {
+		useRemoteStore.setState({ state: { host: { peers: access.peers }, hosts: [] } as never });
+		await show(<BotSettings bot={{ ...bot("ada"), allPaired: undefined, legacyPeerRequest: "Notebook" }} />);
+		await click(query("[data-bot-access-open]"));
+		expect(query("[data-bot-access]")?.textContent).toContain("All paired computers can message Ada.");
+		expect(query("[data-bot-access] input")?.hasAttribute("disabled")).toBe(true);
+		expect(document.body.textContent).not.toContain("Notebook");
+		expect(invoke).not.toHaveBeenCalledWith("bots:command", expect.objectContaining({ action: "update" }));
+	} finally {
+		runtime.mockRestore();
+	}
 });
 
 it("says so when a paired computer's Momo cannot tell a bot's access", async () => {

@@ -60,7 +60,7 @@ pub(in crate::agentctl::service::work) fn check_remote_references(request: &Valu
     Ok(())
 }
 
-pub(super) fn fingerprint(request: &Value, from: Option<(&str, &str)>) -> String {
+pub(super) fn fingerprint(request: &Value, from: Option<&str>) -> String {
     version((
         &request["id"],
         &request["messageId"],
@@ -68,7 +68,7 @@ pub(super) fn fingerprint(request: &Value, from: Option<(&str, &str)>) -> String
         &request["folderPlan"],
         &request["folders"],
         &request["attachments"],
-        from.map(|p| p.0),
+        from,
     ))
 }
 
@@ -110,7 +110,7 @@ impl AgentControl {
     pub(in crate::agentctl::service::work) fn owner_folder_plan(
         &self,
         request: &Value,
-        from: Option<(&str, &str)>,
+        from: Option<&str>,
     ) -> R<Value> {
         let id = request["id"].as_str().unwrap_or_default();
         let message = request["messageId"].as_str().unwrap_or_default();
@@ -137,9 +137,6 @@ impl AgentControl {
         {
             return fail("Confirm the group and its recipients before attaching folders.");
         }
-        if let Some((device, name)) = from {
-            self.takes_all(&asked, device, name)?;
-        }
         for bot in &asked {
             if let Some(device) = &bot.device {
                 if !self
@@ -155,7 +152,7 @@ impl AgentControl {
                 if recipient.id != bot.id || recipient.moving.is_some() {
                     return fail("The group recipient changed.");
                 }
-                Self::takes_messages(&recipient, from.map(|p| p.0), from.map(|p| p.1))?;
+                Self::takes_messages(&recipient)?;
             }
         }
         let plan = version((
@@ -164,7 +161,7 @@ impl AgentControl {
             id,
             message,
             text,
-            from.map(|p| p.0),
+            from,
             &room.created_at,
             &room.reply_mode,
             members,
@@ -178,7 +175,7 @@ impl AgentControl {
     pub(super) async fn owner_post_folders(
         &self,
         request: &Value,
-        from: Option<(&str, &str)>,
+        from: Option<&str>,
         asked: &[Member],
     ) -> R<MemberFiles> {
         let checked = self.owner_folder_plan(request, from)?;
@@ -195,7 +192,6 @@ impl AgentControl {
         let mut paths = Vec::new();
         let mut proofs = Vec::new();
         let mut omitted = Omissions::default();
-        let sender = from.map(|p| p.0);
         for reference in refs {
             let (path, proof) = match reference {
                 Reference::Local { selection_id } if !copied => {
@@ -220,7 +216,7 @@ impl AgentControl {
                     omitted: counts,
                 } if copied => {
                     let (_, mut paths) = self
-                        .received_at(sender.unwrap_or(LOCAL_DEVICE), plan, &transfer_id)
+                        .received_at(from.unwrap_or(LOCAL_DEVICE), plan, &transfer_id)
                         .await?;
                     if paths.len() != 1 {
                         return fail("Expected one selected folder per receipt.");
@@ -238,7 +234,7 @@ impl AgentControl {
         }
         let files = MemberFiles {
             paths,
-            sender: sender.map(str::to_owned),
+            sender: from.map(str::to_owned),
             receipt: None,
             kept_sender: None,
             owner: Some(OwnerFolders {

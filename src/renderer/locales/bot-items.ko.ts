@@ -384,8 +384,7 @@ export const botItemsKo: Record<string, string> = {
 	"ipcError.room_full": "그룹에 넣을 수 있는 봇 수를 넘었어요.",
 	"ipcError.room_bot_unknown": "고른 봇 중에 이제 목록에 없는 봇이 있어요. 멤버를 다시 골라 주세요.",
 	"ipcError.room_bot_grouped": "고른 봇 중에 이미 다른 그룹에 든 봇이 있어요. 봇은 한 번에 한 그룹에만 들어가요.",
-	"ipcError.room_bot_reach":
-		"부른 봇 중에 이 컴퓨터의 메시지를 받지 않는 봇이 있어요. 그 봇의 설정에서 허용해 주세요.",
+	"ipcError.room_bot_reach": "이 그룹이 있는 컴퓨터에서 Momo를 업데이트한 뒤 다시 보내 주세요.",
 	"ipcError.room_host_offline": "이 그룹이 있는 컴퓨터가 오프라인이에요. 다시 연결되면 시도해 주세요.",
 	"ipcError.room_host_old":
 		"이 그룹이 있는 컴퓨터의 Momo가 오래된 버전이에요. 그 컴퓨터의 Momo를 먼저 업데이트해 주세요.",

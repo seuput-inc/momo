@@ -476,33 +476,25 @@ impl Led {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_leader_here_gets_no_question_from_a_computer_it_takes_no_messages_from() {
+async fn a_leader_gets_paired_questions_even_if_its_reach_changes_while_busy() {
     let led = Led::new().await;
-    let (mini, rex) = (&led.mini, led.mini.ids["Rex"].clone());
-    let reach = |devices: &[&str]| {
-        mini.control.bots().change(&rex, |bot| {
-            bot.all_paired = Some(false);
-            bot.reach = devices.iter().map(|device| (*device).into()).collect();
-        });
-    };
-    reach(&["Other"]);
-    led.asks("Refused").await;
-    mini.brings(&[]).await;
-    // It stays with the owner, also once Rex takes messages from there: only what is asked from then on goes.
-    reach(&["Desk"]);
-    mini.brings(&[]).await;
-    let item = led.asks("Taken").await;
+    let (mini, rex) = (&led.mini, &led.mini.ids["Rex"]);
+    mini.control.bots().change(rex, |bot| {
+        bot.all_paired = Some(false);
+        bot.reach = vec!["Other".into()];
+    });
+    let first = led.asks("First").await;
     mini.working(&["Rex"], 1).await;
-    mini.brings(&["Taken"]).await;
+    mini.brings(&["First"]).await;
+    let second = led.asks("Waiting").await;
+    mini.brings(&["First"]).await;
     assert_eq!(mini.questions("Rex").len(), 1);
-    // One request of that computer's, as for a post from there.
-    assert_eq!(mini.charged("Desk"), [item]);
-    // Refused while it waited for Rex.
-    led.asks("Late").await;
-    reach(&[]);
+    mini.control.bots().change(rex, |bot| bot.reach.clear());
     mini.says("Rex", "The owner's.").await;
-    mini.brings(&["Taken"]).await;
-    assert_eq!(mini.questions("Rex").len(), 1);
+    mini.brings(&["First", "Waiting"]).await;
+    mini.working(&["Rex"], 2).await;
+    assert!(mini.questions("Rex")[1].contains("“Waiting”"));
+    assert_eq!(mini.charged("Desk"), [first, second]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -597,7 +589,7 @@ async fn a_question_that_waits_for_its_turn_does_not_go_while_its_computer_is_aw
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_paired_leader_is_not_asked_for_a_computer_it_takes_no_messages_from() {
+async fn a_paired_leader_gets_an_unlisted_computers_question_through_a_third_computer() {
     let mut three = Three::new().await;
     let uma = three.desk.home("Uma").await;
     three
@@ -610,8 +602,10 @@ async fn a_paired_leader_is_not_asked_for_a_computer_it_takes_no_messages_from()
         });
     three.follow().await;
     three.mac.group(&["Rex", "Uma"]).await;
-    // Rex would take it from Mac, which only passes on what Desk's bot asks.
-    three.desk.wonders(&uma, "Refused").await;
+    // Rex's saved list only includes Mac. Desk's bot can still ask it through Mac.
+    three.desk.wonders(&uma, "Review").await;
     three.follow().await;
-    three.mac.brings(&[]).await;
+    three.mac.brings(&["Review"]).await;
+    let (_, told) = three.asked("Rex").await;
+    assert!(told.contains("Uma: needs_you #1 “Review”"), "{told}");
 }

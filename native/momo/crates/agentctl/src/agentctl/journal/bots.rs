@@ -89,14 +89,11 @@ pub struct BotRecord {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub model_due: Vec<String>,
     pub auto_approve: bool,
-    /// Paired devices (by id) whose agents may message it.
+    /// Additional permissions on paired computers, including group membership and file access.
+    /// Message delivery is independent of both fields. Keep old choices intact on disk.
     pub reach: Vec<String>,
-    /// New bots accept messages from authenticated peers until the owner sets a reach list.
-    /// Older journals have no marker: preserve their list, including an explicit empty list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub all_paired: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub legacy_peer_request: Option<String>,
     /// None = never stale.
     pub stale_days: Option<f64>,
     /// The approval mode (`tools.approvalMode`) its chats start in; None starts them as any chat.
@@ -790,32 +787,6 @@ impl Bots {
         })
     }
 
-    /// Resolve the name and, for the first eligible paired bot, persist its notice in the same lock.
-    pub fn message_target(
-        &mut self,
-        key: &str,
-        requester: Option<&str>,
-    ) -> Result<Option<(&BotRecord, bool)>, String> {
-        let Some(i) = self.find_index(key) else {
-            return Ok(None);
-        };
-        let bot = &mut self.bots[i];
-        if let Some(requester) = requester
-            && bot.undecided_reach()
-            && !bot.paused
-            && bot.legacy_peer_request.is_none()
-        {
-            bot.legacy_peer_request = Some(requester.to_owned());
-            if let Err(error) = self.save_checked() {
-                self.bots[i].legacy_peer_request = None;
-                self.save();
-                return Err(error);
-            }
-            return Ok(Some((&self.bots[i], true)));
-        }
-        Ok(Some((&self.bots[i], false)))
-    }
-
     /// The bot whose chats run in `cwd`.
     pub fn of_folder(&self, cwd: &str) -> Option<&BotRecord> {
         self.bots.iter().find(|bot| same_bot_cwd(&bot.folder, cwd))
@@ -940,7 +911,6 @@ impl Bots {
         bot.apply_change(change);
         bot.all_paired = Some(false);
         bot.reach = reach;
-        bot.legacy_peer_request = None;
         if let Err(error) = self.save_checked() {
             self.bots[i] = before;
             self.save();
@@ -1219,14 +1189,13 @@ impl Bots {
         let mut previous = Vec::with_capacity(ids.len());
         for (index, bot) in self.bots.iter_mut().enumerate() {
             if ids.contains(bot.id.as_str()) {
-                previous.push((index, bot.legacy_peer_request.take()));
+                previous.push(index);
                 bot.all_paired = Some(allow);
             }
         }
         if let Err(error) = self.save_checked() {
-            for (index, request) in previous {
+            for index in previous {
                 self.bots[index].all_paired = None;
-                self.bots[index].legacy_peer_request = request;
             }
             self.save();
             return Err(error);

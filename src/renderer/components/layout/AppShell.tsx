@@ -61,7 +61,6 @@ import { UpdateBanner } from "./UpdateBanner";
 import { ViewSheetHost } from "./ViewSheetHost";
 import { WhatsNewCard } from "./WhatsNewCard";
 
-const LegacyPeerRequests = lazyChunk(() => import("../bots/LegacyPeerRequests"));
 // A tip row decides once per launch; its own chunk keeps it off a phone's first screen.
 const FeatureTipCard = lazyChunk(() => import("./FeatureTipCard").then(m => ({ default: m.FeatureTipCard })));
 /** What page tabs show, and the bar a page without the strip has over them: loaded with the window's first one. */
@@ -611,11 +610,6 @@ export function AppShell({ desktopChrome }: { desktopChrome: boolean }) {
 				{CustomizeHost && <CustomizeHost />}
 				<MissingFolderSheetHost />
 			</div>
-			{!webRuntime() && (
-				<Suspense fallback={null}>
-					<LegacyPeerRequests />
-				</Suspense>
-			)}
 			<StatusBar sessionStats={desktopChrome} />
 		</div>
 	);

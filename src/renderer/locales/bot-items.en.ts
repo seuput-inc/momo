@@ -386,8 +386,7 @@ export const botItemsEn: Record<string, string> = {
 	"ipcError.room_full": "That's more bots than a group can hold.",
 	"ipcError.room_bot_unknown": "One of those bots is no longer listed. Pick the members again.",
 	"ipcError.room_bot_grouped": "One of those bots is already in another group. A bot is in one group at a time.",
-	"ipcError.room_bot_reach":
-		"One of the bots asked doesn't take messages from this computer. Allow it in that bot's settings.",
+	"ipcError.room_bot_reach": "Update Momo on the computer that hosts this group and try sending again.",
 	"ipcError.room_host_offline": "The computer that keeps this group is offline. Try again once it's connected.",
 	"ipcError.room_host_old": "The computer that keeps this group needs a newer Momo. Update Momo there first.",
 

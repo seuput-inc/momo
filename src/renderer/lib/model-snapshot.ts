@@ -9,7 +9,7 @@ import { codexAccountAccess } from "../../../resources/gui-bridge/codex-picker-c
 import { concreteModel, concreteModels } from "../../shared/model-restore";
 import type { ModelInfo, ProviderInfo } from "../../shared/rpc-types";
 import { chosenModelOf, type ModelSelection, type ModelStore } from "../stores/model";
-import { snapshotNs, snapshots } from "./snapshot-cache";
+import { type SnapshotWrite, snapshotNs, snapshots } from "./snapshot-cache";
 
 export const MODEL_WRITE_DELAY_MS = 1500;
 
@@ -79,17 +79,21 @@ export function seedModelStore(
 
 export function writeModelSnapshot(device: string | undefined, sessionKey: string | null, state: ModelStore): void {
 	const ns = snapshotNs(device);
-	if (state.availableModels.length > 0)
-		snapshots().write<CatalogSnapshot>("models", ns, "catalog", {
+	const writes: SnapshotWrite<CatalogSnapshot | Partial<ModelSelection>>[] = [];
+	if (state.availableModels.length > 0) {
+		const catalog = {
 			availableModels: concreteModels(state.availableModels),
 			providers: state.providers,
-		});
+		};
+		writes.push({ kind: "models", ns, key: "catalog", value: catalog });
+	}
 	const chosen = concreteModel(chosenModelOf(state));
 	if (sessionKey && chosen) {
 		const selection: Partial<ModelSelection> = {};
 		for (const field of SELECTION_FIELDS) Object.assign(selection, { [field]: state[field] });
 		// A fallback that answers is never what the session reopens on: the next first frame names the person's model.
 		selection.model = chosen;
-		snapshots().write("models", ns, selectionKey(sessionKey), selection);
+		writes.push({ kind: "models", ns, key: selectionKey(sessionKey), value: selection });
 	}
+	if (writes.length) snapshots().writeBatch(writes);
 }

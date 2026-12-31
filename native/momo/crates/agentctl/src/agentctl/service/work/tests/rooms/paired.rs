@@ -787,7 +787,7 @@ async fn a_paired_members_report_reaches_the_leader_here_and_on_another_computer
 }
 
 #[tokio::test]
-async fn a_paired_members_report_runs_a_leader_here_only_if_it_takes_messages_from_there() {
+async fn a_paired_members_report_runs_a_leader_here_even_with_empty_reach() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;
     team.rex(&["Ada", "Bo", "Rex"]).await;
@@ -809,11 +809,9 @@ async fn a_paired_members_report_runs_a_leader_here_only_if_it_takes_messages_fr
         bot.reach = Vec::new();
     });
     team.rex_posts("Another audit.", "p3", unasked()).await;
-    team.until("refused", |team| team.last().turns[0].state == "failed")
-        .await;
-    let why = team.last().turns[0].error.clone().unwrap();
-    assert_eq!(why, "Ada does not take messages from Mini.");
-    assert_eq!(team.questions("Ada").len(), 1);
+    team.working(&["Ada"], 2).await;
+    assert!(team.questions("Ada")[1].contains("Rex: Another audit."));
+    assert_eq!(team.charged("dev-a"), vec![format!("post:{ada}"); 2]);
 }
 
 #[tokio::test]
@@ -861,7 +859,7 @@ impl Team {
 }
 
 #[tokio::test]
-async fn a_paired_bots_post_outside_its_turn_never_passes_a_bots_reach() {
+async fn a_paired_bots_post_outside_its_turn_is_charged_even_when_its_device_is_unlisted() {
     let root = Scratch::new();
     let team = led_with_rex(&root).await;
     for name in ["Ada", "Bo"] {
@@ -881,13 +879,14 @@ async fn a_paired_bots_post_outside_its_turn_never_passes_a_bots_reach() {
     for (n, (text, asked, told)) in posts.into_iter().enumerate() {
         team.rex_posts(text, &format!("p{n}"), told.clone()).await;
         assert_eq!(team.asked_last(), [asked]);
-        team.refuses(&format!("{asked} does not take messages from Mini."))
-            .await;
+        let count = posts[..=n].iter().filter(|post| post.1 == asked).count();
+        team.working(&[asked], count).await;
+        assert_eq!(team.charged("dev-a").len(), n + 1);
+        team.says(asked, "NO_REPLY").await;
     }
     team.settles().await;
-    assert!(team.questions("Ada").is_empty() && team.questions("Bo").is_empty());
-    // Nothing that was refused is one of Mini's requests for today.
-    assert!(team.charged("dev-a").is_empty());
+    assert_eq!(team.questions("Ada").len(), 3);
+    assert_eq!(team.questions("Bo").len(), 1);
     // In a turn the room asked it for, it hands on as the room's own.
     team.host_says(team.record().last_seq + 1, json!({ "over": false }));
     team.post("@Rex again").await;
@@ -895,7 +894,8 @@ async fn a_paired_bots_post_outside_its_turn_never_passes_a_bots_reach() {
     let mail = team.mail(team.last().seq, "bot-rex");
     team.rex_posts("@Bo look", "p9", json!({ "mailId": mail }))
         .await;
-    team.working(&["Bo"], 1).await;
+    team.working(&["Bo"], 2).await;
+    assert_eq!(team.charged("dev-a").len(), posts.len());
 }
 
 #[tokio::test]

@@ -184,7 +184,7 @@ impl AgentControl {
             {
                 return fail("The paired posting chat changed.");
             }
-            self.room_attachment_check(&target, device, "the posting computer")
+            self.room_attachment_check(&target, device)
         };
         let check = current()?;
         let destination = scope(&target);
@@ -234,12 +234,11 @@ impl AgentControl {
         &self,
         mut request: Value,
         device: &str,
-        name: &str,
     ) -> R<Value> {
         let step: wire::Request = serde_json::from_value(request["step"].take())
             .map_err(|_| Fail::other("Invalid group attachment step."))?;
         if request["kind"] == "owner" {
-            let plan = self.owner_folder_plan(&request, Some((device, name)))?;
+            let plan = self.owner_folder_plan(&request, Some(device))?;
             if request["plan"] != plan["plan"] {
                 return fail("The group attachment destination changed.");
             }
@@ -252,7 +251,7 @@ impl AgentControl {
             }
             return Ok(json!(answer));
         }
-        let check = match self.room_attachment_check(&request, device, name) {
+        let check = match self.room_attachment_check(&request, device) {
             Err(error) if error.has_code(WAIT_FOR_ROSTER) => {
                 return Ok(json!(wire::Answer::from(Refusal::Disconnected)));
             }
@@ -701,13 +700,12 @@ impl AgentControl {
         &self,
         request: &Value,
         device: &str,
-        name: &str,
     ) -> R<Value> {
         if request["kind"] != "post" || request.get("author").is_some() {
             return fail("Invalid group attachment post.");
         }
         let text = post_text(request["text"].as_str())?;
-        let mut check = self.room_attachment_check(request, device, name)?;
+        let mut check = self.room_attachment_check(request, device)?;
         if check["posted"] == true {
             return Ok(check);
         }
@@ -719,7 +717,7 @@ impl AgentControl {
             return fail("Missing group attachment receipt.");
         };
         let (_, paths) = self.received_folders(device, request, receipt).await?;
-        check = self.room_attachment_check(request, device, name)?;
+        check = self.room_attachment_check(request, device)?;
         if check["roster"] != request["roster"] {
             return fail("The group changed while receiving attachments.");
         }
@@ -870,7 +868,6 @@ impl AgentControl {
         &self,
         request: &Value,
         device: &str,
-        name: &str,
     ) -> R<String> {
         let Some(marker) = request.get("groupFolders") else {
             return Ok(String::new());
@@ -879,7 +876,7 @@ impl AgentControl {
             return fail("Group attachments need a dedicated group chat.");
         }
         let target = json!({"kind":"ask","id":request["mailId"],"room":request["room"],"bot":request["id"],"author":marker["author"],"folderRoute":marker["folderRoute"]});
-        self.room_attachment_check(&target, device, name)?;
+        self.room_attachment_check(&target, device)?;
         let receipts = marker["receipts"]
             .as_array()
             .filter(|list| (1..=FILES_MAX).contains(&list.len()))
@@ -899,7 +896,7 @@ impl AgentControl {
                 return fail("Too many folders.");
             }
         }
-        self.room_attachment_check(&target, device, name)?;
+        self.room_attachment_check(&target, device)?;
         Ok(member_file_lines(&paths, omitted))
     }
 }

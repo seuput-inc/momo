@@ -1,9 +1,9 @@
 /**
- * Who and what may reach a bot, for its settings: this computer's bot carries it on its row; a paired computer's bot
+ * Permissions and resources for a bot: this computer's bot carries it on its row; a paired computer's bot
  * is asked for it on its own computer (`BotsCall` `access`), painted from the last read of this run meanwhile.
  */
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { type Bot, type BotAccess, canChooseLegacyPeers } from "../../../shared/bots";
+import type { Bot, BotAccess } from "../../../shared/bots";
 import { lastRead, rememberRead } from "../../lib/last-read";
 import { useRemoteStore } from "../../stores/remote";
 
@@ -46,7 +46,7 @@ export function useBotAccess(bot: Bot): BotAccessRead {
 	}, [link, reload]);
 	const own = useMemo<BotAccess>(
 		() => ({
-			undecided: canChooseLegacyPeers(bot),
+			undecided: bot.allPaired === undefined && bot.reach.length === 0,
 			skillProjects: bot.skillProjects ?? [],
 			hostMcp: bot.hostMcp ?? null,
 			peers,

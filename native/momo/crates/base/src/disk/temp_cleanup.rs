@@ -88,6 +88,7 @@ enum Origin {
     Fixture(test_fixture::Fixture),
     Worker {
         killed: Option<SystemTime>,
+        release: worker::Release,
     },
     #[cfg(target_os = "macos")]
     Playwright(playwright::Check),
@@ -160,7 +161,9 @@ impl Candidate {
             return Err("different_device");
         }
         let cutoff = match origin {
-            Origin::Worker { killed: Some(end) } => cutoff.max(end),
+            Origin::Worker {
+                killed: Some(end), ..
+            } => cutoff.max(end),
             _ => cutoff,
         };
         // Each Playwright shard has its own lease. A write to the shared
@@ -234,7 +237,7 @@ impl Candidate {
             return Err("changed");
         }
         let layout = match self.origin {
-            Origin::Worker { .. } => plan::Layout::Slot,
+            Origin::Worker { ref release, .. } => plan::Layout::Slot(release.marker()),
             #[cfg(target_os = "macos")]
             Origin::Fixture(ref fixture) => plan::Layout::Fixture(fixture.root),
             #[cfg(target_os = "macos")]
@@ -268,8 +271,8 @@ impl Candidate {
                     return Err("transfer_policy");
                 }
             }
-            Origin::Worker { killed } => {
-                if !worker::private_root(parent) || !worker::abandoned(&self.path) {
+            Origin::Worker { killed, .. } => {
+                if !worker::private_root(parent) || !worker::inactive(&self.path) {
                     return Err("worker_active");
                 }
                 #[cfg(target_os = "macos")]
@@ -285,6 +288,11 @@ impl Candidate {
         #[cfg(unix)]
         if super::facts::processes_in(&[&self.path]) {
             return Err("process_active_or_unknown");
+        }
+        if let Origin::Worker { release, .. } = &self.origin
+            && (!release.current(&self.path) || !tree.valid_receipt(&dir, release))
+        {
+            return Err("worker_active");
         }
         if !go() {
             return Err("state_changed");
@@ -315,13 +323,18 @@ impl Candidate {
     }
 }
 
-pub fn scan_candidates(profile: &Path, pressure: bool) -> (Vec<Candidate>, Sweep) {
+pub fn scan_candidates(
+    profile: &Path,
+    pressure: bool,
+    deleted: &worker::Deletions,
+) -> (Vec<Candidate>, Sweep) {
     plan::expire_retries();
-    scan_in(
+    scan_with_deletions(
         profile,
         &std::env::temp_dir(),
         SystemTime::now(),
         pressure,
+        deleted,
         #[cfg(target_os = "macos")]
         playwright::idle,
         #[cfg(target_os = "macos")]
@@ -385,11 +398,34 @@ impl Scan {
     }
 }
 
+#[cfg(any(test, feature = "test-support"))]
 pub(super) fn scan_in(
     profile: &Path,
     temp: &Path,
     now: SystemTime,
     pressure: bool,
+    #[cfg(target_os = "macos")] check: playwright::Check,
+    #[cfg(target_os = "macos")] trusted: fn(&Path) -> bool,
+) -> (Vec<Candidate>, Sweep) {
+    scan_with_deletions(
+        profile,
+        temp,
+        now,
+        pressure,
+        &worker::Deletions::default(),
+        #[cfg(target_os = "macos")]
+        check,
+        #[cfg(target_os = "macos")]
+        trusted,
+    )
+}
+
+fn scan_with_deletions(
+    profile: &Path,
+    temp: &Path,
+    now: SystemTime,
+    pressure: bool,
+    deleted: &worker::Deletions,
     #[cfg(target_os = "macos")] check: playwright::Check,
     #[cfg(target_os = "macos")] trusted: fn(&Path) -> bool,
 ) -> (Vec<Candidate>, Sweep) {
@@ -408,9 +444,7 @@ pub(super) fn scan_in(
             let evidence = std::cell::OnceCell::new();
             scan.under(&root, "worker-scratch", cutoff, |path| {
                 let pid = worker::owner(path).ok_or("invalid_worker")?;
-                if !worker::abandoned(path) {
-                    return Err("worker_active");
-                }
+                let release = worker::abandoned(path, deleted).ok_or("worker_active")?;
                 #[cfg(target_os = "macos")]
                 let killed = if pressure {
                     None
@@ -425,7 +459,7 @@ pub(super) fn scan_in(
                     let _ = pid;
                     None
                 };
-                Ok(Origin::Worker { killed })
+                Ok(Origin::Worker { killed, release })
             });
         } else if root.symlink_metadata().is_ok() {
             scan.summary.keep("untrusted_worker_root");

@@ -2764,6 +2764,12 @@ export const SURFACES: readonly Surface[] = [
 				"learning",
 				"[data-bot-learning] [role=progressbar]",
 			],
+			[
+				"bot-device-access",
+				"Permissions for paired computers in bot settings",
+				"access",
+				"[data-bot-access-summary]",
+			],
 			["bot-connectors", "The bot page's Settings › Connectors: the empty row and its Add button", null, null],
 			[
 				"bot-connector-add",
@@ -2805,8 +2811,8 @@ export const SURFACES: readonly Surface[] = [
 				const bot = await ensureParityBot(page);
 				await openDrawer(page, look);
 				await openBotTab(page, bot, "settings");
-				if (step === "learning") {
-					await page.locator("[data-bot-learning-open]:visible").first().click();
+				if (step === "learning" || step === "access") {
+					await page.locator(`[data-bot-${step}-open]:visible`).first().click();
 					return;
 				}
 				const section = page.locator("[data-bot-connectors]:visible").first();
@@ -2821,7 +2827,8 @@ export const SURFACES: readonly Surface[] = [
 			parity: {
 				session: "work",
 				after: async page => {
-					if (step === "learning") await page.locator("[data-bot-learning] button").first().click();
+					if (step === "learning" || step === "access")
+						await page.locator(`[data-bot-${step}] button`).first().click();
 					else if (step !== null) await closeOverlay(page);
 				},
 			},
@@ -2843,20 +2850,6 @@ export const SURFACES: readonly Surface[] = [
 		ready: "[data-connector-offer='slack']",
 		when: () => false,
 		parity: { session: "connector", inView: "[data-connector-offer='slack']" },
-	},
-	{
-		id: "bot-peer-request",
-		area: "B",
-		title: "Only the owning desktop offers the pending bot access choice",
-		open: async (page, _look, view) => {
-			const notice = page.locator("[data-legacy-peer-request]");
-			if (!view || view === "local")
-				await expect(notice.getByRole("button", { name: say(_look, "bots.access.allowPeers") })).toBeVisible();
-			else await expect(notice).toHaveCount(0);
-		},
-		query: "&quiet=peer-request",
-		when: look => look.device === "electron",
-		parity: { session: "work", available: () => process.env.MOMO_TEST_LEGACY_PEER_REQUEST === "1" },
 	},
 	{
 		id: "bot-pane-offline",

@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.18.73] - 2027-01-01
+
+이제 페어링한 모든 기기와 그 기기의 봇이 별도 승인 없이 서로 메시지를 주고받을 수 있습니다.
+
+- **봇과 그룹 대화** — 다른 기기에 있는 봇에게 직접 메시지를 보내거나 그룹 대화에 글을 올릴 수 있습니다. 이전 버전의 설정을 그대로 읽고, 봇 일시 정지와 파일 접근, 그룹 초대 및 이전 권한은 유지합니다.
+- **의존성과 라이선스** — Three.js, Mermaid, 메모리 검색에 쓰는 토크나이저와 Rust 라이브러리를 업데이트했습니다. Mermaid 13에 포함된 제3자 라이선스 고지를 보완했습니다.
+- **배포 준비** — Rust 도구 설치 작업을 업데이트하고, 배포 전에 열린 풀 리퀘스트와 보안 알림을 확인해 반영하거나 보류한 이유를 기록하도록 했습니다.
+
+<!-- en -->
+
+All paired devices and their bots can now exchange messages without separate approval.
+
+- **Bots and group chats** — You can message bots directly and post to groups on another paired device. Momo reads settings from earlier versions and preserves bot pauses and permissions for files, group invitations and transfers.
+- **Dependencies and licenses** — We updated Three.js, Mermaid, the tokenizer used for memory search and several Rust libraries. The third-party notices now cover the libraries bundled with Mermaid 13.
+- **Release preparation** — We updated the action that installs the Rust toolchain. Before each release, we now review open pull requests and security alerts and record what we included or deferred and why.
+
+## [0.18.72] - 2026-12-31
+
+저장된 대화 본문을 검색하고 이전에 비슷한 문제를 어떻게 해결했는지 찾을 수 있습니다.
+
+- **대화** — 데스크톱에서는 첫 번째 추천 문구를 빈 입력란에, 나머지 두 개를 한 줄에 표시합니다. 터치 화면에서는 세 문구를 모두 입력란 위에 표시합니다. 첨부 파일은 연결된 세션을 모두 삭제할 때까지 보관합니다.
+- **에이전트** — 반복되는 도구 출력을 줄이고 항목별 토큰 사용 비중을 보여 줍니다. Direct API는 파일을 수정하기 전에 변경 여부를 확인하고 문서의 일부를 미리 읽을 수 있습니다. 완료한 작업을 검토해 스킬을 개선하고 이전 버전으로 되돌릴 수 있습니다.
+- **봇과 작업 보드** — 관련 작업과 후속 조치를 한 항목으로 묶고 진행 상황과 비교 결과를 시각적으로 보여 줍니다. 복구 후 이미 결과를 전달한 작업을 완료 처리합니다.
+- **로그인과 업데이트** — 선택한 기기에서 Google AI Ultra 동의를 다시 시도할 수 있습니다. Windows에서는 시작 파일 손상을 진단하고 검증된 설치 프로그램으로 복구를 한 번 더 시도합니다.
+- **저장 공간과 메모리** — 바뀐 화면만 모아서 저장합니다. 삭제가 확인된 세션의 사용하지 않는 임시 파일을 정리하고 재개할 수 있는 작업 파일은 보존합니다. 디스크 공간을 기다리는 동안 실행 가능한 검사와 메모리 부족 시 승인된 정리 작업이 진행될 수 있습니다.
+- **배포 검사** — Mac 테스트를 나눠 실행하고 배포 준비 중 같은 커밋의 검사가 끝났는지 다시 확인합니다.
+
+<!-- en -->
+
+You can now search saved conversations for solutions to similar problems.
+
+- **Chat** — On desktop, the first suggestion appears in the empty input and the other two share one row. Touch screens show all three above the input. Momo keeps attachments until you delete every session that uses them.
+- **Agents** — Momo trims repeated tool output and shows how token use breaks down. Direct API checks for changes before editing files and can preview part of a document. Agents can review completed work to improve skills and roll back revisions.
+- **Bots and work board** — Bots group related work and follow-ups in one item and use visuals for progress reports and comparisons. After recovery, Momo marks work complete if the worker already delivered its result.
+- **Sign-in and updates** — You can retry Google AI Ultra consent on the selected device. On Windows, Momo diagnoses damaged startup files and retries recovery once with a verified installer.
+- **Storage and memory** — Momo batches screen saves and skips unchanged snapshots. It clears unused temporary files after confirming session deletion and preserves files for work you can resume. Smaller checks can run while others wait for disk space, and approved cleanup can proceed under memory pressure.
+- **Release checks** — Mac tests run in parallel groups, and release preparation checks again for newly finished checks on the same commit.
+
 ## [0.18.71] - 2026-12-31
 
 Windows에서 업데이트 후 Momo를 다시 열기 전에 실행에 필요한 파일이 모두 설치됐는지 확인합니다.
