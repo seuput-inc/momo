@@ -147,6 +147,20 @@ function pollBot(read: (current: () => boolean) => Promise<number | undefined>, 
 	};
 }
 
+/** A group with no open list only needs to follow tasks that do not appear in session summaries. */
+export function watchBotBackground({ id, device }: Bot, publish: (count: number) => void) {
+	return pollBot(
+		async current => {
+			const reply = await queryItems(device ?? null, { protocol: 2, action: "botHome", bot: id });
+			if (!current()) return;
+			const count = reply.backgroundTasks?.length ?? 0;
+			publish(count);
+			if (count && !reply.legacy) return LIVE_REVIEW_MS;
+		},
+		() => publish(0),
+	);
+}
+
 /** The meter never needs Home's activity lines, background jobs, schedules or identity. */
 export function useBotRates({ id, device }: Bot, online: boolean): readonly RateWorker[] | null {
 	const [snap, setSnap] = useState<{ key: string; workers: readonly RateWorker[] }>();

@@ -1208,6 +1208,17 @@ describe("DesktopSessionTabs", () => {
 		expect([spins(), words()]).toEqual([true, atWork]);
 		await show([bot], [room("replied")]);
 		expect([spins(), words()]).toEqual([false, "Launch crew"]);
+		// Neither the room thread nor a member's own tab needs to be open here.
+		const paired = { ...bot, device: "studio" };
+		const crew = { ...room(), roster: [paired] };
+		await show([bot, paired], [crew]);
+		const home = { sessionPath: "/sessions/home.jsonl", status: "running", settling: true } as const;
+		act(() => summarize("home", home));
+		expect(spins()).toBe(false);
+		act(() => summarize("home", home, paired.device));
+		expect([spins(), words()]).toEqual([true, atWork]);
+		act(() => useHostedSessionsStore.setState({ summaries: {} }));
+		expect(spins()).toBe(false);
 		// A member's worker, also while another tab is on screen.
 		await show([{ ...bot, workers: [worker] }], [room("replied")]);
 		await click(chip("b"));

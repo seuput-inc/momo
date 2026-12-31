@@ -38,15 +38,15 @@ import {
 import { type ReactNode, useMemo, useState } from "react";
 import { type Bot, workerKey } from "../../../shared/bots";
 import type { ListedItem } from "../../../shared/items-v2";
-import type { BotHomeBackgroundTask, BotHomeIdentity, BotHomeRoutine } from "../../hooks/use-bot-home";
-import { formatClock, formatElapsed } from "../../lib/format";
+import type { BotHomeIdentity, BotHomeRoutine } from "../../hooks/use-bot-home";
+import { formatClock } from "../../lib/format";
 import { useT } from "../../lib/i18n";
-import { useNowTick } from "../../lib/now-tick";
 import { openSettingsOf } from "../../lib/settings-device";
 import { openBotQuestion } from "../../stores/bot-questions";
 import { useRuntimeTabId } from "../../stores/session-runtime-context";
 import { useTabsStore } from "../../stores/tabs";
 import { Button, EmptyState, LinkButton, ListRow, PanelSection, WorkingArc } from "../common";
+import { BackgroundTasks } from "./BackgroundTasks";
 import { automationName, botAutomations, useSchedulesOf } from "./bot-automations";
 import { homeItemOrder } from "./bot-home-order";
 import { botPageKey, openBotFile, openBotFileInPanel } from "./bot-page";
@@ -195,45 +195,6 @@ function useBotChatTab(): string | null {
 	return runtimeTab ?? activeTab;
 }
 
-function BackgroundElapsed({ since }: { since: number }) {
-	const now = useNowTick(true);
-	return <span data-inspector-background-elapsed>{formatElapsed(Math.max(0, now - since))}</span>;
-}
-
-/**
- * Live background tasks (async terminals, background tasks, running/watching schedules) from `botHome` (#159).
- * Hidden completely when nothing is running in the background.
- */
-function BackgroundTasks({ tasks }: { tasks: readonly BotHomeBackgroundTask[] }) {
-	const t = useT();
-	if (tasks.length === 0) return null;
-	return (
-		<PanelSection figure={tasks.length} label={t("bots.inspector.background")} name="background">
-			<ul className="-mx-2 flex flex-col" data-inspector-background>
-				{tasks.map(task => (
-					<li
-						className="flex min-h-7 min-w-0 items-center gap-2 rounded-(--sc-radius-sm) px-2 py-1"
-						data-inspector-background-kind={task.kind}
-						data-inspector-background-task={task.id}
-						key={task.id}
-					>
-						<span className="flex w-3.5 shrink-0 items-center justify-center text-sc-sm">
-							<WorkingArc state="background" />
-						</span>
-						<span className="min-w-0 flex-1 truncate text-sc-sm text-(--sc-text)" title={task.title}>
-							{task.title}
-						</span>
-						{task.startedAtMs !== undefined && (
-							<span className="shrink-0 text-sc-xs text-(--sc-text-subtle) tabular-nums">
-								<BackgroundElapsed since={task.startedAtMs} />
-							</span>
-						)}
-					</li>
-				))}
-			</ul>
-		</PanelSection>
-	);
-}
 function Routines({ bot, routines, sheet }: { bot: Bot; routines: readonly BotHomeRoutine[] | null; sheet: boolean }) {
 	const t = useT();
 	// Fall back to `useSchedulesOf` only when host-authoritative `botHome.routines` is not yet available (legacy hosts).
