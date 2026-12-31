@@ -1,4 +1,4 @@
-import { readSidebarPrefs, sidebarPatch } from "../../src/shared/sidebar-prefs";
+import { readSidebarPrefs, SIDEBAR_ENTRY_FIELDS, sidebarPatch } from "../../src/shared/sidebar-prefs";
 import type { Compare } from "./verify";
 
 function rows(map?: Record<string, string>) {
@@ -36,6 +36,24 @@ export function verifyPreferences(compare: Compare) {
 				from: q.from,
 				to: q.to,
 			}).projectGroups,
+		),
+	);
+
+	const entries = edits.flatMap(edit => SIDEBAR_ENTRY_FIELDS.map(field => ({ ...edit, field })));
+	for (const size of [499, 500, 501])
+		for (const key of ["k0", "new"])
+			for (const value of [null, "updated"]) {
+				const current = Array.from({ length: size }, (_, i) => ({ key: "k" + i, value: "old" }));
+				entries.push({ current, key, value, field: "projectColors" });
+			}
+	compare("side_entry", entries, q =>
+		rows(
+			sidebarPatch(readSidebarPrefs({ [q.field]: asMap(q.current) }), {
+				op: "set-entry",
+				field: q.field,
+				key: q.key,
+				value: q.value,
+			})[q.field],
 		),
 	);
 }
