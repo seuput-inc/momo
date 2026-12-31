@@ -12,6 +12,7 @@ import { workerBudget } from "../../scripts/worker-budget";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
 import { changelogSummary } from "../../src/shared/release-summary";
+import { orderByManual } from "../../src/shared/sidebar-rows";
 import { compareVersions, isNewer, majorOf } from "../../src/shared/version";
 import { sequenceCases } from "./sequence";
 
@@ -257,6 +258,21 @@ compare("fill_text", literals, (_, i) => fillText(messages[i].template, messages
 const codes = [..." MTADRCU?!"];
 const statuses = ["", ...codes, ...codes.flatMap(x => codes.map(y => x + y)), "M U", "🍑", "🍑U"];
 compare("git_status", statuses, code => ({ conflict: isConflictStatus(code), staged: stagedState(code) }));
+
+const rowKeys = ["one", "two", "three", "네", "🍑", "five", "six"];
+const orders = Array.from({ length: 180 }, (_, seed) => ({
+	items: Array.from({ length: seed % 21 }, (_, i) => ({
+		key: rowKeys[(i + seed) % rowKeys.length],
+		recency: ((seed * i) % 5) + seed / 10,
+	})),
+	pinned: rowKeys.filter((_, i) => (seed + i) % 3 === 0),
+	manual: [...rowKeys.slice(0, seed % 8).reverse(), "absent", "two"],
+}));
+compare("manual_order", orders, ({ items, pinned, manual }) =>
+	orderByManual(items, item => item.key, { pinned, manual, recency: item => item.recency }).map(item =>
+		items.indexOf(item),
+	),
+);
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);

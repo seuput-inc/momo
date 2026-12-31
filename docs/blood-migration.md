@@ -186,3 +186,4 @@ window operations or Playwright discovery are involved in the Blood programs.
 | Entry | Matches | Single-line check (ms) | Edit in disposable copy |
 | --- | ---: | ---: | --- |
 | git_status | 114 | 28.43 | replace DD with MM in the conflict test |
+| manual_order | 180 | 33.68 | reverse the manual index comparison |
