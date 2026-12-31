@@ -1,0 +1,34 @@
+namespace pilots.query_clean
+
+fn clean(raw: str) -> str {
+    let out = ""
+    let leading = true
+    let space = false
+    // Trim only before stripping the slash prefix. "/ go" keeps its space.
+    for c in pilots.js_text.trim(raw).chars() {
+        if leading && c == 47 { continue }
+        leading = false
+        if pilots.js_text.whitespace(c) {
+            if !space { out.push(" ") }
+            space = true
+        } else {
+            out.push_char(c)
+            space = false
+        }
+    }
+    out
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<str, str>(clean)?
+}
+
+test "strip only the first contiguous slash prefix" {
+    assert clean("  ///  /go /x ") == " /go /x"
+    assert clean("///") == ""
+}
+
+test "collapse Unicode spaces but keep zero width space" {
+    assert clean("　검색　\t🧭​!　") == "검색 🧭​!"
+    assert clean("\\path") == "\\path"
+}

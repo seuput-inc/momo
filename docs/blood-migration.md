@@ -471,3 +471,12 @@ one pixel returns that starting view unchanged. Results are compared without rou
 | view_zoom | 4,860 | 27.27 | floor the starting scale at 1.25 in the ratio |
 | view_tap | 1,028 | 32.49 | reduce the tap multiplier to 2 |
 | view_pinch | 3,240 | 35.66 | ignore starting spreads of exactly one pixel too |
+
+## Fifteenth milestone
+
+[Input fixtures](../native/blood/input.ts) call the renderer helpers with synthetic data.
+The Blood timings use one check after changing one line in a warmed scratch copy on macOS arm64.
+
+| Track | Module and original functions | Matches | Incremental check (ms) | Scratch edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | `query_clean` · [normalizeQuery](../src/renderer/lib/command-search.ts) | 600 | 36.23 | switch the leading separator to a backslash |

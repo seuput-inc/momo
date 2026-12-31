@@ -47,6 +47,7 @@ import { worktreeBranchPrefix } from "../../src/shared/worktree-branch";
 import { verifyColors } from "./colors";
 import { verifyFormats } from "./formats";
 import { verifyGraph } from "./graph";
+import { verifyInput } from "./input";
 import { verifyLayouts } from "./layouts";
 import { verifyPictures } from "./pictures";
 import { sequenceCases } from "./sequence";
@@ -796,6 +797,7 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 
 verifyLayouts(compare);
 verifyGraph(compare);
+verifyInput(compare);
 verifyPictures(compare);
 verifyColors(compare);
 await verifyFormats(compare);
