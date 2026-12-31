@@ -6,6 +6,7 @@ import {
 	shouldReread,
 } from "../../src/renderer/lib/github-freshness";
 import { usagePollDelay } from "../../src/renderer/lib/usage-reports";
+import { ITEM_STATUSES, itemsNeedingYou } from "../../src/shared/bots";
 import { activityAt } from "../../src/shared/item-activity";
 import type { Compare } from "./verify";
 
@@ -46,5 +47,26 @@ export function verifyTiming(compare: Compare) {
 		for (const changed of times) for (const woke of times) activities.push({ now, changed, woke });
 	compare("item_activity", activities, r =>
 		activityAt({ updatedAt: iso(r.changed) ?? "invalid", snoozedUntil: iso(r.woke) }, r.now),
+	);
+
+	const queries = [];
+	for (const session of [null, "", "a", "b"])
+		for (const now of [0, 1000, 1001]) {
+			for (const until of times)
+				for (const status of ITEM_STATUSES) {
+					const rows = [
+						{ session: "b", status: "needs_you", until: null },
+						{ session: "a", status, until },
+						{ session: "", status: "needs_you", until: 1001 },
+					] as const;
+					queries.push({ session, now, rows });
+				}
+		}
+	compare("item_attention", queries, q =>
+		itemsNeedingYou(
+			q.rows.map((r, i) => ({ ...r, i, snoozedUntil: iso(r.until) })),
+			q.session,
+			q.now,
+		).map(r => r.i),
 	);
 }

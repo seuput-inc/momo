@@ -767,3 +767,16 @@ nonnegative integer retry counts. No timers or network requests are started.
 | Blood | read_due · [shouldReread](../src/renderer/lib/github-freshness.ts) | 261 | 28.97 | exclude exactly one minute |
 | Blood | read_result · [afterSuccess and afterFailure](../src/renderer/lib/github-freshness.ts) | 1,044 | 39.84 | count two failures |
 | Blood | item_activity · [activityAt](../src/shared/item-activity.ts) | 384 | 29.71 | include the deadline in snooze |
+| Blood | item_attention · [itemsNeedingYou](../src/shared/bots.ts) | 576 | 34.18 | invert session filter |
+
+Blood receives parsed millisecond values. TypeScript handles ISO date parsing
+and GitHub pause message extraction. The item filter returns row indices in
+input order, distinguishing all sessions from the empty session ID.
+
+At the start, 15 jobs were waiting for heavy checks and the internal SSD had
+12,287,320 KiB available. Rust work moves to milestone 26.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 2,281 | 122 | 91,961 |
