@@ -1,0 +1,43 @@
+namespace pilots.pane_list
+
+@derive(std.Json)
+pub struct Tree { id: str = "", direction: str = "", children: Vec<Tree> = [] }
+
+@derive(std.Json)
+pub struct Layout { root: Tree, focus: str }
+
+@derive(std.Json)
+struct Summary { ids: Vec<str>, focus: str, collapsed: Layout }
+
+pub fn only(id: str) -> Layout {
+    Layout { root: Tree { id: id.clone() }, focus: id.clone() }
+}
+
+fn collect(node: Tree, mut result: Vec<str>) {
+    if !node.id.is_empty() { result.push(node.id.clone()) }
+    for child in node.children { collect(child, mut result) }
+}
+
+pub fn ids(node: Tree) -> Vec<str> {
+    let result = Vec.new<str>()
+    collect(node, mut result)
+    result
+}
+
+fn summary(layout: Layout) -> Summary {
+    Summary { ids: ids(layout.root), focus: layout.focus.clone(), collapsed: only(layout.focus) }
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    pilots.batch<Layout, Summary>(summary)?
+}
+
+test "empty layout stays empty" {
+    assert summary(only("")).ids.is_empty()
+}
+
+test "collapse keeps the focused pane" {
+    let root = Tree { direction: "down", children: [Tree { id: "a" }, Tree { id: "b" }] }
+    let result = summary(Layout { root: move root, focus: "b" })
+    assert result.ids == ["a", "b"] && result.collapsed.root.id == "b"
+}

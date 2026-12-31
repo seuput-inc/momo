@@ -50,6 +50,7 @@ import { verifyFormats } from "./formats";
 import { verifyGraph } from "./graph";
 import { verifyInput } from "./input";
 import { verifyLayouts } from "./layouts";
+import { verifyPanes } from "./panes";
 import { verifyPictures } from "./pictures";
 import { verifyPreview } from "./preview";
 import { verifyReading } from "./reading";
@@ -800,6 +801,7 @@ compare("browser_notice", browserNotices, ({ specs, imports, missing }) =>
 );
 
 verifyLayouts(compare);
+verifyPanes(compare);
 verifyGraph(compare);
 verifyInput(compare);
 verifyPictures(compare);

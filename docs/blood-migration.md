@@ -648,3 +648,14 @@ At the start, 12 jobs were waiting for heavy checks. The internal SSD had
 | --- | ---: | ---: | ---: | ---: |
 | Rust | 0 | 0 | 1 | 144 |
 | Blood | 5 | 5,109 | 97 | 68,633 |
+
+## Milestone 21
+
+[Terminal pane fixtures](../native/blood/panes.ts) enumerate every ordered binary
+tree with one to four distinct panes in fixed leaf order, both split directions
+at each branch, each possible focus and the empty layout. Empty strings stand
+for missing IDs. A split has two ordered children. No terminal is opened.
+
+| Track | Pilot and reference | TS matches | Single-line check (ms) | Disposable edit |
+| --- | --- | ---: | ---: | --- |
+| Blood | pane_list · [paneIds, focusedTerminal and unsplit](../src/renderer/lib/terminal-panes.ts) | 190 | 31.41 | invert leaf test |
