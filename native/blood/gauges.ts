@@ -1,4 +1,4 @@
-import { tightestLimit } from "../../src/renderer/lib/usage-reports";
+import { inUseReport, tightestLimit } from "../../src/renderer/lib/usage-reports";
 import { usedShare } from "../../src/renderer/lib/usage-windows";
 import type { Compare } from "./verify";
 
@@ -27,4 +27,29 @@ export function verifyGauges(compare: Compare) {
 		const best = tightestLimit({ limits });
 		return best && { index: Number(best.limit.id), fraction: best.fraction };
 	});
+
+	const rows = [];
+	for (const provider of ["a", "b"])
+		for (const active of [true, false]) for (const present of [true, false]) rows.push({ provider, active, present });
+	const reports = [];
+	for (const provider of ["a", "b", "missing"])
+		for (const a of rows)
+			for (const b of rows)
+				for (const c of rows) {
+					reports.push({ provider, rows: [a, b, c] });
+				}
+	compare(
+		"active_report",
+		reports,
+		({ provider, rows }) =>
+			inUseReport(
+				rows.map(({ provider, active, present }, fetchedAt) => ({
+					provider,
+					active,
+					fetchedAt,
+					limits: present ? [{ id: "x", label: "x" }] : [],
+				})),
+				provider,
+			)?.fetchedAt ?? null,
+	);
 }

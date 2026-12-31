@@ -712,3 +712,4 @@ reports. No account lookup or network request is involved.
 | --- | --- | ---: | ---: | --- |
 | Blood | used_share · [usedShare](../src/renderer/lib/usage-windows.ts) | 320 | 39.84 | exclude the exact reset instant |
 | Blood | tightest_limit · [tightestLimit](../src/renderer/lib/usage-reports.ts) | 217 | 32.66 | prefer last tie |
+| Blood | active_report · [inUseReport](../src/renderer/lib/usage-reports.ts) | 1,536 | 30.55 | prefer inactive reports |
