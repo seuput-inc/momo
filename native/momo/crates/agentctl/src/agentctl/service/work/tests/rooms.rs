@@ -1225,6 +1225,37 @@ async fn a_relaunch_goes_on_with_running_turns_and_ends_the_lost_ones() {
 }
 
 #[tokio::test]
+async fn deleting_a_bot_stops_its_turn_and_removes_it_from_every_group() {
+    let root = Scratch::new();
+    let team = Team::new(&root, &["Ada", "Bo"]).await;
+    let id = &team.ids["Ada"];
+    team.update(json!({"replyMode":format!("bot:{id}")})).await;
+    team.post("keep this post").await;
+    team.working(&["Ada"], 1).await;
+    let thread = team.thread("Ada");
+    let other = team.second_group(&["Ada"]);
+    team.control
+        .rooms()
+        .change(&other, |r| r.reply_mode = format!("bot:{id}"));
+    let expected = team
+        .control
+        .bots_command(json!({"action":"deletePreview","id":id}))
+        .await
+        .unwrap();
+    team.command(json!({"action":"delete","id":id,"expected":expected}))
+        .await;
+    assert_eq!(team.aborted(), [tab_id(&thread)]);
+    assert_eq!(team.turns()[0], ["Ada:stopped"]);
+    assert_eq!(team.record().messages[0].text, "keep this post");
+    assert_eq!(team.record().members, [team.ids["Bo"].clone()]);
+    assert_eq!(team.record().reply_mode, format!("bot:{}", team.ids["Bo"]));
+    let rooms = team.control.rooms();
+    let second = rooms.find(&other).unwrap();
+    assert!(second.members.is_empty());
+    assert_eq!(second.reply_mode, "all");
+}
+
+#[tokio::test]
 async fn deleting_a_group_stops_its_turns_and_keeps_the_chats() {
     let root = Scratch::new();
     let team = Team::new(&root, &["Ada", "Bo"]).await;

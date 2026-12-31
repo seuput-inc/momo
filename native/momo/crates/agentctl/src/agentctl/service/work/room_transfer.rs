@@ -553,8 +553,7 @@ impl AgentControl {
                     .ok_or_else(|| {
                         Fail::other("Refresh the source computer's groups and retry.")
                     })?;
-                let members: Vec<String> = decode(room["members"].clone())?;
-                plan.check(&members)?;
+                self.check_shared_source(&plan, &room)?;
                 let name = room["name"]
                     .as_str()
                     .filter(|_| room["name"] == request["name"])

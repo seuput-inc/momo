@@ -390,6 +390,26 @@ impl Move {
 }
 
 #[tokio::test]
+async fn ownership_preflight_and_activation_skip_only_a_former_member() {
+    let fixture = Move::new("").await;
+    let pair = &fixture.pair;
+    let source = &pair.win.control;
+    source.rooms().change(&pair.win.room, |room| {
+        room.members.push("former".into());
+    });
+    pair.mac.follows("to", "from", &pair.win).await;
+    let preview = source.room_transfer(fixture.request.clone()).await.unwrap();
+    let preview = &preview["roomTransfer"];
+    assert_eq!(preview["blockers"], json!([]), "{preview}");
+    let mut commit = fixture.request.clone();
+    commit["step"] = json!("commit");
+    commit["token"] = preview["token"].clone();
+    let moved = source.room_transfer(commit).await.unwrap();
+    assert_eq!(moved["roomTransfer"]["phase"], "moved", "{moved}");
+    fixture.assert_owner(true);
+}
+
+#[tokio::test]
 async fn same_ids_continue_after_restart_with_the_source_offline() {
     let mut fixture = Move::new("").await;
     let commit = fixture.confirm().await;

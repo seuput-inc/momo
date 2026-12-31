@@ -1116,6 +1116,21 @@ impl AgentControl {
             None
         };
         self.return_bot_asks(id).await?;
+        // Stop deliveries while the bot and its room chats still exist. Older
+        // journals can have several groups with the same member.
+        let active: Vec<_> = self
+            .rooms()
+            .all()
+            .iter()
+            .filter(|room| {
+                room.members.iter().any(|member| member == id)
+                    && room.open_turns(Some(id)).next().is_some()
+            })
+            .cloned()
+            .collect();
+        for room in active {
+            self.stop_turns(&room, Some(id)).await;
+        }
         // A stored chat first discovered here must still identify its wakes and held mail after a partial delete.
         for path in plan
             .chats()

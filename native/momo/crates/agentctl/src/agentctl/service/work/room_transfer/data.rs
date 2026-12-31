@@ -30,10 +30,11 @@ struct Snapshot {
 // Only the board and memory copies follow the handoff. Never rewrite the
 // historical identities or the membership plan with this projection.
 fn changes(plan: &Plan, room: &RoomRecord) -> R<BTreeMap<String, String>> {
+    let room = plan.current(room);
     plan.check(&room.members)?;
     let mut effective = plan.mapping.clone();
     effective.extend(plan.roles.clone());
-    moved(room, &effective).map_err(board_error)
+    moved(&room, &effective).map_err(board_error)
 }
 
 fn decode_snapshot(bytes: &[u8]) -> R<Snapshot> {
@@ -347,7 +348,7 @@ impl AgentControl {
     ) -> R<RoomTransfer> {
         let snapshot = decode_snapshot(bytes)?;
         let plan = &snapshot.plan;
-        plan.check(&snapshot.room.members)?;
+        self.check_transfer_members(plan, &snapshot.room.members, &[])?;
         if snapshot.room.id != plan.id
             || snapshot.room.open_turns(None).next().is_some()
             || self.destination(peer, plan, &snapshot.room.name)?.0 != expected
