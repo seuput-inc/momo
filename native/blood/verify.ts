@@ -16,7 +16,14 @@ import { formatChatDuration } from "../../src/shared/chat/duration";
 import { reasoningHeadline } from "../../src/shared/chat/reasoning-headline";
 import { fillText } from "../../src/shared/fill-text";
 import { isConflictStatus, stagedState } from "../../src/shared/git-status";
-import { isMomoWorktreeFolder, pathBaseName, worktreeFolderSlug } from "../../src/shared/project-origin";
+import {
+	isMomoWorktreeFolder,
+	type ProjectOrigin,
+	pathBaseName,
+	projectDisplayName,
+	worktreeFolderSlug,
+	worktreeLabel,
+} from "../../src/shared/project-origin";
 import { changelogSummary } from "../../src/shared/release-summary";
 import { holdPlaces, orderByManual, workspaceProjectOf } from "../../src/shared/sidebar-rows";
 import { closeScopeKeys, PANE_VIEWS, type SplitLeaf, splitForPlacement } from "../../src/shared/split-layout";
@@ -474,6 +481,23 @@ compare("worktree_folder", folders, path => ({
 	slug: worktreeFolderSlug(path),
 	recognized: isMomoWorktreeFolder(path),
 }));
+
+const labels = [];
+const trees: ProjectOrigin["worktree"][] = [null];
+for (const kind of ["agent", "other"] as const) {
+	for (const branch of [null, "", "dev/topic", "  keep  "]) {
+		for (const slug of ["", "demo"]) trees.push({ kind, branch, slug });
+	}
+}
+for (const worktree of trees) {
+	for (const title of [null, "", " \t", "\uFEFF한글\u3000", "🍑 study", "a\nb"]) {
+		for (const agent of ["병렬 작업", ""]) labels.push({ project: "Momo", worktree, title, agent, fallback: "base" });
+	}
+}
+compare("project_label", labels, ({ project, worktree, title, agent, fallback }) => {
+	const origin = { project, root: "demo", worktree };
+	return { label: worktreeLabel(origin, agent, title), display: projectDisplayName(origin, fallback, agent, title) };
+});
 
 const sequence = await sequenceCases(output);
 compare("sequence", sequence.cases, (_, i) => sequence.expected[i]);
