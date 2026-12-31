@@ -1,4 +1,5 @@
 import { pageTabId } from "../../src/renderer/lib/page-tab-memory";
+import { activeAccounts } from "../../src/renderer/lib/tab-accounts";
 import { opensOffStrip, restoredOnStrip, type TabSnapshotEntry } from "../../src/renderer/lib/tab-snapshot";
 import type { Compare } from "./verify";
 
@@ -37,4 +38,17 @@ export function verifyTabs(compare: Compare) {
 								stripVisible,
 							});
 	compare("tab_visibility", snapshots, t => ({ off: opensOffStrip(t), visible: restoredOnStrip(t) }));
+
+	const reports = [undefined, "", "A", "a", "가", " "].flatMap(account =>
+		[undefined, false, true].map(active => ({ account, active })),
+	);
+	const series: (typeof reports)[] = [[]];
+	for (const a of reports) {
+		series.push([a]);
+		for (const b of reports) {
+			series.push([a, b]);
+			if (a.active && a.account) for (const c of reports) series.push([a, b, c]);
+		}
+	}
+	compare("tab_accounts", series, activeAccounts);
 }

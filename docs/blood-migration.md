@@ -917,3 +917,4 @@ ID cases include every ASCII byte, device separators and multibyte text.
 | --- | --- | ---: | ---: | --- |
 | Blood | page_id · [pageTabId](../src/renderer/lib/page-tab-memory.ts) | 270 | 66.16 | change punctuation exemption |
 | Blood | tab_visibility · [opensOffStrip and restoredOnStrip](../src/renderer/lib/tab-snapshot.ts) | 216 | 59.56 | invert hidden guard |
+| Blood | tab_accounts · [activeAccounts](../src/renderer/lib/tab-accounts.ts) | 1,639 | 81.53 | invert active filter |
