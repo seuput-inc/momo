@@ -1,4 +1,5 @@
 import {
+	closeTerminal,
 	focusedTerminal,
 	type PaneNode,
 	paneIds,
@@ -74,5 +75,31 @@ export function verifyPanes(compare: Compare) {
 		"pane_rects",
 		geometry.map(({ root, stack }) => ({ root: encode(root), stack })),
 		(_, i) => paneRects(geometry[i].root, geometry[i].stack),
+	);
+
+	const closeCases = layouts.flatMap(layout => {
+		const listed = paneIds(layout.root);
+		const closed = layout.focus ?? "gone";
+		return [
+			...[...listed, "gone"].map(id => ({ layout, closed: id, listed, fallback: null as string | null })),
+			{ layout, closed, listed: [], fallback: "other" },
+			{ layout, closed, listed: [], fallback: null },
+			{ layout, closed, listed: listed.filter((_, i) => i % 2 === 0), fallback: "other" },
+			{ layout, closed, listed: listed.slice(1), fallback: null },
+		];
+	});
+	const closes = [...new Map(closeCases.map(item => [JSON.stringify(item), item])).values()];
+	compare(
+		"pane_close",
+		closes.map(({ layout, closed, listed, fallback }) => ({
+			layout: pack(layout),
+			closed,
+			listed,
+			fallback: fallback ?? "",
+		})),
+		(_, i) => {
+			const { layout, closed, listed, fallback } = closes[i];
+			return pack(closeTerminal(layout, closed, listed, fallback));
+		},
 	);
 }

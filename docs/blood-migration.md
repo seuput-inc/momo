@@ -662,3 +662,17 @@ for missing IDs. A split has two ordered children. No terminal is opened.
 | Blood | pane_pick · [pickTerminal](../src/renderer/lib/terminal-panes.ts) | 1,140 | 34.10 | invert replacement target |
 | Blood | pane_split · [splitTerminal](../src/renderer/lib/terminal-panes.ts) | 2,202 | 30.22 | always split the focused pane |
 | Blood | pane_rects · [paneRects](../src/renderer/lib/terminal-panes.ts) | 104 | 43.86 | require both stacking and downward split |
+| Blood | pane_close · [closeTerminal](../src/renderer/lib/terminal-panes.ts) | 1,667 | 46.32 | use the focused subtree as its own sibling |
+
+Selection, splitting and closing compare the complete resulting tree and focus.
+Geometry compares each distinct tree once per stacking mode. Closing removes
+both the named pane and unlisted panes. The first surviving pane in the original
+sibling subtree takes priority when the focused pane disappears.
+
+At the start, 11 jobs were waiting for heavy checks and the internal SSD had
+5,891,756 KiB available. Rust work moves to milestone 22.
+
+| Track | Added modules | New comparisons | Cumulative modules | Cumulative comparisons |
+| --- | ---: | ---: | ---: | ---: |
+| Rust | 0 | 0 | 1 | 144 |
+| Blood | 5 | 5,303 | 102 | 73,936 |
